@@ -1,0 +1,26 @@
+---
+name: game-art-production
+description: "为游戏或视频复刻制作统一风格的角色、动作、场景、图标和演出素材，管理参考、资产清单、透明通道与游戏内呈现。"
+---
+
+# 游戏美术生产
+按阶段列角色身份、轮廓、附属物、比例、配色和特效。用referenceId、原生帧时间与SHA区分可见、遮挡未知和创作假设。原创遵从已确认设计。
+素材清单分友方/坐骑、敌人/Boss、动作、独立特效、背景、UI/icon，每项绑定原片证据、槽位、来源与当前差距。静态立绘、场景、icon用预设图片模型，透明PNG或绿幕抠图，图标表逐格切分。简单动作可生成精灵图，复杂动作、一次性大招和过场用预设视频模型，抽帧后统一Alpha、角色root和图集。允许复用时可使用经原片比对的授权素材。静态集合不能充作动作。
+主体被HUD、跳字或特效遮挡时，从同一原片片段用export_reference_frame取同一主体2–4张native互补视图。generate_image以referenceAssetId传主视图，支持时以additionalReferenceAssetIds补图。提示标明各图可见部位和目标视角。多图透明素材走纯色底与抠像。出图与各原片视图逐项对照，保留帧时间、SHA与未知部位。
+零diff、取消或汇报丢失先查原任务，unknown不重提。已核验素材交原jobId、assetId、SHA及可见限制；素材形态偏差按原片补做，位置/缩放/遮挡问题交装配。先交付一项可见增量，再扩清单。复用须有原片比对依据。
+音频用analyze_attachment读实际WAV assetId，可传referenceAssetId对照授权WAV。按原jobId读取结果。用实际试玩音轨确认播放与阶段。
+素材本体与游戏装配分别验收。身份、轮廓、坐骑或特效形态不符时，交修订素材的asset/SHA及原片复检。用几何或文字占位时明确标出，渲染修改和全局评分不能消除素材本体偏差。
+按缺口再读专项：角色动作使用“角色动画序列帧制作”，透明大招使用“角色大招透明动画制作”，批量icon使用“批量游戏图标制作”；从当前元数据确认名称与ID。静态不同角色集合是tiles，不是同角色动作帧；写了fps也不等于动画。动作按起势、命中/释放、恢复等语义组织真实相位与时序，保持身份和组件一致，不把相同姿势改标签充作多帧。
+复刻动作前，默认analyze_reference的稀疏全片采样只用于定位片段；再次调用时使用vision + window（startSeconds、durationSeconds、frameCount，必要时crop与focus），观察原片短时间段内的密集实际帧。crop用原视频像素坐标；按回传解码时间/SHA区分角色身体动作、独立VFX与遮挡，归属不明不猜。固定身体root在每个有身体的相位保持一致；纯特效帧应作为独立VFX轨道，不能让主角在动作中凭空消失。配对对比必须来自原片同动作/阶段，不能用远隔十几秒的立绘或命名充作起手/命中/收势证据。
+先从关键相位估算身体与武器的最大伸展，按动作范围确定生成画幅，锚图与视频用同画幅、脚底基线和四周留白。横扫优先16:9或1:1，竖向腾跃再考虑9:16，不沿用手游屏幕比例。原片中可独立摆放的斧光、冲击环等另作特效素材，分别核对出现帧和世界坐标，避免与角色身体合成后一起触边。
+同一动作首尾用同一windowIntentId与native帧留证。用核验过的同角色锚图，或按原片可见部分制纯色底首图。画面只放目标角色或特效，四周留绿幕边，场景和HUD留在取证帧。尾图按相同规格制备。generate_video传videoPurpose:"chroma_sprite"及referenceAssetId，尾图合格才传lastFrameAssetId。Seedance锁定锚图像素并沿用首图宽高比。对照原片首尾、相邻帧和游戏内演出，留原片、锚图和生成任务SHA。
+已有当前Goal的独立透明角色或特效PNG图层时，先inspect_game_asset_pixels核对实际Alpha、可见主体与原片身份。工具提供alphaAnchorCanvas时，用图层assetId与alphaAnchorCanvas:"1:1"（或适合动作的"16:9"、"9:16"）让宿主等比合成纯绿底并留边。源首尾图须同画布和同中心轴；宿主锁定图层SHA和送生成的实际像素。保留原图已经触边的限制，统一留白无法补出缺失像素。这样已有合格图层可直接用作生产锚图。
+如果同机位有稳定干净背景，可从同一原片导出相邻的两张相同native crop，用export_reference_foreground提取真实Alpha候选。原片确认是白、银或灰的特效可试neutral。检查是否只留下目标、轮廓与半透明边缘是否正确，确认后才用该assetId和alphaAnchorCanvas做视频首帧。预审同时核对未加工的原生裁剪。镜头变化、背景不干净或主体被挡时，改用分层或方舟生图准备锚图。
+视频候选使用analyze_attachment的assetId和referenceWindow:{referenceId,windowIntentId}对比同一动作的原片窗口。按可见相位核对两条时间轴上的武器、角色root和独立特效。只对静态锚图能核验身份，不能确认原片动作一致。拿到jobId后用get_perception_result读同一回执，遮挡或未采到的相位保持未知。
+已导入视频先用prepare_game_asset以ultimate_video和usage:animation加工透明序列，原视频是加工来源。若原片确认一次性特效有消散，effectFadeOut:true可保留经检查的渐隐和空白尾帧。qaSummary.effectFadeOut为candidate时，回看原片确认语义后可在新目录加工同一视频。角色动作缺帧、裁边或异常消失仍需修正。用成品清单的实际帧与中心轴接入，按原片实际可见时长映射播放。按真实phase和wave采相邻帧核验触发、时序和位置。
+遇到触边优先把prepare_game_asset返回的motionReviewWindows中candidateWindow直接传给analyze_attachment，仍可配对原片窗口。它定位处理后帧的缺陷峰值，源视频以实际解码时刻为准。区分源素材裁边、锚点平移裁边、独立特效触边和残留幕色。主体源动作跨度过大时，可用同一透明锚图将alphaAnchorPaddingPercent从默认12调到22–28，按证据调整单体动作并用新候选重新审查、抽帧及核对中心轴。光弧等独立特效先根据原片确认归属，需单独制作时分别交付；原片未确认的效果留为未知。纯色参数问题优先复检同一个已完成视频。
+密集采样仍遮挡时标未知，停止重复截取不可见部位。
+抠图失败先看matteDiagnostics：若边界实际色与keyColor不符，先在新的outputDir按实际采样色复检，并确认衣物/特效没有被误删；同色残留不能直接认定为主体裁边。回看失败帧对应的源视频。源视频已经截断时，给旧帧加留白、调整margin、羽化或缩小都无法恢复丢失内容。用更合适的画幅或独立特效重做对应动作；当前生成额度不足则标记该候选未通过并保留回执。诊断提示和technicalPassed都不代表美术验收通过。
+明确为绿幕的静态格子可用background:chroma与keyColor:sample-green试做。四角和边界一致才使用实测颜色，只抠除与边界相连的色区。检查同色细节、封闭空隙与辉光。固定行列的加载器用atlasLayout:source_grid保留原网格，按返回的sheetPath接入实际绘制并核对取样格号。
+先约定资源slug、动作状态、帧顺序/尺寸/fps、透明方式、固定角色root/pivot和使用阶段。检查每个实际命名格的可见Alpha、主体完整性、跨格残片、裁边、抠像边缘和一致性；仅明确未使用格或有依据的动画空白相位可为空。整图有Alpha不能代替逐格QA，统一画布锚点不能代替身体root、动作位移和演出中心对齐。需要比较直接透明与绿幕方案时以两路实际结果为准。
+按生成job/asset/SHA→像素QA→授权导入路径/SHA→prepared manifest→代码消费→同源码同阶段画面留证。用layer.baseSize和boundingBox.absolute定位，layer.size是裁出尺寸。接入Canvas或Godot后按相邻帧核对时序、转向、漂移、比例与遮挡。浏览器rendering assets/draws核对资源SHA、位置及nonUniformScale，asset-motion核对图集实际帧和Alpha投影。以截图确认可见范围，未验证环节标待集成。

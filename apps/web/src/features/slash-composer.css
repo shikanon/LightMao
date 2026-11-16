@@ -1,0 +1,201 @@
+.slash-composer-input {
+  position: relative;
+}
+.slash-command-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  right: 0;
+  max-width: 480px;
+  z-index: 35;
+  padding: 7px;
+  border: 1px solid #e4e2ef;
+  border-radius: 14px;
+  background: #fff;
+  color: #35354b;
+  box-shadow: 0 10px 35px #35354b20;
+}
+.slash-command-heading,
+.slash-command-footer {
+  padding: 5px 9px;
+  font-size: 11px;
+  color: #858498;
+}
+.slash-command-menu [role='option'] {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  padding: 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+.slash-command-menu [role='option']:hover,
+.slash-command-menu [aria-selected='true'] {
+  background: #f1eefc;
+}
+.slash-command-menu [aria-disabled='true'] {
+  color: #9290a2;
+}
+.slash-command-menu .slash-command-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.slash-command-menu strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.slash-command-menu small {
+  color: #77758b;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slash-command-menu kbd {
+  font: 12px system-ui;
+  color: #918da7;
+}
+.slash-command-empty {
+  margin: 8px;
+  color: #858498;
+  font-size: 12px;
+}
+.slash-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 9px;
+  border: 1px solid #d9d3f4;
+  border-radius: 8px;
+  background: #f3f0ff;
+  color: #6e58c6;
+  white-space: nowrap;
+}
+.slash-mode-pill strong {
+  font-size: 11px;
+  font-weight: 600;
+}
+.slash-mode-pill button {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font-size: 16px;
+}
+.slash-mode-pill button:hover {
+  background: #e7e0fc;
+}
+.goal-supervision {
+  margin: 7px 0;
+  padding: 7px 9px;
+  border: 1px solid #e7e5f2;
+  border-radius: 9px;
+  color: #646079;
+  font-size: 11px;
+}
+.goal-supervision summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+}
+.goal-supervision summary time {
+  margin-left: auto;
+  color: #8f8ba2;
+  font-size: 10px;
+}
+.goal-supervision p {
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
+.goal-supervision .supervision-scope {
+  color: #8a879b;
+  font-size: 10px;
+}
+.goal-supervision ul {
+  margin: 7px 0 0;
+  padding-left: 17px;
+  line-height: 1.6;
+}
+.plan-confirm-description {
+  margin-bottom: 9px;
+  font-size: 11px;
+  color: #77738b;
+}
+.goal-supervisor-message {
+  padding-left: 41px;
+}
+.goal-supervisor-process {
+  color: #817c93;
+  font-size: 11px;
+  border-bottom: 1px solid #efedf5;
+}
+.goal-supervisor-process summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+.goal-supervisor-process summary strong {
+  font-size: 11px;
+  font-weight: 500;
+  color: #716b87;
+}
+.goal-supervisor-process summary > span {
+  font-size: 10px;
+  color: #a19bae;
+}
+.goal-supervisor-process time {
+  margin-left: auto;
+  font-size: 10px;
+  color: #a19bae;
+}
+.goal-supervisor-process .goal-supervisor-chevron {
+  flex-shrink: 0;
+  transition: transform 120ms;
+}
+.goal-supervisor-process[open] .goal-supervisor-chevron {
+  transform: rotate(90deg);
+}
+.goal-supervisor-plan {
+  padding: 4px 0 10px 20px;
+  color: #767088;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.goal-supervisor-plan p {
+  margin: 0 0 7px;
+}
+.goal-supervisor-plan ul,
+.goal-supervisor-plan ol {
+  margin: 7px 0;
+  padding-left: 18px;
+}
+.goal-supervisor-plan pre {
+  overflow: auto;
+  padding: 8px;
+  background: #f7f6fb;
+  border-radius: 7px;
+}
+@media (max-width: 600px) {
+  .slash-command-menu {
+    max-width: none;
+  }
+  .slash-command-footer {
+    font-size: 10px;
+  }
+}

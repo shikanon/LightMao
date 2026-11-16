@@ -1,0 +1,122 @@
+import { KIMI_K3_1_PRO_MODEL_ID, modelProtocolProfile } from './model-protocol.ts';
+
+export const DEFAULT_AGENT_MODEL = 'deepseek-v4-1-flash-261017';
+export const DEFAULT_VISION_MODEL = 'doubao-seed-evolving';
+export const MAX_CONFIGURED_OUTPUT = 1_024_000;
+/** Known physical vision models. Unknown/custom IDs do not inherit support
+ * from a role label or from another model's routing configuration. */
+export function modelImageInput(modelId: string) {
+  return [DEFAULT_VISION_MODEL, KIMI_K3_1_PRO_MODEL_ID,
+    'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915'].includes(modelId);
+}
+/** Working policy, independent of a physical model's advertised capability. */
+export const WORKING_CONTEXT_CAP_TOKENS = 258_000;
+// Matches the installed SDK's reserve for request framing/current input growth.
+export const REQUEST_CONTEXT_RESERVE_TOKENS = 4096;
+// Official Ark model-list / DeepSeek / Seed-Evolving docs, checked 2026-11-02.
+// A configured ceiling is not a request to fill the whole response.
+const profiles: Record<string, { label: string; context: number; output: number; limit: number }> =
+  {
+    [DEFAULT_AGENT_MODEL]: {
+      label: 'DeepSeek V4.1 Flash',
+      context: 1_024_000,
+      output: 128_000,
+      limit: 384_000,
+    },
+    [DEFAULT_VISION_MODEL]: {
+      label: 'Doubao Seed Evolving',
+      context: 1_024_000,
+      output: 8192,
+      limit: 256_000,
+    },
+    [KIMI_K3_1_PRO_MODEL_ID]: {
+      label: 'Kimi K3.1 Pro',
+      context: 1_024_000,
+      // LightMao's combined thinking+answer working default. The official
+      // answer-only default is 4k; neither default is the native answer ceiling.
+      output: 32_768,
+      limit: 1_024_000,
+    },
+    'doubao-seed-2-1-pro-260915': {
+      label: 'Doubao Seed 2.1 Pro',
+      context: 1_024_000,
+      output: 8192,
+      limit: 256_000,
+    },
+    'doubao-seed-2-1-lite-260915': {
+      label: 'Doubao Seed 2.1 Lite',
+      context: 1_024_000,
+      output: 8192,
+      limit: 256_000,
+    },
+  };
+export function modelDefaults(modelId = DEFAULT_AGENT_MODEL) {
+  const p = profiles[modelId];
+  return {
+    label: p?.label || modelId,
+    contextWindowTokens: p?.context || 64000,
+    maxOutputTokens: p?.output || 8192,
+    outputLimit: p?.limit || MAX_CONFIGURED_OUTPUT,
+  };
+}
+/** Same reserve in the SDK, gateway and history projection; SDK also measures actual input room. */
+export function outputTokenBudget(contextWindow = 64000, requested = 8192, modelId?: string) {
+  return Math.min(
+    modelId ? modelDefaults(modelId).outputLimit : MAX_CONFIGURED_OUTPUT,
+    Math.max(1024, requested),
+    Math.max(1024, contextWindow - 8192),
+  );
+}
+
+const positiveInteger = (value: number | undefined): value is number =>
+  Number.isSafeInteger(value) && value! > 0;
+
+export const standardSummaryVisibleChars = 4000;
+export const legacyGoalSummaryVisibleChars = 12000;
+const goalSummaryWindowDivisor = 16;
+export const maxGoalSummaryVisibleChars = Math.floor(WORKING_CONTEXT_CAP_TOKENS / goalSummaryWindowDivisor);
+const goalSummaryRecoveryWindowDivisor = 12;
+export const maxGoalRecoverySummaryVisibleChars = Math.floor(WORKING_CONTEXT_CAP_TOKENS / goalSummaryRecoveryWindowDivisor);
+
+/** Visible memory allocation inside the already bounded working window. */
+export function goalSummaryVisibleLimit(window?: number) {
+  return window !== undefined && Number.isSafeInteger(window) && window >= 65536
+    ? Math.min(maxGoalSummaryVisibleChars, Math.floor(window / goalSummaryWindowDivisor))
+    : standardSummaryVisibleChars;
+}
+
+/** Host-only headroom for an already complete, verified summary response.
+ * The request projection still enforces the real token and wire budgets. */
+export function goalSummaryRecoveryVisibleLimit(window?: number) {
+  return window !== undefined && Number.isSafeInteger(window) && window >= 65536
+    ? Math.min(maxGoalRecoverySummaryVisibleChars, Math.floor(window / goalSummaryRecoveryWindowDivisor))
+    : goalSummaryVisibleLimit(window);
+}
+
+/** An explicit window is authoritative for an unknown physical model. Known
+ * models also retain their native ceiling. Never enlarge a small window. */
+export function workingContextWindow(modelId = DEFAULT_AGENT_MODEL, configuredWindow?: number) {
+  const native = profiles[modelId]?.context;
+  const configured = positiveInteger(configuredWindow)
+    ? configuredWindow
+    : (native ?? modelDefaults(modelId).contextWindowTokens);
+  return Math.min(WORKING_CONTEXT_CAP_TOKENS, configured, native ?? configured);
+}
+
+/** Static output ceiling only. The SDK and final request guard must additionally
+ * count the actual input/current tools; neither may expand this working window. */
+export function workingOutputTokenBudget(
+  contextWindow?: number,
+  requested?: number,
+  modelId = DEFAULT_AGENT_MODEL,
+) {
+  const window = workingContextWindow(modelId, contextWindow);
+  const output = positiveInteger(requested) ? requested : modelDefaults(modelId).maxOutputTokens;
+  return Math.min(
+    outputTokenBudget(window, output, modelId),
+    Math.max(1, window - REQUEST_CONTEXT_RESERVE_TOKENS),
+    // This is a conservative limit of the selected wire parameter, independent
+    // of the model catalog's answer-only capability and configured ceiling.
+    modelProtocolProfile(modelId)?.maxCombinedOutputTokens ?? Infinity,
+  );
+}

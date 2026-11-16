@@ -1,0 +1,207 @@
+import { Type } from 'typebox';
+import { z } from 'zod';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { collaborationToolNames } from './collaboration-tools.ts';
+import { collaborationIntent } from './collaboration-policy.ts';
+import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
+
+/** Loading declarations never grants permissions; every call still rechecks current policy. */
+export function capabilityLoader(
+  pool: AgentTool[],
+  intent: string,
+  planning: boolean,
+  project: (tools: AgentTool[]) => AgentTool[] = (tools) => tools,
+  options: {
+    goal?: boolean;
+    engine?: string;
+    loadedGroups?: readonly string[];
+    onLoaded?: (groups: string[]) => void;
+  } = {},
+) {
+  const groups: Record<string, string[]> = {
+    code: ['search_project', 'inspect_module_links', 'read_game_version', 'search_web_guidance', 'read_web_guidance'],
+    progress: ['record_progress'],
+    project: ['write_file', 'edit_file', 'asset_inventory', 'prepare_frontend_engine'],
+    collaboration: collaborationToolNames,
+    perception: [
+      'list_references',
+      'analyze_reference',
+      'analyze_attachment',
+      'get_perception_result',
+      'evaluate_game_visuals',
+      'inspect_playtest_capture',
+      'inspect_reference_frame',
+      'export_reference_frame',
+      'export_reference_foreground',
+      'import_reference_frame',
+    ],
+    image: [
+      'generate_image',
+      'decompose_reference_image',
+      'inspect_game_asset_pixels',
+      'get_media_job',
+      'wait_media_job',
+      'import_generated_asset',
+      'prepare_game_asset',
+    ],
+    video: [
+      'generate_video',
+      'get_media_job',
+      'wait_media_job',
+      'import_generated_asset',
+      'prepare_game_asset',
+    ],
+    audio: ['generate_audio', 'get_media_job', 'wait_media_job', 'import_generated_asset', 'prepare_game_asset'],
+    game: [
+      'start_game_preview',
+      'list_game_previews',
+      'close_game_preview',
+      'list_game_asset_slots',
+      'edit_game_asset_slot',
+      'run_browser_playtest',
+      'run_godot_playtest',
+      'read_playtest_log',
+      'run_godot',
+      'read_engine_log',
+    ],
+  };
+  // The broad group remains a compatible explicit/legacy cross-engine load.
+  // Automatic game intent needs only the chosen engine's complete declarations.
+  // These are views of the same authorized tool objects, not weaker schemas.
+  groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
+  groups.browser = groups.game.filter(name =>
+    !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
+  const deferred = new Set(Object.values(groups).flat());
+  const loaded = new Set<string>();
+  // A preservation constraint such as "不写文件" is not a source-search request.
+  // Keep positive coding/read intent in the rest of the same instruction.
+  const sourceIntent = intent.replace(
+    /(?:不(?:要|再|用|需要|必)?|无需|禁止|别)(?:改写|修改|编辑|写入|写|改)(?:任何|原始|本地|项目的|这个|这些|现有|所有)?(?:文件|工程|项目|代码|源码)/g,
+    '',
+  );
+  const codeIntent =
+    /代码|源码|函数|模块|公开接口|类定义|游戏|工程|项目|文件|debug|\bcode\b|\bproject\b|\bsource\b|\bfunction\b|\bmodule\b|\bexports?\b|\bimports?\b/i.test(
+      sourceIntent,
+    );
+  if (!planning) {
+    for (const group of options.loadedGroups || [])
+      if (Object.hasOwn(groups, group)) loaded.add(group);
+    if (codeIntent) loaded.add('code');
+    if (
+      options.goal ||
+      /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(
+        intent,
+      )
+    )
+      loaded.add('progress');
+    if (
+      !/不写|不要写|只读|仅阅读|read.?only/i.test(intent) &&
+      /创建|实现|修复|修改|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
+        intent,
+      )
+    )
+      loaded.add('project');
+    if (collaborationIntent(intent, { ...options, planning })) loaded.add('collaboration');
+    if (
+      /图片|立绘|角色图|贴图|序列帧|图标|透明|角色.{0,8}(走|跑|待机|动画)|sprite|seedream/i.test(
+        intent,
+      ) ||
+      (/参考|复刻|还原|reference/i.test(intent) && /游戏|godot|game/i.test(intent))
+    )
+      loaded.add('image');
+    if (/生成.{0,24}视频|制作.{0,24}视频|视频生成|大招动画|过场|seedance|\bCG\b/i.test(intent))
+      loaded.add('video');
+    if (
+      pool.some((tool) => tool.name === 'generate_audio') &&
+      (/配乐|音效|BGM|soundtrack|sound effects?|seed-audio/i.test(intent) ||
+        (/复刻|还原|reference|replicat/i.test(intent) && /游戏|godot|game/i.test(intent)))
+    )
+      loaded.add('audio');
+    if (/游戏|godot|试玩|素材槽位|候选素材|切换.{0,12}素材|playtest|game/i.test(intent)) {
+      const nativeIntent = /\bgodot\b/i.test(intent);
+      const browserIntent = /浏览器|\bbrowser\b|\bhtml\b|\bcanvas\b|\bthree\.?js\b|\bweb\b/i.test(intent);
+      const nativeProject = options.engine?.toLowerCase() === 'godot';
+      const browserProject = isBrowserGameEngine(options.engine || '');
+      loaded.add(nativeIntent && browserIntent ? 'game'
+        : nativeIntent ? 'godot' : browserIntent ? 'browser'
+        : nativeProject ? 'godot' : browserProject ? 'browser' : 'game');
+    }
+    if (/参考|视觉|音频|录屏|评分|感知|序列帧|图标|透明|reference|perception/i.test(intent))
+      loaded.add('perception');
+    options.onLoaded?.([...loaded]);
+  }
+  const loader: AgentTool = {
+    name: 'load_capabilities',
+    label: '按需加载能力',
+    description:
+      'Next-turn authorized groups: code=search/links; project=writes/inventory; godot/browser=run/playtest/log/preview/slots; game=both; image/video/audio=media; perception=analysis; collaboration=Sub-Agents/leases/evidence; progress=private notes. No execution/grants.',
+    parameters: Type.Object({
+      groups: Type.Array(Type.Enum(Object.keys(groups)), {
+        minItems: 1,
+        maxItems: 4,
+      }),
+    }),
+    execute: async (_, args) => {
+      const input = z
+        .object({
+          groups: z
+            .array(
+              z.enum([
+                'project',
+                'game',
+                'godot',
+                'browser',
+                'image',
+                'video',
+                'audio',
+                'collaboration',
+                'perception',
+                'progress',
+                'code',
+              ]),
+            )
+            .min(1)
+            .max(4),
+        })
+        .strict()
+        .parse(args);
+      if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
+      for (const group of input.groups) loaded.add(group);
+      options.onLoaded?.([...loaded]);
+      const available = select().map((t) => t.name),
+        withheld = pool
+          .filter(
+            (t) =>
+              [...loaded].some((g) => groups[g].includes(t.name)) && !available.includes(t.name),
+          )
+          .map((t) => t.name);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              loaded: [...loaded],
+              available,
+              ...(withheld.length
+                ? {
+                    temporarilyWithheld: withheld,
+                    note: '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。',
+                  }
+                : {}),
+            }),
+          },
+        ],
+        details: {},
+      };
+    },
+  };
+  function select() {
+    const names = new Set([...loaded].flatMap((g) => groups[g]));
+    if (planning && codeIntent) for (const name of groups.code) names.add(name);
+    return project([
+      ...pool.filter((t) => !deferred.has(t.name) || names.has(t.name)),
+      ...(!planning ? [loader] : []),
+    ]);
+  }
+  return { select, loadedGroups: () => [...loaded] };
+}

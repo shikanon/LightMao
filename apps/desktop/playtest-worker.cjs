@@ -1,0 +1,1089 @@
+// Owned, ephemeral game renderer. No application preload, login state or server keys.
+const { app, BrowserWindow, session } = require('electron');
+const { createInterface } = require('node:readline');
+const { mkdirSync } = require('node:fs');
+const { isAbsolute, join } = require('node:path');
+const { randomUUID, createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { browserInputCommand } = require('./browser-input-command.cjs');
+const { PlaytestAudioRecorder } = require('./playtest-audio-recorder.cjs');
+const { PlaytestVideoRecorder } = require('./playtest-video-recorder.cjs');
+for (const key of Object.keys(process.env))
+  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete process.env[key];
+const profile = process.argv
+  .find((a) => a.startsWith('--lightmao-playtest-profile='))
+  ?.split('=')
+  .slice(1)
+  .join('=');
+if (!profile || !isAbsolute(profile)) throw Error('Playtest requires an owned profile');
+mkdirSync(profile, { recursive: true, mode: 0o700 });
+app.setPath('userData', profile);
+app.setName('LightMao Playtest');
+app.enableSandbox();
+let win,
+  audioRecorder,
+  videoRecorder,
+  prefix,
+  monitor = false,
+  requestedViewport,
+  lastObservationId,
+  motionDocumentId,
+  ready,
+  queue = Promise.resolve();
+const errors = [];
+const actionHistory = [];
+let commandIndex = 0;
+const world = 991;
+let requestStage = 'command-validation';
+const atStage = (stage) => { requestStage = stage; };
+const rpcFailure = (reason) => Object.assign(Error('Browser RPC rejected'), { browserReason: reason });
+async function readMotionSample() {
+  if (monitor || !win?.webContents.getURL().startsWith(prefix)) return;
+  try {
+    const sample = await win.webContents.executeJavaScript('globalThis.__lightmaoMotionSnapshot || null');
+    if (sample && Buffer.byteLength(JSON.stringify(sample)) <= 96 * 1024) return sample;
+  } catch {}
+}
+function installObserver() {
+  if (globalThis.__lightmaoObserved) return;
+  const documentIdentity = crypto.randomUUID(),
+    nodes = new Map(),
+    ids = new WeakMap(),
+    guardFailures = new WeakMap();
+  // Only errors created here carry guard provenance. DOM/page exceptions must
+  // never impersonate a guard by throwing an Error with a matching message.
+  const rejectGuard = (reason) => {
+    const error = Error('Observed action rejected');
+    guardFailures.set(error, reason);
+    throw error;
+  };
+  let serial = 0,
+    last,
+    publisherKind,
+    previousState,
+    stateChangedAt = performance.now(),
+    stateSamples = 0,
+    observerRafTicks = 0;
+  // These ticks describe renderer responsiveness, not the game's simulation clock.
+  const tick = () => {
+    observerRafTicks++;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  const namedKeys = new Set(['UP', 'DOWN', 'LEFT', 'RIGHT', 'SPACE', 'ENTER', 'ESCAPE', 'SHIFT']);
+  const supportedKey = (key) =>
+    typeof key === 'string' && ((key.length === 1 && /^[A-Z0-9]$/.test(key)) || namedKeys.has(key));
+  const nodeId = (e) => {
+    if (!ids.has(e)) {
+      const id = 'node-' + ++serial;
+      ids.set(e, id);
+      nodes.set(id, e);
+    }
+    return ids.get(e);
+  };
+  const visible = (e) => {
+    const r = e.getBoundingClientRect(),
+      s = getComputedStyle(e);
+    return (
+      (!e.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) &&
+      r.width > 0 &&
+      r.height > 0 &&
+      r.bottom > 0 &&
+      r.right > 0 &&
+      r.top < innerHeight &&
+      r.left < innerWidth &&
+      s.display !== 'none' &&
+      s.visibility !== 'hidden' &&
+      Number(s.opacity) !== 0
+    );
+  };
+  const label = (e) =>
+    (
+      e.getAttribute('aria-label') ||
+      e.getAttribute('title') ||
+      e.labels?.[0]?.textContent ||
+      e.placeholder ||
+      e.textContent ||
+      e.value ||
+      e.tagName
+    )
+      .trim()
+      .slice(0, 300);
+  const formSignature = () =>
+    JSON.stringify(
+      [...document.querySelectorAll('input,textarea,select')]
+        .slice(0, 100)
+        .map((e) => [nodeId(e), e.value, e.checked]),
+    );
+  const scriptPublisher = 'script[type="application/json"][data-lightmao-playtest]';
+  const canvasPublisher = 'canvas[data-lightmao-playtest]';
+  function readPlaytestPublisher(publisher, kind) {
+    if (!publisher?.isConnected) return;
+    const canvas = kind === 'canvas-attribute';
+    if (canvas && !visible(publisher)) return;
+    const text = canvas ? publisher.getAttribute('data-lightmao-playtest') : publisher.textContent;
+    if (!text || text.length > 24000) return;
+    try {
+      const data = JSON.parse(text);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      const { actions, ...flatState } = data;
+      const state = canvas && !Object.hasOwn(data, 'state') ? flatState : data.state;
+      const validState = state && typeof state === 'object' && !Array.isArray(state) &&
+        JSON.stringify(state).length <= 8000;
+      if (canvas && (!Array.isArray(actions) || !validState || !Object.keys(state).length ||
+          !boundedJson(state))) return;
+      return {
+        publisher, kind,
+        state: validState ? state : undefined,
+        actions: Array.isArray(actions) ? actions.slice(0, 24) : [],
+      };
+    } catch {}
+  }
+  function readPlaytestContract(allowCanvasFallback = true) {
+    const script = readPlaytestPublisher(document.querySelector(scriptPublisher), 'script-json');
+    if (publisherKind === 'script-json' ||
+        (!publisherKind && script && (script.actions.length || !allowCanvasFallback))) {
+      publisherKind = 'script-json';
+      return script;
+    }
+    const canvases = document.querySelectorAll(canvasPublisher);
+    const canvas = canvases.length === 1 && readPlaytestPublisher(canvases[0], 'canvas-attribute');
+    if (publisherKind === 'canvas-attribute') return canvas || undefined;
+    if (canvas) {
+      publisherKind = 'canvas-attribute';
+      return canvas;
+    }
+    return script;
+  }
+  function readGameState() {
+    return readPlaytestContract()?.state;
+  }
+  function boundedJson(value) {
+    let entries = 0;
+    function visit(item, depth) {
+      if (++entries > 256 || depth > 6) return false;
+      if (item === null || typeof item === 'boolean') return true;
+      if (typeof item === 'number') return Number.isFinite(item);
+      if (typeof item === 'string') return item.length <= 300;
+      if (Array.isArray(item)) return item.length <= 64 && item.every((v) => visit(v, depth + 1));
+      if (!item || typeof item !== 'object' || Object.getPrototypeOf(item) !== Object.prototype)
+        return false;
+      const pairs = Object.entries(item);
+      return (
+        pairs.length <= 64 &&
+        pairs.every(
+          ([key, value]) =>
+            key.length <= 80 &&
+            !['__proto__', 'prototype', 'constructor'].includes(key) &&
+            visit(value, depth + 1),
+        )
+      );
+    }
+    return visit(value, 0);
+  }
+  function runtimeDiagnostics(gameState, canvasContexts, actionRejections, misplacedPlaytestState, playtestPublisher) {
+    const findings = [],
+      now = performance.now(),
+      imageNodes = Array.prototype.slice.call(document.images, 0, 33),
+      canvasNodes = Array.prototype.slice.call(document.querySelectorAll('canvas'), 0, 9),
+      videoNodes = Array.prototype.slice.call(document.querySelectorAll('video'), 0, 9);
+    if (misplacedPlaytestState)
+      findings.push({
+        code: 'playtest-contract-misplaced',
+        severity: 'warning',
+        provenance: 'browser-direct-observation',
+        message: 'Canvas carries a playtest attribute but no input is registered. Publish live state and supported key actions together, or expose visible DOM controls.',
+      });
+    const size = (r) => ({
+      width: Math.max(0, Math.min(1e15, r.width)),
+      height: Math.max(0, Math.min(1e15, r.height)),
+    });
+    const images = imageNodes.slice(0, 32).map((e) => {
+      const rendered = size(e.getBoundingClientRect()),
+        parent = size(e.parentElement?.getBoundingClientRect() || { width: 0, height: 0 });
+      const overflowRatio =
+        parent.width > 0 && parent.height > 0
+          ? Math.round(
+              Math.max(rendered.width / parent.width, rendered.height / parent.height) * 1000,
+            ) / 1000
+          : undefined;
+      const image = {
+        node: nodeId(e),
+        source: '',
+        visible: visible(e),
+        complete: e.complete,
+        natural: { width: e.naturalWidth, height: e.naturalHeight },
+        rendered,
+        parent,
+        ...(overflowRatio !== undefined ? { overflowRatio } : {}),
+      };
+      try {
+        image.source = decodeURIComponent(
+          new URL(e.currentSrc || e.src, location.href).pathname.split('/').pop() || '',
+        ).slice(0, 160);
+      } catch {}
+      if (image.visible && overflowRatio > 2 && findings.length < 12)
+        findings.push({
+          code: 'image-overflow',
+          severity: 'warning',
+          provenance: 'browser-direct-observation',
+          node: image.node,
+          message: `Rendered image is ${overflowRatio}× its parent dimensions; compare the capture to distinguish clipping, intentional effects and layout overflow.`,
+        });
+      return image;
+    });
+    const canvases = canvasNodes.slice(0, 8).map((e, index) => {
+      // Calling getContext on an unknown canvas could permanently select the wrong backend.
+      const tracked = Array.isArray(canvasContexts)
+        ? canvasContexts.find((c) => c.index === index && c.id === e.id)
+        : undefined;
+      const contextKind = ['2d', 'webgl', 'webgl2', 'bitmaprenderer'].includes(tracked?.kind)
+        ? tracked.kind
+        : 'unknown';
+      const canvas = {
+        node: nodeId(e),
+        visible: visible(e),
+        buffer: { width: e.width, height: e.height },
+        rendered: size(e.getBoundingClientRect()),
+        contextKind,
+        sample: { status: 'unknown', reason: 'context-not-observed' },
+      };
+      if (!canvas.visible) canvas.sample.reason = 'not-visible';
+      else if (contextKind !== '2d')
+        canvas.sample.reason =
+          contextKind === 'unknown' ? 'context-not-observed' : 'non-2d-context';
+      else if (!e.width || !e.height) canvas.sample.reason = 'zero-buffer';
+      else {
+        try {
+          const sample = document.createElement('canvas');
+          sample.width = 32;
+          sample.height = 32;
+          const ctx = sample.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(e, 0, 0, 32, 32);
+          const pixels = ctx.getImageData(0, 0, 32, 32).data;
+          let alphaPixels = 0;
+          for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 0) alphaPixels++;
+          canvas.sample = { status: 'sampled', alphaPixels, samplePixels: 1024 };
+          if (!alphaPixels && findings.length < 12)
+            findings.push({
+              code: 'canvas-transparent-sample',
+              severity: 'info',
+              provenance: 'browser-direct-observation',
+              node: canvas.node,
+              message:
+                'Visible 2D canvas has no alpha in its 32×32 downsample. This is a point-in-time hint; inspect its intended role and capture before diagnosing a rendering bug.',
+            });
+        } catch {
+          canvas.sample = { status: 'unknown', reason: 'pixel-read-unavailable-or-tainted' };
+        }
+      }
+      return canvas;
+    });
+    const videos = videoNodes.slice(0, 8).map((e) => {
+      let decodedFrames, totalVideoFrames;
+      if (Number.isFinite(e.webkitDecodedFrameCount) && e.webkitDecodedFrameCount >= 0)
+        decodedFrames = e.webkitDecodedFrameCount;
+      try {
+        const n = e.getVideoPlaybackQuality?.().totalVideoFrames;
+        if (Number.isFinite(n) && n >= 0) totalVideoFrames = n;
+      } catch {}
+      return {
+        node: nodeId(e),
+        visible: visible(e),
+        currentTime: Number.isFinite(e.currentTime) ? Math.max(0, e.currentTime) : 0,
+        ...(Number.isFinite(e.duration) && e.duration >= 0 ? { duration: e.duration } : {}),
+        readyState: e.readyState,
+        paused: e.paused,
+        ended: e.ended,
+        ...(decodedFrames !== undefined ? { decodedFrames } : {}),
+        ...(totalVideoFrames !== undefined ? { totalVideoFrames } : {}),
+        ...(e.error
+          ? { error: { code: e.error.code, message: String(e.error.message || '').slice(0, 240) } }
+          : {}),
+      };
+    });
+    const gameDeclared = { provenance: 'game-declared-untrusted', status: 'missing' };
+    const probe = document.querySelector(
+      'script[type="application/json"][data-lightmao-diagnostics]',
+    );
+    if (probe) {
+      try {
+        if (probe.textContent.length > 12000) throw Error('JSON exceeds 12000 characters');
+        const data = JSON.parse(probe.textContent);
+        if (!data || typeof data !== 'object' || Array.isArray(data) || !boundedJson(data))
+          throw Error('JSON exceeds structural bounds');
+        gameDeclared.status = 'available';
+        gameDeclared.data = data;
+        // No game-specific function names or assumptions: IDs must reference actual declared entities.
+        if (Array.isArray(data.entities)) {
+          const entities = data.entities.filter(
+            (e) => e && typeof e === 'object' && ['string', 'number'].includes(typeof e.id),
+          );
+          const byId = new Map(entities.map((e) => [String(e.id), e]));
+          for (const entity of entities) {
+            const target = byId.get(String(entity.lastTarget));
+            if (
+              target &&
+              (target.alive === false || (typeof target.hp === 'number' && target.hp <= 0)) &&
+              findings.length < 12
+            )
+              findings.push({
+                code: 'declared-inactive-target',
+                severity: 'warning',
+                provenance: 'game-declared-untrusted',
+                message: `Declared entity ${String(entity.id).slice(0, 60)} lastTarget ${String(target.id).slice(0, 60)} is inactive. May be a historical target; compare samples and actual effects.`,
+              });
+          }
+        }
+      } catch (error) {
+        gameDeclared.status = 'invalid';
+        gameDeclared.reason = String(error.message || 'Invalid JSON').slice(0, 200);
+      }
+    }
+    if (actionRejections.count && findings.length < 12)
+      findings.push({
+        code: 'declared-action-rejected',
+        severity: 'warning',
+        provenance: 'browser-direct-observation',
+        message: `The observer ignored ${actionRejections.count} invalid or duplicate game action declarations. Use a unique ID (1–60 letters, digits, underscores, hyphens or colons), a nonempty label and a supported key.`,
+      });
+    const timing = {
+      pageTimeMs: Math.round(now),
+      observerRafTicks,
+      stateSampleCount: ++stateSamples,
+    };
+    if (gameState) {
+      const current = JSON.stringify(gameState);
+      if (previousState !== undefined) timing.stateChanged = current !== previousState;
+      if (previousState !== current) stateChangedAt = now;
+      previousState = current;
+      timing.stateUnchangedForMs = Math.max(0, Math.round(now - stateChangedAt));
+      if (timing.stateUnchangedForMs >= 3000 && findings.length < 12)
+        findings.push({
+          code: 'state-unchanged',
+          severity: 'info',
+          provenance: 'game-declared-untrusted',
+          message: `Playtest contract state has not changed for ${timing.stateUnchangedForMs} ms across observations. Static menus and incomplete probes are possible; verify progress using captures and inputs.`,
+        });
+    }
+    return {
+      version: 'browser-runtime-v1',
+      observedAt: new Date().toISOString(),
+      browser: {
+        provenance: 'browser-direct-observation',
+        images,
+        canvases,
+        videos,
+        timing,
+        ...(playtestPublisher ? { playtestPublisher } : {}),
+        ...(actionRejections.unsupportedKeys.length ? { unsupportedKeyActions: actionRejections.unsupportedKeys } : {}),
+        truncated: imageNodes.length > 32 || canvasNodes.length > 8 || videoNodes.length > 8,
+      },
+      gameDeclared,
+      findings,
+    };
+  }
+  function observe(canvasContexts) {
+    const actions = [];
+    for (const e of document.querySelectorAll(
+      'button,a[href],input,textarea,select,[role="button"],[role="tab"],[role="textbox"]',
+    )) {
+      if (actions.length >= 160) break;
+      if (!visible(e) || e.disabled || e.getAttribute('aria-disabled') === 'true') continue;
+      if (e.tagName === 'INPUT' && ['password', 'file', 'hidden'].includes(e.type)) continue;
+      const node = nodeId(e),
+        name = label(e);
+      if (e.tagName === 'SELECT') {
+        for (const option of e.options) {
+          if (actions.length >= 160) break;
+          if (!option.disabled)
+            actions.push({
+              id: node + ':select:' + actions.length,
+              operation: 'SELECT',
+              node,
+              label: name + ' → ' + option.label,
+              value: option.value,
+            });
+        }
+      } else if (
+        e.tagName === 'TEXTAREA' ||
+        (e.tagName === 'INPUT' &&
+          !['submit', 'button', 'checkbox', 'radio', 'range', 'color'].includes(e.type)) ||
+        e.getAttribute('role') === 'textbox'
+      )
+        actions.push({
+          id: node + ':fill',
+          operation: 'TYPE_TEXT',
+          node,
+          label: name,
+          value: String(e.value || '').slice(0, 1000),
+        });
+      else actions.push({ id: node + ':click', operation: 'CLICK', node, label: name });
+    }
+    const contract = readPlaytestContract(!actions.length);
+    const gameState = contract?.state;
+    const actionRejections = { count: 0, unsupportedKeys: [] };
+    for (const action of contract?.actions || []) {
+      const validId = typeof action?.id === 'string' && /^[\w:-]{1,60}$/.test(action.id);
+      if (
+        validId &&
+        typeof action.label === 'string' &&
+        action.label.trim() &&
+        supportedKey(action.key) &&
+        !actions.some((a) => a.id === 'game:' + action.id)
+      ) {
+        const holdMs = Number.isFinite(action.holdMs) ? action.holdMs : 120;
+        actions.push({
+          id: 'game:' + action.id,
+          operation: 'PRESS_KEY',
+          label: action.label.slice(0, 300),
+          key: action.key,
+          holdMs: Math.max(20, Math.min(500, Math.round(holdMs || 120))),
+        });
+      } else {
+        actionRejections.count++;
+        if (
+          validId &&
+          typeof action.key === 'string' &&
+          /^[A-Za-z0-9_-]{1,16}$/.test(action.key) &&
+          !supportedKey(action.key) &&
+          actionRejections.unsupportedKeys.length < 8
+        ) actionRejections.unsupportedKeys.push({ actionId: 'game:' + action.id, key: action.key });
+      }
+    }
+    const misplacedPlaytestState = !actions.length &&
+      (contract?.kind !== 'canvas-attribute' || actionRejections.count > 0) &&
+      !!document.querySelector(canvasPublisher);
+    if (scrollY > 0) actions.push({ id: 'scroll-up', operation: 'SCROLL_UP', label: '向上滚动' });
+    if (scrollY + innerHeight < document.documentElement.scrollHeight - 2)
+      actions.push({ id: 'scroll-down', operation: 'SCROLL_DOWN', label: '向下滚动' });
+    actions.push({ id: 'wait', operation: 'WAIT', label: '等待1秒后重新观察页面与游戏状态' });
+    last = {
+      id: crypto.randomUUID(),
+      documentIdentity,
+      forms: formSignature(),
+      url: location.href,
+      title: document.title,
+      text: (document.body?.innerText || '').slice(0, 16000),
+      actions,
+      gameState,
+      playtestPublisher: contract?.publisher,
+    };
+    return {
+      id: last.id,
+      url: last.url,
+      title: last.title,
+      text: last.text,
+      actions: last.actions,
+      gameState,
+      runtimeDiagnostics: runtimeDiagnostics(
+        gameState, canvasContexts, actionRejections, misplacedPlaytestState, contract?.kind,
+      ),
+    };
+  }
+  function prepare(id, actionId) {
+    if (
+      !last ||
+      last.id !== id ||
+      last.documentIdentity !== documentIdentity ||
+      last.url !== location.href ||
+      last.forms !== formSignature()
+    )
+      rejectGuard('stale-observation');
+    const action = last.actions.find((a) => a.id === actionId);
+    if (!action) rejectGuard('unobserved-action');
+    if (action.operation === 'PRESS_KEY') {
+      const contract = readPlaytestContract();
+      if (
+        !contract ||
+        contract.publisher !== last.playtestPublisher ||
+        !contract.actions.some(
+          (a) => typeof a?.id === 'string' && 'game:' + a.id === action.id && a.key === action.key &&
+            Math.max(20, Math.min(500, Math.round((Number.isFinite(a.holdMs) ? a.holdMs : 120) || 120))) === action.holdMs,
+        )
+      )
+        rejectGuard('stale-game-action');
+      return action;
+    }
+    if (!action.node) return action;
+    const e = nodes.get(action.node);
+    if (!e?.isConnected || !visible(e) || e.disabled) rejectGuard('stale-target');
+    const r = e.getBoundingClientRect(),
+      x = Math.max(1, Math.min(innerWidth - 1, r.left + r.width / 2)),
+      y = Math.max(1, Math.min(innerHeight - 1, r.top + r.height / 2));
+    const top = document.elementFromPoint(x, y);
+    if (top !== e && !e.contains(top)) rejectGuard('occluded-target');
+    if (action.operation === 'CLICK' && label(e) !== action.label)
+      rejectGuard('stale-target-label');
+    if (
+      action.operation === 'SELECT' &&
+      ![...e.options].some((o) => !o.disabled && o.value === action.value)
+    )
+      rejectGuard('stale-option');
+    return { ...action, x, y };
+  }
+  function focus(node) {
+    const e = nodes.get(node);
+    if (!e?.isConnected) rejectGuard('stale-target');
+    e.focus();
+  }
+  function select(node, value) {
+    const e = nodes.get(node);
+    if (!e?.isConnected || e.tagName !== 'SELECT') rejectGuard('stale-target');
+    e.value = value;
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  globalThis.__lightmaoObserved = {
+    observe, prepare, focus, select, readGameState,
+    failureReason: (error) => guardFailures.get(error) || 'observer-exception',
+  };
+}
+async function evaluate(expression, stage) {
+  atStage(stage);
+  if (!win || win.isDestroyed()) throw rpcFailure('window-closed');
+  if (!win.webContents.getURL().startsWith(prefix))
+    throw rpcFailure('navigation-outside-preview');
+  let result;
+  try {
+    result = await win.webContents.executeJavaScriptInIsolatedWorld(world, [{
+      code: '(async()=>{try{return {ok:true,value:await (' + expression +
+        ')}}catch(error){return {ok:false,reason:globalThis.__lightmaoObserved?.failureReason(error)||"observer-exception"}}})()',
+    }]);
+  } catch {
+    throw rpcFailure('renderer-evaluation-failed');
+  }
+  if (!result?.ok) {
+    const reasons = ['stale-observation', 'unobserved-action', 'stale-game-action',
+      'stale-target', 'occluded-target', 'stale-target-label', 'stale-option'];
+    throw rpcFailure(reasons.includes(result?.reason) ? result.reason : 'observer-exception');
+  }
+  return result.value;
+}
+async function capturePage() {
+  atStage('capture-page');
+  try {
+    return await win.webContents.capturePage();
+  } catch {
+    throw rpcFailure('capture-failed');
+  }
+}
+async function viewportReceipt(png, before) {
+  // Fixed isolated-world/host readback. Neither the game nor the model supplies this code.
+  const actual = await evaluate('({innerWidth,innerHeight,devicePixelRatio})', 'viewport-readback');
+  const contentBounds = win.getContentBounds(),
+    windowBounds = win.getBounds();
+  if (
+    !Number.isInteger(actual.innerWidth) ||
+    !Number.isInteger(actual.innerHeight) ||
+    actual.innerWidth <= 0 ||
+    actual.innerHeight <= 0 ||
+    !Number.isFinite(actual.devicePixelRatio) ||
+    actual.devicePixelRatio <= 0
+  )
+    throw Error('VIEWPORT_MEASUREMENT_UNAVAILABLE');
+  const receipt = {
+    version: 'playtest-viewport-v1',
+    sizing: monitor ? 'outer-window' : 'content-viewport',
+    requestedViewport,
+    contentBounds,
+    windowBounds,
+    ...actual,
+    viewportMatchesRequest:
+      actual.innerWidth === requestedViewport.width &&
+      actual.innerHeight === requestedViewport.height &&
+      contentBounds.width === requestedViewport.width &&
+      contentBounds.height === requestedViewport.height,
+    observedAt: new Date().toISOString(),
+  };
+  if (png) {
+    if (
+      png.length < 24 ||
+      !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    )
+      throw Error('CAPTURE_DIMENSIONS_UNAVAILABLE');
+    // Inspect the actual encoded bytes, not NativeImage's potentially DIP-sized representation.
+    const width = png.readUInt32BE(16),
+      height = png.readUInt32BE(20),
+      expectedWidth = Math.round(actual.innerWidth * actual.devicePixelRatio),
+      expectedHeight = Math.round(actual.innerHeight * actual.devicePixelRatio),
+      viewportStable =
+        !!before &&
+        before.innerWidth === actual.innerWidth &&
+        before.innerHeight === actual.innerHeight &&
+        before.devicePixelRatio === actual.devicePixelRatio &&
+        before.contentBounds.width === contentBounds.width &&
+        before.contentBounds.height === contentBounds.height;
+    receipt.capture = {
+      width,
+      height,
+      expectedWidth,
+      expectedHeight,
+      viewportStable,
+      matchesViewport:
+        viewportStable &&
+        Math.abs(width - expectedWidth) <= 1 &&
+        Math.abs(height - expectedHeight) <= 1,
+    };
+  }
+  return receipt;
+}
+function requireGameViewport(receipt) {
+  if (
+    !monitor &&
+    (!receipt.viewportMatchesRequest || (receipt.capture && !receipt.capture.matchesViewport))
+  )
+    throw Object.assign(
+      Error(
+        'VIEWPORT_SIZE_MISMATCH requested=' +
+          receipt.requestedViewport.width +
+          'x' +
+          receipt.requestedViewport.height +
+          ' actual=' +
+          receipt.innerWidth +
+          'x' +
+          receipt.innerHeight +
+          (receipt.capture
+            ? ' capture=' + receipt.capture.width + 'x' + receipt.capture.height
+            : ''),
+      ),
+      { viewportReceipt: receipt },
+    );
+}
+async function observe() {
+  const viewport = await viewportReceipt();
+  requireGameViewport(viewport);
+  await evaluate('(' + installObserver.toString() + ')()', 'observer-install');
+  let contexts = [];
+  if (!monitor && win?.webContents.getURL().startsWith(prefix)) {
+    try {
+      // Fixed readback only; page/model input is never interpolated as executable code.
+      contexts = await win.webContents.executeJavaScript(`(() => {
+        const snapshot = globalThis.__lightmaoCanvasContextSnapshot;
+        return Array.isArray(snapshot) ? snapshot.slice(0, 8).filter(c => c &&
+          Number.isInteger(c.index) && c.index >= 0 && c.index < 8 &&
+          typeof c.id === 'string' && c.id.length <= 160 &&
+          ['2d','webgl','webgl2','bitmaprenderer','unknown'].includes(c.kind)) : [];
+      })()`);
+    } catch {}
+  }
+  const observation = await evaluate(
+    'globalThis.__lightmaoObserved.observe(' + JSON.stringify(contexts) + ')',
+    'observer-observe',
+  );
+  lastObservationId = observation.id;
+  return {
+    ...observation,
+    runtimeDiagnostics: { ...observation.runtimeDiagnostics, viewportReceipt: viewport },
+    recentActions: actionHistory.slice(-10),
+  };
+}
+async function handle(input) {
+  if (input.op === 'init') {
+    atStage('initialization');
+    if (win) throw Error('Already initialized');
+    const url = new URL(input.url);
+    monitor = input.monitor === true;
+    if (
+      monitor
+        ? !['http:', 'https:'].includes(url.protocol) || url.username || url.password
+        : url.protocol !== 'http:' ||
+          url.hostname !== '127.0.0.1' ||
+          !/^\/[a-f0-9]{48}\//.test(url.pathname)
+    )
+      throw Error('Only owned loopback preview allowed');
+    prefix = monitor
+      ? url.origin + '/'
+      : url.origin + url.pathname.slice(0, url.pathname.indexOf('/', 1) + 1);
+    await app.whenReady();
+    requestedViewport = {
+      width: input.viewport?.width ?? 1040,
+      height: input.viewport?.height ?? 760,
+    };
+    if (
+      !monitor &&
+      Object.values(requestedViewport).some(
+        (value) => !Number.isInteger(value) || value < 240 || value > 1920,
+      )
+    )
+      throw Error('Invalid game viewport: integer dimensions must be 240..1920');
+    if (monitor)
+      requestedViewport = {
+        width: Math.max(240, Math.min(1920, Number(requestedViewport.width) || 1040)),
+        height: Math.max(240, Math.min(1920, Number(requestedViewport.height) || 760)),
+      };
+    const partition = session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
+    partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
+    partition.setPermissionCheckHandler(() => false);
+    partition.webRequest.onBeforeRequest((details, callback) =>
+      callback({
+        cancel:
+          !details.url.startsWith(prefix) &&
+          !details.url.startsWith('data:') &&
+          !details.url.startsWith('blob:') &&
+          details.url !== 'about:blank',
+      }),
+    );
+    if (!monitor && input.resourceScope !== undefined) {
+      if (typeof input.resourceScope !== 'string' || !/^[a-f0-9]{48}$/.test(input.resourceScope))
+        throw Error('Invalid playtest resource scope');
+      const header = 'x-lightmao-playtest-resource-scope';
+      partition.webRequest.onBeforeSendHeaders((details, callback) => {
+        const requestHeaders = details.requestHeaders;
+        if (details.method === 'GET' && details.url.startsWith(prefix)) {
+          for (const name of Object.keys(requestHeaders))
+            if (name.toLowerCase() === header) delete requestHeaders[name];
+          requestHeaders[header] = input.resourceScope;
+        }
+        callback({ requestHeaders });
+      });
+    }
+    let motionArgument;
+    if (input.motionPaths !== undefined) {
+      const paths = input.motionPaths;
+      if (monitor || !Array.isArray(paths) || !paths.length || paths.length > 256 ||
+          paths.some((path) => typeof path !== 'string' || path.length > 400 ||
+            /[\\?#\u0000-\u001f\u007f]/u.test(path) ||
+            !path.split('/').every((part) => part && !part.startsWith('.'))) ||
+          new Set(paths).size !== paths.length)
+        throw Error('Invalid playtest motion paths');
+      const encoded = encodeURIComponent(JSON.stringify(paths));
+      if (encoded.length > 64 * 1024) throw Error('Playtest motion paths exceed transport budget');
+      motionArgument = '--lightmao-motion-paths=' + encoded;
+    }
+    win = new BrowserWindow({
+      ...requestedViewport,
+      // Games require the full requested CSS viewport, including tall mobile layouts.
+      // Registered monitor windows retain their existing outer-window sizing semantics.
+      ...(!monitor ? { useContentSize: true, enableLargerThanScreen: true } : {}),
+      show: !!input.visible,
+      title: 'LightMao · 游戏试玩',
+      webPreferences: {
+        session: partition,
+        ...(!monitor ? { preload: join(__dirname, 'playtest-observer-preload.cjs') } : {}),
+        ...(motionArgument ? { additionalArguments: [motionArgument] } : {}),
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        backgroundThrottling: false,
+      },
+    });
+    win.setMenu(null);
+    // A closed owned renderer cannot confirm an in-flight input. Exit the worker so the
+    // fixed RPC rejects immediately instead of waiting for its generic request timeout.
+    win.on('closed', () => app.quit());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.setAudioMuted(true);
+    win.webContents.on('will-prevent-unload', (event) => event.preventDefault());
+    win.webContents.on('will-navigate', (e, target) => {
+      if (!target.startsWith(prefix)) e.preventDefault();
+    });
+    win.webContents.on('console-message', (_e, details, ...old) => {
+      const entry =
+        typeof details === 'object'
+          ? details
+          : { level: details, message: old[0], lineNumber: old[1], sourceId: old[2] };
+      if (errors.length < 100 && (entry.level === 'error' || entry.level === 3))
+        errors.push(
+          (
+            String(entry.message) +
+            (entry.sourceId
+              ? ' at ' +
+                String(entry.sourceId).replace(prefix, '').slice(0, 300) +
+                ':' +
+                (entry.lineNumber || 0)
+              : '')
+          ).slice(0, 1000),
+        );
+    });
+    atStage('preview-load');
+    try {
+      await win.loadURL(input.url, {
+        extraHeaders: 'Cache-Control: no-cache, no-store\nPragma: no-cache',
+      });
+    } catch {
+      throw rpcFailure('preview-load-failed');
+    }
+    if (motionArgument) motionDocumentId = (await readMotionSample())?.documentId;
+    if (monitor) await new Promise((done) => setTimeout(done, 150));
+    ready = true;
+    return {
+      pid: process.pid,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      observation: await observe(),
+    };
+  }
+  if (!ready) throw Error('Playtest not initialized');
+  if (input.op === 'audio_start') {
+    atStage('audio-capture');
+    if (monitor) return { status: 'unavailable', reason: 'AUDIO_SOURCE_UNAVAILABLE' };
+    audioRecorder ||= new PlaytestAudioRecorder(win, prefix);
+    return audioRecorder.start({ maxSeconds: input.maxSeconds, maxBytes: input.maxBytes });
+  }
+  if (input.op === 'audio_finish') {
+    atStage('audio-capture');
+    return audioRecorder?.finish() || { status: 'unavailable', reason: 'AUDIO_NOT_STARTED' };
+  }
+  if (input.op === 'video_start') {
+    atStage('video-capture');
+    if (monitor) return { status: 'unavailable', reason: 'VIDEO_SOURCE_UNAVAILABLE' };
+    videoRecorder ||= new PlaytestVideoRecorder(win, prefix);
+    return videoRecorder.start({ maxSeconds: input.maxSeconds, maxBytes: input.maxBytes, fps: input.fps,
+      includeAudio: input.includeAudio });
+  }
+  if (input.op === 'video_finish') {
+    atStage('video-capture');
+    return videoRecorder?.finish() || { status: 'unavailable', reason: 'VIDEO_NOT_STARTED' };
+  }
+  if (input.op === 'observe') return observe();
+  if (input.op === 'motion_sample') {
+    atStage('motion-sample');
+    const sample = await readMotionSample();
+    return motionDocumentId && sample?.documentId === motionDocumentId ? sample : null;
+  }
+  if (input.op === 'diagnostics') {
+    atStage('diagnostics');
+    return { errors: errors.slice() };
+  }
+  if (input.op === 'act') {
+    if (monitor) throw Error('Monitor is read-only');
+    const action = await evaluate(
+      'globalThis.__lightmaoObserved.prepare(' +
+        JSON.stringify(input.observationId) +
+        ',' +
+        JSON.stringify(input.actionId) +
+        ')',
+      'action-prepare',
+    );
+    const beforeGameState = await evaluate('globalThis.__lightmaoObserved.readGameState()', 'action-state'),
+      command = browserInputCommand(action, input.text);
+    if (input.expectedCommand !== undefined && !isDeepStrictEqual(command, input.expectedCommand))
+      throw rpcFailure('browser-replay-command-mismatch');
+    const startedAt = Date.now(), startedMonotonicNs = process.hrtime.bigint().toString();
+    input._acted = true;
+    atStage('action-dispatch');
+    if (action.operation === 'CLICK') {
+      win.webContents.sendInputEvent({
+        type: 'mouseDown',
+        x: command.x,
+        y: command.y,
+        button: 'left',
+        clickCount: 1,
+      });
+      win.webContents.sendInputEvent({
+        type: 'mouseUp',
+        x: command.x,
+        y: command.y,
+        button: 'left',
+        clickCount: 1,
+      });
+    } else if (action.operation === 'TYPE_TEXT') {
+      await evaluate('globalThis.__lightmaoObserved.focus(' + JSON.stringify(action.node) + ')', 'action-focus');
+      atStage('action-dispatch');
+      win.webContents.selectAll();
+      win.webContents.insertText(command.text);
+    } else if (action.operation === 'SELECT')
+      await evaluate(
+        'globalThis.__lightmaoObserved.select(' +
+          JSON.stringify(action.node) +
+          ',' +
+          JSON.stringify(command.value) +
+          ')',
+        'action-select',
+      );
+    else if (action.operation === 'PRESS_KEY') {
+      const key = command.key;
+      win.webContents.focus();
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
+      await new Promise((done) => setTimeout(done, command.holdMs));
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
+    } else if (action.operation === 'SCROLL_DOWN' || action.operation === 'SCROLL_UP')
+      win.webContents.sendInputEvent({
+        type: 'mouseWheel',
+        x: command.x,
+        y: command.y,
+        deltaY: command.deltaY,
+        deltaX: command.deltaX,
+        canScroll: true,
+      });
+    else if (action.operation === 'WAIT') await new Promise((done) => setTimeout(done, command.waitMs));
+    else throw Error('Unsupported observed action');
+    await evaluate(
+      'new Promise(resolve=>{let n=0;const end=()=>{if(++n>=2)resolve();else requestAnimationFrame(end)};requestAnimationFrame(end);setTimeout(resolve,80)})',
+      'action-settle',
+    );
+    const observation = await observe(),
+      afterGameState = observation.gameState,
+      changedKeys =
+        beforeGameState && afterGameState
+          ? [...new Set([...Object.keys(beforeGameState), ...Object.keys(afterGameState)])]
+              .filter(
+                (key) =>
+                  key.length <= 160 &&
+                  JSON.stringify(beforeGameState[key]) !== JSON.stringify(afterGameState[key]),
+              )
+              .slice(0, 80)
+          : [];
+    actionHistory.push({
+      actionId: action.id,
+      operation: action.operation,
+      label: action.label,
+      observationId: input.observationId,
+      afterObservationId: observation.id,
+      at: new Date(startedAt).toISOString(),
+      elapsedMs: Date.now() - startedAt,
+      ...(beforeGameState ? { beforeGameState } : {}),
+      ...(afterGameState ? { afterGameState } : {}),
+      changedKeys,
+    });
+    if (actionHistory.length > 10) actionHistory.shift();
+    return {
+      observation: { ...observation, recentActions: actionHistory.slice() },
+      executed: action.operation,
+      receipt: {
+        protocol: 'browser-input-receipt-v1', provenance: 'host-browser-rpc',
+        commandIndex: ++commandIndex, rpcCommandId: input.id, sourceWebContentsId: win.webContents.id,
+        observationId: input.observationId, afterObservationId: observation.id, command,
+        startedAt: new Date(startedAt).toISOString(), endedAt: new Date().toISOString(),
+        startedMonotonicNs, endedMonotonicNs: process.hrtime.bigint().toString(),
+      },
+    };
+  }
+  if (input.op === 'screenshot') {
+    if (input.observationId !== undefined && input.observationId !== lastObservationId)
+      throw rpcFailure('stale-observation');
+    const hostCaptureStartedAt = new Date().toISOString();
+    const readRendering = async () => {
+      if (monitor || !win.webContents.getURL().startsWith(prefix)) return;
+      try {
+        const sample = await win.webContents.executeJavaScript(
+          'globalThis.__lightmaoRenderingSnapshot || null',
+        );
+        if (sample && Buffer.byteLength(JSON.stringify(sample)) <= 96 * 1024) return sample;
+      } catch {}
+    };
+    const before = await viewportReceipt();
+    requireGameViewport(before);
+    const renderingBefore = await readRendering();
+    const capture = await capturePage();
+    const png = capture.toPNG(),
+      viewport = await viewportReceipt(png, before);
+    requireGameViewport(viewport);
+    const thumbnail = capture.resize({ width: 480 }).toJPEG(75),
+      renderingAfter = await readRendering(),
+      hostCaptureEndedAt = new Date().toISOString();
+    const rendering =
+      renderingBefore && renderingAfter && renderingBefore.documentId === renderingAfter.documentId
+        ? {
+            status: 'available',
+            // Busy games can overwrite the entire draw ring during capturePage.
+            // Use the pre-capture sample, with the later read as a document check.
+            sample: renderingBefore,
+            hostCaptureStartedAt,
+            hostCaptureEndedAt,
+            pageTimeBeforeCapture: renderingBefore.pageTimeMs,
+            callsBeforeCapture: renderingBefore.totalCalls,
+            pngSha256: createHash('sha256').update(png).digest('hex'),
+            thumbnailSha256: createHash('sha256').update(thumbnail).digest('hex'),
+            observationId: lastObservationId,
+            sourceWebContentsId: win.webContents.id,
+          }
+        : { status: 'unavailable', reason: 'RENDERING_OBSERVER_UNAVAILABLE' };
+    return {
+      base64: png.toString('base64'),
+      thumbnail: thumbnail.toString('base64'),
+      errors,
+      viewportReceipt: viewport,
+      rendering,
+    };
+  }
+  if (input.op === 'monitor_screenshot') {
+    if (!monitor) throw Error('Not a registered monitor capture');
+    const before = await viewportReceipt();
+    const captured = await capturePage();
+    const png = captured.toPNG();
+    return {
+      base64: png.toString('base64'),
+      thumbnail: captured.resize({ width: 1000 }).toJPEG(65).toString('base64'),
+      errors,
+      url: win.webContents.getURL(),
+      viewportReceipt: await viewportReceipt(png, before),
+    };
+  }
+  if (input.op === 'close') {
+    atStage('close');
+    audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
+    videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
+    win.destroy();
+    app.quit();
+    return { closed: true };
+  }
+  throw rpcFailure('unsupported-command');
+}
+const lines = createInterface({ input: process.stdin });
+lines.on('line', (line) => {
+  if (line.length > 100000) return;
+  let input;
+  try {
+    input = JSON.parse(line);
+  } catch {
+    return;
+  }
+  queue = queue.then(async () => {
+    // RPC arguments cannot declare that an input was dispatched.
+    delete input._acted;
+    atStage('command-validation');
+    try {
+      const result = await handle(input);
+      process.stdout.write(JSON.stringify({ id: input.id, ok: true, result }) + '\n');
+    } catch (error) {
+      const viewportFailure = /^(VIEWPORT_|CAPTURE_DIMENSIONS_UNAVAILABLE)/.test(
+        error?.message || '',
+      );
+      const operation = ['init', 'observe', 'act', 'screenshot', 'diagnostics', 'motion_sample',
+        'audio_start', 'audio_finish', 'video_start', 'video_finish', 'monitor_screenshot', 'close']
+        .includes(input.op) ? input.op : 'unsupported';
+      const reason = error.browserReason ||
+        (error.message === 'VIEWPORT_MEASUREMENT_UNAVAILABLE' ? 'viewport-measurement-unavailable' :
+          error.message === 'CAPTURE_DIMENSIONS_UNAVAILABLE' ? 'capture-dimensions-unavailable' :
+            error.message?.startsWith('VIEWPORT_SIZE_MISMATCH') ? 'viewport-size-mismatch' :
+              'host-operation-failed');
+      const outcome = input._acted ? 'unknown' : 'not_executed';
+      process.stdout.write(
+        JSON.stringify({
+          id: input.id,
+          ok: false,
+          outcome,
+          browserFailure: {
+            protocol: 'browser-rpc-failure-v1', provenance: 'host-browser-rpc',
+            boundary: 'worker', commandId: input.id, operation, stage: requestStage,
+            reason, outcome, observedAt: new Date().toISOString(), acceptance: false,
+            ...(win && !win.isDestroyed() ? { sourceWebContentsId: win.webContents.id } : {}),
+            ...(lastObservationId ? { lastObservationId } : {}),
+          },
+          error: viewportFailure
+            ? error.message
+            : '观察已过期、目标被遮挡或动作未获支持；未绕过执行校验。',
+          ...(viewportFailure && error.viewportReceipt
+            ? { viewportReceipt: error.viewportReceipt }
+            : {}),
+        }) + '\n',
+      );
+    }
+  });
+});
+lines.on('close', () => {
+  void queue.finally(() => {
+    audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
+    videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
+    app.quit();
+  });
+});
+app.on('before-quit', () => {
+  audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
+  videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
+});
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => app.quit());

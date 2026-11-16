@@ -1,0 +1,24 @@
+---
+name: game-player-testing
+description: "以玩家操作验证浏览器或Godot游戏的核心循环、状态变化、画面和手感，保存同次运行的输入轨迹与截图。"
+---
+
+# 游戏实际试玩
+使用当前已集成源码和真实启动入口。先读该任务的玩家目标、输入方式与观测协议，将验收项映射到实际输入前后状态和关键帧；无需为每项重复启动相同版本。使用run_browser_playtest或run_godot_playtest与方舟System One选择真实观察到的动作，不通过直接改变量、模型脚本或伪造节点来通关。
+Godot首次实际输入与声明式停点通过后，用read_playtest_log({jobId,view:"recipe"})读取封存的原生输入配方。修改后先用inspect_godot_integration读取当前完整源码SHA，再以run_godot_playtest({replayOf:原试玩ID,expectedSourceSha256:当前SHA})沿用原按键、持续帧、60帧等待、断言、停点和视口。只可另设maxDurationSeconds；复验不调用新决策模型。动作ID对应的物理键/帧数变化、提前停点或流程耗尽会保留失败，不能通过补等待、改断言或换键掩盖回归。原流程可作同动作输入基线；新的状态、画面、连续动作和全部音轨仍需独立验收，配方本身不表示保真。
+浏览器复测已知操作时用actionRules和显式stopWhen。每条规则从实际试玩或源码回读取actionId与when字段，按顺序匹配当前状态并执行观察到的按键或点击。规则状态未变化时等下一次观察。按真实玩家路径覆盖必要选择，避免为了适配试玩放松玩法门槛。阶段实验把“进入阶段且前置计数达标”写入stopWhen，完整循环用真实结算作为停点并用ever断言核对关键过程。未知界面仍交给System One探索。
+收到startRuleGap或stageRuleGap时，先按同次运行的实际动作和状态补齐试玩规则，再用同源码复验。局中缺口记录实际阶段编号、旧规则值和已确认输入。已知界面会自动进入下一条规则时显式使用waitForInitialRule或waitForStageRule。
+覆盖核心阶段、关键选择的实际效果、失败/重开和需要保存恢复的状态。若有技能构筑，核对选择累计、切阶段后保留、战斗内新增选择确实改变Build并继续战斗；其他品类按自身规则验收。断言来自任务要求，不能只验证一个计数器就声称整款游戏通过。
+独立读取实际运行证据，不沿用子Agent的通过结论。保留同sourceSHA、阶段/构筑、输入序列、观测状态、断言实值、截图ID/SHA和时间，核对预期资源是否真的显示、动作是否随合法输入发生。游戏声明字段是辅助数据；观测与截图可能不在同一瞬间，相位冲突先核对采样。动画需相邻帧/录屏验证时序和身体root，不能以单帧、静态文件SHA或动画计数器证明动作流畅。
+可看图的模型用inspect_playtest_capture({playtestId,captureKind:"pixels",captureId})直看已封存实景；captureId省略或final为最终图，capture-N、stop、target:<id>精确选帧，缺失不回退。参考帧先导出后analyze_attachment({assetId,view:"pixels"})读取。仅两张有界JPEG及来源SHA，旧图原参复读；当前文本模型用默认独立视觉观察。直看不提交感知/生成，不证明连续动作、声音或验收。
+连续动作对照用run_browser_playtest的videoSample:{seconds:30,when:[{field:"phase",op:"truthy"}]}记录已观测阶段的最终合成画面；按任务需要缩短seconds或选已确认阶段，最多3段原生录像。videoCapture.samples保存每段WebM、原生来源、宿主时钟和全部实际解码PTS；实际起止、帧间空隙和是否缺段从清单回读，配置30fps或30秒不代表无掉帧或精确覆盖。先依实际录像安排输入及停点，缺失动作保持未验证。
+浏览器同次音画核对用videoSample.includeAudio:true，when选择阶段，勿混用独立采音参数。同一WebM保留音画与原PTS；用captureKind:audiovisual及timelineView:video/audio分页核对原时序/模型采样，再分别video/audio审阅。参数细节见工具描述。间隙、重叠和事件语义同步保持未验证，同容器不证明保真。
+Godot连续输出用run_godot_playtest({visible:true,viewport:{width,height},...})在隔离副本录制MovieWriter原始AVI画面与混音。nativeMedia保存全部帧PTS、原始PCM及父谱系，模型音轨独立转换24kHz mono；videoClipId:"native-video"加videoWindow看至多12秒画面，audioClipId加audioWindow听声音。新可见驱动在完成绘制后观察，captures/nativeCaptureReceipt保留对应原AVI的JPEG及帧身份；captureTargets用最多六组即时all条件保留阶段，不能用正数afterMs或beforeActionId。用stop/target:<id>读取已封存实景，缺失不回退final；evaluate_game_visuals用stagePairs或pairs与同阶段原片对照。旧驱动和headless没有该过程像素证据。默认1280×720、至多1920×1080，原工程字节不变。失败/取消/截断保留部分或不可用，不退回截图。固定60fps引擎时间不证明实时性能或墙钟同步；实际像素/声音须独立对照。
+理解已封存的连续画面时，用inspect_playtest_capture的captureKind:"video"、videoClipId和videoWindow:{startSeconds,durationSeconds,fps:5}选原始PTS上的至多12秒窗口；referenceVideo:{referenceId,window}选同角色、阶段及动作的原片窗口。原片单独观察用analyze_reference的purpose:"vision"及videoWindow。两片各自保存原时间偏移、实际持续时长和逐帧传输谱系，不能假定同步；模型最多5fps抽帧，未采样瞬间仍未知。用原jobId读取结果，原请求未知时只核对原回执；窗口变更不能绕过未知操作。视频观察只给有界动作证据，独立音轨仍需听觉对照，两个捕获时钟不能单独证明音画同步或整局保真。
+浏览器整局试玩时，用captureTargets按已观测到的字段保留要对照的场景，例如同波次且技能面板已关闭的战斗画面。用target:<id>读实际像素，再在evaluate_game_visuals的pairs中与原片同波次、同遮挡状态的帧配对。若画面显示不同阶段，分别记录并重新取样。
+听觉验收需要实际可听采样及音频理解；AudioContext running、声音触发计数或原参考有BGM都不能证明当前游戏正确发声。要核对战斗或其他后续阶段的声音时，在run_browser_playtest用audioSampleWhen匹配已观测的玩法字段，停点安排在需要的声音之后。先看实录每段起止阶段和时间，再用inspect_playtest_capture的audioClipId和referenceAudio选同一阶段的两段音轨，引用各自可辨声音。缺少对应阶段或采样能力时交接所需观测，保持未知。
+需要确认声音保真时，在该实际音轨对照中显式传audioReview:"fidelity"。独立音频模型逐项比较music/effects/speech/mix/timing，两段完整采样有差异则修复，不能确认则保留uncertain；用原jobId查询，不把普通观察升级为品质结论。faithful只覆盖提交的两个窗口，全片未采样的阶段、事件或间隔仍须补齐；素材生成、有声或这一个结论都不能代替完整游戏验收。
+完整录音复刻先用list_references({view:"audio_timeline",referenceId})取得全部实际采样与建议窗口；duration和请求范围不证明覆盖。同源码真实试玩逐段对齐，至多12秒/片；用view:"audio_fidelity"核对missingIntervals、sampleRate和原jobId，offset/limit分页。差异/uncertain修复后复验。全部通过才把audioAssessmentRef作complete_goal的audio-assessment；宿主两处完成边界重核原片、实际捕获、源码、用户修订及原任务，只GET不重发。片段覆盖不证明整局连续动作或事件顺序；子任务交接缺口和jobId。
+原PTS断续时，用list_references({view:"audio_timeline",referenceId,timelineView:"segments"})按nextOffset取selections。复制selection到analyze_reference.audioWindow或inspect_playtest_capture.referenceAudio.window。native绑定回执SHA、原采样PTS端点与帧序firstSample，可短于0.1秒；不扩张/补静音/删重叠。audio_fidelity.frameOrderCoverage须覆盖全部原帧序/父PCM，PTS并集不代替漏听帧；间隙和音画同步仍未知。
+连续实际录音用audioSampleWhen:[{field:"phase",op:"truthy"}]跨阶段采集至多30秒，事件后才停。同一audioClipId加audioWindow:{startSample,endSample}选相对父PCM的24kHz整数区间，end排他、至多288000采样。返回audio是父清单，audioWindow.actual是提交片段；相邻窗口保留父WAV/WebM/清单与offset，不重采或拼录音。逐片对照后看audio_fidelity.outputContinuity的父身份/空隙/顺序；诊断不证明事件对应或连续保真。
+省略maxSteps不设默认步数截止；实验可限时/步数，结果只含实际观测，Goal继续。复用/释放本会话闲置预览，不能关闭他人或试玩中的窗口；保留源码、截图与日志。交接复现/覆盖/失败/未知，不改玩法或替主目标完成。

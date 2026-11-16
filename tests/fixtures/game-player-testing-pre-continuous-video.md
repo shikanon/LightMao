@@ -1,0 +1,17 @@
+---
+name: game-player-testing
+description: "以玩家操作验证浏览器或Godot游戏的核心循环、状态变化、画面和手感，保存同次运行的输入轨迹与截图。"
+---
+
+# 游戏实际试玩
+使用当前已集成源码和真实启动入口。先读该任务的玩家目标、输入方式与观测协议，将验收项映射到实际输入前后状态和关键帧；无需为每项重复启动相同版本。使用run_browser_playtest或run_godot_playtest与方舟System One选择真实观察到的动作，不通过直接改变量、模型脚本或伪造节点来通关。
+浏览器复测已知操作时用actionRules和显式stopWhen。每条规则从实际试玩或源码回读取actionId与when字段，按顺序匹配当前状态并执行观察到的按键或点击。规则状态未变化时等下一次观察。按真实玩家路径覆盖必要选择，避免为了适配试玩放松玩法门槛。阶段实验把“进入阶段且前置计数达标”写入stopWhen，完整循环用真实结算作为停点并用ever断言核对关键过程。未知界面仍交给System One探索。
+收到startRuleGap或stageRuleGap时，先按同次运行的实际动作和状态补齐试玩规则，再用同源码复验。局中缺口记录实际阶段编号、旧规则值和已确认输入。已知界面会自动进入下一条规则时显式使用waitForInitialRule或waitForStageRule。
+覆盖核心阶段、关键选择的实际效果、失败/重开和需要保存恢复的状态。若有技能构筑，核对选择累计、切阶段后保留、战斗内新增选择确实改变Build并继续战斗；其他品类按自身规则验收。断言来自任务要求，不能只验证一个计数器就声称整款游戏通过。
+独立读取实际运行证据，不沿用子Agent的通过结论。保留同sourceSHA、阶段/构筑、输入序列、观测状态、断言实值、截图ID/SHA和时间，核对预期资源是否真的显示、动作是否随合法输入发生。游戏声明字段是辅助数据；观测与截图可能不在同一瞬间，相位冲突先核对采样。动画需相邻帧/录屏验证时序和身体root，不能以单帧、静态文件SHA或动画计数器证明动作流畅。
+浏览器整局试玩时，用captureTargets按已观测到的字段保留要对照的场景，例如同波次且技能面板已关闭的战斗画面。用target:<id>读实际像素，再在evaluate_game_visuals的pairs中与原片同波次、同遮挡状态的帧配对。若画面显示不同阶段，分别记录并重新取样。
+听觉验收需要实际可听采样及音频理解；AudioContext running、声音触发计数或原参考有BGM都不能证明当前游戏正确发声。要核对战斗或其他后续阶段的声音时，在run_browser_playtest用audioSampleWhen匹配已观测的玩法字段，停点安排在需要的声音之后。先看实录每段起止阶段和时间，再用inspect_playtest_capture的audioClipId和referenceAudio选同一阶段的两段音轨，引用各自可辨声音。缺少对应阶段或采样能力时交接所需观测，保持未知。
+需要确认声音保真时，在该实际音轨对照中显式传audioReview:"fidelity"。独立音频模型逐项比较music/effects/speech/mix/timing，两段完整采样有差异则修复，不能确认则保留uncertain；用原jobId查询，不把普通观察升级为品质结论。faithful只覆盖提交的两个窗口，全片未采样的阶段、事件或间隔仍须补齐；素材生成、有声或这一个结论都不能代替完整游戏验收。
+完整录音复刻由主会话先用list_references({view:"audio_timeline",referenceId})取得原片全部实际PCM采样起止与建议窗口；概览duration或请求区间不能当覆盖证据。使用同源码的真实阶段试玩和至多12秒音轨审阅逐段对齐原片，随后用list_references({view:"audio_fidelity",referenceId})核对missingIntervals、sampleRate和原始jobId，offset/limit可翻页。差异或uncertain保持未通过，修复后复验；全部参考区间通过时，主会话把返回的audioAssessmentRef作为complete_goal的audio-assessment证据。宿主在主提交和独立完成边界重新核对原片、实际捕获、源码、用户修订和原任务，不重发感知。这个覆盖只证明全部原片音轨均有真实片段评审，仍需验证跨片段事件顺序、整局连续动作与动画；子任务交接缺口和原jobId，不替主目标完成。
+连续实际音轨可用audioSampleWhen:[{field:"phase",op:"truthy"}]保持跨阶段采集；audioSampleSeconds至多30秒，停点放在要听的事件之后。从已封存的同一audioClipId传audioWindow:{startSample,endSample}选相对父录音的24kHz整数采样区间，end不含在内，每片至多288000采样；相邻片段保留同一父WAV/WebM/清单和原offset，不重新采集或拼接独立录音。返回audio仍是父清单，audioWindow.actual是提交片段。逐片与原片窗口对照，再看audio_fidelity的outputContinuity，区分原片覆盖、实际父录音、区间空隙和映射顺序；这些诊断不能代替听到的事件先后或连续视听保真。
+省略maxSteps时没有默认步数截止；单次实验可按假设设置时长/步数，结束只返回已观测结果，Goal继续。资源占用先列出本会话预览并复用/释放自有闲置服务器；保留历史源码、截图和日志，不能关闭别人或实际试玩中的窗口。输出复现、覆盖、失败和未知，不自行改玩法或标记主目标完成。

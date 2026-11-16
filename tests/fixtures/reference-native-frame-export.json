@@ -1,0 +1,28 @@
+{
+  "protocol": "native-reference-export-regression-v1",
+  "archiveRef": "c971a80b3e6099ab733c417dc36b8fa12578286e92b77121ffe089178060e812",
+  "payloadSha256": "c850a2c93375162e388ad397f5d67b7c8eae581c7b925eadaff3cad86b589d48",
+  "payload": {
+    "arguments": {
+      "referenceId": "9f12059b-170f-4fb6-af1e-b0adf347412f",
+      "frameId": "frame-0",
+      "resolution": "native",
+      "crop": {
+        "x": 20,
+        "y": 600,
+        "width": 300,
+        "height": 230
+      }
+    },
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"status\":\"completed\",\"asset\":{\"id\":\"e914c902-4322-5360-ad27-9f7fbcbea515\",\"name\":\"reference-9f12059b-frame-0-native-e914c902.png\",\"mime\":\"image/png\",\"size\":132678,\"sha256\":\"990d31b20a25c59dbd573a8c9924f015c9e39306a62250b36720e511aef40ec2\",\"createdAt\":\"2026-11-06T01:39:32.163Z\"},\"grantId\":\"e914c902-4322-5360-ad27-9f7fbcbea515\",\"scope\":\"model-reference-only\",\"manifest\":{\"version\":\"reference-frame-png-v2\",\"referenceId\":\"9f12059b-170f-4fb6-af1e-b0adf347412f\",\"sourceSha256\":\"c46379c0b08b969952eb5cb72de712d0200376c8cc0c9fcce753cd0bf7958b8e\",\"frameId\":\"frame-0\",\"frameSha256\":\"fbff0b90ad4b082008dcd4f211ea9f1dba5c481492c4bc189a2dcefc9132e29a\",\"seconds\":0,\"sourceFrameDimensions\":{\"width\":720,\"height\":1558},\"crop\":{\"x\":20,\"y\":600,\"width\":300,\"height\":230},\"outputSha256\":\"990d31b20a25c59dbd573a8c9924f015c9e39306a62250b36720e511aef40ec2\",\"outputBytes\":132678,\"width\":300,\"height\":230,\"ffmpegSha256\":\"6d175a4743ca50256e89a8cdd731100f9cee33bd79aeea46894d209410dc6617\",\"resolution\":\"native\",\"encoding\":\"native-video-frame-rgba-png\",\"sampleFrameDimensions\":{\"width\":480,\"height\":1038},\"nativeFrame\":{\"requestedSeconds\":0,\"observedSeconds\":0,\"width\":720,\"height\":1558,\"decodedPngSha256\":\"944a71ef4d58cb7c34ab7a1d05694ad06a2639fa3ceb28979300aeb1277e79ac\",\"sourceVideoSha256\":\"c46379c0b08b969952eb5cb72de712d0200376c8cc0c9fcce753cd0bf7958b8e\"}},\"resolution\":\"native\",\"encoding\":\"native-video-frame-rgba-png\",\"coverage\":\"PNG decoded without scaling from a verified snapshot of the original video at this selected keyframe PTS. Crop uses actual native dimensions. Occluded details and animation remain unverified; this is not a project-write grant.\"}"
+        }
+      ],
+      "details": {}
+    },
+    "isError": false
+  }
+}
