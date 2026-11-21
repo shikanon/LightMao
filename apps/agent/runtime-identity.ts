@@ -149,6 +149,7 @@ async function hashCodeTree(root: string): Promise<RuntimeComponentIdentity> {
 const workerPaths = {
   ...BROWSER_RUNTIME_FILES,
   fileWorker: 'dist/runtime/file-worker.cjs',
+  projectFingerprintWorker: 'dist/runtime/project-fingerprint-worker.cjs',
   goalSupervisor: 'dist/runtime/goal-supervisor-worker.cjs',
   isolationBroker: 'dist/agent/isolation-broker.js',
   engineWorker: 'dist/agent/engine-worker.js',

@@ -18,7 +18,7 @@ export function goalRequestIntent(prompt: string, explicit?: GoalRequestIntent):
     return { action: 'continue', source: 'ordinary-user-text', reason: '沿用原目标继续执行。' };
   if (/^(?:(?:请)?(?:取消|停止|暂停)(?:当前|这个|原来)?(?:目标|任务|执行|运行)|cancel(?: the)?(?: current)? (?:goal|task|run)|stop(?: the)?(?: current)? (?:goal|task|run))$/i.test(text))
     return { action: 'cancel', source: 'ordinary-user-text', reason: '用户明确停止当前目标及协作。' };
-  if (/^(?:(?:请)?(?:问一下|告诉我|查看|查询|汇报|报告)?(?:一下)?(?:现在|目前|当前|任务|目标|这个任务|当前任务)?(?:的)?进度(?:怎么样|如何|到哪了|到哪一步了|是什么|情况)?(?:了|呢)?|(?:现在|目前|当前)(?:做到|进行到)哪(?:一步)?了|what(?:'s| is) (?:the )?(?:current )?(?:progress|status)|how is (?:the )?(?:task|goal) (?:going|progressing)|(?:show|report)(?: me)? (?:the )?(?:current )?(?:progress|status))$/i.test(text))
+  if (/^(?:(?:请)?(?:问(?:一下)?|告诉我|查看|查询|汇报|报告)?(?:[，,]\s*)?(?:一下)?(?:现在|目前|当前|任务|目标|这个任务|当前任务)?(?:的)?进度(?:怎么样|如何|到哪了|到哪一步了|是什么|情况)?(?:了|呢)?|(?:请问(?:一下)?[，,\s]*)?(?:现在|目前|当前)(?:做到|进行到)哪(?:一步)?了|what(?:'s| is) (?:the )?(?:current )?(?:progress|status)|how is (?:the )?(?:task|goal) (?:going|progressing)|(?:show|report)(?: me)? (?:the )?(?:current )?(?:progress|status))$/i.test(text))
     return { action: 'query', source: 'ordinary-user-text', reason: '仅询问当前状态，读取宿主事实。' };
   return { action: 'amend', source: 'ordinary-user-text', reason: '普通后续指令作为显式用户补充保留原文。' };
 }

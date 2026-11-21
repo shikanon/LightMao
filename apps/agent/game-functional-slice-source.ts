@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { engineSnapshotLimits, type EngineSnapshot } from './engine-snapshot.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import { resourcePath } from './resource-leases.ts';
+import { GameFunctionalSliceSourceError } from './game-functional-slice-refusal.ts';
 
 const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const hash = /^[a-f0-9]{64}$/u;
@@ -13,10 +14,7 @@ const nativeFilePath = (path: string) => {
   } catch { return false; }
 };
 function must(v: unknown, reason: string): asserts v {
-  if (!v) throw Object.assign(Error(reason), {
-    code: 'GAME_FUNCTIONAL_SLICE_SOURCE_CHANGED', statusCode: 409,
-    grantsAcceptance: false,
-  });
+  if (!v) throw new GameFunctionalSliceSourceError(reason);
 }
 /** All files from the native fingerprint, including non-runtime documents.
  * Exclusions are not interpreted as proof that missing files are irrelevant. */
@@ -54,12 +52,21 @@ export async function withStableFunctionalSliceSource<T>(input: {
   must(activity.inFlight === 0, '切片证据读取前已有源码写入未结算。');
   const before = await executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {}, signal);
   assertCompleteFunctionalSliceSource(before);
-  must(before.sha256 === input.expectedSourceSha256, '切片证据所选源码与实际完整索引不符。');
+  if (before.sha256 !== input.expectedSourceSha256)
+    throw new GameFunctionalSliceSourceError('切片证据所选源码与实际完整索引不符。', {
+      expectedSourceSha256: input.expectedSourceSha256,
+      observedSourceSha256: before.sha256,
+    });
   input.assertRecordsCurrent();
   const value = await input.read(structuredClone(before));
   signal?.throwIfAborted();
   const after = await executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {}, signal);
   assertCompleteFunctionalSliceSource(after);
+  if (after.sha256 !== input.expectedSourceSha256)
+    throw new GameFunctionalSliceSourceError('切片证据读取期间完整源码或原生写入活动发生变化。', {
+      expectedSourceSha256: input.expectedSourceSha256,
+      observedSourceSha256: after.sha256,
+    });
   const finalActivity = executor.fileSourceBoundary(root);
   must(digest(before) === digest(after) && digest(activity) === digest(finalActivity) &&
     finalActivity.inFlight === 0, '切片证据读取期间完整源码或原生写入活动发生变化。');

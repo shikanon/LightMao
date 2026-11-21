@@ -117,6 +117,11 @@ export interface GoalExecutionFocus {
     checkpointId: string; checkpointSha256: string;
     fileSha256: string; coverageSha256: string;
   };
+  functionalSliceRead?: {
+    goalId: string; contractHash: string; environmentVersion: string;
+    stepId: string; definitionHash: string; contextSha256: string; jobSha256: string;
+    args: import('./game-functional-slice-read-focus.ts').FunctionalSliceReadArgs;
+  };
   runtimeSite?: RuntimeReferenceSite;
   replay?: PlannedReplay;
   replayEngine?: 'godot' | 'browser';
@@ -140,7 +145,8 @@ export interface GoalExecutionFocus {
     stepId: string; definitionHash: string;
     referenceId: string; referenceVersion: string; originalsSha256: string;
   };
-  firstPlaytest?: { previewId: string; entry: string; expectedSourceSha256: string; checkpointId: string };
+  firstPlaytest?: { previewId: string; entry: string; expectedSourceSha256: string; checkpointId: string;
+    binding?: { goalId: string; contractHash: string; runId: string; environmentVersion: string } };
   firstGodotPlaytest?: {
     goalId: string; contractHash: string; runId: string;
     engineJobId: string; expectedSourceSha256: string; checkpointId: string;
@@ -987,12 +993,18 @@ export function gameMediaWiringFocus(input: {
   };
 }
 
-type WireFocus = Pick<GoalExecutionFocus, 'text' | 'tools' | 'read' | 'replay' | 'replayEngine' | 'assessment' | 'resultRead' | 'eventRead' | 'audioCoverageRead' | 'editBinding' | 'contractRepair' | 'createTarget' | 'slotSwap' | 'mediaWiring' | 'firstPlaytest' | 'firstGodotPlaytest'> & {
+type WireFocus = Pick<GoalExecutionFocus, 'text' | 'tools' | 'read' | 'replay' | 'replayEngine' | 'assessment' | 'resultRead' | 'eventRead' | 'audioCoverageRead' | 'functionalSliceRead' | 'editBinding' | 'contractRepair' | 'createTarget' | 'slotSwap' | 'mediaWiring' | 'firstPlaytest' | 'firstGodotPlaytest'> & {
   assemblyPlanKey?: string;
   metadataTask?: { taskId: string; tool: 'verify_subagent_result' | 'apply_subagent_changes' };
 };
 
 function fixedEvidenceCall(focus: WireFocus) {
+  if (focus.functionalSliceRead)
+    return {
+      name: 'read_playtest_log',
+      description: '读取宿主绑定的当前原切片检查页。仅传所示试玩、检查及原游标。',
+      args: focus.functionalSliceRead.args,
+    };
   if (focus.audioCoverageRead)
     return {
       name: 'list_references',
@@ -1263,6 +1275,7 @@ export function claimExecutionFocus(
     planOperation: focus.planOperation,
     read: focus.read,
     structuredRead: focus.structuredRead,
+    functionalSliceRead: focus.functionalSliceRead,
     ...(focus.editBinding ? { editableSha256: editableDigest(focus), editAttempts: 1 } : {}),
   };
   const inserted = store.db.prepare('INSERT OR IGNORE INTO records(kind,id,owner,data) VALUES(?,?,?,?)')

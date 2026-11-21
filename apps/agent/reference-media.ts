@@ -1,4 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
+import {
+  loadRequiredRuleReferenceEvidence, type RequiredRuleReferenceCandidate,
+} from './game-required-rule-reference.ts';
 import { readMotionPlanMetadata } from './motion-plan-address.ts';
 import { referenceVideoObservationIntents, submitVideoObservation, matchesVideoObservationReceipt } from './video-observation.ts';
 import { prepareVideoWindow } from './video-evidence.ts';
@@ -14,6 +17,7 @@ import { link, mkdir, mkdtemp, open, readFile, stat, rename, rm, writeFile, lsta
 import { join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Store } from '../../packages/shared/store.ts';
+import { perceptionNativeOriginalsMediaType } from '../../packages/shared/perception-originals.ts';
 import type {
   PlaytestJob,
   CapturedPlaytestAudioSample,
@@ -446,6 +450,141 @@ export class ReferenceMediaService {
       .list<Record>('reference-media', owner)
       .filter((r) => r.projectId === project)
       .map((r) => this.get(owner, r.id));
+  }
+  /** Independent requirement sources, without decoding, repairing historical
+   * jobs, changing overview status/summary or submitting perception work. */
+  async requiredRuleReferences(
+    owner: string, project: string, selectedReferenceIds: readonly string[], token: string, signal: AbortSignal,
+  ) {
+    await this.projects.requireAccess(project, owner); signal.throwIfAborted();
+    if (this.closing) fail(503, '原参考规则来源服务正在退出');
+    const result = await loadRequiredRuleReferenceEvidence({
+      store: this.store, owner, projectId: project, selectedReferenceIds, backendSha256: hash(this.apiUrl),
+      get: id => this.get(owner, id),
+      authenticateSource: async (reference, requestSignal) => {
+        await this.projects.requireAccess(project, owner); requestSignal.throwIfAborted();
+        if (this.closing) fail(503, '原参考规则来源服务正在退出');
+        if (reference.id !== this.get(owner, reference.id).id || reference.projectId !== project ||
+          JSON.stringify(reference) !== JSON.stringify(this.get(owner, reference.id)))
+          fail(409, '原参考规则来源记录变化');
+        const row = this.store.get<Record>('reference-media', reference.id, owner);
+        if (row?.ownerId !== owner) fail(403, '原参考账号归属不符');
+        const pin = await lstat(join(this.folder(owner, reference.id), 'original'));
+        if (!pin.isFile() || pin.isSymbolicLink() || pin.nlink !== 1 || pin.size !== reference.bytes)
+          fail(409, '原参考文件类型或字节数不符');
+        await this.readOriginalForWindow(owner, reference, requestSignal);
+      },
+      authenticateInputs: (reference, candidate, job, requestSignal) =>
+        this.requiredRuleSavedInputs(owner, project, reference, candidate, job, requestSignal),
+      readReceipt: (jobId, requestSignal) => this.requiredRuleJobReceipt(jobId, token, requestSignal),
+      readArchive: (jobId, requestSignal) => this.requiredRuleArchiveReceipt(owner, jobId, token, requestSignal),
+    }, signal);
+    await this.projects.requireAccess(project, owner); signal.throwIfAborted();
+    return result;
+  }
+  private async requiredRuleJobReceipt(jobId: string, token: string, signal: AbortSignal, originals = false) {
+    signal.throwIfAborted();
+    const response = await fetch(this.apiUrl + '/api/perception/' + encodeURIComponent(jobId), {
+      headers: { authorization: 'Bearer ' + token,
+        ...(originals ? { accept: perceptionNativeOriginalsMediaType } : {}) }, redirect: 'error',
+      signal: AbortSignal.any([signal, this.transportAbort.signal, AbortSignal.timeout(35000)]),
+    });
+    const reader = response.body?.getReader(), chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      while (reader) {
+        signal.throwIfAborted();
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.length;
+        if (size > (originals ? 16_000_000 : 1_000_000)) fail(409, '原参考任务GET回复超过边界；未截断');
+        chunks.push(next.value);
+      }
+    } finally { await reader?.cancel().catch(() => {}); }
+    signal.throwIfAborted();
+    return { httpStatus: response.status, responseText: Buffer.concat(chunks).toString('utf8') };
+  }
+  private async requiredRuleArchiveReceipt(owner: string, jobId: string, token: string, signal: AbortSignal) {
+    const receipt = await this.requiredRuleJobReceipt(jobId, token, signal, true);
+    signal.throwIfAborted();
+    const body = { id: hash(JSON.stringify([owner, this.apiUrl, jobId, receipt.httpStatus, receipt.responseText])),
+      ownerId: owner, backendSha256: hash(this.apiUrl), jobId, ...receipt,
+      responseSha256: hash(receipt.responseText), responseBytes: Buffer.byteLength(receipt.responseText) };
+    // Retain the exact GET, including original media input, outside model
+    // context. Append only; never modify reference history or provider records.
+    const text = JSON.stringify(body);
+    this.store.db.prepare('INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?) ON CONFLICT(kind,id) DO NOTHING')
+      .run('perception-original-read-v1', body.id, owner, text);
+    const saved = this.store.db.prepare('SELECT data FROM records WHERE kind=? AND id=? AND owner=?')
+      .get('perception-original-read-v1', body.id, owner) as { data: string } | undefined;
+    if (saved?.data !== text) fail(409, '原感知档案GET封存冲突；未覆盖');
+    return { ...receipt, ref: body.id };
+  }
+  private async requiredRuleSavedInputs(
+    owner: string, project: string, reference: ReferenceMedia, candidate: RequiredRuleReferenceCandidate,
+    job: PerceptionJob | undefined, signal: AbortSignal,
+  ) {
+    signal.throwIfAborted();
+    if (candidate.referenceId !== reference.id || !candidate.jobId || !candidate.purpose)
+      fail(409, '原规则来源任务地址无效');
+    const jobId = candidate.jobId || fail(409, '原规则来源任务地址无效');
+    if (candidate.origin === 'overview') {
+      const current = this.get(owner, reference.id);
+      if (JSON.stringify(current) !== JSON.stringify(reference) ||
+        JSON.stringify(current.analyses?.[candidate.originIndex]) !== JSON.stringify(candidate.original))
+        fail(409, '原概览任务记录变化');
+      const files = candidate.purpose === 'vision' ? reference.frames : reference.audios;
+      if (!files.length || new Set(files.map(file => file.id)).size !== files.length)
+        fail(409, '原概览缺少唯一保存输入');
+      const inputs = [];
+      for (const file of files) {
+        signal.throwIfAborted();
+        if (!/^[a-zA-Z0-9_-]+$/u.test(file.id)) fail(409, '原概览输入地址无效');
+        const bytes = await this.bytes(owner, reference.id, candidate.purpose === 'vision' ? 'frame' : 'audio', file.id);
+        inputs.push({ id: file.id, sha256: hash(bytes), bytes: bytes.length });
+      }
+      if (job) {
+        if (job.requestId !== `reference:${reference.id}:${candidate.purpose}` ||
+          !job.sessionId || !job.runId || !/^[a-f0-9]{64}$/u.test(job.inputSha256) ||
+          !job.inputManifest?.length || new Set(job.inputManifest.map(row => row.id)).size !== job.inputManifest.length ||
+          (candidate.purpose === 'audio' ? !matchesPerceptionAudioManifest(job.inputManifest, reference.audios) :
+            job.inputManifest.some(row => {
+              const frame = reference.frames.find(frame => 'reference-' + frame.id === row.id);
+              return !frame || row.kind !== 'image' || row.sha256 !== frame.sha256 ||
+                row.bytes !== frame.bytes || row.seconds !== frame.seconds;
+            })) ||
+          job.result?.observations.some(observation =>
+            !job.inputManifest.some(row => row.id === observation.evidenceId)))
+          fail(409, '原概览后端回执与实际保存输入不符');
+      }
+      await this.projects.requireAccess(project, owner); signal.throwIfAborted();
+      return hash(JSON.stringify({ reference, inputs }));
+    }
+    const kind = candidate.origin === 'video-window' ? 'video-observation-intent' : 'reference-window-observation-intent';
+    const original = candidate.original as { id?: string };
+    if (!original?.id || JSON.stringify(this.store.get(kind, original.id, owner)) !== JSON.stringify(original))
+      fail(409, '原窗口任务记录变化或无效');
+    if (candidate.origin === 'still-window') {
+      const saved = await this.savedReferenceStillObservationInputs(owner, project, reference.id, jobId, signal);
+      if (saved.intent.id !== original.id) fail(409, '原静帧窗口任务歧义');
+      if (job) referenceStillObservationPage(this.store, owner, reference, saved.intent, job, {});
+      return hash(JSON.stringify(saved));
+    }
+    if (candidate.origin === 'audio-window') {
+      const saved = await this.savedReferenceAudioObservationInputs(owner, project, reference.id, jobId, signal, true);
+      if (saved.intent.id !== original.id) fail(409, '原音频窗口任务歧义');
+      if (saved.sample.pipelineVersion === 'reference-audio-window-v1')
+        fail(409, '旧音频临时WAV已删除，仅清单不能认证原提交音频字节');
+      if (job) referenceAudioObservationPage(reference, saved.intent, job, {});
+      return hash(JSON.stringify(saved));
+    }
+    if (candidate.origin === 'video-window') {
+      const saved = await this.savedReferenceVideoInputs(owner, project, reference.id, jobId, signal);
+      if (saved.intent.id !== original.id) fail(409, '原视频窗口任务歧义');
+      if (job) referenceVideoObservationPage(reference, saved.intent, job, {});
+      return hash(JSON.stringify({ ref: saved.ref, intent: saved.intent, sample: saved.prepared.sample }));
+    }
+    return fail(409, '原任务模态无效；保留来源缺口');
   }
   /** Rediscover local saved pixels across sessions, without decoding, provider
    * lookups, writes, or treating an optional job address as an observation. */

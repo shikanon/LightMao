@@ -51,6 +51,8 @@ import { captureEngineSnapshot, verifiedArtifactBytes } from './engine-files.ts'
 import { planGameMediaWiring } from './game-media-wiring.ts';
 import { engineSnapshotLimits, type EngineSnapshot } from './engine-snapshot.ts';
 import { BrowserDriver } from './browser-driver.ts';
+import { readFunctionalSliceCheck, type FunctionalSliceCheckSelection } from './game-functional-slice-evidence.ts';
+import { readRequiredRuleRuntime, requiredRuleRuntimePage } from './game-required-rule-runtime.ts';
 import { type BrowserInputReceipt } from '../../packages/shared/browser-input-replay.ts';
 import {
   browserInputArchiveSchema, browserReplayAction, browserReplayRequestCore,
@@ -84,6 +86,11 @@ import { sealNativePlaytestMedia, readNativePlaytestAudio, readNativePlaytestVid
 import { godotMovieViewportSchema } from '../../packages/shared/godot-movie.ts';
 import { detectFfmpeg } from './media-runtime.ts';
 import { readPlaytestTrace } from './playtest-trace.ts';
+import {
+  beginPlaytestExecutionBoundary, finishPlaytestExecutionBoundary,
+  installPlaytestExecutionBoundaryRecords, readPlaytestExecutionBoundary, readPlaytestExecutionRecords,
+  type PlaytestExecutionContext,
+} from './playtest-execution-boundary.ts';
 import { readPlaytestActionPage } from './playtest-action-pages.ts';
 import {
   originalPlaytestStatePage, type OriginalPlaytestStateSelection,
@@ -822,6 +829,7 @@ export function playtestRuntimeSummary(job: PlaytestJob) {
   return {
     status: job.status,
     sourceSha256: job.sourceSha256,
+    ...(job.executionBoundary ? { executionBoundary: job.executionBoundary } : {}),
     ...(declaredStartup ? { declaredStartup } : {}),
     ...(job.replay ? { replay: job.replay } : {}),
     ...(job.nativeReplay ? { nativeReplay: job.nativeReplay } : {}),
@@ -955,6 +963,7 @@ export class PlaytestService {
     private electronPath?: string,
     private engines?: EngineService,
   ) {
+    installPlaytestExecutionBoundaryRecords(store);
     for (const row of store.list<Preview>('game-preview'))
       if (row.active) store.put('game-preview', row.ownerId, { ...row, active: false });
     for (const row of store.list<PlaytestJob & { ownerId: string }>('playtest'))
@@ -975,6 +984,7 @@ export class PlaytestService {
     authorize: () => Promise<void>,
     runId?: string,
     replay?: NativeReplayBuild,
+    executionContext?: PlaytestExecutionContext,
   ) {
     if (this.closing) fail(503, '试玩服务正在退出');
     if (!this.engines) fail(503, '原生引擎服务不可用');
@@ -1073,7 +1083,7 @@ export class PlaytestService {
     });
     const controller = new AbortController();
     const done = Promise.resolve()
-      .then(() => this.performGodot(owner, job, input, token, authorize, controller.signal, replay))
+      .then(() => this.performGodot(owner, job, input, token, authorize, controller.signal, replay, executionContext))
       .finally(() => this.active.delete(job.id));
     this.active.set(job.id, { owner, project: projectId, controller, done });
     void done.catch(() => {});
@@ -1087,6 +1097,7 @@ export class PlaytestService {
     authorize: () => Promise<void>,
     signal: AbortSignal,
     replay?: NativeReplayBuild,
+    executionContext?: PlaytestExecutionContext,
   ) {
     const directory = this.folder(owner, job.id),
       trace: unknown[] = [],
@@ -1107,10 +1118,18 @@ export class PlaytestService {
       }
     };
     let engineId: string | undefined;
+    let executionStart: Awaited<ReturnType<typeof beginPlaytestExecutionBoundary>>;
+    let executionRoot: string | undefined;
     let abortEngine: (() => void) | undefined;
     const engines = this.engines!;
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      executionRoot = (await this.projects.requireAccess(job.projectId, owner)).root;
+      executionStart = await beginPlaytestExecutionBoundary({
+        store: this.store, executor: this.executor, root: executionRoot, owner, job,
+        context: executionContext, signal: executionSignal,
+      });
+      save();
       const engine = await engines.start(
         owner,
         job.projectId,
@@ -1337,7 +1356,6 @@ export class PlaytestService {
       if (abortEngine) executionSignal.removeEventListener('abort', abortEngine);
       job.endedAt = now();
       save();
-      this.observe?.(owner, job, 'playtest.finished', { playtest: job });
       trace.push({
         result: playtestRuntimeSummary(job),
         runtimeDiagnostics: job.runtimeDiagnostics,
@@ -1356,6 +1374,17 @@ export class PlaytestService {
         }
         save();
       }
+      const actual = job.engineJobId &&
+        this.store.get<EngineSnapshot & { id: string }>('engine-input', job.engineJobId, owner);
+      const runtimeSnapshot = actual ? (({ id: _, ...snapshot }) => snapshot)(actual) : undefined;
+      if (executionRoot) await finishPlaytestExecutionBoundary({
+        store: this.store, executor: this.executor, root: executionRoot, owner, job,
+        context: executionContext, start: executionStart, runtimeSnapshot,
+        traceSha256: digest(JSON.stringify(trace, null, 2)),
+        traceBytes: Buffer.byteLength(JSON.stringify(trace, null, 2)),
+      });
+      save();
+      this.observe?.(owner, job, 'playtest.finished', { playtest: job });
     }
   }
   private async sealNativeCaptures(owner: string, job: PlaytestJob, observationTimes: Map<string, string>) {
@@ -2341,19 +2370,11 @@ export class PlaytestService {
     root: string,
     signal?: AbortSignal,
   ) {
-    if (!before) fail(409, '缺少验证输入清单');
-    const after = await this.executor.file<EngineSnapshot>(root, false, 'snapshot_web', {}, signal);
-    const runtime = (value: EngineSnapshot) =>
-      digest(
-        JSON.stringify(
-          value.files.filter((f) =>
-            /\.(html|js|mjs|css|json|wasm|pck|gd|tscn|tres|godot|cfg|png|jpe?g|webp|svg|gif|mp4|webm|mp3|ogg|wav|ttf|woff2?)$/i.test(
-              f.path,
-            ),
-          ),
-        ),
-      );
-    if (runtime(before!) !== runtime(after)) fail(409, '代码或资源在试玩后变化，请复验当前版本');
+    if (!before || digest(JSON.stringify(before.files)) !== before.sha256)
+      fail(409, '缺少可认证的完整验证输入清单');
+    const after = await this.executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {}, signal);
+    if (digest(JSON.stringify(after.files)) !== after.sha256 || before!.sha256 !== after.sha256)
+      fail(409, '代码、运行数据或资源在试玩后变化，请复验当前版本');
   }
   async start(
     owner: string,
@@ -2365,6 +2386,7 @@ export class PlaytestService {
     runId?: string,
     signal?: AbortSignal,
     comparison?: ReplayBuild,
+    executionContext?: PlaytestExecutionContext,
   ) {
     if (this.closing || this.queuedStarts >= 4)
       throw new PlaytestNotStarted(
@@ -2376,7 +2398,7 @@ export class PlaytestService {
       .catch(() => {})
       .then(() =>
         this.prepareBrowserStart(
-          owner, projectId, sessionId, raw, token, authorize, runId, signal, comparison,
+          owner, projectId, sessionId, raw, token, authorize, runId, signal, comparison, executionContext,
         ),
       );
     this.browserStartQueue = work.then(
@@ -2399,6 +2421,7 @@ export class PlaytestService {
     runId?: string,
     signal?: AbortSignal,
     comparison?: ReplayBuild,
+    executionContext?: PlaytestExecutionContext,
   ) {
     signal?.throwIfAborted();
     if (this.closing)
@@ -2556,7 +2579,7 @@ export class PlaytestService {
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) abort();
       const done = Promise.resolve()
-        .then(() => this.perform(owner, job, input, preview!, token, authorize, controller.signal, motion, inputReplay))
+        .then(() => this.perform(owner, job, input, preview!, token, authorize, controller.signal, motion, inputReplay, executionContext))
         .finally(() => {
           signal?.removeEventListener('abort', abort);
           this.active.delete(job.id);
@@ -2591,11 +2614,14 @@ export class PlaytestService {
     signal: AbortSignal,
     motion?: ReturnType<typeof bindPlaytestMotion>,
     replay?: BrowserReplayBuild,
+    executionContext?: PlaytestExecutionContext,
   ) {
     const directory = this.folder(owner, job.id),
       trace: unknown[] = [],
       history: unknown[] = [];
     let driver: BrowserDriver | undefined;
+    let executionStart: Awaited<ReturnType<typeof beginPlaytestExecutionBoundary>>;
+    let executionRoot: string | undefined;
     let audioSampler: PlaytestAudioSampler | undefined;
     let videoSampler: PlaytestVideoSampler | undefined;
     let audioObservation: DecisionObservation | undefined;
@@ -2656,6 +2682,12 @@ export class PlaytestService {
     };
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      executionRoot = (await this.projects.requireAccess(job.projectId, owner)).root;
+      executionStart = await beginPlaytestExecutionBoundary({
+        store: this.store, executor: this.executor, root: executionRoot, owner, job,
+        context: executionContext, signal: combined,
+      });
+      save();
       driver = new BrowserDriver(join(directory, 'browser-profile'), this.electronPath);
       const abort = () => {
         void driver?.close();
@@ -3191,6 +3223,13 @@ export class PlaytestService {
         }
         save();
       }
+      if (executionRoot) await finishPlaytestExecutionBoundary({
+        store: this.store, executor: this.executor, root: executionRoot, owner, job,
+        context: executionContext, start: executionStart, runtimeSnapshot: record?.snapshot,
+        traceSha256: digest(JSON.stringify(trace, null, 2)),
+        traceBytes: Buffer.byteLength(JSON.stringify(trace, null, 2)),
+      });
+      save();
       this.observe?.(owner, job, 'playtest.finished', { playtest: job });
       await driver?.close();
       if (record?.purpose === 'agent') this.touchPreview(record);
@@ -3209,6 +3248,141 @@ export class PlaytestService {
     } finally {
       signal?.removeEventListener('abort', abort);
     }
+  }
+  private executionArtifactReader(owner: string, job: PlaytestJob) {
+    const id = job.id, pinned = JSON.stringify(job);
+    const directory = this.folder(owner, id);
+    return async (artifacts: Parameters<NonNullable<Parameters<typeof readPlaytestExecutionRecords>[3]>>[0]) => {
+      const request = this.store.get<{ sha256: string; request: unknown; projectId: string; sessionId: string; runId?: string }>(
+        job.engineJobId ? 'godot-playtest-request' : 'browser-playtest-request', id, owner);
+      if (!request || digest(JSON.stringify(request.request)) !== artifacts.requestSha256 ||
+        request.sha256 !== artifacts.requestSha256 || request.projectId !== job.projectId ||
+        request.sessionId !== job.sessionId || request.runId !== job.runId)
+        throw Error('原执行请求无法认证');
+      if (!artifacts.traceSha256 || !Number.isSafeInteger(artifacts.traceBytes))
+        throw Error('原执行轨迹缺失');
+      await verifiedArtifactBytes(join(directory, 'trace.json'),
+        { sha256: artifacts.traceSha256, bytes: artifacts.traceBytes! });
+      if (artifacts.inputSha256) await verifiedArtifactBytes(join(directory,
+        job.engineJobId ? 'native-recipe.json' : 'browser-inputs.json'),
+      { sha256: artifacts.inputSha256, bytes: artifacts.inputBytes! });
+      for (const capture of artifacts.captures) {
+        if (!/^capture-\d+$/u.test(capture.id)) throw Error('原执行截图编号无法认证');
+        await verifiedArtifactBytes(join(directory, capture.id + '.jpg'), capture);
+      }
+      if (JSON.stringify(this.get(owner, id)) !== pinned) throw Error('执行结果读取期间已变化');
+    };
+  }
+  async executionRecords(owner: string, id: string) {
+    const job = this.get(owner, id);
+    return readPlaytestExecutionRecords(this.store, owner, job, this.executionArtifactReader(owner, job));
+  }
+  async originalExecutionBoundary(owner: string, id: string, offset?: number, snapshot?: string) {
+    const job = this.get(owner, id);
+    return readPlaytestExecutionBoundary(this.store, owner, job, offset, snapshot,
+      this.executionArtifactReader(owner, job));
+  }
+  async functionalSliceCheck(owner: string, id: string, selection: FunctionalSliceCheckSelection,
+    context?: PlaytestExecutionContext, offset?: number, snapshot?: string, signal?: AbortSignal) {
+    const job = this.get(owner, id), project = await this.projects.requireAccess(job.projectId, owner);
+    const page = await readFunctionalSliceCheck({ store: this.store, executor: this.executor, readers: this,
+      owner, root: project.root, job, selection, context, offset, snapshot, signal });
+    await this.projects.requireAccess(job.projectId, owner, false, project.root);
+    return page;
+  }
+  async requiredRuleRuntime(owner: string, id: string, context?: PlaytestExecutionContext,
+    offset?: number, snapshot?: string, signal?: AbortSignal) {
+    const job = this.get(owner, id), project = await this.projects.requireAccess(job.projectId, owner);
+    const page = await requiredRuleRuntimePage({ executor: this.executor, readers: this,
+      owner, root: project.root, job, context, offset, snapshot, signal });
+    await this.projects.requireAccess(job.projectId, owner, false, project.root);
+    signal?.throwIfAborted();
+    return page;
+  }
+  /** Whole authenticated runtime for the independent review host only.
+   * Tool callers supply an original job ID, never a runtime packet. */
+  async requiredRuleRuntimePacket(owner: string, id: string, context?: PlaytestExecutionContext,
+    signal?: AbortSignal) {
+    const job = this.get(owner, id), project = await this.projects.requireAccess(job.projectId, owner);
+    const packet = await readRequiredRuleRuntime({ executor: this.executor, readers: this,
+      owner, root: project.root, job, context, signal });
+    await this.projects.requireAccess(job.projectId, owner, false, project.root);
+    signal?.throwIfAborted();
+    return packet;
+  }
+  /** Full original request and trace bytes. The immutable execution boundary
+   * authenticates their identities; no current summary or reconstructed log
+   * can substitute for these originals. This host-only reader never writes. */
+  async originalRuntimeArtifacts(owner: string, id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const job = this.get(owner, id), pinned = JSON.stringify(job);
+    const execution = await this.executionRecords(owner, id);
+    if (!execution.start || !execution.finish || execution.status !== 'stable')
+      return fail(409, '完整原运行档案缺少稳定执行边界');
+    const artifacts = execution.finish.artifacts;
+    const requestKind = job.engineJobId ? 'godot-playtest-request' : 'browser-playtest-request';
+    const request = this.store.get<{ sha256: string; request: unknown; projectId: string;
+      sessionId: string; runId?: string }>(requestKind, id, owner);
+    if (!request || request.sha256 !== artifacts.requestSha256 ||
+      digest(JSON.stringify(request.request)) !== artifacts.requestSha256 ||
+      request.projectId !== job.projectId || request.sessionId !== job.sessionId || request.runId !== job.runId ||
+      !artifacts.traceSha256 || artifacts.traceBytes === undefined)
+      return fail(409, '完整原运行请求或轨迹身份变化');
+    const trace = await verifiedArtifactBytes(join(this.folder(owner, id), 'trace.json'), {
+      bytes: artifacts.traceBytes, sha256: artifacts.traceSha256,
+    });
+    const text = trace.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(trace))
+      return fail(409, '完整原运行轨迹不是无损UTF8；未替换原字节');
+    signal?.throwIfAborted();
+    if (JSON.stringify(this.get(owner, id)) !== pinned ||
+      digest(JSON.stringify(this.store.get(requestKind, id, owner))) !== digest(JSON.stringify(request)))
+      return fail(409, '完整原运行档案读取期间记录变化');
+    return { requestKind, request, trace: { sha256: artifacts.traceSha256, bytes: trace.length,
+      encoding: 'utf8' as const, text } };
+  }
+  /** Physical original receipts and trace/native observations, never a model
+   * packet or current state. The complete parent parse is not memory bounded. */
+  async originalInputTransitions(owner: string, id: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const job = this.get(owner, id);
+    if (job.engineJobId) {
+      const recipe = await this.nativeRecipe(owner, id);
+      if (!recipe || !this.engines) return fail(409, '切片输入缺少原生原配方');
+      const original = await this.engines.nativePlaytestInputs(owner, job.engineJobId);
+      const observations = original.observations.map(value => ({ id: value.id,
+        state: value.state, engineFrame: value.engineFrame }));
+      const transitions = original.commands.map((command, index) => {
+        const before = observations.find(value => value.id === command.beforeObservationId);
+        const after = observations.find(value => value.id === command.afterObservationId);
+        if (!before || !after) return fail(409, '切片原生命令缺少原前后观测');
+        return { index, command, before, after };
+      });
+      return { parent: { requestSha256: recipe.original.requestSha256,
+        inputSha256: recipe.original.commandsSha256, traceSha256: recipe.original.traceSha256 },
+      observations, transitions };
+    }
+    const recipe = await this.browserRecipe(owner, id);
+    if (!recipe || !job.browserInputLog) return fail(409, '切片输入缺少浏览器原配方');
+    const directory = this.folder(owner, id);
+    const raw = await verifiedArtifactBytes(join(directory, 'browser-inputs.json'), job.browserInputLog);
+    const archive = browserInputArchiveSchema.parse(JSON.parse(raw.toString('utf8')));
+    const trace = await readFile(join(directory, 'trace.json'));
+    if (digest(raw) !== recipe.original.receiptsSha256 || digest(trace) !== recipe.original.traceSha256)
+      return fail(409, '切片浏览器输入或轨迹原件已变化');
+    const verified = verifyBrowserInputTransitions(archive, JSON.parse(trace.toString('utf8')), job.inputActions);
+    const observations = [...verified.observations.values()].map(value => ({
+      id: value.id, state: value.gameState ?? null,
+    }));
+    const transitions = archive.receipts.map((receipt, index) => ({
+      index, command: receipt.command, receipt,
+      before: observations.find(value => value.id === receipt.observationId)!,
+      after: observations.find(value => value.id === receipt.afterObservationId)!,
+    }));
+    signal?.throwIfAborted();
+    return { parent: { requestSha256: recipe.original.requestSha256,
+      inputSha256: recipe.original.receiptsSha256, traceSha256: recipe.original.traceSha256 },
+    observations, transitions };
   }
   stop(owner: string, id: string) {
     this.get(owner, id);

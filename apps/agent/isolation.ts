@@ -589,7 +589,9 @@ export class IsolatedExecutor {
       }
       try {
       const source = await readFile(
-        resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs'),
+        resolve(import.meta.dirname, operation === 'fingerprint_project'
+          ? '../../dist/runtime/project-fingerprint-worker.cjs'
+          : '../../dist/runtime/file-worker.cjs'),
       );
       const folder = join(this.dataDir, 'sandbox', 'runtime');
       await publishRuntimeFile(folder, source);

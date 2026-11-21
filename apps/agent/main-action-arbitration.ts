@@ -80,7 +80,7 @@ export function mainActionSnapshot(prepared: MainRequestFocusCandidates, scope: 
   else add('asset', 'unprepared-asset', 90, ['candidate-not-prepared',
     ...absentPreparationReasons(scope.preparation, 'asset')]);
   if (scope.needsPlanRefresh) add('refresh-plan', 'refresh-plan', 80, [...disposition]);
-  const verificationFirst = !!scope.gameStage?.verificationRequired && !!e &&
+  const verificationFirst = !!e?.functionalSliceRead || !!scope.gameStage?.verificationRequired && !!e &&
     !e.read && !e.editTarget && !e.editBinding && !e.createTarget &&
     e.tools.some(name => ['run_browser_playtest', 'run_godot_playtest'].includes(name));
   if (e) add('execution', e.key, verificationFirst ? 95 : 70, [
@@ -93,6 +93,12 @@ export function mainActionSnapshot(prepared: MainRequestFocusCandidates, scope: 
       ...(e.structuredRead.stepId !== scope.planIntent?.stepId ? ['structured-read-plan-step-changed'] : []),
       ...(scope.planIntent?.action !== 'read' || scope.planIntent.target?.path !== e.read?.path
         ? ['structured-read-plan-target-changed'] : []),
+    ] : []),
+    ...(e.functionalSliceRead ? [
+      ...contract(e.functionalSliceRead.goalId, e.functionalSliceRead.contractHash),
+      ...(e.functionalSliceRead.environmentVersion !== goal?.environmentVersion ? ['environment-version-changed'] : []),
+      ...(e.functionalSliceRead.stepId !== scope.planIntent?.stepId ||
+        scope.planIntent?.action !== 'playtest' ? ['slice-read-plan-step-changed'] : []),
     ] : []),
     ...(e.resultRead ? [
       ...contract(e.resultRead.goalId, e.resultRead.contractHash),
@@ -121,8 +127,17 @@ export function mainActionSnapshot(prepared: MainRequestFocusCandidates, scope: 
       ...contract(e.firstGodotPlaytest.goalId, e.firstGodotPlaytest.contractHash),
       ...(e.firstGodotPlaytest.runId !== scope.runId ? ['playtest-run-changed'] : []),
     ] : []),
+    ...(e.firstPlaytest?.binding ? [
+      ...contract(e.firstPlaytest.binding.goalId, e.firstPlaytest.binding.contractHash),
+      ...(e.firstPlaytest.binding.runId !== scope.runId ? ['playtest-run-changed'] : []),
+      ...(e.firstPlaytest.binding.environmentVersion !== goal?.environmentVersion ? ['environment-version-changed'] : []),
+      ...(e.firstPlaytest.checkpointId !== goal?.checkpointId ? ['playtest-checkpoint-changed'] : []),
+      ...(e.planStepId !== scope.planIntent?.stepId || scope.planIntent?.action !== 'playtest' ||
+        scope.planIntent.target?.engine !== 'browser' || scope.planIntent.target.replayOf
+        ? ['playtest-plan-target-changed'] : []),
+    ] : []),
     ...(e.reviewId ? (goal?.reviewId !== e.reviewId ? ['review-changed'] : [])
-      : (!(e.createTarget || e.editTarget || e.replay || e.planOperation || e.firstGodotPlaytest || e.resultRead || e.eventRead || e.audioCoverageRead || e.structuredRead) ||
+      : (!(e.createTarget || e.editTarget || e.replay || e.planOperation || e.firstGodotPlaytest || e.firstPlaytest?.binding || e.resultRead || e.eventRead || e.audioCoverageRead || e.structuredRead || e.functionalSliceRead) ||
           e.planRevision === undefined ? ['execution-binding-missing'] : [])),
     ...(scope.executionClaimed(e.key) ? ['claim-already-recorded'] : []),
     ...(scope.dependenciesReady === false ? ['plan-dependency-incomplete'] : []),

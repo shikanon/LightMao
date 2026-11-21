@@ -4,14 +4,15 @@ import type { EngineSnapshot } from './engine-snapshot.ts';
 import { goalDigest } from './long-horizon.ts';
 import { executionFocusKey, plannedBrowserPlaytestStep, plannedGodotPlaytestStep, plannedRepairStep, type GoalExecutionFocus } from './goal-execution-focus.ts';
 import { engineExecution } from './execution-observation.ts';
-import { activePlanStep, planCompletionBinding } from './structured-plan.ts';
+import { activePlanStep, planCompletionBinding, planStepDefinitionHash } from './structured-plan.ts';
 
 /** A successful preview is a source anchor, never execution evidence. Admit
- * one normal first test after the settled same-source review, using the
- * Agent's own assertions and inputs through the existing native tool. */
+ * one normal first test from the current explicit plan and preview checkpoint.
+ * Legacy unstructured investigation still needs its settled strategy review.
+ * The Agent supplies assertions and inputs through the existing native tool. */
 export function firstBrowserPlaytestFocus(input: {
   goal: AgentGoal;
-  review: { id: string; goalId: string; contractHash: string; environmentVersion: string; repairOnly: boolean };
+  review?: { id: string; goalId: string; contractHash: string; environmentVersion: string; repairOnly: boolean };
   plan?: AgentPlan;
   checkpoint?: GoalCheckpoint;
   preview?: GamePreview;
@@ -23,13 +24,13 @@ export function firstBrowserPlaytestFocus(input: {
   const { goal, review, plan, checkpoint, preview, source } = input;
   const runtime = goal.runtime;
   const active = activePlanStep(plan, source.sha256, planCompletionBinding(goal));
+  const planned = active?.action === 'playtest' && !active.target?.replayOf &&
+    plannedBrowserPlaytestStep(active, source.sha256);
   if (
     goal.status !== 'active' || !goal.currentRunId || goal.evidencePolicy !== 'playtest' ||
     !goal.contractHash || runtime?.sourceVersion !== source.sha256 ||
     !runtime.environmentVersion || !['continue', 'verify', 'change_strategy'].includes(runtime.action) ||
-    runtime.validationDebt < 1 || runtime.noProgressCheckpoints < 16 ||
-    !review.repairOnly || review.goalId !== goal.id || review.contractHash !== goal.contractHash ||
-    review.environmentVersion !== runtime.environmentVersion || runtime.strategyAttempt?.reviewId !== review.id ||
+    runtime.validationDebt < 1 ||
     !plan || plan.goalId !== goal.id || plan.sessionId !== goal.sessionId || plan.projectId !== goal.projectId ||
     plan.contractHash !== goal.contractHash || !active || plannedRepairStep(active, source.sha256) ||
     (active.action && !plannedBrowserPlaytestStep(active, source.sha256)) ||
@@ -46,20 +47,39 @@ export function firstBrowserPlaytestFocus(input: {
   ) return;
   const { sha256, ...body } = checkpoint;
   if (goalDigest(body) !== sha256) return;
+  if (planned) {
+    if (!goal.supervision?.enabled || runtime.activeErrors?.length !== 0 ||
+      runtime.unresolvedChildren !== 0 || runtime.conflictedLeases !== 0 ||
+      checkpoint.sequence !== goal.checkpointCount || checkpoint.input.phase !== 'tool' ||
+      checkpoint.input.environmentVersion !== runtime.environmentVersion ||
+      checkpoint.input.externalChange || checkpoint.input.operation.error ||
+      goalDigest(checkpoint.runtime) !== goalDigest(runtime) ||
+      source.excludedCount || source.excluded.length ||
+      goalDigest(source.files) !== source.sha256 ||
+      !source.files.some(file => file.path === preview.entry)) return;
+  } else if (runtime.noProgressCheckpoints < 16 || !review?.repairOnly ||
+    review.goalId !== goal.id || review.contractHash !== goal.contractHash ||
+    review.environmentVersion !== runtime.environmentVersion ||
+    runtime.strategyAttempt?.reviewId !== review.id) return;
+  const reviewId = planned ? undefined : review!.id;
   const key = goalDigest([executionFocusKey(goal.id, goal.contractHash, source.sha256, runtime.environmentVersion),
     'first-browser-playtest-v1']);
   const firstPlaytest = {
     previewId: preview.id, entry: preview.entry, expectedSourceSha256: source.sha256,
     checkpointId: checkpoint.id,
+    ...(planned ? { binding: { goalId: goal.id, contractHash: goal.contractHash,
+      runId: goal.currentRunId, environmentVersion: runtime.environmentVersion } } : {}),
   };
   return {
-    key, reviewId: review.id, sourceVersion: source.sha256, planRevision: plan.revision,
+    key, reviewId, sourceVersion: source.sha256, planRevision: plan.revision,
+    ...(planned ? { planStepId: active.id, planStepDefinitionHash: planStepDefinitionHash(active) } : {}),
     tools: ['run_browser_playtest'], editable: [], contextPages: [], firstPlaytest,
     text: JSON.stringify({
-      protocol: 'LIGHTMAO_GOAL_EXECUTION_FOCUS_V1', key, reviewId: review.id,
+      protocol: 'LIGHTMAO_GOAL_EXECUTION_FOCUS_V1', key, reviewId,
       sourceVersion: source.sha256, tools: ['run_browser_playtest'], firstPlaytest,
       instruction:
-        '独立评审已要求对当前源码实际运行；你刚为同一源码打开了有效预览，但本Goal尚无真实试玩。' +
+        (planned ? '当前结构化计划要求真实试玩；' : '独立评审已要求对当前源码实际运行；') +
+        '你刚为同一源码打开了有效预览，但本Goal尚无真实试玩。' +
         '本次用普通run_browser_playtest执行首次验证。entry与expectedSourceSha256由宿主绑定，' +
         '由你依据当前游戏接口和原计划选择goal、assertions、实际输入规则、停点及采样范围。' +
         '未知字段或动作不能编造；无需用replayOf。未指定actionRules时仍由正常决策工具观察后选择真实输入。' +

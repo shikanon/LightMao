@@ -96,7 +96,8 @@ try {
   const staged = await auditPackage(source, { sourceTree: true });
   if (
     !existsSync(join(source, 'dist/agent/index.js')) ||
-    !existsSync(join(source, 'dist/runtime/file-worker.cjs'))
+    !existsSync(join(source, 'dist/runtime/file-worker.cjs')) ||
+    !existsSync(join(source, 'dist/runtime/project-fingerprint-worker.cjs'))
   )
     throw Error('Compiled Agent/helper missing from allowlisted package');
   log('create-offline-electron-archive');

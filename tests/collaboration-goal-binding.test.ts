@@ -132,6 +132,37 @@ async function fixture(
   };
 }
 
+for (const view of ['overview', 'page'] as const) for (const drift of ['goal-pause', 'private-revoke'] as const)
+  test(`task specification ${view} refuses ${drift} during its asynchronous private grant check`,
+    { skip: process.platform !== 'darwin', timeout: 30000 }, async () => {
+      let env: Awaited<ReturnType<typeof fixture>>;
+      let observed = false;
+      env = await fixture(async ctx => {
+        const requireAccess = env.projects.requireAccess.bind(env.projects);
+        env.projects.requireAccess = async (id, owner, write, expected) => {
+          const grant = await requireAccess(id, owner, write, expected);
+          if (id === ctx.project.id && write === false) {
+            observed = true;
+            if (drift === 'goal-pause') env.updateGoal({ status: 'paused' });
+            else env.store.put('project', owner, { ...grant, access: 'revoked', revision: (grant.revision ?? 0) + 1 });
+          }
+          return grant;
+        };
+        try {
+          await assert.rejects(() => view === 'overview' ? ctx.taskContext!(4000)
+            : ctx.readTaskContext!({ field: 'task', offset: 0 }, ctx.signal), /Goal|契约|授权/u);
+        } finally { env.projects.requireAccess = requireAccess; }
+        return { summary: 'Stopped specification read remains unverified.', turns: 1 };
+      });
+      try {
+        const task = await env.delegate();
+        await env.service.wait('owner', env.project.id, task.id, 25);
+        assert(observed);
+        assert.equal(await readFile(join(env.project.root, 'gameplay.js'), 'utf8'), 'main-original');
+        assert.equal(env.store.list('subagent-integrated-delivery-v1', 'owner').length, 0);
+      } finally { await env.close(); }
+    });
+
 for (const approved of [true, false])
   test(
     'a live worker of a completed parent ' +

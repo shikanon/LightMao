@@ -20,6 +20,8 @@ import { projectPath } from './sandbox.ts';
 import { boundedUnifiedDiff } from './bounded-unified-diff.ts';
 import { assertSubagentSubmittedSource } from './subagent-source-submission.ts';
 import { assertGameAssetProduction } from './game-asset-production.ts';
+import { assertPreparedGameTask } from './game-dependency-wait.ts';
+import { readConsumedDependencies } from './subagent-dependency-delivery.ts';
 
 export const SUBAGENT_CHANGE_LIMITS = { pageChars: 4000, textFileBytes: 2 * 1024 * 1024 } as const;
 type StoredTask = SubAgentTask & {
@@ -353,8 +355,8 @@ export class SubagentChangesService {
     task: StoredTask,
     base: EngineSnapshot,
     signal?: AbortSignal,
-  ): Promise<{ root: string; source: SubagentChangeBeforeSource } | undefined> {
-    if (task.orchestrationId || task.baselineRoot) {
+  ): Promise<{ root: string; source: SubagentChangeBeforeSource; assertStable?: () => void } | undefined> {
+    if (task.orchestrationId || task.baselineRoot || task.dependencyPreparation) {
       if (
         !task.orchestrationId ||
         !/^[a-f0-9]{64}$/u.test(task.orchestrationId) ||
@@ -363,13 +365,34 @@ export class SubagentChangesService {
         !task.goalBinding
       )
         fail('SUBAGENT_CHANGES_BASELINE_INVALID', '宿主编排基线绑定不完整。');
-      const expected = join(
+      const dispatchRoot = join(
         this.root,
         'collaboration-baselines',
         encodeURIComponent(input.ownerId),
         task.orchestrationId,
         'project',
       );
+      let prepared: ReturnType<typeof assertPreparedGameTask> | undefined;
+      let consumption: ReturnType<typeof readConsumedDependencies> | undefined;
+      if (task.dependencyPreparation) {
+        try {
+          prepared = assertPreparedGameTask(this.o.store, input.ownerId, task);
+          consumption = readConsumedDependencies(this.o.store, input.ownerId, task);
+        } catch {
+          fail('SUBAGENT_CHANGES_BASELINE_INVALID', '下游原始等待、准备快照或实际依赖消费无法认证。');
+        }
+        if (
+          task.parentRunId !== prepared.preparation.preparedByRunId ||
+          task.sourceBinding.contractPath !== 'docs/game-contract.json' ||
+          digest(snapshot(prepared.preparation.snapshot)) !== digest(base)
+        )
+          fail('SUBAGENT_CHANGES_BASELINE_INVALID', '下游准备运行或完整冻结基线不一致。');
+      }
+      const expected = prepared
+        ? join(this.root, 'collaboration-baselines', encodeURIComponent(input.ownerId),
+            task.orchestrationId, 'dependencies', prepared.wait.id,
+            prepared.preparation.baselineId, 'project')
+        : dispatchRoot;
       if (resolve(task.baselineRoot) !== expected)
         fail('SUBAGENT_CHANGES_BASELINE_INVALID', '宿主基线不属于当前任务的调度意图。');
       const records = [
@@ -388,13 +411,16 @@ export class SubagentChangesService {
       const record = records[0];
       if (
         record.id !== task.orchestrationId ||
-        record.parentRunId !== task.parentRunId ||
+        record.parentRunId !== (prepared?.wait.parentRunId ?? task.parentRunId) ||
         record.projectId !== input.projectId ||
         record.sessionId !== input.sessionId ||
         record.goalId !== task.goalBinding.goalId ||
         record.goalContractHash !== task.goalBinding.contractHash ||
-        record.sourceSha256 !== base.sha256 ||
-        record.baselineRoot !== task.baselineRoot ||
+        record.sourceSha256 !== (prepared?.wait.originalSourceSha256 ?? base.sha256) ||
+        record.baselineRoot !== dispatchRoot ||
+        (prepared && (!Array.isArray(record.dependencyWaits) ||
+          record.dependencyWaits.filter(pointer =>
+            digest(pointer) === digest(prepared!.preparation.wait)).length !== 1)) ||
         !Array.isArray(record.taskIds) ||
         !record.taskIds.includes(task.id) ||
         task.sourceBinding.sourceSha256 !== base.sha256 ||
@@ -403,10 +429,35 @@ export class SubagentChangesService {
           task.sourceBinding.contractSha256
       )
         fail('SUBAGENT_CHANGES_BASELINE_INVALID', '宿主基线与真实任务、Goal或冻结源码不一致。');
+      if (prepared) {
+        // The original dispatch remains authoritative, but is not the
+        // consumer's before source after authenticated upstream integration.
+        const originalRoot = await this.privateRoot(dispatchRoot);
+        const original = await this.fingerprint(originalRoot, signal);
+        if (original.sha256 !== prepared.wait.originalSourceSha256 ||
+          original.files.find(file => file.path === task.sourceBinding!.contractPath)?.sha256 !==
+            task.sourceBinding.contractSha256)
+          fail('SUBAGENT_CHANGES_BASELINE_INVALID', '原始调度快照或合同字节已变化。');
+      }
       const root = await this.privateRoot(expected);
       if ((await this.fingerprint(root, signal)).sha256 !== base.sha256)
         fail('SUBAGENT_CHANGES_BASELINE_INVALID', '宿主原始基线字节已损坏，不能构造before。');
-      return { root, source: 'host-orchestration-baseline' };
+      const assertStable = prepared ? () => {
+        const currentRecords = ['game-collaboration-dispatch', 'game-collaboration-remaining-dispatch']
+          .flatMap(kind => {
+            const value = this.o.store.get(kind, task.orchestrationId!, input.ownerId);
+            return value ? [value] : [];
+          });
+        try {
+          if (digest(currentRecords) !== digest(records) ||
+            digest(assertPreparedGameTask(this.o.store, input.ownerId, task)) !== digest(prepared) ||
+            digest(readConsumedDependencies(this.o.store, input.ownerId, task)) !== digest(consumption))
+            throw Error('changed');
+        } catch {
+          fail('SUBAGENT_CHANGES_BASELINE_INVALID', '原调度、准备或消费记录在审阅期间已变化。');
+        }
+      } : undefined;
+      return { root, source: 'host-orchestration-baseline', ...(assertStable ? { assertStable } : {}) };
     }
     if (this.o.resolveBaseline) {
       const found = await this.o.resolveBaseline(
@@ -508,6 +559,8 @@ export class SubagentChangesService {
     let contentStatus: SubagentChangesPage['contentStatus'] = 'text';
     let file: SubagentChangeFile | undefined;
     let beforeSource: SubagentChangeBeforeSource | undefined;
+    let preparedBeforeRoot: string | undefined;
+    let assertBeforeStable: (() => void) | undefined;
     if (input.view === 'manifest') {
       text = files.length
         ? files.map((f) => JSON.stringify(f)).join('\n') + '\n'
@@ -530,6 +583,10 @@ export class SubagentChangesService {
         if (original) {
           beforeSource = original.source;
           before = await this.bytes(original.root, beforeMetadata, signal);
+          if (task.dependencyPreparation) {
+            preparedBeforeRoot = original.root;
+            assertBeforeStable = original.assertStable;
+          }
         } else if (file.mainSha256 === file.beforeSha256) {
           beforeSource = 'current-main-matches-sealed-before';
           before = await this.bytes(main.root, beforeMetadata, signal);
@@ -586,6 +643,11 @@ export class SubagentChangesService {
     const end = pageEnd(text, input.offset, input.limit);
     // A concurrent host/task/source change invalidates this read; it never
     // silently turns a prior private diff into the current main project's truth.
+    // Recheck asynchronous baseline inputs before the final task/source
+    // fences, so a stop during that IO cannot escape through a cached Task.
+    if (preparedBeforeRoot &&
+      (await this.baseline(input, task, base, signal))?.root !== preparedBeforeRoot)
+      fail('SUBAGENT_CHANGES_STALE', '准备基线在审阅期间已变化，未返回不一致页。');
     const [lastPrivate, lastMain] = await Promise.all([
       this.fingerprint(privateRoot, signal),
       this.fingerprint(main.root, signal),
@@ -599,6 +661,10 @@ export class SubagentChangesService {
       digest(this.o.store.get('subagent-base', input.taskId, input.ownerId)) !== digest(baseRow)
     )
       fail('SUBAGENT_CHANGES_STALE', '任务、授权或源码在审阅期间已变化，未返回不一致页。');
+    assertBeforeStable?.();
+    if (digest(this.task(input)) !== taskHash ||
+      digest(this.o.store.get('subagent-base', input.taskId, input.ownerId)) !== digest(baseRow))
+      fail('SUBAGENT_CHANGES_STALE', '任务或冻结源码清单在最终审阅检查期间已变化。');
     assertSubagentSubmittedSource(this.o.store, input.ownerId, task, lastPrivate);
     assertGameAssetProduction(this.o.store, input.ownerId, task, lastPrivate);
     abort(signal);

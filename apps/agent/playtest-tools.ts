@@ -23,6 +23,9 @@ import { placementAtlas, playtestAssetPlacement } from './playtest-asset-placeme
 import { playtestResourcePath } from './playtest-resources.ts';
 import { motionProbeInput } from './playtest-motion.ts';
 import { originalPlaytestStateSelection } from './playtest-original-state.ts';
+import type { PlaytestExecutionContext } from './playtest-execution-boundary.ts';
+import { functionalSliceCheckSelection } from './game-functional-slice-evidence.ts';
+import { functionalSliceReaderFailure } from './game-functional-slice-refusal.ts';
 const replayInput = z
   .object({
     replayOf: z.uuid(),
@@ -91,6 +94,7 @@ export function createPlaytestTools(options: {
   runs: Set<string>;
   authorize: () => Promise<void>;
   authorizeGodot: () => Promise<void>;
+  executionContext?: PlaytestExecutionContext;
   defaultViewport?: { width: number; height: number };
   defaultMotionProbe?: (expectedSourceSha256?: string) => PlaytestMotionProbe | undefined;
 }): AgentTool[] {
@@ -386,6 +390,7 @@ export function createPlaytestTools(options: {
             options.run,
             signal,
             comparison,
+            options.executionContext,
           );
           startedId = job.id;
           const final = await options.service.wait(options.owner, job.id, signal);
@@ -481,6 +486,7 @@ export function createPlaytestTools(options: {
             options.authorizeGodot,
             options.run,
             replay,
+            options.executionContext,
           );
           const final = await options.service.wait(options.owner, job.id, signal);
           return result(
@@ -503,6 +509,9 @@ export function createPlaytestTools(options: {
       description:
         '按实际试玩ID读取当前会话轨迹。view=actions从offset:0开始按决策顺序读整条输入过程，limit为1–8，默认4；nextCursor的offset/snapshot原样续页，offset是决策索引，和raw字符游标分开。每页至多4000 UTF-8字节，返回原提议、实际日志execution、输入前后状态及同源码/观测ID且字节核验的截图链接；WAIT也保留。缺execution不推定执行，截图收集晚于观测、不等于输入瞬间；省略大记录/状态需用record.offset和本页snapshot读raw，不能由断言通过推断完整阶段。' +
         'view=state需stateSelection:{kind:"stop"|"prerequisite"}、{kind:"assertion",index:0~11}或{kind:"capture-target",id:原目标ID}，每页3000字符，以nextOffset/snapshot续读完整原状态档案。核验原请求、确认输入、轨迹和原档字节；缺原档、失败或中断保持unknown。状态始终game-declared-untrusted，历史页不认证当前源码/环境，也不证明画面、声音或整款游戏通过。' +
+        'view=execution-boundary分页回读宿主执行前后完整源码索引、环境投影、原Goal/任务/切片/依赖记录及实际运行副本，nextOffset/snapshot原样续读，每页3000字符。stable只证明该次封存的版本边界；缺失、变动、失败或中断仍unknown，不证明当前版本、语义同步或全游戏验收。' +
+        'view=functional-slice需sliceSelection:{sliceId,checkId}选择原派工的一项检查。每页3000字符，用nextOffset/snapshot续读；每页重新核验原执行、当前完整源码、Goal/任务/接口/依赖和宿主环境，汇集实际输入、原状态和该检查的JPEG或PCM。evidenceStatus仅表示证据可读性，status始终unknown；原状态不可信，画面或非零PCM不能证明事件身份、音画同步或整款游戏通过。' +
+        'view=required-rule-runtime读取整次原试玩证据，每页3000字符，用nextOffset/snapshot续读。不传切片、状态、资源或媒体筛选。保留完整实际源码字节、原请求与轨迹、每次输入及其完整前后声明状态、全部原状态档案、全部已保存画面和声音及PCM。每页重验当前完整源码、Goal、任务、合同、依赖和环境；collected仅表示原证据已收集，语义覆盖仍unknown，未录时段、事件身份和全游戏验收未验证。' +
         'view=recipe读取通过的浏览器规则参数或Godot原生输入配方；Godot逐项保留原按键、持续帧、固定等待及其输入前后观测，用replayOf和当前完整源码SHA复验，不会在读取时执行输入。缺封存配方的历史任务保持不可用。view=resources核对同源码的本地HTTP响应。view=asset-motion读取本轮motionProbe绑定的图集或单帧PNG的实际绘制、覆盖范围、浏览器时间及锚点；用nextOffset和evidenceSha256作为offset和snapshot回读下一页。view=asset-placement传精确assetPath及1–6个已保存的capture-N，返回实际绘制在Canvas内部的归一化位置、尺寸和pivot点。静态图的pivot是相对于单次绘制矩形的0–1坐标，默认底边中心。图集可另传atlas:{manifestPath,manifestSha256}，以试玩快照中实际清单及图集SHA匹配帧号、绘制矩形和帧锚点。图集有逐帧QA时，alphaBounds给出非零Alpha源范围投影，null为空帧，缺字段为未取证，实际遮挡以同阶段画面为准。多位置或多帧样本可能来自不同实例；仍需核对实际画面和角色路径。默认返回诊断末段。view=raw读取原档，每页4000字符。',
       parameters: Type.Object({
         jobId: Type.String(),
@@ -514,10 +523,17 @@ export function createPlaytestTools(options: {
             Type.Literal('resources'),
             Type.Literal('recipe'),
             Type.Literal('state'),
+            Type.Literal('execution-boundary'),
+            Type.Literal('functional-slice'),
+            Type.Literal('required-rule-runtime'),
             Type.Literal('asset-placement'),
             Type.Literal('asset-motion'),
           ]),
         ),
+        sliceSelection: Type.Optional(Type.Object({
+          sliceId: Type.String({ pattern: '^[A-Za-z][\\w:-]{0,119}$(?![\\s\\S])' }),
+          checkId: Type.String({ pattern: '^[A-Za-z][\\w:-]{0,119}$(?![\\s\\S])' }),
+        }, { additionalProperties: false })),
         stateSelection: Type.Optional(Type.Union([
           Type.Object({ kind: Type.Literal('stop') }, { additionalProperties: false }),
           Type.Object({ kind: Type.Literal('prerequisite') }, { additionalProperties: false }),
@@ -549,7 +565,8 @@ export function createPlaytestTools(options: {
           const args = z
             .object({
               jobId: z.uuid(),
-              view: z.enum(['diagnostic', 'raw', 'actions', 'resources', 'recipe', 'state', 'asset-placement', 'asset-motion']).optional(),
+              view: z.enum(['diagnostic', 'raw', 'actions', 'resources', 'recipe', 'state', 'execution-boundary', 'functional-slice', 'required-rule-runtime', 'asset-placement', 'asset-motion']).optional(),
+              sliceSelection: functionalSliceCheckSelection.optional(),
               stateSelection: originalPlaytestStateSelection.optional(),
               assetPath: z.string().min(1).max(400).optional(),
               captureIds: z.array(z.string().regex(/^capture-\d+$/u)).min(1).max(6)
@@ -571,6 +588,21 @@ export function createPlaytestTools(options: {
           const job = options.service.get(options.owner, args.jobId);
           if (job.projectId !== options.project || !job.runId || !options.runs.has(job.runId))
             throw Error('试玩记录不属于当前会话范围');
+          if (args.view === 'required-rule-runtime') {
+            if (job.sessionId !== options.session || args.sliceSelection || args.stateSelection ||
+              args.assetPath !== undefined || args.captureIds || args.pivot || args.atlas || args.limit !== undefined)
+              throw Error('完整运行证据只读本会话原试玩，无需任何切片、状态或媒体筛选');
+            return result(await options.service.requiredRuleRuntime(options.owner, job.id,
+              options.executionContext, args.offset, args.snapshot, signal));
+          }
+          if (args.view === 'functional-slice') {
+            if (job.sessionId !== options.session || !args.sliceSelection || args.stateSelection ||
+              args.assetPath !== undefined || args.captureIds || args.pivot || args.atlas || args.limit !== undefined)
+              throw Error('切片检查页需要本会话原sliceSelection，无需其他筛选');
+            return result(await options.service.functionalSliceCheck(options.owner, job.id, args.sliceSelection,
+              options.executionContext, args.offset, args.snapshot, signal));
+          }
+          if (args.sliceSelection !== undefined) throw Error('sliceSelection需要view=functional-slice');
           if (args.view === 'state') {
             if (job.sessionId !== options.session || !args.stateSelection || args.assetPath !== undefined ||
               args.captureIds || args.pivot || args.atlas || args.limit !== undefined)
@@ -579,6 +611,13 @@ export function createPlaytestTools(options: {
               args.offset, args.snapshot, signal));
           }
           if (args.stateSelection !== undefined) throw Error('stateSelection需要view=state');
+          if (args.view === 'execution-boundary') {
+            if (job.sessionId !== options.session || args.assetPath !== undefined ||
+              args.captureIds || args.pivot || args.atlas || args.limit !== undefined)
+              throw Error('执行边界页只读本会话原记录，无需资源或动作筛选');
+            return result(await options.service.originalExecutionBoundary(
+              options.owner, job.id, args.offset, args.snapshot));
+          }
           if (args.view === 'actions') {
             if (job.sessionId !== options.session || args.assetPath !== undefined ||
               args.captureIds || args.pivot || args.atlas)
@@ -659,7 +698,7 @@ export function createPlaytestTools(options: {
                 },
           );
         } catch (e) {
-          return result({ error: e instanceof Error ? e.message : '轨迹读取失败' }, true);
+          return result(functionalSliceReaderFailure(e), true);
         }
       },
     },

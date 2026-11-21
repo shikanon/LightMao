@@ -15,11 +15,15 @@ import {
   type PerceptionJob,
   type VisualScoreDiagnostic,
 } from '../../packages/shared/perception.ts';
-import { boundedJson } from './decisions.ts';
+import { capturePerceptionNativeResponse } from './perception-native-response.ts';
 import { DEFAULT_VISION_MODEL } from '../../packages/shared/model-budget.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { inspectPcm16Wav } from '../../packages/shared/wav.ts';
 import { audioFrameOrderGuidance } from '../../packages/shared/audio-frame-order-clock.ts';
+import {
+  perceptionOriginalsProtocol, perceptionNativeOriginalsProtocol, perceptionNativeOriginalsMediaType,
+  type PerceptionOriginals, type PerceptionNativeOriginals,
+} from '../../packages/shared/perception-originals.ts';
 import { inspectEvidenceMp4 } from '../../packages/shared/video-evidence.ts';
 import {
   assetPromptReviewBindingSchema,
@@ -685,7 +689,7 @@ export class PerceptionService {
       job.result ||
       job.outputSha256 ||
       job.visualScore !== undefined ||
-      ['perception-request', 'perception-response', 'perception-output'].some((kind) =>
+      ['perception-request', 'perception-response', 'perception-output', 'perception-native-response'].some((kind) =>
         this.store.get(kind, job.id, job.ownerId),
       ) ||
       this.store.db
@@ -918,6 +922,46 @@ export class PerceptionService {
     const diagnostic = this.readScoreDiagnostic(value);
     this.schedule();
     return diagnostic ? { ...view, scoreDiagnostic: diagnostic } : view;
+  }
+  /** Owner-scoped original bytes only. Unlike get/wait, this does not schedule,
+   * revalidate, upgrade, cancel or repair any job, including queued jobs. */
+  originals(owner: string, id: string): PerceptionOriginals;
+  originals(owner: string, id: string, native: true): PerceptionNativeOriginals;
+  originals(owner: string, id: string, native = false): PerceptionOriginals | PerceptionNativeOriginals {
+    if (!z.uuid().safeParse(id).success) fail(400, '感知原件地址无效');
+    const row = (this.store.db.prepare(
+      "SELECT data FROM records WHERE kind='perception-job' AND id=? AND owner=?",
+    ).get(id, owner) as { data: string } | undefined) || fail(404, '感知任务不存在');
+    const job = JSON.parse(row.data) as Job;
+    if (job.id !== id || job.ownerId !== owner) fail(409, '感知原件任务归属不符');
+    // One SQLite statement pins all original rows to one read snapshot.
+    // Foreign usage rows are never exposed, even through a damaged usageId.
+    const rows = this.store.db.prepare(`
+      SELECT kind,id,data FROM records
+      WHERE (owner=? AND id=? AND kind IN
+        ('perception-job','perception-input','perception-request','perception-response','perception-output')
+        OR (owner=? AND id=? AND kind='perception-native-response' AND ?=1))
+      OR (owner='system' AND kind='usage' AND id=? AND json_valid(data)
+        AND json_extract(data,'$.userId')=? AND json_extract(data,'$.perceptionJobId')=?)
+      ORDER BY kind,id
+    `).all(owner, id, owner, id, native ? 1 : 0, job.usageId || '', owner, id) as {
+      kind: PerceptionNativeOriginals['records'][number]['kind'];
+      id: string; data: string }[];
+    if (rows.find(row => row.kind === 'perception-job')?.data !== row.data)
+      fail(409, '感知原件读取期间任务变化');
+    if (rows.reduce((sum, row) => sum + Buffer.byteLength(row.data), 0) > 8_000_000)
+      fail(409, '感知原件超过完整读取边界；未截断');
+    const records = rows.map(row => ({ kind: row.kind, id: row.id, text: row.data,
+      sha256: digest(row.data), bytes: Buffer.byteLength(row.data) }));
+    if (native) return {
+      protocol: perceptionNativeOriginalsProtocol, jobId: id,
+      responseEnvelope: rows.some(row => row.kind === 'perception-native-response')
+        ? 'native-record-present' : 'not-archived', records,
+    };
+    return {
+      protocol: perceptionOriginalsProtocol, jobId: id, responseEnvelope: 'not-archived',
+      records: records as PerceptionOriginals['records'],
+    };
   }
   private readScoreDiagnostic(job: Job) {
     if (job.purpose !== 'score' || job.status !== 'failed' || job.error !== calibrationFailureMessage)
@@ -1261,7 +1305,8 @@ export class PerceptionService {
   }
   private appendPerceptionArchive<T extends { id: string }>(
     owner: string,
-    kind: 'perception-request' | 'perception-response' | 'perception-output' | 'perception-queue',
+    kind: 'perception-request' | 'perception-response' | 'perception-output' | 'perception-queue' |
+      'perception-native-response',
     value: T,
     requireNew = false,
   ) {
@@ -1311,6 +1356,7 @@ export class PerceptionService {
     let providerResponseId: string | undefined;
     let providerModel: string | undefined;
     let finishReason: string | undefined;
+    let nativeResponseArchive: { kind: 'perception-native-response'; id: string; sha256: string } | undefined;
     let rawOutput:
       { kind: string; id: string; sha256: string; bytes: number; chars: number } | undefined;
     const providerUsage: Record<string, number> = {};
@@ -1340,6 +1386,7 @@ export class PerceptionService {
         finishReason: finishReason ?? null,
         usage: providerUsage,
         rawOutput: rawOutput ?? null,
+        ...(nativeResponseArchive ? { nativeResponseArchive } : {}),
         at: now(),
       };
       this.store.db.exec('BEGIN IMMEDIATE');
@@ -1479,7 +1526,8 @@ export class PerceptionService {
       try {
         if (
           this.store.get('perception-response', job.id, owner) ||
-          this.store.get('perception-output', job.id, owner)
+          this.store.get('perception-output', job.id, owner) ||
+          this.store.get('perception-native-response', job.id, owner)
         )
           throw Error('感知已有原始响应，未重新发送。');
         const archive = { ...request, sha256: digest(request) };
@@ -1510,14 +1558,26 @@ export class PerceptionService {
         safeToken(response.headers.get('x-tt-logid')) ||
         safeToken(response.headers.get('x-ark-request-id'));
       usage.upstreamStatus = response.status;
+      const captured = await capturePerceptionNativeResponse(response);
+      const nativeBody = {
+        id: job.id, jobId: job.id, ownerId: owner,
+        archiveVersion: 'perception-native-response-v1',
+        requestArchiveSha256: requestArchive.sha256,
+        requestBodySha256: requestArchive.requestBodySha256,
+        usageId: usage.id, ...captured, at: now(),
+      };
+      const nativeArchive = { ...nativeBody, sha256: digest(nativeBody) };
+      this.appendPerceptionArchive(owner, 'perception-native-response', nativeArchive, true);
+      nativeResponseArchive = { kind: 'perception-native-response', id: job.id, sha256: nativeArchive.sha256 };
       if (!response.ok) {
         usage.status = 'upstream_' + response.status;
         job.status = 'failed';
         job.error = '方舟感知接口返回 ' + response.status + '；未自动重试。';
-        await response.body?.cancel().catch(() => {});
         return;
       }
-      const raw = (await boundedJson(response, 512 * 1024)) as any;
+      if (captured.capture !== 'complete') throw Error('原感知响应未完整读取；保留显式前缀，未重试。');
+      const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true })
+        .decode(Buffer.from(captured.bodyBase64, 'base64'))) as any;
       providerModel = safeToken(raw.model, 128);
       providerResponseId = safeToken(raw.id);
       providerRequestId ||= safeToken(raw.request_id) || safeToken(raw.requestId);
@@ -1683,14 +1743,28 @@ export function registerPerceptionRoutes(
     reply.header('Cache-Control', 'no-store');
     return service.byRequest(actor(req).id, req.query);
   });
+  app.get<{ Params: { id: string } }>('/api/perception/:id/originals', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return req.headers.accept === perceptionNativeOriginalsMediaType
+      ? service.originals(actor(req).id, req.params.id, true)
+      : service.originals(actor(req).id, req.params.id);
+  });
   app.get<{ Params: { id: string }; Querystring: { wait?: string } }>(
     '/api/perception/:id',
-    async (req) =>
-      service.wait(
+    async (req, reply) => {
+      // Native originals are a read-only representation of this same
+      // owner-scoped job resource. Do not enter wait/schedule/revalidation,
+      // or broaden the device route policy for a separate archive path.
+      if (req.headers.accept === perceptionNativeOriginalsMediaType) {
+        reply.header('Cache-Control', 'no-store');
+        return service.originals(actor(req).id, req.params.id, true);
+      }
+      return service.wait(
         actor(req).id,
         req.params.id,
         Math.max(0, Math.min(25, Number(req.query.wait) || 0)),
-      ),
+      );
+    },
   );
   app.post<{ Params: { id: string } }>('/api/perception/:id/revalidate', async (req) =>
     service.revalidate(actor(req).id, req.params.id),

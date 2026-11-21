@@ -70,7 +70,19 @@ export interface GoalToolObservation {
   execution?: GoalExecutionObservation;
   referenceObservation?: GoalReferenceObservation;
   videoObservationRead?: GoalVideoObservationRead;
+  requiredRuleRead?: GoalRequiredRuleRead;
 }
+/** Host-authenticated bounded current rule content; no semantic acceptance. */
+interface GoalRequiredRuleReadRange {
+  ownerId: string; projectId: string; sessionId: string; goalId: string; goalContractHash: string;
+  snapshot: string; textSha256: string;
+  offset: number; end: number; totalChars: number;
+}
+export type GoalRequiredRuleRead = GoalRequiredRuleReadRange & (
+  { kind: 'required-rule-inventory-read'; inventoryRef: string } |
+  { kind: 'required-rule-mapping-read'; mappingRef: string } |
+  { kind: 'required-rule-review-read'; reviewRef: string }
+);
 export interface GoalVideoObservationRead {
   kind: 'video-observation-read';
   jobId: string;
@@ -110,6 +122,7 @@ export interface GoalCheckpointInput {
   execution?: GoalExecutionObservation;
   referenceObservation?: GoalReferenceObservation;
   videoObservationRead?: GoalVideoObservationRead;
+  requiredRuleRead?: GoalRequiredRuleRead;
   /** Host links actual execution to an immutable independent review result. */
   strategyReviewId?: string;
   verifiedEvidence?: GoalVerifiedObservation[];
@@ -137,6 +150,7 @@ export interface GoalRuntimeState {
   observedResults?: string[];
   readCoverage?: GoalReadCoverage[];
   videoReadCoverage?: GoalVideoReadCoverage[];
+  requiredRuleReadCoverage?: GoalReadCoverage[];
   investigationProgress?: number;
   staleInvestigationCheckpoints?: number;
   executionResults?: string[];

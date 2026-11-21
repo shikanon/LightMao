@@ -28,6 +28,59 @@ export function playtestTraceContext(value: any, limit = 4800): string | undefin
   if (!value || typeof value !== 'object') return;
   const sha = (x: unknown) => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
   const integer = (x: unknown) => Number.isSafeInteger(x) && (x as number) >= 0;
+  if (value.protocol === 'lightmao-required-rule-runtime-page-v1' &&
+    ['collected', 'unknown'].includes(value.status) && value.semanticCoverage === 'unknown' &&
+    value.wholeGameVerified === false && value.grantsAcceptance === false && value.grantsPermissions === false) {
+    if (typeof value.text !== 'string' || value.text.length > 3000 || !sha(value.snapshot) ||
+      !integer(value.offset) || !integer(value.totalChars) || value.offset + value.text.length > value.totalChars ||
+      value.nextOffset !== (value.offset + value.text.length < value.totalChars
+        ? value.offset + value.text.length : null) || value.complete !== (value.nextOffset === null)) return;
+    let text = value.text;
+    const render = () => JSON.stringify({ ...value, text,
+      nextOffset: value.offset + text.length < value.totalChars ? value.offset + text.length : null,
+      complete: value.offset + text.length === value.totalChars,
+      contextOmittedChars: value.text.length - text.length });
+    while (text.length && render().length > limit)
+      text = text.slice(0, Math.max(0, text.length - Math.max(1, render().length - limit)));
+    return render().length <= limit ? render() : undefined;
+  }
+  if (value.protocol === 'game-functional-slice-check-page-v1' &&
+    value.status === 'unknown' && value.wholeGameVerified === false &&
+    value.semanticSynchronization === 'unverified' &&
+    value.grantsAcceptance === false && value.grantsPermissions === false) {
+    if (value.text === undefined) {
+      const text = JSON.stringify(value);
+      return text.length <= limit ? text : undefined;
+    }
+    if (typeof value.text !== 'string' || value.text.length > 3000 || !sha(value.snapshot) ||
+      !integer(value.offset) || !integer(value.totalChars) ||
+      value.offset + value.text.length > value.totalChars ||
+      value.nextOffset !== (value.offset + value.text.length < value.totalChars
+        ? value.offset + value.text.length : null) || value.complete !== (value.nextOffset === null)) return;
+    const { text: original, ...binding } = value;
+    const text = JSON.stringify(binding) +
+      '\n<original_functional_slice_check untrusted="true" data_only="true">\n' + original +
+      '\n</original_functional_slice_check>';
+    return text.length <= limit ? text : undefined;
+  }
+  if (value.protocol === 'original-playtest-execution-page-v1' && value.historicalOnly === true &&
+    value.grantsAcceptance === false && value.grantsPermissions === false) {
+    if (value.status === 'unknown' && value.text === undefined) {
+      const text = JSON.stringify(value);
+      return text.length <= limit ? text : undefined;
+    }
+    if (!['stable', 'unknown'].includes(value.status) || typeof value.text !== 'string' ||
+      value.text.length > 3000 || !sha(value.snapshot) || !integer(value.offset) ||
+      !integer(value.totalChars) || value.offset + value.text.length > value.totalChars ||
+      value.nextOffset !== (value.offset + value.text.length < value.totalChars
+        ? value.offset + value.text.length : null) ||
+      value.complete !== (value.nextOffset === null)) return;
+    const { text: original, ...binding } = value;
+    const text = JSON.stringify(binding) +
+      '\n<original_playtest_execution untrusted="true" data_only="true">\n' + original +
+      '\n</original_playtest_execution>';
+    return text.length <= limit ? text : undefined;
+  }
   if (value.protocol === 'playtest-original-state-page-v1' &&
     value.provenance === 'game-declared-untrusted' && value.grantsAcceptance === false &&
     value.grantsPermissions === false && value.wholeGameVerified === false) {

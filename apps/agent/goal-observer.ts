@@ -19,6 +19,7 @@ import { requiresExecution } from './long-horizon.ts';
 import { gameContractDocumentationPath } from './game-contract-gate.ts';
 import { referenceObservationSchema } from './reference-investigation.ts';
 import { videoFrameReadSchema } from './video-frame-coverage.ts';
+import { requiredRuleReadCurrent } from './game-required-rule-read.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import type { WorkflowService } from './workflows.ts';
@@ -41,13 +42,13 @@ const probes = new Set([
   'run_godot',
   'complete_goal',
 ]);
-export function goalEnvironment(
+export function goalEnvironmentProjection(
   bootstrap: CloudBootstrap,
   backend: string,
   projectRevision: number,
   hostRuntimeVersion?: string,
 ) {
-  return digest({
+  return {
     backend,
     projectRevision,
     ...(hostRuntimeVersion !== undefined ? { hostRuntimeVersion } : {}),
@@ -71,7 +72,16 @@ export function goalEnvironment(
       .filter((s) => s.enabled)
       .map((s) => ({ id: s.id, updatedAt: s.updatedAt }))
       .sort((a, b) => a.id.localeCompare(b.id)),
-  });
+  };
+}
+export function goalEnvironment(
+  bootstrap: CloudBootstrap,
+  backend: string,
+  projectRevision: number,
+  hostRuntimeVersion?: string,
+) {
+  // Preserve the exact historical projection and JSON property order.
+  return digest(goalEnvironmentProjection(bootstrap, backend, projectRevision, hostRuntimeVersion));
 }
 /** Real source manifests stay outside the model's prose and can invalidate old observations. */
 export class GoalObserver {
@@ -250,8 +260,9 @@ export class GoalObserver {
     current: CloudBootstrap,
     preparedTool?: object,
     callId?: string,
+    originalFunctionalSliceRead?: object,
   ) {
-    return this.serial(() => this.beforeNow(name, args, current, preparedTool, callId));
+    return this.serial(() => this.beforeNow(name, args, current, preparedTool, callId, originalFunctionalSliceRead));
   }
   private async beforeNow(
     name: string,
@@ -259,6 +270,7 @@ export class GoalObserver {
     current: CloudBootstrap,
     preparedTool?: object,
     callId?: string,
+    originalFunctionalSliceRead?: object,
   ) {
     this.lastBootstrap = current;
     const environment = goalEnvironment(
@@ -355,6 +367,7 @@ export class GoalObserver {
             : undefined,
         affectedPaths: this.writePaths(name, args),
         preparedTool,
+        originalFunctionalSliceRead,
       },
       !!covered || mayRestoreSearch,
     );
@@ -506,6 +519,9 @@ export class GoalObserver {
         : undefined;
     const videoRead = succeeded && !error && ['list_references', 'inspect_playtest_capture'].includes(name)
       ? videoFrameReadSchema.safeParse(hostObservation?.videoObservationRead) : undefined;
+    const requiredRuleRead = succeeded && !error && ['list_references', 'analyze_reference'].includes(name) &&
+      requiredRuleReadCurrent(hostObservation?.requiredRuleRead, this.o.owner,
+        this.o.workflows.goal(this.o.owner, this.o.session)) ? hostObservation!.requiredRuleRead : undefined;
     const changed = this.paths(before, this.snapshot);
     const expected = this.writePaths(name, args);
     const unexpected =
@@ -589,6 +605,7 @@ export class GoalObserver {
       ...(execution ? { execution } : {}),
       ...(reference?.success ? { referenceObservation: reference.data } : {}),
       ...(videoRead?.success ? { videoObservationRead: videoRead.data } : {}),
+      ...(requiredRuleRead ? { requiredRuleRead } : {}),
       verifiedEvidence: observation,
       activeErrors: this.activeErrors,
       ...this.collaboration(),

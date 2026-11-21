@@ -1,9 +1,10 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, access, mkdir, cp, symlink, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../packages/shared/store.ts';
@@ -15,6 +16,10 @@ import { snapshotEngineProject } from '../apps/agent/engine-snapshot.ts';
 import { PlaytestService, playtestInput, playtestRuntimeSummary } from '../apps/agent/playtests.ts';
 import { playtestCondition, playtestConditionMatches } from '../apps/agent/playtest-conditions.ts';
 import { createPlaytestTools } from '../apps/agent/playtest-tools.ts';
+import { WorkflowService } from '../apps/agent/workflows.ts';
+import { gamePlaytestExecutionContext } from '../apps/agent/game-playtest-execution-context.ts';
+import { playtestTraceContext } from '../apps/agent/playtest-trace.ts';
+import { BROWSER_RUNTIME_FILES } from '../apps/agent/browser-runtime.ts';
 import { createPerceptionTools } from '../apps/agent/perception-tools.ts';
 import { summarizeToolOutput } from '../apps/agent/tool-context.ts';
 import type {
@@ -168,11 +173,48 @@ try {
   nativeGodot = false;
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, retain = false) {
   const root = await mkdtemp(join(tmpdir(), 'lm-phase-evidence-'));
+  const runtime = process.env.LIGHTMAO_ORIGINAL_STATE_RUNTIME ?? 'source';
+  assert(['source', 'dist'].includes(runtime));
+  const implementationPaths = ['apps/agent/playtest-original-state.ts', 'apps/agent/playtests.ts',
+    'apps/agent/playtest-tools.ts', 'apps/agent/playtest-trace.ts', 'apps/agent/server.ts',
+    'packages/shared/game-development-skills.ts', 'apps/api/server.ts',
+    'apps/agent/playtest-execution-boundary.ts', 'apps/agent/game-playtest-execution-context.ts',
+    'apps/agent/goal-observer.ts', 'apps/agent/goal-contract-lineage.ts',
+    'dist/agent/server.js', 'dist/api/server.js', 'dist/runtime/file-worker.cjs',
+    'dist/runtime/project-fingerprint-worker.cjs',
+    'dist/agent/isolation-broker.js', 'dist/agent/engine-worker.js',
+    'tests/playtest-stages.test.ts', ...Object.values(BROWSER_RUNTIME_FILES)];
+  const identities = () => Promise.all(implementationPaths.map(async path => {
+    const bytes = await readFile(resolve(path));
+    return { path, bytes: bytes.length, sha256: sha(bytes) };
+  }));
+  const implementationBefore = retain ? await identities() : [];
+  let bindings = { ProjectService, IsolatedExecutor, EngineService, PlaytestService, createPlaytestTools,
+    WorkflowService, gamePlaytestExecutionContext, playtestTraceContext };
+  if (runtime === 'dist') {
+    // A disposable installation of the actual bundle, with a host-only export
+    // adapter. No production bundle or evaluated game is edited.
+    const files = ['dist/runtime/file-worker.cjs', 'dist/runtime/project-fingerprint-worker.cjs',
+      'dist/agent/isolation-broker.js',
+      'dist/agent/engine-worker.js', ...Object.values(BROWSER_RUNTIME_FILES)];
+    for (const path of files) {
+      const target = join(root, 'installation', path);
+      await mkdir(dirname(target), { recursive: true });
+      await cp(resolve(path), target);
+    }
+    await symlink(resolve('node_modules'), join(root, 'installation/node_modules'), 'dir');
+    const original = await readFile(resolve('dist/agent/server.js'));
+    const adapter = Buffer.concat([original, Buffer.from(
+      '\nexport {ProjectService,IsolatedExecutor,EngineService,PlaytestService,createPlaytestTools,WorkflowService,gamePlaytestExecutionContext,playtestTraceContext};\n')]);
+    const entry = join(root, 'installation/dist/agent/original-state.mjs');
+    await writeFile(entry, adapter, { flag: 'wx', mode: 0o600 });
+    bindings = await import(pathToFileURL(entry).href);
+  }
   const store = new Store(join(root, 'isolated.sqlite'));
-  const projects = new ProjectService(store, root),
-    executor = new IsolatedExecutor(root);
+  const projects = new bindings.ProjectService(store, root),
+    executor = new bindings.IsolatedExecutor(root);
   await executor.ready();
   const owner = randomUUID(),
     session = randomUUID();
@@ -212,14 +254,14 @@ async function fixture(t: TestContext) {
     );
   });
   await new Promise<void>((resolve) => backend.listen(0, '127.0.0.1', resolve));
-  const engines = new EngineService(
+  const engines = new bindings.EngineService(
     store,
     root,
     executor,
     projects,
     nativeGodot ? godot : undefined,
   );
-  const service = new PlaytestService(
+  const service = new bindings.PlaytestService(
     store,
     root,
     executor,
@@ -235,7 +277,10 @@ async function fixture(t: TestContext) {
     backend.closeAllConnections();
     await new Promise<void>((resolve) => backend.close(() => resolve()));
     store.close();
-    await rm(root, { recursive: true, force: true });
+    if (retain) {
+      assert.deepEqual(await identities(), implementationBefore, 'Original implementation changed during capture');
+      console.log(JSON.stringify({ protocol: 'original-state-native-capture-v1', runtime, root }));
+    } else await rm(root, { recursive: true, force: true });
   });
   const project = async (mode: Parameters<typeof html>[0] = 'normal') => {
     const p = await projects.create(owner, {
@@ -274,6 +319,13 @@ async function fixture(t: TestContext) {
     projects,
     service,
     engines,
+    createPlaytestTools: bindings.createPlaytestTools,
+    gamePlaytestExecutionContext: bindings.gamePlaytestExecutionContext,
+    playtestTraceContext: bindings.playtestTraceContext,
+    workflows: new bindings.WorkflowService(store),
+    executor,
+    runtime,
+    implementationBefore,
     project,
     input,
     start,
@@ -300,9 +352,144 @@ async function checkEvidence(
   return snapshot;
 }
 
+for (const scenario of ['stable', 'non-runtime-change', 'restored-write', 'environment-change',
+  'missing-contract', 'missing-original-slice', 'failed', 'signal-interruption', 'user-stop']) {
+  test('prospective actual browser execution boundary: ' + scenario,
+    { skip: !darwin, timeout: 30000 }, async t => {
+      const f = await fixture(t, true), p = await f.project(), runId = randomUUID();
+      const contractText = JSON.stringify({ entry: 'index.html', observedFacts: ['Explicit free fixture.'],
+        ...(scenario === 'missing-original-slice' ? { functionalSlices: [{ id: 'missing-original' }] } : {}) });
+      await mkdir(join(p.root, 'docs'));
+      if (scenario !== 'missing-contract') await writeFile(join(p.root, 'docs/game-contract.json'), contractText);
+      await writeFile(join(p.root, 'notes.md'), 'original full non-runtime source\n');
+      let goal = f.workflows.create(f.owner, f.session, p.id,
+        '验证完整原生执行边界；全游戏、画面质量和语义音画同步仍未验证。', 'ark', { evidencePolicy: 'playtest' });
+      goal = f.store.put('agent-goal', f.owner, { ...goal, currentRunId: runId });
+      f.store.put('run', f.owner, { id: runId, goalId: goal.id, projectId: p.id, sessionId: f.session,
+        status: 'running', workMode: 'goal', mode: 'ark', prompt: goal.objective, text: '',
+        startedAt: new Date().toISOString(), referenceIds: [] });
+      const normativeBefore = f.store.list('goal-contract', f.owner);
+      let environmentRevision = 1, mutation: Promise<unknown> | undefined;
+      const executionSignal = new AbortController();
+      let interruption: { kind: string; afterInputActions: number; jobId: string } | undefined;
+      f.service.observe = (_owner, job, name) => {
+        if (name !== '浏览器实际观测' || job.inputActions < 1 || mutation) return;
+        if (scenario === 'signal-interruption' || scenario === 'user-stop') {
+          interruption = { kind: scenario, afterInputActions: job.inputActions, jobId: job.id };
+          mutation = Promise.resolve();
+          if (scenario === 'user-stop') assert.deepEqual(f.service.stop(f.owner, job.id), { stopping: true });
+          else executionSignal.abort(Error('Explicit isolated host interruption after confirmed input'));
+        } else if (scenario === 'environment-change') {
+          environmentRevision++; mutation = Promise.resolve();
+        } else if (['non-runtime-change', 'restored-write'].includes(scenario)) {
+          mutation = (async () => {
+            await f.executor.file(p.root, true, 'write_file', { path: 'notes.md', content: 'changed source\n' });
+            if (scenario === 'restored-write') await f.executor.file(p.root, true, 'write_file',
+              { path: 'notes.md', content: 'original full non-runtime source\n' });
+          })();
+          void mutation.catch(() => {});
+        }
+      };
+      const context = f.gamePlaytestExecutionContext({
+        store: f.store, owner: f.owner, projectId: p.id, sessionId: f.session, runId, goalId: goal.id,
+        backend: 'explicit-unbilled-loopback', hostRuntimeVersion: sha('explicit-loaded-fixture-runtime'),
+        readProject: () => f.projects.requireAccess(p.id, f.owner, false, p.root),
+        readBootstrap: async () => {
+          await mutation;
+          return { runtimeVersion: sha('explicit-fixture-backend'), model: { modelId: 'free-protocol' },
+            permissions: { mode: 'custom', revision: environmentRevision }, plugins: [], skills: [],
+            fixtureSensitiveField: 'omitted-fixture-auth-value' } as any;
+        },
+        readContract: () => f.executor.file<string>(p.root, false, 'read_file', { path: 'docs/game-contract.json' }),
+      });
+      const tools = (session = f.session) => f.createPlaytestTools({
+        service: f.service, owner: f.owner, project: p.id, session, run: runId, token: 'unbilled',
+        allowed: ['run_browser_playtest', 'read_playtest_log'], runs: new Set([runId]), executionContext: context,
+        authorize: async () => {}, authorizeGodot: async () => {},
+      });
+      const request = f.input({
+        actionRules: [0, 1].map(inputs => ({ when: [{ field: 'inputs', op: 'eq', value: inputs }], actionId: 'advance' })),
+        // Real input-free observation lets the fixture's native write/restore
+        // settle before final capture; the unchanged 30s deadline still applies.
+        stopWhen: { all: [{ field: 'bossLayer', op: 'eq', value: 3 }], holdMs: 800 },
+        assertions: [{ field: 'bossLayer', op: 'eq', value: scenario === 'failed' ? 99 : 3 }],
+      });
+      const { requestId: _, ...raw } = request;
+      const result = await tools()[0].execute('execution-boundary-' + scenario, raw, executionSignal.signal);
+      const job = f.store.list<PlaytestJob>('playtest', f.owner).find(j => j.runId === runId)!;
+      assert(job, JSON.stringify(result));
+      const interrupted = scenario === 'signal-interruption' || scenario === 'user-stop';
+      assert.equal(job.status, interrupted ? 'interrupted' : scenario === 'failed' ? 'failed' : 'passed', job.error);
+      assert.equal(job.inputActions, interrupted ? 1 : 2);
+      if (interrupted) {
+        assert.deepEqual(interruption, { kind: scenario, afterInputActions: 1, jobId: job.id });
+        assert.equal((result.details as any).failed, true);
+        assert(!job.browserInputRecipe && !job.stopEvidence?.satisfied);
+        assert.equal(f.workflows.goal(f.owner, f.session)?.status, 'active');
+        assert.equal(f.decisions(), 0);
+      }
+      assert.equal(job.executionBoundary?.status, scenario === 'stable' ? 'stable' : 'unknown',
+        JSON.stringify(job.executionBoundary));
+      assert.equal(job.executionBoundary?.grantsAcceptance, false);
+      let offset = 0, snapshot: string | undefined, complete = false, text = '';
+      const pages: any[] = [];
+      do {
+        const read = await tools()[1].execute('read-execution-' + offset,
+          { jobId: job.id, view: 'execution-boundary', offset, ...(snapshot ? { snapshot } : {}) });
+        assert.deepEqual(read.details, {});
+        const page = JSON.parse((read.content[0] as any).text); pages.push(page);
+        assert.equal(page.grantsAcceptance, false); assert.equal(page.historicalOnly, true);
+        const context = f.playtestTraceContext(page);
+        assert(context && context.includes(page.text) && context.includes('data_only="true"'));
+        text += page.text; snapshot = page.snapshot;
+        complete = page.complete; offset = page.nextOffset;
+      } while (!complete);
+      assert(!text.includes('omitted-fixture-auth-value'));
+      const original = JSON.parse(text);
+      assert.equal(original.start.scope.runId, runId);
+      assert.equal(original.finish.sourceSha256, job.sourceSha256);
+      if (scenario === 'stable') {
+        assert.deepEqual(original.start.capture.source, original.finish.runtimeSnapshot);
+        assert.deepEqual(original.start.capture.source, original.finish.capture.source);
+        assert.deepEqual(original.start.capture.context.lineage.contracts, normativeBefore);
+      }
+      if (scenario === 'restored-write') {
+        assert.deepEqual(original.start.capture.source, original.finish.capture.source);
+        assert.notDeepEqual(original.start.capture.activityBefore, original.finish.capture.activityAfter);
+      }
+      const frozen = f.store.db.prepare('SELECT * FROM records WHERE kind LIKE ? ORDER BY kind,id')
+        .all('playtest-execution-%');
+      assert.equal(frozen.length, 2);
+      assert.throws(() => f.store.put('playtest-execution-start-v1', f.owner,
+        { ...original.start, capturedAt: 'changed' }), /immutable playtest execution boundary/u);
+      const foreign = await tools(randomUUID())[1].execute('foreign-execution',
+        { jobId: job.id, view: 'execution-boundary' });
+      assert.equal((foreign.details as any).failed, true);
+      const stale = await tools()[1].execute('stale-execution',
+        { jobId: job.id, view: 'execution-boundary', offset: 1, snapshot: 'f'.repeat(64) });
+      assert.equal((stale.details as any).failed, true);
+      assert.deepEqual(f.store.list('goal-contract', f.owner), normativeBefore);
+      assert.deepEqual(f.store.db.prepare('SELECT * FROM records WHERE kind LIKE ? ORDER BY kind,id')
+        .all('playtest-execution-%'), frozen);
+      const tracePath = join(f.folder(job), 'trace.json'), retainedPath = join(f.folder(job), 'retained-original-trace.json');
+      await rename(tracePath, retainedPath);
+      const missingArchive = await f.service.originalExecutionBoundary(f.owner, job.id);
+      assert.equal(missingArchive.status, 'unknown');
+      assert.equal(missingArchive.reason, 'original-execution-artifacts-unavailable');
+      assert(f.playtestTraceContext(missingArchive)?.includes('original-execution-artifacts-unavailable'));
+      // Restore only this new free fixture's own original physical archive.
+      await rename(retainedPath, tracePath);
+      await writeFile(join(f.root, 'execution-boundary-capture.json'), JSON.stringify({
+        runtime: f.runtime, scenario, owner: f.owner, projectId: p.id, sessionId: f.session, runId,
+        job, pages, original, normativeBefore, implementationBefore: f.implementationBefore,
+        missingArchive, interruption, fixtureAuthored: true, paidCalls: 0, grantsAcceptance: false, wholeGameVerified: false,
+      }, null, 2), { flag: 'wx', mode: 0o600 });
+    });
+}
+
 test('original state Main tool reads actual browser input archives, exact state and capture target without accepting the game',
   { skip: !darwin, timeout: 30000 }, async t => {
-    const f = await fixture(t), p = await f.project(), runId = randomUUID();
+    const f = await fixture(t, true), p = await f.project(), runId = randomUUID();
     const before = [{ field: 'inputs', op: 'eq' as const, value: 1 }];
     const target = [{ field: 'bossLayer', op: 'eq' as const, value: 3 }];
     const job = await f.start(p, f.input({
@@ -316,11 +503,12 @@ test('original state Main tool reads actual browser input archives, exact state 
     assert.equal(job.status, 'passed', job.error);
     assert.equal(job.inputActions, 2); assert.equal(f.decisions(), 0);
     const originalJob = JSON.stringify(f.store.get('playtest', job.id, f.owner));
-    const tools = (session = f.session) => createPlaytestTools({
+    const tools = (session = f.session) => f.createPlaytestTools({
       service: f.service, owner: f.owner, project: p.id, session, run: runId, token: 'unbilled',
       allowed: ['read_playtest_log'], runs: new Set([runId]),
       authorize: async () => {}, authorizeGodot: async () => {},
     })[0];
+    const originalPages: unknown[] = [];
     for (const stateSelection of [{ kind: 'stop' }, { kind: 'prerequisite' },
       { kind: 'assertion', index: 0 }, { kind: 'capture-target', id: '0-hit' }]) {
       const result = await tools().execute('original-state-' + stateSelection.kind,
@@ -330,10 +518,12 @@ test('original state Main tool reads actual browser input archives, exact state 
       assert.equal(page.status, 'observed');
       assert.equal(page.parent.sourceSha256, job.sourceSha256);
       assert.equal(page.grantsAcceptance, false); assert.equal(page.wholeGameVerified, false);
+      originalPages.push(page);
       let text = page.text, nextOffset = page.nextOffset;
       while (nextOffset !== null) {
         const next = await f.service.originalState(f.owner, job.id, stateSelection as any, nextOffset, page.snapshot);
         assert('text' in next);
+        originalPages.push(next);
         text += next.text; nextOffset = next.nextOffset;
       }
       const archive = await readFile(join(f.folder(job), page.original.ref), 'utf8');
@@ -352,6 +542,17 @@ test('original state Main tool reads actual browser input archives, exact state 
     await assert.rejects(() => f.service.originalState(f.owner, job.id, { kind: 'stop' }),
       /浏览器原请求归属或 SHA 不符/u);
     assert.equal(JSON.stringify(f.store.get('playtest', job.id, f.owner)), originalJob);
+    // Restore only this newly created free fixture's intentionally corrupted
+    // request after its refusal, retaining the exact refused value for audit.
+    const refusedRequest = f.store.get('browser-playtest-request', job.id, f.owner);
+    f.store.put('browser-playtest-request', f.owner, saved);
+    await writeFile(join(f.root, 'original-state-capture.json'), JSON.stringify({
+      protocol: 'original-state-native-capture-v1', runtime: f.runtime, owner: f.owner,
+      projectId: p.id, sessionId: f.session, runId, job, originalJob, savedRequest: saved,
+      refusedRequest, originalPages, implementationBefore: f.implementationBefore,
+      sourceStatus: 'same-original-playtest', foreignSessionRefused: true,
+      alteredOriginalRequestRefused: true, grantsAcceptance: false, wholeGameVerified: false,
+    }, null, 2), { flag: 'wx', mode: 0o600 });
   });
 
 test(
@@ -1408,7 +1609,7 @@ test(
 test('native Godot uses the same stop matcher and preserves the original visible stage JPEG; unsupported continuous hold sends nothing',
   { skip: !nativeGodot, timeout: 45000 },
   async (t) => {
-    const f = await fixture(t),
+    const f = await fixture(t, true),
       p = await f.projects.create(f.owner, {
         name: 'Disposable Godot phase fixture',
         description: '',
@@ -1429,6 +1630,23 @@ test('native Godot uses the same stop matcher and preserves the original visible
     const grant = await f.engines.prepare(f.owner, p.id);
     await f.engines.confirm(f.owner, p.id, grant.grantId);
     const source = await readFile(join(p.root, 'main.gd'));
+    const runId = randomUUID(), contractText = JSON.stringify({ entry: 'main.tscn',
+      observedFacts: ['Explicit free Godot execution boundary fixture.'] });
+    await mkdir(join(p.root, 'docs'));
+    await writeFile(join(p.root, 'docs/game-contract.json'), contractText);
+    let goal = f.workflows.create(f.owner, f.session, p.id,
+      '验证原生Godot执行来源，完整原片玩法和音画同步尚未验证。', 'ark', { evidencePolicy: 'playtest' });
+    goal = f.store.put('agent-goal', f.owner, { ...goal, currentRunId: runId });
+    f.store.put('run', f.owner, { id: runId, goalId: goal.id, projectId: p.id, sessionId: f.session,
+      status: 'running', workMode: 'goal', mode: 'ark', prompt: goal.objective, text: '',
+      startedAt: new Date().toISOString(), referenceIds: [] });
+    const executionContext = f.gamePlaytestExecutionContext({
+      store: f.store, owner: f.owner, projectId: p.id, sessionId: f.session, runId, goalId: goal.id,
+      backend: 'explicit-unbilled-native-backend', hostRuntimeVersion: sha('explicit-fixture-host-runtime'),
+      readProject: () => f.projects.requireAccess(p.id, f.owner, false, p.root),
+      readBootstrap: async () => ({ model: { modelId: 'explicit-fixture' }, plugins: [], skills: [] } as any),
+      readContract: () => f.executor.file<string>(p.root, false, 'read_file', { path: 'docs/game-contract.json' }),
+    });
     const before = f.store.list('playtest').length;
     const after: PlaytestCondition[] = [
       { field: 'phase', op: 'eq', value: 'battle' },
@@ -1459,6 +1677,9 @@ test('native Godot uses the same stop matcher and preserves the original visible
       },
       'only-local-stub',
       async () => {},
+      runId,
+      undefined,
+      executionContext,
     );
     const job = await f.service.wait(f.owner, initial.id);
     assert.equal(job.status, 'passed', job.error);
@@ -1478,5 +1699,19 @@ test('native Godot uses the same stop matcher and preserves the original visible
     assert.equal(capture.nativeFrame!.provenance, 'original-avi-jpeg');
     assert.equal(sha(stage.bytes), job.stopEvidence!.match.captureSha256);
     assert.deepEqual(await readFile(join(p.root, 'main.gd')), source);
+    assert.equal(job.executionBoundary?.status, 'stable', JSON.stringify(job.executionBoundary));
+    const pages: any[] = [];
+    let offset: number | null = 0, snapshot: string | undefined, originalText = '';
+    while (offset !== null) {
+      const page = await f.service.originalExecutionBoundary(f.owner, job.id, offset, snapshot);
+      assert('text' in page);
+      pages.push(page); originalText += page.text; offset = page.nextOffset!; snapshot = page.snapshot;
+    }
+    await writeFile(join(f.root, 'godot-execution-boundary-capture.json'), JSON.stringify({
+      runtime: f.runtime, owner: f.owner, projectId: p.id, sessionId: f.session, runId, job,
+      pages, original: JSON.parse(originalText), normativeBefore: f.store.list('goal-contract', f.owner),
+      implementationBefore: f.implementationBefore, fixtureAuthored: true, paidCalls: 0,
+      grantsAcceptance: false, wholeGameVerified: false,
+    }, null, 2), { flag: 'wx', mode: 0o600 });
   },
 );

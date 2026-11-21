@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { gameStageState } from './game-stage-state.ts';
+import { functionalSliceReadAuthorityCurrent } from './game-functional-slice-read-focus.ts';
+import { requiredRuleReadCurrent } from './game-required-rule-read.ts';
 import {
   structuredPlanInput, planActions, planEvidenceKinds, planStepDefinitionHash,
   planEvidenceMatches, planDependenciesReady, planTargetEvidenceMatches, validPlanCompletion, planCompletionBinding,
@@ -3087,7 +3089,8 @@ export class WorkflowService {
             : '按当前计划推进；读取只累计调查覆盖，不代替源码或运行实证。',
     };
   }
-  projectTools<T extends { name: string }>(owner: string, session: string, tools: T[]): T[] {
+  projectTools<T extends { name: string }>(owner: string, session: string, tools: T[],
+    originalFunctionalSliceRead?: object): T[] {
     const goal = this.goal(owner, session);
     if (!goal) return tools;
     const checked = this.canonical(owner, goal);
@@ -3112,6 +3115,9 @@ export class WorkflowService {
     )
       return tools.filter((tool) => tool.name === 'update_plan');
     const projected = projectRecoveryTools(checked.runtime, tools);
+    if (functionalSliceReadAuthorityCurrent(originalFunctionalSliceRead, owner, checked, plan))
+      for (const tool of tools)
+        if (tool.name === 'read_playtest_log' && !projected.includes(tool)) projected.push(tool);
     if (checked.runtime?.action === 'rebase')
       return projected.filter((tool) => acceptsRecoveryOperation('rebase', tool.name));
     return requiresExecution(checked.runtime) &&
@@ -3279,7 +3285,7 @@ export class WorkflowService {
   guard(
     owner: string,
     id: string,
-    operation?: GoalRecoveryOperation & { argsSha256: string },
+    operation?: GoalRecoveryOperation & { argsSha256: string; originalFunctionalSliceRead?: object },
     contextRestoration = false,
   ) {
     const raw = this.store.get<AgentGoal>('agent-goal', id, owner) || fail(404, '目标不存在');
@@ -3327,14 +3333,16 @@ export class WorkflowService {
       };
     }
     const action = g.runtime?.action || 'continue';
-    if (operation && !projectRecoveryTools(g.runtime, [operation]).length)
+    const plan = this.store.get<AgentPlan>('agent-plan', g.sessionId, owner);
+    const originalSliceRead = operation && functionalSliceReadAuthorityCurrent(
+      operation.originalFunctionalSliceRead, owner, g, plan, operation);
+    if (operation && !originalSliceRead && !projectRecoveryTools(g.runtime, [operation]).length)
       return {
         allowed: false,
         action: 'change_strategy' as const,
         reason:
           '当前版本已完成多轮调查却没有新的源码/运行实证；读取声明暂缓，已读范围与归档见recovery。请实际运行、验证或实施有依据的修改。',
       };
-    const plan = this.store.get<AgentPlan>('agent-plan', g.sessionId, owner);
     const window = Math.floor(Math.max(0, g.rounds - 1) / 4) + 1;
     if (
       operation?.name === 'update_plan' &&
@@ -3412,6 +3420,10 @@ export class WorkflowService {
         : {}),
     };
     if (input.inspection) inspectionSchema.parse(input.inspection);
+    if (input.requiredRuleRead && (!input.operation?.succeeded ||
+      !['analyze_reference', 'list_references'].includes(input.operation.name) ||
+      !requiredRuleReadCurrent(input.requiredRuleRead, owner, g)))
+      fail(400, '规则调查必须来自本次宿主认证的当前原页；序列化声明不授予覆盖');
     if (
       input.execution &&
       (!['playtest', 'engine-job'].includes(input.execution.kind) ||

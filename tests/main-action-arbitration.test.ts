@@ -6,7 +6,7 @@ import { selectMainRequestFocus, availableMainRequestFocus, mainRequestFocusPayl
   type MainRequestFocusCandidates, type MainRequestFocusScope } from '../apps/agent/main-preflight-focus.ts';
 import type { GameAssetHandoffFocus } from '../apps/agent/game-asset-handoff-focus.ts';
 import type { SourceIntegrationFocus } from '../apps/agent/subagent-source-integration-focus.ts';
-import { goalExecutionFocus } from '../apps/agent/goal-execution-focus.ts';
+import { goalExecutionFocus, type GoalExecutionFocus } from '../apps/agent/goal-execution-focus.ts';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const scope = (): MainRequestFocusScope => ({
   runId: 'run', goal: { id: 'goal', status: 'active', currentRunId: 'run',
@@ -58,6 +58,60 @@ test('immutable snapshots replay deterministic priority and retain all deferred 
     reasons.includes('plan-dependency-incomplete') && reasons.includes('plan-refresh-required'));
   assert.equal(changed.selected?.kind, 'refresh-plan');
   assert.deepEqual(arbitrateMainActions(JSON.parse(JSON.stringify(changed.snapshot))), changed);
+});
+test('unreviewed first browser test requires exact Goal, environment, checkpoint and structured plan bindings', () => {
+  const s = scope();
+  s.goal!.environmentVersion = sha('environment');
+  s.goal!.checkpointId = 'preview-checkpoint';
+  s.planIntent = { stepId: 'play', origin: 'structured', action: 'playtest', target: { engine: 'browser' } };
+  const firstPlaytest = { previewId: 'preview', entry: 'index.html', expectedSourceSha256: sha('source'),
+    checkpointId: 'preview-checkpoint', binding: { goalId: 'goal', contractHash: sha('contract'),
+      runId: 'run', environmentVersion: sha('environment') } };
+  const execution: GoalExecutionFocus = { key: sha('first-browser'), sourceVersion: sha('source'),
+    planRevision: 3, planStepId: 'play', text: 'HOST_FIRST_BROWSER', tools: ['run_browser_playtest'],
+    editable: [], contextPages: [], firstPlaytest };
+  assert.equal(availableMainRequestFocus({ execution }, s).execution, execution);
+  for (const changes of [
+    { firstPlaytest: { ...firstPlaytest, binding: undefined } },
+    { firstPlaytest: { ...firstPlaytest, checkpointId: 'old-preview' } },
+    { firstPlaytest: { ...firstPlaytest, binding: { ...firstPlaytest.binding, goalId: 'foreign-goal' } } },
+    { firstPlaytest: { ...firstPlaytest, binding: { ...firstPlaytest.binding, contractHash: sha('other contract') } } },
+    { firstPlaytest: { ...firstPlaytest, binding: { ...firstPlaytest.binding, runId: 'other-run' } } },
+    { firstPlaytest: { ...firstPlaytest, binding: { ...firstPlaytest.binding, environmentVersion: sha('other environment') } } },
+    { planStepId: 'other-step' }, { planRevision: undefined },
+  ]) assert.equal(availableMainRequestFocus({ execution: { ...execution, ...changes } }, s).execution, undefined);
+  assert.equal(availableMainRequestFocus({ execution }, { ...s, planIntent: {
+    ...s.planIntent, action: 'read', target: { path: 'index.html' } } }).execution, undefined);
+  assert.equal(availableMainRequestFocus({ execution }, { ...s, dependenciesReady: false }).execution, undefined);
+});
+test('current original slice reading precedes assets and retains exact Goal, plan and dependency authority', () => {
+  const s = scope(); s.goal!.environmentVersion = sha('environment');
+  s.planIntent = { stepId: 'play', origin: 'structured', action: 'playtest', target: { engine: 'browser' } };
+  const functionalSliceRead = {
+    goalId: 'goal', contractHash: sha('contract'), environmentVersion: sha('environment'),
+    stepId: 'play', definitionHash: sha('step'), contextSha256: sha('context'), jobSha256: sha('job'),
+    args: { jobId: 'playtest', view: 'functional-slice' as const,
+      sliceSelection: { sliceId: 'attack', checkId: 'hp' }, offset: 0 },
+  };
+  const execution: GoalExecutionFocus = { key: sha('slice-read'), sourceVersion: sha('source'),
+    planRevision: 3, functionalSliceRead, text: 'HOST_SLICE_READ', tools: ['read_playtest_log'],
+    editable: [], contextPages: [] };
+  const p = { execution, handoff: asset() };
+  const result = arbitrateMainActions(mainActionSnapshot(p, s));
+  assert.equal(result.selected?.kind, 'execution');
+  assert.equal(result.candidates.find(c => c.kind === 'execution')?.priority, 95);
+  assert.equal(availableMainRequestFocus(p, s).verificationFirst, true);
+  for (const changes of [
+    { functionalSliceRead: { ...functionalSliceRead, goalId: 'foreign' } },
+    { functionalSliceRead: { ...functionalSliceRead, contractHash: sha('changed') } },
+    { functionalSliceRead: { ...functionalSliceRead, environmentVersion: sha('changed') } },
+    { functionalSliceRead: { ...functionalSliceRead, stepId: 'other-step' } },
+    { sourceVersion: sha('changed') }, { planRevision: 4 },
+  ]) assert.equal(availableMainRequestFocus({ execution: { ...execution, ...changes } }, s).execution, undefined);
+  for (const changed of [
+    { ...s, needsPlanRefresh: true }, { ...s, dependenciesReady: false },
+    { ...s, dispositionWork: true }, { ...s, executionClaimed: () => true },
+  ]) assert.equal(availableMainRequestFocus({ execution }, changed).execution, undefined);
 });
 test('final projection records missing anchors, claims only a viable selected action and suppresses repeated attempts', () => {
   const p = prepared(), s = scope(), observations: unknown[] = [], claims: string[] = [];

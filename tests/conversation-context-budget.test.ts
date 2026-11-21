@@ -161,6 +161,72 @@ test('a2MiB gateway envelope remains a hard transport constraint even for a1M mo
   assert.equal(f.store.list('conversation-attempt').length, 0);
 });
 
+test('a compressible32K tail can use an actual short summary when the preferred6000 allowance would reject it', async (t) => {
+  const f = await harness(t);
+  seedConversation(f.store, f.ownerId, f.sessionId, 6, 2500);
+  const session = f.store.get<Session>('session', f.sessionId, f.ownerId)!;
+  const original = JSON.stringify(session);
+  const scope = { ownerId: f.ownerId, projectId: f.projectId, sessionId: f.sessionId,
+    runId: 'current-32k-boundary' };
+  const current = { role: 'user', content: 'Continue the original Goal. ' + 'x'.repeat(15500),
+    timestamp: Date.now(), lightmaoRunId: scope.runId } as AgentMessage;
+  const head: AgentMessage = { role: 'system', content: 'Keep original Goal and complete current data.', timestamp: 0 };
+  const tools = [{ name: 'read_file', description: 'Current host schema ' + 's'.repeat(300),
+    parameters: Type.Object({ path: Type.String() }) }];
+  const tailBytes = contextSegments([head, current], tools).reduce((n, segment) => n + segment.bytes, 0);
+  assert(tailBytes + 6000 > 19200);
+  const sent: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)); sent.push(body);
+    assert(!body.tools?.length);
+    assert.equal(body.max_tokens, 4096);
+    const message = body.messages.findLast((message: any) => message.role === 'user');
+    const input = JSON.parse(typeof message.content === 'string' ? message.content : message.content[0].text);
+    assert.equal(input.maxChars, 1800);
+    const source = input.sourceParts.find((part: any) => part.role === 'user') || input.sourceParts[0];
+    const output = { items: input.previous.length ? input.previous.map((item: any) => ({
+      kind: item.kind, text: item.text, sourceRefs: [item.sourceRef],
+    })) : [{ kind: source.role === 'user' ? 'constraint' : 'reported',
+      text: 'Keep the original Goal and unresolved jobs.', sourceRefs: [source.sourceRef] }] };
+    return new Response('data: ' + JSON.stringify({
+      id: '32k-short-summary', choices: [{ index: 0, delta: {
+        role: 'assistant', content: JSON.stringify(output),
+      }, finish_reason: 'stop' }],
+    }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const projected = await f.context(scope).prepare([head, ...session.transcript as AgentMessage[], current],
+    { modelId: 'deepseek-v4-1-flash-261017', contextWindowTokens: 32768, maxOutputTokens: 8192 },
+    { tools });
+  assert(sent.length > 0);
+  assert.equal(projected.at(-1), current);
+  assert.equal(JSON.stringify(f.store.get('session', f.sessionId, f.ownerId)), original);
+  const stats = f.reports.at(-1)!.stats;
+  assert.equal(stats.budgetTokens, 32768); assert.equal(stats.outputReserveTokens, 8192);
+  assert.equal(stats.requestReserveTokens, 4096);
+  assert(stats.contextFootprintBytes <= stats.workingByteBudgetBytes);
+  let calls = 0;
+  const sdkModel = gatewayModel('http://127.0.0.1', 32768, 8192);
+  const stream = arkStream('unpaid-32k-fixture')(sdkModel,
+    normalizeContext({ messages: projected as Message[], tools }), {
+      maxTokens: 8192,
+      fetch: async (_input, init) => {
+        calls++;
+        const body = JSON.parse(String(init?.body)), budget = finalModelRequestBudget(body, sdkModel);
+        assert(budget.inputTokens + budget.outputTokens + budget.requestReserveTokens <= 32768);
+        const content = body.messages.at(-1).content;
+        assert.equal(typeof content === 'string' ? content : content[0].text,
+          'Continue the original Goal. ' + 'x'.repeat(15500));
+        return new Response('data: ' + JSON.stringify({
+          id: '32k-main-after-short-summary', choices: [{ index: 0,
+            delta: { role: 'assistant', content: 'Continue after verified compaction.' }, finish_reason: 'stop' }],
+        }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+  const result = await stream.result();
+  assert.equal(result.stopReason, 'stop', result.errorMessage);
+  assert.equal(calls, 1);
+});
+
 test('128k configured output is a ceiling: a140k fixed request fits its8k floor and final wire dynamically keeps the258k bound', async (t) => {
   const f = await harness(t);
   const messages: AgentMessage[] = [

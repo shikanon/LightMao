@@ -76,6 +76,8 @@ export interface GameContractReviewInput extends GameContractReviewContext {
   references: readonly { ownerId: string; media: ReferenceMedia }[];
   perceptions: readonly { ownerId: string; job: PerceptionJob }[];
 }
+export type GameReferenceReviewInput = Pick<GameContractReviewInput,
+  'owner' | 'projectId' | 'selectedReferenceIds' | 'references' | 'perceptions'>;
 export interface GameContractReviewOutcome {
   status: 'approved' | 'rejected' | 'invalid' | 'unknown';
   goalId: string;
@@ -162,44 +164,15 @@ type ParsedRecord = ResultRecord & {
 const flights = new WeakMap<Store, Map<string, Promise<GameContractReviewOutcome>>>();
 const sourceKey = (source: GameContractSource) => `${source.kind}:${source.id}:${source.sha256}`;
 
-/** Read-only evidence assembly; it cannot create a review or grant dispatch. */
-export function snapshotGameContractReviewEvidence(
-  input: GameContractReviewInput,
+/** Reference-only provenance assembly. It deliberately has no implementation,
+ * Goal outline or declared-rule input. Callers still authenticate original
+ * media bytes before using these observations for an independent decision. */
+export function snapshotGameReferenceReviewEvidence(
+  input: GameReferenceReviewInput,
   store: Pick<Store, 'list'>,
 ) {
-  if (
-    !input.owner ||
-    !input.projectId ||
-    !input.sessionId ||
-    !input.contract.writeRunId ||
-    input.contract.path !== 'docs/game-contract.json'
-  )
-    throw Error('缺少宿主范围或真实合同写入见证');
-  if (
-    input.goal.projectId !== input.projectId ||
-    input.goal.sessionId !== input.sessionId ||
-    !sha.safeParse(input.goal.contractHash).success
-  )
-    throw Error('用户Goal契约范围或hash无效');
-  if (
-    Buffer.byteLength(input.contract.text) > 64000 ||
-    digest(input.contract.text) !== input.contract.sha256
-  )
-    throw Error('开发契约与真实文件SHA不符或超过64KB');
-  const contract: unknown = JSON.parse(input.contract.text);
-  const refs: GameContractSource[] = [
-    { kind: 'goal', id: input.goal.id, sha256: input.goal.contractHash! },
-    { kind: 'contract', id: input.contract.path, sha256: input.contract.sha256 },
-  ];
-  const constraints = (input.goal.userConstraints || []).map((constraint, n) => {
-    const source: GameContractSource = {
-      kind: 'constraint',
-      id: `${input.goal.id}/constraint/${n}`,
-      sha256: digest(constraint.text),
-    };
-    refs.push(source);
-    return { text: constraint.text, sourceRef: source };
-  });
+  if (!input.owner || !input.projectId) throw Error('缺少宿主参考范围');
+  const refs: GameContractSource[] = [];
   const missing: string[] = [];
   const referenceMediaMetadata: {
     sourceRef: GameContractSource;
@@ -345,6 +318,41 @@ export function snapshotGameContractReviewEvidence(
       ...(videoAnalyses.length ? { videoAnalyses } : {}),
       ...(audioAnalyses.length ? { audioAnalyses } : {}) }];
   });
+  return {
+    references: evidence,
+    ...(referenceMediaMetadata.length ? { referenceMediaMetadata } : {}),
+    availableSources: [...new Map(refs.map((r) => [sourceKey(r), r])).values()],
+    missing,
+  };
+}
+
+/** Keep historical contract-review snapshots and their parser semantics intact. */
+export function snapshotGameContractReviewEvidence(
+  input: GameContractReviewInput,
+  store: Pick<Store, 'list'>,
+) {
+  if (!input.owner || !input.projectId || !input.sessionId ||
+    !input.contract.writeRunId || input.contract.path !== 'docs/game-contract.json')
+    throw Error('缺少宿主范围或真实合同写入见证');
+  if (input.goal.projectId !== input.projectId || input.goal.sessionId !== input.sessionId ||
+    !sha.safeParse(input.goal.contractHash).success)
+    throw Error('用户Goal契约范围或hash无效');
+  if (Buffer.byteLength(input.contract.text) > 64000 ||
+    digest(input.contract.text) !== input.contract.sha256)
+    throw Error('开发契约与真实文件SHA不符或超过64KB');
+  const contract: unknown = JSON.parse(input.contract.text);
+  const refs: GameContractSource[] = [
+    { kind: 'goal', id: input.goal.id, sha256: input.goal.contractHash! },
+    { kind: 'contract', id: input.contract.path, sha256: input.contract.sha256 },
+  ];
+  const constraints = (input.goal.userConstraints || []).map((constraint, n) => {
+    const source: GameContractSource = {
+      kind: 'constraint', id: `${input.goal.id}/constraint/${n}`, sha256: digest(constraint.text),
+    };
+    refs.push(source);
+    return { text: constraint.text, sourceRef: source };
+  });
+  const reference = snapshotGameReferenceReviewEvidence(input, store);
   const value = {
     protocol,
     goal: {
@@ -359,12 +367,12 @@ export function snapshotGameContractReviewEvidence(
     },
     engine: input.engine,
     contract: { path: input.contract.path, sha256: input.contract.sha256, json: contract },
-    references: evidence,
+    references: reference.references,
     // Keep this additive context separate from the historical observation
     // identity. The complete outbound snapshot still hashes these values.
-    ...(referenceMediaMetadata.length ? { referenceMediaMetadata } : {}),
-    availableSources: [...new Map(refs.map((r) => [sourceKey(r), r])).values()],
-    missing,
+    ...(reference.referenceMediaMetadata ? { referenceMediaMetadata: reference.referenceMediaMetadata } : {}),
+    availableSources: [...new Map([...refs, ...reference.availableSources].map((r) => [sourceKey(r), r])).values()],
+    missing: reference.missing,
   };
   if (Buffer.byteLength(canonical(value)) > 240000)
     throw Error('开发契约与参考观察超过校核输入边界；未静默删减关键事实');

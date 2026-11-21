@@ -23,6 +23,7 @@ import type { CloudBootstrap, Run, Session } from '../packages/shared/types.ts';
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const workers = [
   'dist/runtime/file-worker.cjs',
+  'dist/runtime/project-fingerprint-worker.cjs',
   'dist/runtime/goal-supervisor-worker.cjs',
   'dist/agent/isolation-broker.js',
   'dist/agent/engine-worker.js',
@@ -103,8 +104,15 @@ test('source code, shared contract and actual fixed worker changes independently
       fileWorker.components.workers.fileWorker.sha256,
       shared.components.workers.fileWorker.sha256,
     );
+    await put('dist/runtime/project-fingerprint-worker.cjs', 'actual replacement fingerprint worker bytes');
+    const fingerprintWorker = await fingerprintRuntime(options(root));
+    assert.notEqual(fingerprintWorker.version, fileWorker.version);
+    assert.notEqual(
+      fingerprintWorker.components.workers.projectFingerprintWorker.sha256,
+      fileWorker.components.workers.projectFingerprintWorker.sha256,
+    );
     await put('dist/runtime/goal-supervisor-worker.cjs', 'actual replacement supervisor bytes');
-    assert.notEqual((await fingerprintRuntime(options(root))).version, fileWorker.version);
+    assert.notEqual((await fingerprintRuntime(options(root))).version, fingerprintWorker.version);
     const beforeAudio = await fingerprintRuntime(options(root));
     await put(
       BROWSER_RUNTIME_FILES.playtestAudioPage,

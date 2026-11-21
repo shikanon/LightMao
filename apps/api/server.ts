@@ -832,6 +832,9 @@ export async function createApi(options: ApiOptions) {
     seedStockGameSkills(user, 'game-player-original-state-v1', {
       'game-player-testing': '7b11b6f1e11fbf450e315a2151e4e316de4db405805bb3d8e4850ee54ea186d4',
     });
+    seedStockGameSkills(user, 'game-player-execution-boundary-v1', {
+      'game-player-testing': '9868c5e997992a3a1fcc7992eada7d78c19c6dfa1378b1ec9160b7879ce73e58',
+    });
     seedStockGameSkills(user, 'game-implementation-placement-v1', {
       'game-implementation': 'f30165ea0444c0f9f9b5860bc51c34cbe4355ce680587de948aed1ac7538017d',
     });

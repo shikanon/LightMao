@@ -18,6 +18,77 @@ const beforeMotionInbox = (slug: string) =>
   readFile(new URL('./fixtures/' + slug + '-pre-motion-inbox.md', import.meta.url), 'utf8')
     .then(text => text.trimEnd());
 
+test('original execution and slice guidance migrates exact stock and enters the ordinary player context intact', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'lm-player-execution-skill-'));
+  let api = await createApi({ dataDir: directory, demo: true });
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  try {
+    const login = (await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })).json();
+    const owner = login.user.id, headers = { authorization: 'Bearer ' + login.token };
+    const stock = api.store.list<Skill>('skill', owner).find(s => s.slug === 'game-player-testing')!;
+    const previous = (await readFile(new URL('./fixtures/game-player-testing-pre-execution-boundary.md',
+      import.meta.url), 'utf8')).trimEnd();
+    const before = digest(previous);
+    assert.equal(before, '9868c5e997992a3a1fcc7992eada7d78c19c6dfa1378b1ec9160b7879ce73e58');
+    const old = { ...stock, content: previous, enabled: false, installed: false,
+      category: '保留玩家规范', revision: 73 };
+    api.store.put('skill', owner, old);
+    const untouched = [
+      { ...old, id: randomUUID(), content: previous + '\n用户规则' },
+      { ...old, id: randomUUID(), slug: 'custom-player' },
+      { ...old, id: randomUUID(), name: '自定义试玩' },
+      { ...old, id: randomUUID(), format: 'markdown' as const },
+    ];
+    for (const custom of untouched) api.store.put('skill', owner, custom);
+    const marker = owner + ':game-player-execution-boundary-v1';
+    api.store.remove('skill-upgrade', marker, owner);
+    const otherReceipts = api.store.list<any>('skill-upgrade', owner).filter(r => r.id !== marker);
+    const permissions = api.store.list('permissions', owner), plugins = api.store.list('plugin', owner);
+    const bootstrap = (await api.app.inject({ url: '/api/bootstrap', headers })).json() as CloudBootstrap;
+    const current = api.store.get<Skill>('skill', stock.id, owner)!;
+    assert.deepEqual(current, { ...old, content: stock.content, revision: 74, updatedAt: current.updatedAt });
+    const receipt = api.store.get<any>('skill-upgrade', marker, owner);
+    assert.equal(receipt.policy, 'exact-stock-body-only');
+    assert.deepEqual(receipt.changed, [{ id: stock.id, before, after: digest(stock.content), revision: 74 }]);
+    assert(current.content.length <= 4000);
+    const reader = createSkillReader(bootstrap.skills, {} as LocalSkills, owner, async id => {
+      const response = await api.app.inject({ url: '/api/skills/' + id, headers });
+      assert.equal(response.statusCode, 200);
+      return response.json();
+    });
+    // Activation remains controlled by actual user preferences. Enable only a
+    // separate free fixture record, without rewriting the migrated disabled one.
+    const active = { ...current, id: randomUUID(), enabled: true };
+    api.store.put('skill', owner, active);
+    const metadata = skillSummary(active);
+    const activeReader = createSkillReader([metadata], {} as LocalSkills, owner, async id =>
+      (await api.app.inject({ url: '/api/skills/' + id, headers })).json());
+    assert.equal(await activateGameSkill({ objective: '复刻完整可玩的游戏', planning: false,
+      goal: true, phase: 'player-testing', skills: bootstrap.skills, reader }), undefined);
+    const loaded = await activateGameSkill({ objective: '复刻完整可玩的游戏', planning: false,
+      goal: true, phase: 'player-testing', skills: [metadata], reader: activeReader });
+    assert(loaded);
+    assert.equal(loaded.text, current.content); assert.equal(loaded.nextOffset, null);
+    assert.equal(loaded.version, metadata.sha256);
+    for (const phrase of ['view:"execution-boundary"', 'snapshot/nextOffset',
+      'view:"functional-slice"+sliceSelection:{sliceId,checkId}', '当前源码/尝试/依赖',
+      'status仍unknown', 'evidenceStatus仅可读性', 'read_tool_result原nextOffset',
+      '切片不验全游戏/同步'])
+      assert(loaded.text.includes(phrase), phrase);
+    await api.app.close(); api = await createApi({ dataDir: directory, demo: true });
+    for (let repeat = 0; repeat < 2; repeat++) {
+      assert.equal((await api.app.inject({ url: '/api/bootstrap', headers })).statusCode, 200);
+      assert.deepEqual(api.store.get('skill', stock.id, owner), current);
+      assert.deepEqual(api.store.get('skill-upgrade', marker, owner), receipt);
+      for (const custom of untouched) assert.deepEqual(api.store.get('skill', custom.id, owner), custom);
+      for (const prior of otherReceipts) assert.deepEqual(api.store.get('skill-upgrade', prior.id, owner), prior);
+    }
+    assert.deepEqual(api.store.list('permissions', owner), permissions);
+    assert.deepEqual(api.store.list('plugin', owner), plugins);
+    assert.equal(api.store.list('usage', 'system').length, 0);
+  } finally { await api.app.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test('paired audio time guidance migrates only the exact prior player stock once and preserves user choices', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'lm-player-paired-audio-'));
   let api = await createApi({ dataDir: directory, demo: true });

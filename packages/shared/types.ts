@@ -822,6 +822,14 @@ export interface PlaytestJob {
   endedAt?: string;
   previewId: string;
   sourceSha256: string;
+  /** Prospective host execution evidence; historical records remain unknown. */
+  executionBoundary?: {
+    status: 'stable' | 'unknown';
+    reason?: string;
+    start?: { ref: string; sha256: string };
+    finish?: { ref: string; sha256: string };
+    grantsAcceptance: false;
+  };
   /** Native caller-selected version; actual sourceSha256 always comes from the engine snapshot. */
   expectedSourceSha256?: string;
   /** Browser host time before its fresh fingerprint/capture, including preview reuse. Not result/log read time. */

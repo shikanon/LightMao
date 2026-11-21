@@ -27,6 +27,15 @@ await build({
   logLevel: 'silent',
 });
 await build({
+  entryPoints: ['apps/agent/project-fingerprint-worker.ts'],
+  outfile: 'dist/runtime/project-fingerprint-worker.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  logLevel: 'silent',
+});
+await build({
   entryPoints: ['apps/agent/goal-supervisor-worker.ts'],
   outfile: 'dist/runtime/goal-supervisor-worker.cjs',
   bundle: true,

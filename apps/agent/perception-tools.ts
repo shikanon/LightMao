@@ -33,6 +33,10 @@ import { audioSignalSelectionSchema } from './audiovisual-audio-signal.ts';
 import { referenceAudioSignalSelectionSchema } from './reference-original-audio.ts';
 import { playtestFieldPattern } from './playtest-conditions.ts';
 import { pairedEventSelectionSchema } from './paired-event-evidence.ts';
+import { bindRequiredRuleToolResult } from './game-required-rule-read.ts';
+import type { RequiredRuleImplementationAccess } from './game-required-rule-implementation-access.ts';
+import { requiredRuleMappingInput } from './game-required-rule-mapping.ts';
+import { requiredRuleReviewSelection } from './game-required-rule-review.ts';
 
 export function createPerceptionTools(o: {
   references: ReferenceMediaService;
@@ -63,6 +67,11 @@ export function createPerceptionTools(o: {
   audioFidelityCoverage?: (
     referenceId: string, offset: number | undefined, limit: number | undefined, signal?: AbortSignal,
   ) => Promise<unknown>;
+  requiredRuleInventory?: {
+    extract: (signal?: AbortSignal) => Promise<unknown>;
+    page: (ref: string, offset: number, snapshot: string | undefined, signal?: AbortSignal) => Promise<unknown>;
+    implementation?: RequiredRuleImplementationAccess;
+  };
 }): AgentTool[] {
   const referenceProject = o.referenceProject || o.project;
   const pixelCaptureSelectorPattern = `(?:^final$|${actualCaptureSelectorPattern})`;
@@ -90,10 +99,14 @@ export function createPerceptionTools(o: {
       ...(withFocus ? { focus: Type.Optional(Type.String({ minLength: 1, maxLength: 1200 })) } : {}),
     }, { additionalProperties: false }),
   ]);
-  const result = (value: unknown, details: Record<string, unknown> = {}) => ({
+  const result = (value: unknown, details: Record<string, unknown> = {}) => {
+    const output = {
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     details,
-  });
+    };
+    bindRequiredRuleToolResult(value, output);
+    return output;
+  };
   const owned = (id: string) => {
     const job = o.playtests.get(o.owner, id);
     if (
@@ -108,6 +121,8 @@ export function createPerceptionTools(o: {
       name: 'list_references',
       label: '列出项目参考资料',
       description:
+        (o.requiredRuleInventory?.implementation ? 'view:required_rule_mapping加mappingRef或view:required_rule_review加reviewRef回读完整冻结映射／逐规则审阅。只传对应view/ref/offset/snapshot；从0开始，续页复制snapshot及实际nextOffset。文字采用与清单相同的display-v2完整JSON表示，逐项还原全部原规则／未知／决定及原证据。结构映射和有界审阅均不批准规则穷尽、coreLoop或全游戏验收。\n' : '') +
+        (o.requiredRuleInventory ? 'view:required_rules加requiredRuleRef回读独立必需规则清单原链；offset从0开始，续页复制snapshot和实际nextOffset。所有规则页文字拼接后为display-v2自含JSON：root是原值树，{"$lmRef":n}递归引用dictionary[n]，{"$lmLiteral":[[键,值],...]}保留原字面键，普通数组／对象／字符串原样保留。还原后核对originalJsonSha256/originalChars/originalUtf8Bytes；snapshot绑定具体展示字节，版本变化须从0重读。清单保留全部用户要求、选定原参考、来源缺口与未知；结构提取不授予完整规则、运行语义或验收。只传view/requiredRuleRef/offset/snapshot，不混传referenceId或其它窗口。\n' : '') +
         'view:av_event_coordinates加已选referenceId与videoObservation/audioObservation:{jobId,observationIndex}，只GET两个已保存原片任务各一次，核三封存及原容器PTS，返回视频帧→音频分支分页和坐标差外界。只传view/referenceId/两个观察/offset/limit/inventorySha256；续页带原inventory和实际nextOffset。不能把外界解释为同事件、起点、延迟或同步。音频行audioSignal可复制到audio_signal（摘要合并signalParent），显式补blockSamples/rmsThreshold。缺封存不解码/补提；长原观察/未知先读归档，游标不推进。' +
         'view:audio_observation_signal加已选referenceId、audioObservation:{jobId,observationIndex}只GET原观察，核已封存模型父与独立原音轨父的原片/解码器/格式/完整帧SHA，返回近似原帧序采样地址。只传view/referenceId/audioObservation/offset/limit。复制行audioSignal到view:audio_signal；摘要合并signalParent和行audioSignal，再显式补blockSamples/rmsThreshold。缺父不解码，旧/不同证据/无时间/模糊分支不给地址；点一采样、末端排他，间隙/重叠不合并。事件/精确起点/同步未知，不验收；超长完整观察见归档，沿实际nextOffset续读。' +
         'view:audio_signal_parent+已选referenceId首次本地封存完整原音轨PCM16/原PTS/原声道，不重采样或下混，8–48kHz/1–2声道；已有父只读，无需解码器。view:audio_signal+audioSignal:{parentReceiptId:parent.id,parentReceiptSha256:parent.manifestSha256,startSample,endSample,blockSamples,rmsThreshold}只读原能量；原采样率帧序窗口≤12秒，块≤48000，阈值(0,1]线性RMS，总≤3600行，每页≤16，沿展示nextOffset续读。仅view/referenceId/audioSignal/offset/limit，父视图不传audioSignal。核原片/父前后字节，不HTTP/感知/补录。rising仅连续块过阈；开窗已响/间隙/重叠不能定起点；事件/同步未知、不验收。' +
@@ -116,7 +131,17 @@ export function createPerceptionTools(o: {
         'view:video_windows加已选referenceId，跨会话只读发现已有连续原片窗口、原job地址、MP4/清单SHA和PTS范围，不HTTP/解码/提交。复制每行read到view:video_observations，GET原job分页读取全部观测索引/原时间及后续unknown/归一化行；不重发。videoObservation在该视图只传jobId。两种视图续页复用inventorySha256及实际nextOffset，变化从offset:0重读。' +
         '列出项目参考视频和音频。view:still_frames加已选referenceId，只读已有静帧窗口，跨会话找回完整frameSelection、窗口/原片/采样/图片SHA、裁剪和请求/解码时间。核对保存字节，不解码、不提交、不导出；不需要旧任务ID。每页offset/limit最多16行，续页复制inventorySha256及实际nextOffset；变化重读offset:0。observationRead只是原任务地址，不保证观察完成。view:video_observation加已选referenceId与videoObservation:{jobId,observationIndex}，只GET该原片已有连续视频job，沿封存MP4帧PTS定位回原片帧PTS；offset/limit分页至多16行。点不选最近帧、区间末端排他，模型精度及帧间动作未知，不解码新窗口或提交模型。view:audio_timeline加referenceId完整解码已选原片，封存原PTS、帧序PCM和源SHA，不调用模型；间隙/重叠不修正。默认timelineView:intervals返回真实覆盖区间和建议听觉窗口；timelineView:frames读取原采样率的逐帧PTS与帧序采样位置。timelineView:segments返回单个连续映射段的精确selections，可直接复制到analyze_reference.audioWindow或inspect_playtest_capture.referenceAudio.window；可以短于0.1秒，不扩张到其它段。offset/limit分页，最多16行；建议不是覆盖证明。audioObservation:{jobId,observationIndex}在同视图读取原参考音频窗口job，映射其模型WAV观测到分段原PTS；只GET且未知任务不补零/重发。不能与timelineView混用。view:audio_fidelity核验本会话当前源码的独立音轨审阅，返回missingIntervals、frameOrderCoverage和真实jobId；所有父PCM及原帧序样本也必须听取，重叠时间覆盖不能替代漏听帧。完整覆盖返回audioAssessmentRef，跨间隙的帧序结果不能批准原片时序。view:exported_frames分页读取已选原片的有效PNG，含assetId、源/输出/清单SHA、时间及裁剪；offset/limit至多16行。沿实际nextOffset续页并复用inventorySha256；索引变化重读offset:0，不重导出。省略行见归档，不授予写权限或验收。',
       parameters: Type.Object({
-        view: Type.Optional(Type.Union([Type.Literal('av_event_coordinates'), Type.Literal('audio_observation_signal'), Type.Literal('audio_signal_parent'), Type.Literal('audio_signal'), Type.Literal('exported_frames'), Type.Literal('still_frames'), Type.Literal('still_observations'), Type.Literal('video_windows'), Type.Literal('video_observations'), Type.Literal('audio_windows'), Type.Literal('audio_observations'), Type.Literal('audio_timeline'), Type.Literal('audio_fidelity'), Type.Literal('video_observation')])),
+        view: Type.Optional(Type.Union([...(o.requiredRuleInventory ? [Type.Literal('required_rules')] : []),
+          ...(o.requiredRuleInventory?.implementation ? [Type.Literal('required_rule_mapping'), Type.Literal('required_rule_review')] : []),
+          Type.Literal('av_event_coordinates'), Type.Literal('audio_observation_signal'), Type.Literal('audio_signal_parent'), Type.Literal('audio_signal'), Type.Literal('exported_frames'), Type.Literal('still_frames'), Type.Literal('still_observations'), Type.Literal('video_windows'), Type.Literal('video_observations'), Type.Literal('audio_windows'), Type.Literal('audio_observations'), Type.Literal('audio_timeline'), Type.Literal('audio_fidelity'), Type.Literal('video_observation')])),
+        ...(o.requiredRuleInventory?.implementation ? {
+          mappingRef: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+          reviewRef: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+        } : {}),
+        ...(o.requiredRuleInventory ? {
+          requiredRuleRef: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+          snapshot: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+        } : {}),
         referenceId: Type.Optional(Type.String()),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16 })),
@@ -144,6 +169,29 @@ export function createPerceptionTools(o: {
       execute: async (_, raw, signal) => {
         try {
           signal?.throwIfAborted();
+          if (raw && typeof raw === 'object' && 'view' in raw &&
+            (raw.view === 'required_rule_mapping' || raw.view === 'required_rule_review')) {
+            const sha = z.string().regex(/^[a-f0-9]{64}$/u);
+            const fields = { offset: z.number().int().min(0).max(1_000_000).default(0), snapshot: sha.optional() };
+            const a = z.union([
+              z.object({ ...fields, view: z.literal('required_rule_mapping'), mappingRef: sha }).strict(),
+              z.object({ ...fields, view: z.literal('required_rule_review'), reviewRef: sha }).strict(),
+            ]).parse(raw);
+            const access = o.requiredRuleInventory?.implementation;
+            if (!access) throw Error('当前宿主未授权逐规则映射和审阅回读');
+            return result(a.view === 'required_rule_mapping'
+              ? await access.mappingPage(a.mappingRef, a.offset, a.snapshot, signal)
+              : await access.reviewPage(a.reviewRef, a.offset, a.snapshot, signal));
+          }
+          if (raw && typeof raw === 'object' && 'view' in raw && raw.view === 'required_rules') {
+            const a = z.object({
+              view: z.literal('required_rules'), requiredRuleRef: z.string().regex(/^[a-f0-9]{64}$/u),
+              offset: z.number().int().min(0).max(1_000_000).default(0),
+              snapshot: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+            }).strict().parse(raw);
+            if (!o.requiredRuleInventory) throw Error('当前宿主未授权独立规则清单回读');
+            return result(await o.requiredRuleInventory.page(a.requiredRuleRef, a.offset, a.snapshot, signal));
+          }
           const args = z
             .object({
               view: z.enum(['av_event_coordinates', 'audio_observation_signal', 'audio_signal_parent', 'audio_signal', 'exported_frames', 'still_frames', 'still_observations', 'video_windows', 'video_observations', 'audio_windows', 'audio_observations', 'audio_timeline', 'audio_fidelity', 'video_observation']).optional(),
@@ -355,10 +403,31 @@ export function createPerceptionTools(o: {
       name: 'analyze_reference',
       label: '理解实际录屏或声音',
       description:
-        'Understand an explicitly selected original recording. videoWindow:{startSeconds,durationSeconds,fps?:0.2~5,focus?} with purpose:vision sends a continuous saved H264 video window, retaining every source decoded PTS and delivered frame. The model samples at most5fps; video has no sound and cannot certify every animation frame. Default vision is a sparse overview. For 2–12 still frames use window; sound uses audioWindow. Copy an exact audioWindow:{native:{timelineReceiptId,timelineReceiptSha256,sampleRate,startPtsSample,endPtsSample,firstSample},focus?} from list_references timelineView:segments to hear a short continuous branch without rounding to milliseconds or including overlapping frames. Legacy time windows remain available. These selections are mutually exclusive. Saved requests reuse their original durable job; poll get_perception_result.',
+        'Understand an explicitly selected original recording. videoWindow:{startSeconds,durationSeconds,fps?:0.2~5,focus?} with purpose:vision sends a continuous saved H264 video window, retaining every source decoded PTS and delivered frame. The model samples at most5fps; video has no sound and cannot certify every animation frame. Default vision is a sparse overview. For 2–12 still frames use window; sound uses audioWindow. Copy an exact audioWindow:{native:{timelineReceiptId,timelineReceiptSha256,sampleRate,startPtsSample,endPtsSample,firstSample},focus?} from list_references timelineView:segments to hear a short continuous branch without rounding to milliseconds or including overlapping frames. Legacy time windows remain available. These selections are mutually exclusive. Saved requests reuse their original durable job; poll get_perception_result.' +
+        (o.requiredRuleInventory ? ' Use {purpose:"required-rules"} alone to independently extract required rules from the host canonical Goal and ALL selected original-reference observations. Do not provide referenceId, windows, implementation rules or a plan. This uses the existing authorized review model gateway, preserves original requests and unknown attempts, and returns the first inspection page. Continue with list_references view:required_rules using ref/snapshot/nextOffset. It does not certify rule completeness or semantic coverage.' : '') +
+        (o.requiredRuleInventory?.implementation ? ' Use purpose:"required-rule-mapping" with requiredRuleRef, originalContract:{ref,sha256} from the authenticated original dispatch, and mappings:[{ruleId,reason,checks:[{sliceId,checkId}]}]. Every inventory rule stays present, including unmapped rows; this freezes structure only. Use purpose:"required-rule-review" with mappingRef and all selected original playtestIds to review whole authenticated source/input/state/images/audio with the same authorized gateway. Do not supply runtime packets, reference windows or evidence filters. Both actions return first pages; read all pages through list_references view:required_rule_mapping/mappingRef or required_rule_review/reviewRef. Unknown submissions are preserved without retry. Reviews do not certify completeness, coreLoop or acceptance.' : ''),
       parameters: Type.Object({
-        referenceId: Type.String(),
-        purpose: Type.Union([Type.Literal('vision'), Type.Literal('audio')]),
+        referenceId: o.requiredRuleInventory ? Type.Optional(Type.String()) : Type.String(),
+        purpose: Type.Union([Type.Literal('vision'), Type.Literal('audio'),
+          ...(o.requiredRuleInventory ? [Type.Literal('required-rules')] : []),
+          ...(o.requiredRuleInventory?.implementation
+            ? [Type.Literal('required-rule-mapping'), Type.Literal('required-rule-review')] : [])]),
+        ...(o.requiredRuleInventory?.implementation ? {
+          requiredRuleRef: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+          originalContract: Type.Optional(Type.Object({
+            ref: Type.String({ pattern: '^[a-f0-9]{64}$' }), sha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+          }, { additionalProperties: false })),
+          mappings: Type.Optional(Type.Array(Type.Object({
+            ruleId: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+            reason: Type.String({ minLength: 1, maxLength: 1600 }),
+            checks: Type.Array(Type.Object({
+              sliceId: Type.String({ pattern: '^[A-Za-z][\\w:-]{0,119}$' }),
+              checkId: Type.String({ pattern: '^[A-Za-z][\\w:-]{0,119}$' }),
+            }, { additionalProperties: false }), { maxItems: 1152 }),
+          }, { additionalProperties: false }), { maxItems: 128 })),
+          mappingRef: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+          playtestIds: Type.Optional(Type.Array(Type.String({ format: 'uuid' }), { minItems: 1, maxItems: 128 })),
+        } : {}),
         videoWindow: Type.Optional(videoWindowParameter),
         window: Type.Optional(
           Type.Object({
@@ -380,6 +449,25 @@ export function createPerceptionTools(o: {
       }),
       executionMode: 'parallel',
       execute: async (_, raw, signal) => {
+        if (raw && typeof raw === 'object' && 'purpose' in raw &&
+          (raw.purpose === 'required-rule-mapping' || raw.purpose === 'required-rule-review')) {
+          const access = o.requiredRuleInventory?.implementation;
+          if (!access) throw Error('当前宿主未授权逐规则映射和审阅');
+          if (raw.purpose === 'required-rule-mapping') {
+            const sha = z.string().regex(/^[a-f0-9]{64}$/u);
+            const a = z.object({ purpose: z.literal('required-rule-mapping'), requiredRuleRef: sha,
+              originalContract: z.object({ ref: sha, sha256: sha }).strict(),
+              mappings: requiredRuleMappingInput }).strict().parse(raw);
+            return result(await access.map(a.requiredRuleRef, a.originalContract, a.mappings, signal));
+          }
+          const a = requiredRuleReviewSelection.extend({ purpose: z.literal('required-rule-review') }).strict().parse(raw);
+          return result(await access.review({ mappingRef: a.mappingRef, playtestIds: a.playtestIds }, signal));
+        }
+        if (raw && typeof raw === 'object' && 'purpose' in raw && raw.purpose === 'required-rules') {
+          z.object({ purpose: z.literal('required-rules') }).strict().parse(raw);
+          if (!o.requiredRuleInventory) throw Error('当前宿主未授权独立规则提取');
+          return result(await o.requiredRuleInventory.extract(signal));
+        }
         const a = z
           .object({
             referenceId: z.uuid(),

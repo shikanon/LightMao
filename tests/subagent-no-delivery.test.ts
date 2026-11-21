@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../packages/shared/store.ts';
 import type { AgentGoal, Run } from '../packages/shared/types.ts';
+import type { ReferenceMedia } from '../packages/shared/perception.ts';
 import { ProjectService } from '../apps/agent/projects.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { GroundTruthService } from '../apps/agent/ground-truth.ts';
@@ -36,6 +37,7 @@ import { confirmSubagentSourceExternalScope } from '../apps/agent/subagent-exter
 
 const h = (s: string) => createHash('sha256').update(s).digest('hex');
 const reference = 'd2c43d09-9e66-4474-a2a0-3d954b34d32e';
+const referenceSha256 = h('explicit unpaid no-delivery fixture reference identity');
 const method: SubagentExecutionMethod = {
   version: 1,
   projectSearchProtocol: 'project-search-v1',
@@ -82,7 +84,7 @@ function approved(context: GameContractReviewContext): GameContractReviewOutcome
     },
   };
 }
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, childDeclaredTools?: string[]) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-no-delivery-')),
     store = new Store(join(dir, 'local.sqlite')),
     executor = new IsolatedExecutor(dir),
@@ -129,6 +131,15 @@ async function fixture(t: TestContext) {
   };
   store.put('agent-goal', 'owner', goal);
   store.put('run', 'owner', parent);
+  // Explicit unit-fixture identity only, never reference pixels, perception or
+  // game acceptance. The selected parent reference must exist for the complete
+  // task specification to be authenticated before any fixture worker can run.
+  store.put<ReferenceMedia>('reference-media', 'owner', {
+    id: reference, projectId: project.id, status: 'ready',
+    sha256: referenceSha256,
+    name: 'Unit reference identity; no media or perception evidence',
+    mime: 'video/mp4', bytes: 0, createdAt: now, frames: [], audios: [],
+  });
   let childSearch = false,
     childCalls = 0,
     paidConfirmed = true,
@@ -162,10 +173,10 @@ async function fixture(t: TestContext) {
         payload: {
           model: 'local-fixture',
           messages: [{ role: 'user', content: 'Inspect the frozen independent module.' }],
-          tools: (childSearch
+          tools: (childDeclaredTools ?? (childSearch
             ? ['read_file', 'write_file', 'search_project']
             : ['read_file', 'write_file']
-          ).map((name) => ({
+          )).map((name) => ({
             type: 'function',
             function: { name, parameters: { type: 'object' } },
           })),
@@ -229,7 +240,7 @@ async function fixture(t: TestContext) {
     assessmentId: 'known-completed-score',
     playtestId: 'known-capture',
     sourceSha256: source,
-    referenceSources: [{ id: reference, sha256: h('reference') }],
+    referenceSources: [{ id: reference, sha256: referenceSha256 }],
     resultSha256: h('parsed result'),
     originalOutputSha256: h('raw result'),
     inputImages: [
@@ -324,6 +335,46 @@ async function fixture(t: TestContext) {
   };
 }
 const native = { skip: process.platform !== 'darwin', timeout: 45000 };
+
+test('ineligible original execution refuses zero-file settlement before any physical scan or external call',
+  native, async t => {
+    const f = await fixture(t, ['read_file', 'write_file', 'generate_image']);
+    const task = (await f.initial()).find(task => task.role.id === 'gameplay')!;
+    assert.equal(task.status, 'reported', JSON.stringify(task));
+    assert.equal(f.childCalls(), 3, 'All original fixture roles must actually execute before refusal is tested');
+    const original = structuredClone(f.service.get('owner', f.project.id, task.id));
+    const file = f.executor.file.bind(f.executor);
+    let physical = 0, external = 0;
+    f.executor.file = ((...args: any[]) => { physical++; return (file as any)(...args); }) as any;
+    assert.equal(await f.service.settleNoDelivery('owner', f.project.id, f.parent.id, task.id, {
+      externalStateConfirmed: async () => { external++; return true; },
+    }), undefined);
+    assert.equal(physical, 0); assert.equal(external, 0);
+    assert.deepEqual(f.service.get('owner', f.project.id, task.id), original);
+    assert.equal(f.store.list(NO_DELIVERY_KIND, 'owner').length, 0);
+  });
+
+test('eligible preflight cannot borrow its old execution after asynchronous external confirmation',
+  native, async t => {
+    const f = await fixture(t);
+    const task = (await f.initial()).find(task => task.role.id === 'gameplay')!;
+    assert.equal(task.status, 'reported', JSON.stringify(task));
+    assert.equal(f.childCalls(), 3, 'Eligible fixture requires actual original executions');
+    const original = structuredClone(f.service.get('owner', f.project.id, task.id));
+    let confirmations = 0;
+    assert.equal(await f.service.settleNoDelivery('owner', f.project.id, f.parent.id, task.id, {
+      externalStateConfirmed: async () => {
+        if (++confirmations === 2) {
+          const head = f.store.get<any>('trace-head', task.id, 'owner');
+          f.store.put('trace-head', 'owner', { ...head, lastHash: h('changed after physical reads') });
+        }
+        return true;
+      },
+    }), undefined);
+    assert.equal(confirmations, 2);
+    assert.deepEqual(f.service.get('owner', f.project.id, task.id), original);
+    assert.equal(f.store.list(NO_DELIVERY_KIND, 'owner').length, 0);
+  });
 
 test(
   'source-empty art cannot be settled as an empty implementation just because external jobs are terminal',

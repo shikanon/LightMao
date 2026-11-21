@@ -43,7 +43,7 @@ type WorkingSetInput = Parameters<typeof goalWorkingSet>[0];
 type Observation = NonNullable<Awaited<ReturnType<typeof playtestReuseObservation>>> & {
   motionClock?: MotionClockObservation;
 };
-type Operation = 'media-wiring' | 'structured-file-read' | 'motion-result-read' | 'event-result-read' | 'audio-coverage-read' | 'structured-native-replay' | 'structured-browser-replay' | 'browser-replay' | 'first-godot-playtest' |
+type Operation = 'functional-slice-read' | 'media-wiring' | 'structured-file-read' | 'motion-result-read' | 'event-result-read' | 'audio-coverage-read' | 'structured-native-replay' | 'structured-browser-replay' | 'browser-replay' | 'first-godot-playtest' |
   'first-browser-playtest' | 'reviewed-execution' | 'planned-repair' | 'main-file-creation';
 export interface MainExecutionPreparationInput {
   store: Store;
@@ -59,6 +59,7 @@ export interface MainExecutionPreparationInput {
   integrationPrepared: boolean;
   assetPrepared: boolean;
   execution?: GoalExecutionFocus;
+  functionalSliceRead?: { focus?: GoalExecutionFocus; reasons: string[] };
   collaborationGoal?: AgentGoal;
   policy?: ReturnType<WorkflowService['runtimePolicy']>;
   workflows: Pick<WorkflowService, 'goal' | 'executionFocusReview' | 'guard'>;
@@ -161,6 +162,25 @@ export function prepareMainExecutionCandidates(o: MainExecutionPreparationInput)
 
   const wiringEvidence = o.wiringEvidence, wiring = wiringEvidence?.registration;
   const wiringGoal = o.collaborationGoal;
+  attempt('functional-slice-read', [
+    ...common().filter(reason => !o.functionalSliceRead?.focus || reason !== 'asset-candidate-prepared'),
+    ...(execution ? ['earlier-execution-candidate-prepared'] : []),
+    ...(o.integrationPrepared ? ['integration-candidate-prepared'] : []),
+    ...(!tools.includes('read_playtest_log') || !enabled.has('read_playtest_log')
+      ? ['slice-read-tool-unavailable'] : []),
+  ], reasons => {
+    reasons.push(...(o.functionalSliceRead?.reasons ?? ['slice-read-original-candidate-unavailable']));
+    const focus = o.functionalSliceRead?.focus;
+    if (!focus?.functionalSliceRead) return;
+    const current = workflows.goal(owner, sessionId);
+    if (!current || !workflows.guard(owner, current.id, {
+      name: 'read_playtest_log', args: focus.functionalSliceRead.args,
+      argsSha256: goalDigest(focus.functionalSliceRead.args), originalFunctionalSliceRead: focus,
+    }).allowed) {
+      reasons.push('slice-read-guard-rejected'); return;
+    }
+    return focus;
+  });
   attempt('media-wiring', [...idle(), ...(!isBrowserGameEngine(o.engine) ? ['browser-engine-required'] : []),
     ...authority(wiringGoal), ...(wiringGoal?.evidencePolicy !== 'playtest' ? ['playtest-policy-required'] : []),
     ...(!wiring ? ['media-wiring-registration-missing'] : []),
@@ -373,6 +393,28 @@ export function prepareMainExecutionCandidates(o: MainExecutionPreparationInput)
       'first-godot-host-proof-incomplete');
     return focus;
   });
+  attempt('first-browser-playtest', [...validationIdle(),
+    ...(!isBrowserGameEngine(o.engine) ? ['browser-engine-required'] : []),
+    ...(o.collaborationGoal?.evidencePolicy !== 'playtest' ? ['browser-playtest-policy-required'] : []),
+    ...(o.integrationPrepared ? ['integration-candidate-prepared'] : [])], reasons => {
+    const current = workflows.goal(owner, sessionId);
+    if (!current) { reasons.push('goal-missing'); return; }
+    const plan = currentPlan();
+    const active = activePlanStep(plan, source!.sha256, planCompletionBinding(current));
+    const preview = playtests.firstPlaytestPreview(owner, current, source!.sha256);
+    const checkpoint = current.runtime?.checkpointId
+      ? store.get<GoalCheckpoint>('goal-checkpoint', current.runtime.checkpointId, owner) : undefined;
+    const review = active?.action === 'playtest' ? undefined
+      : workflows.executionFocusReview(owner, sessionId, runId, source!.sha256);
+    const focus = firstBrowserPlaytestFocus({ goal: current, review, plan, source: source!, checkpoint, preview,
+      tools: tools.filter(name => enabled.has(name)), hasPriorPlaytest: !!latestProbe,
+      guardAllowed: guard(current, 'run_browser_playtest', {}),
+    });
+    if (!focus) reasons.push(...(latestProbe ? ['prior-playtest-exists'] : []),
+      ...(!preview ? ['same-source-preview-missing'] : []), ...(!checkpoint ? ['current-checkpoint-missing'] : []),
+      'first-browser-host-proof-incomplete');
+    return focus;
+  });
   // Review is read only and retains its original entry guard. The first browser
   // candidate and ordinary reviewed candidate share this settled review.
   const review = source && o.focusAllowed && (!o.assetPrepared || verificationRequired) && !execution
@@ -383,20 +425,6 @@ export function prepareMainExecutionCandidates(o: MainExecutionPreparationInput)
     const plan = current && rawPlan?.goalId === current.id && rawPlan.contractHash === current.contractHash ? rawPlan : undefined;
     const binding = planCompletionBinding(current);
     const active = activePlanStep(plan, source.sha256, binding);
-    attempt('first-browser-playtest', [...(!current ? ['goal-missing'] : []),
-      ...(!isBrowserGameEngine(o.engine) ? ['browser-engine-required'] : [])], reasons => {
-      const preview = playtests.firstPlaytestPreview(owner, current!, source.sha256);
-      const checkpoint = current!.runtime?.checkpointId
-        ? store.get<GoalCheckpoint>('goal-checkpoint', current!.runtime.checkpointId, owner) : undefined;
-      const focus = firstBrowserPlaytestFocus({ goal: current!, review, plan, source, checkpoint, preview,
-        tools: tools.filter(name => enabled.has(name)), hasPriorPlaytest: !!latestProbe,
-        guardAllowed: guard(current!, 'run_browser_playtest', {}),
-      });
-      if (!focus) reasons.push(...(latestProbe ? ['prior-playtest-exists'] : []),
-        ...(!preview ? ['same-source-preview-missing'] : []), ...(!checkpoint ? ['current-checkpoint-missing'] : []),
-        'first-browser-host-proof-incomplete');
-      return focus;
-    });
     attempt('reviewed-execution', [...(!current ? ['goal-missing'] : []),
       ...(execution ? ['earlier-execution-candidate-prepared'] : [])], reasons => {
       const failedReference = browserReferenceRepairSite(latestProbe, source, active?.editTarget);
@@ -482,8 +510,7 @@ export function prepareMainExecutionCandidates(o: MainExecutionPreparationInput)
       reasons.push(focus ? 'repair-only-review-needs-playtest-or-read' : 'current-execution-pages-or-target-incomplete');
     });
   } else {
-    for (const operation of ['first-browser-playtest', 'reviewed-execution'] as const)
-      attempt(operation, [...idle(), 'settled-execution-review-unavailable'], () => undefined);
+    attempt('reviewed-execution', [...idle(), 'settled-execution-review-unavailable'], () => undefined);
   }
   attempt('planned-repair', [...common(),
     ...(execution && !(execution.replay && execution.planRevision === undefined)

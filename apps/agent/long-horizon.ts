@@ -8,6 +8,7 @@ import type {
 import { mergeReadCoverage, isPrivateReferenceTool } from './read-coverage.ts';
 import { referenceObservationSchema } from './reference-investigation.ts';
 import { mergeVideoFrameCoverage, videoFrameReadSchema } from './video-frame-coverage.ts';
+import { mergeRequiredRuleReads } from './game-required-rule-read.ts';
 
 export const goalDigest = (value: unknown) =>
   createHash('sha256')
@@ -274,8 +275,16 @@ export function reviewCheckpoint(
     const merged = mergeVideoFrameCoverage(videoReadCoverage, input.videoObservationRead);
     videoReadCoverage = merged.coverage; newVideoFrames = merged.newFrames;
   }
+  let requiredRuleReadCoverage = previous?.requiredRuleReadCoverage || [];
+  let newRequiredRuleChars = 0;
+  if (input.operation?.succeeded && ['analyze_reference', 'list_references'].includes(input.operation.name) &&
+    input.requiredRuleRead) {
+    const merged = mergeRequiredRuleReads(requiredRuleReadCoverage, input.requiredRuleRead);
+    requiredRuleReadCoverage = merged.coverage; newRequiredRuleChars = merged.newChars;
+  }
   const freshInspection =
-    newReadChars > 0 || newVideoFrames > 0 || freshReference || (!!inspected && !observedResults.includes(inspected));
+    newReadChars > 0 || newVideoFrames > 0 || newRequiredRuleChars > 0 || freshReference ||
+    (!!inspected && !observedResults.includes(inspected));
   if (inspected && !observedResults.includes(inspected)) observedResults.push(inspected);
   const executionResults = [...(previous?.executionResults || [])];
   const executionKey =
@@ -448,6 +457,7 @@ export function reviewCheckpoint(
     observedResults,
     readCoverage,
     videoReadCoverage,
+    ...(requiredRuleReadCoverage.length ? { requiredRuleReadCoverage } : {}),
     investigationProgress: (previous?.investigationProgress || 0) + Number(freshInspection),
     staleInvestigationCheckpoints,
     executionResults,

@@ -88,6 +88,7 @@ import {
   type GameVisualProductionScope,
 } from './game-visual-production-scope.ts';
 import { gameDependencyGraph, type GameDependencyGraph } from './game-dependency-graph.ts';
+import { selectGameDependencyProducer } from './game-dependency-producer.ts';
 import { gameFunctionalSlices } from './game-functional-slices.ts';
 import {
   installGameFunctionalSliceContractRecords, freezeGameFunctionalSliceContract,
@@ -1158,15 +1159,14 @@ export class GameCollaborationOrchestrator {
         if (plan?.revision !== wait.planRevision || plan.window !== wait.window)
           throw Error('waiting_plan_or_window_changed');
         const tasks = this.o.collaboration.tasks(input.owner, input.session);
-        const dependencies = wait.dependsOnRoles.map(roleId => {
-          const siblings = tasks.filter(t => t.orchestrationId === intent.id && t.role.id === roleId);
-          const candidates = siblings.length ? siblings : tasks.filter(t =>
-            t.role.id === roleId && t.goalBinding?.goalId === wait.goalId &&
-            t.goalBinding.contractHash === wait.goalContractHash &&
-            t.sourceBinding?.contractSha256 === wait.contractSha256 && t.status === 'merged');
-          if (candidates.length !== 1) throw Error(`upstream_producer_missing_or_ambiguous:${roleId}`);
-          return candidates[0];
-        });
+        const currentSource = await this.o.executor.file<EngineSnapshot>(
+          root, false, 'fingerprint_project', {}, input.signal);
+        const dependencies = wait.dependsOnRoles.map(roleId => selectGameDependencyProducer({
+          store: this.o.store, owner: input.owner, tasks, source: currentSource,
+          orchestrationId: intent.id, projectId: wait.projectId, sessionId: wait.sessionId,
+          goalId: wait.goalId, goalContractHash: wait.goalContractHash,
+          contractSha256: wait.contractSha256, roleId,
+        }));
         const probe = { id: wait.taskId, projectId: wait.projectId, sessionId: wait.sessionId,
           role: plan.roles.find(r => r.id === wait.assignment.roleId)!,
           writePaths: wait.assignment.writePaths, dependsOn: dependencies.map(t => t.id),

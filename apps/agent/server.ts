@@ -243,6 +243,7 @@ import { createGameAssetTools, createGameAssetInspectionTools } from './game-ass
 import { canvasAnimationOutput } from './game-animation-runtime.ts';
 import { PlaytestService, playtestInput } from './playtests.ts';
 import { createPlaytestTools } from './playtest-tools.ts';
+import { gamePlaytestExecutionContext } from './game-playtest-execution-context.ts';
 import { refreshMainPlaytestObservation, type MainPlaytestObservationCache } from './main-request-playtest-observation.ts';
 import { playtestCaptureTargetIdPattern } from './assessment-sampling.ts';
 import { verifyVisualWorkflowEvidence } from './visual-workflow-evidence.ts';
@@ -279,6 +280,7 @@ import { motionResultReadFocus } from './motion-result-read-focus.ts';
 import { eventResultReadFocus } from './event-result-read-focus.ts';
 import { audioCoverageReadFocus } from './audio-coverage-read-focus.ts';
 import { structuredReadCurrent } from './structured-read-focus.ts';
+import { functionalSliceReadFocus } from './game-functional-slice-read-focus.ts';
 import { verifyEventWorkflowEvidence } from './event-plan-observation.ts';
 import { prepareMainRequestContext, refreshMainGoalContext } from './main-request-context.ts';
 import { mainPreparationSnapshot, preparationRecord, type MainPreparationRecord } from './main-request-preparation.ts';
@@ -326,6 +328,7 @@ import { registerDesktopUiState } from './desktop-ui-state.ts';
 import { GoalObserver, goalEnvironment } from './goal-observer.ts';
 import { referenceInvestigation } from './reference-investigation.ts';
 import { videoObservationInvestigation } from './video-observation-investigation.ts';
+import { requiredRuleInvestigation } from './game-required-rule-read.ts';
 import { GoalCoordinator } from './goal-coordinator.ts';
 import { playtestExecution, engineExecution } from './execution-observation.ts';
 import { runGoalReview, GoalReviewError } from './goal-supervisor.ts';
@@ -361,6 +364,14 @@ import { conversationAttachmentContext } from './attachment-context.ts';
 import { attachmentLayerReferenceCrop } from './attachment-layer-comparison.ts';
 import { ProjectArtifacts } from './project-artifacts.ts';
 import { createPerceptionTools } from './perception-tools.ts';
+import { RequiredRuleInventoryService, type RequiredRuleExtractionRequest } from './game-required-rule-inventory.ts';
+import { RequiredRuleMappingService, REQUIRED_RULE_MAPPING_KIND,
+  type RequiredRuleMappingRecord } from './game-required-rule-mapping.ts';
+import { snapshotRequiredRuleSources } from './game-required-rule-source.ts';
+import { type RequiredRuleReviewRequest } from './game-required-rule-review.ts';
+import { createRequiredRuleImplementationAccess, type RequiredRuleOperation } from './game-required-rule-implementation-access.ts';
+import { withStableFunctionalSliceSource } from './game-functional-slice-source.ts';
+import type { GameFunctionalSliceContractPointer } from './game-functional-slice-contract.ts';
 import {
   audioFidelityCoveragePage,
   observeAudioFidelityCoverage,
@@ -833,6 +844,182 @@ export async function createLocalAgent(options: AgentOptions) {
       executor,
       trace: traces,
     });
+    function requiredRuleAccess(scope: {
+      owner: string; project: string; session: string; run: string; token: string;
+      referenceIds: ReadonlySet<string>; signal: AbortSignal;
+      assertLive: () => void | Promise<void>;
+      execution?: {
+        project: string; session: string; root: string; runs: ReadonlySet<string>; allowed: readonly string[];
+        context: ReturnType<typeof gamePlaytestExecutionContext>;
+      };
+    }): Parameters<typeof createPerceptionTools>[0]['requiredRuleInventory'] {
+      const originalGoal = workflows.goal(scope.owner, scope.session);
+      const selected = () => [...new Set(sessions.contextSources(scope.session, scope.owner).messages
+        .flatMap(message => message.referenceIds || []))].sort();
+      if (!originalGoal?.contractHash || originalGoal.projectId !== scope.project ||
+        goalDigest(selected()) !== goalDigest([...scope.referenceIds].sort())) return;
+      const originalReferences = selected();
+      const current = () => {
+        const goal = workflows.goal(scope.owner, scope.session) || fail(409, '规范Goal不存在');
+        if (goal.id !== originalGoal.id || goal.contractHash !== originalGoal.contractHash ||
+          goal.projectId !== scope.project || goal.sessionId !== scope.session ||
+          goal.status !== 'active' || ['unknown', 'exhausted'].includes(goal.creditState?.status || '') ||
+          goalDigest(selected()) !== goalDigest(originalReferences))
+          fail(409, '独立规则来源需要同一活动规范Goal和全部原选定参考；未缩减范围');
+        return goal;
+      };
+      const authority = async (signal: AbortSignal, extracting: boolean, operationArgs?: Record<string, unknown>) => {
+        scope.signal.throwIfAborted(); signal.throwIfAborted(); await scope.assertLive();
+        const goal = current();
+        const tool = extracting ? 'analyze_reference' : 'list_references';
+        const args = operationArgs || (extracting ? { purpose: 'required-rules' } : { view: 'required_rules' });
+        const guarded = workflows.guard(scope.owner, goal.id, {
+          name: tool, args, argsSha256: goalDigest(args),
+        });
+        if (!guarded.allowed) fail(409, guarded.reason || '普通Goal执行保护拒绝规则清单操作');
+        const latest = await cloud<CloudBootstrap>('/api/bootstrap', scope.token, signal);
+        if (!latest.plugins.some(plugin => plugin.installed && plugin.enabled && plugin.tools.includes(tool)))
+          fail(403, '普通参考工具权限已撤回');
+        await projects.requireAccess(scope.project, scope.owner);
+        scope.signal.throwIfAborted(); signal.throwIfAborted(); await scope.assertLive(); current();
+      };
+      const invoke = async (request: Readonly<RequiredRuleExtractionRequest | RequiredRuleReviewRequest>,
+        signal: AbortSignal, args?: Record<string, unknown>) => {
+        await authority(signal, true, args);
+        const latest = await cloud<CloudBootstrap>('/api/bootstrap', scope.token, signal);
+        const review = modelForAgentRole(latest, 'review');
+        const model = gatewayAgentModel(options.apiUrl, latest, 'review');
+        // The same full-request budget and exact payload check apply to both
+        // independent extraction and the whole-original review.
+        const payload = finalModelRequestPayload(request, model);
+        if (goalDigest(payload) !== goalDigest(request))
+          fail(413, '独立规则完整原请求超过当前模型输出边界；未改预算、截断或换模型');
+        await authority(signal, true, args);
+        const response = await gatewayFetch({ backend: options.apiUrl, signal,
+          onWait: receipt => traces.observation(scope.owner, scope.run, '规则审阅等待原模型时隙', receipt),
+        })(options.apiUrl + '/api/v1/chat/completions', {
+          method: 'POST', redirect: 'error', signal, body: JSON.stringify(payload),
+          headers: {
+            authorization: 'Bearer ' + scope.token, 'content-type': 'application/json',
+            'x-lightmao-trace-id': scope.run, 'x-lightmao-session-id': scope.session,
+            'x-lightmao-span-id': goalDigest(request),
+            'x-lightmao-expected-model': encodeURIComponent(review.modelId),
+            'x-lightmao-expected-model-revision': String(review.revision || 0),
+            ...agentModelRoleHeaders(latest, 'review'),
+          },
+        });
+        return { httpStatus: response.status, responseText: await response.text() };
+      };
+      const loadSources = async (signal: AbortSignal) => ({
+        owner: scope.owner, projectId: scope.project, sessionId: scope.session,
+        goal: current(), selectedReferenceIds: originalReferences,
+        ...await references.requiredRuleReferences(scope.owner, scope.project, originalReferences, scope.token, signal),
+      });
+      const service = (extracting: boolean, args?: Record<string, unknown>) => new RequiredRuleInventoryService({
+        store,
+        assertAuthority: signal => authority(signal, extracting, args),
+        loadSources, invoke: (request, signal) => invoke(request, signal, args),
+      });
+      const execution = scope.execution;
+      const implementationAuthority = async (operation: RequiredRuleOperation, signal: AbortSignal) => {
+        await authority(signal, operation.name === 'analyze_reference', operation.args);
+        if (!execution) return fail(403, '缺少实际执行工程上下文');
+        const latest = await cloud<CloudBootstrap>('/api/bootstrap', scope.token, signal);
+        const needed = ['read_file', 'read_playtest_log'];
+        if (!needed.every(name => execution.allowed.includes(name) &&
+          latest.plugins.some(plugin => plugin.installed && plugin.enabled && plugin.tools.includes(name))))
+          fail(403, '逐规则映射和运行审阅所需普通源码／试玩读取权限已撤回');
+        await projects.requireAccess(execution.project, scope.owner, false, execution.root);
+        await authority(signal, operation.name === 'analyze_reference', operation.args);
+      };
+      const loadContract = async (pointer: GameFunctionalSliceContractPointer, signal: AbortSignal) => {
+        if (!execution) return fail(403, '规则映射缺少实际执行上下文');
+        await projects.requireAccess(execution.project, scope.owner, false, execution.root);
+        const source = await executor.file<EngineSnapshot>(execution.root, false, 'fingerprint_project', {}, signal);
+        const result = await withStableFunctionalSliceSource({
+          executor, root: execution.root, expectedSourceSha256: source.sha256, signal,
+          assertRecordsCurrent: () => { scope.signal.throwIfAborted(); signal.throwIfAborted(); current(); },
+          read: async source => {
+            const context = await execution.context.read(source);
+            const candidates = context.slices.filter(value =>
+              value.record.id === pointer.ref && value.record.sha256 === pointer.sha256);
+            if (candidates.length !== 1) return fail(409, '所选原切片合同不在真实当前执行、原派工和交付上下文中');
+            const record = candidates[0].record;
+            return { owner: scope.owner, pointer, contractText: context.contractText,
+              binding: { ownerId: record.ownerId, orchestrationId: record.orchestrationId,
+                projectId: record.projectId, sessionId: record.sessionId, goalId: record.goalId,
+                goalContractHash: record.goalContractHash, contractSha256: record.contractSha256,
+                originalSourceSha256: record.originalSourceSha256 } };
+          },
+        });
+        await projects.requireAccess(execution.project, scope.owner, false, execution.root);
+        return result.value;
+      };
+      const implementation = execution && ['read_file', 'read_playtest_log'].every(name => execution.allowed.includes(name))
+        ? createRequiredRuleImplementationAccess({
+          store, owner: scope.owner, signal: scope.signal, assertAuthority: implementationAuthority,
+          inventory: operation => service(operation.name === 'analyze_reference', operation.args), loadContract,
+          assertReviewScope: async (selection, signal) => {
+            scope.signal.throwIfAborted(); signal.throwIfAborted(); await scope.assertLive();
+            const goal = current();
+            const mapping = store.get<RequiredRuleMappingRecord>(REQUIRED_RULE_MAPPING_KIND, selection.mappingRef, scope.owner);
+            if (!mapping || mapping.ownerId !== scope.owner || mapping.projectId !== scope.project ||
+              mapping.sessionId !== scope.session || mapping.goalId !== goal.id ||
+              mapping.goalContractHash !== goal.contractHash)
+              return fail(403, '原审阅映射不属于本任务规范Goal及工程会话');
+            for (const id of selection.playtestIds) {
+              const job = playtests.get(scope.owner, id);
+              if (job.projectId !== execution.project || job.sessionId !== execution.session ||
+                !job.runId || !execution.runs.has(job.runId))
+                return fail(403, '原审阅历史结果不属于本任务实际工程、会话和运行范围');
+            }
+            await projects.requireAccess(execution.project, scope.owner, false, execution.root);
+          },
+          loadSources: async (selection, signal, operation) => {
+            await implementationAuthority(operation, signal);
+            const original = store.get<RequiredRuleMappingRecord>(REQUIRED_RULE_MAPPING_KIND, selection.mappingRef, scope.owner);
+            if (!original) return fail(409, '逐规则审阅缺少本owner原映射');
+            const inventoryService = service(operation.name === 'analyze_reference', operation.args);
+            const inventory = await inventoryService.read(scope.owner, original.inventory.ref, signal);
+            const mapping = await new RequiredRuleMappingService({
+              store, inventory: inventoryService,
+              loadContract: signal => loadContract(original.originalContract, signal),
+            }).read(scope.owner, selection.mappingRef, signal);
+            const sources = snapshotRequiredRuleSources(await loadSources(signal), store);
+            const runtimes = [];
+            for (const id of selection.playtestIds) {
+              await implementationAuthority(operation, signal);
+              const job = playtests.get(scope.owner, id);
+              if (job.projectId !== execution.project || job.sessionId !== execution.session ||
+                !job.runId || !execution.runs.has(job.runId))
+                return fail(403, '逐规则审阅只能使用真实当前Main/Child范围的完整原试玩');
+              const runtime = await playtests.requiredRuleRuntimePacket(scope.owner, id, execution.context, signal);
+              if (runtime.status !== 'collected') return fail(409, '选定原试玩完整来源仍未知；没有补造或省略执行');
+              runtimes.push(runtime);
+            }
+            await implementationAuthority(operation, signal);
+            return { sources, inventory, mapping, runtimes };
+          },
+          invoke: async (request, signal, operation) => {
+            await implementationAuthority(operation, signal);
+            return invoke(request, signal, operation.args);
+          },
+        }) : undefined;
+      const requestSignal = (signal?: AbortSignal) => AbortSignal.any([
+        scope.signal, ...(signal ? [signal] : []),
+      ]);
+      return {
+        ...(implementation ? { implementation } : {}),
+        extract: async signal => {
+          const s = requestSignal(signal), inventory = service(true);
+          const result = await inventory.extract(s);
+          return inventory.page(scope.owner, result.ref, s);
+        },
+        page: (ref, offset, snapshot, signal) =>
+          service(false, { view: 'required_rules', requiredRuleRef: ref, offset, ...(snapshot ? { snapshot } : {}) })
+            .page(scope.owner, ref, requestSignal(signal), offset, snapshot),
+      };
+    }
     const artifacts = new ProjectArtifacts(
       store,
       options.dataDir,
@@ -1842,6 +2029,15 @@ export async function createLocalAgent(options: AgentOptions) {
             Number(a.slug === gameRoleSkillSlug(task.role)),
         )
         .slice(0, 32);
+      const playtestContext = task.goalBinding ? gamePlaytestExecutionContext({
+        store, owner, projectId: project.id, sessionId: task.id, runId: attemptId,
+        goalId: task.goalBinding.goalId, task, backend: options.apiUrl,
+        hostRuntimeVersion: runtimeIdentity.version,
+        readProject: () => projects.requireAccess(project.id, owner, false, project.root),
+        readBootstrap: () => cloud<CloudBootstrap>('/api/bootstrap', token, signal),
+        readContract: () => executor.file<string>(project.root, false, 'read_file',
+          { path: 'docs/game-contract.json' }, signal),
+      }) : undefined;
       const pool = [
         ...createWebGuidanceTools({ executor, allowed, authorize }),
         ...createFrontendEngineTools({
@@ -1997,6 +2193,12 @@ export async function createLocalAgent(options: AgentOptions) {
           allowed,
           runs: ids,
           referenceIds,
+          requiredRuleInventory: boundGoal ? requiredRuleAccess({
+            owner, project: task.projectId, session: task.sessionId, run: attemptId, token,
+            referenceIds, signal, assertLive: () => child.assertLive(),
+            ...(playtestContext ? { execution: { project: project.id, session: task.id,
+              root: project.root, runs: ids, allowed, context: playtestContext } } : {}),
+          }) : undefined,
           canReadPixels: async () => modelImageInput(modelForAgentRole(
             await cloud<CloudBootstrap>('/api/bootstrap', token, signal), subagentModelRole(task.role)).modelId),
           samplePixels: (bytes, requestSignal) => attachmentService.samplePixels({
@@ -2070,6 +2272,7 @@ export async function createLocalAgent(options: AgentOptions) {
           runs: ids,
           authorize: () => authorize('run_browser_playtest'),
           authorizeGodot: () => authorize('run_godot_playtest'),
+          ...(playtestContext ? { executionContext: playtestContext } : {}),
         }),
         ...(skills.length
           ? [
@@ -2611,7 +2814,10 @@ export async function createLocalAgent(options: AgentOptions) {
     function recordHostGoalRequest(
       userId: string, sessionId: string, mode: Mode, prompt: string, decision: GoalRequestDecision,
     ) {
-      const s = getSession(sessionId, userId);
+      const saved = getSession(sessionId, userId);
+      const active = saved.activeRunId ? running.get(saved.activeRunId) : undefined;
+      const s = active?.run.ownerId === userId && active.session.id === saved.id &&
+        active.session.projectId === saved.projectId ? active.session : saved;
       const goal = workflows.goal(userId, sessionId) || fail(404, '目标不存在');
       const snapshot = goalProgressSnapshot(goal, workflows.view(userId, sessionId).plan,
         collaboration.tasks(userId, sessionId), now());
@@ -2679,8 +2885,6 @@ export async function createLocalAgent(options: AgentOptions) {
             !priorGoal || !['active', 'reviewing'].includes(priorGoal.status)))
         fail(409, '局部范围只能用于当前活动目标的明确用户修订，不能代替继续、查询、停止或恢复。');
       if (requestDecision?.action === 'query') {
-        if (s.activeRunId && running.has(s.activeRunId))
-          fail(409, '当前会话正在运行，请先停止或等待完成');
         return recordHostGoalRequest(userId, sessionId, input.mode, input.prompt, requestDecision);
       }
       if (requestDecision?.action === 'cancel') {
@@ -3208,6 +3412,7 @@ export async function createLocalAgent(options: AgentOptions) {
             args: unknown,
             result: unknown,
             isError: boolean,
+            displayedSummary?: string,
           ) {
             pendingEffects.delete(callId);
             if (name === 'complete_goal') acceptanceInProgress = false;
@@ -3233,6 +3438,12 @@ export async function createLocalAgent(options: AgentOptions) {
             const observation: import('../../packages/shared/long-horizon.ts').GoalToolObservation =
               {};
             const details = (result as { details?: Record<string, any> })?.details;
+            const ruleGoal = workflows.goal(userId, s.id);
+            if (!isError && ruleGoal?.contractHash && displayedSummary !== undefined)
+              observation.requiredRuleRead = requiredRuleInvestigation(name, args, result, {
+                ownerId: userId, projectId: project.id, sessionId: s.id,
+                goalId: ruleGoal.id, goalContractHash: ruleGoal.contractHash,
+              }, displayedSummary);
             if (!isError)
               observation.videoObservationRead = videoObservationInvestigation(name, args, value, {
                 store, owner: userId, backend: options.apiUrl, project: project.id, session: s.id,
@@ -3793,6 +4004,14 @@ export async function createLocalAgent(options: AgentOptions) {
                   );
                 return checked;
               };
+          const playtestContext = goal ? gamePlaytestExecutionContext({
+            store, owner: userId, projectId: project.id, sessionId: s.id, runId: run.id,
+            goalId: goal.id, backend: options.apiUrl, hostRuntimeVersion: runtimeIdentity.version,
+            readProject: () => projects.requireAccess(project.id, userId, false, project.root),
+            readBootstrap: () => cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal),
+            readContract: () => executor.file<string>(project.root, false, 'read_file',
+              { path: 'docs/game-contract.json' }, control.controller.signal),
+          }) : undefined;
           const pool: AgentTool[] = [
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
@@ -3976,6 +4195,7 @@ export async function createLocalAgent(options: AgentOptions) {
               token: agentToken,
               allowed,
               runs: contextRunIds,
+              ...(playtestContext ? { executionContext: playtestContext } : {}),
               authorize: async () => {
                 const latest = await cloud<CloudBootstrap>('/api/bootstrap', agentToken);
                 if (!latest.plugins.some((p) => p.id === 'playtest' && p.installed && p.enabled))
@@ -4049,6 +4269,18 @@ export async function createLocalAgent(options: AgentOptions) {
             }),
             ...createPerceptionTools({
               references,
+              requiredRuleInventory: goal ? requiredRuleAccess({
+                owner: userId, project: project.id, session: s.id, run: run.id, token: agentToken,
+                referenceIds: new Set(referenceIds), signal: control.controller.signal,
+                ...(playtestContext ? { execution: { project: project.id, session: s.id,
+                  root: project.root, runs: contextRunIds, allowed, context: playtestContext } } : {}),
+                assertLive: () => {
+                  control.controller.signal.throwIfAborted();
+                  const current = workflows.goal(userId, s.id);
+                  if (current?.currentRunId !== run.id || current.id !== goal.id)
+                    fail(409, '独立规则清单的Main运行身份已变化');
+                },
+              }) : undefined,
               canReadPixels: async () => modelImageInput(modelForAgentRole(
                 await cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal), 'main').modelId),
               samplePixels: (bytes, requestSignal) => attachmentService.samplePixels({
@@ -4236,6 +4468,7 @@ export async function createLocalAgent(options: AgentOptions) {
               capabilityStateId,
               userId,
             );
+          let preparedFunctionalSliceReadCandidate: Awaited<ReturnType<typeof functionalSliceReadFocus>> | undefined;
           const loader = capabilityLoader(
             pool,
             capabilityIntent({ prompt: input.prompt, goal }) +
@@ -4243,7 +4476,8 @@ export async function createLocalAgent(options: AgentOptions) {
               (goal && goal.evidencePolicy !== 'artifact' ? ' game' : '') +
               (collaboration.plan(userId, s.id) ? ' 协作' : ''),
             workMode === 'plan',
-            (tools) => (goal ? workflows.projectTools(userId, s.id, tools) : tools),
+            (tools) => (goal ? workflows.projectTools(userId, s.id, tools,
+              preparedFunctionalSliceReadCandidate?.focus) : tools),
             {
               goal: !!goal,
               engine: project.engine,
@@ -4332,6 +4566,22 @@ export async function createLocalAgent(options: AgentOptions) {
                 collaboration.dispositionEffectsSettled(userId, task) &&
                 !collaboration.leases.list(userId, project.id).some(l =>
                   l.holder === task.id || task.changes.some(c => overlaps(l.path, c.path))),
+            });
+          };
+          const functionalSliceReadCandidate = (source: EngineSnapshot, executingToolCallId?: string) => {
+            const current = goal && workflows.goal(userId, s.id);
+            return functionalSliceReadFocus({
+              store, ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id,
+              source, executingToolCallId, goal: current || undefined, plan: store.get<AgentPlan>('agent-plan', s.id, userId),
+              runIds: contextRunIds, jobs: current ? playtests.goalPlaytests(userId, current) : [], readers: playtests,
+              context: current ? gamePlaytestExecutionContext({
+                store, owner: userId, projectId: project.id, sessionId: s.id, runId: run.id,
+                goalId: current.id, backend: options.apiUrl, hostRuntimeVersion: runtimeIdentity.version,
+                readProject: () => projects.requireAccess(project.id, userId, false, project.root),
+                readBootstrap: () => cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal),
+                readContract: () => executor.file<string>(project.root, false, 'read_file',
+                  { path: 'docs/game-contract.json' }, control.controller.signal),
+              }) : undefined,
             });
           };
           const requestActionState = (ignoreClaimKey?: string) => {
@@ -4524,6 +4774,7 @@ export async function createLocalAgent(options: AgentOptions) {
                       : focus.eventRead ? '读取结构化局部观察指定的四侧原包'
                       : focus.audioCoverageRead ? '核对结构化音轨阶段的当前原片覆盖与缺口'
                       : focus.resultRead ? '读取结构化动作阶段指定的原任务'
+                      : focus.functionalSliceRead ? '逐页核对当前原功能切片的输入和检查证据'
                       : focus.structuredRead ? '读取当前结构化目标的首个缺失文件范围'
                       : focus.planOperation ? '按原合并回执核对剩余计划'
                       : focus.assetAssembly?.wiring ? '试装实际绘制槽位中的候选素材'
@@ -4566,6 +4817,7 @@ export async function createLocalAgent(options: AgentOptions) {
                       compositeOriginRefresh: focus.compositeOriginRefresh,
                       read: focus.read,
                       structuredRead: focus.structuredRead,
+                      functionalSliceRead: focus.functionalSliceRead,
                       firstPlaytest: focus.firstPlaytest,
                       firstGodotPlaytest: focus.firstGodotPlaytest,
                       planOperation: focus.planOperation,
@@ -4850,7 +5102,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     }) }], details: { failed: true, grantsAcceptance: false } };
                   }
                   const detail = toolArchive.save(scope, call, result, isError, now(), args);
-                  await observeGoalTool(call.id, call.name, args, result, isError);
+                  await observeGoalTool(call.id, call.name, args, result, isError, detail.summary);
                   run.toolCount = (run.toolCount || 0) + 1;
                   run.toolErrorCount = (run.toolErrorCount || 0) + Number(isError);
                   run.toolContext!.originalChars += detail.originalChars;
@@ -5230,6 +5482,12 @@ export async function createLocalAgent(options: AgentOptions) {
               } else requestPreparation.push(preparationRecord('playtest-observation', 'absent',
                 ['playtest-policy-not-active']));
               const contractRequired = !!contractGate && gameContractPrerequisite(contractGate);
+              preparedFunctionalSliceReadCandidate = undefined;
+              const sliceReadSource = goalObserver?.currentSource();
+              if (goal && sliceReadSource && !progressReport && workMode !== 'plan' &&
+                !contractRequired && !dispositionWork && !pendingEffects.size &&
+                !workflows.runtimePolicy(userId, s.id)?.needsPlanRefresh)
+                preparedFunctionalSliceReadCandidate = await functionalSliceReadCandidate(sliceReadSource);
               withheldContractTools.clear();
               let currentTools = progressReport
                 ? []
@@ -5569,6 +5827,10 @@ export async function createLocalAgent(options: AgentOptions) {
                   ], {}, 'asset'));
                 }
                 preparingStage = 'execution';
+                const functionalSliceRead = source && focusAllowed && !preparedSourceIntegration &&
+                  !pendingEffects.size && !dispositionWork &&
+                  currentTools.some(tool => tool.name === 'read_playtest_log')
+                  ? preparedFunctionalSliceReadCandidate : undefined;
                 const execution = prepareMainExecutionCandidates({
                   store, ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id,
                   backendSha256: goalDigest(options.apiUrl),
@@ -5583,6 +5845,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   ],
                   integrationPrepared: !!preparedSourceIntegration, assetPrepared: !!preparedAssetHandoff,
                   execution: preparedExecutionFocus, collaborationGoal, policy, workflows, collaboration,
+                  functionalSliceRead,
                   tools: currentTools.map(tool => tool.name), plugins: requestBackend.plugins,
                   inventory: handoffInventory, references: selectedReferences, playtests, runIds: contextRunIds,
                   latestProbe: latestGoalProbe, reuse: playtestObservationCache.reuse, wiringEvidence: playtestObservationCache.wiring?.evidence,
@@ -6396,6 +6659,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 const resultRead = activeExecutionFocus.resultRead;
                 const eventRead = activeExecutionFocus.eventRead;
                 const audioCoverageRead = activeExecutionFocus.audioCoverageRead;
+                const functionalSliceRead = activeExecutionFocus.functionalSliceRead;
+                const sliceReadCurrent = functionalSliceRead && currentSource
+                  ? await functionalSliceReadCandidate(currentSource, toolCall.id) : undefined;
                 const audioCoverageCurrent = audioCoverageRead && currentFocusGoal && currentSource
                   ? audioCoverageReadFocus({
                     store, ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id,
@@ -6427,6 +6693,9 @@ export async function createLocalAgent(options: AgentOptions) {
                     page.contents.includes(oldText));
                 if (
                   executionFocusCallId ||
+                  (functionalSliceRead && (pendingEffects.size || dispositionWork ||
+                    sliceReadCurrent?.focus?.key !== activeExecutionFocus.key ||
+                    goalDigest(sliceReadCurrent?.focus?.functionalSliceRead ?? null) !== goalDigest(functionalSliceRead))) ||
                   (audioCoverageRead && (pendingEffects.size || dispositionWork ||
                     audioCoverageCurrent?.focus?.key !== activeExecutionFocus.key ||
                     goalDigest(audioCoverageCurrent?.focus?.audioCoverageRead || null) !== goalDigest(audioCoverageRead))) ||
@@ -6448,6 +6717,12 @@ export async function createLocalAgent(options: AgentOptions) {
                   (activeExecutionFocus.firstPlaytest && (
                     pendingEffects.size || dispositionWork || !currentFocusGoal ||
                     currentFocusGoal.status !== 'active' || currentFocusGoal.currentRunId !== run.id ||
+                    (activeExecutionFocus.firstPlaytest.binding && (
+                      currentFocusGoal.id !== activeExecutionFocus.firstPlaytest.binding.goalId ||
+                      currentFocusGoal.contractHash !== activeExecutionFocus.firstPlaytest.binding.contractHash ||
+                      currentFocusGoal.runtime?.environmentVersion !== activeExecutionFocus.firstPlaytest.binding.environmentVersion ||
+                      currentFocusGoal.runtime?.checkpointId !== activeExecutionFocus.firstPlaytest.checkpointId
+                    )) ||
                     playtests.firstPlaytestPreview(
                       userId, currentFocusGoal, activeExecutionFocus.sourceVersion,
                     )?.id !== activeExecutionFocus.firstPlaytest.previewId
@@ -6480,7 +6755,7 @@ export async function createLocalAgent(options: AgentOptions) {
                         : '本次纠偏只允许一个已声明操作；精确编辑须使用当前所示页的原文和文件SHA。下一次请求恢复常规工具。',
                   };
                 }
-                if (activeExecutionFocus.mediaWiring || activeExecutionFocus.planOperation || resultRead || eventRead || audioCoverageRead) {
+                if (activeExecutionFocus.mediaWiring || activeExecutionFocus.planOperation || resultRead || eventRead || audioCoverageRead || functionalSliceRead) {
                   const snapshot = await executor.file<EngineSnapshot>(
                     project.root, false, 'fingerprint_project', {}, control.controller.signal,
                   );
@@ -6746,6 +7021,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   current,
                   candidates.length === 1 ? candidates[0] : undefined,
                   toolCall.id,
+                  activeExecutionFocus?.functionalSliceRead ? activeExecutionFocus : undefined,
                 );
                 if (!guard.allowed) {
                   rejectAction('goal-observer:' + (guard.reason || guard.action || 'not-allowed'));
@@ -6885,7 +7161,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
                 dispositionWork = undefined;
               }
-              await observeGoalTool(toolCall.id, toolCall.name, args, result, isError);
+              await observeGoalTool(toolCall.id, toolCall.name, args, result, isError, detail.summary);
               const attemptedAction = activeSourceIntegration && sourceIntegrationCallId === toolCall.id
                 ? { kind: 'integration' as const, focus: activeSourceIntegration }
                 : activeAssetHandoff && assetHandoffCallId === toolCall.id

@@ -2067,6 +2067,7 @@ export class ConversationContext {
         boundaries.length >= 3)
     ) {
       let target: Source[] | undefined;
+      let preferred: Source[] | undefined;
       let feasible: Source[] | undefined;
       // Keep recent rounds when possible; a very large current request may need
       // every prior completed round in the summary. Never cut a live tool group.
@@ -2082,12 +2083,32 @@ export class ConversationContext {
         const memoryAllowance = this.window <= 16384 ? 2800 : this.window < 65536 ? 6000 : 13000;
         const footprint = estimate(segments(tail)).tokens + memoryAllowance;
         const tailBytes = segments(tail).reduce((n, segment) => n + segment.bytes, 0);
+        // The usual allowance chooses a comfortable prefix; it cannot prove
+        // that a shorter actual summary will not fit. Measure the minimum
+        // serialized envelope with the exact prefix and fixed current data.
+        // This is only a prospective lower bound, never a saved memory or a
+        // replacement for the actual summary and final request checks below.
+        const minimumMemory = memoryMessage({
+          id: hash({ owner: scope.ownerId, project: scope.projectId,
+            sourceHash: hash(prefix), mode: this.options.mode, version: 1 }),
+          at: new Date().toISOString(), items: [], sourceIds: prefix.map(source => source.id),
+          unconfirmedRuns: new Set(prefix.filter(source =>
+            source.runId && !['completed', 'sample'].includes(source.outcome)).map(source => source.runId)).size,
+        });
+        const minimum = segments([...(head ? [head] : []), minimumMemory,
+          ...this.projectedTail(raw, at, retainedContext)]);
+        if (
+          estimate(minimum).tokens <= hard &&
+          minimum.reduce((sum, segment) => sum + segment.bytes, 0) <= workingByteBudget &&
+          tail.length + 1 <= messageBudget
+        )
+          feasible = prefix; // If only the lower bound fits, give the actual summary the most room.
         if (
           footprint < hard &&
           tailBytes + memoryAllowance < workingByteBudget &&
           tail.length + 1 <= messageBudget
         )
-          feasible ||= prefix;
+          preferred ||= prefix;
         if (
           footprint <= Math.floor(hard * 0.55) &&
           tailBytes + memoryAllowance < softByteBudget / 2 &&
@@ -2097,7 +2118,7 @@ export class ConversationContext {
           break;
         }
       }
-      target ||= feasible;
+      target ||= preferred || feasible;
       if (!target && hardExceeded)
         fail(
           'CONTEXT_INPUT_TOO_LARGE',
@@ -2894,8 +2915,8 @@ export class ConversationContext {
       check(existing);
       return existing;
     }
-    // Reserve enough room for the workflow declarations on small model routes.
-    // The smaller summary limit is paired with the planning reserve above.
+    // Keep the established small-route visible limit. Prefix feasibility and
+    // the final actual projection are checked independently above.
     let maxChars: number = summaryVisibleBaseline(this.window);
     let items: StoredConversationMemoryItem[];
     if (mode === 'demo') {

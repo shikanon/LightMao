@@ -67,7 +67,7 @@ export function resolvePlanActionStep(state: PlanActionState, action?: PlanDepen
 export function executionPlanDependencyAction(focus: GoalExecutionFocus | undefined): PlanDependencyAction | undefined {
   if (!focus) return;
   const stepId = focus.planStepId || focus.structuredRead?.stepId || focus.resultRead?.stepId ||
-    focus.eventRead?.stepId || focus.audioCoverageRead?.stepId || focus.planOperation?.stepId;
+    focus.eventRead?.stepId || focus.audioCoverageRead?.stepId || focus.functionalSliceRead?.stepId || focus.planOperation?.stepId;
   const name = focus.read ? 'read_file' : focus.createTarget ? 'write_file'
     : focus.assessment ? 'evaluate_game_visuals' : focus.replay || focus.firstGodotPlaytest || focus.firstPlaytest
       ? focus.replayEngine === 'godot' || focus.firstGodotPlaytest ? 'run_godot_playtest' : 'run_browser_playtest'

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type { EngineSnapshot } from '../apps/agent/engine-snapshot.ts';
 import { withStableFunctionalSliceSource } from '../apps/agent/game-functional-slice-source.ts';
+import { functionalSliceReaderFailure } from '../apps/agent/game-functional-slice-refusal.ts';
 
 for (const scenario of ['unchanged', 'native-gdignore', 'non-runtime-change', 'restored-write', 'foreign-source', 'excluded', 'host-record-change']) {
   test('actual native complete slice source boundary: ' + scenario,
@@ -51,8 +52,38 @@ for (const scenario of ['unchanged', 'native-gdignore', 'non-runtime-change', 'r
           assert.equal(result.grantsPermissions, false);
           assert.equal(reads, 1); assert.equal(fences, 3);
         } else {
-          await assert.rejects(work, scenario === 'host-record-change' ? /Pinned host record changed/u :
-            (error: any) => error.code === 'GAME_FUNCTIONAL_SLICE_SOURCE_CHANGED' && error.grantsAcceptance === false);
+          let refusal: unknown;
+          await assert.rejects(work, (error: any) => {
+            refusal = error;
+            return scenario === 'host-record-change' ? /Pinned host record changed/u.test(error.message) :
+              error.code === 'GAME_FUNCTIONAL_SLICE_SOURCE_CHANGED' && error.grantsAcceptance === false;
+          });
+          const diagnostic = functionalSliceReaderFailure(refusal);
+          if (scenario === 'host-record-change') {
+            assert(refusal instanceof Error);
+            assert.match(refusal.message, /Pinned host record changed/u);
+            assert.deepEqual(diagnostic, { error: refusal.message });
+          } else {
+            assert('code' in diagnostic);
+            assert.equal(diagnostic.code, 'GAME_FUNCTIONAL_SLICE_SOURCE_CHANGED');
+            assert.equal(diagnostic.status, 'unknown');
+            assert.equal(diagnostic.sourceApplicability, 'refused');
+            assert.equal(diagnostic.grantsAcceptance, false);
+            assert.equal(diagnostic.grantsPermissions, false);
+            assert.equal(diagnostic.wholeGameVerified, false);
+            if (['foreign-source', 'non-runtime-change'].includes(scenario)) {
+              const observed = await executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {});
+              assert.deepEqual(diagnostic.sourceVersion, {
+                expectedSourceSha256: scenario === 'foreign-source' ? 'f'.repeat(64) : original.sha256,
+                observedSourceSha256: observed.sha256,
+                coverage: 'complete-native-source-index',
+              });
+              assert.equal(diagnostic.nextAction, 'revalidate_source_and_bindings');
+            } else {
+              assert(!Object.hasOwn(diagnostic, 'sourceVersion'));
+              assert.equal(diagnostic.nextAction, 'retry_source_boundary');
+            }
+          }
           assert.equal(reads, ['foreign-source', 'excluded'].includes(scenario) ? 0 : 1);
           if (scenario === 'restored-write') {
             const restored = await executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {});
@@ -63,3 +94,12 @@ for (const scenario of ['unchanged', 'native-gdignore', 'non-runtime-change', 'r
       } finally { await executor.close(); await rm(directory, { recursive: true, force: true }); }
     });
 }
+
+test('slice reader does not serialize untrusted native error metadata', () => {
+  const forged = Object.assign(new Error('Untrusted source refusal'), {
+    code: 'GAME_FUNCTIONAL_SLICE_SOURCE_CHANGED',
+    sourceVersion: { expectedSourceSha256: 'a'.repeat(64), observedSourceSha256: 'b'.repeat(64) },
+    privateFixtureOnly: 'do-not-retain',
+  });
+  assert.deepEqual(functionalSliceReaderFailure(forged), { error: 'Untrusted source refusal' });
+});

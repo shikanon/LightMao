@@ -10,6 +10,7 @@ import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: {
   source: { type: 'string' }, built: { type: 'string' }, log: { type: 'string' }, output: { type: 'string' },
+  'current-state-guidance': { type: 'boolean', default: false },
 } });
 assert(values.source && values.built && values.log && values.output);
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
@@ -52,13 +53,24 @@ for (const [runtime, path] of [['source', values.source!], ['built', values.buil
   const local = await records(join(e.root, 'agent/local.sqlite'), e.owner);
   const stock = cloud.get('skill', e.stock.id);
   assert.deepEqual(stock, e.stock); assert.equal(sha(stock.content), e.stockContentSha256);
-  assert.equal(stock.content.length, 4000); assert(stock.enabled);
+  if (values['current-state-guidance']) {
+    assert(stock.content.length > 0 && stock.content.length <= 4000);
+    assert.match(stock.content, /view:"actions"/u); assert.match(stock.content, /view:"state"/u);
+    assert.match(stock.content, /stateSelection\.kind/u);
+    assert.match(stock.content, /snapshot\/nextOffset/u);
+    assert.match(stock.content, /失败\/缺档unknown/u);
+    assert.match(stock.content, /mapped不证对应\/起点\/同步/u);
+  } else {
+    // Keep the exact historical 4000-character audit intact by default.
+    assert.equal(stock.content.length, 4000);
+    assert.match(stock.content, /mapped不证对应\/起点\/对齐\/同步，不验收/);
+  }
+  assert(stock.enabled);
   assert.equal(stock.slug, 'game-player-testing');
   assert.match(stock.content, /eventEvidence:\{referenceId,video,audio,audioClipId\}/);
   assert.match(stock.content, /actualObservationIndex,referenceObservationIndex/);
   assert.match(stock.content, /独立时钟不能直接相减/);
   assert.match(stock.content, /expectedRecipeSha256/);
-  assert.match(stock.content, /mapped不证对应\/起点\/对齐\/同步，不验收/);
   const events = local.list('trace-event'), details = local.list('tool-detail');
   const payload = (event: any) => {
     const p = local.get('trace-payload', event.payloadRef);
@@ -128,7 +140,9 @@ for (const [runtime, path] of [['source', values.source!], ['built', values.buil
     actualInstalledSkillRead: true, modelSkillSelection: 'explicit-unpaid-fixture', repairExecutionVerified: false });
 }
 for (const p of originals.values()) assert.equal(sha(await readFile(p.path)), p.sha256);
-const report = { protocol: 'four-side-player-skill-independent-audit-v1', passed: true, cases,
+const report = { protocol: values['current-state-guidance']
+  ? 'original-state-player-skill-independent-audit-v1' : 'four-side-player-skill-independent-audit-v1',
+  passed: true, cases,
   originals: [...originals.values()], independentBuiltinOnly: true, originalBytesUnchanged: true,
   paidCalls: 0, realModelAutonomy: false, fourSideRepairChainVerified: false, fullGoalComplete: false };
 await writeFile(resolve(values.output!), JSON.stringify(report, null, 2) + '\n');

@@ -17,7 +17,7 @@ import { mainPreparationSnapshot, verifyMainPreparation } from '../apps/agent/ma
 import { claimExecutionFocus, dispatchExecutionFocus, goalExecutionFocus } from '../apps/agent/goal-execution-focus.ts';
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
-const operations = ['media-wiring', 'structured-file-read', 'event-result-read', 'motion-result-read', 'audio-coverage-read', 'structured-native-replay', 'structured-browser-replay', 'browser-replay', 'first-godot-playtest', 'first-browser-playtest',
+const operations = ['functional-slice-read', 'media-wiring', 'structured-file-read', 'event-result-read', 'motion-result-read', 'audio-coverage-read', 'structured-native-replay', 'structured-browser-replay', 'browser-replay', 'first-godot-playtest', 'first-browser-playtest',
   'reviewed-execution', 'planned-repair', 'main-file-creation'];
 function fixture(t: { after: (fn: () => void) => void }) {
   const dir = mkdtempSync('/tmp/lm-execution-preparation-'), store = new Store(dir + '/local.sqlite');
@@ -84,6 +84,35 @@ test('blocked execution records every operation without querying candidates, per
   assert.equal(snapshot.executesTool, false); assert.equal(snapshot.progressGranted, false);
   assert.equal(f.store.list('goal-execution-focus', 'owner').length, 0);
 });
+test('prepared original slice read can precede assets only with current step, enabled reader and guard', t => {
+  const f = fixture(t);
+  const step: PlanStep = { id: 'play', status: 'in_progress', text: '检查全部原始切片页',
+    acceptance: '规则语义仍需独立验证', action: 'playtest', target: { engine: 'browser' },
+    expectedEvidence: [{ kind: 'playtest' }] };
+  f.plan([step]);
+  const focus = { key: sha('original-check-read'), sourceVersion: f.source.sha256, planRevision: 3,
+    planStepId: step.id, planStepDefinitionHash: planStepDefinitionHash(step),
+    tools: ['read_playtest_log'], editable: [], contextPages: [], text: 'HOST_SLICE',
+    functionalSliceRead: { goalId: f.goal.id, contractHash: f.goal.contractHash!,
+      environmentVersion: f.goal.runtime!.environmentVersion!, stepId: step.id,
+      definitionHash: planStepDefinitionHash(step), contextSha256: sha('context'), jobSha256: sha('job'),
+      args: { jobId: 'original-playtest', view: 'functional-slice' as const,
+        sliceSelection: { sliceId: 'attack', checkId: 'hp' }, offset: 0 } } };
+  const input: Partial<MainExecutionPreparationInput> = { assetPrepared: true,
+    tools: ['read_playtest_log'], plugins: [{ installed: true, enabled: true, tools: ['read_playtest_log'] }] as any,
+    functionalSliceRead: { focus, reasons: [] } };
+  assert.equal(f.prepare(input).execution?.key, focus.key);
+  for (const changes of [
+    { plugins: [{ installed: true, enabled: false, tools: ['read_playtest_log'] }] as any },
+    { integrationPrepared: true },
+    { focusAllowed: false, blockers: ['contract-prerequisite-required'] },
+    { workflows: { ...f.input.workflows, guard: () => ({ allowed: false }) } as any },
+  ]) assert.equal(f.prepare({ ...input, ...changes }).execution, undefined);
+  f.plan([{ ...step, dependsOn: ['missing'] }]);
+  const blocked = f.prepare(input);
+  assert.equal(blocked.execution, undefined);
+  assert(record(blocked, 'functional-slice-read').reasons.some(r => r.includes('dependency:missing')));
+});
 test('native structural replay selects the pinned recipe once and keeps permission, source and baseline absence reasons', t => {
   const f = fixture(t), baselineId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', recipeSha = sha('native recipe');
   const replayStep: PlanStep = { id: 'replay', status: 'in_progress', text: '换一种说法', acceptance: '原输入通过',
@@ -113,6 +142,38 @@ test('native structural replay selects the pinned recipe once and keeps permissi
   const repeated = f.prepare(input);
   assert.equal(repeated.execution, undefined);
   assert(record(repeated, 'structured-native-replay').reasons.includes('claim-already-recorded'));
+});
+test('current first browser test with validation debt precedes assets without requiring a strategy review', t => {
+  const f = fixture(t);
+  f.goal.evidencePolicy = 'playtest';
+  f.goal.checkpointCount = 1;
+  f.goal.supervision = { enabled: true } as AgentGoal['supervision'];
+  f.goal.runtime = { ...f.goal.runtime!, validationDebt: 4, checkpointId: 'preview-checkpoint',
+    activeErrors: [], unresolvedChildren: 0, conflictedLeases: 0 };
+  const cp = { id: 'preview-checkpoint', goalId: f.goal.id, contractHash: f.goal.contractHash,
+    projectId: f.scope.projectId, sessionId: f.scope.sessionId, runId: f.scope.runId, sequence: 1,
+    input: { phase: 'tool', sourceVersion: f.source.sha256,
+      environmentVersion: f.goal.runtime.environmentVersion,
+      operation: { name: 'start_game_preview', succeeded: true } }, runtime: f.goal.runtime };
+  f.store.put('goal-checkpoint', f.scope.ownerId, { ...cp, sha256: goalDigest(cp) });
+  f.plan([{ id: 'play', status: 'in_progress', action: 'playtest', target: { engine: 'browser' },
+    text: '执行当前已接线源码的完整输入循环', acceptance: '原始输入及当前版本证据',
+    expectedEvidence: [{ kind: 'playtest' }] }]);
+  const preview = { id: 'preview', entry: 'game.js', active: true, busy: false, canClose: true,
+    purpose: 'agent', projectId: f.scope.projectId, sessionId: f.scope.sessionId,
+    runId: f.scope.runId, sourceSha256: f.source.sha256 };
+  const changes = { assetPrepared: true,
+    playtests: { ...f.input.playtests, firstPlaytestPreview: () => preview } as any };
+  const ready = f.prepare(changes);
+  assert(ready.execution?.firstPlaytest);
+  assert.equal(ready.execution.reviewId, undefined);
+  assert.equal(record(ready, 'first-browser-playtest').facts.disposition, 'selected');
+  assert.equal(ready.records.filter(r => r.facts.operation === 'first-browser-playtest').length, 1);
+  const denied = f.prepare({ ...changes, workflows: { ...f.input.workflows, guard: () => ({ allowed: false }) } as any });
+  assert.equal(denied.execution, undefined);
+  const integrating = f.prepare({ ...changes, integrationPrepared: true });
+  assert.equal(integrating.execution, undefined);
+  assert(record(integrating, 'first-browser-playtest').reasons.includes('integration-candidate-prepared'));
 });
 test('structured intent survives explanation rewrites and preparation never consumes its focus', t => {
   const f = fixture(t); f.read('game.js');

@@ -85,6 +85,18 @@ export function gameImplementationWork(input: {
   for (const candidate of route.targets) {
     const step = plan!.steps.find(s => s.id === candidate.stepId)!;
     if (!step.action || !['create', 'edit', 'assemble'].includes(step.action)) continue;
+    // An exact declared file outcome already present in Main needs the normal
+    // plan/evidence review, not another worker writing the same bytes. This
+    // does not complete the step or validate behavior, and mixed/non-file or
+    // unhashed requirements must still pass their ordinary routing checks.
+    if (step.action === 'edit' && step.expectedEvidence?.length &&
+      step.expectedEvidence.some(evidence => evidence.ref === step.target?.path) &&
+      step.expectedEvidence.every(evidence => evidence.kind === 'file' &&
+        /^[a-f0-9]{64}$/u.test(evidence.sha256 ?? '') &&
+        source.files.some(file => file.path === evidence.ref && file.sha256 === evidence.sha256))) {
+      reasons.push(`${step.id}:implementation-declared-files-await-plan-verification`);
+      continue;
+    }
     const problems = [
       ...(!['gameplay', 'framework'].includes(candidate.roleId) ? ['implementation-owner-not-delegated'] : []),
       ...(step.target?.sourceVersion && step.target.sourceVersion !== source.sha256

@@ -1008,6 +1008,35 @@ export class CollaborationService {
       hash(JSON.stringify(base.files)) !== base.sha256
     )
       return;
+    const classifyExecution = (execution: NonNullable<ReturnType<typeof readSubagentExecutionScope>>,
+      currentContract: string) => classifySubagentDeliveryScope(original, {
+      taskId: id,
+      roleId: original.role.id,
+      source: 'sealed-execution-method',
+      executionCoverage: 'whole-attempt',
+      completeToolScope: true,
+      sourceContractSha256: original.sourceBinding?.contractSha256 || currentContract,
+      requiredDeliverables: original.role.capabilities?.includes('game')
+        ? ['source-files', 'supporting-runtime-validation']
+        : ['source-files'],
+      executionMethod: {
+        version: 1,
+        projectSearchProtocol: 'project-search-v1',
+        tools: execution.tools,
+      },
+    });
+    // Refuse an ineligible original before scanning two projects on every Main
+    // request. This grants no settlement; after all asynchronous physical and
+    // external reads, the complete original execution is authenticated again.
+    // Art and legacy tasks without a frozen contract retain their full path.
+    if (!emptyArt) {
+      const execution = readSubagentExecutionScope(this.options.store, owner, original, signal);
+      if (!execution) return;
+      if (original.sourceBinding) {
+        const scope = classifyExecution(execution, original.sourceBinding.contractSha256);
+        if (!scope.eligible || !scope.proof) return;
+      }
+    }
     if ((!emptyArt && !(await control.externalStateConfirmed())) || !fence()) return;
     const project = await this.options.projects.requireAccess(projectId, owner, true);
     const branch = this.options.projects.get(original.branchProjectId || id, owner) as Project & {
@@ -1056,22 +1085,7 @@ export class CollaborationService {
     if (subagentDigest(afterExternal) !== originalHash || !externalReady()) return;
     const execution = readSubagentExecutionScope(this.options.store, owner, original, signal);
     if (!execution) return;
-    const deliveryScope = classifySubagentDeliveryScope(original, {
-      taskId: id,
-      roleId: original.role.id,
-      source: 'sealed-execution-method',
-      executionCoverage: 'whole-attempt',
-      completeToolScope: true,
-      sourceContractSha256: original.sourceBinding?.contractSha256 || currentContract,
-      requiredDeliverables: original.role.capabilities?.includes('game')
-        ? ['source-files', 'supporting-runtime-validation']
-        : ['source-files'],
-      executionMethod: {
-        version: 1,
-        projectSearchProtocol: 'project-search-v1',
-        tools: execution.tools,
-      },
-    });
+    const deliveryScope = classifyExecution(execution, currentContract);
     if (!emptyArt && (!deliveryScope.eligible || !deliveryScope.proof)) return;
     const currentTask = this.get(owner, projectId, id);
     if (this.taskSettlement(owner, projectId, id).noDelivery) return this.publicTask(currentTask);
@@ -1996,7 +2010,19 @@ export class CollaborationService {
             originalArchivesUnchanged: true,
             replayedTools: false,
           });
-        this.launch(queued, project, token, mode, restored, parentRunId, recoveryPreparation);
+        const launched = this.launch(queued, project, token, mode, restored, parentRunId, recoveryPreparation);
+        // An immediately started recovery still authenticates the complete
+        // captured Goal throughout initialization. Let its atomic starting
+        // checkpoint publish before returning control to Main, whose ordinary
+        // next checkpoint would otherwise invalidate that same preparation.
+        // A capacity-waiting task remains queued; no extra slot is granted.
+        if (launched.started) {
+          await launched.initialized;
+          signal?.throwIfAborted();
+          const current = this.get(owner, projectId, id);
+          if (current.runtimeAttempt?.previousAttemptId !== original.runtimeAttempt!.id)
+            fail(current.summary || '恢复初始化未发布新执行尝试，保留原停止记录');
+        }
         this.options.report?.(parentRunId, owner, 'subagent.resume_requested', {
           taskId: id,
           agentId: original.agentId,
@@ -2004,7 +2030,7 @@ export class CollaborationService {
           previousAttemptId: original.runtimeAttempt!.id,
           replayedTools: false,
         });
-        return this.publicTask(queued);
+        return this.publicTask(this.get(owner, projectId, id));
       } catch (error) {
         this.leases.release(owner, id, leases);
         throw error;
@@ -2343,6 +2369,8 @@ export class CollaborationService {
     const promise = new Promise<void>((resolve) => {
       resolveDone = resolve;
     });
+    let resolveInitialized!: () => void;
+    const initialized = new Promise<void>(resolve => { resolveInitialized = resolve; });
     let finalized = false;
     const finish = () => {
       if (finalized) return;
@@ -2354,6 +2382,7 @@ export class CollaborationService {
       try {
         this.options.report?.(parentRunId, owner, 'subagent.finished', this.publicTask(final));
       } finally {
+        resolveInitialized();
         resolveDone();
         this.drain(owner);
       }
@@ -2368,7 +2397,8 @@ export class CollaborationService {
       start: () => {
         control.started = true;
         control.startedAt = stamp();
-        void this.perform(task, project, token, mode, controller.signal, restored, parentRunId, recoveryPreparation)
+        void this.perform(task, project, token, mode, controller.signal, restored, parentRunId,
+          recoveryPreparation, resolveInitialized)
           .finally(finish)
           .catch(() => {});
       },
@@ -2394,6 +2424,7 @@ export class CollaborationService {
     heartbeat.unref();
     this.active.set(id, control);
     this.drain(owner);
+    return { started: control.started, initialized };
   }
   /** Call only after Session/Run/Goal terminal records commit. Reauthenticate
    * the host receipt here; a status cache alone cannot release this queue. */
@@ -2455,6 +2486,7 @@ export class CollaborationService {
     restored?: SubagentMemoryRestore,
     recoveryParent?: string,
     recoveryPreparation?: SubagentRecoveryPreparation,
+    initialized?: () => void,
   ) {
     const { ownerId: owner, id } = task,
       directory = join(this.options.dataDir, 'collaboration', owner, id);
@@ -2631,6 +2663,18 @@ export class CollaborationService {
         );
         assertRunning();
       };
+      const assertTaskContextLive = async () => {
+        assertRunning();
+        const privateGrant = await this.options.projects.requireAccess(branch.id, owner, false, branch.root);
+        if (recoveryDigest(privateGrant.rootIdentity) !== recoveryDigest(branch.rootIdentity))
+          fail('私有任务目录身份已变化');
+        // No model, spec page or source effect is exposed before the final full
+        // contract/dependency/lease/authorization fence. The read-only directory
+        // check does not need a duplicate physical source scan first.
+        await assertLive();
+        if (recoveryDigest(this.options.projects.get(branch.id, owner)) !== recoveryDigest(privateGrant))
+          fail('私有任务目录授权在规格读取期间变化');
+      };
       const binding = bindSubagentMemory(owner, runningTask, { actorId: runningTask.agentId });
       const toolObservations = new SubagentToolObservations(
         binding,
@@ -2712,6 +2756,7 @@ export class CollaborationService {
       task = this.save(owner, { ...this.get(owner, project.id, id), memory: {
         ...task.memory!, projection: startingMemory.projection.status === 'written' ? 'published' : 'needs_publish',
       } });
+      initialized?.();
       const semanticRevisions = new SubagentSemanticRevision();
       semanticRevisions.observe(task.memory?.revision || 0);
       const persistMemory = (
@@ -2903,20 +2948,12 @@ export class CollaborationService {
         restored,
         runIds: subagentExecutionRuns(this.options.store, owner, task),
         taskContext: async maxBytes => {
-          await assertLive();
-          const privateGrant = await this.options.projects.requireAccess(branch.id, owner, false, branch.root);
-          if (recoveryDigest(privateGrant.rootIdentity) !== recoveryDigest(branch.rootIdentity))
-            fail('私有任务目录身份已变化');
-          await assertLive();
+          await assertTaskContextLive();
           return taskContexts.view(owner, task, maxBytes);
         },
         readTaskContext: async (input, requestSignal) => {
           requestSignal.throwIfAborted();
-          await assertLive();
-          const privateGrant = await this.options.projects.requireAccess(branch.id, owner, false, branch.root);
-          if (recoveryDigest(privateGrant.rootIdentity) !== recoveryDigest(branch.rootIdentity))
-            fail('私有任务目录身份已变化');
-          await assertLive();
+          await assertTaskContextLive();
           const page = taskContexts.read(owner, task, input, requestSignal);
           return { ...page, inspection: {
             origin: 'subagent-task-context', ownerId: owner, projectId: branch.id, sessionId: id,

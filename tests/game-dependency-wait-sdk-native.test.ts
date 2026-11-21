@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, writeFile, unlink } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, realpath, writeFile, cp, symlink, rename } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
@@ -13,6 +13,10 @@ import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { BrowserDriver } from '../apps/agent/browser-driver.ts';
+import { createPlaytestTools } from '../apps/agent/playtest-tools.ts';
+import { gamePlaytestExecutionContext } from '../apps/agent/game-playtest-execution-context.ts';
+import { playtestTraceContext } from '../apps/agent/playtest-trace.ts';
+import { BROWSER_RUNTIME_FILES } from '../apps/agent/browser-runtime.ts';
 import { captureNativeGatewayBodies } from './native-gateway-capture.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -39,8 +43,12 @@ test('unbilled native SDK consumes host-released dependency and actual browser i
       'apps/agent/game-collaboration-orchestrator.ts', 'apps/agent/collaboration.ts',
       'apps/agent/subagent-dependency-delivery.ts', 'apps/agent/subagent-task-context.ts',
       'apps/agent/game-functional-slices.ts', 'apps/agent/game-functional-slice-contract.ts',
+      'apps/agent/game-functional-slice-evidence.ts', 'apps/agent/game-playtest-execution-context.ts',
+      'apps/agent/playtest-execution-boundary.ts', 'apps/agent/playtest-tools.ts', 'apps/agent/playtests.ts',
+      'apps/agent/playtest-trace.ts',
       'apps/agent/game-contract-format.ts', 'apps/agent/subagent-result-wait.ts',
-      'apps/agent/resource-leases.ts', 'dist/runtime/file-worker.cjs', 'dist/agent/isolation-broker.js',
+      'apps/agent/resource-leases.ts', 'dist/runtime/file-worker.cjs',
+      'dist/runtime/project-fingerprint-worker.cjs', 'dist/agent/isolation-broker.js',
       'dist/agent/server.js', 'dist/api/server.js', 'apps/desktop/playtest-worker.cjs',
       'apps/desktop/playtest-audio-recorder.cjs', 'apps/desktop/playtest-audio-preload.cjs',
       'apps/desktop/playtest-observer-preload.cjs', 'packages/shared/collaboration.ts',
@@ -50,11 +58,19 @@ test('unbilled native SDK consumes host-released dependency and actual browser i
     }));
     const before = await identities();
     let bindings: any = { createLocalAgent, GameCollaborationOrchestrator, ProjectService,
-      IsolatedExecutor, createProjectTools, ToolContextArchive, BrowserDriver }, facade: string | undefined;
+      IsolatedExecutor, createProjectTools, ToolContextArchive, BrowserDriver, createPlaytestTools,
+      gamePlaytestExecutionContext, playtestTraceContext };
     if (runtime === 'dist') {
       const original = await readFile(join(workspace, 'dist/agent/server.js'));
-      const exports = '\nexport {GameCollaborationOrchestrator,ProjectService,IsolatedExecutor,createProjectTools,ToolContextArchive,BrowserDriver};\n';
-      facade = join(workspace, 'dist/agent/wait-native-' + randomUUID() + '.mjs');
+      const exports = '\nexport {GameCollaborationOrchestrator,ProjectService,IsolatedExecutor,createProjectTools,ToolContextArchive,BrowserDriver,createPlaytestTools,gamePlaytestExecutionContext,playtestTraceContext};\n';
+      const facade = join(dir, 'installation/dist/agent/wait-native.mjs');
+      for (const path of ['dist/runtime/file-worker.cjs', 'dist/runtime/project-fingerprint-worker.cjs',
+        'dist/agent/isolation-broker.js',
+        'dist/agent/engine-worker.js', ...Object.values(BROWSER_RUNTIME_FILES)]) {
+        const target = join(dir, 'installation', path);
+        await mkdir(dirname(target), { recursive: true }); await cp(join(workspace, path), target);
+      }
+      await symlink(join(workspace, 'node_modules'), join(dir, 'installation/node_modules'), 'dir');
       const copy = Buffer.concat([original, Buffer.from(exports)]);
       await writeFile(facade, copy, { flag: 'wx', mode: 0o600 });
       await writeFile(join(dir, 'runtime-export-adapter.mjs'), copy, { flag: 'wx', mode: 0o600 });
@@ -132,7 +148,6 @@ test('unbilled native SDK consumes host-released dependency and actual browser i
       }
       await driver?.close(); await executor?.close(); await local?.app.close(); await api?.app.close();
       provider.closeAllConnections(); await new Promise<void>(done => provider.close(() => done()));
-      if (facade) await unlink(facade);
     });
     await new Promise<void>(done => provider.listen(0, '127.0.0.1', done));
     const makeApi: typeof createApi = runtime === 'source' ? createApi :
@@ -169,7 +184,7 @@ test('unbilled native SDK consumes host-released dependency and actual browser i
       moduleIds: ['rules', 'feedback', 'main'], eventIds: ['hit'], integrationPaths: ['index.html'],
       initialConditions: [{ field: 'hp', op: 'eq', value: 6 }],
       playerInputs: [{ id: 'attack', intent: 'Use the observed Attack fixture button',
-        actionId: 'attack', operation: 'CLICK', when: [{ field: 'hp', op: 'eq', value: 6 }] }],
+        actionId: 'game:attack', operation: 'PRESS_KEY', when: [{ field: 'hp', op: 'eq', value: 6 }] }],
       checks: [
         { id: 'hp', kind: 'behavior', inputIds: ['attack'], expectation: 'Original state reports hp 4',
           assertion: { field: 'hp', op: 'eq', value: 4 }, expectedEvidence: 'original-state-observation' },
@@ -253,8 +268,9 @@ test('unbilled native SDK consumes host-released dependency and actual browser i
     await executor.file(project.root, true, 'write_file', { path: 'index.html', content: `<!doctype html>
 <button>Attack fixture</button><canvas width="100" height="20"></canvas><script data-lightmao-playtest type="application/json"></script>
 <script type="module">import{feedback,sound}from"./runtime/feedback.js";const state={hp:6,sound:null};
-const publish=()=>document.querySelector("[data-lightmao-playtest]").textContent=JSON.stringify({state,actions:[]});
-document.querySelector("button").onclick=async()=>{const hit=feedback(state,document.querySelector("canvas").getContext("2d"));state.sound=await sound(hit);publish();};publish();</script>` });
+const publish=()=>document.querySelector("[data-lightmao-playtest]").textContent=JSON.stringify({state,actions:state.hp===6?[{id:"attack",label:"Attack fixture",key:"SPACE",holdMs:20}]:[]});
+const attack=async()=>{const hit=feedback(state,document.querySelector("canvas").getContext("2d"));state.sound=await sound(hit);publish();};
+document.querySelector("button").onclick=attack;addEventListener("keydown",e=>{if(e.isTrusted&&!e.repeat&&e.key===" "&&state.hp===6)void attack();});publish();</script>` });
     const preview = await local.playtests.createPreview(owner, project.id, 'index.html', async () => {});
     driver = new bindings.BrowserDriver(join(dir, 'browser-profile'));
     await driver.init(preview.url);
@@ -287,9 +303,110 @@ document.querySelector("button").onclick=async()=>{const hit=feedback(state,docu
     await writeFile(join(dir, 'before.png'), Buffer.from(shotBefore.base64, 'base64'), { mode: 0o600 });
     await writeFile(join(dir, 'after.png'), Buffer.from(shotAfter.base64, 'base64'), { mode: 0o600 });
     await writeFile(join(dir, 'audio.wav'), Buffer.from(audioCapture.wavBase64, 'base64'), { mode: 0o600 });
+    // Actual integrated playtest and check-specific Main tools. The host
+    // context reads the real authenticated API bootstrap, original Goal,
+    // dispatch and integrated/consumed dependency records. Main organization
+    // remains hand driven in this fixture.
+    const context = bindings.gamePlaytestExecutionContext({
+      store: local.store, owner, projectId: project.id, sessionId: session.id, runId: parent.id, goalId: goal.id,
+      backend: api.app.listeningOrigin, hostRuntimeVersion: sha(await readFile(join(workspace,
+        runtime === 'dist' ? 'dist/agent/server.js' : 'apps/agent/server.ts'))),
+      readProject: () => projects.requireAccess(project.id, owner, false, project.root),
+      readBootstrap: async () => {
+        const response = await api.app.inject({ method: 'GET', url: '/api/bootstrap', headers });
+        assert.equal(response.statusCode, 200, response.body); return response.json();
+      },
+      readContract: () => executor.file(project.root, false, 'read_file', { path: 'docs/game-contract.json' }),
+    });
+    const tools = (selectedSession = session.id) => bindings.createPlaytestTools({
+      service: local.playtests, owner, project: project.id, session: selectedSession, run: parent.id,
+      token: login.token, allowed: ['run_browser_playtest', 'read_playtest_log'],
+      runs: new Set([parent.id]), executionContext: context,
+      authorize: async () => {}, authorizeGodot: async () => {},
+    });
+    const actual = await tools()[0].execute('integrated-slice-native', {
+      entry: 'index.html', goal: 'Exercise the actual integrated declared fixture slice',
+      maxDurationSeconds: 30, viewport: { width: 320, height: 240 }, audioSampleSeconds: 3,
+      actionRules: [{ actionId: 'attack', when: [{ field: 'hp', op: 'eq', value: 6 }] }],
+      stopWhen: { all: [{ field: 'hp', op: 'eq', value: 4 }], holdMs: 400 },
+      captureTargets: [{ id: 'attack-frame', all: [{ field: 'hp', op: 'eq', value: 4 }] }],
+      assertions: [{ field: 'hp', op: 'eq', value: 4 }],
+    });
+    assert.deepEqual(actual.details, {}, text(actual.content));
+    const playtest = local.store.list('playtest', owner).find((job: any) => job.runId === parent.id)!;
+    assert.equal(playtest.status, 'passed', playtest.error);
+    assert.equal(playtest.inputActions, 1);
+    assert.equal(playtest.executionBoundary.status, 'stable', JSON.stringify(playtest.executionBoundary));
+    const slicePages: any[] = [], checks: any[] = [];
+    const frozen = local.store.db.prepare('SELECT * FROM records WHERE kind LIKE ? OR kind=? ORDER BY kind,id')
+      .all('playtest-execution-%', 'game-functional-slice-contract-v1');
+    for (const checkId of ['hp', 'pixels', 'pcm']) {
+      let offset = 0, snapshot: string | undefined, full = '';
+      do {
+        const result = await tools()[1].execute('slice-check-' + checkId + '-' + offset, {
+          jobId: playtest.id, view: 'functional-slice', sliceSelection: { sliceId: 'attack', checkId },
+          offset, ...(snapshot ? { snapshot } : {}),
+        });
+        assert.deepEqual(result.details, {}, text(result.content));
+        const page = JSON.parse(text(result.content)); slicePages.push(page);
+        assert.equal(page.status, 'unknown'); assert.equal(page.grantsAcceptance, false);
+        assert(page.text.length <= 3000);
+        assert(bindings.playtestTraceContext(page)?.includes(page.text), 'Exact check page survives Main context');
+        assert.equal(page.offset, offset);
+        full += page.text; snapshot = page.snapshot;
+        if (page.complete) break;
+        assert(page.nextOffset > offset); offset = page.nextOffset;
+      } while (true);
+      const check = JSON.parse(full);
+      assert.deepEqual(check.declaration, declaration);
+      assert.equal(check.initialConditionsObserved, true);
+      assert.equal(check.inputs[0].matchingCommandCount, 1);
+      assert.equal(check.inputs[0].firstOriginalOccurrence.command.operation, 'PRESS_KEY');
+      assert.equal(check.dependencies.length, 2);
+      assert(check.dependencies.some((dependency: any) => dependency.consumption));
+      assert.equal(check.wholeGameVerified, false); assert.equal(check.grantsAcceptance, false);
+      if (checkId === 'hp') assert.equal(check.evidence.archive.state.hp, 4);
+      if (checkId === 'pixels') assert(check.evidence.pixels.bytes > 0);
+      if (checkId === 'pcm') {
+        assert(check.evidence.candidates.length);
+        assert(check.evidence.candidates.some((candidate: any) => candidate.pcm.peak > 0.01));
+      }
+      checks.push(check);
+    }
+    const invalid = await tools(randomUUID())[1].execute('foreign-slice', {
+      jobId: playtest.id, view: 'functional-slice', sliceSelection: { sliceId: 'attack', checkId: 'hp' },
+    });
+    assert.equal(invalid.details.failed, true);
+    const stale = await tools()[1].execute('stale-slice', {
+      jobId: playtest.id, view: 'functional-slice', sliceSelection: { sliceId: 'attack', checkId: 'hp' },
+      offset: 1, snapshot: 'f'.repeat(64),
+    });
+    assert.equal(stale.details.failed, true);
+    const originalTrace = join(dir, 'agent/playtests', owner, playtest.id, 'trace.json');
+    const retainedTrace = join(dirname(originalTrace), 'retained-trace.json');
+    await rename(originalTrace, retainedTrace);
+    const missing = await local.playtests.functionalSliceCheck(owner, playtest.id,
+      { sliceId: 'attack', checkId: 'hp' }, context);
+    assert.equal(missing.status, 'unknown'); assert.equal(missing.reason, 'original-execution-boundary-not-stable');
+    await rename(retainedTrace, originalTrace);
+    assert.deepEqual(local.store.db.prepare('SELECT * FROM records WHERE kind LIKE ? OR kind=? ORDER BY kind,id')
+      .all('playtest-execution-%', 'game-functional-slice-contract-v1'), frozen);
+    const unbound = await local.playtests.functionalSliceCheck(owner, playtest.id,
+      { sliceId: 'attack', checkId: 'hp' });
+    assert.equal(unbound.reason, 'authenticated-host-context-unavailable');
+    await assert.rejects(() => local.playtests.functionalSliceCheck(owner, playtest.id,
+      { sliceId: 'attack', checkId: 'undeclared-check' }, context), /检查ID不属于原切片/u);
+    // Change only this newly created free fixture after retaining the original
+    // successful pages. Leave it changed; no old execution record is repaired.
+    await executor.file(project.root, true, 'write_file', { path: 'new-unverified-note.md',
+      content: 'Added after this original execution; current-source slice read must refuse.\n' });
+    await assert.rejects(() => local.playtests.functionalSliceCheck(owner, playtest.id,
+      { sliceId: 'attack', checkId: 'hp' }, context), /实际完整索引不符/u);
     await writeFile(join(dir, 'evidence.private.json'), JSON.stringify({ runtime, identities: before, initial,
       producer: local.collaboration.get(owner, project.id, producer.id), consumer: local.collaboration.get(owner, project.id, reserved),
-      pages, wires, gateway, events, inputReceipt, audioCapture: { ...audioCapture, wavBase64: undefined, webmBase64: undefined },
+      pages, wires, gateway, events, inputReceipt, playtest, slicePages, checks, missing, unbound,
+      currentSourceChangedRefused: true,
+      audioCapture: { ...audioCapture, wavBase64: undefined, webmBase64: undefined },
       images: { before: sha(Buffer.from(shotBefore.base64, 'base64')), after: sha(Buffer.from(shotAfter.base64, 'base64')) },
       fullGameAcceptance: false, autonomousMainSDK: false, paidGenerations: 0 }, null, 2), { mode: 0o600 });
     t.diagnostic('Native evidence: ' + dir);

@@ -99,6 +99,51 @@ test('first-test focus requires the actual current preview checkpoint and preser
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('an explicit current browser plan schedules its first test before stagnation or strategy review', () => {
+  const b = boundary();
+  const files = [{ path: 'index.html', bytes: 15, sha256: goalDigest('authored entry') }];
+  const source = { files, sha256: goalDigest(files), totalBytes: 15, excluded: [], excludedCount: 0 };
+  const runtime = { ...b.goal.runtime!, sourceVersion: source.sha256, noProgressCheckpoints: 0,
+    validationDebt: 1, activeErrors: [], unresolvedChildren: 0, conflictedLeases: 0,
+    strategyAttempt: undefined };
+  const goal = { ...b.goal, runtime, checkpointCount: 1, supervision: { enabled: true } } as unknown as AgentGoal;
+  const plan = { ...b.plan, steps: [{ id: 'core-loop', status: 'in_progress', action: 'playtest',
+    target: { engine: 'browser' }, text: '验证核心循环', acceptance: '完整真实输入证据',
+    expectedEvidence: [{ kind: 'playtest' }] }] } as AgentPlan;
+  const preview = { ...b.preview, sourceSha256: source.sha256 };
+  const cp = { ...b.checkpoint, sequence: 1, runtime,
+    input: { ...b.checkpoint.input, phase: 'tool', sourceVersion: source.sha256,
+      environmentVersion: runtime.environmentVersion } };
+  const seal = (value: typeof cp) => {
+    const { sha256: _, ...body } = value; return { ...body, sha256: goalDigest(body) } as GoalCheckpoint;
+  };
+  const checkpoint = seal(cp);
+  const input = { ...b, goal, plan, preview, source, checkpoint, review: undefined };
+  const focus = firstBrowserPlaytestFocus(input);
+  assert(focus);
+  assert.equal(focus.reviewId, undefined);
+  assert.equal(focus.planStepId, 'core-loop');
+  assert.deepEqual(focus.tools, ['run_browser_playtest']);
+  assert.equal(focus.firstPlaytest?.expectedSourceSha256, source.sha256);
+  assert.equal(JSON.parse(focus.text).grantsAcceptance, false);
+  for (const changes of [
+    { goal: { ...goal, supervision: { ...goal.supervision!, enabled: false } } },
+    { goal: { ...goal, runtime: { ...runtime, validationDebt: 0 } } },
+    { goal: { ...goal, runtime: { ...runtime, activeErrors: ['native error'] } } },
+    { goal: { ...goal, runtime: { ...runtime, unresolvedChildren: 1 } } },
+    { goal: { ...goal, runtime: { ...runtime, conflictedLeases: 1 } } },
+    { goal: { ...goal, checkpointCount: 2 } },
+    { plan: { ...plan, steps: [{ ...plan.steps[0], action: 'read', target: { path: 'index.html' } }] } },
+    { plan: { ...plan, steps: [{ ...plan.steps[0], target: { engine: 'browser', replayOf: randomUUID() } }] } },
+    { checkpoint: seal({ ...cp, input: { ...cp.input, phase: 'inspection' } }) },
+    { checkpoint: seal({ ...cp, input: { ...cp.input, externalChange: true } }) },
+    { checkpoint: seal({ ...cp, input: { ...cp.input, environmentVersion: goalDigest('other environment') } }) },
+    { checkpoint: seal({ ...cp, runtime: { ...runtime, validationDebt: 9 } }) },
+    { source: { ...source, files: [] } },
+    { preview: { ...preview, entry: 'missing.html' } },
+  ]) assert.equal(firstBrowserPlaytestFocus({ ...input, ...changes } as typeof input), undefined);
+});
+
 for (const outcome of ['passed', 'failed-assertion', 'source-drift'] as const) {
   test(`native Main first test after a source-bound preview (${outcome})`,
     { skip: process.platform !== 'darwin', timeout: 45000 }, async () => {
