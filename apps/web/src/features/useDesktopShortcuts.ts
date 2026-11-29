@@ -10,7 +10,7 @@ const targets: { current: Target }[] = [];
 let stop: (() => void) | undefined;
 function action(value: DesktopShortcutAction) {
   const target = targets.at(-1)?.current;
-  if (!target || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+  if (!target || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
   if (value === 'focus-composer') target.onFocusComposer();
   else if (!target.disabled) void target.onNewSession();
 }

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, Folder, RefreshCw, X } from 'lucide-react';
+import { Aperture, FileText, Files, Film, Folder, Globe, Image, RefreshCw, SquarePen, X } from 'lucide-react';
+import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { ArtifactViewer } from './ArtifactViewer';
 import { api, currentAuthUser } from '../api';
 import { hasDesktopActions, openProjectDocument, revealProjectPath } from '../desktop';
+import { projectMediaKind, type CanvasInput, type CanvasItem } from './media-canvas-state';
+import { ConversationMediaPreview } from './ConversationMedia';
 import {
   artifactStorageKey,
   closeArtifact,
@@ -215,25 +218,93 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
   };
 }
 
+export function ArtifactTabStrip({ state, update, visible }: {
+  state: ArtifactTabState;
+  update: (change: (state: ArtifactTabState) => ArtifactTabState) => void;
+  visible: boolean;
+}) {
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const canvas = '/canvas';
+  const selected = state.section === 'canvas' ? canvas : state.section === 'preview' ? state.active : '';
+  const keys = [canvas, ...state.tabs.map((tab) => tab.path)];
+  useEffect(() => {
+    if (visible) buttons.current.get(selected)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [selected, visible]);
+  const select = (key: string) => update((value) => key === canvas
+    ? { ...value, section: 'canvas' }
+    : { ...value, active: key, section: 'preview' });
+  const close = (path: string) => {
+    const next = closeArtifact(state, path);
+    update((value) => {
+      const revised = closeArtifact(value, path);
+      return revised.section === 'preview' && !revised.active
+        ? { ...revised, section: 'canvas' } : revised;
+    });
+    if (path === selected) queueMicrotask(() => buttons.current.get(next.active || canvas)?.focus());
+  };
+  return <div className="artifact-tab-strip" role="tablist" aria-label="画布与产物">
+    {keys.map((key, index) => {
+      const tab = state.tabs[index - 1], name = tab?.media?.name ?? tab?.path ?? '画布';
+      const media = tab?.media?.kind ?? (tab && projectMediaKind(tab.path));
+      const Icon = !tab || isCanvasDocument(key) ? Aperture : media === 'video' ? Film : media === 'image'
+        ? Image : isWebDocument(key) ? Globe : /\.(pdf|docx)$/i.test(key) ? Files : FileText;
+      return <div key={index ? `file:${key}` : 'canvas'}
+        className={`artifact-tab${key === selected ? ' active' : ''}${tab ? '' : ' pinned-canvas-tab'}`}>
+        <button
+          ref={(element) => {
+            if (element) buttons.current.set(key, element);
+            else buttons.current.delete(key);
+          }}
+          role="tab" aria-selected={key === selected} aria-label={name}
+          tabIndex={(selected || canvas) === key ? 0 : -1} title={name}
+          onClick={() => select(key)}
+          onKeyDown={(event) => {
+            let next: number | undefined;
+            if (event.key === 'ArrowLeft') next = (index + keys.length - 1) % keys.length;
+            if (event.key === 'ArrowRight') next = (index + 1) % keys.length;
+            if (event.key === 'Home') next = 0;
+            if (event.key === 'End') next = keys.length - 1;
+            if (next !== undefined) {
+              event.preventDefault();
+              select(keys[next]);
+              buttons.current.get(keys[next])?.focus();
+            } else if (event.key === 'Delete' && tab) {
+              event.preventDefault();
+              close(key);
+            }
+          }}
+        ><Icon size={14} /><span>{tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
+        {tab && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} title="关闭产物标签"
+          onClick={() => close(key)}><X size={12} /></button>}
+      </div>;
+    })}
+  </div>;
+}
+
 export function ArtifactTabs({
   projectId,
+  sessionId,
   state,
   update,
   perform,
   visible = true,
+  openCanvas,
+  openMediaCanvas,
+  openOriginal,
+  reference,
 }: {
   projectId: string;
+  sessionId: string;
   state: ArtifactTabState;
   update: (change: (state: ArtifactTabState) => ArtifactTabState) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
   visible?: boolean;
+  openCanvas?: (path: string) => void;
+  openMediaCanvas?: (media: CanvasInput) => void;
+  openOriginal?: (media: CanvasInput) => void;
+  reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
 }) {
   const [visited, setVisited] = useState<string[]>(() => (state.active ? [state.active] : []));
-  const buttons = useRef(new Map<string, HTMLButtonElement>());
-  useEffect(() => {
-    if (visible)
-      buttons.current.get(state.active)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [state.active, visible]);
   useEffect(() => {
     if (state.active)
       setVisited((previous) =>
@@ -252,12 +323,6 @@ export function ArtifactTabs({
       ...(state.active ? [state.active] : []),
     ].slice(-3),
   );
-  const select = (path: string) => update((value) => ({ ...value, active: path }));
-  const close = (path: string) => {
-    const next = closeArtifact(state, path);
-    update((value) => closeArtifact(value, path));
-    queueMicrotask(() => buttons.current.get(next.active)?.focus());
-  };
   const changeView = useCallback(
     (path: string, view: ArtifactViewState) =>
       update((value) => updateArtifactView(value, path, view)),
@@ -265,64 +330,27 @@ export function ArtifactTabs({
   );
   return (
     <div className="artifact-workspace">
-      <div className="artifact-tab-strip" role="tablist" aria-label="打开的产物">
-        {state.tabs.map((tab, index) => (
-          <div
-            className={`artifact-tab ${state.active === tab.path ? 'active' : ''}`}
-            key={tab.path}
-          >
-            <button
-              ref={(element) => {
-                if (element) buttons.current.set(tab.path, element);
-                else buttons.current.delete(tab.path);
-              }}
-              role="tab"
-              aria-selected={state.active === tab.path}
-              aria-label={tab.path}
-              tabIndex={state.active === tab.path ? 0 : -1}
-              title={tab.path}
-              onClick={() => select(tab.path)}
-              onKeyDown={(event) => {
-                let next: number | undefined;
-                if (event.key === 'ArrowLeft')
-                  next = (index + state.tabs.length - 1) % state.tabs.length;
-                if (event.key === 'ArrowRight') next = (index + 1) % state.tabs.length;
-                if (event.key === 'Home') next = 0;
-                if (event.key === 'End') next = state.tabs.length - 1;
-                if (next !== undefined) {
-                  event.preventDefault();
-                  const path = state.tabs[next].path;
-                  select(path);
-                  buttons.current.get(path)?.focus();
-                }
-                if (event.key === 'Delete') {
-                  event.preventDefault();
-                  close(tab.path);
-                }
-              }}
-            >
-              <FileText size={13} />
-              <span>{tab.path.split('/').at(-1)}</span>
-            </button>
-            <button
-              className="artifact-tab-close"
-              aria-label={`关闭 ${tab.path}`}
-              title="关闭产物标签"
-              onClick={() => close(tab.path)}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        ))}
-      </div>
       {state.tabs
         .filter((tab) => mounted.has(tab.path))
-        .map((tab) => (
+        .map((tab) => tab.media ? (
+          <div className="artifact-tab-pane media-file-pane" role="tabpanel" key={tab.path}
+            aria-label={tab.media.name} hidden={!visible || state.active !== tab.path}>
+            <header><strong>{tab.media.name}</strong>
+              {openMediaCanvas && <button className="text-button canvas-attachment-action"
+                onClick={() => openMediaCanvas(tab.media!)}><SquarePen size={14} /> 在画布中编辑</button>}
+            </header>
+            <ConversationMediaPreview item={tab.media} scope={{ projectId, sessionId }} active={visible && state.active === tab.path} />
+          </div>
+        ) : (
           <ArtifactPane
             key={projectId + ':' + tab.path}
             projectId={projectId}
+            sessionId={sessionId}
             tab={tab}
             active={visible && state.active === tab.path}
+            openCanvas={openCanvas}
+            openOriginal={openOriginal}
+            reference={reference}
             changeView={changeView}
             refresh={() =>
               update((value) => ({
@@ -343,18 +371,26 @@ export function ArtifactTabs({
 
 function ArtifactPane({
   projectId,
+  sessionId,
   tab,
   active,
   changeView,
   refresh,
   perform,
+  openCanvas,
+  openOriginal,
+  reference,
 }: {
   projectId: string;
+  sessionId: string;
   tab: ArtifactTabState['tabs'][number];
   active: boolean;
   changeView: (path: string, view: ArtifactViewState) => void;
   refresh: () => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
+  openCanvas?: (path: string) => void;
+  openOriginal?: (media: CanvasInput) => void;
+  reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const initialScroll = useRef(tab.view.scrollTop || 0);
@@ -373,7 +409,7 @@ function ArtifactPane({
   }, [active]);
   return (
     <div
-      className="artifact-tab-pane"
+      className={`artifact-tab-pane${isCanvasDocument(tab.path) ? ' canvas-document-pane' : ''}`}
       role="tabpanel"
       aria-label={tab.path}
       hidden={!active}
@@ -388,6 +424,11 @@ function ArtifactPane({
           <span className="artifact-path" title={tab.path}>
             {tab.path}
           </span>
+          {openCanvas && projectMediaKind(tab.path) && (
+            <button className="text-button canvas-attachment-action" onClick={() => openCanvas(tab.path)}>
+              <SquarePen size={14} /> 在画布中编辑
+            </button>
+          )}
           {hasDesktopActions() && /\.(txt|md|markdown|json|csv)$/i.test(tab.path) && (
             <button
               className="text-button"
@@ -412,7 +453,11 @@ function ArtifactPane({
         <ArtifactViewer
           key={projectId + tab.path + tab.revision}
           projectId={projectId}
+          sessionId={sessionId}
           path={tab.path}
+          openOriginal={openOriginal}
+          reference={reference}
+          refresh={refresh}
           active={active}
           viewState={tab.view}
           onViewStateChange={onViewStateChange}

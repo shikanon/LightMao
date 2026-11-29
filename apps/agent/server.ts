@@ -325,6 +325,7 @@ import {
 import { TraceService } from './trace.ts';
 import { TraceReviewService } from './trace-review.ts';
 import { registerDesktopUiState } from './desktop-ui-state.ts';
+import { registerCanvasMedia } from './media-canvas.ts';
 import { GoalObserver, goalEnvironment } from './goal-observer.ts';
 import { referenceInvestigation } from './reference-investigation.ts';
 import { videoObservationInvestigation } from './video-observation-investigation.ts';
@@ -10951,6 +10952,17 @@ export async function createLocalAgent(options: AgentOptions) {
         .type(media.mime);
       return media.stream;
     });
+    app.get<{ Params: { id: string } }>('/local/references/:id/canvas-original', async (req, reply) => {
+      const owner = actor(req).id;
+      await accessibleReference(owner, req.params.id);
+      const media = await references.canvasOriginal(owner, req.params.id);
+      return reply.header('Cache-Control', 'no-store')
+        .header('Content-Length', media.bytes)
+        .header('Content-Disposition', 'attachment')
+        .header('X-Content-Type-Options', 'nosniff')
+        .type('application/octet-stream')
+        .send(media.stream);
+    });
     app.get<{ Params: { id: string; frame: string } }>(
       '/local/references/:id/frames/:frame',
       async (req, reply) => {
@@ -11068,6 +11080,14 @@ export async function createLocalAgent(options: AgentOptions) {
         .parse(req.body);
       return artifacts.create(actor(req).id, req.params.id, a.path);
     });
+    app.put<{ Params: { id: string } }>('/local/projects/:id/canvas-document',
+      { bodyLimit: 280 * 1024 }, async (req) => {
+        const { path, expected, document } = z.object({
+          path: z.string().min(1).max(1024), expected: z.string().regex(/^[a-f0-9]{64}$/),
+          document: z.record(z.string(), z.unknown()),
+        }).strict().parse(req.body);
+        return artifacts.saveCanvas(actor(req).id, req.params.id, path, expected, document);
+      });
     app.get<{ Params: { id: string } }>('/local/artifacts/:id/content', async (req, reply) => {
       const media = await artifacts.content(actor(req).id, req.params.id);
       reply
@@ -11235,6 +11255,19 @@ export async function createLocalAgent(options: AgentOptions) {
         const current = getSession(session, owner);
         await projects.requireAccess(current.projectId, owner);
         return { projectId: current.projectId };
+      },
+    });
+    registerCanvasMedia(app, {
+      executor,
+      dataDir: options.dataDir,
+      ffmpegPath: options.ffmpegPath,
+      access: async (request, id, expectedProjectId) => {
+        const owner = actor(request).id;
+        const session = getSession(id, owner);
+        if (expectedProjectId && session.projectId !== expectedProjectId)
+          fail(404, '素材不属于此项目');
+        await projects.requireAccess(session.projectId, owner);
+        return owner;
       },
     });
     app.get<{ Params: { id: string } }>('/local/traces/:id/review', async (req) => {

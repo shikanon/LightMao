@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { PanelLeft, ArrowRight, X, Cat, ShieldCheck } from 'lucide-react';
+import { PanelLeft, PanelLeftClose, PanelRight, ArrowRight, X, Cat, ShieldCheck, Search } from 'lucide-react';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -19,6 +19,7 @@ import {
 import { Workspace, type Page } from './context';
 import { Logo, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
+import { CommandPalette } from './components/CommandPalette';
 import { Workbench } from './features/Workbench';
 import { Plugins } from './features/Plugins';
 import { Skills } from './features/Skills';
@@ -117,9 +118,23 @@ function WorkspaceApp() {
       location.pathname.startsWith('/admin') ? 'admin' : 'workspace',
     ),
     [activeSessionId, setActiveSessionId] = useState(''),
-    [navOpen, setNavOpen] = useState(false);
+    [navOpen, setNavOpen] = useState(false),
+    [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+      try {
+        return localStorage.getItem('lightmao.sidebar.collapsed') === '1';
+      } catch {
+        return false;
+      }
+    }),
+    [paletteOpen, setPaletteOpen] = useState(false);
   const [creatingSession, setCreatingSession] = useState(false);
   const [focus, setFocus] = useState<{ sessionId: string; messageId?: string }>();
+  const mobileNavTrigger = useRef<HTMLButtonElement>(null);
+  const closeNav = () => {
+    if (!navOpen) return;
+    setNavOpen(false);
+    mobileNavTrigger.current?.focus({ preventScroll: true });
+  };
   const selection = useRef({ id: '', owner: '' }),
     refreshVersion = useRef(0);
   const sessionCache = useRef<{ owner: string; value: SessionView } | undefined>(undefined);
@@ -163,6 +178,35 @@ function WorkspaceApp() {
     };
     window.addEventListener('lightmao:auth-expired', invalid);
     return () => window.removeEventListener('lightmao:auth-expired', invalid);
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem('lightmao.sidebar.collapsed', sidebarCollapsed ? '1' : '0');
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [sidebarCollapsed]);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === 'k' && !event.altKey) {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (
+        mod &&
+        key === 'b' &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !document.querySelector('[role="dialog"][aria-modal="true"]')
+      ) {
+        event.preventDefault();
+        setSidebarCollapsed((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
   useEffect(() => {
     if (toast) {
@@ -372,7 +416,7 @@ function WorkspaceApp() {
       }}
     >
       <div
-        className={`app-shell ${navigator.userAgent.includes('Electron') && navigator.platform.startsWith('Mac') ? 'native-mac' : ''}`}
+        className={`app-shell ${navigator.userAgent.includes('Electron') && navigator.platform.startsWith('Mac') ? 'native-mac' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
       >
         {adminOnly ? (
           <header className="admin-topbar">
@@ -387,39 +431,95 @@ function WorkspaceApp() {
           </header>
         ) : (
           <div className="titlebar">
-            <div className="traffic-lights">
-              <i />
-              <i />
-              <i />
+            <div className="titlebar-left">
+              <div className="traffic-lights">
+                <i />
+                <i />
+                <i />
+              </div>
+              <button
+                type="button"
+                className="titlebar-icon-btn desktop-only"
+                aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                aria-expanded={!sidebarCollapsed}
+                aria-controls="workspace-sidebar"
+                title={`${sidebarCollapsed ? '展开' : '收起'}侧边栏 (${navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'})`}
+                onClick={() => setSidebarCollapsed((v) => !v)}
+              >
+                {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
+              </button>
+              <span className="titlebar-brand">
+                <Cat size={14} />
+                LightMao
+              </span>
             </div>
-            <span>
-              <Cat size={14} />
-              LightMao
-            </span>
+            <button
+              type="button"
+              className="titlebar-command-trigger"
+              aria-label="打开命令面板"
+              title="搜索会话、页面或快捷命令 (⌘K)"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Search size={12} />
+              <span>搜索会话、项目或命令…</span>
+              <kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd>
+            </button>
             <div className="titlebar-right">
-              <span className="local-indicator" />
-              本地工作空间
+              <span className={`local-indicator ${session?.activeRunId ? 'running' : ''}`} />
+              <span>{session?.activeRunId ? '正在执行任务' : '本地工作空间'}</span>
+              {page === 'workspace' && session && (
+                <button
+                  type="button"
+                  className="titlebar-icon-btn"
+                  aria-label="快速切换工作区分栏"
+                  title="切换右侧工作区"
+                  onClick={() => window.dispatchEvent(new Event('lightmao:toggle-preview'))}
+                >
+                  <PanelRight size={14} />
+                </button>
+              )}
             </div>
           </div>
         )}
         <div className="app-body">
-          {!adminOnly && navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} />}
+          {!adminOnly && navOpen && <div className="nav-scrim" onClick={closeNav} />}
           {!adminOnly && (
-            <div className={`sidebar-holder ${navOpen ? 'open' : ''}`}>
-              <Sidebar close={() => setNavOpen(false)} />
+            <div
+              id="workspace-sidebar"
+              className={`sidebar-holder ${navOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}
+            >
+              <Sidebar close={closeNav} />
             </div>
           )}
           <main className="main-area">
             {!adminOnly && (
               <div className="mobile-toolbar">
                 <button
+                  ref={mobileNavTrigger}
                   className="icon-button"
                   aria-label="展开导航"
-                  onClick={() => setNavOpen(true)}
+                  aria-expanded={navOpen}
+                  aria-controls="workspace-sidebar"
+                  onClick={() => {
+                    setNavOpen(true);
+                    requestAnimationFrame(() =>
+                      document
+                        .querySelector<HTMLButtonElement>('#workspace-sidebar .mobile-only')
+                        ?.focus({ preventScroll: true }),
+                    );
+                  }}
                 >
                   <PanelLeft size={20} />
                 </button>
                 <Logo small />
+                <button
+                  type="button"
+                  className="icon-button mobile-command-btn"
+                  aria-label="打开命令面板"
+                  onClick={() => setPaletteOpen(true)}
+                >
+                  <Search size={17} />
+                </button>
               </div>
             )}
             {page === 'workspace' && <Workbench />}
@@ -462,6 +562,18 @@ function WorkspaceApp() {
             <X size={17} />
           </button>
         </div>
+      )}
+      {!adminOnly && (
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
+          onTogglePreview={
+            page === 'workspace' && session
+              ? () => window.dispatchEvent(new Event('lightmao:toggle-preview'))
+              : undefined
+          }
+        />
       )}
       {toast && <Toast text={toast} />}
     </Workspace.Provider>

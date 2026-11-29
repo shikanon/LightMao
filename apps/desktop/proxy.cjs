@@ -81,6 +81,7 @@ function createDesktopServer({ webRoot, apiBase, agentBase }) {
       const types = {
         '.html': 'text/html; charset=utf-8',
         '.js': 'text/javascript',
+        '.mjs': 'text/javascript',
         '.css': 'text/css',
         '.png': 'image/png',
         '.jpg': 'image/jpeg',

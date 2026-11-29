@@ -3,10 +3,20 @@ import { mkdir, stat, readFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { join, extname, basename } from 'node:path';
 import type { Store } from '../../packages/shared/store.ts';
-import type { ProjectArtifact } from '../../packages/shared/artifacts.ts';
+import {
+  CANVAS_DOCUMENT_MIME,
+  isCanvasDocument,
+  MAX_CANVAS_DOCUMENT_BYTES,
+  MAX_DOCX_PREVIEW_BYTES,
+  MAX_PDF_PREVIEW_BYTES,
+  type ProjectArtifact,
+} from '../../packages/shared/artifacts.ts';
 import type { ProjectService } from './projects.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import { captureMediaFile, detectFfmpeg, runMediaProcess } from './media-runtime.ts';
+import { parseCanvasDocument } from '../../packages/shared/canvas-document.ts';
+import { validProjectPath } from '../../packages/shared/media-canvas-state.ts';
+import { projectPath, writeProjectFile } from './sandbox.ts';
 const fail = (statusCode: number, message: string): never => {
   throw Object.assign(Error(message), { statusCode });
 };
@@ -18,6 +28,26 @@ export class ProjectArtifacts {
     private executor: IsolatedExecutor,
     private ffmpegPath?: string,
   ) {}
+  async saveCanvas(owner: string, projectId: string, path: string, expected: string, value: unknown) {
+    if (!validProjectPath(path) || !isCanvasDocument(path)) fail(400, '请选择项目中的画布文件');
+    const project = await this.projects.requireAccess(projectId, owner, true);
+    let content: string;
+    try {
+      content = JSON.stringify(parseCanvasDocument(value, projectId)) + '\n';
+    } catch (error) {
+      return fail(400, error instanceof Error ? error.message : '画布内容无效');
+    }
+    if (Buffer.byteLength(content) > MAX_CANVAS_DOCUMENT_BYTES) fail(413, '画布文件最大 256 KiB');
+    try {
+      await projectPath(project.root, path);
+      await this.projects.requireAccess(projectId, owner, true, project.root);
+      await writeProjectFile(project.root, path, content, undefined, expected, MAX_CANVAS_DOCUMENT_BYTES);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail(409, '画布文件已移动或删除，草稿已保留');
+      throw error;
+    }
+    return { sha256: createHash('sha256').update(content).digest('hex') };
+  }
   private folder(owner: string, id: string) {
     return join(
       this.dataDir,
@@ -55,7 +85,19 @@ export class ProjectArtifacts {
       '.gif': 'image/gif',
       '.svg': 'image/svg+xml',
     };
-    if (images[ext]) {
+    if (isCanvasDocument(path)) {
+      kind = 'canvas';
+      mime = CANVAS_DOCUMENT_MIME;
+      if (meta.bytes > MAX_CANVAS_DOCUMENT_BYTES) fail(413, '画布文件最大 256 KiB');
+    } else if (ext === '.pdf') {
+      kind = 'pdf';
+      mime = 'application/pdf';
+      if (meta.bytes > MAX_PDF_PREVIEW_BYTES) fail(413, 'PDF 预览最大 64 MiB');
+    } else if (ext === '.docx') {
+      kind = 'docx';
+      mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+      if (meta.bytes > MAX_DOCX_PREVIEW_BYTES) fail(413, 'Word 预览最大 24 MiB');
+    } else if (images[ext]) {
       mime = images[ext];
       kind = 'image';
     } else if (['.mp4', '.mov', '.qt', '.webm'].includes(ext)) {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
 import {
   Cat,
   GitBranch,
@@ -8,6 +8,7 @@ import {
   ArrowUp,
   Square,
   FileText,
+  Files,
   Lightbulb,
   Folder,
   ArrowUpRight,
@@ -19,11 +20,22 @@ import {
   Paperclip,
   MoreHorizontal,
   ArchiveRestore,
+  Copy,
+  Check,
+  Search,
+  Film,
+  Slash,
+  Target,
+  Aperture,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
+import { copyText } from '../clipboard';
 import { Modal, Spinner, formatTime } from '../components/UI';
+import { isCanvasDocument } from '../../../../packages/shared/artifacts';
 import type {
   Run,
   RunEvent,
@@ -36,12 +48,17 @@ import type {
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
-import { ArtifactTabs, useArtifactTabs } from './ArtifactTabs';
-import { MAX_ARTIFACT_TABS, openArtifact, type WorkspaceSection } from './workspace-tabs';
+import { ArtifactTabs, ArtifactTabStrip, useArtifactTabs } from './ArtifactTabs';
+import { addCanvasItems, itemKey, MAX_CANVAS_ITEMS, projectMedia, type CanvasInput, type CanvasItem, type CanvasState } from './media-canvas-state';
+import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversationMedia } from './ConversationMedia';
+import { linkedProjectFile } from './project-preview-paths';
+import { canvasItemFile, hasImageEdit, hasVideoEdit } from './media-canvas-io';
+import './media-canvas.css';
+import { MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
 import { useDesktopComposer } from './useDesktopComposer';
 import { useConversationViewport } from './useConversationViewport';
 import { ConversationAttachments, ComposerShortcutHint } from './ConversationAttachments';
-import { MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
+import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
 import { useSlashComposer, SlashCommandMenu, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
 import { TracePanel } from './TracePanel';
@@ -55,8 +72,52 @@ import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
 const Markdown = memo(ReactMarkdown);
+const MediaCanvas = lazy(() => import('./MediaCanvas').then((module) => ({ default: module.MediaCanvas })));
 const isGoalSupervisorMessage = (message: { role: string; origin?: unknown }) =>
   message.role === 'user' && message.origin === 'goal-supervisor';
+
+function CopyButton({ text, label = '复制', className = 'text-button' }: { text: string; label?: string; className?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={label}
+      onClick={() => {
+        void copyText(text)
+          .then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+          })
+          .catch(() => {});
+      }}
+    >
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+      <span>{copied ? '已复制' : label}</span>
+    </button>
+  );
+}
+
+function fileIcon(name: string, type: string) {
+  if (type === 'directory') return <Folder size={16} />;
+  if (isCanvasDocument(name)) return <Aperture size={16} />;
+  if (/\.(pdf|docx)$/i.test(name)) return <Files size={16} />;
+  if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(name)) return <Image size={16} />;
+  if (/\.(mp4|webm|mov|qt|mp3|wav|ogg)$/i.test(name)) return <Film size={16} />;
+  if (/\.(ts|tsx|js|jsx|gd|cs|py|rs|go|html|css|json|yaml|yml|toml)$/i.test(name))
+    return <Code2 size={16} />;
+  return <FileText size={16} />;
+}
+
+const PREVIEW_WIDTH_KEY = 'lightmao.preview.width';
+const readSavedPreviewWidth = () => {
+  try {
+    const raw = Number(localStorage.getItem(PREVIEW_WIDTH_KEY));
+    return Number.isFinite(raw) && raw >= 340 && raw <= 920 ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+};
 export function Workbench() {
   const w = useWorkspace(),
     s = w.session,
@@ -76,7 +137,11 @@ export function Workbench() {
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
   const [location, setLocation] = useState({ projectId: '', path: '.' });
   const directory = location.projectId === project?.id ? location.path : '.';
-  const [fileError, setFileError] = useState('');
+  const [fileError, setFileError] = useState(''),
+    [fileQuery, setFileQuery] = useState('');
+  const [previewWidth, setPreviewWidth] = useState<number | undefined>(readSavedPreviewWidth);
+  const [resizing, setResizing] = useState(false);
+  const workbenchRef = useRef<HTMLDivElement>(null);
   const persistentUi =
     (w.local.runtime as typeof w.local.runtime & { uiState?: boolean }).uiState === true;
   const backendId = w.local.runtime.deviceId
@@ -91,14 +156,46 @@ export function Workbench() {
     },
     persistentUi,
   );
-  const preview = artifactTabs.value.panelOpen,
+  const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1020px)').matches);
+  const [overlaySession, setOverlaySession] = useState('');
+  // A narrow preview covers the chat, so open it only on request in this window.
+  const preview = narrow ? overlaySession === artifactTabs.key : artifactTabs.value.panelOpen,
     tab = artifactTabs.value.section;
-  const setPreview = (value: boolean) =>
-    artifactTabs.update((previous) => ({ ...previous, panelOpen: value }));
+  const browsingFiles = preview && tab === 'files';
+  const [expandedCanvas, setExpandedCanvas] = useState('');
+  const [visitedCanvas, setVisitedCanvas] = useState('');
+  useEffect(() => {
+    if (tab === 'canvas' && preview) setVisitedCanvas(artifactTabs.key);
+  }, [tab, preview, artifactTabs.key]);
+  const showingCanvasFile = tab === 'preview' && isCanvasDocument(artifactTabs.value.active);
+  const showingCanvas = tab === 'canvas' || showingCanvasFile;
+  const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
+  const canvasExpanded = showingCanvas && preview && expandedCanvas === canvasViewKey;
+  const updateCanvas = useCallback(
+    (update: (board: CanvasState) => CanvasState) =>
+      artifactTabs.update((value) => ({ ...value, canvas: update(value.canvas) })),
+    [artifactTabs.update],
+  );
+  const setPreview = useCallback(
+    (open: boolean, change?: (previous: ArtifactTabState) => ArtifactTabState) => {
+      if (narrow) setOverlaySession(open ? artifactTabs.key : '');
+      if (change || !narrow)
+        artifactTabs.update((previous) => {
+          const next = change ? change(previous) : previous;
+          return narrow ? next : { ...next, panelOpen: open };
+        });
+    },
+    [artifactTabs.key, artifactTabs.update, narrow],
+  );
   const setTab = (value: WorkspaceSection) => {
     artifactTabs.update((previous) => ({ ...previous, section: value }));
     setMorePanel(false);
   };
+  useEffect(() => {
+    const onToggle = () => setPreview(!preview);
+    window.addEventListener('lightmao:toggle-preview', onToggle);
+    return () => window.removeEventListener('lightmao:toggle-preview', onToggle);
+  }, [preview, setPreview]);
   const unavailable =
     project?.status === 'archived' ||
     project?.access === 'revoked' ||
@@ -142,6 +239,27 @@ export function Workbench() {
     persistent: persistentUi,
   });
   const { prompt, setPrompt } = input;
+  const conversationMedia = useConversationMedia({
+    projectId: project?.id || '', projectRoot: project?.root || '', sessionId: s?.id || '',
+    active: !unavailable && !!project, runId: s?.activeRunId, messages: s?.messages,
+    assets: w.cloud.assets, references: !!w.local.runtime.referenceMedia, generations: !!w.cloud.features?.generations,
+    generationHistory: !!w.cloud.features?.generationHistory,
+  });
+  useEffect(() => {
+    if (artifactTabs.restoring || !conversationMedia.size) return;
+    const inputs = [...conversationMedia.values()].flat();
+    artifactTabs.update((previous) => {
+      const canvas = addCanvasItems(previous.canvas, inputs, false, true);
+      if (canvas === previous.canvas) return previous;
+      return { ...previous, canvas };
+    });
+  }, [artifactTabs.restoring, artifactTabs.update, conversationMedia]);
+  useEffect(() => {
+    const el = composer.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(200, Math.max(46, el.scrollHeight))}px`;
+  }, [prompt, s?.id]);
   const slash = useSlashComposer({
     scopeKey: conversationStateKey(conversationScope),
     prompt,
@@ -175,13 +293,15 @@ export function Workbench() {
     return () => window.removeEventListener('pointerdown', close);
   }, [morePanel]);
   useEffect(() => {
-    const narrow = window.matchMedia('(max-width: 1020px)');
-    const adapt = () => {
-      if (narrow.matches) setPreview(false);
+    const viewport = window.matchMedia('(max-width: 1020px)');
+    const adapt = (event: MediaQueryListEvent) => {
+      setNarrow(event.matches);
+      setOverlaySession('');
     };
-    narrow.addEventListener('change', adapt);
-    return () => narrow.removeEventListener('change', adapt);
-  }, [artifactTabs.key, artifactTabs.update]);
+    viewport.addEventListener('change', adapt);
+    return () => viewport.removeEventListener('change', adapt);
+  }, []);
+  useEffect(() => setOverlaySession(''), [artifactTabs.key]);
   useEffect(() => {
     setRunEvents([]);
     setStreamText('');
@@ -230,7 +350,7 @@ export function Workbench() {
         }
       });
     return () => abort.abort();
-  }, [project?.id, project?.revision, unavailable, directory, s?.status]);
+  }, [project?.id, project?.revision, unavailable, directory, s?.status, browsingFiles]);
   useEffect(() => {
     if (!s?.activeRunId) {
       setStreamText('');
@@ -372,7 +492,7 @@ export function Workbench() {
     }
   };
   const openFile = (name: string) => {
-    if (!project) return;
+    if (!project || unavailable) return;
     if (artifactTabs.restoring) {
       w.notify('正在恢复这个会话的工作区，请稍后打开文件。');
       return;
@@ -384,11 +504,55 @@ export function Workbench() {
       w.notify('最多同时打开8个产物，请先关闭一个标签。');
       return;
     }
-    artifactTabs.update((previous) => ({
+    setPreview(true, (previous) => ({
       ...openArtifact(previous, name),
       section: 'preview',
-      panelOpen: true,
     }));
+  };
+  const openInCanvas = (media: CanvasInput | CanvasInput[] | undefined) => {
+    if (!media || unavailable || !project) return;
+    const items = Array.isArray(media) ? media : [media];
+    if (artifactTabs.restoring) {
+      w.notify('正在恢复这个会话的工作区，请稍后再试。');
+      return;
+    }
+    if (items.filter((entry) => !artifactTabs.value.canvas.items.some((item) => itemKey(item.source) === itemKey(entry.source))).length
+        + artifactTabs.value.canvas.items.length > MAX_CANVAS_ITEMS)
+      w.notify(`画布最多可放 ${MAX_CANVAS_ITEMS} 个素材。`);
+    setPreview(true, (previous) => ({
+      ...previous, section: 'canvas',
+      canvas: { ...addCanvasItems(previous.canvas, items, items.length === 1), camera: undefined },
+    }));
+  };
+  const openMediaPreview = (media: CanvasInput) => {
+    if (media.source.type === 'project') return openFile(media.source.path);
+    if (unavailable || artifactTabs.restoring) return;
+    if (artifactTabs.value.tabs.length >= MAX_ARTIFACT_TABS &&
+      !artifactTabs.value.tabs.some((item) => item.path === mediaTabKey(media))) {
+      w.notify('最多同时打开8个产物，请先关闭一个标签。');
+      return;
+    }
+    setPreview(true, (previous) => ({ ...openMediaArtifact(previous, media), section: 'preview' }));
+  };
+  const referenceCanvasItems = async (items: CanvasItem[], signal: AbortSignal) => {
+    if (!project || !s || unavailable) throw Error('当前对话不可引用素材。');
+    if (input.restoring) throw Error('正在恢复本会话草稿，请稍后添加附件。');
+    const remaining = MAX_ATTACHMENTS - input.attachments.length;
+    if (remaining <= 0) throw Error('一条消息最多添加8个附件。');
+    const files: File[] = [];
+    for (const item of items.slice(0, remaining)) {
+      signal.throwIfAborted();
+      const edited = hasImageEdit(item.image) || hasVideoEdit(item.video);
+      if (item.source.type === 'reference' && !edited)
+        await input.attachReference(item.source.id, signal);
+      else if (item.source.type === 'asset' && !edited)
+        await input.attachAsset(item.source.id, signal);
+      else files.push(await canvasItemFile(item, s.id, project.id, signal));
+    }
+    signal.throwIfAborted();
+    if (files.length) input.addFiles(files);
+    if (items.length > remaining) w.notify('一条消息最多添加8个附件，超出的素材未引用。');
+    composer.current?.focus({ preventScroll: true });
   };
   const roundNumbers = new Map(
     (s?.messages || [])
@@ -419,7 +583,7 @@ export function Workbench() {
     );
   const isSample = s.messages.some((m) => m.sample);
   return (
-    <div className={`workbench ${preview ? 'with-preview' : ''}`} {...input.dropProps}>
+    <div className={`workbench ${preview ? 'with-preview' : ''}${canvasExpanded ? ' canvas-expanded' : ''}`} {...input.dropProps}>
       <section className="conversation">
         <header className="conversation-header">
           <div className="breadcrumb">
@@ -544,7 +708,7 @@ export function Workbench() {
               </div>
             </div>
           ) : (
-            s.messages.map((m, i) => (
+            s.messages.map((m) => (
               <div
                 key={m.id}
                 id={`message-${m.id}`}
@@ -584,6 +748,8 @@ export function Workbench() {
                         {m.referenceIds.length} 份参考资料
                       </button>
                     ) : null}
+                    {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
+                      sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
                   </>
                 ) : (
                   <>
@@ -620,7 +786,24 @@ export function Workbench() {
                           />
                         )
                       )}
-                      <Markdown>{visibleAnswer(m.text, m.mode)}</Markdown>
+                      <Markdown urlTransform={(target, key) =>
+                        project && !unavailable && (key === 'src' ? linkedProjectMedia(target, project.root) :
+                          key === 'href' && linkedProjectFile(target, project.root))
+                          ? target : defaultUrlTransform(target)
+                      } components={{
+                        img: ({ src, alt }) => {
+                          const media = src && project && !unavailable && linkedProjectMedia(src, project.root);
+                          return media ? null : <img src={src} alt={alt ?? ''} />;
+                        },
+                        a: ({ href, children }) => {
+                          const path = href && project && !unavailable && linkedProjectFile(href, project.root);
+                          return path
+                            ? <button type="button" className="text-button inline-media-link" onClick={() => openFile(path)}>{children}</button>
+                            : <a href={href}>{children}</a>;
+                        },
+                      }}>{visibleAnswer(m.text, m.mode)}</Markdown>
+                      {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
+                        sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
                       <div className="message-actions">
                         <button
                           className="text-button"
@@ -694,6 +877,8 @@ export function Workbench() {
                   liveEvents={runEvents}
                   liveText={streamText}
                 />
+                {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
+                  projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
               </div>
             </div>
           )}
@@ -889,8 +1074,9 @@ export function Workbench() {
           </div>
         </div>
       </section>
-      <aside className="preview-panel" hidden={!preview}>
+      <aside className={`preview-panel${showingCanvas ? ' canvas-panel' : ''}${artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
         <header className="preview-tabs">
+          <ArtifactTabStrip state={artifactTabs.value} update={artifactTabs.update} visible={preview} />
           {(
             [
               { id: 'preview', label: '预览' },
@@ -898,7 +1084,8 @@ export function Workbench() {
               { id: 'reference', label: '参考录屏' },
             ] as const
           )
-            .filter((t) => t.id !== 'reference' || w.local.runtime.referenceMedia)
+            .filter((t) => (t.id !== 'reference' || w.local.runtime.referenceMedia) &&
+              (t.id !== 'preview' || !artifactTabs.value.tabs.length))
             .map((t) => (
               <button
                 className={tab === t.id ? 'active' : ''}
@@ -962,6 +1149,14 @@ export function Workbench() {
               </div>
             )}
           </div>
+          {showingCanvas && (
+            <button className="icon-button canvas-panel-expand"
+              aria-label={canvasExpanded ? '恢复分栏' : '展开画布'}
+              title={canvasExpanded ? '恢复分栏' : '展开画布'}
+              onClick={() => setExpandedCanvas(canvasExpanded ? '' : canvasViewKey)}>
+              {canvasExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+          )}
           <button
             className="icon-button close-preview"
             aria-label="关闭预览面板"
@@ -979,17 +1174,38 @@ export function Workbench() {
           </div>
         )}
         <div
-          className={`preview-scroll ${tab === 'preview' && artifactTabs.value.tabs.length ? 'artifact-host' : ''}`}
+          className={`preview-scroll ${tab === 'preview' && artifactTabs.value.tabs.length ? 'artifact-host' : ''}${tab === 'canvas' ? ' canvas-host' : ''}`}
         >
+          {!unavailable && project && ((preview && tab === 'canvas') || visitedCanvas === artifactTabs.key) && (
+            <Suspense fallback={tab === 'canvas' ? <p className="form-hint" role="status">正在打开画布…</p> : null}>
+              <MediaCanvas
+                key={artifactTabs.key}
+                state={artifactTabs.value.canvas}
+                projectId={project.id}
+                sessionId={s.id}
+                active={preview && tab === 'canvas'}
+                disabled={artifactTabs.restoring}
+                change={updateCanvas}
+                browse={() => setTab('files')}
+                openOriginal={openMediaPreview}
+                reference={referenceCanvasItems}
+              />
+            </Suspense>
+          )}
           {!unavailable && project && artifactTabs.value.tabs.length > 0 && (
             <div className="artifact-keepalive" hidden={tab !== 'preview'}>
               <ArtifactTabs
                 key={artifactTabs.key}
                 projectId={project.id}
+                sessionId={s.id}
                 state={artifactTabs.value}
                 update={artifactTabs.update}
                 perform={w.perform}
                 visible={preview && tab === 'preview'}
+                openCanvas={(path) => openInCanvas(projectMedia(path))}
+                openMediaCanvas={openInCanvas}
+                openOriginal={openMediaPreview}
+                reference={referenceCanvasItems}
               />
             </div>
           )}
@@ -1012,7 +1228,16 @@ export function Workbench() {
           ) : tab === 'trace' ? (
             <TracePanel key={s.id} sessionId={s.id} active={!!s.activeRunId} />
           ) : tab === 'media' ? (
-            <MediaJobs key={s.id} sessionId={s.id} active={!!s.activeRunId} />
+            <MediaJobs key={s.id} sessionId={s.id} active={!!s.activeRunId}
+              openCanvas={unavailable || !project ? undefined : (asset) => openInCanvas(assetCanvasInput(asset))} />
+          ) : tab === 'canvas' ? (
+            unavailable || !project ? (
+              <div className="preview-empty">
+                <Aperture size={28} />
+                <h3>画布暂不可用</h3>
+                <p>恢复项目授权后，可继续编辑此会话的素材。</p>
+              </div>
+            ) : null
           ) : tab === 'preview' ? (
             unavailable ? (
               <div className="preview-empty">
@@ -1076,7 +1301,7 @@ export function Workbench() {
                     else openFile(path);
                   }}
                 >
-                  {f.type === 'directory' ? <Folder size={17} /> : <FileText size={17} />}
+                  {fileIcon(f.name, f.type)}
                   <span>{f.name}</span>
                   {f.type === 'file' && <ArrowUpRight size={14} />}
                 </button>

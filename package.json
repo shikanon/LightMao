@@ -82,6 +82,7 @@
     "lucide-react": "^0.577.0",
     "modern-web-guidance": "1.0.0",
     "parse5": "8.0.1",
+    "pdfjs-dist": "6.5.438",
     "postcss": "8.5.32",
     "postcss-value-parser": "4.2.0",
     "react": "19.3.1",

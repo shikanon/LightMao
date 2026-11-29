@@ -8,6 +8,7 @@ import {
   readArtifactTabs,
   updateArtifactView,
 } from '../apps/web/src/features/workspace-tabs.ts';
+import { addCanvasItems, projectMedia } from '../apps/web/src/features/media-canvas-state.ts';
 
 test('artifact navigation keeps a bounded ordered workspace and selects a neighbor after close', () => {
   let state = emptyArtifactTabs();
@@ -84,4 +85,35 @@ test('workspace metadata never shares a key across a backend, account, project o
     { session: 'forked-session' },
   ])
     assert.notEqual(artifactStorageKey({ ...scope, ...changed }), key);
+});
+
+test('canvas layout preserves separate media edits and ignores invalid or duplicate source references', () => {
+  const image = projectMedia('shots/keyframe.png')!;
+  const video = projectMedia('shots/scene.mp4')!;
+  const state = emptyArtifactTabs();
+  state.section = 'canvas';
+  state.canvas = addCanvasItems(state.canvas, [image, video, image]);
+  state.canvas.items[0].image = {
+    turns: 1,
+    flip: true,
+    crop: { left: 25, top: 0, right: 0, bottom: 0 },
+  };
+  state.canvas.items[1].video = { start: 1.2, end: 3.4, muted: true };
+  state.canvas.camera = { x: 15, y: -40, zoom: 0.5 };
+  const restored = readArtifactTabs(
+    JSON.stringify({
+      ...state,
+      canvas: {
+        ...state.canvas,
+        items: [
+          ...state.canvas.items,
+          state.canvas.items[0],
+          { ...state.canvas.items[0], source: { type: 'project', path: '../private.png' } },
+          { ...state.canvas.items[0], source: { type: 'asset', id: 'blob:http://example.test' } },
+        ],
+      },
+    }),
+  );
+  assert.deepEqual(restored, state);
+  assert(restored.canvas.items[0].frame.x !== restored.canvas.items[1].frame.x);
 });

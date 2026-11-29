@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Image, Film, Music, Download, RefreshCw } from 'lucide-react';
+import { Image, Film, Music, Download, RefreshCw, SquarePen } from 'lucide-react';
 import { api, post, assetMediaUrl, downloadAsset } from '../api';
 import { useWorkspace } from '../context';
 import type { Asset, GenerationJob } from '../../../../packages/shared/types';
@@ -48,7 +48,11 @@ function MediaPreview({ asset }: { asset: Asset }) {
     <video className="generated-preview" controls src={url} preload="metadata" />
   );
 }
-export function MediaJobs({ sessionId, active }: { sessionId: string; active: boolean }) {
+export function MediaJobs({ sessionId, active, openCanvas }: {
+  sessionId: string;
+  active: boolean;
+  openCanvas?: (asset: Asset) => void;
+}) {
   const w = useWorkspace(),
     [jobs, setJobs] = useState<GenerationJob[]>([]),
     [error, setError] = useState(''),
@@ -118,6 +122,11 @@ export function MediaJobs({ sessionId, active }: { sessionId: string; active: bo
                 >
                   {selected === job.id ? '收起预览' : '预览产物'}
                 </button>
+                {openCanvas && job.kind !== 'audio' && (
+                  <button className="text-button canvas-attachment-action" onClick={() => openCanvas(job.asset!)}>
+                    <SquarePen size={14} /> 在画布中编辑
+                  </button>
+                )}
                 <button
                   className="text-button"
                   onClick={() =>

@@ -1,6 +1,9 @@
+import { emptyCanvas, itemKey, normalizeCanvas, normalizeCanvasInput, validProjectPath,
+  type CanvasInput, type CanvasState } from './media-canvas-state';
+
 export const MAX_ARTIFACT_TABS = 8;
 export type WorkspaceSection =
-  'preview' | 'files' | 'reference' | 'activity' | 'media' | 'trace' | 'collaboration';
+  'preview' | 'canvas' | 'files' | 'reference' | 'activity' | 'media' | 'trace' | 'collaboration';
 export interface ArtifactViewState {
   mediaTime?: number;
   image?: { zoom: number; x: number; y: number };
@@ -8,6 +11,7 @@ export interface ArtifactViewState {
 }
 export interface ArtifactTab {
   path: string;
+  media?: CanvasInput;
   revision: number;
   view: ArtifactViewState;
 }
@@ -18,6 +22,7 @@ export interface ArtifactTabState {
   panelOpen: boolean;
   section: WorkspaceSection;
   expandedRuns: string[];
+  canvas: CanvasState;
 }
 export interface WorkspaceScope {
   backend: string;
@@ -32,17 +37,11 @@ export const emptyArtifactTabs = (): ArtifactTabState => ({
   panelOpen: true,
   section: 'preview',
   expandedRuns: [],
+  canvas: emptyCanvas(),
 });
 export const artifactStorageKey = (scope: WorkspaceScope) =>
   'lightmao.artifacts.v1.' +
   [scope.backend, scope.owner, scope.project, scope.session].map(encodeURIComponent).join('|');
-const validPath = (path: unknown): path is string =>
-  typeof path === 'string' &&
-  path.length > 0 &&
-  path.length <= 1024 &&
-  !path.startsWith('/') &&
-  !/[\\\u0000-\u001f]/.test(path) &&
-  !path.split('/').some((part) => !part || part === '.' || part === '..');
 const number = (value: unknown, min: number, max: number) =>
   typeof value === 'number' && Number.isFinite(value)
     ? Math.max(min, Math.min(max, value))
@@ -73,10 +72,13 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
     const seen = new Set<string>(),
       tabs: ArtifactTab[] = [];
     for (const item of value.tabs.slice(0, MAX_ARTIFACT_TABS * 2)) {
-      if (!item || !validPath(item.path) || seen.has(item.path)) continue;
+      if (!item || !validProjectPath(item.path) || seen.has(item.path)) continue;
+      const media = item.media && normalizeCanvasInput(item.media);
+      if (item.media && (!media || media.source.type === 'project' || mediaTabKey(media) !== item.path)) continue;
       seen.add(item.path);
       tabs.push({
         path: item.path,
+        ...(media ? { media } : {}),
         revision: Number.isInteger(item.revision)
           ? Math.max(0, Math.min(1_000_000, item.revision))
           : 0,
@@ -86,6 +88,7 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
     }
     const section: WorkspaceSection = [
       'preview',
+      'canvas',
       'files',
       'reference',
       'activity',
@@ -109,17 +112,26 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
       panelOpen: value.panelOpen !== false,
       section,
       expandedRuns,
+      canvas: normalizeCanvas(value.canvas),
     };
   } catch {
     return emptyArtifactTabs();
   }
 }
 export function openArtifact(state: ArtifactTabState, path: string): ArtifactTabState {
-  if (!validPath(path)) return state;
+  if (!validProjectPath(path)) return state;
   if (state.tabs.some((tab) => tab.path === path)) return { ...state, active: path };
   if (state.tabs.length >= MAX_ARTIFACT_TABS) return state;
   const tabs = [...state.tabs, { path, revision: 0, view: {} }];
   return { ...state, tabs, active: path };
+}
+export const mediaTabKey = (media: CanvasInput) => `@media:${itemKey(media.source)}`;
+export function openMediaArtifact(state: ArtifactTabState, media: CanvasInput): ArtifactTabState {
+  if (media.source.type === 'project') return openArtifact(state, media.source.path);
+  const path = mediaTabKey(media);
+  const next = openArtifact(state, path);
+  if (!next.tabs.some((tab) => tab.path === path)) return state;
+  return { ...next, tabs: next.tabs.map((tab) => tab.path === path ? { ...tab, media } : tab) };
 }
 export function closeArtifact(state: ArtifactTabState, path: string): ArtifactTabState {
   const index = state.tabs.findIndex((tab) => tab.path === path),

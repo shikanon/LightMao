@@ -1,12 +1,16 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { Check, Copy } from 'lucide-react';
 import { api, post } from '../api';
-import type { ProjectArtifact } from '../../../../packages/shared/artifacts';
+import { copyText } from '../clipboard';
+import { isWebDocument, type ProjectArtifact } from '../../../../packages/shared/artifacts';
 import { useWorkspace } from '../context';
 import type { ArtifactViewState } from './workspace-tabs';
 import { GameAssetSlotsPanel } from './GameAssetSlots';
 import { useMediaUrl } from './useMediaUrl';
 import { useBrowserPreview } from './useBrowserPreview';
+import { MarkdownContent } from '../components/MarkdownContent';
+import type { CanvasInput, CanvasItem } from './media-canvas-state';
+import './document-preview.css';
 export { useMediaUrl } from './useMediaUrl';
 type PreviewStateProps = {
   active?: boolean;
@@ -14,6 +18,14 @@ type PreviewStateProps = {
   onViewStateChange?: (view: ArtifactViewState) => void;
 };
 const ModelViewer = lazy(() => import('./ModelViewer'));
+const PdfDocumentPreview = lazy(() => import('./PdfDocumentPreview'));
+const WordDocumentPreview = lazy(() => import('./WordDocumentPreview'));
+const CanvasDocumentPreview = lazy(() => import('./CanvasDocumentPreview'));
+type CanvasActionProps = {
+  openOriginal?: (item: CanvasInput) => void;
+  reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
+  refresh?: () => void;
+};
 export function ImageCanvas({
   url,
   name,
@@ -55,12 +67,12 @@ export function ImageCanvas({
             onViewStateChange?.({ image: { zoom: 1, x: 0, y: 0 } });
           }}
         >
-          适应画布
+          适应窗口
         </button>
       </div>
       <div
         className="image-canvas"
-        aria-label="图片画布"
+        aria-label="图片预览"
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = { x: e.clientX, y: e.clientY, ox: position.x, oy: position.y };
@@ -178,12 +190,17 @@ export function MediaPlayer({
 }
 function FileBody({
   item,
+  sessionId,
   active = true,
   viewState,
   onViewStateChange,
-}: { item: ProjectArtifact } & PreviewStateProps) {
+  openOriginal,
+  reference,
+  refresh,
+}: { item: ProjectArtifact; sessionId?: string } & PreviewStateProps & CanvasActionProps) {
   const { url, error } = useMediaUrl(`/local/artifacts/${item.id}/content`),
-    [text, setText] = useState('');
+    [text, setText] = useState(''),
+    [copied, setCopied] = useState(false);
   useEffect(() => {
     const c = new AbortController();
     if (url && item.kind === 'text')
@@ -200,6 +217,17 @@ function FileBody({
       </p>
     );
   if (!url) return <p className="form-hint">正在读取预览快照…</p>;
+  if (item.kind === 'canvas')
+    return <Suspense fallback={<p className="form-hint" role="status">正在打开画布…</p>}>
+      <CanvasDocumentPreview url={url} item={item} sessionId={sessionId || ''}
+        active={active} openOriginal={openOriginal} reference={reference} refresh={refresh} />
+    </Suspense>;
+  if (item.kind === 'pdf' || item.kind === 'docx') {
+    const Preview = item.kind === 'pdf' ? PdfDocumentPreview : WordDocumentPreview;
+    return <Suspense fallback={<p className="form-hint" role="status">正在打开文档…</p>}>
+      <Preview url={url} name={item.name} />
+    </Suspense>;
+  }
   if (item.kind === 'video' || item.kind === 'audio')
     return (
       <MediaPlayer
@@ -228,12 +256,50 @@ function FileBody({
     );
   return /\.(md|markdown)$/i.test(item.name) ? (
     <div className="preview-document">
-      <ReactMarkdown>{text}</ReactMarkdown>
+      <div className="code-preview-toolbar">
+        <span>Markdown · {text.length.toLocaleString()} 字符</span>
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            void copyText(text).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1600);
+            });
+          }}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? '已复制' : '复制全文'}
+        </button>
+      </div>
+      <MarkdownContent>{text}</MarkdownContent>
     </div>
   ) : (
-    <pre className="project-code-preview">
-      <code>{text || '文件内容为空'}</code>
-    </pre>
+    <div className="code-preview-wrap">
+      <div className="code-preview-toolbar">
+        <span>
+          {text ? `${text.split('\n').length} 行 · ${text.length.toLocaleString()} 字符` : '空文件'}
+        </span>
+        {text && (
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              void copyText(text).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              });
+            }}
+          >
+            {copied ? <Check size={13} /> : <Copy size={13} />}
+            {copied ? '已复制' : '复制内容'}
+          </button>
+        )}
+      </div>
+      <pre className="project-code-preview">
+        <code>{text || '文件内容为空'}</code>
+      </pre>
+    </div>
   );
 }
 function WebPreview({ projectId, path }: { projectId: string; path: string }) {
@@ -277,13 +343,17 @@ function WebPreview({ projectId, path }: { projectId: string; path: string }) {
 }
 export function ArtifactViewer({
   projectId,
+  sessionId,
   path,
   active = true,
   viewState,
   onViewStateChange,
-}: { projectId: string; path: string } & PreviewStateProps) {
+  openOriginal,
+  reference,
+  refresh,
+}: { projectId: string; sessionId?: string; path: string } & PreviewStateProps & CanvasActionProps) {
   const [state, setState] = useState<{ item?: ProjectArtifact; error?: string }>({});
-  const html = /\.html$/i.test(path);
+  const html = isWebDocument(path);
   useEffect(() => {
     let disposed = false;
     setState({});
@@ -310,7 +380,11 @@ export function ArtifactViewer({
     <FileBody
       key={state.item.id}
       item={state.item}
+      sessionId={sessionId}
       active={active}
+      openOriginal={openOriginal}
+      reference={reference}
+      refresh={refresh}
       viewState={viewState}
       onViewStateChange={onViewStateChange}
     />

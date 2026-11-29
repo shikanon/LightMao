@@ -445,13 +445,17 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
     [composerRef],
   );
   const attachReference = useCallback(
-    async (referenceId: string) => {
+    async (referenceId: string, signal?: AbortSignal) => {
       const value = latest.current,
         captured = epoch,
         targetScope = value.scope,
         targetKey = conversationStateKey(targetScope);
       if (value.disabled || currentAuthUser() !== targetScope.ownerId) return;
-      const ref = await api<ReferenceMedia>('/local/references/' + encodeURIComponent(referenceId));
+      if (value.persistent && (!mirrors.has(targetKey) || restoringKey === targetKey))
+        throw Error('正在恢复本会话草稿，请稍后添加附件。');
+      const ref = await api<ReferenceMedia>('/local/references/' + encodeURIComponent(referenceId), { signal });
+      signal?.throwIfAborted();
+      if (currentKey.current !== targetKey) return;
       if (
         captured !== epoch ||
         currentAuthUser() !== targetScope.ownerId ||
@@ -486,8 +490,26 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       if (ref.status !== 'ready') void upload(targetKey, targetScope, id, true);
       if (currentKey.current === targetKey) composerRef.current?.focus({ preventScroll: true });
     },
-    [upload, composerRef],
+    [upload, composerRef, restoringKey],
   );
+  const attachAsset = useCallback(async (assetId: string, signal: AbortSignal) => {
+    const value = latest.current, scope = value.scope;
+    const key = conversationStateKey(scope), captured = epoch;
+    if (value.disabled || currentAuthUser() !== scope.ownerId) return;
+    if (value.persistent && (!mirrors.has(key) || restoringKey === key))
+      throw Error('正在恢复本会话草稿，请稍后添加附件。');
+    const { asset } = await api<{ asset: Asset }>(`/api/assets/${encodeURIComponent(assetId)}/preview`, { signal });
+    signal.throwIfAborted();
+    if (captured !== epoch || currentKey.current !== key || currentAuthUser() !== scope.ownerId) return;
+    const rows = read(key).attachments;
+    if (rows.some((item) => item.assetId === asset.id)) return;
+    if (rows.length >= MAX_ATTACHMENTS) throw Error('一条消息最多添加8个附件。');
+    update(key, (draft) => ({ ...draft, attachments: [...draft.attachments, {
+      id: crypto.randomUUID(), kind: 'asset', assetId: asset.id, name: asset.name,
+      mime: asset.mime, bytes: asset.size, sha256: asset.sha256, status: 'ready',
+    }] }));
+    composerRef.current?.focus({ preventScroll: true });
+  }, [composerRef, restoringKey]);
   const retryAttachment = useCallback(
     (id: string) => {
       void upload(currentKey.current, latest.current.scope, id);
@@ -534,6 +556,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
     uploading: attachments.some((a) => ['uploading', 'processing'].includes(a.status)),
     addFiles,
     attachReference,
+    attachAsset,
     removeAttachment,
     retryAttachment,
     clearAfterSend,

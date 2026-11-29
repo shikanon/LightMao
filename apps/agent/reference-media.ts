@@ -1591,6 +1591,14 @@ export class ReferenceMediaService {
       mime: item.width ? 'video/mp4' : 'audio/mpeg',
     };
   }
+  async canvasOriginal(owner: string, id: string) {
+    const item = this.get(owner, id);
+    if (item.status !== 'ready' || !item.width) fail(409, '没有可编辑的参考视频');
+    const path = join(this.folder(owner, id), 'original');
+    const info = await lstat(path);
+    if (!info.isFile() || info.size !== item.bytes) fail(409, '原参考视频不可用');
+    return { stream: createReadStream(path), bytes: info.size };
+  }
   private async cloud<T>(path: string, token: string, body?: unknown, signal?: AbortSignal) {
     signal?.throwIfAborted();
     if (path === '/api/perception' && body !== undefined && this.perceptionEffectBoundary) {

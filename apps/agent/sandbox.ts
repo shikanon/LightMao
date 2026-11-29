@@ -215,6 +215,7 @@ export async function writeProjectFile(
   content: string,
   signal?: AbortSignal,
   expectedSha256?: string | null,
+  maxBytes = maxProjectTextBytes,
 ) {
   // Reserve the canonical project's queue before yielding. Concurrent realpath
   // promises may resolve out of invocation order and otherwise reorder writes.
@@ -224,7 +225,8 @@ export async function writeProjectFile(
     .catch(() => {})
     .then(async () => {
       signal?.throwIfAborted();
-      if (Buffer.byteLength(content) > maxProjectTextBytes) throw new Error('单个文件最多 128 KB');
+      if (Buffer.byteLength(content) > maxBytes)
+        throw new Error(`单个文件最多 ${Math.round(maxBytes / 1000)} KB`);
       assertGameAssetHandoffFormat(path, content);
       const destination = await projectPath(canonical, path, true);
       const temp = join(dirname(destination), `.lightmao-${randomUUID()}.tmp`);
@@ -235,13 +237,11 @@ export async function writeProjectFile(
         await file.close();
         signal?.throwIfAborted();
         await projectPath(canonical, path, true);
-        if (
-          expectedSha256 &&
-          createHash('sha256')
-            .update(await readProjectFile(canonical, path, signal))
-            .digest('hex') !== expectedSha256
-        )
-          throw Error('文件已变化，编辑未提交；请回读当前内容后重试');
+        if (expectedSha256) {
+          const actual = await projectFileDigest(canonical, path);
+          if (actual.sha256 !== expectedSha256)
+            throw Object.assign(Error('文件已变化，编辑未提交；请回读当前内容后重试'), { statusCode: 409 });
+        }
         signal?.throwIfAborted();
         if (expectedSha256 === null) {
           // link is an atomic no-clobber creation; a competing creator wins safely.

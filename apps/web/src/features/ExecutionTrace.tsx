@@ -120,13 +120,17 @@ export function ExecutionTrace({
         onClick={onToggle}
       >
         {running ? <Spinner /> : <Clock3 size={14} />}
-        <span>{running ? '正在执行' : elapsed(start, activity?.endedAt)}</span>
-        {running && start && <small>{elapsed(start)}</small>}
-        {count > 0 && <small>{count} 项工具</small>}
-        {(errors > 0 || failed) && (
-          <small className="execution-warning">{errors ? `${errors} 项失败` : '未完成'}</small>
-        )}
-        {activity?.status === 'cancelled' && <small>已停止</small>}
+        <span className="execution-title">{running ? '正在执行' : elapsed(start, activity?.endedAt)}</span>
+        <span className="execution-pills">
+          {running && start && <small className="execution-pill">{elapsed(start)}</small>}
+          {count > 0 && <small className="execution-pill">{count} 项工具</small>}
+          {(errors > 0 || failed) && (
+            <small className="execution-pill execution-warning">
+              {errors ? `${errors} 项失败` : '未完成'}
+            </small>
+          )}
+          {activity?.status === 'cancelled' && <small className="execution-pill">已停止</small>}
+        </span>
         <ChevronRight className="execution-chevron" size={15} />
       </button>
       {open && (

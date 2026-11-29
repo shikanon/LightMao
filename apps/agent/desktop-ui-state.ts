@@ -41,7 +41,7 @@ export function registerDesktopUiState(
     const id = createHash('sha256')
       .update(JSON.stringify([options.backend, owner, projectId, session, ns]))
       .digest('hex');
-    return { owner, id };
+    return { owner, id, ns };
   };
   app.get<{ Params: { id: string; namespace: string } }>(
     '/local/sessions/:id/ui-state/:namespace',
@@ -56,9 +56,9 @@ export function registerDesktopUiState(
   );
   app.put<{ Params: { id: string; namespace: string } }>(
     '/local/sessions/:id/ui-state/:namespace',
-    { bodyLimit: 96 * 1024 },
+    { bodyLimit: 256 * 1024 },
     async (req) => {
-      const { owner, id } = await scope(req);
+      const { owner, id, ns } = await scope(req);
       const input = z
         .object({
           revision: z.number().int().nonnegative(),
@@ -66,8 +66,9 @@ export function registerDesktopUiState(
         })
         .strict()
         .parse(req.body);
-      if (Buffer.byteLength(JSON.stringify(input.value)) > 64 * 1024)
-        fail(400, '工作区状态超过64KiB');
+      const maxKiB = ns === 'artifacts' ? 220 : 64;
+      if (Buffer.byteLength(JSON.stringify(input.value)) > maxKiB * 1024)
+        fail(400, `工作区状态超过 ${maxKiB} KiB`);
       checkValue(input.value);
       options.store.db.exec('BEGIN IMMEDIATE');
       try {
