@@ -1065,6 +1065,7 @@ export interface Usage {
   at: string;
   promptTokens?: number;
   completionTokens?: number;
+  reasoningEffort?: import('./account.ts').ReasoningEffort;
   upstreamStatus?: number;
   failureReason?:
     'upstream_error' | 'network_error' | 'stream_incomplete' | 'client_cancelled' | 'timeout';

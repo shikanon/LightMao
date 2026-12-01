@@ -68,6 +68,7 @@ try {
   await page.getByRole('heading', { name: '管理工作空间', exact: true }).waitFor();
   await page.getByRole('tab', { name: '模型配置', exact: true }).click();
   await page.getByLabel('上下文使用预算（tokens）', { exact: true }).fill('32768');
+  await page.getByLabel('单次输出上限', { exact: true }).fill('8192');
   await page.getByRole('button', { name: '保存模型配置', exact: true }).click();
   await page.getByText('模型配置已保存', { exact: true }).waitFor();
   await page.reload();

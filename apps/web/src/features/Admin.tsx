@@ -10,10 +10,13 @@ import {
   Search,
   Copy,
 } from 'lucide-react';
-import { api, patch, currentAuthUser } from '../api';
+import { api, patch, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import { useWorkspace } from '../context';
 import { CapabilityModels } from './CapabilityModels';
+import { BillingCampaigns } from './BillingCampaigns';
+import { money, number, orderStatus } from './account-view';
+import type { AdminBillingOrder, BillingOrder } from '../../../../packages/shared/account';
 import { MAX_CONFIGURED_OUTPUT, modelDefaults } from '../../../../packages/shared/model-budget';
 import {
   PageHeading,
@@ -36,7 +39,15 @@ import type {
   ModelConfig,
 } from '../../../../packages/shared/types';
 
-const tabs = ['用户管理', '模型配置', '插件目录', '调用记录', '审计日志'] as const;
+const tabs = [
+  '用户管理',
+  '模型配置',
+  '插件目录',
+  '调用记录',
+  '充值订单',
+  '折扣活动',
+  '审计日志',
+] as const;
 const statusName = (status: string) =>
   ({
     running: '进行中',
@@ -706,6 +717,116 @@ function AuditList({ version }: { version: number }) {
   );
 }
 
+function BillingOrders({
+  version,
+  mutate,
+  pending,
+}: {
+  version: number;
+  mutate: Mutate;
+  pending: string;
+}) {
+  const w = useWorkspace();
+  const list = useAdminPage<AdminBillingOrder>('/api/admin/billing/orders', '', version);
+  return (
+    <>
+      <p className="form-hint">仅按微信返回的交易状态确认到账。可核对未确认订单。</p>
+      <ListState loading={list.loading} error={list.error} empty={false} />
+      {list.data && !list.data.items.length && (
+        <Empty
+          icon={<Search size={26} />}
+          title="还没有充值订单"
+          description="用户创建微信付款订单后，记录会显示在这里。"
+        />
+      )}
+      {!!list.data?.items.length && (
+        <div className="admin-records">
+          <table>
+            <thead>
+              <tr>
+                <th>用户与订单号</th>
+                <th>商品</th>
+                <th>金额</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.data.items.map((order) => (
+                <tr key={order.id}>
+                  <td data-label="用户与订单号">
+                    <div className="user-cell">
+                      <div>
+                        <strong>{order.userName || order.userId}</strong>
+                        <small>{order.userEmail}</small>
+                        <small>{order.id}</small>
+                      </div>
+                    </div>
+                  </td>
+                  <td data-label="商品">
+                    {order.product.name} · {number(order.product.tokens)} 猫粮
+                  </td>
+                  <td data-label="金额">
+                    {money(order.product.priceFen)}
+                    {order.pricing && (
+                      <p className="form-hint">
+                        {order.pricing.discount.name} · 原价 {money(order.pricing.listPriceFen)}
+                      </p>
+                    )}
+                  </td>
+                  <td data-label="状态">
+                    <Status
+                      tone={
+                        order.status === 'paid'
+                          ? 'green'
+                          : order.status === 'pending'
+                            ? 'orange'
+                            : 'neutral'
+                      }
+                    >
+                      {orderStatus[order.status]}
+                    </Status>
+                    <p className="form-hint">
+                      {order.paidAt
+                        ? `${formatTime(order.paidAt)} 到账`
+                        : `${formatTime(order.createdAt)} 创建`}
+                    </p>
+                  </td>
+                  <td data-label="操作">
+                    {order.status === 'pending' ? (
+                      <button
+                        className="button secondary small-button"
+                        disabled={!!pending}
+                        onClick={() =>
+                          mutate(
+                            order.id,
+                            async () => {
+                              const fresh = await post<BillingOrder>(
+                                `/api/admin/billing/orders/${order.id}/reconcile`,
+                              );
+                              w.notify(`订单状态：${orderStatus[fresh.status]}`);
+                            },
+                            '',
+                          )
+                        }
+                      >
+                        {pending === order.id ? '正在核对…' : '核对支付'}
+                      </button>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Pager list={list} />
+    </>
+  );
+}
+
 export default function Admin() {
   const w = useWorkspace();
   const [data, setData] = useState<AdminOverview>(),
@@ -877,7 +998,11 @@ export default function Admin() {
                   <PluginList version={version} mutate={mutate} pending={pending} />
                 )}
                 {tab === '调用记录' && <UsageList version={version} />}
+                {tab === '充值订单' && (
+                  <BillingOrders version={version} mutate={mutate} pending={pending} />
+                )}
                 {tab === '审计日志' && <AuditList version={version} />}
+                {tab === '折扣活动' && <BillingCampaigns version={version} />}
               </section>
             </>
           )

@@ -24,6 +24,7 @@ import { createRequire } from 'node:module';
 import { z, ZodError } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import { sampleDesign } from '../../packages/shared/catalog.ts';
+import { deviceActivity } from './account-activity.ts';
 import {
   now,
   type User,
@@ -10037,6 +10038,11 @@ export async function createLocalAgent(options: AgentOptions) {
         return playtests.trace(actor(req).id, req.params.id, offset, snapshot);
       },
     );
+    app.get('/local/account/activity', async (req, reply) => {
+      const { id } = actor(req);
+      reply.header('Cache-Control', 'no-store');
+      return deviceActivity(store, id, mcp.list(id));
+    });
     app.get<{ Querystring: { sessionId?: string } }>('/local/bootstrap', async (req) => {
       const user = actor(req);
       await seed(user);

@@ -10,7 +10,8 @@ if (!existsSync('dist/web/index.html') || !existsSync('dist/agent/index.js')) {
 const electron = require('electron');
 const clientEnv = { ...process.env, LIGHTMAO_DEMO: process.env.LIGHTMAO_DEMO || 'true' };
 for (const key of Object.keys(clientEnv))
-  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete clientEnv[key];
+  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+    delete clientEnv[key];
 const child = spawn(electron, ['apps/desktop/main.cjs'], {
   stdio: 'inherit',
   env: clientEnv,

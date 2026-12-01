@@ -20,7 +20,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { BackendSettings, backendURL, namespace, probeBackend } = require('./backend.cjs');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
-    if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete process.env[key];
+    if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+      delete process.env[key];
   const root = resolve(__dirname, '../..');
   app.setName('LightMao');
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
@@ -360,7 +361,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           LIGHTMAO_SANDBOX_NODE_IS_ELECTRON: 'true',
         };
         for (const key of Object.keys(localEnv))
-          if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete localEnv[key];
+          if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+            delete localEnv[key];
         if (apiBase) {
           if (app.isPackaged) agentBase = await startPackagedAgent(localEnv);
           else await ensureService('agent', `${agentBase}/local/health`, localEnv);

@@ -1,10 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import {
   House,
-  Puzzle,
-  Lightbulb,
-  Cloud,
-  Clock3,
+  Archive,
   Plus,
   Settings,
   ChevronDown,
@@ -16,7 +13,6 @@ import {
   LogOut,
   History,
   Pin,
-  Gamepad2,
   Shapes,
   Search,
   X,
@@ -28,36 +24,28 @@ import { useWorkspace, type Page } from '../context';
 import { ProjectEditor } from '../features/Projects';
 import { ManageSessionDialog } from '../features/SessionActions';
 import { desktopShortcutLabels, useDesktopShortcuts } from '../features/useDesktopShortcuts';
+import { isToolPage } from '../features/toolNavigation';
 import type { SessionSummary } from '../../../../packages/shared/types';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: typeof House }[] = [
   { id: 'workspace', label: '工作台', icon: House },
+  { id: 'plugins', label: '工具', icon: Shapes },
+  { id: 'assets', label: '资源', icon: Archive },
   { id: 'sessions', label: '历史会话', icon: History },
-];
-const tools: { id: Page; label: string; icon: typeof House }[] = [
-  { id: 'engines', label: '运行与验证', icon: Gamepad2 },
-  { id: 'plugins', label: '插件', icon: Puzzle },
-  { id: 'skills', label: '技能', icon: Lightbulb },
-  { id: 'assets', label: '资料空间', icon: Cloud },
-  { id: 'schedules', label: '定时任务', icon: Clock3 },
 ];
 export function Sidebar({ close }: { close: () => void }) {
   const w = useWorkspace(),
     [modal, setModal] = useState(false),
     [collapsed, setCollapsed] = useState<string[]>([]),
     [collapsedMatches, setCollapsedMatches] = useState<string[]>([]),
-    [openMenu, setOpenMenu] = useState<'tools' | 'account' | null>(null),
+    [accountOpen, setAccountOpen] = useState(false),
     [filter, setFilter] = useState(''),
     [managedSession, setManagedSession] = useState<SessionSummary>();
-  const toolsButton = useRef<HTMLButtonElement>(null),
-    toolsRoot = useRef<HTMLDivElement>(null),
-    accountButton = useRef<HTMLButtonElement>(null),
+  const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null),
-    filterInput = useRef<HTMLInputElement>(null),
-    currentTool = tools.find((item) => item.id === w.page);
-  const toolsOpen = openMenu === 'tools';
-  const accountOpen = openMenu === 'account';
+    filterInput = useRef<HTMLInputElement>(null);
+  const toolsActive = isToolPage(w.page);
   const needle = filter.trim().toLowerCase();
   const projects = w.local.projects
     .filter((project) => project.status !== 'archived')
@@ -81,14 +69,13 @@ export function Sidebar({ close }: { close: () => void }) {
     });
 
   useEffect(() => {
-    if (!openMenu) return;
-    const root = openMenu === 'tools' ? toolsRoot : accountRoot;
+    if (!accountOpen) return;
     const dismiss = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpenMenu(null);
+      if (!accountRoot.current?.contains(event.target as Node)) setAccountOpen(false);
     };
     window.addEventListener('pointerdown', dismiss);
     return () => window.removeEventListener('pointerdown', dismiss);
-  }, [openMenu]);
+  }, [accountOpen]);
 
   const closeModal = useCallback(() => setModal(false), []);
   const updateFilter = (value: string) => {
@@ -96,7 +83,7 @@ export function Sidebar({ close }: { close: () => void }) {
     setCollapsedMatches([]);
   };
   const navigate = (page: Page) => {
-    setOpenMenu(null);
+    setAccountOpen(false);
     w.setPage(page);
     close();
   };
@@ -130,9 +117,9 @@ export function Sidebar({ close }: { close: () => void }) {
           !event.currentTarget.contains(event.target as Node)
         )
           return;
-        if (openMenu) {
-          setOpenMenu(null);
-          (toolsOpen ? toolsButton : accountButton).current?.focus();
+        if (accountOpen) {
+          setAccountOpen(false);
+          accountButton.current?.focus();
         } else {
           close();
         }
@@ -156,17 +143,21 @@ export function Sidebar({ close }: { close: () => void }) {
         <kbd aria-hidden="true">{desktopShortcutLabels().newSession}</kbd>
       </button>
       <nav aria-label="主导航">
-        {nav.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            className={`nav-item ${w.page === id ? 'active' : ''}`}
-            aria-current={w.page === id ? 'page' : undefined}
-            onClick={() => navigate(id)}
-          >
-            <Icon size={17} strokeWidth={1.75} />
-            {label}
-          </button>
-        ))}
+        {nav.map(({ id, label, icon: Icon }) => {
+          const target = id === 'plugins' && toolsActive ? w.page : id;
+          const active = w.page === target;
+          return (
+            <button
+              key={id}
+              className={`nav-item ${active ? 'active' : ''}`}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => navigate(target)}
+            >
+              <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+              {label}
+            </button>
+          );
+        })}
       </nav>
       <div className="projects-caption">
         <button
@@ -313,42 +304,6 @@ export function Sidebar({ close }: { close: () => void }) {
       </div>
       <footer className="sidebar-bottom">
         <div className="sidebar-utilities">
-          <div className="sidebar-tools" ref={toolsRoot}>
-            <button
-              ref={toolsButton}
-              className={`nav-item ${currentTool ? 'active' : ''}`}
-              aria-label="工具与资源"
-              aria-expanded={toolsOpen}
-              aria-controls="sidebar-tools-menu"
-              onClick={() => setOpenMenu(toolsOpen ? null : 'tools')}
-            >
-              <Shapes size={17} strokeWidth={1.75} />
-              <span>{currentTool?.label ?? '工具与资源'}</span>
-              <ChevronDown size={13} />
-            </button>
-            <div
-              id="sidebar-tools-menu"
-              className="sidebar-popover sidebar-tools-menu"
-              hidden={!toolsOpen}
-              role="group"
-              aria-label="工具与资源列表"
-            >
-              {tools.map(({ id, label, icon: Icon }) => (
-                <button
-                  key={id}
-                  className={`nav-item ${w.page === id ? 'active' : ''}`}
-                  aria-current={w.page === id ? 'page' : undefined}
-                  onClick={() => navigate(id)}
-                >
-                  <Icon size={16} strokeWidth={1.75} />
-                  {label}
-                  {id === 'schedules' && w.local.schedules.length > 0 && (
-                    <em>{w.local.schedules.length}</em>
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
           <button
             className={`icon-button sidebar-settings ${w.page === 'settings' ? 'active' : ''}`}
             aria-label="设置"
@@ -366,7 +321,7 @@ export function Sidebar({ close }: { close: () => void }) {
             aria-expanded={accountOpen}
             aria-controls="sidebar-account-menu"
             title={w.cloud.user.name}
-            onClick={() => setOpenMenu(accountOpen ? null : 'account')}
+            onClick={() => setAccountOpen(!accountOpen)}
           >
             <span className="avatar" aria-hidden="true">
               {w.cloud.user.name.slice(0, 1)}

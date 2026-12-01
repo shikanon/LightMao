@@ -142,7 +142,7 @@ export function AssetLibrary() {
     >
       <div className="page-content">
         <PageHeading
-          title="让灵感，有处可寻。"
+          title="资源"
           description="设计文档、参考图片与游戏素材，随时整理和引用。"
           action={
             <div className="library-actions">

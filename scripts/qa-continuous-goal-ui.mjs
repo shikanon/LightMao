@@ -197,8 +197,8 @@ try {
   assert(!/9\s*\/\s*4|每个任务 3–4 轮/.test(await collaboration.innerText()));
   await page.screenshot({ path: join(gallery, 'subagent-checkpoint.png') });
   mark('Nine-turn Sub-Agent renders a four-turn checkpoint frequency, never a 9/4 cutoff');
-  await page.getByRole('button', { name: '工具与资源', exact: true }).click();
-  await page.getByRole('button', { name: '运行与验证', exact: true }).click();
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('tab', { name: '运行与验证', exact: true }).click();
   const start = page.getByRole('button', { name: /自动试玩.*修复/ });
   await start.click();
   await page.waitForFunction(() => document.querySelector('textarea[aria-label="发送消息"]'));

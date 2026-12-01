@@ -14,7 +14,8 @@ const cloudEnv = {
 };
 const localEnv = { ...cloudEnv };
 for (const key of Object.keys(localEnv))
-  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete localEnv[key];
+  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+    delete localEnv[key];
 const specs = [
   ['API', ['--import', 'tsx', 'apps/api/index.ts'], cloudEnv],
   ['Agent', ['--import', 'tsx', 'apps/agent/index.ts'], localEnv],

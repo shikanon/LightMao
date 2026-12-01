@@ -445,10 +445,15 @@ async function api(path, token, body, method) {
 async function navigate(name) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  await page
-    .getByRole('navigation', { name: '主导航' })
-    .getByRole('button', { name: new RegExp('^' + name) })
-    .click();
+  if (['插件', '技能', '引擎验证', '定时任务'].includes(name)) {
+    await page.getByRole('button', { name: '工具', exact: true }).click();
+    await page.getByRole('tab', { name: name === '引擎验证' ? '运行与验证' : name, exact: true }).click();
+    if (name === '引擎验证') {
+      await page.getByRole('tab', { name: 'Godot 诊断', exact: true }).click();
+    }
+  } else {
+    await page.getByRole('button', { name: name === '资料空间' ? '资源' : name, exact: true }).click();
+  }
 }
 async function waitRun(runId) {
   const result = await until(
@@ -675,9 +680,9 @@ try {
   );
   await navigate('插件');
   await page
-    .locator('.plugin-card')
+    .getByRole('article')
     .filter({ has: page.getByRole('heading', { name: '文件创作', exact: true }) })
-    .getByRole('button', { name: '安装插件', exact: true })
+    .getByRole('button', { name: '安装', exact: true })
     .click();
   await until(
     () =>

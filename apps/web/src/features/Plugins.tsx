@@ -1,178 +1,223 @@
-import { useState, useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import {
-  Puzzle,
-  FolderCode,
+  ChevronRight,
+  Eye,
   FilePenLine,
-  ScanLine,
-  Shapes,
-  Search,
-  ArrowUpRight,
-  Check,
-  ShieldCheck,
+  Film,
+  FolderCode,
   Gamepad2,
+  Image,
+  Music,
+  Plus,
+  Puzzle,
+  ScanLine,
+  Search,
+  Shapes,
+  ShieldCheck,
+  Users,
+  type LucideIcon,
 } from 'lucide-react';
-import { useWorkspace } from '../context';
 import { patch } from '../api';
-import { PageHeading, SearchBox, Toggle, Empty, Modal } from '../components/UI';
+import { ToolTabs } from '../components/ToolTabs';
+import { Empty, Modal, SearchBox, Spinner, Status } from '../components/UI';
+import { useWorkspace } from '../context';
 import type { Plugin } from '../../../../packages/shared/types';
 import { McpPlugins } from './McpPlugins';
-const icons: Record<string, typeof Puzzle> = {
-  FolderCode,
+
+const icons: Record<string, LucideIcon> = {
+  Eye,
   FilePenLine,
+  Film,
+  FolderCode,
+  Gamepad2,
+  Image,
+  Music,
   ScanLine,
   Shapes,
-  Gamepad2,
+  Users,
 };
+const sources = [
+  { id: 'builtin', label: '内置插件' },
+  { id: 'mcp', label: 'MCP 连接' },
+] as const;
+const filters = [
+  { id: 'all', label: '全部' },
+  { id: 'installed', label: '已安装' },
+] as const;
+
 export function Plugins() {
-  const w = useWorkspace(),
-    [query, setQuery] = useState(''),
-    [filter, setFilter] = useState('全部插件'),
-    [detail, setDetail] = useState<Plugin>(),
-    [pending, setPending] = useState('');
-  const close = useCallback(() => setDetail(undefined), []);
-  const update = async (p: Plugin, change: { installed?: boolean; enabled?: boolean }) => {
-    setPending(p.id);
-    await w.perform(
-      async () => {
-        await patch(`/api/plugins/${p.id}`, change);
-        await w.refresh();
-      },
-      change.installed === false
-        ? '插件已卸载'
-        : change.installed
-          ? '插件已安装并启用'
-          : change.enabled
-            ? '插件已启用'
-            : '插件已停用',
-    );
-    setPending('');
-  };
-  const visible = w.cloud.plugins.filter(
+  const w = useWorkspace();
+  const [source, setSource] = useState<(typeof sources)[number]['id']>('builtin');
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all');
+  const [detailId, setDetailId] = useState<string>();
+  const [pending, setPending] = useState('');
+  const close = useCallback(() => setDetailId(undefined), []);
+  const plugins = w.cloud.plugins;
+  const detail = plugins.find((plugin) => plugin.id === detailId);
+  const counts = { all: plugins.length, installed: plugins.filter((p) => p.installed).length };
+  const needle = query.trim().toLowerCase();
+  const visible = plugins.filter(
     (p) =>
-      (filter !== '已安装' || p.installed) &&
-      `${p.name}${p.description}${p.category}`.includes(query),
+      (filter === 'all' || p.installed) &&
+      `${p.name} ${p.description} ${p.category} ${p.id}`.toLowerCase().includes(needle),
   );
+
+  async function update(p: Plugin, change: { installed?: boolean; enabled?: boolean }) {
+    setPending(p.id);
+    try {
+      const result = await w.perform(
+        async () => {
+          await patch(`/api/plugins/${p.id}`, change);
+          await w.refresh();
+          return true;
+        },
+        change.installed === false
+          ? '插件已卸载'
+          : change.installed
+            ? '插件已安装并启用'
+            : change.enabled
+              ? '插件已启用'
+              : '插件已停用',
+      );
+      if (result && change.installed === false) close();
+    } finally {
+      setPending('');
+    }
+  }
+
   return (
     <div className="page-scroll">
-      <div className="page-content">
-        <PageHeading
-          title="让创作，多一种可能。"
-          description="为 Agent 连接工具，让它更懂你的开发工作流。"
-        />
-        <div className="feature-banner">
-          <div className="banner-icon">
-            <Puzzle size={27} strokeWidth={1.4} />
-          </div>
-          <div>
-            <strong>小工具，也有大作用</strong>
-            <p>从读取项目到整理素材，按需扩展你的工作台。</p>
-          </div>
-          <span className="banner-caption">LIGHTMAO EXTENSIONS</span>
-        </div>
-        <div className="collection-toolbar">
-          <div className="tabs">
-            {['全部插件', '已安装', 'MCP 连接'].map((t) => (
-              <button
-                className={filter === t ? 'selected' : ''}
-                key={t}
-                onClick={() => setFilter(t)}
-              >
-                {t}
-                {t !== 'MCP 连接' && (
-                  <span>
-                    {t === '全部插件'
-                      ? w.cloud.plugins.length
-                      : w.cloud.plugins.filter((p) => p.installed).length}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-          {filter !== 'MCP 连接' && (
-            <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
-          )}
-        </div>
-        {filter === 'MCP 连接' ? (
-          <McpPlugins />
-        ) : (
-          <>
-            <div className="plugin-grid">
-              {visible.map((p) => {
-                const Icon = icons[p.icon] || Puzzle;
-                return (
-                  <article className="plugin-card" key={p.id}>
-                    <div className="plugin-card-top">
-                      <div className={`plugin-icon ${p.color}`}>
-                        <Icon size={27} strokeWidth={1.5} />
-                      </div>
-                      <span>{p.category}</span>
-                      <button
-                        className="icon-button"
-                        aria-label={`查看${p.name}详情`}
-                        onClick={() => setDetail(p)}
-                      >
-                        <ArrowUpRight size={17} />
-                      </button>
-                    </div>
-                    <h2>{p.name}</h2>
-                    <p>{p.description}</p>
-                    <div className="plugin-capabilities">
-                      {p.capabilities.map((c) => (
-                        <span key={c}>{c}</span>
-                      ))}
-                    </div>
-                    <footer>
-                      <small>
-                        <ShieldCheck size={13} />
-                        {p.publisher}
-                      </small>
-                      {p.installed ? (
-                        <div className="plugin-installed">
-                          <span>
-                            <Check size={13} />
-                            已安装
-                          </span>
-                          <Toggle
-                            label={`启用${p.name}`}
-                            checked={p.enabled}
-                            disabled={pending === p.id || p.available === false}
-                            onChange={() => void update(p, { enabled: !p.enabled })}
-                          />
+      <div className="page-content tools-page">
+        <header className="tools-heading">
+          <h1>插件</h1>
+          <p>安装内置插件来扩展 Agent 的能力，或为项目添加 MCP 连接。</p>
+        </header>
+        <ToolTabs
+          label="插件来源"
+          items={sources}
+          selected={source}
+          onSelect={setSource}
+          variant="segment"
+        >
+          {source === 'mcp' ? (
+            <McpPlugins />
+          ) : (
+            <>
+              <div className="catalog-toolbar">
+                <div className="catalog-filters" role="group" aria-label="按安装状态筛选">
+                  {filters.map(({ id, label }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={filter === id}
+                      onClick={() => setFilter(id)}
+                    >
+                      {label}
+                      <span>{counts[id]}</span>
+                    </button>
+                  ))}
+                </div>
+                <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
+              </div>
+              {visible.length ? (
+                <div className="catalog-grid">
+                  {visible.map((p) => {
+                    const Icon = icons[p.icon] || Puzzle;
+                    const unavailable = p.available === false;
+                    const status = unavailable ? '已下架' : p.enabled ? '已启用' : '已停用';
+                    return (
+                      <article className="catalog-plugin" key={p.id}>
+                        <div className={`plugin-icon ${p.color}`}>
+                          <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
                         </div>
-                      ) : (
+                        <div className="catalog-plugin-content">
+                          <h2 id={`catalog-plugin-${p.id}`}>
+                            <button type="button" onClick={() => setDetailId(p.id)}>
+                              {p.name}
+                              <ChevronRight size={14} aria-hidden="true" />
+                            </button>
+                          </h2>
+                          <p className="catalog-plugin-description">{p.description}</p>
+                          <div className="catalog-plugin-meta">
+                            <span>{p.category}</span>
+                            {(p.installed || unavailable) && (
+                              <Status
+                                tone={unavailable ? 'orange' : p.enabled ? 'green' : 'neutral'}
+                              >
+                                {status}
+                              </Status>
+                            )}
+                          </div>
+                        </div>
                         <button
-                          className="button secondary small-button"
-                          disabled={pending === p.id || p.available === false}
-                          onClick={() => void update(p, { installed: true, enabled: true })}
+                          type="button"
+                          className="button secondary catalog-action"
+                          disabled={!!pending || unavailable}
+                          aria-busy={pending === p.id}
+                          aria-describedby={`catalog-plugin-${p.id}`}
+                          onClick={() =>
+                            void update(
+                              p,
+                              p.installed
+                                ? { enabled: !p.enabled }
+                                : { installed: true, enabled: true },
+                            )
+                          }
                         >
-                          {p.available === false
-                            ? '管理员已下架'
-                            : pending === p.id
-                              ? '安装中…'
-                              : '安装插件'}
+                          {pending === p.id ? (
+                            <Spinner />
+                          ) : (
+                            !p.installed && !unavailable && <Plus size={14} aria-hidden="true" />
+                          )}
+                          {unavailable
+                            ? '不可用'
+                            : p.installed
+                              ? p.enabled
+                                ? '停用'
+                                : '启用'
+                              : '安装'}
                         </button>
-                      )}
-                    </footer>
-                    {p.installed && p.available === false && (
-                      <p className="form-hint">管理员已下架，当前不会授予工具。</p>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-            {!visible.length && (
-              <Empty
-                icon={<Search size={27} />}
-                title="没有找到匹配的插件"
-                description="试试其他名称，或清空搜索。"
-              />
-            )}
-            <div className="collection-footnote">
-              <ShieldCheck size={15} />
-              内置工具包按项目权限运行。通过「MCP 连接」接入本地或远程开发工具。
-            </div>
-          </>
-        )}
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <Empty
+                  icon={needle ? <Search size={23} /> : <Puzzle size={23} />}
+                  title={
+                    needle
+                      ? '没有匹配的插件'
+                      : filter === 'installed'
+                        ? '还没有安装插件'
+                        : '暂无内置插件'
+                  }
+                  description={
+                    needle
+                      ? '试试其他名称、类别或关键词。'
+                      : filter === 'installed'
+                        ? '在全部插件中选择需要的工具。'
+                        : '稍后再回来查看。'
+                  }
+                  action={
+                    needle || filter === 'installed' ? (
+                      <button
+                        className="button secondary"
+                        onClick={() => (needle ? setQuery('') : setFilter('all'))}
+                      >
+                        {needle ? '清空搜索' : '查看全部'}
+                      </button>
+                    ) : undefined
+                  }
+                />
+              )}
+              <p className="tools-footnote">
+                <ShieldCheck size={16} aria-hidden="true" />
+                内置工具按项目权限运行。点击插件名称可查看权限和工具清单。
+              </p>
+            </>
+          )}
+        </ToolTabs>
       </div>
       {detail && (
         <Modal
@@ -183,33 +228,34 @@ export function Plugins() {
           <p className="detail-description">{detail.description}</p>
           <h3>插件权限</h3>
           <ul className="permission-list">
-            {detail.capabilities.map((p) => (
-              <li key={p}>
+            {detail.capabilities.map((permission) => (
+              <li key={permission}>
                 <ShieldCheck size={16} />
-                {p}
+                {permission}
               </li>
             ))}
           </ul>
           <h3>可用工具</h3>
           <div className="code-tags">
-            {detail.tools.map((t) => (
-              <code key={t}>{t}</code>
+            {detail.tools.map((tool) => (
+              <code key={tool}>{tool}</code>
             ))}
           </div>
           <p className="form-hint">
-            {detail.id === 'godot'
-              ? '还需在「引擎验证」中为具体项目授权本机 Godot。执行工程副本中的代码，禁止联网和派生程序。'
-              : '内置受限工具，仅在已授权项目目录内工作，不执行外部安装脚本。'}
+            {detail.available === false
+              ? '管理员已下架该插件，Agent 当前无法使用它的工具。'
+              : detail.id === 'godot'
+                ? '还需在「运行与验证」中为具体项目授权本机 Godot。执行工程副本中的代码，禁止联网和派生程序。'
+                : '内置工具仅在已授权项目目录内工作，不执行外部安装脚本。'}
           </p>
           <footer>
             {detail.installed && (
               <button
                 className="button danger-quiet"
-                onClick={() => {
-                  void update(detail, { installed: false });
-                  close();
-                }}
+                disabled={!!pending}
+                onClick={() => void update(detail, { installed: false })}
               >
+                {pending === detail.id && <Spinner />}
                 卸载插件
               </button>
             )}

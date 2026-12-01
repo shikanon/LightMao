@@ -76,7 +76,12 @@ async function until(check, message) {
 async function navigate(label) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  await page.getByRole('button', { name: label, exact: true }).click();
+  if (label === '技能') {
+    await page.getByRole('button', { name: '工具', exact: true }).click();
+    await page.getByRole('tab', { name: label, exact: true }).click();
+  } else {
+    await page.getByRole('button', { name: label, exact: true }).click();
+  }
 }
 async function importFolder() {
   if (native) await page.getByRole('button', { name: '导入技能包', exact: true }).click();
@@ -327,7 +332,7 @@ try {
   await trace.waitFor();
   assert.equal(await trace.getAttribute('aria-expanded'), 'false');
   await trace.click();
-  await page.getByText('读取所选技能资源', { exact: false }).first().waitFor();
+  await page.getByText('按需读取技能资源', { exact: false }).first().waitFor();
   await shot('skill-selected-execution');
   record(
     'Composer selects the local skill; actual Pi reads its edited version and execution is collapsed until expanded',

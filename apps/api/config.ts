@@ -1,6 +1,8 @@
 import { isAbsolute, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ApiOptions } from './server.ts';
+import { billingCatalog } from './billing.ts';
+import { WechatPay, wechatOptions } from './wechat-pay.ts';
 import {
   MAX_CONFIGURED_OUTPUT,
   modelDefaults,
@@ -103,6 +105,7 @@ export function apiRuntime(env: NodeJS.ProcessEnv) {
     )
   )
     throw Error('OSS storage requires region, bucket and both server-side access credentials');
+  const wechat = wechatOptions(env);
   const options: ApiOptions = {
     dataDir: resolve(dataDir),
     demo,
@@ -114,6 +117,7 @@ export function apiRuntime(env: NodeJS.ProcessEnv) {
     voiceKey: env.DOUBAO_VOICE_API_KEY,
     trustProxy: env.LIGHTMAO_TRUST_PROXY === 'loopback' ? 'loopback' : false,
     allowedOrigins: allowedOrigins || (production ? [] : undefined),
+    billing: billingCatalog(env, wechat ? new WechatPay(wechat) : undefined),
     arkKey: env.ARK_API_KEY,
     arkBase: env.ARK_BASE_URL,
     modelId: env.ARK_MODEL_ID,

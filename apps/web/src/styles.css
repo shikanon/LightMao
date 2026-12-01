@@ -446,77 +446,6 @@
   color: var(--muted);
   font-size: 13px;
 }
-.mcp-connection-list {
-  display: grid;
-  gap: 14px;
-  margin-top: 24px;
-}
-.mcp-connection {
-  border: 1px solid var(--line);
-  background: white;
-  border-radius: 12px;
-  padding: 20px 22px 0;
-}
-.mcp-connection-heading {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-.mcp-connection-heading > div:nth-child(2) {
-  min-width: 0;
-  flex: 1;
-}
-.mcp-connection-heading h2 {
-  margin: 0 0 5px;
-  font-size: 15px;
-}
-.mcp-connection-heading small {
-  display: block;
-  font-size: 11px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.mcp-permissions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 18px 0;
-}
-.mcp-permissions span {
-  font-size: 10px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 4px 7px;
-  color: var(--muted);
-}
-.mcp-connection footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 0;
-  border-top: 1px solid var(--line);
-}
-.mcp-connection footer > div {
-  flex: 1;
-}
-.mcp-connection footer .text-button {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-}
-.mcp-connection .mcp-remove {
-  color: var(--muted);
-}
-.mcp-error {
-  font-size: 12px;
-  color: #a86b34;
-  background: #fff8eb;
-  padding: 10px 12px;
-  border-radius: 6px;
-  overflow-wrap: anywhere;
-}
 .mcp-file-picker {
   display: flex;
   align-items: center;
@@ -620,26 +549,6 @@
   .mcp-toolbar select {
     max-width: 100%;
     width: 100%;
-  }
-  .mcp-connection {
-    padding: 16px 14px 0;
-  }
-  .mcp-connection footer {
-    gap: 10px;
-  }
-  .mcp-connection footer > div {
-    display: none;
-  }
-  .mcp-connection-heading {
-    gap: 9px;
-  }
-  .mcp-connection-heading h2 {
-    font-size: 13px;
-  }
-  .mcp-connection-heading .plugin-icon {
-    width: 35px;
-    height: 35px;
-    flex-shrink: 0;
   }
 }
 * {
@@ -2435,44 +2344,6 @@ button:hover {
   margin-top: 9px;
   line-height: 1.8;
 }
-.feature-banner {
-  display: flex;
-  align-items: center;
-  gap: 21px;
-  background: #f6f4fc;
-  border: 1px solid #eeebf8;
-  border-radius: 12px;
-  padding: 28px 29px;
-  margin: 0 0 24px;
-  color: #8e80b4;
-}
-.banner-icon {
-  height: 52px;
-  width: 52px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #e5dff4;
-  border-radius: 15px;
-  background: #ffffff8a;
-  color: #9e8ac8;
-}
-.feature-banner strong {
-  font-size: 15px;
-  font-weight: 550;
-  color: #6b5f90;
-}
-.feature-banner p {
-  font-size: 11px;
-  color: #a99dbb;
-  margin-top: 9px;
-}
-.banner-caption {
-  margin-left: auto;
-  font-size: 8px;
-  letter-spacing: 2.5px;
-  color: #bbb1d0;
-}
 .collection-toolbar {
   display: flex;
   justify-content: space-between;
@@ -2547,30 +2418,6 @@ button:hover {
   display: flex;
   color: #a5a5b8;
 }
-.plugin-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-}
-.plugin-card {
-  border: 1px solid #e6e7ef;
-  border-radius: 11px;
-  padding: 23px 24px 0;
-  transition:
-    border-color 0.2s,
-    box-shadow 0.2s;
-  background: white;
-}
-.plugin-card:hover {
-  border-color: #cec9e4;
-  box-shadow: 0 5px 18px #4c3e7511;
-}
-.plugin-card-top {
-  display: flex;
-  align-items: center;
-  margin-bottom: 19px;
-  gap: 13px;
-}
 .plugin-icon {
   height: 48px;
   width: 48px;
@@ -2595,66 +2442,6 @@ button:hover {
 .orange {
   background: #fbf0e7;
   color: #c9a282;
-}
-.plugin-card-top > span {
-  font-size: 9px;
-  color: #a5a7b4;
-}
-.plugin-card-top > .icon-button {
-  margin-left: auto;
-}
-.plugin-card h2 {
-  font-size: 16px;
-  font-weight: 550;
-  letter-spacing: -0.2px;
-  margin-bottom: 10px;
-  color: #4d5266;
-}
-.plugin-card > p {
-  font-size: 11px;
-  color: #9a9daf;
-  line-height: 1.9;
-  min-height: 43px;
-  margin-bottom: 18px;
-}
-.plugin-capabilities {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-bottom: 23px;
-}
-.plugin-capabilities span {
-  font-size: 8px;
-  background: #f6f6fa;
-  color: #a3a1af;
-  padding: 4px 6px;
-  border-radius: 4px;
-}
-.plugin-card > footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid #f0f0f5;
-  min-height: 61px;
-}
-.plugin-card > footer > small {
-  font-size: 9px;
-  color: #a7a9b7;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.plugin-installed {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-}
-.plugin-installed > span {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 9px;
-  color: #a8abb7;
 }
 .toggle {
   height: 20px;
@@ -3861,14 +3648,8 @@ td strong {
   .page-content {
     padding: 38px 35px;
   }
-  .banner-caption {
-    display: none;
-  }
   .page-heading h1 {
     font-size: 25px;
-  }
-  .plugin-card {
-    padding: 21px 20px 0;
   }
   .admin-stats > div {
     padding: 0 18px;
@@ -4125,26 +3906,6 @@ td strong {
   .page-heading > .button {
     min-height: 34px;
   }
-  .feature-banner {
-    padding: 21px 19px;
-    gap: 13px;
-  }
-  .feature-banner strong {
-    font-size: 13px;
-  }
-  .feature-banner p {
-    font-size: 10px;
-    line-height: 1.7;
-  }
-  .banner-icon {
-    height: 42px;
-    width: 42px;
-    flex-shrink: 0;
-  }
-  .plugin-grid {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
   .collection-toolbar {
     flex-wrap: wrap;
     gap: 8px;
@@ -4163,25 +3924,6 @@ td strong {
   }
   .tabs > button {
     font-size: 11px;
-  }
-  .plugin-card {
-    padding: 22px 23px 0;
-  }
-  .plugin-card > p {
-    min-height: 0;
-    font-size: 12px;
-  }
-  .plugin-card h2 {
-    font-size: 17px;
-  }
-  .plugin-capabilities span {
-    font-size: 9px;
-  }
-  .plugin-card footer {
-    min-height: 64px;
-  }
-  .plugin-card-top > span {
-    font-size: 10px;
   }
   .skill-row {
     padding: 18px 15px;
@@ -4450,30 +4192,6 @@ td strong {
 .page-heading p {
   color: #7c8193;
   font-size: 13px;
-}
-.feature-banner p {
-  color: #8f83a5;
-  font-size: 12px;
-}
-.plugin-card > p {
-  color: #787e90;
-  font-size: 12px;
-}
-.plugin-card h2 {
-  font-size: 17px;
-}
-.plugin-card-top > span {
-  color: #898d9d;
-  font-size: 10px;
-}
-.plugin-capabilities span {
-  color: #858296;
-  font-size: 9px;
-}
-.plugin-card > footer > small,
-.plugin-installed > span {
-  color: #8e91a1;
-  font-size: 10px;
 }
 .collection-footnote {
   color: #9093a3;

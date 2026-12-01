@@ -14,6 +14,7 @@ import { useWorkspace } from '../context';
 import { copyText } from '../clipboard';
 import { PageHeading, Status, Toggle } from '../components/UI';
 import { AccountSecurity } from './AccountSecurity';
+import { AccountSettings } from './AccountSettings';
 import {
   desktopRuntimeStatus,
   setDesktopBackground,
@@ -169,8 +170,9 @@ export function Settings() {
       <div className="page-content settings-page">
         <PageHeading
           title="你的工作台，你的方式。"
-          description="查看账号、模型连接与本地运行环境。"
+          description="查看套餐、用量、账号安全与本地运行环境。"
         />
+        <AccountSettings key={w.cloud.user.id} />
         <section className="settings-section">
           <h2>账号与工作空间</h2>
           <div className="setting-row">

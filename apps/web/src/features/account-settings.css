@@ -1,0 +1,622 @@
+.billing-first-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--account-tint);
+  color: #5146ae;
+  font-size: 12px;
+  font-weight: 550;
+}
+.billing-offer-group {
+  margin-top: 15px;
+}
+.billing-offer-group h4 {
+  margin: 0 0 6px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.billing-offer-group h4 small {
+  font-weight: 450;
+  color: var(--account-copy);
+}
+.billing-offer-price {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.billing-offer-price del {
+  display: block;
+  font-size: 11px;
+  color: var(--account-copy);
+}
+.admin-campaigns {
+  display: grid;
+  gap: 12px;
+  margin-block: 12px;
+}
+.admin-campaigns h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.campaign-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+  align-items: end;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.campaign-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+}
+.campaign-form .input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid #dce0ea;
+  border-radius: 7px;
+  background: #fff;
+  color: #292d3b;
+  font: inherit;
+  font-weight: 450;
+}
+.campaign-form .input:focus-visible {
+  outline: 2px solid #6458c9;
+  outline-offset: 2px;
+}
+.campaign-form > button {
+  justify-self: start;
+}
+.account-settings {
+  --account-ink: #2a2b37;
+  --account-copy: #626779;
+  --account-surface: #f8f8fc;
+  --account-tint: #efedfc;
+  --account-focus: #6458c9;
+  --account-chart-0: #eeedf3;
+  --account-chart-1: #ddd7fd;
+  --account-chart-2: #bdb1f5;
+  --account-chart-3: #9281e5;
+  --account-chart-4: #6650c9;
+  min-width: 0;
+  color: var(--account-ink);
+}
+.account-toolbar,
+.account-nav,
+.account-segments,
+.account-profile,
+.account-kicker,
+.account-card h3,
+.account-card-heading,
+.billing-method,
+.account-chart-caption,
+.account-legend {
+  display: flex;
+  align-items: center;
+}
+.account-toolbar {
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.account-nav,
+.account-segments {
+  gap: 4px;
+  padding: 4px;
+  background: var(--account-surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
+.account-nav button,
+.account-segments button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 33px;
+  padding: 5px 11px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--account-copy);
+  cursor: pointer;
+}
+.account-nav button[aria-pressed='true'],
+.account-segments button[aria-pressed='true'] {
+  background: #fff;
+  border-color: var(--line);
+  color: #5146ae;
+  font-weight: 650;
+}
+.account-nav button:hover,
+.account-segments button:hover {
+  color: #5146ae;
+  background: #fff;
+}
+.account-content,
+.account-space {
+  display: grid;
+  min-width: 0;
+  gap: 13px;
+}
+.account-card,
+.account-profile,
+.account-stats > div {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  padding: 17px;
+}
+.account-profile {
+  gap: 11px;
+  background: var(--account-surface);
+}
+.account-profile > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.account-profile .avatar {
+  flex: none;
+}
+.account-profile > :last-child {
+  margin-left: auto;
+}
+.account-quota {
+  text-align: right;
+}
+.account-quota span,
+.billing-balances span {
+  display: block;
+  font-size: 12px;
+  color: var(--account-copy);
+}
+.account-quota strong,
+.billing-balances strong {
+  display: block;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.account-card h3 {
+  gap: 7px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 660;
+}
+.account-card h3 svg,
+.account-kicker svg {
+  flex: none;
+  color: var(--account-focus);
+}
+.account-card p,
+.account-profile p {
+  margin: 4px 0 0;
+  color: var(--account-copy);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.account-card-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 15px;
+  margin-bottom: 12px;
+}
+.account-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+}
+.account-kicker {
+  gap: 7px;
+  font-weight: 650;
+  font-size: 12px;
+  color: #544aa9;
+  margin-bottom: 9px;
+}
+.billing-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  gap: 18px;
+  background: linear-gradient(110deg, #f1effd 0%, #f9f8ff 72%);
+  border-color: #e8e4fa;
+}
+.billing-balances {
+  display: grid;
+  align-content: center;
+  gap: 11px;
+  border-left: 1px solid #e3def7;
+  padding-left: 17px;
+  overflow-wrap: anywhere;
+}
+.account-card .account-balance {
+  color: var(--account-ink);
+  font-variant-numeric: tabular-nums;
+  font-weight: 730;
+  font-size: clamp(19px, 3vw, 29px);
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+  margin: 6px 0 8px;
+}
+.account-balance small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--account-copy);
+}
+.account-card progress {
+  display: block;
+  width: min(100%, 310px);
+  height: 6px;
+  margin: 11px 0 7px;
+  border: 0;
+  border-radius: 9px;
+  appearance: none;
+  accent-color: var(--account-focus);
+}
+.account-card progress::-webkit-progress-bar {
+  background: #e5e0f5;
+  border-radius: 9px;
+}
+.account-card progress::-webkit-progress-value {
+  background: #7969db;
+  border-radius: 9px;
+}
+.account-card .text-button {
+  margin-top: 9px;
+}
+.billing-method {
+  gap: 5px;
+  color: #28674e;
+  background: #eaf6ed;
+  border-radius: 99px;
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.billing-product,
+.billing-history-row,
+.account-list li {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.billing-product {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.billing-history-row,
+.account-list li {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.billing-product:last-child,
+.billing-history-row:last-child,
+.account-list li:last-child {
+  padding-bottom: 0;
+}
+.billing-product p,
+.billing-history-row p {
+  margin-top: 2px;
+}
+.account-icon,
+.account-rank {
+  display: grid;
+  place-items: center;
+  background: var(--account-tint);
+  color: var(--account-focus);
+  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+}
+.account-list,
+.account-plugin-list {
+  list-style: none;
+  margin: 9px 0 0;
+  padding: 0;
+}
+.account-list span {
+  color: var(--account-copy);
+  font-size: 12px;
+}
+.account-card .account-hint,
+.account-hint,
+.account-message {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--account-surface);
+  color: var(--account-copy);
+  font-size: 12px;
+}
+.account-card .account-hint {
+  margin: 6px 0;
+}
+.account-message {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.account-card .account-inline-error,
+.account-inline-error {
+  color: #a04339;
+}
+.billing-checkout {
+  display: grid;
+  justify-items: center;
+  gap: 13px;
+  text-align: center;
+}
+.billing-checkout p {
+  margin: 0;
+  font-size: 13px;
+}
+.billing-checkout small {
+  font-size: 12px;
+  color: #626779;
+}
+.billing-price {
+  font-variant-numeric: tabular-nums;
+  font-size: 26px;
+}
+.billing-qr {
+  display: block;
+  width: min(220px, 100%);
+  height: auto;
+  image-rendering: pixelated;
+  border: 1px solid #ececf0;
+  border-radius: 9px;
+}
+.billing-payment-state {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 12px;
+}
+.billing-payment-state svg {
+  color: #387c5f;
+}
+.billing-order-id {
+  overflow-wrap: anywhere;
+}
+.billing-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.account-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.account-stats > div {
+  padding: 12px 10px;
+}
+.account-stats dt {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--account-copy);
+  font-size: 12px;
+}
+.account-stats svg {
+  color: var(--account-focus);
+  flex: none;
+}
+.account-stats dd {
+  margin: 7px 0 0;
+  color: var(--account-ink);
+  font-size: clamp(15px, 2vw, 22px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.account-chart-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0 2px 5px;
+}
+.account-calendar {
+  --account-cell: 12px;
+  --account-gap: 3px;
+  display: flex;
+  width: max-content;
+  gap: 7px;
+  padding: 4px 0;
+}
+.account-calendar-axis {
+  display: grid;
+  grid-template-rows: repeat(7, var(--account-cell));
+  gap: var(--account-gap);
+  padding-top: 20px;
+  color: var(--account-copy);
+  font-size: 10px;
+  line-height: var(--account-cell);
+}
+.account-calendar-axis span:nth-child(2) {
+  grid-row: 3;
+}
+.account-calendar-axis span:nth-child(3) {
+  grid-row: 5;
+}
+.account-calendar-axis span:nth-child(4) {
+  grid-row: 7;
+}
+.account-months,
+.account-heatmap {
+  display: grid;
+  grid-auto-columns: var(--account-cell);
+  gap: var(--account-gap);
+}
+.account-months {
+  height: 20px;
+}
+.account-months span {
+  grid-row: 1;
+  white-space: nowrap;
+  color: var(--account-copy);
+  font-size: 10px;
+}
+.account-heatmap {
+  grid-template-rows: repeat(7, var(--account-cell));
+  grid-auto-flow: column;
+}
+.account-heatmap button,
+.account-legend i {
+  width: var(--account-cell, 10px);
+  height: var(--account-cell, 10px);
+  border: 0;
+  background: var(--account-chart-0);
+  border-radius: 3px;
+  padding: 0;
+}
+.account-heatmap button {
+  cursor: pointer;
+}
+.account-settings [data-tone='1'] {
+  background: var(--account-chart-1);
+}
+.account-settings [data-tone='2'] {
+  background: var(--account-chart-2);
+}
+.account-settings [data-tone='3'] {
+  background: var(--account-chart-3);
+}
+.account-settings [data-tone='4'] {
+  background: var(--account-chart-4);
+}
+.account-settings [data-tone='unknown'] {
+  background: repeating-linear-gradient(135deg, #eeedf3 0 3px, #bbb7cf 3px 4px);
+}
+.account-heatmap button[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px #534c83;
+}
+.account-settings button:focus-visible {
+  outline: 2px solid var(--account-focus);
+  outline-offset: 2px;
+}
+.account-chart-caption {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 22px;
+  margin-top: 8px;
+  color: var(--account-copy);
+  font-size: 12px;
+}
+.account-legend {
+  gap: 3px;
+}
+.account-bars {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: stretch;
+  gap: clamp(3px, 1vw, 9px);
+  height: 127px;
+  padding: 6px 4px 0;
+  border-bottom: 1px solid var(--line);
+  background: repeating-linear-gradient(to top, transparent 0 30px, #f2f1f6 30px 31px);
+}
+.account-bars button {
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.account-bars button > span {
+  width: min(80%, 43px);
+  background: var(--account-chart-2);
+  border-radius: 5px 5px 0 0;
+}
+.account-bars button[aria-pressed='true'] > span {
+  background: var(--account-chart-4);
+}
+.account-plugin-list li,
+.account-insights div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+  color: var(--account-copy);
+  font-size: 12px;
+}
+.account-plugin-list strong {
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: var(--account-ink);
+}
+.account-rank {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 5px;
+}
+.account-insights {
+  margin: 0;
+}
+.account-insights dd {
+  margin: 0;
+  color: var(--account-ink);
+  font-weight: 650;
+}
+.account-footnote {
+  margin: 0;
+  color: var(--account-copy);
+  font-size: 12px;
+  line-height: 1.55;
+}
+@media (max-width: 780px) {
+  .account-stats {
+    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  }
+}
+@media (max-width: 540px) {
+  .account-pair,
+  .billing-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .billing-balances {
+    border: 0;
+    border-top: 1px solid #e3def7;
+    padding: 10px 0 0;
+  }
+  .account-card,
+  .account-profile {
+    padding: 12px;
+  }
+  .account-nav button {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .account-nav button svg {
+    display: none;
+  }
+  .billing-product .account-icon {
+    display: none;
+  }
+  .billing-product {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .account-profile {
+    flex-wrap: wrap;
+  }
+}

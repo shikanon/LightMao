@@ -213,10 +213,8 @@ try {
   await page.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   await page.getByRole('heading', { name: '账号与安全' }).scrollIntoViewIfNeeded();
   await screenshot('authorization-desktop');
-  await page
-    .getByRole('navigation', { name: '主导航' })
-    .getByRole('button', { name: /^定时任务/ })
-    .click();
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: '创建任务', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('任务名称', { exact: true }).fill('授权续期联调');
@@ -245,10 +243,8 @@ try {
   local.store.put('schedule', userId, { ...task, nextRunAt: new Date(0).toISOString() });
   await local.tick();
   assert.equal(local.store.get('schedule', taskId, userId).authorization, 'required');
-  await page
-    .getByRole('navigation', { name: '主导航' })
-    .getByRole('button', { name: /^定时任务/ })
-    .click();
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: '重新授权', exact: true }).waitFor();
   await page.getByRole('button', { name: '重新授权', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '授权并启用', exact: true }).click();
@@ -320,8 +316,9 @@ try {
     'Project create, rename, archive, restore and disconnect preserve the conversation and block further execution',
   );
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole('button', { name: '插件', exact: true }).click();
-  await page.getByRole('button', { name: 'MCP 连接', exact: true }).click();
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('tab', { name: '插件', exact: true }).click();
+  await page.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
   await page.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
   let modal = page.getByRole('dialog');
   await modal.getByLabel('连接名称', { exact: true }).fill('远程素材联调');
@@ -372,7 +369,7 @@ try {
     });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole('button', { name: /^定时任务/ }).click();
+  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: /运行记录/ }).click();
   await page.getByText('浏览器联调失败 29：尚未开始执行', { exact: true }).waitFor();
   assert.equal(await page.locator('tbody tr').count(), 25);

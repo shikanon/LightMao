@@ -36,6 +36,10 @@ import {
 import { GenerationService, registerGenerationRoutes } from './generations.ts';
 import { registerCapabilityModels } from './capability-models.ts';
 import { AgentModelSelectionService } from './agent-model-selection.ts';
+import { BillingService, registerBillingRoutes, type BillingOptions } from './billing.ts';
+import { accountUsage, prepareAccountUsage } from './account-usage.ts';
+import { wechatNotifyPath } from './wechat-pay.ts';
+import type { PersonalSpace } from '../../packages/shared/account.ts';
 import { agentModelRoles } from '../../packages/shared/agent-model-routing.ts';
 import { PermissionService, type PermissionMode } from './permissions.ts';
 import { PerceptionService, registerPerceptionRoutes } from './perception.ts';
@@ -109,6 +113,7 @@ export interface ApiOptions {
   objectStorage?: ObjectStorage;
   assetQuotaBytes?: number;
   auth?: AuthOptions;
+  billing?: BillingOptions;
   secureCookies?: boolean;
   allowedOrigins?: string[];
   modelTimeoutMs?: number;
@@ -294,6 +299,8 @@ export async function createApi(options: ApiOptions) {
     trustProxy: options.trustProxy || false,
   });
   const store = new Store(join(options.dataDir, 'server.sqlite'));
+  prepareAccountUsage(store);
+  const billing = new BillingService(store, options.billing);
   const auth = new AuthService(store, options.auth);
   auth.prune();
   const authMaintenance = setInterval(() => auth.prune(), 3600000);
@@ -407,6 +414,8 @@ export async function createApi(options: ApiOptions) {
     if (!req.url.startsWith('/api/')) return;
     if (req.url.startsWith('/api/admin/')) reply.header('Cache-Control', 'no-store');
     const path = req.url.split('?')[0];
+    if (path.startsWith('/api/account/')) reply.header('Cache-Control', 'no-store');
+    if (req.method === 'POST' && path === wechatNotifyPath) return;
     if (
       [
         '/api/auth/demo',
@@ -976,6 +985,7 @@ export async function createApi(options: ApiOptions) {
         'admin',
       );
     if (user.status !== 'active') fail(403, '账号已停用');
+    billing.grantTestCredit(user.id);
     await seed(user);
     return loginResponse(user, req, reply);
   });
@@ -987,6 +997,7 @@ export async function createApi(options: ApiOptions) {
         password: z.string().min(12).max(200),
       })
       .parse(req.body);
+    if (input.email.toLowerCase() === 'demo@lightmao.local') fail(400, '此邮箱为系统保留地址');
     const user = await auth.createUser(
       input.name,
       input.email.toLowerCase(),
@@ -1049,6 +1060,12 @@ export async function createApi(options: ApiOptions) {
   app.get('/api/account/sessions', async (req) =>
     auth.sessions(actor(req).id, principal(req).token.sessionId),
   );
+  app.get('/api/account/space', async (req): Promise<PersonalSpace> => {
+    const user = actor(req);
+    return { user, storage: assets.info(user.id) };
+  });
+  app.get('/api/account/usage', async (req) => accountUsage(store, actor(req).id));
+  registerBillingRoutes(app, billing, actor);
   app.delete<{ Params: { id: string } }>('/api/account/sessions/:id', async (req) => {
     auth.revokeSession(actor(req).id, req.params.id);
     return { ok: true };
@@ -1274,6 +1291,11 @@ export async function createApi(options: ApiOptions) {
         contextWindow: cfg.contextWindowTokens!,
         maxTokens: cfg.maxOutputTokens!,
       });
+    if (input.stream && billing.metered(user.id))
+      upstreamBody.stream_options = {
+        ...(typeof upstreamBody.stream_options === 'object' && upstreamBody.stream_options),
+        include_usage: true,
+      };
     const count = modelActive.get(user.id) || 0;
     if (count >= 3)
       return reply.code(429).send({
@@ -1300,6 +1322,7 @@ export async function createApi(options: ApiOptions) {
           Math.max(50, 60050 - (Date.now() - Math.min(...recent.map((u) => Date.parse(u.at))))),
         ),
       });
+    billing.assertQuota(user.id);
     const started = Date.now();
     const id = randomUUID();
     const abort = new AbortController();
@@ -1332,6 +1355,7 @@ export async function createApi(options: ApiOptions) {
       userId: user.id,
       model: cfg.modelId,
       status: 'running',
+      ...(!role && input.reasoning_effort !== undefined && { reasoningEffort: input.reasoning_effort }),
       ...(!role &&
       (selection.mode !== 'configured' || req.headers['x-lightmao-agent-role'] !== undefined)
         ? { agentModelRole: requestedRole, modelSelectionRevision: selection.revision }
@@ -1394,7 +1418,7 @@ export async function createApi(options: ApiOptions) {
       modelActive.set(user.id, Math.max(0, (modelActive.get(user.id) || 1) - 1));
       usage.durationMs = Date.now() - started;
       try {
-        store.put('usage', 'system', usage);
+        billing.recordChatUsage(usage);
       } finally {
         modelSettlements.delete(settledModel);
         settleModel();

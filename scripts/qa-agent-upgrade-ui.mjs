@@ -135,7 +135,8 @@ try {
   assert.equal(overflow, false, 'mobile has no page-level horizontal overflow');
   record('390x844 responsive composer and collaboration panel remain usable');
   await page.setViewportSize(report.viewports[0]);
-  await page.getByRole('button', { name: '运行与验证', exact: true }).click();
+  await page.getByRole('button', { name: '工具', exact: true }).click();
+  await page.getByRole('tab', { name: '运行与验证', exact: true }).click();
   await page.getByRole('tab', { name: '作品预览', exact: true }).waitFor();
   record('game workspace exposes preview, playtest records and Godot diagnostics');
   assert.deepEqual(report.errors, []);

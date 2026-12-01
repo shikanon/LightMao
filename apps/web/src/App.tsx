@@ -21,17 +21,15 @@ import { Logo, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
 import { Workbench } from './features/Workbench';
-import { Plugins } from './features/Plugins';
-import { Skills } from './features/Skills';
 import { Assets } from './features/Assets';
-import { Schedules } from './features/Schedules';
+import { ToolCenter } from './features/ToolCenter';
+import { isToolPage } from './features/toolNavigation';
 import { Settings } from './features/Settings';
 import { Projects } from './features/Projects';
 import { Sessions } from './features/Sessions';
 import { hasBackendSettings, desktopBackendStatus, type BackendConnectionStatus } from './desktop';
 import { BackendConnection } from './features/BackendConnection';
 const Admin = lazy(() => import('./features/Admin'));
-const GameStudio = lazy(() => import('./features/GameStudio'));
 let initialLogin: Promise<void> | undefined;
 let adminBootstrapPath: Promise<string> | undefined;
 function adminMetadata() {
@@ -524,22 +522,9 @@ function WorkspaceApp() {
             )}
             {page === 'workspace' && <Workbench />}
             {page === 'projects' && <Projects />}
-            {page === 'engines' && (
-              <Suspense
-                fallback={
-                  <div className="loading-screen">
-                    <Spinner />
-                  </div>
-                }
-              >
-                <GameStudio />
-              </Suspense>
-            )}
+            {isToolPage(page) && <ToolCenter />}
             {page === 'sessions' && <Sessions />}
-            {page === 'plugins' && <Plugins />}
-            {page === 'skills' && <Skills />}
             {page === 'assets' && <Assets />}
-            {page === 'schedules' && <Schedules />}
             {page === 'settings' && <Settings />}
             {page === 'admin' && (
               <Suspense

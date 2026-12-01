@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import {
   Plug,
   Plus,
@@ -339,39 +339,71 @@ export function McpPlugins() {
   const projects = w.local.projects.filter(
     (p) => p.status !== 'archived' && p.access !== 'revoked',
   );
-  const [projectId, setProjectId] = useState(
-    () => projects.find((p) => p.id === w.session?.projectId)?.id || projects[0]?.id || '',
+  const [requestedProject, setRequestedProject] = useState(w.session?.projectId);
+  const projectSelect = useRef<HTMLSelectElement>(null);
+  function selectProject(id: string) {
+    const hasFocus = document.activeElement === projectSelect.current;
+    setRequestedProject(id);
+    if (hasFocus)
+      requestAnimationFrame(() => projectSelect.current?.focus({ preventScroll: true }));
+  }
+  const projectId = projects.find((p) => p.id === requestedProject)?.id || projects[0]?.id;
+  if (!projectId)
+    return (
+      <Empty
+        icon={<FolderOpen size={24} />}
+        title="先准备一个项目"
+        description="MCP 连接按项目管理。创建项目或恢复项目授权后，即可添加连接。"
+        action={
+          <button className="button secondary" onClick={() => w.setPage('projects')}>
+            前往项目管理
+          </button>
+        }
+      />
+    );
+  return (
+    <McpProjectConnections
+      key={projectId}
+      projectId={projectId}
+      projects={projects}
+      onSelectProject={selectProject}
+      projectSelect={projectSelect}
+    />
   );
+}
+
+function McpProjectConnections({
+  projectId,
+  projects,
+  onSelectProject,
+  projectSelect,
+}: {
+  projectId: string;
+  projects: { id: string; name: string }[];
+  onSelectProject: (id: string) => void;
+  projectSelect: RefObject<HTMLSelectElement | null>;
+}) {
+  const w = useWorkspace();
   const [items, setItems] = useState<McpPlugin[]>([]),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
     [pending, setPending] = useState('');
+  const [retry, setRetry] = useState(0);
   const [editor, setEditor] = useState<{ plugin?: McpPlugin }>(),
     [review, setReview] = useState<McpPlugin>(),
     [remove, setRemove] = useState<McpPlugin>();
   const closeEditor = useCallback(() => setEditor(undefined), []),
     closeReview = useCallback(() => setReview(undefined), []),
     closeRemove = useCallback(() => setRemove(undefined), []);
+  const path = `/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`;
   const load = useCallback(async () => {
-    if (!projectId) {
-      setItems([]);
-      return;
-    }
-    const values = await get<McpPlugin[]>(
-      `/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`,
-    );
-    setItems(values);
-  }, [projectId]);
+    setItems(await get<McpPlugin[]>(path));
+  }, [path]);
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
-    setItems([]);
-    if (!projectId) {
-      setLoading(false);
-      return;
-    }
-    void get<McpPlugin[]>(`/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`)
+    void get<McpPlugin[]>(path)
       .then((values) => {
         if (active) setItems(values);
       })
@@ -384,7 +416,7 @@ export function McpPlugins() {
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [path, retry]);
   async function probe(plugin: McpPlugin) {
     setPending(plugin.id);
     try {
@@ -429,12 +461,14 @@ export function McpPlugins() {
     <section className="mcp-section">
       <div className="mcp-toolbar">
         <label>
-          项目
+          <FolderOpen size={16} aria-hidden="true" />
+          <span>所属项目</span>
           <select
+            ref={projectSelect}
             value={projectId}
             disabled={!!pending}
             aria-label="MCP 所属项目"
-            onChange={(e) => setProjectId(e.target.value)}
+            onChange={(e) => onSelectProject(e.target.value)}
           >
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -445,21 +479,15 @@ export function McpPlugins() {
         </label>
         <button
           className="button primary"
-          disabled={!projectId || !!pending}
+          disabled={loading || !!pending}
           onClick={() => setEditor({})}
         >
           <Plus size={16} />
           添加 MCP 连接
         </button>
       </div>
-      <div className="setting-note">
-        <ShieldCheck size={17} />
-        <p>
-          先添加连接并探测，再逐项启用工具。插件调用过程默认折叠，完整结果独立归档，主对话接收有界摘要。
-        </p>
-      </div>
       {loading ? (
-        <div className="mcp-loading">
+        <div className="mcp-loading" role="status">
           <Spinner />
           读取连接…
         </div>
@@ -469,16 +497,16 @@ export function McpPlugins() {
           title="连接列表暂时不可用"
           description={error}
           action={
-            <button className="button secondary" onClick={() => void w.perform(load)}>
+            <button className="button secondary" onClick={() => setRetry((value) => value + 1)}>
               重试
             </button>
           }
         />
       ) : !items.length ? (
         <Empty
-          icon={<Plug size={28} />}
-          title="把开发工具，接入当前项目。"
-          description="导入本地 MCP 文件，或连接远程 Streamable HTTP 服务。启用的工具会出现在 Agent 会话中。"
+          icon={<Plug size={25} />}
+          title="当前项目还没有 MCP 连接"
+          description="可添加本地插件文件或远程服务。连接后，先探测工具，再选择允许 Agent 使用的工具。"
         />
       ) : (
         <div className="mcp-connection-list">
@@ -497,7 +525,15 @@ export function McpPlugins() {
                     plugin.enabled ? 'green' : plugin.lastProbe?.ok === false ? 'orange' : 'neutral'
                   }
                 >
-                  {plugin.enabled ? '已启用' : plugin.lastProbe?.ok === false ? '需处理' : '未启用'}
+                  {plugin.enabled
+                    ? '已启用'
+                    : !plugin.lastProbe
+                      ? '待探测'
+                      : !plugin.lastProbe.ok
+                        ? '探测失败'
+                        : plugin.approvedTools.length
+                          ? '已停用'
+                          : '待授权'}
                 </Status>
               </div>
               <div className="mcp-permissions">
@@ -510,53 +546,56 @@ export function McpPlugins() {
                       : '不联网'}
                 </span>
                 <span>
-                  {plugin.approvedTools.length}/{plugin.tools.length} 个工具已选
+                  {plugin.approvedTools.length}/{plugin.tools.length} 个工具已授权
                 </span>
                 {plugin.hasCredentials && <span>已保存专用凭据</span>}
               </div>
               {plugin.lastProbe?.error && <p className="mcp-error">{plugin.lastProbe.error}</p>}
               <footer>
-                <button
-                  className="text-button"
-                  disabled={!!pending}
-                  onClick={() => setEditor({ plugin })}
-                >
-                  <Pencil size={14} />
-                  编辑连接
-                </button>
-                <button
-                  className="text-button mcp-remove"
-                  disabled={!!pending}
-                  onClick={() => setRemove(plugin)}
-                >
-                  <Trash2 size={14} />
-                  卸载
-                </button>
-                <div />
-                {plugin.enabled && (
+                <div className="mcp-footer-actions">
                   <button
-                    className="button secondary small-button"
+                    className="text-button"
                     disabled={!!pending}
-                    onClick={() => void disable(plugin)}
+                    onClick={() => setEditor({ plugin })}
                   >
-                    停用
+                    <Pencil size={14} />
+                    编辑连接
                   </button>
-                )}
-                <button
-                  className="button secondary small-button"
-                  disabled={!!pending}
-                  onClick={() => void probe(plugin)}
-                >
-                  {pending === plugin.id ? <Spinner /> : <RefreshCw size={14} />}探测并授权
-                </button>
+                  <button
+                    className="text-button mcp-remove"
+                    disabled={!!pending}
+                    onClick={() => setRemove(plugin)}
+                  >
+                    <Trash2 size={14} />
+                    卸载
+                  </button>
+                </div>
+                <div className="mcp-footer-actions">
+                  {plugin.enabled && (
+                    <button
+                      className="button secondary small-button"
+                      disabled={!!pending}
+                      onClick={() => void disable(plugin)}
+                    >
+                      停用
+                    </button>
+                  )}
+                  <button
+                    className={`button ${plugin.enabled ? 'secondary' : 'primary'} small-button`}
+                    disabled={!!pending}
+                    onClick={() => void probe(plugin)}
+                  >
+                    {pending === plugin.id ? <Spinner /> : <RefreshCw size={14} />}探测并授权
+                  </button>
+                </div>
               </footer>
             </article>
           ))}
         </div>
       )}
-      <p className="collection-footnote">
-        本地插件须自包含，不运行安装脚本。项目目录或权限变更后需重新授权。每个项目最多启用 24 个 MCP
-        工具。
+      <p className="tools-footnote">
+        <ShieldCheck size={16} aria-hidden="true" />
+        工具权限仅对当前项目生效。项目目录或权限变更后需重新授权，每个项目最多启用 24 个 MCP 工具。
       </p>
       {editor && (
         <McpEditor

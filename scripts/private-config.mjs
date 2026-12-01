@@ -33,4 +33,5 @@ export const secretNames = [
   'OSS_ACCESS_KEY_ID',
   'OSS_ACCESS_KEY_SECRET',
   'LIGHTMAO_ADMIN_PASSWORD',
+  'WECHAT_PAY_API_V3_KEY',
 ];

@@ -234,7 +234,6 @@
 }
 .project-name > span,
 .session-item > span:first-child,
-.sidebar-tools > button > span,
 .sidebar-account-text > * {
   min-width: 0;
   overflow: hidden;
@@ -328,16 +327,7 @@
 }
 .sidebar-utilities {
   display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.sidebar-tools {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-}
-.sidebar-tools > button > span {
-  flex: 1;
+  justify-content: flex-end;
 }
 .sidebar .sidebar-settings {
   width: 34px;
@@ -400,12 +390,6 @@
 .sidebar-popover .nav-item {
   border-radius: 6px;
   white-space: nowrap;
-}
-.sidebar-popover em {
-  margin-left: auto;
-  color: var(--rail-muted);
-  font-size: 11px;
-  font-style: normal;
 }
 @media (min-width: 1650px) {
   .sidebar-holder {

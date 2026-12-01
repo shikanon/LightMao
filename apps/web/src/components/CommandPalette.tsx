@@ -112,7 +112,7 @@ export function CommandPalette({
       { id: 'engines', label: '运行与验证', hint: '试玩与引擎', icon: <Gamepad2 size={15} />, keywords: 'engines playtest 运行 验证 试玩' },
       { id: 'plugins', label: '插件与 MCP', hint: '扩展能力', icon: <Puzzle size={15} />, keywords: 'plugins mcp 插件' },
       { id: 'skills', label: '技能库', hint: '工作流指引', icon: <Lightbulb size={15} />, keywords: 'skills 技能' },
-      { id: 'assets', label: '资料空间', hint: '文档与素材', icon: <Cloud size={15} />, keywords: 'assets 资料 空间' },
+      { id: 'assets', label: '资源', hint: '文档与素材', icon: <Cloud size={15} />, keywords: 'assets 资料空间' },
       { id: 'schedules', label: '定时任务', hint: '自动调度', icon: <Clock3 size={15} />, keywords: 'schedules 定时任务' },
       { id: 'settings', label: '设置', hint: '账号与环境', icon: <Settings size={15} />, keywords: 'settings 设置' },
     ];

@@ -9,7 +9,8 @@ const { browserInputCommand } = require('./browser-input-command.cjs');
 const { PlaytestAudioRecorder } = require('./playtest-audio-recorder.cjs');
 const { PlaytestVideoRecorder } = require('./playtest-video-recorder.cjs');
 for (const key of Object.keys(process.env))
-  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete process.env[key];
+  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+    delete process.env[key];
 const profile = process.argv
   .find((a) => a.startsWith('--lightmao-playtest-profile='))
   ?.split('=')

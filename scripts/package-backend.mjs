@@ -28,7 +28,8 @@ const before = Object.fromEntries(
 );
 const env = { ...process.env, CI: 'true', COPYFILE_DISABLE: '1' };
 for (const name of Object.keys(env))
-  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(name)) delete env[name];
+  if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(name))
+    delete env[name];
 await mkdir(output, { recursive: true });
 await mkdir(source);
 try {

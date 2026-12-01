@@ -200,7 +200,8 @@ try {
     const o = journal.enqueue(owner, task.id, 'manual');
     journal.failed(owner, o.id, { statusCode: 400, message: `QA 触发失败 ${i + 1}：运行尚未创建` });
   }
-  await window.getByRole('button', { name: '定时任务', exact: true }).click();
+  await window.getByRole('button', { name: '工具', exact: true }).click();
+  await window.getByRole('tab', { name: '定时任务', exact: true }).click();
   await window.getByRole('button', { name: /运行记录/ }).click();
   await window.getByText('QA 触发失败 29：运行尚未创建', { exact: true }).waitFor();
   assert.equal(await window.locator('tbody tr').count(), 25);
