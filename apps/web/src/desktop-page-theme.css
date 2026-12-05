@@ -1,0 +1,475 @@
+:root[data-lightmao-skin] {
+  &
+    :is(
+      .tool-center,
+      .page-scroll,
+      .game-studio,
+      .loading-screen,
+      .login-page,
+      .backend-setup,
+      .admin-topbar
+    ) {
+    background-color: var(--page-background);
+    color: var(--text);
+    scrollbar-color: var(--page-border) transparent;
+  }
+
+  & :is(.page-scroll, .tool-center, .modal) :is(.plugin-icon, .file-type-icon).blue {
+    --category-ink: #5486bd;
+  }
+
+  & :is(.page-scroll, .tool-center, .modal) :is(.plugin-icon, .file-type-icon).green {
+    --category-ink: #528871;
+  }
+
+  & :is(.page-scroll, .tool-center, .modal) :is(.plugin-icon, .file-type-icon).orange {
+    --category-ink: #aa7253;
+  }
+
+  &
+    :is(.page-scroll, .tool-center, .modal)
+    :is(.plugin-icon, .file-type-icon):is(.blue, .green, .orange) {
+    background-color: color-mix(in srgb, var(--category-ink) 17%, var(--page-surface));
+    color: color-mix(in srgb, var(--category-ink) 62%, var(--text));
+  }
+
+  &
+    :is(
+      .page-scroll,
+      .tool-center,
+      .modal,
+      .command-palette,
+      .login-page,
+      .backend-setup,
+      .admin-topbar
+    ) {
+    &
+      :is(
+        h1,
+        h2,
+        h3,
+        h4,
+        .skill-content h2,
+        .setting-row strong,
+        .file-name-cell,
+        .library-folders strong,
+        .admin-stats strong,
+        .modal > header h2
+      ) {
+      color: var(--text);
+    }
+
+    &
+      :is(
+        .page-heading p,
+        .form-hint,
+        .collection-footnote,
+        .skill-content p,
+        .skill-content small,
+        .setting-row p,
+        .settings-footer,
+        .studio-toolbar label,
+        .studio-empty,
+        .session-history-meta,
+        .session-history-preview,
+        .project-card p,
+        .project-card-meta,
+        .scheduler-status small,
+        .schedule-content p,
+        .schedule-content small,
+        .schedule-empty p,
+        .schedule-templates p,
+        .templates-heading,
+        .library-folders small,
+        .storage-meter small,
+        .admin-explanation,
+        .admin-token-summary,
+        .admin-records small,
+        .modal > header p,
+        label,
+        .label-hint
+      ) {
+      color: var(--muted);
+    }
+
+    & :is(.button.primary, .button.primary:hover:not(:disabled)) {
+      color: var(--page-on-accent);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    & .button.primary:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--accent) 85%, var(--text));
+    }
+
+    &
+      :is(
+        .button.secondary,
+        .searchbox,
+        .input,
+        textarea,
+        select,
+        input:not([type='checkbox'], [type='radio'], [type='file'], [type='range'], [type='color'])
+      ) {
+      background-color: var(--page-surface);
+      border-color: var(--page-border);
+      color: var(--text);
+    }
+
+    & .searchbox input {
+      background-color: transparent;
+    }
+
+    & :is(input, textarea)::placeholder {
+      color: var(--muted);
+    }
+
+    & :is(.text-button, .back-link) {
+      color: var(--accent);
+    }
+
+    & :is(.button.secondary, .icon-button):hover:not(:disabled) {
+      background-color: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    &
+      :is(
+        .icon-button,
+        .searchbox button,
+        .searchbox > svg,
+        .tabs > button,
+        .desktop-settings-nav button
+      ) {
+      color: var(--muted);
+    }
+
+    &
+      :is(
+        .tabs > button.selected,
+        .desktop-settings-nav button[aria-current],
+        .library-trash.selected
+      ) {
+      color: var(--accent);
+    }
+
+    & .tabs > button.selected::after {
+      background-color: var(--accent);
+    }
+
+    & .desktop-settings-nav button[aria-current] {
+      border-color: var(--accent);
+    }
+
+    & :is(button, a, input, select, textarea):focus-visible {
+      outline-color: var(--accent);
+    }
+
+    & .toggle {
+      background-color: var(--page-border);
+    }
+
+    & .toggle.on {
+      background-color: var(--accent);
+    }
+
+    & .toggle.on > span {
+      background-color: var(--page-on-accent);
+    }
+
+    &
+      :is(
+        .setting-icon,
+        .avatar,
+        .empty-icon,
+        .session-history-icon,
+        .project-card-icon,
+        .space-illustration,
+        .clock-orbit,
+        .engine-job-icon,
+        .account-icon,
+        .account-rank,
+        .mode-label,
+        .tabs > button > span,
+        .skill-content > div > span,
+        .plugin-icon.violet
+      ) {
+      background-color: var(--accent-soft);
+      border-color: var(--line);
+      color: var(--accent);
+    }
+
+    &
+      :is(
+        .catalog-plugin,
+        .mcp-connection,
+        .skills-list,
+        .schedule-row,
+        .schedule-templates button,
+        .studio-empty,
+        .table-wrap,
+        .session-history-row,
+        .project-card,
+        .space-summary,
+        .library-folders > div,
+        .upload-dropzone,
+        .account-card,
+        .account-stats > div,
+        .admin-stats,
+        .admin-records,
+        .admin-audit-list article,
+        .admin-detail > div,
+        .engine-connection,
+        .engine-run-form,
+        .engine-job-list article,
+        .media-job-card,
+        .asset-slot-panel,
+        .studio-game-card,
+        .skill-resource-preview,
+        .backend-setup > section,
+        .login-form
+      ) {
+      background-color: var(--page-surface);
+      border-color: var(--page-border);
+    }
+
+    &
+      :is(
+        .catalog-plugin,
+        .session-history-row,
+        .library-folders > div,
+        .schedule-templates button,
+        .studio-game-card
+      ):hover {
+      border-color: var(--accent);
+    }
+
+    &
+      :is(
+        .setting-note,
+        .account-hint,
+        .account-message,
+        .account-profile,
+        .library-transfer,
+        .library-bin-note,
+        .project-root-path,
+        .project-selected-directory,
+        .scheduler-status,
+        .skill-tip,
+        .mcp-permissions span,
+        .backend-probe,
+        .engine-plugin-note,
+        .engine-input-summary,
+        .code-editor,
+        .skill-instructions pre,
+        .skill-resource-preview pre,
+        .asset-code,
+        .project-code-preview,
+        .engine-log
+      ) {
+      background-color: var(--page-subtle);
+      border-color: var(--page-border);
+      color: var(--muted);
+    }
+
+    &
+      :is(
+        .setting-note p,
+        .project-path code,
+        .skill-tip p,
+        .scheduler-status > span,
+        .admin-request-id,
+        .library-location > button,
+        .upload-dropzone > span,
+        .engine-connection-heading p,
+        .engine-job-list p,
+        .engine-job-list small,
+        .account-card p
+      ) {
+      color: var(--muted);
+    }
+
+    & :is(.schedule-empty, .tools-page .empty) {
+      background: radial-gradient(ellipse at 50% 15%, var(--accent-soft), var(--page-surface) 58%);
+      border-color: var(--page-border);
+    }
+
+    &
+      :is(
+        .setting-note svg,
+        .skill-tip strong,
+        .scheduler-status strong,
+        .library-location .selected,
+        .schedule-templates button > svg,
+        .engine-grant > svg
+      ) {
+      color: var(--accent);
+    }
+
+    & :is(.table-wrap, .admin-records, .engine-phase-table) :is(th, td) {
+      border-color: var(--line);
+      color: var(--text);
+    }
+
+    & :is(.table-wrap, .admin-records, .engine-phase-table) th {
+      background-color: var(--page-subtle);
+      color: var(--muted);
+    }
+
+    & :is(.table-wrap, .admin-records, .engine-phase-table) :is(tr:hover td, tr:focus-within td) {
+      background-color: var(--accent-soft);
+    }
+  }
+
+  & .tool-center {
+    --tools-ink: var(--text);
+    --tools-muted: var(--muted);
+    --tools-accent: var(--accent);
+    --tools-line: var(--line);
+  }
+
+  & :is(.tool-tabs-line > button[aria-selected='true'], .tool-tabs-segment) {
+    border-color: var(--accent);
+  }
+
+  &
+    :is(
+      .tool-tabs-segment,
+      .catalog-filters button:hover,
+      .catalog-filters button[aria-pressed='true']
+    ) {
+    background-color: var(--accent-soft);
+  }
+
+  & .tool-tabs-segment > button[aria-selected='true'] {
+    background-color: var(--page-surface);
+  }
+
+  & .catalog-toolbar .searchbox:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  & :is(.page-scroll, .tool-center, .modal) .status:not(.green, .orange, .red) {
+    color: var(--muted);
+    background-color: var(--page-subtle);
+  }
+
+  & .mcp-section .plugin-icon {
+    color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+
+  &
+    :is(
+      .page-scroll .status.green,
+      .modal .status.green,
+      .billing-method,
+      .billing-payment-state svg
+    ) {
+    background-color: color-mix(in srgb, var(--green) 16%, var(--page-surface));
+    color: color-mix(in srgb, var(--green) 70%, var(--text));
+  }
+
+  & :is(.page-scroll, .modal) .status.orange {
+    background-color: color-mix(in srgb, #be8054 18%, var(--page-surface));
+    color: color-mix(in srgb, #a36739 64%, var(--text));
+  }
+
+  & :is(.page-scroll, .modal) .status.red {
+    background-color: color-mix(in srgb, #c25e5e 18%, var(--page-surface));
+    color: color-mix(in srgb, #b85454 61%, var(--text));
+  }
+
+  & .account-settings {
+    --account-ink: var(--text);
+    --account-copy: var(--muted);
+    --account-surface: var(--page-subtle);
+    --account-tint: var(--accent-soft);
+    --account-focus: var(--accent);
+    --account-chart-0: var(--page-subtle);
+    --account-chart-1: color-mix(in srgb, var(--accent) 22%, var(--page-surface));
+    --account-chart-2: color-mix(in srgb, var(--accent) 43%, var(--page-surface));
+    --account-chart-3: color-mix(in srgb, var(--accent) 67%, var(--page-surface));
+    --account-chart-4: var(--accent);
+  }
+
+  &
+    :is(
+      .billing-first-note,
+      .account-kicker,
+      .account-nav button[aria-pressed='true'],
+      .account-segments button[aria-pressed='true'],
+      .account-nav button:hover,
+      .account-segments button:hover
+    ) {
+    color: var(--accent);
+  }
+
+  &
+    :is(
+      .account-nav button[aria-pressed='true'],
+      .account-segments button[aria-pressed='true'],
+      .account-nav button:hover,
+      .account-segments button:hover
+    ) {
+    background-color: var(--page-surface);
+  }
+
+  & .billing-hero {
+    background: linear-gradient(110deg, var(--accent-soft), var(--page-surface) 80%);
+  }
+
+  & .billing-balances {
+    border-color: var(--line);
+  }
+
+  & .account-bars {
+    background: repeating-linear-gradient(to top, transparent 0 30px, var(--line) 30px 31px);
+  }
+
+  & :is(.account-heatmap button, .account-legend i)[data-tone='unknown'] {
+    background: repeating-linear-gradient(
+      135deg,
+      var(--page-subtle) 0 3px,
+      var(--page-border) 3px 4px
+    );
+  }
+
+  & :is(.account-card, .storage-meter) progress::-webkit-progress-bar {
+    background-color: var(--page-subtle);
+  }
+
+  & :is(.account-card, .storage-meter) progress::-webkit-progress-value {
+    background-color: var(--accent);
+  }
+
+  & .pet-preview-card {
+    border-color: var(--page-border);
+    background: radial-gradient(ellipse at center, var(--accent-soft), var(--page-surface) 72%);
+  }
+
+  & :is(.modal, .command-palette, .toast) {
+    background-color: var(--page-surface);
+    border-color: var(--page-border);
+    color: var(--text);
+  }
+
+  & :is(.command-palette-item.active, .command-palette-input kbd) {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  & :is(.command-palette-hint, .command-palette-group-title) {
+    color: var(--muted);
+  }
+
+  & .login-intro {
+    background: var(--page-subtle);
+  }
+
+  & :is(.login-intro p, .login-form > div > p, .login-note) {
+    color: var(--muted);
+  }
+}

@@ -8,12 +8,25 @@ import type {
 
 type Result<T> =
   { ok: true; value: T } | { ok: false; status: number; code?: string; error: string };
+export type DesktopSkin = 'default' | 'peach-light' | 'blue-pulse' | 'snow-garden';
+
 export interface DesktopRuntimeStatus {
   keepRunning: boolean;
   trayAvailable: boolean;
   agentOnline: boolean;
   ownsAgent: boolean;
   resumeAt?: string;
+}
+export interface DesktopPetPreferences {
+  enabled: boolean;
+  reactToActivity: boolean;
+  size: 'small' | 'medium' | 'large';
+  alwaysOnTop: boolean;
+  motion: 'heart' | 'petting' | 'rest';
+}
+type DesktopPetActivity = 'typing' | 'typing-fast' | 'typing-stop' | 'send' | 'working' | 'idle' | 'complete' | 'confirm' | 'file';
+export interface DesktopPetStatus extends DesktopPetPreferences {
+  motionStartedAt: number;
 }
 export interface BackendConnectionStatus {
   url: string;
@@ -54,6 +67,12 @@ declare global {
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
+      uiSkin?: () => Promise<DesktopSkin>;
+      setUiSkin?: (skin: DesktopSkin) => Promise<DesktopSkin>;
+      desktopPetStatus?: () => Promise<DesktopPetStatus>;
+      updateDesktopPet?: (change: Partial<DesktopPetPreferences>) => Promise<DesktopPetStatus>;
+      signalDesktopPet?: (activity: DesktopPetActivity) => void;
+      onDesktopPetChange?: (listener: (status: DesktopPetStatus) => void) => () => void;
       selectMcpFile: (input: {
         token: string;
         projectId: string;
@@ -82,6 +101,35 @@ export const hasDesktopBackground = () =>
 export const desktopRuntimeStatus = () => window.lightmaoDesktop!.runtimeStatus!();
 export const setDesktopBackground = (enabled: boolean) =>
   window.lightmaoDesktop!.setBackground!(enabled);
+export const hasDesktopSkin = () =>
+  typeof window.lightmaoDesktop?.uiSkin === 'function' &&
+  typeof window.lightmaoDesktop?.setUiSkin === 'function';
+export const desktopSkin = () => window.lightmaoDesktop!.uiSkin!();
+export function applyDesktopSkin(skin: DesktopSkin) {
+  if (skin === 'default') delete document.documentElement.dataset.lightmaoSkin;
+  else document.documentElement.dataset.lightmaoSkin = skin;
+}
+export async function setDesktopSkin(skin: DesktopSkin) {
+  const saved = await window.lightmaoDesktop!.setUiSkin!(skin);
+  applyDesktopSkin(saved);
+  return saved;
+}
+export const hasDesktopPet = () => typeof window.lightmaoDesktop?.desktopPetStatus === 'function';
+export const desktopPetStatus = () => window.lightmaoDesktop!.desktopPetStatus!();
+export const updateDesktopPet = (change: Partial<DesktopPetPreferences>) =>
+  window.lightmaoDesktop!.updateDesktopPet!(change);
+export const signalDesktopPet = (activity: DesktopPetActivity) => window.lightmaoDesktop?.signalDesktopPet?.(activity);
+
+const recentPetCues = new Set<string>();
+export function signalDesktopPetOnce(activity: 'complete' | 'confirm', id: string) {
+  const cue = `${activity}:${id}`;
+  if (recentPetCues.has(cue)) return;
+  recentPetCues.add(cue);
+  if (recentPetCues.size > 100) recentPetCues.delete(recentPetCues.values().next().value!);
+  signalDesktopPet(activity);
+}
+export const onDesktopPetChange = (listener: (status: DesktopPetStatus) => void) =>
+  window.lightmaoDesktop!.onDesktopPetChange!(listener);
 export const hasBackendSettings = () => typeof window.lightmaoDesktop?.backendStatus === 'function';
 async function backendResult<T>(work: Promise<Result<T>>) {
   const result = await work;

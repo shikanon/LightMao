@@ -21,8 +21,12 @@ import {
   hasDesktopBackground,
   type DesktopRuntimeStatus,
   hasBackendSettings,
+  hasDesktopPet,
+  hasDesktopSkin,
 } from '../desktop';
 import { BackendConnection } from './BackendConnection';
+import { DesktopPetSettings } from './DesktopPetSettings';
+import { DesktopSkinSettings } from './DesktopSkinSettings';
 import { ApiError, patch } from '../api';
 
 function AgentPermissions() {
@@ -165,9 +169,51 @@ function ClockState({ online }: { online: boolean }) {
 }
 export function Settings() {
   const w = useWorkspace();
+  const [section, setSection] = useState<'general' | 'pet' | 'skin'>('general');
+  const petAvailable = hasDesktopPet();
+  const skinAvailable = hasDesktopSkin();
+  const navigation = (petAvailable || skinAvailable) && (
+    <nav className="desktop-settings-nav" aria-label="设置分类">
+      <button
+        type="button"
+        aria-current={section === 'general' ? 'page' : undefined}
+        onClick={() => setSection('general')}
+      >
+        常规
+      </button>
+      {petAvailable && (
+        <button
+          type="button"
+          aria-current={section === 'pet' ? 'page' : undefined}
+          onClick={() => setSection('pet')}
+        >
+          桌面宠物
+        </button>
+      )}
+      {skinAvailable && (
+        <button
+          type="button"
+          aria-current={section === 'skin' ? 'page' : undefined}
+          onClick={() => setSection('skin')}
+        >
+          界面皮肤
+        </button>
+      )}
+    </nav>
+  );
+  if ((section === 'pet' && petAvailable) || (section === 'skin' && skinAvailable))
+    return (
+      <div className="page-scroll">
+        <div className="page-content settings-page">
+          {navigation}
+          {section === 'pet' ? <DesktopPetSettings /> : <DesktopSkinSettings />}
+        </div>
+      </div>
+    );
   return (
     <div className="page-scroll">
       <div className="page-content settings-page">
+        {navigation}
         <PageHeading
           title="你的工作台，你的方式。"
           description="查看套餐、用量、账号安全与本地运行环境。"

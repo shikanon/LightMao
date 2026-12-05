@@ -1,0 +1,317 @@
+:root[data-lightmao-skin='peach-light'] {
+  --accent: #95483e;
+  --accent-soft: #f6dfd2;
+  --text: #432d2b;
+  --muted: #75564b;
+  --line: #ebd4c5;
+  --sidebar: #fff3e9;
+  --skin-paper: #fffaf5;
+  --skin-surface: #fff6ee;
+  --skin-peach: #f9e9df;
+  --skin-border: #e4c4b2;
+  --skin-on-accent: #fffaf5;
+  --skin-hover: #813b32;
+  --skin-shadow: #7846301a;
+  --page-background: var(--skin-paper);
+  --page-surface: #fffdf9;
+  --page-subtle: var(--skin-peach);
+  --page-border: var(--skin-border);
+  --page-on-accent: var(--skin-on-accent);
+  color: var(--text);
+  background-color: var(--skin-surface);
+  accent-color: var(--accent);
+
+  & :is(.app-shell, .page-scroll, .loading-screen, .login-page) {
+    background-color: var(--skin-paper);
+  }
+
+  & :is(.titlebar, .mobile-toolbar) {
+    background-color: var(--skin-paper);
+    color: var(--muted);
+  }
+
+  & :is(.titlebar-icon-btn, .titlebar-brand, .titlebar-right, .titlebar-command-trigger) {
+    color: var(--muted);
+  }
+
+  & .titlebar-command-trigger {
+    background-color: var(--skin-surface);
+    border-color: var(--line);
+  }
+
+  & .titlebar-command-trigger kbd {
+    background-color: var(--skin-peach);
+  }
+
+  & .sidebar {
+    --rail-ink: var(--text);
+    --rail-secondary: var(--muted);
+    --rail-muted: var(--muted);
+    --rail-line: var(--line);
+    --rail-hover: var(--skin-peach);
+    --rail-accent: var(--accent);
+    --rail-selection: var(--accent-soft);
+    background: linear-gradient(180deg, #fff6ee, #fceee4);
+  }
+
+  & .sidebar-holder {
+    background-color: var(--sidebar);
+    border-color: var(--line);
+  }
+
+  &
+    :is(
+      .logo,
+      .sidebar .nav-item,
+      .sidebar .account,
+      .sidebar .nav-item.active,
+      .project-name,
+      .session-item,
+      .add-session,
+      .project-manage-link
+    ) {
+    color: var(--text);
+  }
+
+  &
+    :is(
+      .sidebar .nav-item.active,
+      .sidebar .sidebar-settings.active,
+      .session-row.selected,
+      .avatar,
+      .mode-label
+    ) {
+    color: var(--accent-hover);
+    background-color: var(--accent-soft);
+  }
+
+  &
+    :is(
+      .sidebar .nav-item,
+      .sidebar .account,
+      .session-row,
+      .icon-button,
+      .titlebar-icon-btn,
+      .titlebar-command-trigger
+    ):hover {
+    background-color: var(--skin-peach);
+    color: var(--accent-hover);
+  }
+
+  & :is(.sidebar-filter, .searchbox, .sidebar-popover, .workspace-more-menu) {
+    background-color: var(--skin-paper);
+    border-color: var(--skin-border);
+    color: var(--text);
+  }
+
+  & :is(.sidebar .new-chat, .button.primary) {
+    background-color: var(--accent);
+    border-color: var(--accent);
+    box-shadow: 0 2px 4px var(--skin-shadow);
+    color: var(--skin-on-accent);
+  }
+
+  & :is(.sidebar .new-chat, .button.primary):hover:not(:disabled) {
+    background-color: var(--skin-hover);
+    border-color: var(--skin-hover);
+    color: var(--skin-on-accent);
+  }
+
+  &
+    :is(
+      .sidebar-filter input,
+      .sidebar-account-text small,
+      .projects-caption,
+      .breadcrumb > span,
+      .breadcrumb > svg,
+      .composer-caption,
+      .preview-empty p,
+      .setting-row p
+    ) {
+    color: var(--muted);
+  }
+
+  &
+    :is(
+      .breadcrumb strong,
+      .page-heading h1,
+      .settings-section h2,
+      .setting-row strong,
+      .agent-heading strong,
+      .preview-empty h3
+    ) {
+    color: var(--text);
+  }
+
+  & :is(.desktop-settings-nav button[aria-current], .desktop-settings-nav button:hover) {
+    color: var(--accent);
+  }
+
+  & .desktop-settings-nav button[aria-current] {
+    border-color: var(--accent);
+  }
+
+  & .workbench {
+    --skin-wash: linear-gradient(90deg, #fff9f3eb 0%, #fff9f3c4 42%, #fff9f330 63%, #fff9f300 82%);
+    background-image: var(--skin-wash), url('./assets/themes/peach-light.png');
+    background-position:
+      center,
+      right center;
+    background-size: cover;
+  }
+
+  & .workbench[data-skin-view='conversation'] {
+    --skin-wash: linear-gradient(90deg, #fffaf5f5 0%, #fffaf5ed 52%, #fff4e6ae 100%);
+  }
+
+  & :is(.conversation, .composer-region) {
+    background-color: transparent;
+  }
+
+  & :is(.conversation-header, .preview-tabs) {
+    background-color: #fffaf5e8;
+  }
+
+  & .preview-panel {
+    background-color: #fff7edb5;
+  }
+
+  & .workbench[data-skin-view='welcome'] .preview-panel {
+    background-color: #fff7ed52;
+  }
+
+  & .workbench[data-skin-view='welcome'] .preview-panel:has(.preview-empty) {
+    background-color: #fff7ed20;
+  }
+
+  & :is(.preview-tabs > button:not(.icon-button), .workspace-more-button, .icon-button) {
+    color: var(--muted);
+  }
+
+  & :is(.preview-tabs > button.active, .workspace-more-button.active) {
+    color: var(--accent);
+  }
+
+  & :is(.preview-tabs > button.active, .workspace-more-button.active)::after {
+    background-color: var(--accent);
+  }
+
+  &
+    :is(
+      .welcome-mark,
+      .agent-avatar,
+      .document-link > span,
+      .numbered-ideas > div > span,
+      .project-card-icon
+    ) {
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  & .welcome h1 {
+    color: #53312e;
+  }
+
+  &
+    :is(
+      .welcome > p,
+      .suggestions > button > svg:last-child,
+      .document-link small,
+      .numbered-ideas p
+    ) {
+    color: var(--muted);
+  }
+
+  & .composer textarea::placeholder,
+  & .sidebar-filter input::placeholder {
+    color: var(--muted);
+  }
+
+  &
+    :is(
+      .suggestions > button,
+      .document-link,
+      .button.secondary,
+      .icon-button.outlined,
+      .project-card,
+      .engine-connection,
+      .engine-run-form,
+      .engine-job-list article,
+      .preview-document
+    ) {
+    border-color: var(--skin-border);
+    background-color: var(--skin-paper);
+    color: var(--text);
+  }
+
+  & .suggestions > button {
+    background-color: #fffbf6eb;
+  }
+
+  & .suggestions > button > svg:first-child {
+    color: var(--accent);
+  }
+
+  & :is(.suggestions > button, .document-link, .file-browser > button, .button.secondary):hover {
+    border-color: var(--accent);
+    background-color: var(--skin-peach);
+  }
+
+  & :is(.user-bubble, .setting-note, .project-root-path, .context-chips > button) {
+    background-color: var(--skin-peach);
+    border-color: var(--skin-border);
+    color: var(--text);
+  }
+
+  &
+    :is(
+      .assistant-body,
+      .assistant-body :is(h1, h2, h3, strong),
+      .numbered-ideas strong,
+      .document-link strong,
+      .composer textarea
+    ) {
+    color: var(--text);
+  }
+
+  & .composer {
+    border-color: var(--skin-border);
+    background-color: #fffbf6f5;
+    box-shadow: 0 3px 12px var(--skin-shadow);
+  }
+
+  & .composer:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px #95483e19;
+  }
+
+  & :is(.model-select, .workspace-chip) {
+    background-color: var(--skin-surface);
+    color: var(--muted);
+    border-color: var(--line);
+  }
+
+  & .model-select select {
+    color: var(--text);
+  }
+
+  & .send-button:hover:not(:disabled):not(.stop) {
+    background-color: var(--skin-hover);
+  }
+
+  & .send-button:disabled:not(.stop) {
+    background-color: #b9786d;
+  }
+
+  & .toggle.on {
+    background-color: var(--accent);
+  }
+
+  & :is(button, a):focus-visible {
+    outline-color: var(--accent);
+  }
+
+  & .sidebar button.new-chat:focus-visible {
+    outline-color: var(--accent-hover);
+  }
+}

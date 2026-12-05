@@ -18,6 +18,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { createDesktopServer } = require('./proxy.cjs');
   const { registerDesktopActions } = require('./actions.cjs');
   const { BackendSettings, backendURL, namespace, probeBackend } = require('./backend.cjs');
+  const { installApplicationMenu } = require('./menu.cjs');
+  const { createDesktopPet } = require('./desktop-pet.cjs');
+  const desktopSkins = new Set(['default', 'peach-light', 'blue-pulse', 'snow-garden']);
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
@@ -45,6 +48,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   let changingBackend = false;
   let win,
     tray,
+    desktopPet,
     server,
     origin,
     shutdown,
@@ -53,10 +57,13 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     resumeAt;
   const children = new Map();
   const settingsPath = join(app.getPath('userData'), 'desktop-settings.json');
-  let keepRunning = true;
+  let desktopSettings = {};
   try {
-    keepRunning = JSON.parse(readFileSync(settingsPath, 'utf8')).keepRunning !== false;
+    const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) desktopSettings = saved;
   } catch {}
+  const uiSkin = () => (desktopSkins.has(desktopSettings.skin) ? desktopSettings.skin : 'default');
+  let keepRunning = desktopSettings.keepRunning !== false;
   const dataDir =
     process.env.LIGHTMAO_DATA_DIR ||
     (scopedBackend
@@ -147,7 +154,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     child.on('exit', () => {
       if (children.get(name) === child) children.delete(name);
     });
-    for (let i = 0; i < 80; i++) {
+    const attempts = process.platform === 'win32' ? 240 : 80;
+    for (let i = 0; i < attempts; i++) {
       if (shuttingDown) throw new Error('桌面正在退出');
       if (await ready(url, name)) return;
       if (!children.has(name)) throw new Error(`${name} exited during startup`);
@@ -163,9 +171,47 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   }
   function updateMenu() {
     if (!tray) return;
+    const pet = desktopPet?.getPreferences();
+    function changePet(change) {
+      try {
+        desktopPet.update(change);
+      } catch (error) {
+        console.error(error.message);
+        updateMenu();
+      }
+    }
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: '打开 LightMao', click: openWindow },
+        { label: '打开轻喵', click: openWindow },
+        {
+          label: '显示桌面宠物',
+          type: 'checkbox',
+          checked: pet?.enabled ?? false,
+          click: (item) => changePet({ enabled: item.checked }),
+        },
+        {
+          label: '桌宠选项',
+          enabled: !!pet,
+          submenu: [
+            {
+              label: '大小',
+              submenu: [['small', '小'], ['medium', '中'], ['large', '大']].map(([size, label]) => ({
+                label,
+                type: 'radio',
+                checked: pet?.size === size,
+                click: () => changePet({ size }),
+              })),
+            },
+            {
+              label: '始终置顶', type: 'checkbox', checked: pet?.alwaysOnTop ?? true,
+              click: (item) => changePet({ alwaysOnTop: item.checked }),
+            },
+            {
+              label: '互动动作', type: 'checkbox', checked: pet?.reactToActivity ?? true,
+              click: (item) => changePet({ reactToActivity: item.checked }),
+            },
+          ],
+        },
         {
           label: '关闭窗口后继续运行',
           type: 'checkbox',
@@ -173,18 +219,23 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           click: (item) => setKeepRunning(item.checked),
         },
         { type: 'separator' },
-        { label: '退出 LightMao（停止本地任务）', click: () => app.quit() },
+        { label: '退出轻喵（停止本地任务）', click: () => app.quit() },
       ]),
     );
-    tray.setToolTip(`LightMao · ${keepRunning ? '关闭窗口后继续运行' : '关闭窗口后退出'}`);
+    tray.setToolTip(`轻喵 · ${keepRunning ? '关闭窗口后继续运行' : '关闭窗口后退出'}`);
+  }
+  function saveDesktopSettings(changes) {
+    const next = { ...desktopSettings, ...changes };
+    mkdirSync(app.getPath('userData'), { recursive: true, mode: 0o700 });
+    const temporary = settingsPath + '.tmp';
+    writeFileSync(temporary, JSON.stringify(next) + '\n', { mode: 0o600 });
+    renameSync(temporary, settingsPath);
+    desktopSettings = next;
   }
   function setKeepRunning(value) {
     if (typeof value !== 'boolean') throw new Error('Invalid background setting');
     if (value && !tray) throw new Error('系统托盘不可用，无法开启后台运行');
-    mkdirSync(app.getPath('userData'), { recursive: true, mode: 0o700 });
-    const temporary = settingsPath + '.tmp';
-    writeFileSync(temporary, JSON.stringify({ keepRunning: value }) + '\n', { mode: 0o600 });
-    renameSync(temporary, settingsPath);
+    saveDesktopSettings({ keepRunning: value });
     keepRunning = value;
     updateMenu();
   }
@@ -341,16 +392,19 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       if (quitAllowed) return;
       event.preventDefault();
       shuttingDown = true;
-      if (!shutdown)
+      if (!shutdown) {
+        desktopPet?.dispose();
         shutdown = drain().finally(() => {
           quitAllowed = true;
           app.quit();
         });
+      }
     });
     for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => app.quit());
     app
       .whenReady()
       .then(async () => {
+        installApplicationMenu();
         const env = { ...process.env, LIGHTMAO_DATA_DIR: dataDir };
         if (apiBase && !managedBackend && !storedBackend.url && !app.isPackaged)
           await ensureService('api', `${apiBase}/api/health`, env);
@@ -424,6 +478,47 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           setKeepRunning(value);
           return status();
         });
+        ipcMain.handle('lightmao:ui-skin', (event) => {
+          trusted(event);
+          return uiSkin();
+        });
+        ipcMain.handle('lightmao:set-ui-skin', (event, skin) => {
+          trusted(event);
+          if (!desktopSkins.has(skin)) throw new Error('界面皮肤无效');
+          saveDesktopSettings({ skin });
+          desktopPet?.applySkin();
+          return skin;
+        });
+        desktopPet = createDesktopPet({
+          profile: app.getPath('userData'),
+          openWorkbench: openWindow,
+          uiSkin,
+          onChange(preferences) {
+            if (tray) updateMenu();
+            if (!win.isDestroyed())
+              win.webContents.send('lightmao:desktop-pet-changed', preferences);
+          },
+        });
+        ipcMain.handle('lightmao:desktop-pet-status', (event) => {
+          trusted(event);
+          return desktopPet.getPreferences();
+        });
+        ipcMain.handle('lightmao:update-desktop-pet', (event, change) => {
+          trusted(event);
+          return desktopPet.update(change);
+        });
+        ipcMain.on('lightmao:desktop-pet-activity', (event, activity) => {
+          try {
+            trusted(event);
+          } catch {
+            return;
+          }
+          desktopPet.signal(activity);
+        });
+        win.webContents.on('did-start-loading', () => {
+          desktopPet.signal('typing-stop');
+          desktopPet.signal('idle');
+        });
         win.on('close', (event) => {
           if (quitAllowed) return;
           event.preventDefault();
@@ -445,6 +540,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         }
         powerMonitor.on('resume', resume);
         await win.loadURL(origin + '/');
+        if (!shuttingDown) desktopPet.start();
         console.log(`LightMao desktop ready: ${origin}`);
         const preferences = win.webContents.getLastWebPreferences();
         console.log(

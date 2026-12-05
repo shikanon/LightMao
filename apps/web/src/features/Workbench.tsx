@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
+import { signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   Cat,
   GitBranch,
@@ -220,6 +221,21 @@ export function Workbench() {
     moreTools = useRef<HTMLDivElement>(null),
     escapeSlash = useRef<() => void>(() => {}),
     planHandoff = useRef<Promise<void> | undefined>(undefined);
+  const typing = useRef({ first: 0, last: 0, signalled: 0 });
+  useEffect(() => () => signalDesktopPet('typing-stop'), []);
+
+  function noteTyping(event: Event) {
+    if (!(event instanceof InputEvent) || !['insertText', 'insertCompositionText', 'deleteContentBackward'].includes(event.inputType)) return;
+    const now = performance.now();
+    const previous = typing.current;
+    const gap = now - previous.last;
+    const first = gap > 550 || !previous.last ? now : previous.first;
+    typing.current = { ...previous, first, last: now };
+    if (now - first >= 320 && now - previous.signalled >= 220) {
+      signalDesktopPet(gap <= 150 ? 'typing-fast' : 'typing');
+      typing.current.signalled = now;
+    }
+  }
   const conversationScope = {
     backendId,
     ownerId: w.cloud.user.id,
@@ -368,6 +384,8 @@ export function Workbench() {
         if (e.type === 'text.started' || e.type === 'progress.message') setStreamText('');
         if (e.type === 'text.delta') setStreamText((old) => old + String(e.data.delta));
         if (e.type === 'run.finished') {
+          if (e.data.status === 'completed' && s.workMode !== 'plan' && s.workMode !== 'goal')
+            signalDesktopPetOnce('complete', e.runId);
           void w.refresh().catch(() => {});
         }
       },
@@ -380,7 +398,7 @@ export function Workbench() {
       }
     });
     return () => abort.abort();
-  }, [s?.activeRunId, w.refresh, w.notify]);
+  }, [s?.activeRunId, s?.workMode, w.refresh, w.notify]);
   useEffect(() => {
     if (!s?.activeRunId) return;
     const timer = setInterval(() => {
@@ -423,7 +441,7 @@ export function Workbench() {
     const clearSent = input.prepareSend();
     const clearModeIntent = slash.prepareSend();
     await w.perform(async () => {
-      await post<Run>(`/local/sessions/${s.id}/runs`, {
+      const run = await post<Run>(`/local/sessions/${s.id}/runs`, {
         prompt: text,
         mode,
         ...(explicitMode !== undefined
@@ -445,11 +463,20 @@ export function Workbench() {
             ? { goalOptions: automaticGameGoalOptions }
             : {}),
       });
+      signalDesktopPet('send');
+      if (run.status === 'completed' && run.workMode !== 'plan' && run.workMode !== 'goal')
+        signalDesktopPetOnce('complete', run.id);
       if (clear) {
         clearSent();
         clearModeIntent();
       }
       await w.refresh();
+      if (window.lightmaoDesktop?.signalDesktopPet && run.status === 'running' &&
+          run.workMode !== 'plan' && run.workMode !== 'goal') {
+        void api<Run>(`/local/runs/${encodeURIComponent(run.id)}`)
+          .then((final) => { if (final.status === 'completed') signalDesktopPetOnce('complete', run.id); })
+          .catch(() => {});
+      }
     });
     setBusy(false);
   };
@@ -584,7 +611,11 @@ export function Workbench() {
     );
   const isSample = s.messages.some((m) => m.sample);
   return (
-    <div className={`workbench ${preview ? 'with-preview' : ''}${canvasExpanded ? ' canvas-expanded' : ''}`} {...input.dropProps}>
+    <div
+      className={`workbench ${preview ? 'with-preview' : ''}${canvasExpanded ? ' canvas-expanded' : ''}`}
+      data-skin-view={s.messages.length > 0 || s.activeRunId ? 'conversation' : 'welcome'}
+      {...input.dropProps}
+    >
       <section className="conversation">
         <header className="conversation-header">
           <div className="breadcrumb">
@@ -1013,6 +1044,11 @@ export function Workbench() {
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
+                onInput={(event) => noteTyping(event.nativeEvent)}
+                onBlur={() => {
+                  typing.current = { first: 0, last: 0, signalled: 0 };
+                  signalDesktopPet('typing-stop');
+                }}
                 onKeyDown={(e) => {
                   if (slash.onKeyDown(e)) return;
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

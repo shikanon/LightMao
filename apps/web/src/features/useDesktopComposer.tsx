@@ -9,6 +9,7 @@ import {
   type ClipboardEvent,
 } from 'react';
 import { api, ApiError, currentAuthUser } from '../api';
+import { signalDesktopPet } from '../desktop';
 import type { Asset } from '../../../../packages/shared/types';
 import type { ReferenceMedia } from '../../../../packages/shared/perception';
 import {
@@ -392,6 +393,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       const rows = read(targetKey).attachments,
         remaining = MAX_ATTACHMENTS - rows.length;
       const candidates = Array.from(incoming);
+      let added = false;
       if (candidates.length > remaining) value.notify('一条消息最多添加8个附件；超出部分未添加。');
       for (const file of candidates.slice(0, remaining)) {
         const kind = mediaFile(file) ? 'reference' : 'asset';
@@ -407,6 +409,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
           continue;
         }
         const id = crypto.randomUUID();
+        added = true;
         files.set(id, file);
         if (imageFile(file)) previews.set(id, URL.createObjectURL(file));
         update(targetKey, (d) => ({
@@ -426,6 +429,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
         }));
         void upload(targetKey, targetScope, id);
       }
+      if (added) signalDesktopPet('file');
     },
     [upload, restoringKey],
   );

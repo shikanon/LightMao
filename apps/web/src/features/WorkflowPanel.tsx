@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import { ListChecks, Target, Pause, Play, PlugZap, ShieldCheck } from 'lucide-react';
 import { api, post, patch } from '../api';
 import { useWorkspace } from '../context';
+import { signalDesktopPetOnce } from '../desktop';
 import type { AgentPlan, WorkflowView } from '../../../../packages/shared/types';
 
 const goalLabels = {
@@ -78,6 +79,20 @@ export function WorkflowPanel({
   const goal = view?.goal,
     plan = view?.plan;
   const supervision = goal?.supervision;
+  const confirmation = view?.requests[0]?.id ??
+    (plan && !plan.approvedAt ? `plan:${plan.id}:${plan.revision}` : undefined) ??
+    (goal && supervision?.status === 'needs_user' ? `review:${goal.id}:${supervision.lastReview?.at ?? ''}` : undefined);
+  useEffect(() => {
+    if (confirmation) signalDesktopPetOnce('confirm', confirmation);
+  }, [confirmation]);
+
+  const lastGoal = useRef<typeof goal>(undefined);
+  useEffect(() => {
+    if (goal?.status === 'completed' && lastGoal.current?.id === goal.id && lastGoal.current.status !== 'completed')
+      signalDesktopPetOnce('complete', goal.id);
+    lastGoal.current = goal;
+  }, [goal]);
+
   if (!goal && !plan && !view?.requests.length && !error) return null;
   return (
     <div className="workflow-panel" aria-label="计划与目标">
