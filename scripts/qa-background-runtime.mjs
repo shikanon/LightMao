@@ -6,10 +6,12 @@ import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
+import { decodePng } from '../packages/shared/rgba-png.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
 // Browser plugin not available. Native Electron uses its isolated QA profile;
 // no installed Chrome profile, OS sleep, or login startup setting is changed.
@@ -32,6 +34,7 @@ const env = {
   LIGHTMAO_DATA_DIR: dir,
   AGENT_PORT: String(port),
   LIGHTMAO_QA_PROFILE: join(dir, 'profile'),
+  LIGHTMAO_USER_DATA_DIR: join(dir, 'profile'),
 };
 for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
@@ -39,7 +42,7 @@ delete env.ELECTRON_RUN_AS_NODE;
 let app,
   window,
   db,
-  agentBase = `http://127.0.0.1:${port}`,
+  agentBase,
   token,
   owner;
 const errors = [],
@@ -57,6 +60,20 @@ async function launch() {
     env,
     timeout: 30000,
   });
+  // A packaged Electron chooses a private port rather than the requested dev port.
+  const stdout = app.process().stdout;
+  assert(stdout);
+  const lines = createInterface({ input: stdout });
+  let listening;
+  lines.on('line', (line) => {
+    listening ??= /^LightMao Agent: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
+  });
+  try {
+    await until(() => listening, 'Owned Agent did not report its loopback address');
+    agentBase = listening;
+  } finally {
+    lines.close();
+  }
   window = await app.firstWindow();
   window.setDefaultTimeout(12000);
   window.on('pageerror', (e) => errors.push(e.message));
@@ -101,6 +118,10 @@ async function setting() {
   await window.getByRole('button', { name: '设置', exact: true }).click();
   await window.getByRole('heading', { name: '桌面后台运行' }).waitFor();
 }
+const appearance = () => window.getByRole('button', { name: '界面皮肤', exact: true }).click();
+const option = (name) => window.getByRole('radio', { name, exact: true });
+const activeSkin = 'html[data-lightmao-skin="blue-pulse"]';
+const moonlit = '[data-lightmao-workspace-background="moonlit-swordswoman"]';
 async function quitByWindow() {
   const closed = app.waitForEvent('close');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
@@ -122,6 +143,34 @@ try {
   assert(runtime.trayAvailable && runtime.keepRunning && runtime.ownsAgent && runtime.agentOnline);
   assert.equal(await window.evaluate(() => typeof window.require), 'undefined');
   record('Actual native tray, isolated renderer, owned Agent and background preference are ready');
+  const pet = await window.evaluate(() =>
+    window.lightmaoDesktop.updateDesktopPet({ size: 'large' }),
+  );
+  await appearance();
+  await option('跟随皮肤').and(window.locator(':checked')).waitFor();
+  await option('蓝脉冲').click();
+  await window.locator(activeSkin).waitFor();
+  await option('月下剑影').click();
+  await window.locator(activeSkin + moonlit).waitFor();
+  const image = await window.locator('.workspace-background-thumbnail').evaluate((img) => img.src);
+  const artwork = await window.request.get(image);
+  assert.equal(artwork.headers()['content-type'], 'image/png');
+  const { width, data } = decodePng(await artwork.body());
+  assert.equal(data[(100 * width + 100) * 4 + 3], 0);
+  assert(data[(223 * width + 1060) * 4 + 3] >= 240);
+  assert.deepEqual(await window.evaluate(() => window.lightmaoDesktop.desktopPetStatus()), pet);
+  await assert.rejects(
+    window.evaluate(() => window.lightmaoDesktop.setWorkspaceBackground('missing')),
+    /工作台背景无效/,
+  );
+  await window.getByRole('button', { name: /^新建会话/ }).click();
+  const messages = window.locator(`${activeSkin}${moonlit} .conversation > .messages`);
+  await messages.waitFor();
+  const background = await messages.evaluate((node) => getComputedStyle(node).backgroundImage);
+  assert.match(background, /linear-gradient.*moonlit-swordswoman/);
+  record(
+    'Moonlit art renders behind the conversation while Blue Pulse and pet preferences stay active',
+  );
   const project = (await request('/local/bootstrap')).projects[0];
   const task = await request('/local/schedules', {
     name: '后台项目检查',
@@ -232,6 +281,8 @@ try {
     await readFile(join(env.LIGHTMAO_QA_PROFILE, 'desktop-settings.json'), 'utf8'),
   );
   assert.equal(preferences.keepRunning, false);
+  assert.equal(preferences.workspaceBackground, 'moonlit-swordswoman');
+  assert.equal(preferences.skin, 'blue-pulse');
   await window.getByRole('heading', { name: '桌面后台运行' }).scrollIntoViewIfNeeded();
   await window.screenshot({
     path: join(artifacts, 'desktop-background-settings.jpg'),
@@ -248,6 +299,18 @@ try {
   );
   await launch();
   await setting();
+  await appearance();
+  await window.locator(activeSkin + moonlit).waitFor();
+  assert(await option('月下剑影').isChecked());
+  assert(await option('蓝脉冲').isChecked());
+  assert.equal(
+    await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
+    'large',
+  );
+  await option('跟随皮肤').click();
+  await window.locator(`${activeSkin}:not(${moonlit})`).waitFor();
+  assert(await option('蓝脉冲').isChecked());
+  await window.getByRole('button', { name: '常规', exact: true }).click();
   const restored = window.getByRole('switch', { name: '关闭窗口后继续运行', exact: true });
   assert.equal(await restored.getAttribute('aria-checked'), 'false');
   await restored.click();
@@ -274,7 +337,7 @@ try {
   assert.deepEqual(failures, []);
 } catch (error) {
   process.exitCode = 1;
-  console.error(error.stack);
+  console.error(error);
   await window?.screenshot({ path: join(artifacts, 'failure.jpg'), type: 'jpeg' }).catch(() => {});
 } finally {
   db?.close();

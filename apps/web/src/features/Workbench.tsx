@@ -589,7 +589,7 @@ export function Workbench() {
   );
   if (!s)
     return (
-      <div className="loading-screen">
+      <div className="loading-screen workbench-empty">
         {w.sessionLoading ? <Spinner /> : <Folder size={32} />}
         <h2>
           {w.sessionLoading
