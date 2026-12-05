@@ -62,6 +62,7 @@ import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './deskt
 import { useSlashComposer, SlashCommandMenu, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
 import { TracePanel } from './TracePanel';
+import { promptCacheLabel } from './prompt-cache-label';
 import {
   ExecutionTrace,
   SampleExecution,
@@ -1328,9 +1329,11 @@ export function Workbench() {
                                   ? '项目上下文已载入'
                                   : e.type === 'progress.message'
                                     ? '更新执行进度'
-                                    : e.type === 'text.started'
-                                      ? '整理本轮回复'
-                                      : `${labels[String(e.data.name)] || e.type} · ${e.type === 'tool.finished' ? '已返回' : '开始'}`}
+                                    : e.type === 'model.usage'
+                                      ? `模型缓存：${promptCacheLabel(e.data)}`
+                                      : e.type === 'text.started'
+                                        ? '整理本轮回复'
+                                        : `${labels[String(e.data.name)] || e.type} · ${e.type === 'tool.finished' ? '已返回' : '开始'}`}
                           </strong>
                           <small>{formatTime(e.at)}</small>
                         </div>

@@ -1,4 +1,4 @@
-import { KIMI_K3_1_PRO_MODEL_ID, modelProtocolProfile } from './model-protocol.ts';
+import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, modelProtocolProfile } from './model-protocol.ts';
 
 export const DEFAULT_AGENT_MODEL = 'deepseek-v4-1-flash-261017';
 export const DEFAULT_VISION_MODEL = 'doubao-seed-evolving';
@@ -6,8 +6,13 @@ export const MAX_CONFIGURED_OUTPUT = 1_024_000;
 /** Known physical vision models. Unknown/custom IDs do not inherit support
  * from a role label or from another model's routing configuration. */
 export function modelImageInput(modelId: string) {
-  return [DEFAULT_VISION_MODEL, KIMI_K3_1_PRO_MODEL_ID,
-    'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915'].includes(modelId);
+  return [
+    DEFAULT_VISION_MODEL,
+    KIMI_K3_1_PRO_MODEL_ID,
+    GLM_5_4_MODEL_ID,
+    'doubao-seed-2-1-pro-260915',
+    'doubao-seed-2-1-lite-260915',
+  ].includes(modelId);
 }
 /** Working policy, independent of a physical model's advertised capability. */
 export const WORKING_CONTEXT_CAP_TOKENS = 258_000;
@@ -36,6 +41,12 @@ const profiles: Record<string, { label: string; context: number; output: number;
       // answer-only default is 4k; neither default is the native answer ceiling.
       output: 32_768,
       limit: 1_024_000,
+    },
+    [GLM_5_4_MODEL_ID]: {
+      label: 'GLM 5.4',
+      context: 1_024_000,
+      output: 32_768,
+      limit: 128_000,
     },
     'doubao-seed-2-1-pro-260915': {
       label: 'Doubao Seed 2.1 Pro',

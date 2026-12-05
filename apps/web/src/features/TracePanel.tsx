@@ -3,6 +3,7 @@ import { api } from '../api';
 import { useMediaUrl } from './ArtifactViewer';
 import type { TraceHead, TraceEvent, TracePage } from '../../../../packages/shared/trace';
 import { TraceReview } from './TraceReview';
+import { promptCacheLabel } from './prompt-cache-label';
 import { useWorkspace } from '../context';
 
 type TraceTarget = { event: string; sequence: number };
@@ -287,6 +288,9 @@ function TraceRun({
                     {event.parentSpanId && ` ← ${event.parentSpanId.slice(0, 12)}`}
                   </p>
                   {event.summary && <p>{event.summary}</p>}
+                  {event.modelUsage && (
+                    <p className="form-hint">模型缓存：{promptCacheLabel(event.modelUsage)}</p>
+                  )}
                   {event.payloadRef && (
                     <Payload key={trace + ':' + event.id} trace={trace} event={event} />
                   )}

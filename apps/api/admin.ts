@@ -119,6 +119,7 @@ export class AdminService {
       at: value.at,
       totalTokens: value.totalTokens,
       promptTokens: value.promptTokens,
+      cachedPromptTokens: value.cachedPromptTokens,
       completionTokens: value.completionTokens,
       upstreamStatus: value.upstreamStatus,
       failureReason: value.failureReason,

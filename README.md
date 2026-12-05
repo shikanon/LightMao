@@ -30,6 +30,7 @@ pnpm desktop
 仅在 API 服务所在机器的 `.env` 填写方舟密钥，变量见 [.env.example](.env.example)。前端及本地 Agent 不接收服务端模型或 OSS 密钥。
 
 - 主 Agent 默认使用 `deepseek-v4-1-flash-261017`，最大输出配置为 128000。
+- 工作台可切换到 GLM 5.4（`glm-5-4-261123`）。请先在[火山方舟](https://ark.volcengine.com/region:cn-beijing/model/detail?name=glm-5-4)为服务端密钥所在的账号开启该模型服务。
 - 视觉理解使用 Seed-Evolving；System One、图片和视频分别路由到专用模型。
 - 首次启动由环境变量初始化路由，后续在管理页面修改；环境变量不会覆盖管理员已保存的配置。
 - 内置角色序列帧、透明大招和批量图标技能；输出 PNG 帧、图集、锚点清单及检查报告。生成成功不代表素材或游戏验收通过。

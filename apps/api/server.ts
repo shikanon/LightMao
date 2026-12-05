@@ -38,6 +38,7 @@ import { registerCapabilityModels } from './capability-models.ts';
 import { AgentModelSelectionService } from './agent-model-selection.ts';
 import { BillingService, registerBillingRoutes, type BillingOptions } from './billing.ts';
 import { accountUsage, prepareAccountUsage } from './account-usage.ts';
+import { chatUsage, ChatStreamUsage } from '../../packages/shared/chat-usage.ts';
 import { wechatNotifyPath } from './wechat-pay.ts';
 import type { PersonalSpace } from '../../packages/shared/account.ts';
 import { agentModelRoles } from '../../packages/shared/agent-model-routing.ts';
@@ -1280,7 +1281,7 @@ export async function createApi(options: ApiOptions) {
     };
     upstreamBody = modelProtocolPayload(cfg.modelId, upstreamBody, {
       // LightMao's host output policy bounds reasoning plus answer. Preserve
-      // that meaning for exact Kimi instead of relabelling it as answer-only.
+      // that meaning for models that use max_completion_tokens.
       combinedOutputTokens: Number(upstreamBody.max_tokens),
     });
     if (role)
@@ -1291,7 +1292,7 @@ export async function createApi(options: ApiOptions) {
         contextWindow: cfg.contextWindowTokens!,
         maxTokens: cfg.maxOutputTokens!,
       });
-    if (input.stream && billing.metered(user.id))
+    if (input.stream)
       upstreamBody.stream_options = {
         ...(typeof upstreamBody.stream_options === 'object' && upstreamBody.stream_options),
         include_usage: true,
@@ -1384,18 +1385,6 @@ export async function createApi(options: ApiOptions) {
       reply.header('X-Lightmao-Model-Role', 'agent:' + requestedRole);
       reply.header('X-Lightmao-Selection-Revision', String(selection.revision));
     }
-    const account = (value: unknown) => {
-      if (!value || typeof value !== 'object') return;
-      const input = value as Record<string, unknown>;
-      for (const [source, target] of [
-        ['total_tokens', 'totalTokens'],
-        ['prompt_tokens', 'promptTokens'],
-        ['completion_tokens', 'completionTokens'],
-      ] as const) {
-        const n = input[source];
-        if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) usage[target] = n;
-      }
-    };
     const failed = (reason: Usage['failureReason']) => {
       if (closing) {
         usage.status = 'interrupted';
@@ -1494,9 +1483,7 @@ export async function createApi(options: ApiOptions) {
         reply.type('text/event-stream').header('Cache-Control', 'no-cache');
         // Parse usage without buffering the response; only numeric accounting is retained.
         const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let pending = '',
-          complete = false;
+        const receipt = new ChatStreamUsage();
         async function* chunks() {
           try {
             while (true) {
@@ -1504,37 +1491,25 @@ export async function createApi(options: ApiOptions) {
               const chunk = await reader.read();
               clearTimeout(timer);
               if (chunk.done) break;
-              pending += decoder.decode(chunk.value, { stream: true });
-              if (pending.length > 512000)
-                throw new Error('Upstream event exceeded its accounting limit');
-              const lines = pending.split('\n');
-              pending = lines.pop() || '';
-              for (const line of lines) {
-                if (line.startsWith('data: ')) {
-                  if (line.slice(6).trim() === '[DONE]') complete = true;
-                  try {
-                    const d = JSON.parse(line.slice(6));
-                    account(d.usage);
-                  } catch {}
-                }
-              }
+              receipt.push(chunk.value);
               yield chunk.value;
-              if (complete) break;
+              if (receipt.done) break;
             }
-            if (!complete && !abort.signal.aborted)
+            if (!receipt.done && !abort.signal.aborted)
               throw new Error('Upstream stream ended before completion');
-            if (complete) usage.status = 'completed';
+            if (receipt.done) usage.status = 'completed';
             else failed('stream_incomplete');
           } catch (error) {
             // DONE is authoritative for model accounting, even if the SDK
             // closes its HTTP reader before the upstream socket reaches EOF.
-            if (complete) usage.status = 'completed';
+            if (receipt.done) usage.status = 'completed';
             else failed('stream_incomplete');
-            if (!complete) throw error;
+            if (!receipt.done) throw error;
           } finally {
             if (usage.status === 'running')
-              if (complete) usage.status = 'completed';
+              if (receipt.done) usage.status = 'completed';
               else failed('stream_incomplete');
+            Object.assign(usage, receipt.counts);
             finalize();
             abort.abort();
             await reader.cancel().catch(() => {});
@@ -1543,8 +1518,8 @@ export async function createApi(options: ApiOptions) {
         }
         return reply.send(Readable.from(chunks()));
       }
-      const result = (await response.json()) as { usage?: { total_tokens?: number } };
-      account(result.usage);
+      const result = (await response.json()) as { usage?: unknown };
+      Object.assign(usage, chatUsage(result.usage));
       usage.status = 'completed';
       return reply.send(result);
     } catch {

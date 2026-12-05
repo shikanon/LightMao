@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ChatStreamUsage, type PromptCacheUsage } from '../../packages/shared/chat-usage.ts';
 
 export const MODEL_HTTP_OBSERVATION_LIMITS = { bytes: 2048, timeoutMs: 200 } as const;
 type BodyProof = {
@@ -133,14 +134,17 @@ async function bodyProof(response: Response): Promise<BodyProof> {
 export function observeModelHttp(options: {
   fetch?: typeof globalThis.fetch;
   observe: (value: ModelHttpObservation) => void;
+  chatUsage?: { url: string; observe: (usage: PromptCacheUsage) => void };
 }): typeof globalThis.fetch {
   const transport = options.fetch || globalThis.fetch;
   let attempt = 0;
   return async (input, init) => {
     const number = ++attempt;
+    let inputUrl: string | undefined;
     let endpoint: ModelHttpObservation['endpoint'] = { route: 'unavailable' };
     try {
       const url = new URL(input instanceof Request ? input.url : String(input));
+      inputUrl = url.href;
       endpoint = {
         origin: url.origin,
         route: /\/chat\/completions\/?$/.test(url.pathname) ? 'chat_completions' : 'other',
@@ -229,6 +233,51 @@ export function observeModelHttp(options: {
         },
         body,
       });
+    }
+    const chat = options.chatUsage;
+    if (
+      chat &&
+      response.ok &&
+      response.body &&
+      !response.redirected &&
+      inputUrl === chat.url &&
+      response.url === chat.url &&
+      response.headers.get('content-type')?.split(';')[0].trim() === 'text/event-stream'
+    ) {
+      chat.observe({});
+      const receipt = new ChatStreamUsage();
+      let observing = true;
+      const body = response.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            // The SDK reads the original bytes at its own pace. A diagnostics
+            // failure must not change model output, cancellation, or retries.
+            if (observing) {
+              try {
+                receipt.push(chunk);
+                if (receipt.done) {
+                  const { promptTokens, cachedPromptTokens } = receipt.counts;
+                  chat.observe({
+                    ...(promptTokens !== undefined && { promptTokens }),
+                    ...(cachedPromptTokens !== undefined && { cachedPromptTokens }),
+                  });
+                  observing = false;
+                }
+              } catch {
+                observing = false;
+              }
+            }
+            controller.enqueue(chunk);
+          },
+        }),
+      );
+      const observed = new Response(body, response);
+      Object.defineProperties(observed, {
+        url: { value: response.url },
+        redirected: { value: response.redirected },
+        type: { value: response.type },
+      });
+      return observed;
     }
     return response;
   };

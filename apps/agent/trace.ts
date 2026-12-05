@@ -6,6 +6,7 @@ import {
   type Store,
 } from '../../packages/shared/store.ts';
 import type { TraceHead, TraceEvent, TracePage } from '../../packages/shared/trace.ts';
+import type { PromptCacheUsage } from '../../packages/shared/chat-usage.ts';
 import { observeModelHttp } from './model-http-observation.ts';
 import { finalModelRequestBudget, finalModelRequestPayload } from './model-request-budget.ts';
 import type { ModelTraceHooks } from './conversation-measurement.ts';
@@ -22,7 +23,10 @@ export class TraceService {
   private steps = new Map<string, string>();
   private tools = new Map<string, string>();
   private closed = false;
-  constructor(private store: Store) {
+  constructor(
+    private store: Store,
+    private onModelUsage?: (owner: string, run: string, span: string, data: PromptCacheUsage) => void,
+  ) {
     // Read-only query consumers cannot rewrite history. Derived heads remain mutable.
     store.db
       .exec(`CREATE TRIGGER IF NOT EXISTS immutable_trace_event_update BEFORE UPDATE ON records WHEN OLD.kind='trace-event' BEGIN SELECT RAISE(ABORT,'immutable trace event'); END;
@@ -293,7 +297,7 @@ export class TraceService {
   event(owner: string, id: string, type: string, data: Record<string, unknown>) {
     if (
       !this.store.get('trace-head', id, owner) ||
-      ['text.delta', 'text.started', 'run.started'].includes(type)
+      ['text.delta', 'text.started', 'run.started', 'model.usage'].includes(type)
     )
       return;
     const tool = String(data.toolCallId || ''),
@@ -345,10 +349,20 @@ export class TraceService {
         payload: { model: model.id, provider: model.provider, phase },
       });
       let transported = false;
+      let modelUsage: PromptCacheUsage | undefined;
       const stream = fn(model, context, {
         ...options,
         fetch: observeModelHttp({
           fetch: options?.fetch,
+          ...(model.provider.startsWith('lightmao:') &&
+            model.baseUrl && {
+              chatUsage: {
+                url: new URL(model.baseUrl.replace(/\/$/, '') + '/chat/completions').href,
+                observe: (usage) => {
+                  modelUsage = usage;
+                },
+              },
+            }),
           observe: (value) => {
             if (this.closed) return;
             if (value.phase === 'http_request') {
@@ -534,6 +548,7 @@ export class TraceService {
                   ? message.stopReason
                   : 'completed',
             durationMs: Date.now() - started,
+            ...(modelUsage && { modelUsage }),
             payload: {
               content: message.content.filter((c) => c.type !== 'thinking'),
               stopReason: message.stopReason,
@@ -541,6 +556,8 @@ export class TraceService {
               error: message.errorMessage,
             },
           });
+          if (modelUsage && this.head(owner, id).kind === 'run')
+            this.onModelUsage?.(owner, id, spanId, modelUsage);
         })
         .catch(() => {
           if (this.closed) return;

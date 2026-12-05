@@ -16,6 +16,7 @@ import { useWorkspace } from '../context';
 import { CapabilityModels } from './CapabilityModels';
 import { BillingCampaigns } from './BillingCampaigns';
 import { money, number, orderStatus } from './account-view';
+import { promptCacheLabel } from './prompt-cache-label';
 import type { AdminBillingOrder, BillingOrder } from '../../../../packages/shared/account';
 import { MAX_CONFIGURED_OUTPUT, modelDefaults } from '../../../../packages/shared/model-budget';
 import {
@@ -535,6 +536,9 @@ function UsageDetails({ id, onClose }: { id: string; onClose: () => void }) {
               ],
               ['上游 HTTP', data.upstreamStatus ?? '未记录'],
               ['输入 tokens', data.promptTokens ?? '上游未返回'],
+              ...((data.capability || 'chat') === 'chat'
+                ? [['模型缓存', promptCacheLabel(data)]]
+                : []),
               ['输出 tokens', data.completionTokens ?? '上游未返回'],
               ['总 tokens', data.totalTokens ?? '上游未返回'],
               ['音频 tokens', data.audioTokens ?? '上游未返回'],

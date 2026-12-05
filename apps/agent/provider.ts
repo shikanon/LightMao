@@ -51,9 +51,9 @@ export function gatewayModel(
       ? {}
       : { headers: { 'X-Lightmao-Expected-Model-Revision': String(revision) } }),
     baseUrl: `${apiUrl}/api/v1`,
-    reasoning: modelId.startsWith('deepseek-') || !!modelProtocolProfile(modelId)?.reasoning,
+    reasoning: modelId.startsWith('deepseek-') || !!protocol?.reasoning,
     // Pi clamps undeclared extended levels to high before payload adaptation.
-    // Exact Kimi supports max; declare it so an explicit/default max survives.
+    // Exact Ark profiles support max; declare it so that setting survives.
     ...(protocol ? { thinkingLevelMap: { xhigh: 'max', max: 'max' } } : {}),
     input: modelImageInput(modelId) ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

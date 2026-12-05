@@ -489,7 +489,15 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
       requestedUsage = input.stream_options?.include_usage === true;
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.end(
-        `data: ${JSON.stringify({ choices: [], usage: { total_tokens: total } })}\n\ndata: [DONE]\n\n`,
+        `data: ${JSON.stringify({
+          choices: [],
+          usage: {
+            prompt_tokens: 80,
+            completion_tokens: 10,
+            total_tokens: total,
+            prompt_tokens_details: { cached_tokens: 64 },
+          },
+        })}\n\ndata: [DONE]\n\n`,
       );
     } else {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -541,6 +549,10 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
     assert.deepEqual([account.current.remaining, account.rechargeTokens], [plan, credit]);
   }
   assert(requestedUsage);
+  assert.equal(
+    f.store.list<Usage>('usage').find((u) => u.totalTokens === 90)?.cachedPromptTokens,
+    64,
+  );
   const blocked = await chat(false);
   assert.equal(blocked.statusCode, 402, blocked.body);
   assert.equal(blocked.json().code, 'TOKEN_QUOTA_EXHAUSTED');
@@ -548,4 +560,58 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
   assert.equal((await f.overview(f.other)).remainingTokens, 100);
   const receipt = (await f.call('/api/account/usage', f.member.token)).json<AccountUsage>();
   assert.deepEqual([receipt.totalTokens, receipt.requests, receipt.measured], [1150, 4, 3]);
+});
+
+test('unmetered chat preserves explicit cache misses and omits absent or invalid cache counts', async (t) => {
+  const samples = [0, undefined, 85, 101, '80'];
+  const upstream = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    const usage = {
+      prompt_tokens: 100,
+      completion_tokens: 5,
+      total_tokens: 105,
+      prompt_tokens_details: { cached_tokens: samples.shift() },
+    };
+    if (input.stream) {
+      if (input.stream_options?.include_usage !== true) {
+        res.writeHead(400).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const json = JSON.stringify(usage);
+      res.write(`data: {"choices":[],"usage":${json.slice(0, 32)}`);
+      res.end(`${json.slice(32)}}\r\n\r\ndata: [DONE]\r\n\r\n`);
+    } else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ usage }));
+  });
+  await new Promise<void>((done) => upstream.listen(0, '127.0.0.1', done));
+  t.after(() => new Promise<void>((done) => upstream.close(() => done())));
+  const address = upstream.address();
+  assert(address && typeof address !== 'string');
+  const f = await fixture(t, { arkKey: 'fixture-chat', arkBase: `http://127.0.0.1:${address.port}` });
+
+  for (const [stream, expected] of [
+    [true, 0],
+    [true, undefined],
+    [false, 85],
+    [false, undefined],
+    [false, undefined],
+  ] as const) {
+    const response = await f.call('/api/v1/chat/completions', f.member.token, {
+      model: 'doubao',
+      messages: [{ role: 'user', content: 'Fixture' }],
+      stream,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const id = response.headers['x-request-id'];
+    const detail = await f.call(`/api/admin/usage/${id}`, f.admin.token);
+    assert.equal(detail.statusCode, 200, detail.body);
+    const receipt = detail.json<Usage>();
+    assert.deepEqual(
+      [receipt.promptTokens, receipt.cachedPromptTokens, receipt.totalTokens],
+      [100, expected, 105],
+    );
+    assert.equal(Object.hasOwn(receipt, 'cachedPromptTokens'), expected !== undefined);
+  }
 });

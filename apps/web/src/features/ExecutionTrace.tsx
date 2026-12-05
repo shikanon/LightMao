@@ -3,6 +3,7 @@ import { ChevronRight, Check, X, Clock3, FileText } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { api } from '../api';
 import { Spinner } from '../components/UI';
+import { promptCacheLabel } from './prompt-cache-label';
 const HistoryMemory = lazy(() =>
   import('./HistoryMemory').then((module) => ({ default: module.HistoryMemory })),
 );
@@ -147,7 +148,9 @@ export function ExecutionTrace({
             <>
               {events
                 .filter((e) =>
-                  ['context.loaded', 'progress.message', 'tool.started'].includes(e.type),
+                  ['context.loaded', 'progress.message', 'tool.started', 'model.usage'].includes(
+                    e.type,
+                  ),
                 )
                 .map((e) => {
                   if (e.type === 'progress.message')
@@ -163,6 +166,12 @@ export function ExecutionTrace({
                         {(e.data.skills as string[] | undefined)?.length
                           ? ` · ${(e.data.skills as string[]).join('、')}`
                           : ''}
+                      </p>
+                    );
+                  if (e.type === 'model.usage')
+                    return (
+                      <p key={e.id} className="trace-context">
+                        模型缓存：{promptCacheLabel(e.data)}
                       </p>
                     );
                   const end = events.find(

@@ -1,3 +1,5 @@
+import type { PromptCacheUsage } from './chat-usage.ts';
+
 export interface TraceHead {
   id: string;
   ownerId: string;
@@ -26,6 +28,8 @@ export interface TraceEvent {
   status?: string;
   summary?: string;
   durationMs?: number;
+  /** Numeric receipt from the model stream, separate from the SDK defaults. */
+  modelUsage?: PromptCacheUsage;
   payloadRef?: string;
   payloadSha256?: string;
   toolDetailRef?: string;

@@ -5,6 +5,7 @@ import type { Model } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { Type } from 'typebox';
 import {
+  GLM_5_4_MODEL_ID as glm,
   KIMI_K3_1_PRO_MODEL_ID as kimi,
   ModelProtocolError,
   canReplayModelReasoning,
@@ -61,6 +62,29 @@ test('Kimi maps host minimum effort to low without claiming thinking can be disa
   assert.equal(kimiReasoningEffort(undefined), undefined);
   for (const invalid of [null, 0, true, 'ultra', 'disabled', 'LOW'])
     assert.throws(() => kimiReasoningEffort(invalid), ModelProtocolError);
+});
+
+test('GLM keeps native thinking on and preserves the host tool choice at low effort', () => {
+  const choice = { type: 'function', function: { name: 'update_plan' } };
+  const payload = {
+    max_completion_tokens: 8192,
+    thinking: { type: 'disabled' },
+    tool_choice: choice,
+  };
+  const low = modelProtocolPayload(glm, { ...payload, reasoning_effort: 'none' });
+  assert.equal(low.reasoning_effort, 'low');
+  assert(!Object.hasOwn(low, 'thinking'));
+  assert.equal(low.tool_choice, choice);
+  assert.equal(low.max_completion_tokens, 8192);
+  assert.equal(
+    modelProtocolPayload(glm, { ...payload, reasoning_effort: 'medium' }).reasoning_effort,
+    'high',
+  );
+  assert(!Object.hasOwn(modelProtocolPayload(glm, payload), 'reasoning_effort'));
+  assert.throws(
+    () => modelProtocolPayload(glm, { ...payload, max_completion_tokens: 128001 }),
+    ModelProtocolError,
+  );
 });
 
 test('host planning/disposition payload uses a declared combined budget and keeps original data', () => {
@@ -179,6 +203,9 @@ test('reasoning replay eligibility and physical identity remain distinct strict 
   const identity = { provider: 'lightmao:' + kimi, api: 'openai-completions', model: 'doubao' };
   assert(preservesLightmaoReasoning(identity.provider));
   assert(preservesLightmaoReasoning('lightmao:' + deepseek));
+  const glmIdentity = { ...identity, provider: 'lightmao:' + glm };
+  assert(canReplayModelReasoning(glmIdentity, { ...glmIdentity }));
+  assert(!canReplayModelReasoning(glmIdentity, identity));
   for (const provider of [
     'lightmao:' + seed,
     'moonshot',

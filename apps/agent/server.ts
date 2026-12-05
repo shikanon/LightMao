@@ -801,7 +801,9 @@ export async function createLocalAgent(options: AgentOptions) {
         fail(403, '此操作需要通过桌面端文件夹选择器授权', 'DESKTOP_AUTH_REQUIRED');
     }
     const toolArchive = new ToolContextArchive(store);
-    const traces = new TraceService(store);
+    const traces = new TraceService(store, (owner, run, spanId, usage) =>
+      emit(run, owner, 'model.usage', { spanId, ...usage }),
+    );
     installProviderOutputRecoveryIndex(store);
     const traceReviews = new TraceReviewService(store, traces);
     const attachmentService = new ConversationAttachmentService({

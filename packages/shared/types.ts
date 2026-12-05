@@ -1064,6 +1064,8 @@ export interface Usage {
   totalTokens?: number;
   at: string;
   promptTokens?: number;
+  /** A provider-reported subset of promptTokens; absent if unknown. */
+  cachedPromptTokens?: number;
   completionTokens?: number;
   reasoningEffort?: import('./account.ts').ReasoningEffort;
   upstreamStatus?: number;

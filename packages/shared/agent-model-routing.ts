@@ -6,13 +6,14 @@ import {
   workingContextWindow,
   workingOutputTokenBudget,
 } from './model-budget.ts';
-import { KIMI_K3_1_PRO_MODEL_ID } from './model-protocol.ts';
+import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID } from './model-protocol.ts';
 
 export const agentModelRoles = ['main', 'coding', 'art', 'review'] as const;
 export const selectableAgentModelIds = [
   DEFAULT_AGENT_MODEL,
   KIMI_K3_1_PRO_MODEL_ID,
   DEFAULT_VISION_MODEL,
+  GLM_5_4_MODEL_ID,
 ] as const;
 /** An explicit, inspectable policy, not a claim that the combination is optimal. */
 export const smartAgentModels: Record<AgentModelRole, string> = {
