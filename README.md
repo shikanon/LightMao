@@ -4,6 +4,8 @@
 
 支持项目与会话、恢复与分叉、Plan / Goal、Sub-Agent、插件与技能、资料空间、定时任务和 Trace。可调用方舟图片、视频、视觉理解及 System One 模型，制作游戏素材并验证浏览器与 Godot 游戏。
 
+参与开发请参阅 [贡献指南](CONTRIBUTING.md)；改动通过 PR 合并到 `main`。
+
 ## 本地运行
 
 需要 Node.js 24+、pnpm 11。首次安装会下载 Electron 运行时。
