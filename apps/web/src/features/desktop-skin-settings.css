@@ -1,0 +1,75 @@
+.skin-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  max-width: 848px;
+  gap: 16px;
+}
+
+.skin-option {
+  display: grid;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--skin-paper, #fff);
+  cursor: pointer;
+}
+
+.skin-option:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.skin-thumbnail {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #f7f8fb;
+}
+
+.skin-thumbnail-composite {
+  object-fit: contain;
+  object-position: 78% center;
+  background-color: #0a1524;
+  background-position: right center;
+  background-size: cover;
+}
+
+.skin-thumbnail-default {
+  display: grid;
+  grid-template-columns: 24% 1fr;
+  padding: 9% 13%;
+  gap: 1px;
+  background: #eeeff5;
+}
+
+.skin-thumbnail-default > span {
+  border-radius: 0 5px 5px 0;
+  background: #fff;
+}
+
+.skin-thumbnail-default > span:first-child {
+  border-radius: 5px 0 0 5px;
+  background: #f7f8fb;
+}
+
+.skin-thumbnail-default > span:last-child {
+  background:
+    linear-gradient(#e5e3f8, #e5e3f8) 50% 37% / 16% 18% no-repeat,
+    linear-gradient(#f0eef7, #f0eef7) 50% 66% / 42% 5% no-repeat,
+    #fff;
+}
+
+.skin-option-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.skin-option-name > input {
+  margin: 0;
+  accent-color: var(--accent);
+}

@@ -1,0 +1,273 @@
+/* The local Qingmiao sequences contain ten transparent frames in a 5 × 2 atlas. */
+.pet-sprite {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  background-repeat: no-repeat;
+  background-size: 500% 200%;
+  animation: pet-frames var(--pet-duration) steps(1, end) infinite;
+  animation-delay: var(--pet-frame-delay, 0ms);
+}
+
+.pet-sprite[data-motion='heart'] {
+  --pet-duration: 2.4s;
+  background-image: url('./heart.webp');
+}
+
+.pet-sprite[data-motion='petting'] {
+  --pet-duration: 2.16s;
+  background-image: url('./petting.webp');
+}
+
+.pet-sprite[data-motion='rest'] {
+  --pet-duration: 2.58s;
+  background-image: url('./rest.webp');
+}
+
+.pet-sprite-once {
+  animation-iteration-count: 1;
+}
+
+.pet-sprite[data-action] {
+  position: relative;
+  overflow: hidden;
+  background-image: none;
+  animation: none;
+}
+
+.pet-sprite[data-action]::after {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--action-width);
+  aspect-ratio: var(--action-aspect);
+  transform: translate(-50%, -50%);
+  background-image: var(--action-art);
+  background-repeat: no-repeat;
+  background-size: var(--action-atlas-size);
+  background-position: 0 var(--action-row, 0%);
+  animation: var(--action-keyframes) var(--action-duration) steps(1, end)
+    var(--action-repeat, infinite);
+  content: '';
+}
+
+.pet-sprite:is(
+  [data-action='typing'],
+  [data-action='send'],
+  [data-action='working'],
+  [data-action='complete']
+) {
+  --action-width: 79%;
+  --action-aspect: 3 / 5;
+  --action-atlas-size: 500% 200%;
+  --action-keyframes: pet-five-frames;
+}
+
+.pet-sprite:is([data-action='typing'], [data-action='send']) {
+  --action-art: url('./keyboard.png');
+}
+
+.pet-sprite:is([data-action='working'], [data-action='complete']) {
+  --action-art: url('./notebook.png');
+  --action-width: 84%;
+}
+
+.pet-sprite[data-action='typing'] {
+  --action-duration: var(--pet-typing-duration, 740ms);
+}
+.pet-sprite[data-action='working'] {
+  --action-duration: 2250ms;
+}
+.pet-sprite[data-action='send'] {
+  --action-row: 100%;
+  --action-duration: 820ms;
+}
+.pet-sprite[data-action='complete'] {
+  --action-row: 100%;
+  --action-duration: 1480ms;
+}
+
+.pet-sprite:is([data-action='confirm'], [data-action='file'], [data-action='land']) {
+  --action-art: url('./reactions.png');
+  --action-width: 97%;
+  --action-aspect: 9 / 8;
+  --action-atlas-size: 400% 300%;
+  --action-keyframes: pet-four-frames;
+}
+
+.pet-sprite[data-action='confirm'] {
+  --action-duration: 1620ms;
+}
+.pet-sprite[data-action='file'] {
+  --action-row: 50%;
+  --action-duration: 1260ms;
+}
+.pet-sprite[data-action='land'] {
+  --action-row: 100%;
+  --action-duration: 580ms;
+}
+.pet-sprite[data-action-once] {
+  --action-repeat: 1;
+}
+
+.pet-sprite:is(
+  [data-action='breathe'],
+  [data-action='blink'],
+  [data-action='stretch'],
+  [data-action='wave'],
+  [data-action='doze'],
+  [data-action='sleep'],
+  [data-action='wake']
+) {
+  --action-art: url('./life.png');
+  --action-width: 100%;
+  --action-aspect: 1;
+  --action-atlas-size: 400% 400%;
+  --action-keyframes: pet-four-frames;
+}
+
+.pet-sprite[data-action='breathe']::after {
+  transform-origin: 50% 87%;
+  animation: pet-breathe 3.6s ease-in-out infinite;
+}
+
+.pet-sprite[data-action='blink'] {
+  --action-duration: 430ms;
+}
+.pet-sprite[data-action='stretch'] {
+  --action-row: 33.3333%;
+  --action-duration: 1450ms;
+}
+.pet-sprite[data-action='wave'] {
+  --action-row: 66.6667%;
+  --action-duration: 1280ms;
+}
+.pet-sprite:is([data-action='doze'], [data-action='sleep'], [data-action='wake']) {
+  --action-row: 100%;
+  --action-duration: 1450ms;
+}
+.pet-sprite[data-action='doze']::after {
+  animation-direction: reverse;
+}
+.pet-sprite[data-action='sleep']::after {
+  animation: none;
+}
+
+.pet-sprite[data-action='gaze'] {
+  --action-art: url('./gaze.png');
+  --action-width: 81%;
+  --action-aspect: 3 / 5;
+  --action-atlas-size: 500% 200%;
+}
+
+.pet-sprite[data-gaze='left'] {
+  --gaze-column: 25%;
+}
+.pet-sprite[data-gaze='right'] {
+  --gaze-column: 50%;
+}
+.pet-sprite[data-gaze='up'] {
+  --gaze-column: 75%;
+}
+.pet-sprite[data-gaze='down'] {
+  --gaze-column: 100%;
+}
+.pet-sprite[data-action='gaze']::after {
+  background-position: var(--gaze-column, 0%) 100%;
+  animation: pet-gaze 125ms steps(1, end) 1;
+}
+
+@keyframes pet-breathe {
+  0%,
+  100% {
+    transform: translate(-50%, -50%);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.008, 1.018);
+  }
+}
+
+@keyframes pet-gaze {
+  from {
+    background-position: var(--gaze-column, 0%) 0;
+  }
+  to {
+    background-position: var(--gaze-column, 0%) 100%;
+  }
+}
+
+@keyframes pet-five-frames {
+  0% {
+    background-position: 0 var(--action-row, 0%);
+  }
+  20% {
+    background-position: 25% var(--action-row, 0%);
+  }
+  40% {
+    background-position: 50% var(--action-row, 0%);
+  }
+  60% {
+    background-position: 75% var(--action-row, 0%);
+  }
+  80%,
+  100% {
+    background-position: 100% var(--action-row, 0%);
+  }
+}
+
+@keyframes pet-four-frames {
+  0% {
+    background-position: 0 var(--action-row, 0%);
+  }
+  25% {
+    background-position: 33.3333% var(--action-row, 0%);
+  }
+  50% {
+    background-position: 66.6667% var(--action-row, 0%);
+  }
+  75%,
+  100% {
+    background-position: 100% var(--action-row, 0%);
+  }
+}
+
+@keyframes pet-frames {
+  0%,
+  100% {
+    background-position: 0 0;
+  }
+  17% {
+    background-position: 25% 0;
+  }
+  24% {
+    background-position: 50% 0;
+  }
+  31% {
+    background-position: 75% 0;
+  }
+  42% {
+    background-position: 100% 0;
+  }
+  51% {
+    background-position: 0 100%;
+  }
+  64% {
+    background-position: 25% 100%;
+  }
+  72% {
+    background-position: 50% 100%;
+  }
+  80% {
+    background-position: 75% 100%;
+  }
+  88% {
+    background-position: 100% 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-sprite,
+  .pet-sprite[data-action]::after {
+    animation: none;
+  }
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'"
+    />
+    <title>轻喵桌面宠物</title>
+    <link rel="stylesheet" href="sprite.css" />
+    <link rel="stylesheet" href="window.css" />
+    <link rel="preload" as="image" href="life.png" />
+    <script src="window.js" defer></script>
+  </head>
+  <body>
+    <button type="button" class="character" aria-label="摸摸轻喵">
+      <span class="pet-sprite" data-action="breathe"></span>
+    </button>
+    <div class="pet-toolbar">
+      <span class="grip" title="拖动轻喵" aria-hidden="true">⠿</span>
+      <button type="button" id="open">工作台</button>
+      <button type="button" id="hide" title="隐藏宠物" aria-label="隐藏宠物">×</button>
+    </div>
+  </body>
+</html>

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { signalDesktopPet } from '../desktop';
 import {
   Upload,
   Cloud,
@@ -100,6 +101,7 @@ export function AssetLibrary() {
       w.notify('单个文件不能超过 20 MB');
       return;
     }
+    signalDesktopPet('file');
     setBusy(true);
     await w.perform(async () => {
       const body = new FormData();

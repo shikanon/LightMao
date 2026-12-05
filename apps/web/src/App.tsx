@@ -27,7 +27,7 @@ import { isToolPage } from './features/toolNavigation';
 import { Settings } from './features/Settings';
 import { Projects } from './features/Projects';
 import { Sessions } from './features/Sessions';
-import { hasBackendSettings, desktopBackendStatus, type BackendConnectionStatus } from './desktop';
+import { hasBackendSettings, desktopBackendStatus, signalDesktopPet, signalDesktopPetOnce, type BackendConnectionStatus } from './desktop';
 import { BackendConnection } from './features/BackendConnection';
 const Admin = lazy(() => import('./features/Admin'));
 let initialLogin: Promise<void> | undefined;
@@ -258,6 +258,31 @@ function WorkspaceApp() {
       setSessionLoading(false);
     }
   }, [adminOnly, select, acceptSession]);
+
+  const observedPetRuns = useRef<typeof local>(undefined);
+  useEffect(() => {
+    const previous = observedPetRuns.current;
+    observedPetRuns.current = local;
+    const sessions = local?.sessions ?? [];
+    const oldSessions = new Map(previous?.sessions.map((session) => [session.id, session]));
+    for (const session of sessions) {
+      const old = oldSessions.get(session.id);
+      if (old?.activeRunId && !session.activeRunId && session.status === 'completed' &&
+          session.workMode !== 'plan' && session.workMode !== 'goal') signalDesktopPetOnce('complete', old.activeRunId);
+    }
+    const working = sessions.some((session) => !!session.activeRunId);
+    if (working !== !!previous?.sessions.some((session) => !!session.activeRunId))
+      signalDesktopPet(working ? 'working' : 'idle');
+  }, [local]);
+
+  const watchingOtherRun = !!local?.sessions.some((session) =>
+    session.activeRunId && (page !== 'workspace' || session.id !== activeSessionId));
+  useEffect(() => {
+    if (!window.lightmaoDesktop?.signalDesktopPet || !watchingOtherRun) return;
+    const timer = setInterval(() => void refresh().catch(() => {}), 3500);
+    return () => clearInterval(timer);
+  }, [watchingOtherRun, refresh]);
+
   useEffect(() => {
     if (adminOnly || !activeSessionId || !cloud || selection.current.owner !== cloud.user.id) {
       setSessionLoading(false);
