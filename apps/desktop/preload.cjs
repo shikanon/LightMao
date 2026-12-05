@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld(
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
     uiSkin: () => ipcRenderer.invoke('lightmao:ui-skin'),
     setUiSkin: (skin) => ipcRenderer.invoke('lightmao:set-ui-skin', skin),
+    workspaceBackground: () => ipcRenderer.invoke('lightmao:workspace-background'),
+    setWorkspaceBackground: (value) => ipcRenderer.invoke('lightmao:set-workspace-background', value),
     desktopPetStatus: () => ipcRenderer.invoke('lightmao:desktop-pet-status'),
     updateDesktopPet: (change) => ipcRenderer.invoke('lightmao:update-desktop-pet', change),
     signalDesktopPet: (activity) => ipcRenderer.send('lightmao:desktop-pet-activity', activity),

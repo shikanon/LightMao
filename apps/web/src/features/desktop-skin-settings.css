@@ -73,3 +73,15 @@
   margin: 0;
   accent-color: var(--accent);
 }
+
+.workspace-background-settings {
+  margin-top: 28px;
+}
+
+.workspace-background-options {
+  max-width: 420px;
+}
+
+.workspace-background-thumbnail {
+  object-fit: contain;
+}

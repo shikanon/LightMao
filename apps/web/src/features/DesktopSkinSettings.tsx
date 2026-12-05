@@ -1,9 +1,16 @@
 import { useState } from 'react';
-import { setDesktopSkin, type DesktopSkin } from '../desktop';
+import {
+  hasWorkspaceBackground,
+  setDesktopSkin,
+  setWorkspaceBackground,
+  type DesktopSkin,
+  type WorkspaceBackground,
+} from '../desktop';
 import peachLight from '../assets/themes/peach-light.png';
 import bluePulseCity from '../assets/themes/blue-pulse-city.png';
 import bluePulseQingmiao from '../assets/themes/blue-pulse-qingmiao.png';
 import snowGarden from '../assets/themes/snow-garden.png';
+import moonlitSwordswoman from '../assets/themes/moonlit-swordswoman.png';
 import './desktop-skin-settings.css';
 
 const skins = [
@@ -12,6 +19,81 @@ const skins = [
   { id: 'blue-pulse', name: '蓝脉冲', image: bluePulseCity, portrait: bluePulseQingmiao },
   { id: 'snow-garden', name: '雪庭', image: snowGarden },
 ] as const;
+
+const backgrounds = [
+  { id: 'plain', name: '跟随皮肤' },
+  { id: 'moonlit-swordswoman', name: '月下剑影', image: moonlitSwordswoman },
+] as const;
+
+function WorkspaceBackgroundSettings() {
+  const [background, setBackground] = useState<WorkspaceBackground>(() =>
+    document.documentElement.dataset.lightmaoWorkspaceBackground === 'moonlit-swordswoman'
+      ? 'moonlit-swordswoman'
+      : 'plain',
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function selectBackground(value: WorkspaceBackground) {
+    setBusy(true);
+    setError('');
+    try {
+      setBackground(await setWorkspaceBackground(value));
+    } catch {
+      setError('工作台背景保存失败，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section
+      className="workspace-background-settings"
+      aria-labelledby="workspace-background-heading"
+    >
+      <h2 id="workspace-background-heading">工作台背景</h2>
+      <p className="form-hint">只改变工作台的背景，保留当前皮肤和桌宠。</p>
+      <div
+        className="skin-options workspace-background-options"
+        role="radiogroup"
+        aria-labelledby="workspace-background-heading"
+      >
+        {backgrounds.map((option) => (
+          <label className="skin-option" key={option.id}>
+            {'image' in option ? (
+              <img
+                className="skin-thumbnail workspace-background-thumbnail"
+                src={option.image}
+                alt=""
+              />
+            ) : (
+              <span className="skin-thumbnail skin-thumbnail-default" aria-hidden="true">
+                <span />
+                <span />
+              </span>
+            )}
+            <span className="skin-option-name">
+              <input
+                type="radio"
+                name="lightmao-workspace-background"
+                value={option.id}
+                checked={background === option.id}
+                disabled={busy}
+                onChange={() => void selectBackground(option.id)}
+              />
+              {option.name}
+            </span>
+          </label>
+        ))}
+      </div>
+      {error && (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
 
 export function DesktopSkinSettings() {
   const [skin, setSkin] = useState<DesktopSkin>(
@@ -81,6 +163,7 @@ export function DesktopSkinSettings() {
           {error}
         </p>
       )}
+      {hasWorkspaceBackground() && <WorkspaceBackgroundSettings />}
     </section>
   );
 }

@@ -21,6 +21,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { installApplicationMenu } = require('./menu.cjs');
   const { createDesktopPet } = require('./desktop-pet.cjs');
   const desktopSkins = new Set(['default', 'peach-light', 'blue-pulse', 'snow-garden']);
+  const workspaceBackgrounds = new Set(['plain', 'moonlit-swordswoman']);
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
@@ -488,6 +489,17 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           saveDesktopSettings({ skin });
           desktopPet?.applySkin();
           return skin;
+        });
+        ipcMain.handle('lightmao:workspace-background', (event) => {
+          trusted(event);
+          const { workspaceBackground } = desktopSettings;
+          return workspaceBackgrounds.has(workspaceBackground) ? workspaceBackground : 'plain';
+        });
+        ipcMain.handle('lightmao:set-workspace-background', (event, workspaceBackground) => {
+          trusted(event);
+          if (!workspaceBackgrounds.has(workspaceBackground)) throw new Error('工作台背景无效');
+          saveDesktopSettings({ workspaceBackground });
+          return workspaceBackground;
         });
         desktopPet = createDesktopPet({
           profile: app.getPath('userData'),

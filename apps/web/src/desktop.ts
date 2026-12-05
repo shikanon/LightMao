@@ -9,6 +9,7 @@ import type {
 type Result<T> =
   { ok: true; value: T } | { ok: false; status: number; code?: string; error: string };
 export type DesktopSkin = 'default' | 'peach-light' | 'blue-pulse' | 'snow-garden';
+export type WorkspaceBackground = 'plain' | 'moonlit-swordswoman';
 
 export interface DesktopRuntimeStatus {
   keepRunning: boolean;
@@ -69,6 +70,8 @@ declare global {
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
       uiSkin?: () => Promise<DesktopSkin>;
       setUiSkin?: (skin: DesktopSkin) => Promise<DesktopSkin>;
+      workspaceBackground?: () => Promise<WorkspaceBackground>;
+      setWorkspaceBackground?: (value: WorkspaceBackground) => Promise<WorkspaceBackground>;
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
       updateDesktopPet?: (change: Partial<DesktopPetPreferences>) => Promise<DesktopPetStatus>;
       signalDesktopPet?: (activity: DesktopPetActivity) => void;
@@ -112,6 +115,20 @@ export function applyDesktopSkin(skin: DesktopSkin) {
 export async function setDesktopSkin(skin: DesktopSkin) {
   const saved = await window.lightmaoDesktop!.setUiSkin!(skin);
   applyDesktopSkin(saved);
+  return saved;
+}
+export const hasWorkspaceBackground = () =>
+  typeof window.lightmaoDesktop?.workspaceBackground === 'function' &&
+  typeof window.lightmaoDesktop.setWorkspaceBackground === 'function';
+export const workspaceBackground = () => window.lightmaoDesktop!.workspaceBackground!();
+export function applyWorkspaceBackground(value: WorkspaceBackground) {
+  const { dataset } = document.documentElement;
+  if (value === 'plain') delete dataset.lightmaoWorkspaceBackground;
+  else dataset.lightmaoWorkspaceBackground = value;
+}
+export async function setWorkspaceBackground(value: WorkspaceBackground) {
+  const saved = await window.lightmaoDesktop!.setWorkspaceBackground!(value);
+  applyWorkspaceBackground(saved);
   return saved;
 }
 export const hasDesktopPet = () => typeof window.lightmaoDesktop?.desktopPetStatus === 'function';
