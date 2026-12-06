@@ -36,15 +36,16 @@ const env = {
   LIGHTMAO_QA_PROFILE: join(dir, 'profile'),
   LIGHTMAO_USER_DATA_DIR: join(dir, 'profile'),
 };
+const settingsPath = join(env.LIGHTMAO_QA_PROFILE, 'desktop-settings.json');
+await mkdir(env.LIGHTMAO_QA_PROFILE);
+await writeFile(
+  settingsPath,
+  JSON.stringify({ skin: 'snow-garden', workspaceBackground: 'moonlit-swordswoman' }),
+);
 for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
-let app,
-  window,
-  db,
-  agentBase,
-  token,
-  owner;
+let app, window, db, agentBase, token, owner;
 const errors = [],
   failures = [],
   completed = [];
@@ -120,8 +121,9 @@ async function setting() {
 }
 const appearance = () => window.getByRole('button', { name: '界面皮肤', exact: true }).click();
 const option = (name) => window.getByRole('radio', { name, exact: true });
-const activeSkin = 'html[data-lightmao-skin="blue-pulse"]';
-const moonlit = '[data-lightmao-workspace-background="moonlit-swordswoman"]';
+const activeSkin = 'html[data-lightmao-skin="snow-garden"]';
+const moonlit = '[data-lightmao-artwork="moonlit-swordswoman"]';
+const personal = '[data-lightmao-artwork="personal"]';
 async function quitByWindow() {
   const closed = app.waitForEvent('close');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
@@ -147,30 +149,87 @@ try {
     window.lightmaoDesktop.updateDesktopPet({ size: 'large' }),
   );
   await appearance();
-  await option('跟随皮肤').and(window.locator(':checked')).waitFor();
-  await option('蓝脉冲').click();
-  await window.locator(activeSkin).waitFor();
-  await option('月下剑影').click();
   await window.locator(activeSkin + moonlit).waitFor();
-  const image = await window.locator('.workspace-background-thumbnail').evaluate((img) => img.src);
+  assert(await window.getByRole('radio', { name: /月下剑影 · 原有配色/ }).isChecked());
+  await option('月下剑影').click();
+  await window.locator(`html[data-lightmao-skin="moonlit-swordswoman"]${moonlit}`).waitFor();
+  const image = await window
+    .locator('.skin-option')
+    .filter({ has: option('月下剑影') })
+    .locator('img')
+    .evaluate((img) => img.src);
   const artwork = await window.request.get(image);
   assert.equal(artwork.headers()['content-type'], 'image/png');
   const { width, data } = decodePng(await artwork.body());
   assert.equal(data[(100 * width + 100) * 4 + 3], 0);
   assert(data[(223 * width + 1060) * 4 + 3] >= 240);
   assert.deepEqual(await window.evaluate(() => window.lightmaoDesktop.desktopPetStatus()), pet);
-  await assert.rejects(
-    window.evaluate(() => window.lightmaoDesktop.setWorkspaceBackground('missing')),
-    /工作台背景无效/,
-  );
   await window.getByRole('button', { name: /^新建会话/ }).click();
-  const messages = window.locator(`${activeSkin}${moonlit} .conversation > .messages`);
+  const messages = window.locator(`html${moonlit} .conversation > .messages`);
   await messages.waitFor();
   const background = await messages.evaluate((node) => getComputedStyle(node).backgroundImage);
   assert.match(background, /linear-gradient.*moonlit-swordswoman/);
-  record(
-    'Moonlit art renders behind the conversation while Blue Pulse and pet preferences stay active',
+  assert.doesNotMatch(background, /blue-pulse/);
+  assert.equal(
+    await messages.evaluate((node) => getComputedStyle(node).backgroundColor),
+    'rgb(239, 247, 255)',
   );
+  assert.equal(
+    await window
+      .getByRole('heading', { name: '从一个想法，开始创造。', exact: true })
+      .evaluate((node) => getComputedStyle(node).color),
+    'rgb(24, 47, 75)',
+  );
+  assert.equal(
+    await messages.evaluate((node) =>
+      getComputedStyle(node).getPropertyValue('--skin-art-opacity').trim(),
+    ),
+    '24%',
+  );
+  record(
+    'Legacy skin and art migrate together; Moonlit shows light blue surfaces and softened artwork',
+  );
+  await setting();
+  await appearance();
+  await window.getByRole('radio', { name: /月下剑影 · 原有配色/ }).click();
+  await window.getByLabel('皮肤名称', { exact: true }).fill('我的雪夜');
+  await window
+    .getByLabel('选择本地图片', { exact: true })
+    .setInputFiles('apps/web/src/assets/themes/moonlit-swordswoman.png');
+  await window.getByRole('slider', { name: /背景透明度/ }).fill('79');
+  await window.getByRole('button', { name: '保存专属皮肤', exact: true }).click();
+  await window.getByText('专属皮肤已保存并应用。', { exact: true }).waitFor();
+  await window.locator(activeSkin + personal).waitFor();
+  await window.getByRole('heading', { name: '专属皮肤', exact: true }).scrollIntoViewIfNeeded();
+  await window.screenshot({ path: join(artifacts, 'desktop-personal-skin.jpg'), type: 'jpeg' });
+  await assert.rejects(
+    window.evaluate(async () => {
+      const value = await window.lightmaoDesktop.appearance();
+      return window.lightmaoDesktop.setAppearance({
+        ...value,
+        custom: { ...value.custom, opacity: 80 },
+      });
+    }),
+    /专属皮肤配置无效/,
+  );
+  assert.equal(
+    await window.evaluate(() =>
+      document.documentElement.style.getPropertyValue('--skin-art-opacity'),
+    ),
+    '21%',
+  );
+  await window.getByRole('button', { name: /^新建会话/ }).click();
+  const customMessages = window.locator(`${activeSkin}${personal} .conversation > .messages`);
+  await customMessages.waitFor();
+  const renderedImage = await customMessages.evaluate(async (node) => {
+    const background = getComputedStyle(node).backgroundImage;
+    const url = /url\("(blob:[^"]+)"\)/.exec(background)?.[1];
+    if (!url) return null;
+    const blob = await fetch(url).then((response) => response.blob());
+    return { type: blob.type, size: blob.size };
+  });
+  assert.deepEqual(renderedImage, { type: 'image/png', size: (await artwork.body()).length });
+  record('Personal art, name, palette and opacity are saved together; unsafe opacity is rejected');
   const project = (await request('/local/bootstrap')).projects[0];
   const task = await request('/local/schedules', {
     name: '后台项目检查',
@@ -277,12 +336,12 @@ try {
     async () => (await toggle.getAttribute('aria-checked')) === 'false',
     'Background preference did not update',
   );
-  const preferences = JSON.parse(
-    await readFile(join(env.LIGHTMAO_QA_PROFILE, 'desktop-settings.json'), 'utf8'),
-  );
+  const preferences = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.equal(preferences.keepRunning, false);
-  assert.equal(preferences.workspaceBackground, 'moonlit-swordswoman');
-  assert.equal(preferences.skin, 'blue-pulse');
+  assert.equal(preferences.appearance.selected, 'custom');
+  assert.equal(preferences.appearance.custom.name, '我的雪夜');
+  assert.equal(preferences.appearance.custom.opacity, 21);
+  assert(!('skin' in preferences) && !('workspaceBackground' in preferences));
   await window.getByRole('heading', { name: '桌面后台运行' }).scrollIntoViewIfNeeded();
   await window.screenshot({
     path: join(artifacts, 'desktop-background-settings.jpg'),
@@ -300,16 +359,18 @@ try {
   await launch();
   await setting();
   await appearance();
-  await window.locator(activeSkin + moonlit).waitFor();
-  assert(await option('月下剑影').isChecked());
-  assert(await option('蓝脉冲').isChecked());
+  await window.locator(activeSkin + personal).waitFor();
+  assert(await window.getByRole('radio', { name: /我的雪夜/ }).isChecked());
+  assert.equal(await window.getByRole('slider', { name: /背景透明度/ }).inputValue(), '79');
   assert.equal(
     await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
     'large',
   );
-  await option('跟随皮肤').click();
-  await window.locator(`${activeSkin}:not(${moonlit})`).waitFor();
-  assert(await option('蓝脉冲').isChecked());
+  await option('默认外观').click();
+  await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
+  await window.getByRole('radio', { name: /我的雪夜/ }).click();
+  await window.locator(activeSkin + personal).waitFor();
+  assert.equal(await window.getByLabel('皮肤名称', { exact: true }).inputValue(), '我的雪夜');
   await window.getByRole('button', { name: '常规', exact: true }).click();
   const restored = window.getByRole('switch', { name: '关闭窗口后继续运行', exact: true });
   assert.equal(await restored.getAttribute('aria-checked'), 'false');

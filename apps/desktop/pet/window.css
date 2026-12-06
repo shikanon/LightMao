@@ -18,6 +18,14 @@
   --pet-toolbar-grip: #365d72;
 }
 
+:root[data-lightmao-skin='moonlit-swordswoman'] {
+  --pet-toolbar-surface: #f9fcff;
+  --pet-toolbar-border: #abc6e0;
+  --pet-toolbar-text: #182f4b;
+  --pet-toolbar-hover: #dbeaf9;
+  --pet-toolbar-grip: #2c578c;
+}
+
 body {
   margin: 0;
   display: grid;

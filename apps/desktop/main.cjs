@@ -20,8 +20,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { BackendSettings, backendURL, namespace, probeBackend } = require('./backend.cjs');
   const { installApplicationMenu } = require('./menu.cjs');
   const { createDesktopPet } = require('./desktop-pet.cjs');
-  const desktopSkins = new Set(['default', 'peach-light', 'blue-pulse', 'snow-garden']);
-  const workspaceBackgrounds = new Set(['plain', 'moonlit-swordswoman']);
+  const { activePalette, readAppearance, validateAppearance } = require('./appearance.cjs');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
@@ -63,7 +62,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) desktopSettings = saved;
   } catch {}
-  const uiSkin = () => (desktopSkins.has(desktopSettings.skin) ? desktopSettings.skin : 'default');
+  const appearance = readAppearance(desktopSettings);
+  delete desktopSettings.skin;
+  delete desktopSettings.workspaceBackground;
+  desktopSettings.appearance = appearance;
+  const uiSkin = () => activePalette(desktopSettings.appearance);
   let keepRunning = desktopSettings.keepRunning !== false;
   const dataDir =
     process.env.LIGHTMAO_DATA_DIR ||
@@ -479,27 +482,16 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           setKeepRunning(value);
           return status();
         });
-        ipcMain.handle('lightmao:ui-skin', (event) => {
+        ipcMain.handle('lightmao:appearance', (event) => {
           trusted(event);
-          return uiSkin();
+          return desktopSettings.appearance;
         });
-        ipcMain.handle('lightmao:set-ui-skin', (event, skin) => {
+        ipcMain.handle('lightmao:set-appearance', (event, value) => {
           trusted(event);
-          if (!desktopSkins.has(skin)) throw new Error('界面皮肤无效');
-          saveDesktopSettings({ skin });
+          const appearance = validateAppearance(value);
+          saveDesktopSettings({ appearance });
           desktopPet?.applySkin();
-          return skin;
-        });
-        ipcMain.handle('lightmao:workspace-background', (event) => {
-          trusted(event);
-          const { workspaceBackground } = desktopSettings;
-          return workspaceBackgrounds.has(workspaceBackground) ? workspaceBackground : 'plain';
-        });
-        ipcMain.handle('lightmao:set-workspace-background', (event, workspaceBackground) => {
-          trusted(event);
-          if (!workspaceBackgrounds.has(workspaceBackground)) throw new Error('工作台背景无效');
-          saveDesktopSettings({ workspaceBackground });
-          return workspaceBackground;
+          return appearance;
         });
         desktopPet = createDesktopPet({
           profile: app.getPath('userData'),

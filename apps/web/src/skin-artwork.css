@@ -1,0 +1,41 @@
+.skin-artwork,
+:root[data-lightmao-artwork] :is(.conversation > .messages, .workbench-empty) {
+  --skin-art-base: var(--skin-art-surface, var(--page-background, #fff));
+  --skin-art-veil: color-mix(
+    in srgb,
+    var(--skin-art-base) calc(100% - var(--skin-art-opacity)),
+    transparent
+  );
+  --skin-art-copy-veil: color-mix(
+    in srgb,
+    var(--skin-art-base) calc(100% - var(--skin-art-opacity) * 0.55),
+    transparent
+  );
+  background-color: var(--skin-art-base);
+  background-image:
+    linear-gradient(90deg, var(--skin-art-copy-veil) 55%, var(--skin-art-veil)),
+    var(--skin-art-portrait), var(--skin-art-image);
+  background-position:
+    center,
+    right 6% bottom,
+    right center;
+  background-size:
+    cover,
+    min(50%, 550px) auto,
+    var(--skin-art-size, cover);
+  background-repeat: no-repeat;
+}
+
+.workbench-empty {
+  height: 100%;
+  min-height: 0;
+}
+
+:root[data-lightmao-artwork='moonlit-swordswoman'] :is(.conversation > .messages, .workbench-empty),
+.skin-artwork[data-artwork='moonlit-swordswoman'] {
+  --skin-art-size: min(100%, 1150px) auto;
+  background-position:
+    center,
+    right bottom,
+    right bottom;
+}

@@ -1,0 +1,127 @@
+.skill-view-nav {
+  display: flex;
+  gap: 22px;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.skill-view-nav button {
+  padding: 9px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.skill-view-nav button[aria-pressed='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.skill-market-toolbar,
+.skill-market-notice,
+.skill-market-entry-title,
+.skill-market-entry-actions,
+.skill-market-installed {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skill-market-toolbar {
+  justify-content: space-between;
+  margin-bottom: 15px;
+}
+
+.skill-market-toolbar h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.skill-market-toolbar p,
+.skill-market-body p,
+.skill-market-notice {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.skill-market-toolbar p,
+.skill-market-body p {
+  margin: 4px 0 0;
+}
+
+.skill-market-list {
+  border: 1px solid var(--page-border, var(--line));
+  border-radius: 12px;
+  background: var(--page-surface, #fff);
+}
+
+.skill-market-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 15px;
+  color: var(--text);
+}
+
+.skill-market-row + .skill-market-row {
+  border-top: 1px solid var(--line);
+}
+
+.skill-market-icon {
+  display: grid;
+  place-items: center;
+  width: 43px;
+  height: 43px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.skill-market-entry-title h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.skill-market-entry-title > span {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skill-market-body small {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skill-market-installed {
+  color: var(--accent);
+  gap: 4px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .skill-market-toolbar .searchbox {
+    width: 100%;
+  }
+
+  .skill-market-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .skill-market-entry-actions {
+    grid-column: 2;
+  }
+}

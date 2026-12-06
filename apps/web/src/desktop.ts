@@ -1,4 +1,5 @@
 import { ApiError, currentAccessToken, currentAuthUser, refreshAccess } from './api';
+import { applyAppearance, type DesktopAppearance } from './appearance';
 import type {
   ProjectDirectoryGrant,
   McpFileGrant,
@@ -8,8 +9,6 @@ import type {
 
 type Result<T> =
   { ok: true; value: T } | { ok: false; status: number; code?: string; error: string };
-export type DesktopSkin = 'default' | 'peach-light' | 'blue-pulse' | 'snow-garden';
-export type WorkspaceBackground = 'plain' | 'moonlit-swordswoman';
 
 export interface DesktopRuntimeStatus {
   keepRunning: boolean;
@@ -68,10 +67,8 @@ declare global {
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
-      uiSkin?: () => Promise<DesktopSkin>;
-      setUiSkin?: (skin: DesktopSkin) => Promise<DesktopSkin>;
-      workspaceBackground?: () => Promise<WorkspaceBackground>;
-      setWorkspaceBackground?: (value: WorkspaceBackground) => Promise<WorkspaceBackground>;
+      appearance?: () => Promise<DesktopAppearance>;
+      setAppearance?: (value: DesktopAppearance) => Promise<DesktopAppearance>;
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
       updateDesktopPet?: (change: Partial<DesktopPetPreferences>) => Promise<DesktopPetStatus>;
       signalDesktopPet?: (activity: DesktopPetActivity) => void;
@@ -105,30 +102,12 @@ export const desktopRuntimeStatus = () => window.lightmaoDesktop!.runtimeStatus!
 export const setDesktopBackground = (enabled: boolean) =>
   window.lightmaoDesktop!.setBackground!(enabled);
 export const hasDesktopSkin = () =>
-  typeof window.lightmaoDesktop?.uiSkin === 'function' &&
-  typeof window.lightmaoDesktop?.setUiSkin === 'function';
-export const desktopSkin = () => window.lightmaoDesktop!.uiSkin!();
-export function applyDesktopSkin(skin: DesktopSkin) {
-  if (skin === 'default') delete document.documentElement.dataset.lightmaoSkin;
-  else document.documentElement.dataset.lightmaoSkin = skin;
-}
-export async function setDesktopSkin(skin: DesktopSkin) {
-  const saved = await window.lightmaoDesktop!.setUiSkin!(skin);
-  applyDesktopSkin(saved);
-  return saved;
-}
-export const hasWorkspaceBackground = () =>
-  typeof window.lightmaoDesktop?.workspaceBackground === 'function' &&
-  typeof window.lightmaoDesktop.setWorkspaceBackground === 'function';
-export const workspaceBackground = () => window.lightmaoDesktop!.workspaceBackground!();
-export function applyWorkspaceBackground(value: WorkspaceBackground) {
-  const { dataset } = document.documentElement;
-  if (value === 'plain') delete dataset.lightmaoWorkspaceBackground;
-  else dataset.lightmaoWorkspaceBackground = value;
-}
-export async function setWorkspaceBackground(value: WorkspaceBackground) {
-  const saved = await window.lightmaoDesktop!.setWorkspaceBackground!(value);
-  applyWorkspaceBackground(saved);
+  typeof window.lightmaoDesktop?.appearance === 'function' &&
+  typeof window.lightmaoDesktop.setAppearance === 'function';
+export const desktopAppearance = () => window.lightmaoDesktop!.appearance!();
+export async function saveDesktopAppearance(value: DesktopAppearance) {
+  const saved = await window.lightmaoDesktop!.setAppearance!(value);
+  applyAppearance(saved);
   return saved;
 }
 export const hasDesktopPet = () => typeof window.lightmaoDesktop?.desktopPetStatus === 'function';

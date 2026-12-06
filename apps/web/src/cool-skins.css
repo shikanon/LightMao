@@ -1,27 +1,51 @@
 :root[data-lightmao-skin='snow-garden'] {
-  --snow-paper: #f7f8f5;
-  --snow-raised: #fbfcfa;
-  --snow-selected: #e1e9eb;
-  --snow-edge: #c4d1d7;
-  --snow-on-accent: #f4fafc;
-  --snow-wash: #f8faf8;
-  --snow-shadow: #30526716;
-  --snow-halo: #f7faf4;
-  --page-background: var(--snow-paper);
-  --page-surface: var(--snow-raised);
-  --page-subtle: var(--snow-selected);
-  --page-border: var(--snow-edge);
-  --page-on-accent: var(--snow-on-accent);
+  --cool-paper: #f7f8f5;
+  --cool-raised: #fbfcfa;
+  --cool-selected: #e1e9eb;
+  --cool-edge: #c4d1d7;
+  --cool-on-accent: #f4fafc;
+  --cool-shadow: #30526716;
+  --cool-halo: #f7faf4;
   --accent: #365d72;
-  --accent-soft: var(--snow-selected);
   --text: #24373f;
   --muted: #4c626d;
   --line: #d4dde0;
   --sidebar: #eef3f2;
-  --skin-paper: var(--snow-raised);
+}
+
+:root[data-lightmao-skin='moonlit-swordswoman'],
+.skin-sample[data-palette='moonlit-swordswoman'] {
+  --cool-paper: #eff7ff;
+  --cool-raised: #f9fcff;
+  --cool-selected: #dbeaf9;
+  --cool-edge: #abc6e0;
+  --cool-on-accent: #f7fbff;
+  --cool-shadow: #28558d1c;
+  --cool-halo: #e8f4ff;
+  --accent: #2c578c;
+  --text: #182f4b;
+  --muted: #38526e;
+  --line: #ccdeee;
+  --sidebar: #e4effa;
+}
+
+.skin-sample[data-palette='moonlit-swordswoman'] {
+  --skin-art-surface: var(--cool-paper);
+  --skin-sample-ink: var(--text);
+  --skin-sample-accent: var(--accent);
+}
+
+:root:is([data-lightmao-skin='snow-garden'], [data-lightmao-skin='moonlit-swordswoman']) {
+  --page-background: var(--cool-paper);
+  --page-surface: var(--cool-raised);
+  --page-subtle: var(--cool-selected);
+  --page-border: var(--cool-edge);
+  --page-on-accent: var(--cool-on-accent);
+  --accent-soft: var(--cool-selected);
+  --skin-paper: var(--cool-raised);
   --green: #538677;
   color: var(--text);
-  background-color: var(--snow-paper);
+  background-color: var(--cool-paper);
   accent-color: var(--accent);
 
   &
@@ -33,7 +57,7 @@
       .preview-tabs,
       .page-scroll:has(.skin-settings)
     ) {
-    background: var(--snow-paper);
+    background: var(--cool-paper);
     color: var(--text);
     border-color: var(--line);
   }
@@ -65,12 +89,12 @@
   & :is(.titlebar-command-trigger, .sidebar-filter) {
     color: var(--text);
     border-color: var(--line);
-    background-color: var(--snow-raised);
+    background-color: var(--cool-raised);
   }
 
   & .titlebar-command-trigger kbd {
     color: var(--muted);
-    background: var(--snow-selected);
+    background: var(--cool-selected);
     border-color: var(--line);
   }
 
@@ -79,10 +103,10 @@
     --rail-secondary: var(--muted);
     --rail-muted: var(--muted);
     --rail-line: var(--line);
-    --rail-hover: var(--snow-selected);
+    --rail-hover: var(--cool-selected);
     --rail-accent: var(--accent);
-    --rail-selection: var(--snow-selected);
-    background: linear-gradient(153deg, var(--snow-paper), var(--sidebar) 68%);
+    --rail-selection: var(--cool-selected);
+    background: linear-gradient(153deg, var(--cool-paper), var(--sidebar) 68%);
   }
 
   & .sidebar-holder {
@@ -105,42 +129,31 @@
       .sidebar .avatar,
       .sidebar .sidebar-settings.active
     ) {
-    background: var(--snow-selected);
+    background: var(--cool-selected);
     color: var(--accent);
   }
 
   & :is(.sidebar .new-chat, .button.primary, .send-button:not(.stop)) {
-    color: var(--snow-on-accent);
+    color: var(--cool-on-accent);
     background: var(--accent);
     border-color: var(--accent);
   }
 
   & .send-button:disabled:not(.stop) {
     color: var(--muted);
-    background-color: var(--snow-selected);
+    background-color: var(--cool-selected);
   }
 
-  & .workbench {
-    background:
-      linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--snow-wash) 88%, transparent),
-        color-mix(in srgb, var(--snow-wash) 56%, transparent) 48%,
-        transparent 79%
-      ),
-      url('./assets/themes/snow-garden.png') right center / cover;
+  & :is(.workbench, .conversation) {
+    background-color: var(--page-background);
   }
 
-  & :is(.conversation, .composer-region) {
+  & .composer-region {
     background: transparent;
   }
 
-  & .workbench[data-skin-view='conversation'] .conversation {
-    background-color: color-mix(in srgb, var(--snow-paper) 94%, transparent);
-  }
-
   & .preview-panel {
-    background-color: color-mix(in srgb, var(--snow-paper) 86%, transparent);
+    background-color: color-mix(in srgb, var(--cool-paper) 86%, transparent);
     border-color: var(--line);
   }
 
@@ -164,8 +177,8 @@
     translate: -50% -50%;
     background: radial-gradient(
       ellipse,
-      var(--snow-halo) 4%,
-      color-mix(in srgb, var(--snow-halo) 78%, transparent) 46%,
+      var(--cool-halo) 4%,
+      color-mix(in srgb, var(--cool-halo) 78%, transparent) 46%,
       transparent 72%
     );
     pointer-events: none;
@@ -208,7 +221,7 @@
       .document-link > span,
       .numbered-ideas > div > span
     ) {
-    background: var(--snow-selected);
+    background: var(--cool-selected);
     border-color: var(--line);
     color: var(--accent);
   }
@@ -223,8 +236,8 @@
 
   & .welcome-mark {
     color: var(--accent);
-    background: var(--snow-selected);
-    box-shadow: inset 0 0 0 1px var(--snow-edge);
+    background: var(--cool-selected);
+    box-shadow: inset 0 0 0 1px var(--cool-edge);
   }
 
   &
@@ -236,13 +249,13 @@
       .file-browser > button,
       .icon-button.outlined
     ) {
-    background-color: color-mix(in srgb, var(--snow-raised) 95%, transparent);
-    border-color: var(--snow-edge);
+    background-color: color-mix(in srgb, var(--cool-raised) 95%, transparent);
+    border-color: var(--cool-edge);
     color: var(--text);
   }
 
   & :is(.suggestions > button, .document-link, .button.secondary):hover {
-    background: var(--snow-selected);
+    background: var(--cool-selected);
     border-color: var(--accent);
   }
 
@@ -263,7 +276,7 @@
   }
 
   & .composer {
-    box-shadow: 0 3px 18px var(--snow-shadow);
+    box-shadow: 0 3px 18px var(--cool-shadow);
   }
 
   & .composer:focus-within {
@@ -272,14 +285,14 @@
 
   & :is(.model-select, .workspace-chip) {
     border-color: var(--line);
-    background: var(--snow-paper);
+    background: var(--cool-paper);
     color: var(--muted);
   }
 
   & :is(.user-bubble, .assistant-body pre) {
     color: var(--text);
-    background: var(--snow-selected);
-    border-color: var(--snow-edge);
+    background: var(--cool-selected);
+    border-color: var(--cool-edge);
   }
 
   & .execution-toggle {

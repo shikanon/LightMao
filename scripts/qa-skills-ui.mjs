@@ -104,6 +104,7 @@ try {
       LIGHTMAO_DATA_DIR: dataDir,
       AGENT_PORT: String(port),
       LIGHTMAO_QA_PROFILE: join(root, 'profile'),
+      LIGHTMAO_USER_DATA_DIR: join(root, 'profile'),
     };
     for (const key of Object.keys(env))
       if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
@@ -438,6 +439,75 @@ try {
   );
   record(
     'Markdown file import opens a reviewable editor and persists the confirmed guide to the account',
+  );
+  const market = page.getByRole('button', { name: '技能市场', exact: true });
+  const marketSearch = page.getByRole('textbox', { name: '搜索市场技能…' });
+  const marketRow = page.locator('.skill-market-row').filter({
+    has: page.getByRole('heading', { name: '试玩观察记录', exact: true }),
+  });
+  const marketDownload = marketRow.getByRole('button', { name: '下载安装', exact: true });
+  const beforeMarket = api.store.list('skill', owner).length;
+  expectedFailure = true;
+  const unavailableMarket = (route) =>
+    route.fulfill({ status: 503, json: { error: 'QA offline' } });
+  await page.route('**/api/skill-market', unavailableMarket);
+  await market.click();
+  await page.getByRole('alert').filter({ hasText: '暂时无法载入技能市场' }).waitFor();
+  await page.unroute('**/api/skill-market', unavailableMarket);
+  expectedFailure = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await marketRow.waitFor();
+  await marketSearch.fill('不会匹配的搜索');
+  await page.getByRole('heading', { name: '没有匹配的市场技能' }).waitFor();
+  await marketSearch.fill('试玩观察');
+  assert.equal(await page.locator('.skill-market-row').count(), 1);
+  await marketDownload.click();
+  modal = page.getByRole('dialog', { name: '安装本机技能' });
+  await modal.getByText('references/observation-sheet.md', { exact: true }).waitFor();
+  assert.equal(db.list('local-skill', owner).length, 0);
+  await modal.getByRole('button', { name: '取消', exact: true }).click();
+  await until(
+    () => db.list('skill-stage', owner).filter((stage) => !stage.importedId).length === 0,
+    'Cancelled marketplace preview did not discard staging data',
+  );
+  await marketDownload.click();
+  const activate = modal.getByRole('checkbox', { name: /安装后启用/ });
+  assert.equal(await activate.isChecked(), false);
+  await modal.getByRole('button', { name: '确认安装', exact: true }).click();
+  await page.getByText('技能已安装到本机', { exact: true }).waitFor();
+  await marketRow.getByText('已安装', { exact: true }).waitFor();
+  assert.equal(await marketDownload.count(), 0);
+  const marketInstalled = db.list('local-skill', owner);
+  assert.equal(marketInstalled.length, 1);
+  assert.equal(marketInstalled[0].fileCount, 2);
+  assert.equal(marketInstalled[0].enabled, false);
+  assert.equal(marketInstalled[0].category, '测试');
+  assert.equal(api.store.list('skill', owner).length, beforeMarket);
+  await shot('skill-market-installed');
+  await marketRow.getByRole('button', { name: '查看本机', exact: true }).click();
+  const installedRow = page.locator('.skill-row').filter({
+    has: page.getByRole('heading', { name: '试玩观察记录', exact: true }),
+  });
+  await installedRow.getByRole('button', { name: '查看技能资源试玩观察记录' }).click();
+  modal = page.getByRole('dialog');
+  await modal
+    .getByRole('combobox', { name: '资源文件' })
+    .selectOption('references/observation-sheet.md');
+  await modal.locator('pre').filter({ hasText: '# 试玩记录表' }).waitFor();
+  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await page.reload();
+  await (native
+    ? page.getByRole('navigation', { name: '主导航' })
+    : page.getByRole('button', { name: '展开导航', exact: true })
+  ).waitFor();
+  await navigate('技能');
+  await market.click();
+  await marketRow.getByText('已安装', { exact: true }).waitFor();
+  assert.equal(db.list('local-skill', owner).length, 1);
+  if (!native)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  record(
+    'Marketplace retries, searches, previews, installs complete bundles on this device, and remembers installed packages after reload',
   );
   assert.equal(
     await stat(join(root, 'executed.flag'))

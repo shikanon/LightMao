@@ -62,6 +62,7 @@ import {
   sampleDesign,
 } from '../../packages/shared/catalog.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
+import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
 import { seedFrontendMediaSkill } from './frontend-skill-migration.ts';
@@ -1184,6 +1185,13 @@ export async function createApi(options: ApiOptions) {
       .parse(req.body);
     return permissions.patchPlugin(actor(req).id, req.params.id, patch);
   });
+  app.get('/api/skill-market', async () => skillMarket);
+  app.get<{ Params: { id: string; version: string } }>(
+    '/api/skill-market/:id/:version',
+    async (req) =>
+      marketPackage(req.params.id, req.params.version) ||
+      fail(404, '该技能版本已不在市场，请刷新目录'),
+  );
   app.post('/api/skills', async (req) => {
     const s = {
       ...skillSchema.strict().parse(req.body),

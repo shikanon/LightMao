@@ -24,7 +24,7 @@ import {
   packageDigest,
   skillSummary,
   skillError as fail,
-  resourceMime,
+  describeSkillResource,
   textPage,
 } from '../../packages/skills/format.ts';
 
@@ -100,7 +100,10 @@ export class LocalSkills {
     return join(this.dataDir, 'skill-bundles', digest(owner));
   }
   list(owner: string) {
-    return this.store.list<LocalSkill>('local-skill', owner).map((s) => skillSummary(s, 'local'));
+    return this.store.list<LocalSkill>('local-skill', owner).map((skill) => ({
+      ...skillSummary(skill, 'local'),
+      bundleSha256: skill.bundleHash,
+    }));
   }
   get(owner: string, id: string): LocalSkill {
     return (
@@ -168,12 +171,7 @@ export class LocalSkills {
       seen.add(key);
       if (file.bytes.length > SKILL_LIMITS.fileBytes) fail(400, '技能单文件最多 2 MB');
       totalBytes += file.bytes.length;
-      return {
-        path,
-        bytes: file.bytes.length,
-        sha256: digest(file.bytes),
-        mime: resourceMime(path),
-      };
+      return describeSkillResource(path, file.bytes);
     });
     if (totalBytes > SKILL_LIMITS.totalBytes) fail(400, '技能包总大小最多 8 MB');
     const main =
