@@ -1,5 +1,13 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { constants, openSync, closeSync, readFileSync, writeFileSync, fstatSync } from 'node:fs';
+import {
+  constants,
+  openSync,
+  closeSync,
+  readFileSync,
+  writeFileSync,
+  fstatSync,
+  lstatSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -79,10 +87,13 @@ export class AdminService {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
+    // Windows uses the data directory's ACL and does not support O_NOFOLLOW.
+    const windows = process.platform === 'win32';
+    if (windows && !lstatSync(path).isFile()) throw new Error('Invalid administrator cursor key');
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.nlink !== 1 || info.size !== 32 || info.mode & 0o077)
+      if (!info.isFile() || info.nlink !== 1 || info.size !== 32 || (!windows && info.mode & 0o077))
         throw new Error('Invalid administrator cursor key');
       this.key = readFileSync(fd);
     } finally {

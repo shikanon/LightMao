@@ -9,6 +9,8 @@ dist/
 .env
 .env.*
 !.env.example
+server.env
+wechat-pay.env
 *.log
 .DS_Store
 release/

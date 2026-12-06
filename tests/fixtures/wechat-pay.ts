@@ -59,6 +59,7 @@ export function wechatFixture(clock = Date.now) {
       assert.equal(url.origin, 'https://api.mch.weixin.qq.com');
       const requestHeaders = new Headers(init?.headers);
       assert.equal(requestHeaders.get('wechatpay-serial'), options.publicKeyId);
+      assert.equal(requestHeaders.get('accept-language'), 'zh-CN');
       const auth = requestHeaders.get('authorization')!;
       assert.match(auth, /^WECHATPAY2-SHA256-RSA2048 /);
       const fields = Object.fromEntries(

@@ -469,7 +469,7 @@
     background: var(--page-subtle);
   }
 
-  & :is(.login-intro p, .login-form > div > p, .login-note) {
+  & :is(.login-intro p, .login-form > div > p) {
     color: var(--muted);
   }
 }

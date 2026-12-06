@@ -27,6 +27,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       delete process.env[key];
   const root = resolve(__dirname, '../..');
   app.setName('LightMao');
+  if (process.platform === 'win32') app.setAppUserModelId('dev.lightmao.desktop');
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
   if (process.env.LIGHTMAO_USER_DATA_DIR)
     app.setPath('userData', resolve(process.env.LIGHTMAO_USER_DATA_DIR));
@@ -435,6 +436,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           minWidth: 900,
           minHeight: 640,
           title: 'LightMao',
+          ...(process.platform === 'win32' ? { icon: join(__dirname, 'icon.ico') } : {}),
           titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
           ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 10 } } : {}),
           backgroundColor: '#f7f8fb',
