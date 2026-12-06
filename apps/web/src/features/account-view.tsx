@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { formatTime, Spinner } from '../components/UI';
 import { useWorkspace } from '../context';
+import type { BillingRefund, BillingRefundMode } from '../../../../packages/shared/account';
 
 export const number = (value: number) => value.toLocaleString('zh-CN');
 const yuan = new Intl.NumberFormat('zh-CN', {
@@ -11,6 +12,17 @@ const yuan = new Intl.NumberFormat('zh-CN', {
 export const money = (fen: number) => `¥${yuan.format(fen / 100)}`;
 export const discountRate = (payPercent: number) => `${payPercent / 10} 折`;
 export const orderStatus = { pending: '待确认', paid: '已到账', closed: '已关闭' } as const;
+export const refundStatus: Record<BillingRefund['status'], string> = {
+  REQUESTED: '待确认退款申请',
+  PROCESSING: '退款处理中',
+  SUCCESS: '退款成功',
+  CLOSED: '退款关闭',
+  ABNORMAL: '退款异常',
+};
+export const refundModeLabels: Record<BillingRefundMode, string> = {
+  reclaim: '退款并退猫粮',
+  keep: '退款不退猫粮',
+};
 
 export function useAccountResource<T>(path: string, version: number) {
   const owner = useWorkspace().cloud.user.id;
@@ -50,8 +62,7 @@ export function PlanBalance({
   total: number | null;
   end?: string;
 }) {
-  if (total === 0 && !end)
-    return <p>当前没有生效的周期套餐，可使用赠送或充值余额。</p>;
+  if (total === 0 && !end) return <p>当前没有生效的周期套餐，可使用赠送或充值余额。</p>;
   return (
     <>
       <p className="account-balance">

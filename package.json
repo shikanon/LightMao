@@ -43,6 +43,7 @@
     "verify:installed-live": "node scripts/verify-installed-system-live.mjs",
     "test:account-ui": "pnpm build && node --import tsx scripts/qa-account-bootstrap.mjs",
     "test:billing-ui": "pnpm build && node --import tsx scripts/qa-billing-ui.mjs",
+    "test:payment": "node --import tsx scripts/payment-test.mts",
     "verify:engines-live": "pnpm build && node --import tsx scripts/verify-engines-live.mjs",
     "test:engines-ui": "pnpm build && node --import tsx scripts/qa-engines-ui.mjs",
     "test:engines-desktop": "pnpm build && node --import tsx scripts/qa-engines-ui.mjs --electron",

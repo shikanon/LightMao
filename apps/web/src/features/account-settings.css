@@ -110,6 +110,9 @@
   gap: 8px;
   margin-bottom: 16px;
 }
+.account-nav {
+  flex-wrap: wrap;
+}
 .account-nav,
 .account-segments {
   gap: 4px;

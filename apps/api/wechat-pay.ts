@@ -31,6 +31,37 @@ const trade = z.object({
     .optional(),
 });
 export type WechatTrade = z.infer<typeof trade>;
+
+const refundRequest = z.object({
+  orderId: trade.shape.out_trade_no,
+  refundId: z.string().regex(/^[A-Za-z0-9_*-]{1,64}$/),
+  totalFen: z.number().int().positive(),
+});
+type FullRefund = z.input<typeof refundRequest>;
+const refundResponse = z.object({
+  out_trade_no: trade.shape.out_trade_no,
+  out_refund_no: refundRequest.shape.refundId,
+  refund_id: z.string().min(1).max(32),
+  status: z.enum(['PROCESSING', 'SUCCESS', 'CLOSED', 'ABNORMAL']),
+  amount: z.object({
+    total: refundRequest.shape.totalFen,
+    refund: refundRequest.shape.totalFen,
+    currency: z.literal('CNY'),
+  }),
+});
+
+function matchRefund(result: unknown, expected: FullRefund) {
+  const refund = refundResponse.parse(result);
+  if (
+    refund.out_trade_no !== expected.orderId ||
+    refund.out_refund_no !== expected.refundId ||
+    refund.amount.total !== expected.totalFen ||
+    refund.amount.refund !== expected.totalFen
+  )
+    throw Error('WeChat Pay refund does not match the original order');
+  return refund;
+}
+
 const notification = z.object({
   event_type: z.literal('TRANSACTION.SUCCESS'),
   resource_type: z.literal('encrypt-resource'),
@@ -279,6 +310,25 @@ export class WechatPay {
       },
     );
     if (result !== undefined) throw Error('Unexpected WeChat Pay close response');
+  }
+
+  async requestFullRefund(input: FullRefund) {
+    const expected = refundRequest.parse(input);
+    const result = await this.request('POST', '/v3/refund/domestic/refunds', {
+      out_trade_no: expected.orderId,
+      out_refund_no: expected.refundId,
+      amount: { total: expected.totalFen, refund: expected.totalFen, currency: 'CNY' },
+    });
+    return matchRefund(result, expected);
+  }
+
+  async queryFullRefund(input: FullRefund) {
+    const expected = refundRequest.parse(input);
+    const result = await this.request(
+      'GET',
+      `/v3/refund/domestic/refunds/${encodeURIComponent(expected.refundId)}`,
+    );
+    return matchRefund(result, expected);
   }
 
   notification(headers: Headers, bytes: Buffer): WechatTrade {

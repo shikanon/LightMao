@@ -5,6 +5,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { AdminPage, Usage, User } from '../../packages/shared/types.ts';
 import {
   billingCampaignScopes,
+  billingRefundModes,
   catFoodUnitPriceFen,
   dayMs,
   monthWindow,
@@ -16,6 +17,8 @@ import {
   type BillingOrder,
   type BillingOverview,
   type BillingProduct,
+  type BillingRefund,
+  type BillingRefundMode,
   type TokenPlan,
 } from '../../packages/shared/account.ts';
 import { WechatPay, wechatNotifyPath, type WechatTrade } from './wechat-pay.ts';
@@ -87,6 +90,7 @@ export interface BillingOptions {
   freeMonthlyTokens?: number;
   products?: BillingProduct[];
   payment?: WechatPay;
+  refunds?: Pick<WechatPay, 'requestFullRefund' | 'queryFullRefund'>;
   clock?: () => number;
   testAccounts?: string[];
 }
@@ -123,6 +127,7 @@ interface StoredOrder extends BillingOrder {
   merchantId: string;
   lastQueryAt?: number;
   refunded?: true;
+  refund?: BillingRefund & { providerId?: string };
 }
 interface Grant extends TokenPlan {
   id: string;
@@ -139,6 +144,7 @@ const testGrantId = (owner: string) => `${owner}:test-credit-v1`;
 const fail = (statusCode: number, message: string, code?: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
+const publicRefund = ({ providerId: _, ...refund }: NonNullable<StoredOrder['refund']>) => refund;
 const publicOrder = (order: StoredOrder, showCode = false): BillingOrder => ({
   id: order.id,
   product: order.product,
@@ -148,6 +154,7 @@ const publicOrder = (order: StoredOrder, showCode = false): BillingOrder => ({
   paidAt: order.paidAt,
   transactionId: order.transactionId,
   pricing: order.pricing,
+  ...(order.refund && { refund: publicRefund(order.refund) }),
   ...(showCode && order.status === 'pending' && { codeUrl: order.codeUrl }),
 });
 const publicPlan = ({ name, tokens, remaining, startsAt, endsAt }: TokenPlan): TokenPlan => ({
@@ -160,6 +167,7 @@ const publicPlan = ({ name, tokens, remaining, startsAt, endsAt }: TokenPlan): T
 
 export class BillingService {
   readonly payment?: WechatPay;
+  private readonly refunds?: BillingOptions['refunds'];
   private readonly clock: () => number;
   private readonly freeMonthlyTokens?: number;
   private readonly products: BillingProduct[];
@@ -171,6 +179,7 @@ export class BillingService {
     options: BillingOptions = {},
   ) {
     this.payment = options.payment;
+    this.refunds = options.refunds;
     this.clock = options.clock || Date.now;
     this.freeMonthlyTokens = options.freeMonthlyTokens;
     this.products = productsSchema.parse(options.products ?? defaultProducts);
@@ -699,6 +708,123 @@ export class BillingService {
     return work;
   }
 
+  private refundAvailable(order: StoredOrder) {
+    return !!(
+      this.refunds &&
+      this.payment &&
+      order.status === 'paid' &&
+      order.transactionId &&
+      order.appId === this.payment.options.appId &&
+      order.merchantId === this.payment.options.merchantId
+    );
+  }
+
+  async requestRefund(id: string, mode: BillingRefundMode, actor: string) {
+    const provider = this.refunds || fail(503, '当前服务未启用后台退款');
+    const order = this.order(id);
+    if (!this.refundAvailable(order)) fail(409, '此订单无法退款，请核对支付状态和原商户');
+    const refund = this.transaction(() => {
+      const current = this.order(id);
+      if (current.refund) {
+        if (current.refund.mode !== mode) fail(409, '此订单已选定其他退款方式');
+        return current.refund;
+      }
+      const at = new Date(this.clock()).toISOString();
+      const record: BillingRefund = {
+        id: `refund_${id}`,
+        mode,
+        status: 'REQUESTED',
+        amountFen: current.product.priceFen,
+        requestedAt: at,
+        updatedAt: at,
+      };
+      this.store.put<StoredOrder>(orderKind, current.userId, { ...current, refund: record });
+      this.store.put('audit', 'system', {
+        id: `billing:refund-request:${id}`,
+        actor,
+        action: 'billing.refund.requested',
+        detail: `${id} · ${record.amountFen} 分 · ${mode}`,
+        at,
+      });
+      return record;
+    });
+    if (refund.status !== 'REQUESTED') return refund;
+    const result = await provider
+      .requestFullRefund({
+        orderId: id,
+        refundId: refund.id,
+        totalFen: refund.amountFen,
+      })
+      .catch(() => fail(502, '暂未确认退款申请，可核对退款或按原方式重试'));
+    return this.recordRefund(id, result, actor);
+  }
+
+  async reconcileRefund(id: string, actor: string) {
+    const provider = this.refunds || fail(503, '当前服务未启用后台退款');
+    const order = this.order(id);
+    const refund = order.refund || fail(404, '此订单尚未申请退款');
+    if (!this.refundAvailable(order)) fail(409, '此订单需要原商户核对退款');
+    if (refund.status === 'SUCCESS' || refund.status === 'CLOSED') return refund;
+    const result = await provider
+      .queryFullRefund({
+        orderId: id,
+        refundId: refund.id,
+        totalFen: refund.amountFen,
+      })
+      .catch(() => fail(502, '暂未取得退款结果，请稍后核对'));
+    return this.recordRefund(id, result, actor);
+  }
+
+  private recordRefund(
+    id: string,
+    result: Awaited<ReturnType<WechatPay['queryFullRefund']>>,
+    actor: string,
+  ) {
+    return this.transaction(() => {
+      const order = this.order(id);
+      const refund = order.refund || fail(404, '此订单尚未申请退款');
+      if (
+        result.out_trade_no !== id ||
+        result.out_refund_no !== refund.id ||
+        result.amount.total !== refund.amountFen ||
+        result.amount.refund !== refund.amountFen ||
+        result.amount.currency !== 'CNY' ||
+        (refund.providerId && result.refund_id !== refund.providerId)
+      )
+        fail(502, '退款结果与原订单不一致');
+      if (
+        refund.status === 'SUCCESS' ||
+        refund.status === 'CLOSED' ||
+        refund.status === result.status ||
+        (refund.status === 'ABNORMAL' && result.status === 'PROCESSING')
+      )
+        return refund;
+
+      const updatedAt = new Date(this.clock()).toISOString();
+      const updated = { ...refund, status: result.status, providerId: result.refund_id, updatedAt };
+      if (result.status === 'SUCCESS') {
+        updated.refundedAt = updatedAt;
+        updated.reclaimedTokens = 0;
+        if (refund.mode === 'reclaim') {
+          const grant = this.store.get<Grant>(grantKind, id, order.userId);
+          if (grant && grant.remaining > 0 && (!grant.endsAt || grant.endsAt > updatedAt)) {
+            this.store.put<Grant>(grantKind, order.userId, { ...grant, remaining: 0 });
+            updated.reclaimedTokens = grant.remaining;
+          }
+        }
+        this.store.put('audit', 'system', {
+          id: `billing:refund-success:${id}`,
+          actor,
+          action: 'billing.refund.confirmed',
+          detail: `${id} · ${refund.amountFen} 分 · 扣回 ${updated.reclaimedTokens} 猫粮`,
+          at: updatedAt,
+        });
+      }
+      this.store.put<StoredOrder>(orderKind, order.userId, { ...order, refund: updated });
+      return updated;
+    });
+  }
+
   adminOrders(limit: number, before?: number): AdminPage<AdminBillingOrder> {
     const rows = this.store.db
       .prepare(
@@ -722,6 +848,7 @@ export class BillingService {
         userId: order.userId,
         userName: user?.name,
         userEmail: user?.email,
+        refundAvailable: this.refundAvailable(order),
       };
     });
     return {
@@ -777,6 +904,17 @@ export function registerBillingRoutes(
     const { codeUrl: _, ...order } = await billing.reconcile(orderId.parse(req.params.id));
     return order;
   });
+  app.post<{ Params: { id: string } }>('/api/admin/billing/orders/:id/refund', async (req) => {
+    const { mode } = z
+      .object({ mode: z.enum(billingRefundModes) })
+      .strict()
+      .parse(req.body);
+    return billing.requestRefund(orderId.parse(req.params.id), mode, actor(req).id);
+  });
+  app.post<{ Params: { id: string } }>(
+    '/api/admin/billing/orders/:id/refund/reconcile',
+    async (req) => billing.reconcileRefund(orderId.parse(req.params.id), actor(req).id),
+  );
   app.register(async (hook) => {
     hook.removeContentTypeParser('application/json');
     hook.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) =>

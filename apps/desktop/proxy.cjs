@@ -30,7 +30,7 @@ function responseHeaders(headers) {
   return result;
 }
 
-function createDesktopServer({ webRoot, apiBase, agentBase }) {
+function createDesktopServer({ webRoot, apiBase, agentBase, hostname = '127.0.0.1' }) {
   const root = resolve(webRoot);
   for (const base of [apiBase, agentBase]) {
     if (base && !['http:', 'https:'].includes(new URL(base).protocol))
@@ -43,7 +43,7 @@ function createDesktopServer({ webRoot, apiBase, agentBase }) {
       res.end(JSON.stringify({ error: message }));
     };
     try {
-      const address = `127.0.0.1:${server.address().port}`;
+      const address = `${hostname}:${server.address().port}`;
       if (req.headers.host !== address) return error(403, 'Host is not allowed');
       if (!req.url.startsWith('/') || req.url.startsWith('//'))
         return error(400, 'Invalid request URL');

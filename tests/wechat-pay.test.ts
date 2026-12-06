@@ -74,3 +74,33 @@ test('WeChat Pay verifies both trusted signer types and rejects mismatched or ex
     /invalid.*signature/i,
   );
 });
+
+test('full refund reuses its request ID and validates signed status, original order and amount', async () => {
+  const wx = wechatFixture();
+  const input = {
+    orderId: '0123456789abcdef0123456789abcdef',
+    refundId: 'refund-0123456789abcdef',
+    totalFen: 250,
+  };
+  const paid = wx.paid(input.orderId, input.totalFen, '0112345678901234567890');
+  wx.trades.set(input.orderId, paid);
+
+  const accepted = await wx.payment.requestFullRefund(input);
+  assert.equal(accepted.status, 'PROCESSING');
+  assert.deepEqual(await wx.payment.requestFullRefund(input), accepted);
+  assert.equal(wx.refunds.size, 1);
+  assert.equal((await wx.payment.queryFullRefund(input)).status, 'PROCESSING');
+
+  wx.completeRefund(input.refundId);
+  assert.equal((await wx.payment.queryFullRefund(input)).status, 'SUCCESS');
+  await assert.rejects(
+    wx.payment.queryFullRefund({ ...input, totalFen: input.totalFen + 1 }),
+    /does not match the original order/,
+  );
+  await assert.rejects(
+    wx.payment.queryFullRefund({ ...input, orderId: 'f'.repeat(32) }),
+    /does not match the original order/,
+  );
+  wx.invalidResponses = true;
+  await assert.rejects(wx.payment.queryFullRefund(input), /invalid.*signature/i);
+});

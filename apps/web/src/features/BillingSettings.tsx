@@ -16,6 +16,8 @@ import {
   number,
   orderStatus,
   PlanBalance,
+  refundModeLabels,
+  refundStatus,
   useAccountResource,
 } from './account-view';
 
@@ -62,6 +64,7 @@ function Checkout({
   const expired = now >= expires;
   const path = `${ordersPath}/${order.id}`;
   const pending = order.status === 'pending';
+  const refund = order.refund;
 
   useEffect(() => {
     if (!pending || expired || busy) return;
@@ -120,7 +123,11 @@ function Checkout({
   }
 
   return (
-    <Modal title="微信支付" description={order.product.name} onClose={close}>
+    <Modal
+      title={refund ? '订单详情' : '微信支付'}
+      description={order.product.name}
+      onClose={close}
+    >
       <div className="billing-checkout">
         <strong className="billing-price">{money(order.product.priceFen)}</strong>
         {order.pricing && (
@@ -139,18 +146,27 @@ function Checkout({
           <div className="billing-payment-state" role="status">
             {order.status === 'paid' ? <CheckCircle2 size={29} /> : <CircleHelp size={27} />}
             <strong>
-              {order.status === 'paid'
-                ? order.product.kind === 'plan'
-                  ? '支付成功 · 套餐已确认'
-                  : '支付成功 · 额度已到账'
-                : order.status === 'closed'
-                  ? '订单已关闭'
-                  : expired
-                    ? '付款码已过期'
-                    : '暂时没有付款码'}
+              {refund
+                ? refundStatus[refund.status]
+                : order.status === 'paid'
+                  ? order.product.kind === 'plan'
+                    ? '支付成功 · 套餐已确认'
+                    : '支付成功 · 额度已到账'
+                  : order.status === 'closed'
+                    ? '订单已关闭'
+                    : expired
+                      ? '付款码已过期'
+                      : '暂时没有付款码'}
             </strong>
             {pending && <p>如果已经付款，请先核对订单状态。</p>}
-            {order.status === 'paid' && order.product.kind === 'plan' && (
+            {refund && (
+              <p>
+                {refundModeLabels[refund.mode]} · {money(refund.amountFen)}
+                {refund.reclaimedTokens !== undefined &&
+                  ` · 扣回 ${number(refund.reclaimedTokens)} 猫粮`}
+              </p>
+            )}
+            {!refund && order.status === 'paid' && order.product.kind === 'plan' && (
               <p>如有生效中的付费套餐，新套餐会在当前周期结束后生效。</p>
             )}
           </div>
@@ -199,7 +215,7 @@ function Checkout({
   );
 }
 
-export function BillingSettings({ version }: { version: number }) {
+export function BillingSettings({ version, view }: { version: number; view: 'plan' | 'orders' }) {
   const [revision, setRevision] = useState(0);
   const [checkout, setCheckout] = useState<BillingOrder>();
   const [busy, setBusy] = useState('');
@@ -286,7 +302,7 @@ export function BillingSettings({ version }: { version: number }) {
               )}
             </div>
           </div>
-          {data.next.length > 0 && (
+          {view === 'plan' && data.next.length > 0 && (
             <article className="account-card">
               <h3>待生效套餐</h3>
               <ul className="account-list">
@@ -301,124 +317,139 @@ export function BillingSettings({ version }: { version: number }) {
               </ul>
             </article>
           )}
-          <article className="account-card">
-            <div className="account-card-heading">
-              <div>
-                <h3>购买猫粮</h3>
-                <p>1 猫粮 = {money(catFoodUnitPriceFen)}。优惠取最低价，实付金额按分四舍五入。</p>
-              </div>
-              <span className="billing-method">
-                <ScanLine size={15} /> 微信支付
-              </span>
-            </div>
-            {!data.wechatEnabled && <p className="account-hint">当前服务未开通微信支付。</p>}
-            {data.wechatEnabled && data.firstPurchaseAvailable && (
-              <div className="billing-first-note">
-                <span>
-                  {data.firstOrder
-                    ? '有一笔首充订单待确认。可以继续支付，或取消后换购。'
-                    : '首次充值 5 折 · 遇到更低的活动价时自动应用。'}
+          {view === 'plan' && (
+            <article className="account-card">
+              <div className="account-card-heading">
+                <div>
+                  <h3>购买猫粮</h3>
+                  <p>1 猫粮 = {money(catFoodUnitPriceFen)}。优惠取最低价，实付金额按分四舍五入。</p>
+                </div>
+                <span className="billing-method">
+                  <ScanLine size={15} /> 微信支付
                 </span>
-                {data.firstOrder && (
+              </div>
+              {!data.wechatEnabled && <p className="account-hint">当前服务未开通微信支付。</p>}
+              {data.wechatEnabled && data.firstPurchaseAvailable && (
+                <div className="billing-first-note">
+                  <span>
+                    {data.firstOrder
+                      ? '有一笔首充订单待确认。可以继续支付，或取消后换购。'
+                      : '首次充值 5 折 · 遇到更低的活动价时自动应用。'}
+                  </span>
+                  {data.firstOrder && (
+                    <button
+                      className="button secondary small-button"
+                      onClick={() => void openOrder(data.firstOrder!.id)}
+                      disabled={!!busy}
+                    >
+                      打开首充订单
+                    </button>
+                  )}
+                </div>
+              )}
+              {groups.map(({ label, detail, includes }) => {
+                const offers = data.products.filter(includes);
+                if (!offers.length) return null;
+                return (
+                  <section className="billing-offer-group" key={label} aria-label={label}>
+                    <h4>
+                      {label} {detail && <small>{detail}</small>}
+                    </h4>
+                    {offers.map((product) => (
+                      <div className="billing-product" key={product.id}>
+                        <div className="account-icon">
+                          {product.kind === 'plan' ? (
+                            <CreditCard size={18} />
+                          ) : (
+                            <PackagePlus size={18} />
+                          )}
+                        </div>
+                        <div>
+                          <strong>
+                            {detail ? `${number(product.tokens)} 猫粮` : product.name}
+                          </strong>
+                          <p>
+                            {product.discount
+                              ? `${product.discount.name} ${discountRate(product.discount.payPercent)}`
+                              : detail
+                                ? '标准价'
+                                : `${number(product.tokens)} 猫粮 · ${product.kind === 'plan' ? `${product.days} 天有效` : '可长期使用'}`}
+                          </p>
+                        </div>
+                        <div className="billing-offer-price">
+                          <strong>{money(product.payableFen ?? product.priceFen)}</strong>
+                          {product.discount && product.payableFen < product.priceFen && (
+                            <del>{money(product.priceFen)}</del>
+                          )}
+                        </div>
+                        <button
+                          className="button secondary small-button"
+                          aria-label={`购买${product.name}`}
+                          disabled={!data.wechatEnabled || !!busy || !!data.firstOrder}
+                          onClick={() => void openOrder(product.id, product)}
+                        >
+                          {busy === product.id ? <Spinner /> : '购买'}
+                        </button>
+                      </div>
+                    ))}
+                  </section>
+                );
+              })}
+            </article>
+          )}
+          {view === 'orders' && (
+            <article className="account-card">
+              <div className="account-card-heading">
+                <div>
+                  <h3>我的订单</h3>
+                  <p>查看最近 12 笔购买及退款记录。</p>
+                </div>
+              </div>
+              {!data.orders.length && <p className="account-hint">还没有购买或充值记录。</p>}
+              {data.orders.map((order) => (
+                <div className="billing-history-row" key={order.id}>
+                  <div>
+                    <strong>{order.product.name}</strong>
+                    <p>
+                      {formatTime(order.createdAt)} · {money(order.product.priceFen)}
+                    </p>
+                    {order.refund?.status === 'SUCCESS' && (
+                      <p>
+                        退款 {money(order.refund.amountFen)}
+                        {order.refund.reclaimedTokens !== undefined &&
+                          ` · 扣回 ${number(order.refund.reclaimedTokens)} 猫粮`}
+                      </p>
+                    )}
+                  </div>
+                  <Status
+                    tone={
+                      order.refund && order.refund.status !== 'SUCCESS'
+                        ? 'orange'
+                        : order.status === 'paid'
+                          ? 'green'
+                          : order.status === 'pending'
+                            ? 'orange'
+                            : 'neutral'
+                    }
+                  >
+                    {order.refund ? refundStatus[order.refund.status] : orderStatus[order.status]}
+                  </Status>
                   <button
                     className="button secondary small-button"
-                    onClick={() => void openOrder(data.firstOrder!.id)}
                     disabled={!!busy}
+                    onClick={() => void openOrder(order.id)}
                   >
-                    打开首充订单
+                    {order.status === 'pending' ? '查看支付' : '订单详情'}
                   </button>
-                )}
-              </div>
-            )}
-            {groups.map(({ label, detail, includes }) => {
-              const offers = data.products.filter(includes);
-              if (!offers.length) return null;
-              return (
-                <section className="billing-offer-group" key={label} aria-label={label}>
-                  <h4>
-                    {label} {detail && <small>{detail}</small>}
-                  </h4>
-                  {offers.map((product) => (
-                    <div className="billing-product" key={product.id}>
-                      <div className="account-icon">
-                        {product.kind === 'plan' ? (
-                          <CreditCard size={18} />
-                        ) : (
-                          <PackagePlus size={18} />
-                        )}
-                      </div>
-                      <div>
-                        <strong>{detail ? `${number(product.tokens)} 猫粮` : product.name}</strong>
-                        <p>
-                          {product.discount
-                            ? `${product.discount.name} ${discountRate(product.discount.payPercent)}`
-                            : detail
-                              ? '标准价'
-                              : `${number(product.tokens)} 猫粮 · ${product.kind === 'plan' ? `${product.days} 天有效` : '可长期使用'}`}
-                        </p>
-                      </div>
-                      <div className="billing-offer-price">
-                        <strong>{money(product.payableFen ?? product.priceFen)}</strong>
-                        {product.discount && product.payableFen < product.priceFen && (
-                          <del>{money(product.priceFen)}</del>
-                        )}
-                      </div>
-                      <button
-                        className="button secondary small-button"
-                        aria-label={`购买${product.name}`}
-                        disabled={!data.wechatEnabled || !!busy || !!data.firstOrder}
-                        onClick={() => void openOrder(product.id, product)}
-                      >
-                        {busy === product.id ? <Spinner /> : '购买'}
-                      </button>
-                    </div>
-                  ))}
-                </section>
-              );
-            })}
-            {error && (
-              <p className="account-inline-error" role="alert">
-                {error}
-              </p>
-            )}
-          </article>
-          <article className="account-card">
-            <div className="account-card-heading">
-              <div>
-                <h3>最近订单</h3>
-                <p>查看最近 12 笔微信支付订单。</p>
-              </div>
-            </div>
-            {!data.orders.length && <p className="account-hint">还没有购买或充值记录。</p>}
-            {data.orders.map((order) => (
-              <div className="billing-history-row" key={order.id}>
-                <div>
-                  <strong>{order.product.name}</strong>
-                  <p>
-                    {formatTime(order.createdAt)} · {money(order.product.priceFen)}
-                  </p>
                 </div>
-                <Status
-                  tone={
-                    order.status === 'paid'
-                      ? 'green'
-                      : order.status === 'pending'
-                        ? 'orange'
-                        : 'neutral'
-                  }
-                >
-                  {orderStatus[order.status]}
-                </Status>
-                <button
-                  className="button secondary small-button"
-                  disabled={!!busy}
-                  onClick={() => void openOrder(order.id)}
-                >
-                  {order.status === 'pending' ? '查看支付' : '订单详情'}
-                </button>
-              </div>
-            ))}
-          </article>
+              ))}
+            </article>
+          )}
+          {error && (
+            <p className="account-inline-error" role="alert">
+              {error}
+            </p>
+          )}
         </div>
       )}
       {checkout && (

@@ -16,6 +16,7 @@ import type {
   BillingCampaign,
   BillingOrder,
   BillingOverview,
+  BillingRefund,
   DeviceActivity,
   PersonalSpace,
 } from '../packages/shared/account.ts';
@@ -102,6 +103,14 @@ test('personal space, cloud usage and device activity preserve owner and authent
     assert.equal((await f.call(path, device.token)).statusCode, 403, path);
   }
   assert.equal((await f.call('/api/admin/billing/orders', f.member.token)).statusCode, 403);
+  assert.equal(
+    (
+      await f.call(`/api/admin/billing/orders/${'a'.repeat(32)}/refund`, f.admin.token, {
+        mode: 'keep',
+      })
+    ).statusCode,
+    503,
+  );
   assert.equal(
     (await f.call(`${billingPath}/orders`, f.member.token, { productId: recharge.id })).statusCode,
     503,
@@ -194,6 +203,127 @@ test('personal space, cloud usage and device activity preserve owner and authent
   assert.equal(localUsage.longestRunMs, 15 * 60_000);
   assert.deepEqual([localUsage.exploredSkills, localUsage.skillUses], [2, 3]);
   assert.equal(localUsage.plugins.find((p) => p.id === plugin.id)?.count, 1);
+});
+
+test('admin refunds preserve the selected credit policy and apply it once after confirmation', async (t) => {
+  const wx = wechatFixture();
+  const f = await fixture(t, {
+    billing: {
+      payment: wx.payment,
+      refunds: wx.payment,
+      freeMonthlyTokens: 0,
+      products: [recharge],
+    },
+  });
+  const memberOrder = await f.create(f.member, recharge.id);
+  const otherOrder = await f.create(f.other, recharge.id);
+  const refundPath = (order: BillingOrder) => `/api/admin/billing/orders/${order.id}/refund`;
+  assert.equal(
+    (await f.call(refundPath(memberOrder), f.member.token, { mode: 'keep' })).statusCode,
+    403,
+  );
+  assert.equal(
+    (await f.call(refundPath(memberOrder), f.admin.token, { mode: 'keep' })).statusCode,
+    409,
+  );
+  for (const [index, order] of [memberOrder, otherOrder].entries()) {
+    const trade = wx.paid(order.id, order.product.priceFen, String(100099920000 + index));
+    wx.trades.set(order.id, trade);
+    const notice = wx.notice(trade);
+    assert.equal(
+      (
+        await f.app.inject({
+          method: 'POST',
+          url: wechatNotifyPath,
+          payload: notice.body,
+          headers: notice.headers,
+        })
+      ).statusCode,
+      204,
+    );
+  }
+
+  const ledger = new BillingService(f.store, { freeMonthlyTokens: 0 });
+  const usage: Usage = {
+    id: randomUUID(),
+    userId: f.member.user.id,
+    model: 'fixture',
+    status: 'running',
+    durationMs: 0,
+    at: new Date().toISOString(),
+  };
+  f.store.put('usage', 'system', usage);
+  ledger.recordChatUsage({ ...usage, status: 'completed', totalTokens: 400 });
+  ledger.grantTestCredit(f.member.user.id);
+  assert.equal((await f.overview()).remainingTokens, 100_600);
+
+  wx.invalidResponses = true;
+  assert.equal(
+    (await f.call(refundPath(memberOrder), f.admin.token, { mode: 'reclaim' })).statusCode,
+    502,
+  );
+  wx.invalidResponses = false;
+  const pendingList = (await f.call('/api/admin/billing/orders', f.admin.token)).json<
+    AdminPage<AdminBillingOrder>
+  >();
+  assert.equal(
+    pendingList.items.find(({ id }) => id === memberOrder.id)?.refund?.status,
+    'REQUESTED',
+  );
+  assert.equal(
+    (await f.call(refundPath(memberOrder), f.admin.token, { mode: 'keep' })).statusCode,
+    409,
+  );
+  const retry = await f.call(refundPath(memberOrder), f.admin.token, { mode: 'reclaim' });
+  assert.equal(retry.statusCode, 200, retry.body);
+  const first = retry.json<BillingRefund>();
+  assert.equal(first.status, 'PROCESSING');
+  assert.equal(first.amountFen, 450);
+  assert.equal((await f.overview()).remainingTokens, 100_600);
+  assert.equal(wx.refunds.size, 1);
+  wx.completeRefund(first.id);
+  const confirmed = await Promise.all(
+    [1, 2].map(async () =>
+      (
+        await f.call(refundPath(memberOrder) + '/reconcile', f.admin.token, {})
+      ).json<BillingRefund>(),
+    ),
+  );
+  assert.deepEqual(
+    confirmed.map(({ status, reclaimedTokens }) => [status, reclaimedTokens]),
+    [
+      ['SUCCESS', 600],
+      ['SUCCESS', 600],
+    ],
+  );
+  assert.equal((await f.overview()).remainingTokens, 100_000);
+  const userOrder = (
+    await f.call(`${billingPath}/orders/${memberOrder.id}`, f.member.token)
+  ).json<BillingOrder>();
+  assert.equal(userOrder.refund?.status, 'SUCCESS');
+  assert.equal(userOrder.refund?.reclaimedTokens, 600);
+  assert.equal('providerId' in (userOrder.refund ?? {}), false);
+  assert.equal(
+    (await f.call(`${billingPath}/orders/${memberOrder.id}`, f.other.token)).statusCode,
+    404,
+  );
+  assert.equal(
+    f.store
+      .list<{ action: string }>('audit')
+      .filter((record) => record.action === 'billing.refund.confirmed').length,
+    1,
+  );
+
+  const second = (
+    await f.call(refundPath(otherOrder), f.admin.token, { mode: 'keep' })
+  ).json<BillingRefund>();
+  wx.completeRefund(second.id);
+  const kept = (
+    await f.call(refundPath(otherOrder) + '/reconcile', f.admin.token, {})
+  ).json<BillingRefund>();
+  assert.deepEqual([kept.status, kept.amountFen, kept.reclaimedTokens], ['SUCCESS', 450, 0]);
+  assert.equal((await f.overview(f.other)).remainingTokens, 1000);
+  assert.equal((await f.overview()).remainingTokens, 100_000);
 });
 
 test('signed Native payments match the saved amount and settle orders once through callbacks or reconciliation', async (t) => {
@@ -583,13 +713,17 @@ test('unmetered chat preserves explicit cache misses and omits absent or invalid
       const json = JSON.stringify(usage);
       res.write(`data: {"choices":[],"usage":${json.slice(0, 32)}`);
       res.end(`${json.slice(32)}}\r\n\r\ndata: [DONE]\r\n\r\n`);
-    } else res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ usage }));
+    } else
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ usage }));
   });
   await new Promise<void>((done) => upstream.listen(0, '127.0.0.1', done));
   t.after(() => new Promise<void>((done) => upstream.close(() => done())));
   const address = upstream.address();
   assert(address && typeof address !== 'string');
-  const f = await fixture(t, { arkKey: 'fixture-chat', arkBase: `http://127.0.0.1:${address.port}` });
+  const f = await fixture(t, {
+    arkKey: 'fixture-chat',
+    arkBase: `http://127.0.0.1:${address.port}`,
+  });
 
   for (const [stream, expected] of [
     [true, 0],
