@@ -30,9 +30,9 @@
 }
 
 .skin-sample[data-palette='moonlit-swordswoman'] {
-  --skin-art-surface: var(--cool-paper);
-  --skin-sample-ink: var(--text);
-  --skin-sample-accent: var(--accent);
+  --page-background: var(--cool-paper);
+  --page-surface: var(--cool-raised);
+  --page-border: var(--cool-edge);
 }
 
 :root:is([data-lightmao-skin='snow-garden'], [data-lightmao-skin='moonlit-swordswoman']) {
@@ -146,6 +146,27 @@
 
   & :is(.workbench, .conversation) {
     background-color: var(--page-background);
+  }
+
+  &[data-lightmao-preset='snow-garden'] {
+    & .workbench {
+      background:
+        linear-gradient(
+          90deg,
+          color-mix(in srgb, #f8faf8 88%, transparent),
+          color-mix(in srgb, #f8faf8 56%, transparent) 48%,
+          transparent 79%
+        ),
+        var(--skin-art-image) right center / cover;
+    }
+
+    & .conversation {
+      background: transparent;
+    }
+
+    & .workbench[data-skin-view='conversation'] .conversation {
+      background-color: color-mix(in srgb, var(--cool-paper) 94%, transparent);
+    }
   }
 
   & .composer-region {

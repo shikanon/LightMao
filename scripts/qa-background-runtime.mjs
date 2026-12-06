@@ -16,6 +16,22 @@ import { TaskJournal } from '../apps/agent/task-journal.ts';
 // Browser plugin not available. Native Electron uses its isolated QA profile;
 // no installed Chrome profile, OS sleep, or login startup setting is changed.
 const require = createRequire(import.meta.url);
+const { readAppearance } = require('../apps/desktop/appearance.cjs');
+const moonlitPreset = 'moonlit-swordswoman';
+const duplicate = {
+  name: '月下剑影 · 原有配色',
+  palette: 'snow-garden',
+  artwork: moonlitPreset,
+  opacity: 24,
+};
+assert.deepEqual(readAppearance({ appearance: { selected: 'custom', custom: duplicate } }), {
+  selected: moonlitPreset,
+});
+assert.deepEqual(readAppearance({ appearance: { selected: 'peach-light', custom: duplicate } }), {
+  selected: 'peach-light',
+});
+const edited = { selected: 'custom', custom: { ...duplicate, opacity: 21 } };
+assert.deepEqual(readAppearance({ appearance: edited }), edited);
 const dir = await mkdtemp(join(tmpdir(), 'lm-background-'));
 const artifacts = resolve(
   process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-background-artifacts-${Date.now()}`),
@@ -46,8 +62,10 @@ for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
 let app, window, db, agentBase, token, owner;
+let projectListingsUnavailableOnWindows = 0;
 const errors = [],
   failures = [],
+  projectListings = [],
   completed = [];
 const record = (name) => {
   completed.push(name);
@@ -80,8 +98,30 @@ async function launch() {
   window.on('pageerror', (e) => errors.push(e.message));
   window.on('response', (response) => {
     const path = new URL(response.url()).pathname;
-    if (response.status() >= 400 && !(response.status() === 401 && path === '/api/auth/refresh'))
-      failures.push({ path, status: response.status() });
+    const status = response.status();
+    if (status < 400 || (status === 401 && path === '/api/auth/refresh')) return;
+    if (
+      process.platform === 'win32' &&
+      status === 503 &&
+      /^\/local\/projects\/[^/]+\/files$/.test(path)
+    ) {
+      projectListings.push(
+        response
+          .json()
+          .catch(() => null)
+          .then((body) => {
+            // The desktop artwork can be tested even when this platform has no file isolation runtime.
+            if (
+              body?.code === 'SANDBOX_UNAVAILABLE' &&
+              body.error === '当前隔离运行器已验证 macOS；此平台的隔离执行尚未开放'
+            )
+              projectListingsUnavailableOnWindows++;
+            else failures.push({ path, status });
+          }),
+      );
+    } else {
+      failures.push({ path, status });
+    }
   });
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal(await window.title(), 'LightMao · 游戏创作工作台');
@@ -122,8 +162,10 @@ async function setting() {
 const appearance = () => window.getByRole('button', { name: '界面皮肤', exact: true }).click();
 const option = (name) => window.getByRole('radio', { name, exact: true });
 const activeSkin = 'html[data-lightmao-skin="snow-garden"]';
-const moonlit = '[data-lightmao-artwork="moonlit-swordswoman"]';
 const personal = '[data-lightmao-artwork="personal"]';
+const button = (name) => window.getByRole('button', { name, exact: true });
+const paint = (element, property) =>
+  element.evaluate((node, key) => getComputedStyle(node)[key], property);
 async function quitByWindow() {
   const closed = app.waitForEvent('close');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
@@ -149,10 +191,12 @@ try {
     window.lightmaoDesktop.updateDesktopPet({ size: 'large' }),
   );
   await appearance();
-  await window.locator(activeSkin + moonlit).waitFor();
-  assert(await window.getByRole('radio', { name: /月下剑影 · 原有配色/ }).isChecked());
-  await option('月下剑影').click();
-  await window.locator(`html[data-lightmao-skin="moonlit-swordswoman"]${moonlit}`).waitFor();
+  assert(await option('月下剑影').isChecked());
+  assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
+  const selectPreset = async (id, name) => {
+    await option(name).click();
+    await window.locator(`html[data-lightmao-preset="${id}"]`).waitFor();
+  };
   const image = await window
     .locator('.skin-option')
     .filter({ has: option('月下剑影') })
@@ -164,39 +208,106 @@ try {
   assert.equal(data[(100 * width + 100) * 4 + 3], 0);
   assert(data[(223 * width + 1060) * 4 + 3] >= 240);
   assert.deepEqual(await window.evaluate(() => window.lightmaoDesktop.desktopPetStatus()), pet);
-  await window.getByRole('button', { name: /^新建会话/ }).click();
-  const messages = window.locator(`html${moonlit} .conversation > .messages`);
-  await messages.waitFor();
-  const background = await messages.evaluate((node) => getComputedStyle(node).backgroundImage);
-  assert.match(background, /linear-gradient.*moonlit-swordswoman/);
-  assert.doesNotMatch(background, /blue-pulse/);
-  assert.equal(
-    await messages.evaluate((node) => getComputedStyle(node).backgroundColor),
-    'rgb(239, 247, 255)',
-  );
-  assert.equal(
+  await window.screenshot({ path: join(artifacts, 'skin-settings.png') });
+  const workbench = window.locator('.workbench');
+  const session = (title) => window.locator('.session-item').filter({ hasText: title });
+  const themes = [
+    ['peach-light', '蜜桃微光', 'peach-light', 'rgb(255, 250, 245)'],
+    ['blue-pulse', '蓝脉冲', 'blue-pulse-city', 'rgb(9, 15, 28)'],
+    ['snow-garden', '雪庭', 'snow-garden', 'rgb(247, 248, 245)'],
+    [moonlitPreset, '月下剑影', moonlitPreset, 'rgb(239, 247, 255)'],
+  ];
+  for (const [id, name, artworkId, pageColor] of themes) {
+    await selectPreset(id, name);
+    await button('常规').click();
+    assert.equal(await paint(window.locator('.page-scroll'), 'backgroundColor'), pageColor);
+    await button('工作台').click();
+    await session('角色移动与交互').click();
+    await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
+    if (!(await workbench.locator('.preview-panel').isVisible()))
+      await button('切换预览面板').click();
+    await workbench
+      .locator('.preview-tabs')
+      .getByRole('button', { name: '预览', exact: true })
+      .click();
+    await workbench.locator('.preview-empty').waitFor();
+    const background = await paint(workbench, 'backgroundImage');
+    const conversation = workbench.locator('.conversation');
+    const welcomeColor = await paint(conversation, 'backgroundColor');
+    assert.match(background, new RegExp(`linear-gradient.*${artworkId}`));
+    assert.equal(welcomeColor, 'rgba(0, 0, 0, 0)');
+    if (id === 'peach-light')
+      assert.equal(
+        await paint(workbench.locator('.preview-panel'), 'backgroundColor'),
+        'rgba(255, 247, 237, 0.125)',
+      );
+    if (id === 'blue-pulse') {
+      assert.match(
+        await paint(workbench.locator('.preview-scroll'), 'backgroundImage'),
+        /blue-pulse-qingmiao/,
+      );
+      await button('切换预览面板').click();
+      await window.locator('.workbench:not(.with-preview)').waitFor();
+      assert.match(
+        await paint(workbench, 'backgroundImage'),
+        /blue-pulse-qingmiao.*blue-pulse-city/,
+      );
+      await button('切换预览面板').click();
+      await window.locator('.workbench.with-preview').waitFor();
+    }
+    await window.screenshot({ path: join(artifacts, `${id}-home.png`) });
+    if (id === moonlitPreset) {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 740));
+      await until(
+        async () => (await window.evaluate(() => window.innerWidth)) < 1000,
+        'Window did not resize',
+      );
+      assert.match(await paint(workbench, 'backgroundImage'), /moonlit-swordswoman/);
+      await window.screenshot({ path: join(artifacts, 'moonlit-narrow.png') });
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].setSize(1500, 980),
+      );
+    }
+    await session('第一关 · 森林入口').click();
     await window
-      .getByRole('heading', { name: '从一个想法，开始创造。', exact: true })
-      .evaluate((node) => getComputedStyle(node).color),
-    'rgb(24, 47, 75)',
-  );
-  assert.equal(
-    await messages.evaluate((node) =>
-      getComputedStyle(node).getPropertyValue('--skin-art-opacity').trim(),
-    ),
-    '24%',
-  );
+      .locator('.workbench[data-skin-view="conversation"] .assistant-body')
+      .first()
+      .waitFor();
+    const chatBackground = await paint(workbench, 'backgroundImage');
+    const chatColor = await paint(conversation, 'backgroundColor');
+    assert.match(chatBackground, new RegExp(artworkId));
+    assert(background !== chatBackground || welcomeColor !== chatColor, `${name} chat overlay`);
+    await window.screenshot({ path: join(artifacts, `${id}-chat.png`) });
+    await setting();
+    await appearance();
+  }
   record(
-    'Legacy skin and art migrate together; Moonlit shows light blue surfaces and softened artwork',
+    'The legacy wallpaper becomes one Moonlit preset; all four presets have distinct welcome and conversation art',
   );
-  await setting();
-  await appearance();
-  await window.getByRole('radio', { name: /月下剑影 · 原有配色/ }).click();
+  await selectPreset('snow-garden', '雪庭');
+  await button('我的皮肤').click();
+  const draftBeforeSave = await window.evaluate(() => window.lightmaoDesktop.appearance());
+  assert.deepEqual(draftBeforeSave, { selected: 'snow-garden' });
+  const sample = window.locator('.skin-sample-stage');
+  await window.getByLabel('背景素材', { exact: true }).selectOption(moonlitPreset);
+  await window.getByLabel('界面配色', { exact: true }).selectOption(moonlitPreset);
+  const homePreview = await paint(sample, 'backgroundImage');
+  assert.match(homePreview, /moonlit-swordswoman/);
+  const editor = window.getByRole('form', { name: '专属皮肤', exact: true });
+  assert.deepEqual(await editor.locator('button').allTextContents(), ['保存专属皮肤']);
+  assert.equal(await editor.getByLabel('选择本地图片', { exact: true }).count(), 1);
+  const strength = editor.getByRole('slider', { name: '首页背景强度', exact: true });
+  await strength.fill('100');
+  assert.notEqual(await paint(sample, 'backgroundImage'), homePreview);
+  await strength.fill('76');
+  assert.equal(await paint(sample, 'backgroundImage'), homePreview);
+  await editor.screenshot({ path: join(artifacts, 'personal-skin-editor.png') });
+  await window.getByLabel('界面配色', { exact: true }).selectOption('snow-garden');
   await window.getByLabel('皮肤名称', { exact: true }).fill('我的雪夜');
   await window
     .getByLabel('选择本地图片', { exact: true })
     .setInputFiles('apps/web/src/assets/themes/moonlit-swordswoman.png');
-  await window.getByRole('slider', { name: /背景透明度/ }).fill('79');
+  await window.getByRole('slider', { name: /首页背景强度/ }).fill('76');
   await window.getByRole('button', { name: '保存专属皮肤', exact: true }).click();
   await window.getByText('专属皮肤已保存并应用。', { exact: true }).waitFor();
   await window.locator(activeSkin + personal).waitFor();
@@ -207,7 +318,7 @@ try {
       const value = await window.lightmaoDesktop.appearance();
       return window.lightmaoDesktop.setAppearance({
         ...value,
-        custom: { ...value.custom, opacity: 80 },
+        custom: { ...value.custom, opacity: 101 },
       });
     }),
     /专属皮肤配置无效/,
@@ -216,12 +327,12 @@ try {
     await window.evaluate(() =>
       document.documentElement.style.getPropertyValue('--skin-art-opacity'),
     ),
-    '21%',
+    '76%',
   );
   await window.getByRole('button', { name: /^新建会话/ }).click();
-  const customMessages = window.locator(`${activeSkin}${personal} .conversation > .messages`);
-  await customMessages.waitFor();
-  const renderedImage = await customMessages.evaluate(async (node) => {
+  const customWorkbench = window.locator(`${activeSkin}${personal} .workbench`);
+  await customWorkbench.waitFor();
+  const renderedImage = await customWorkbench.evaluate(async (node) => {
     const background = getComputedStyle(node).backgroundImage;
     const url = /url\("(blob:[^"]+)"\)/.exec(background)?.[1];
     if (!url) return null;
@@ -229,6 +340,13 @@ try {
     return { type: blob.type, size: blob.size };
   });
   assert.deepEqual(renderedImage, { type: 'image/png', size: (await artwork.body()).length });
+  const customWelcome = await paint(customWorkbench, 'backgroundImage');
+  await session('第一关 · 森林入口').click();
+  await window
+    .locator('.workbench[data-skin-view="conversation"] .assistant-body')
+    .first()
+    .waitFor();
+  assert.notEqual(await paint(customWorkbench, 'backgroundImage'), customWelcome);
   record('Personal art, name, palette and opacity are saved together; unsafe opacity is rejected');
   const project = (await request('/local/bootstrap')).projects[0];
   const task = await request('/local/schedules', {
@@ -340,7 +458,7 @@ try {
   assert.equal(preferences.keepRunning, false);
   assert.equal(preferences.appearance.selected, 'custom');
   assert.equal(preferences.appearance.custom.name, '我的雪夜');
-  assert.equal(preferences.appearance.custom.opacity, 21);
+  assert.equal(preferences.appearance.custom.opacity, 76);
   assert(!('skin' in preferences) && !('workspaceBackground' in preferences));
   await window.getByRole('heading', { name: '桌面后台运行' }).scrollIntoViewIfNeeded();
   await window.screenshot({
@@ -360,15 +478,18 @@ try {
   await setting();
   await appearance();
   await window.locator(activeSkin + personal).waitFor();
-  assert(await window.getByRole('radio', { name: /我的雪夜/ }).isChecked());
-  assert.equal(await window.getByRole('slider', { name: /背景透明度/ }).inputValue(), '79');
+  assert.equal(
+    await window.getByRole('button', { name: /我的雪夜/ }).getAttribute('data-active'),
+    'true',
+  );
+  assert.equal(await window.getByRole('slider', { name: /首页背景强度/ }).inputValue(), '76');
   assert.equal(
     await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
     'large',
   );
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
-  await window.getByRole('radio', { name: /我的雪夜/ }).click();
+  await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
   assert.equal(await window.getByLabel('皮肤名称', { exact: true }).inputValue(), '我的雪夜');
   await window.getByRole('button', { name: '常规', exact: true }).click();
@@ -395,6 +516,7 @@ try {
     'Relaunch restores preferences and history; explicit quit exits even with background enabled',
   );
   assert.deepEqual(errors, []);
+  await Promise.all(projectListings);
   assert.deepEqual(failures, []);
 } catch (error) {
   process.exitCode = 1;
@@ -415,6 +537,7 @@ try {
         completed,
         errors,
         failures,
+        projectListingsUnavailableOnWindows,
         artifacts,
         scope:
           'Demo model with real Pi tools. Native tray and close/quit exercised; OS resume event simulated. Physical sleep, login startup and native menu clicks not automated.',

@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import { Paintbrush, ImageUp } from 'lucide-react';
+import { Cat, ImageUp, Paintbrush } from 'lucide-react';
 import {
   bluePulsePortrait,
   currentAppearance,
@@ -17,6 +17,7 @@ import './desktop-skin-settings.css';
 
 const presetIds = Object.keys(skinPresets) as SkinPalette[];
 const artworkIds = presetIds.filter((id) => id !== 'default');
+const initialStrength = 76;
 
 function SkinThumbnail({ profile }: { profile: SkinProfile }) {
   if (profile.artwork === 'none')
@@ -68,15 +69,17 @@ async function readImage(file: File) {
 
 export function DesktopSkinSettings() {
   const [appearance, setAppearance] = useState(currentAppearance);
-  const [draft, setDraft] = useState<SkinProfile | undefined>(appearance.custom);
+  const [draft, setDraft] = useState(() =>
+    appearance.selected === 'custom' ? appearance.custom : undefined,
+  );
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
-  const custom = appearance.custom ?? { ...selectedProfile(appearance), name: '我的皮肤' };
+  const custom = appearance.custom;
 
   function edit(change: Partial<SkinProfile>) {
-    setDraft((previous) => ({ ...(previous ?? custom), ...change }));
+    setDraft((previous) => previous && { ...previous, ...change });
     setSaved(false);
     setError('');
   }
@@ -88,7 +91,7 @@ export function DesktopSkinSettings() {
     try {
       const next = await saveDesktopAppearance(value);
       setAppearance(next);
-      setDraft(next.custom);
+      setDraft(next.selected === 'custom' ? next.custom : undefined);
       setSaved(showSuccess);
     } catch {
       setError('皮肤保存失败，请检查图片或重试。');
@@ -98,47 +101,73 @@ export function DesktopSkinSettings() {
   }
 
   const locked = busy || reading;
-  const options = [
-    ...presetIds.map((id) => ({ id, profile: skinPresets[id] })),
-    { id: 'custom' as const, profile: custom },
-  ];
+  function toggleCustom() {
+    if (custom && appearance.selected !== 'custom') {
+      void save({ selected: 'custom', custom });
+    } else {
+      setDraft(
+        draft
+          ? undefined
+          : (custom ?? {
+              ...selectedProfile(appearance),
+              name: '我的皮肤',
+              opacity: initialStrength,
+            }),
+      );
+      setSaved(false);
+      setError('');
+    }
+  }
 
   return (
     <section className="skin-settings" aria-labelledby="desktop-skin-heading">
       <header className="page-heading">
         <div>
           <h1 id="desktop-skin-heading">界面皮肤</h1>
-          <p>每款皮肤都包含配色和背景。背景保持淡化，让对话与操作清晰可见。</p>
+          <p>切换工作台的配色和背景。对话时背景会淡化，方便阅读。</p>
         </div>
       </header>
-      <div className="skin-options" role="radiogroup" aria-labelledby="desktop-skin-heading">
-        {options.map(({ id, profile }) => (
+      <div className="skin-options">
+        {presetIds.map((id) => (
           <label className="skin-option" key={id}>
-            {id === 'custom' && !appearance.custom ? (
-              <span className="skin-thumbnail skin-thumbnail-personal" aria-hidden="true">
-                <Paintbrush size={25} strokeWidth={1.5} />
-              </span>
-            ) : (
-              <SkinThumbnail profile={profile} />
-            )}
+            <SkinThumbnail profile={skinPresets[id]} />
             <span className="skin-option-name">
               <input
                 type="radio"
                 name="lightmao-ui-skin"
                 checked={appearance.selected === id}
                 disabled={locked}
-                onChange={() =>
-                  void save({ selected: id, custom: id === 'custom' ? custom : appearance.custom })
-                }
+                onChange={() => void save({ selected: id, custom })}
               />
-              <span>{profile.name}</span>
-              {id === 'custom' && <small>专属</small>}
+              <span>{skinPresets[id].name}</span>
             </span>
           </label>
         ))}
+        <button
+          type="button"
+          className="skin-option skin-custom-option"
+          data-active={appearance.selected === 'custom'}
+          aria-expanded={!!draft}
+          aria-controls={draft ? 'skin-editor' : undefined}
+          disabled={locked}
+          onClick={toggleCustom}
+        >
+          {custom?.artwork === 'personal' ? (
+            <SkinThumbnail profile={custom} />
+          ) : (
+            <span className="skin-thumbnail skin-thumbnail-personal" aria-hidden="true">
+              <Paintbrush size={25} strokeWidth={1.5} />
+            </span>
+          )}
+          <span className="skin-option-name">
+            <span>{custom?.name ?? '我的皮肤'}</span>
+            {appearance.selected === 'custom' && <small>使用中</small>}
+          </span>
+        </button>
       </div>
-      {appearance.selected === 'custom' && draft && (
+      {draft && (
         <form
+          id="skin-editor"
           className="skin-editor"
           aria-labelledby="skin-editor-heading"
           onSubmit={(event) => {
@@ -147,37 +176,15 @@ export function DesktopSkinSettings() {
               void save({ selected: 'custom', custom: draft }, true);
           }}
         >
-          <div className="skin-editor-controls">
+          <header className="skin-editor-heading">
             <h2 id="skin-editor-heading">专属皮肤</h2>
-            <p>调好后保存到当前设备，切换皮肤时会保留这份配置。</p>
-            <label>
-              皮肤名称
-              <input
-                value={draft.name}
-                required
-                maxLength={30}
-                disabled={locked}
-                onChange={(event) => edit({ name: event.target.value })}
-              />
-            </label>
-            <div className="skin-editor-selects">
+          </header>
+          <div className="skin-editor-controls">
+            <div className="skin-material">
               <label>
-                配色
+                <span id="skin-artwork-label">背景素材</span>
                 <select
-                  value={draft.palette}
-                  disabled={locked}
-                  onChange={(event) => edit({ palette: event.target.value as SkinPalette })}
-                >
-                  {presetIds.map((id) => (
-                    <option key={id} value={id}>
-                      {id === 'moonlit-swordswoman' ? '月下浅蓝' : skinPresets[id].name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                背景素材
-                <select
+                  aria-labelledby="skin-artwork-label"
                   value={draft.artwork}
                   disabled={locked}
                   onChange={(event) => {
@@ -186,7 +193,7 @@ export function DesktopSkinSettings() {
                       artwork,
                       opacity:
                         draft.artwork === 'none' && artwork !== 'none'
-                          ? draft.opacity || 22
+                          ? draft.opacity || initialStrength
                           : draft.opacity,
                     });
                   }}
@@ -200,77 +207,127 @@ export function DesktopSkinSettings() {
                   {draft.image && <option value="personal">我的图片</option>}
                 </select>
               </label>
+              <div className="skin-upload-row">
+                <label className="skin-upload">
+                  <span>
+                    <ImageUp size={15} /> 选择本地图片
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    disabled={locked}
+                    aria-describedby="skin-image-note"
+                    onChange={async (event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = '';
+                      if (!file) return;
+                      setReading(true);
+                      setError('');
+                      try {
+                        const image = await readImage(file);
+                        edit({
+                          image,
+                          artwork: 'personal',
+                          opacity: draft.opacity || initialStrength,
+                        });
+                      } catch (error) {
+                        setError(error instanceof Error ? error.message : '无法读取这张图片。');
+                      } finally {
+                        setReading(false);
+                      }
+                    }}
+                  />
+                </label>
+                <span id="skin-image-note">
+                  {draft.artwork === 'personal' ? '已载入本地图片' : 'PNG、JPEG、WebP · 最大 3 MB'}
+                </span>
+              </div>
             </div>
-            <label className="skin-upload">
-              <span>
-                <ImageUp size={15} /> 选择本地图片
-              </span>
-              <input
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
+            <label>
+              <span id="skin-palette-label">界面配色</span>
+              <select
+                aria-labelledby="skin-palette-label"
+                value={draft.palette}
                 disabled={locked}
-                onChange={async (event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  if (!file) return;
-                  setReading(true);
-                  setError('');
-                  try {
-                    const image = await readImage(file);
-                    edit({ image, artwork: 'personal', opacity: draft.opacity || 22 });
-                  } catch (error) {
-                    setError(error instanceof Error ? error.message : '无法读取这张图片。');
-                  } finally {
-                    setReading(false);
-                  }
-                }}
-              />
+                onChange={(event) => edit({ palette: event.target.value as SkinPalette })}
+              >
+                {presetIds.map((id) => (
+                  <option key={id} value={id}>
+                    {id === 'moonlit-swordswoman' ? '月下浅蓝' : skinPresets[id].name}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="skin-opacity">
               <span>
-                背景透明度 <strong>{100 - draft.opacity}%</strong>
+                <span id="skin-strength-label">首页背景强度</span>
+                <strong aria-hidden="true">{draft.artwork === 'none' ? 0 : draft.opacity}%</strong>
               </span>
               <input
+                aria-labelledby="skin-strength-label"
+                aria-describedby="skin-strength-note"
                 type="range"
-                min={70}
+                min={0}
                 max={100}
-                value={100 - draft.opacity}
-                aria-valuetext={`${100 - draft.opacity}% 透明`}
+                value={draft.artwork === 'none' ? 0 : draft.opacity}
+                aria-valuetext={`${draft.artwork === 'none' ? 0 : draft.opacity}%`}
                 disabled={locked || draft.artwork === 'none'}
-                onChange={(event) => edit({ opacity: 100 - Number(event.target.value) })}
+                onChange={(event) => edit({ opacity: event.target.valueAsNumber })}
+              />
+              <small id="skin-strength-note">对话页自动减弱背景，让正文更清楚。</small>
+            </label>
+            <label>
+              皮肤名称
+              <input
+                value={draft.name}
+                required
+                maxLength={30}
+                disabled={locked}
+                onChange={(event) => edit({ name: event.target.value })}
               />
             </label>
           </div>
           <div className="skin-editor-preview">
-            <span>工作台预览</span>
-            <div
-              className="skin-artwork skin-sample"
-              data-palette={draft.palette}
-              data-artwork={draft.artwork}
-              style={skinArtStyles(draft) as CSSProperties}
-            >
-              <div>
-                <strong>开始创作</strong>
-                <p>今天想做些什么？</p>
-              </div>
-              <div className="skin-sample-composer">
-                输入消息… <span aria-hidden="true">↑</span>
+            <h3>工作台预览</h3>
+            <div className="skin-sample-viewport">
+              <div
+                className="skin-sample"
+                data-palette={draft.palette}
+                style={skinArtStyles(draft) as CSSProperties}
+              >
+                <div className="skin-sample-bar">
+                  <Cat size={13} aria-hidden="true" /> LightMao
+                </div>
+                <div className="skin-artwork skin-sample-stage" data-artwork={draft.artwork}>
+                  <div className="skin-sample-welcome">
+                    <strong>从一个想法，开始创造。</strong>
+                    <p>今天想做些什么？</p>
+                  </div>
+                  <div className="skin-sample-composer">输入消息…</div>
+                </div>
               </div>
             </div>
+          </div>
+          <footer className="skin-editor-footer">
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            {saved && (
+              <p className="skin-saved" role="status">
+                专属皮肤已保存并应用。
+              </p>
+            )}
             <button className="button primary" disabled={locked || !draft.name.trim()}>
               {busy ? '正在保存…' : '保存专属皮肤'}
             </button>
-          </div>
+          </footer>
         </form>
       )}
-      {error && (
+      {error && !draft && (
         <p className="inline-error" role="alert">
           {error}
-        </p>
-      )}
-      {saved && (
-        <p className="skin-saved" role="status">
-          专属皮肤已保存并应用。
         </p>
       )}
     </section>

@@ -3,6 +3,7 @@ const presets = require('./skin-presets.json');
 const palettes = new Set(Object.values(presets).map(({ palette }) => palette));
 const artworks = new Set([...Object.values(presets).map(({ artwork }) => artwork), 'personal']);
 const imageLimit = 3 * 1024 * 1024;
+const moonlit = 'moonlit-swordswoman';
 
 function personalImage(value) {
   if (typeof value !== 'string' || value.length > (imageLimit / 3) * 4 + 24) return false;
@@ -34,7 +35,7 @@ function validateAppearance(value) {
     !artworks.has(custom.artwork) ||
     !Number.isInteger(custom.opacity) ||
     custom.opacity < 0 ||
-    custom.opacity > 30 ||
+    custom.opacity > 100 ||
     (custom.artwork === 'personal' && !personalImage(custom.image))
   )
     throw new Error('专属皮肤配置无效');
@@ -53,17 +54,20 @@ function validateAppearance(value) {
 function readAppearance({ appearance, skin, workspaceBackground }) {
   if (appearance) {
     try {
-      return validateAppearance(appearance);
+      const { selected, custom } = validateAppearance(appearance);
+      // Earlier builds generated this profile when migrating a standalone wallpaper.
+      if (
+        custom?.name === '月下剑影 · 原有配色' &&
+        custom.artwork === moonlit &&
+        custom.palette !== moonlit &&
+        custom.opacity === 24
+      )
+        return { selected: selected === 'custom' ? moonlit : selected };
+      return custom ? { selected, custom } : { selected };
     } catch {}
   }
-  const palette = palettes.has(skin) ? skin : 'default';
-  if (workspaceBackground !== 'moonlit-swordswoman') return { selected: palette };
-  const moonlit = presets['moonlit-swordswoman'];
-  if (palette === moonlit.palette) return { selected: 'moonlit-swordswoman' };
-  return {
-    selected: 'custom',
-    custom: { ...moonlit, name: '月下剑影 · 原有配色', palette },
-  };
+  if (workspaceBackground === moonlit) return { selected: moonlit };
+  return { selected: palettes.has(skin) ? skin : 'default' };
 }
 
 function activePalette(appearance) {
