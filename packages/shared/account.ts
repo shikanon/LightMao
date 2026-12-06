@@ -54,6 +54,7 @@ export interface BillingOrder {
   transactionId?: string;
   codeUrl?: string;
   pricing?: { listPriceFen: number; discount: BillingDiscount };
+  refund?: BillingRefund;
 }
 
 export interface TokenPlan {
@@ -77,10 +78,24 @@ export interface BillingOverview {
   orders: BillingOrder[];
 }
 
+export const billingRefundModes = ['reclaim', 'keep'] as const;
+export type BillingRefundMode = (typeof billingRefundModes)[number];
+export interface BillingRefund {
+  id: string;
+  mode: BillingRefundMode;
+  status: 'REQUESTED' | 'PROCESSING' | 'SUCCESS' | 'CLOSED' | 'ABNORMAL';
+  amountFen: number;
+  requestedAt: string;
+  updatedAt: string;
+  refundedAt?: string;
+  reclaimedTokens?: number;
+}
+
 export type AdminBillingOrder = BillingOrder & {
   userId: string;
   userName?: string;
   userEmail?: string;
+  refundAvailable?: boolean;
 };
 
 export interface PersonalSpace {

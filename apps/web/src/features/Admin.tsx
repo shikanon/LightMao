@@ -15,9 +15,14 @@ import { copyText } from '../clipboard';
 import { useWorkspace } from '../context';
 import { CapabilityModels } from './CapabilityModels';
 import { BillingCampaigns } from './BillingCampaigns';
-import { money, number, orderStatus } from './account-view';
+import { money, number, orderStatus, refundModeLabels, refundStatus } from './account-view';
 import { promptCacheLabel } from './prompt-cache-label';
-import type { AdminBillingOrder, BillingOrder } from '../../../../packages/shared/account';
+import type {
+  AdminBillingOrder,
+  BillingOrder,
+  BillingRefund,
+  BillingRefundMode,
+} from '../../../../packages/shared/account';
 import { MAX_CONFIGURED_OUTPUT, modelDefaults } from '../../../../packages/shared/model-budget';
 import {
   PageHeading,
@@ -732,9 +737,37 @@ function BillingOrders({
 }) {
   const w = useWorkspace();
   const list = useAdminPage<AdminBillingOrder>('/api/admin/billing/orders', '', version);
+  const [draft, setDraft] = useState<AdminBillingOrder>();
+  const [mode, setMode] = useState<BillingRefundMode | ''>('');
+  const closeRefund = useCallback(() => {
+    if (!pending) setDraft(undefined);
+  }, [pending]);
+  const submitRefund = (order: AdminBillingOrder, mode: BillingRefundMode) =>
+    mutate(
+      order.id,
+      async () => {
+        const refund = await post<BillingRefund>(`/api/admin/billing/orders/${order.id}/refund`, {
+          mode,
+        });
+        setDraft(undefined);
+        w.notify(refundStatus[refund.status]);
+      },
+      '',
+    );
+  const checkRefund = (order: AdminBillingOrder) =>
+    mutate(
+      order.id,
+      async () => {
+        const refund = await post<BillingRefund>(
+          `/api/admin/billing/orders/${order.id}/refund/reconcile`,
+        );
+        w.notify(refundStatus[refund.status]);
+      },
+      '',
+    );
   return (
     <>
-      <p className="form-hint">仅按微信返回的交易状态确认到账。可核对未确认订单。</p>
+      <p className="form-hint">可核对未确认订单。已到账订单的退款金额以原订单实付金额为准。</p>
       <ListState loading={list.loading} error={list.error} empty={false} />
       {list.data && !list.data.items.length && (
         <Empty
@@ -795,6 +828,19 @@ function BillingOrders({
                         ? `${formatTime(order.paidAt)} 到账`
                         : `${formatTime(order.createdAt)} 创建`}
                     </p>
+                    {order.refund && (
+                      <>
+                        <Status tone={order.refund.status === 'SUCCESS' ? 'green' : 'orange'}>
+                          {refundStatus[order.refund.status]}
+                        </Status>
+                        <p className="form-hint">
+                          {refundModeLabels[order.refund.mode]} · {money(order.refund.amountFen)}
+                          {order.refund.reclaimedTokens !== undefined &&
+                            ` · 扣回 ${number(order.refund.reclaimedTokens)} 猫粮`}
+                        </p>
+                        <small>{order.refund.id}</small>
+                      </>
+                    )}
                   </td>
                   <td data-label="操作">
                     {order.status === 'pending' ? (
@@ -816,6 +862,39 @@ function BillingOrders({
                       >
                         {pending === order.id ? '正在核对…' : '核对支付'}
                       </button>
+                    ) : order.refundAvailable && !order.refund ? (
+                      <button
+                        className="button secondary small-button"
+                        disabled={!!pending}
+                        onClick={() => {
+                          setMode('');
+                          setDraft(order);
+                        }}
+                      >
+                        申请退款
+                      </button>
+                    ) : order.refundAvailable &&
+                      order.refund &&
+                      order.refund.status !== 'SUCCESS' &&
+                      order.refund.status !== 'CLOSED' ? (
+                      <>
+                        <button
+                          className="button secondary small-button"
+                          disabled={!!pending}
+                          onClick={() => checkRefund(order)}
+                        >
+                          核对退款
+                        </button>
+                        {order.refund.status === 'REQUESTED' && (
+                          <button
+                            className="button secondary small-button"
+                            disabled={!!pending}
+                            onClick={() => submitRefund(order, order.refund!.mode)}
+                          >
+                            重试退款
+                          </button>
+                        )}
+                      </>
                     ) : (
                       '—'
                     )}
@@ -827,6 +906,50 @@ function BillingOrders({
         </div>
       )}
       <Pager list={list} />
+      {draft && (
+        <Modal
+          title="申请全额退款"
+          description={`${draft.userName || draft.userId} · ${draft.product.name} · ${money(draft.product.priceFen)}`}
+          onClose={closeRefund}
+        >
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (mode && !pending) submitRefund(draft, mode);
+            }}
+          >
+            <label>
+              退款方式
+              <select
+                value={mode}
+                disabled={!!pending}
+                required
+                onChange={(event) => setMode(event.target.value as BillingRefundMode | '')}
+              >
+                <option value="" disabled>
+                  请选择退款方式
+                </option>
+                <option value="reclaim">{refundModeLabels.reclaim}</option>
+                <option value="keep">{refundModeLabels.keep}</option>
+              </select>
+            </label>
+            <p className="form-hint">选择退猫粮时，退款成功后只扣回本单尚未使用的猫粮。</p>
+            <footer>
+              <button
+                type="button"
+                className="button secondary"
+                onClick={closeRefund}
+                disabled={!!pending}
+              >
+                取消
+              </button>
+              <button className="button primary" disabled={!mode || !!pending}>
+                确认全额退款
+              </button>
+            </footer>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }

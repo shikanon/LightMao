@@ -18,6 +18,7 @@
     "apps/**/*.tsx",
     "packages/**/*.ts",
     "tests/**/*.ts",
+    "scripts/payment-test.mts",
     "vite.config.ts"
   ]
 }

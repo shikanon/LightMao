@@ -47,6 +47,8 @@ export function wechatFixture(clock = Date.now) {
     };
   }
   const trades = new Map<string, WechatTrade>();
+  const refundPath = '/v3/refund/domestic/refunds';
+  const refunds = new Map<string, Awaited<ReturnType<WechatPay['queryFullRefund']>>>();
   const orders: { id: string; total: number }[] = [];
   const closedOrders: string[] = [];
   let queries = 0;
@@ -78,6 +80,40 @@ export function wechatFixture(clock = Date.now) {
         ),
       );
       let body: string;
+      if (init?.method === 'POST' && url.pathname === refundPath) {
+        const input = JSON.parse(String(init.body));
+        const trade = trades.get(input.out_trade_no);
+        const existing = refunds.get(input.out_refund_no);
+        assert.deepEqual(input.amount, {
+          total: trade?.amount?.total,
+          refund: trade?.amount?.total,
+          currency: 'CNY',
+        });
+        if (existing) {
+          assert.equal(existing.out_trade_no, input.out_trade_no);
+          body = JSON.stringify(existing);
+        } else {
+          assert(trade?.trade_state === 'SUCCESS');
+          const refund = {
+            out_trade_no: input.out_trade_no,
+            out_refund_no: input.out_refund_no,
+            refund_id: String(refunds.size + 1).padStart(28, '0'),
+            status: 'PROCESSING' as const,
+            amount: input.amount,
+          };
+          refunds.set(refund.out_refund_no, refund);
+          trades.set(input.out_trade_no, { ...trade, trade_state: 'REFUND' });
+          body = JSON.stringify(refund);
+        }
+        return new Response(body, { headers: headers(rejectSignature ? `${body} ` : body) });
+      }
+      if (init?.method === 'GET' && url.pathname.startsWith(refundPath + '/')) {
+        const id = decodeURIComponent(url.pathname.slice(refundPath.length + 1));
+        const refund = refunds.get(id);
+        if (!refund) return Response.json({ code: 'RESOURCE_NOT_EXISTS' }, { status: 404 });
+        body = JSON.stringify(refund);
+        return new Response(body, { headers: headers(rejectSignature ? `${body} ` : body) });
+      }
       if (init?.method === 'POST' && url.pathname.endsWith('/close')) {
         const id = url.pathname.split('/').at(-2)!;
         assert.equal(url.pathname, `/v3/pay/transactions/out-trade-no/${id}/close`);
@@ -165,6 +201,12 @@ export function wechatFixture(clock = Date.now) {
     orders,
     closedOrders,
     trades,
+    refunds,
+    completeRefund(id: string) {
+      const refund = refunds.get(id);
+      assert(refund);
+      refunds.set(id, { ...refund, status: 'SUCCESS' });
+    },
     paid,
     notice,
     get queries() {

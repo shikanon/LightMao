@@ -146,6 +146,8 @@ try {
   await dialog.getByRole('button', { name: '完成' }).click();
   await page.getByText('100,100 猫粮', { exact: true }).waitFor();
   await page.getByText('¥5.00', { exact: true }).waitFor();
+  await button('我的订单').click();
+  await title('我的订单').waitFor();
   await page.getByText('已到账', { exact: true }).waitFor();
   await screenshot('settled');
 
@@ -162,6 +164,7 @@ try {
   await screenshot('campaigns');
 
   await button('设置').click();
+  await button('套餐管理').click();
   await page.getByText('¥10,000.00', { exact: true }).waitFor();
   await button('购买月套餐 · 500K 猫粮').click();
   await qr.waitFor();
@@ -208,6 +211,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await button('展开导航').click();
   await button('设置').click();
+  await button('套餐管理').click();
   await title('购买猫粮').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await screenshot('plans-narrow');

@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LightMao 收款与退款测试</title>
+    <style>
+      :root {
+        color: #192931;
+        background: #f4f6f5;
+        font:
+          16px/1.55 system-ui,
+          'Microsoft YaHei',
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        width: min(900px, 100% - 40px);
+        margin: clamp(36px, 9vh, 100px) auto;
+      }
+      header {
+        margin-bottom: 28px;
+      }
+      h1 {
+        font-size: clamp(26px, 5vw, 40px);
+        line-height: 1.15;
+        margin: 6px 0 12px;
+      }
+      h2 {
+        font-size: 21px;
+        margin: 0;
+      }
+      p {
+        margin: 0;
+      }
+      .hint {
+        color: #4b6268;
+      }
+      .panels {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+      section {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 24px;
+        background: white;
+        border: 1px solid #cbd8d7;
+        border-radius: 16px;
+      }
+      .heading {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      output {
+        font-weight: 650;
+        color: #285a4d;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 7px 12px;
+        margin: 0;
+      }
+      dt {
+        color: #52676c;
+      }
+      dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: auto;
+      }
+      button {
+        min-height: 42px;
+        padding: 6px 12px;
+        border: 1px solid #bdcdce;
+        border-radius: 8px;
+        background: #fff;
+        color: #214650;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #225663;
+        color: white;
+        border-color: #225663;
+      }
+      button:disabled {
+        color: #56686b;
+        background: #edf1f0;
+        border-color: #d3dddd;
+        cursor: default;
+      }
+      #message {
+        min-height: 28px;
+        margin-top: 16px;
+        color: #225663;
+      }
+      #message.error {
+        color: #a12f32;
+      }
+      footer {
+        border-top: 1px solid #cbd8d7;
+        margin-top: 10px;
+        padding-top: 16px;
+      }
+      @media (max-width: 660px) {
+        .panels {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p>LightMao</p>
+        <h1>收款与退款测试</h1>
+        <p class="hint">本机模拟。金额和猫粮仅用于测试，没有真实资金进出。</p>
+        <p class="hint">测试账号 <strong id="account">—</strong></p>
+      </header>
+      <div class="panels">
+        <section aria-labelledby="payment-title">
+          <div class="heading">
+            <h2 id="payment-title">收款</h2>
+            <output id="payment">未下单</output>
+          </div>
+          <dl>
+            <dt>订单号</dt>
+            <dd id="order">—</dd>
+            <dt>支付金额</dt>
+            <dd id="amount">—</dd>
+            <dt>当前猫粮余额</dt>
+            <dd id="credits">0</dd>
+          </dl>
+          <div class="buttons">
+            <button class="primary" data-action="create" disabled>创建测试订单</button>
+            <button data-action="pay" disabled>模拟支付成功</button>
+          </div>
+        </section>
+        <section aria-labelledby="refund-title">
+          <div class="heading">
+            <h2 id="refund-title">退款</h2>
+            <output id="refund-status">未申请</output>
+          </div>
+          <dl>
+            <dt>退款单号</dt>
+            <dd id="refund">—</dd>
+            <dt>退款到账</dt>
+            <dd id="refunded">—</dd>
+            <dt>退款方式</dt>
+            <dd id="refund-mode">—</dd>
+            <dt>扣回猫粮</dt>
+            <dd id="reclaimed">—</dd>
+          </dl>
+          <div class="buttons">
+            <button data-action="refund" data-mode="reclaim" disabled>退款并退猫粮</button>
+            <button data-action="refund" data-mode="keep" disabled>退款不退猫粮</button>
+            <button data-action="settle" disabled>模拟退款到账</button>
+            <button data-action="query" disabled>查询退款</button>
+          </div>
+        </section>
+      </div>
+      <p id="message" role="status"></p>
+      <footer class="hint">选择「退猫粮」时，退款成功后只扣回本单未使用的猫粮。</footer>
+    </main>
+    <script>
+      const endpoint = '/api/payment-test';
+      const buttons = [...document.querySelectorAll('[data-action]')];
+      const byId = (id) => document.getElementById(id);
+      const amount = (fen) => (fen === undefined ? '—' : '¥' + (fen / 100).toFixed(2));
+      const refundLabels = {
+        PROCESSING: '退款处理中',
+        SUCCESS: '退款成功',
+        CLOSED: '退款关闭',
+        ABNORMAL: '退款异常',
+      };
+      const refundModes = { reclaim: '退猫粮', keep: '不退猫粮' };
+      let state;
+
+      function render(value) {
+        state = value;
+        byId('account').textContent = value.accountName;
+        byId('order').textContent = value.orderId ?? '—';
+        byId('amount').textContent = amount(value.amountFen);
+        byId('credits').textContent = String(value.credited);
+        byId('refund').textContent = value.refundId ?? '—';
+        byId('refunded').textContent = amount(value.refundedFen);
+        byId('refund-mode').textContent = refundModes[value.refundMode] ?? '—';
+        byId('reclaimed').textContent = value.reclaimedTokens ?? '—';
+        byId('refund-status').textContent = refundLabels[value.refund] ?? '未申请';
+        byId('payment').textContent =
+          value.payment === 'paid'
+            ? '支付成功'
+            : value.payment === 'expired'
+              ? '订单已过期'
+              : value.codeGenerated
+                ? '付款码已生成'
+                : value.orderId
+                  ? '等待付款码'
+                  : '未下单';
+        const enabled = {
+          create:
+            !value.orderId ||
+            !value.codeGenerated ||
+            value.payment === 'expired' ||
+            value.refund === 'SUCCESS',
+          pay: value.payment === 'pending' && value.codeGenerated,
+          refund: value.payment === 'paid' && !value.refund,
+          settle: value.refund === 'PROCESSING',
+          query: Boolean(value.refundMode),
+        };
+        for (const button of buttons) {
+          button.disabled =
+            !enabled[button.dataset.action] ||
+            Boolean(
+              button.dataset.mode && value.refundMode && button.dataset.mode !== value.refundMode,
+            );
+        }
+      }
+
+      async function update(action, mode) {
+        for (const button of buttons) button.disabled = true;
+        const message = byId('message');
+        message.classList.remove('error');
+        message.textContent = action ? '正在处理…' : '';
+        try {
+          const response = await fetch(
+            endpoint,
+            action
+              ? {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action, mode }),
+                }
+              : undefined,
+          );
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error);
+          render(data);
+          message.textContent = action === 'query' ? '已核对退款状态。' : '';
+        } catch (error) {
+          message.classList.add('error');
+          message.textContent = error.message || '测试服务暂不可用。';
+          const response = await fetch(endpoint).catch(() => null);
+          if (response?.ok) render(await response.json());
+          else if (state) render(state);
+        }
+      }
+
+      for (const button of buttons)
+        button.addEventListener('click', () => update(button.dataset.action, button.dataset.mode));
+      update();
+    </script>
+  </body>
+</html>
