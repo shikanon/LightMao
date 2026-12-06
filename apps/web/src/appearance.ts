@@ -66,6 +66,9 @@ export function applyAppearance(value: DesktopAppearance) {
   appearance = value;
   const profile = selectedProfile(value);
   const root = document.documentElement;
+  if (value.selected === 'default' || value.selected === 'custom')
+    delete root.dataset.lightmaoPreset;
+  else root.dataset.lightmaoPreset = value.selected;
   if (profile.palette === 'default') delete root.dataset.lightmaoSkin;
   else root.dataset.lightmaoSkin = profile.palette;
   if (profile.artwork === 'none' || !profile.opacity) delete root.dataset.lightmaoArtwork;
