@@ -5,6 +5,7 @@ import {
   randomBytes,
   sign,
   verify,
+  X509Certificate,
   type KeyObject,
 } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -42,13 +43,23 @@ const notification = z.object({
   }),
 });
 
+interface PlatformCertificate {
+  key: KeyObject;
+  validFrom: number;
+  validTo: number;
+}
+
+const isRsaSigningKey = (key: KeyObject) =>
+  key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength || 0) >= 2048;
+
 export interface WechatOptions {
   appId: string;
   merchantId: string;
   merchantSerial: string;
   privateKey: KeyObject;
-  publicKeyId: string;
-  publicKey: KeyObject;
+  publicKeyId?: string;
+  publicKey?: KeyObject;
+  platformCertificates?: ReadonlyMap<string, PlatformCertificate>;
   apiV3Key: Buffer;
   notifyUrl: string;
 }
@@ -63,6 +74,7 @@ export function wechatOptions(env: NodeJS.ProcessEnv): WechatOptions | undefined
     'WECHAT_PAY_PUBLIC_KEY_FILE',
     'WECHAT_PAY_API_V3_KEY',
     'WECHAT_PAY_NOTIFY_URL',
+    'WECHAT_PAY_PLATFORM_CERT_FILES',
   ] as const;
   if (!keys.some((key) => env[key])) return;
   const [
@@ -74,6 +86,7 @@ export function wechatOptions(env: NodeJS.ProcessEnv): WechatOptions | undefined
     publicPath,
     apiKey,
     notifyUrl,
+    platformCertFiles,
   ] = keys.map((key) => env[key] || '');
   try {
     const url = new URL(notifyUrl);
@@ -81,9 +94,9 @@ export function wechatOptions(env: NodeJS.ProcessEnv): WechatOptions | undefined
       !/^wx[a-z0-9]{16}$/i.test(appId) ||
       !/^\d{6,32}$/.test(merchantId) ||
       !/^[a-f0-9]{8,64}$/i.test(merchantSerial) ||
-      !/^PUB_KEY_ID_\d+$/.test(publicKeyId) ||
+      !!publicKeyId !== !!publicPath ||
+      (publicKeyId && (!/^PUB_KEY_ID_\d+$/.test(publicKeyId) || !isAbsolute(publicPath))) ||
       !isAbsolute(privatePath) ||
-      !isAbsolute(publicPath) ||
       Buffer.byteLength(apiKey) !== 32 ||
       url.protocol !== 'https:' ||
       url.pathname !== wechatNotifyPath ||
@@ -95,21 +108,35 @@ export function wechatOptions(env: NodeJS.ProcessEnv): WechatOptions | undefined
     )
       throw Error();
     const privateKey = createPrivateKey(readFileSync(privatePath));
-    const publicKey = createPublicKey(readFileSync(publicPath));
-    if (
-      [privateKey, publicKey].some(
-        (key) =>
-          key.asymmetricKeyType !== 'rsa' || (key.asymmetricKeyDetails?.modulusLength || 0) < 2048,
+    const publicKey = publicPath ? createPublicKey(readFileSync(publicPath)) : undefined;
+    if (!isRsaSigningKey(privateKey) || (publicKey && !isRsaSigningKey(publicKey))) throw Error();
+    const platformCertificates = new Map<string, PlatformCertificate>();
+    for (const file of platformCertFiles ? platformCertFiles.split(',') : []) {
+      const path = file.trim();
+      if (!isAbsolute(path)) throw Error();
+      const certificate = new X509Certificate(readFileSync(path));
+      const serial = certificate.serialNumber.toUpperCase();
+      const key = certificate.publicKey;
+      const validFrom = certificate.validFromDate.getTime();
+      const validTo = certificate.validToDate.getTime();
+      if (
+        platformCertificates.has(serial) ||
+        certificate.checkPrivateKey(privateKey) ||
+        !isRsaSigningKey(key) ||
+        !(validFrom < validTo)
       )
-    )
-      throw Error();
+        throw Error();
+      platformCertificates.set(serial, { key, validFrom, validTo });
+    }
+    if (!publicKey && !platformCertificates.size) throw Error();
     return {
       appId,
       merchantId,
       merchantSerial,
       privateKey,
-      publicKeyId,
+      publicKeyId: publicKeyId || undefined,
       publicKey,
+      platformCertificates,
       apiV3Key: Buffer.from(apiKey),
       notifyUrl: url.href,
     };
@@ -127,21 +154,35 @@ export class WechatPay {
     private readonly clock = Date.now,
   ) {}
 
+  private verificationKey(serial: string, signedAt: number) {
+    if (serial === this.options.publicKeyId) return this.options.publicKey;
+    const certificate = this.options.platformCertificates?.get(serial.toUpperCase());
+    if (certificate && signedAt >= certificate.validFrom && signedAt <= certificate.validTo)
+      return certificate.key;
+  }
+
   private verifyMessage(headers: Headers, body: Buffer) {
     const timestamp = headers.get('wechatpay-timestamp') || '';
     const nonce = headers.get('wechatpay-nonce') || '';
     const signature = headers.get('wechatpay-signature') || '';
+    if (
+      !/^\d{10}$/.test(timestamp) ||
+      Math.abs(Math.floor(this.clock() / 1000) - Number(timestamp)) > 300 ||
+      !/^[\w-]{1,128}$/.test(nonce) ||
+      !/^[A-Za-z0-9+/]{342,684}={0,2}$/.test(signature) ||
+      signature.startsWith('WECHATPAY/SIGNTEST/')
+    )
+      return false;
+    const key = this.verificationKey(
+      headers.get('wechatpay-serial') || '',
+      Number(timestamp) * 1000,
+    );
     return (
-      headers.get('wechatpay-serial') === this.options.publicKeyId &&
-      /^\d{10}$/.test(timestamp) &&
-      Math.abs(Math.floor(this.clock() / 1000) - Number(timestamp)) <= 300 &&
-      /^[\w-]{1,128}$/.test(nonce) &&
-      /^[A-Za-z0-9+/]{342,684}={0,2}$/.test(signature) &&
-      !signature.startsWith('WECHATPAY/SIGNTEST/') &&
+      !!key &&
       verify(
         'RSA-SHA256',
         Buffer.concat([Buffer.from(`${timestamp}\n${nonce}\n`), body, Buffer.from('\n')]),
-        this.options.publicKey,
+        key,
         Buffer.from(signature, 'base64'),
       )
     );
@@ -168,8 +209,9 @@ export class WechatPay {
       signal: AbortSignal.timeout(8_000),
       headers: {
         Accept: 'application/json',
+        'Accept-Language': 'zh-CN',
         'User-Agent': 'LightMao-Billing/1.0',
-        'Wechatpay-Serial': publicKeyId,
+        ...(publicKeyId && { 'Wechatpay-Serial': publicKeyId }),
         Authorization: `WECHATPAY2-SHA256-RSA2048 mchid="${merchantId}",nonce_str="${nonce}",timestamp="${timestamp}",serial_no="${merchantSerial}",signature="${signature}"`,
         ...(payload && { 'Content-Type': 'application/json' }),
       },

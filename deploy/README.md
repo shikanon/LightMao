@@ -32,7 +32,9 @@ node tools/backend-data.mjs restore --backup /backups/lightmao-snapshot --output
 - 演示账号在登录时一次性获赠 100,000 猫粮。可配置 `LIGHTMAO_BILLING_TEST_ACCOUNT_IDS`（已有测试账号 UUID，逗号分隔），API 启动时为对应账号各发放一次。赠送额度不会按月或每次登录重置。普通账号的自然月免费额度由 `LIGHTMAO_BILLING_FREE_MONTHLY_TOKENS` 设置；无支付时留空为不限量，设为 `0` 则需付费额度。
 - `LIGHTMAO_BILLING_PRODUCTS` 留空使用上述六档。自定义环境仍可传单行 JSON，`priceFen` 必须符合统一单价。`plan` 商品指定 `days`，`recharge` 商品不填有效期。历史订单按快照核对。
 
-开通微信支付时，使用直连商户的 Native 支付与微信支付公钥模式。将已绑定的 AppID、商户号、商户 API 证书序列号、微信支付公钥 ID 和 32 字节 APIv3 密钥填入 `WECHAT_PAY_*`。商户私钥及微信支付公钥填写服务端可读的绝对 PEM 路径。`WECHAT_PAY_NOTIFY_URL` 填写外网可达的 HTTPS 地址，路径固定为 `/api/payments/wechat/notify`；代理应原样转发请求体和 `Wechatpay-*` 请求头。保持服务端时钟同步。部分填写或凭据格式错误会阻止启动。
+开通微信支付时，使用直连商户的 Native 支付。将已绑定的 AppID、商户号、商户 API 证书序列号、商户私钥的绝对 PEM 路径和 32 字节 APIv3 密钥填入 `WECHAT_PAY_*`。`WECHAT_PAY_NOTIFY_URL` 使用外网可达的 HTTPS 地址，路径固定为 `/api/payments/wechat/notify`。代理应原样转发请求体和 `Wechatpay-*` 请求头。保持服务端时钟同步。部分填写或凭据格式错误会阻止启动。
+
+配置微信支付公钥 ID 和公钥文件路径，或用 `WECHAT_PAY_PLATFORM_CERT_FILES` 填写从微信支付取得的平台证书 PEM 绝对路径。多张平台证书用逗号分隔。迁移期间同时配置两类凭据，后端按应答和通知里的 `Wechatpay-Serial` 选择验签材料。配置了微信支付公钥时，后端会在出站请求中携带公钥 ID。平台证书换发时，提前加入新证书并重启后端，在切换期间保留旧证书。
 
 全部微信配置留空时仍可查看用量，不能创建支付订单。部署后，使用商户配置做一笔经授权的小额验收，核对扫码、通知、重复通知和客户端到账；通知未到时可在订单详情或管理后台核对。
 

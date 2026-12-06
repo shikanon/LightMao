@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { PanelLeft, PanelLeftClose, PanelRight, ArrowRight, X, Cat, ShieldCheck, Search } from 'lucide-react';
+import { PanelLeft, PanelLeftClose, PanelRight, ArrowRight, X, Cat, Settings2, Search } from 'lucide-react';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -613,7 +613,20 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
       </section>
       <section className="login-form">
         <div>
-          <h2>{register ? '创建你的工作空间' : '欢迎回到 LightMao'}</h2>
+          <div className="login-heading">
+            <h2>{register ? '创建你的工作空间' : '欢迎回到 LightMao'}</h2>
+            {hasBackendSettings() && (
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="后端连接设置"
+                title="后端连接设置"
+                onClick={() => window.dispatchEvent(new Event('lightmao:configure-backend'))}
+              >
+                <Settings2 size={18} aria-hidden="true" />
+              </button>
+            )}
+          </div>
           <p>{register ? '开启下一段游戏创作旅程' : '登录以继续你的项目与会话'}</p>
           <form
             onSubmit={(e) => {
@@ -673,19 +686,6 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
           <button className="text-button" onClick={() => setRegister(!register)}>
             {register ? '已有账号？返回登录' : '还没有账号？注册'}
           </button>
-          <div className="login-note">
-            <ShieldCheck size={16} />
-            模型密钥由后端保管
-          </div>
-          {hasBackendSettings() && (
-            <button
-              type="button"
-              className="text-button"
-              onClick={() => window.dispatchEvent(new Event('lightmao:configure-backend'))}
-            >
-              后端连接设置
-            </button>
-          )}
         </div>
       </section>
     </div>

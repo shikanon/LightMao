@@ -38,5 +38,7 @@ jobs:
           node --import tsx --test \
             tests/auth.test.ts \
             tests/account-billing.test.ts \
+            tests/wechat-pay.test.ts \
+            tests/backend-deployment.test.ts \
             tests/model-protocol.test.ts \
             tests/model-http-observation.test.ts

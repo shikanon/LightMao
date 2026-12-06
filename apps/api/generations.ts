@@ -1,6 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import { randomUUID, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { constants, closeSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  constants,
+  closeSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, readFile, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -304,10 +312,13 @@ export class GenerationService {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
+    // Windows uses the data directory's ACL and does not support O_NOFOLLOW.
+    const windows = process.platform === 'win32';
+    if (windows && !lstatSync(historyKeyPath).isFile()) fail(503, '媒体历史游标密钥文件无效');
     const historyKeyFile = openSync(historyKeyPath, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const stat = fstatSync(historyKeyFile);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 32 || stat.mode & 0o077)
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 32 || (!windows && stat.mode & 0o077))
         fail(503, '媒体历史游标密钥文件无效');
       this.historyKey = readFileSync(historyKeyFile);
       if (this.historyKey.length !== 32) fail(503, '媒体历史游标密钥文件不完整');
