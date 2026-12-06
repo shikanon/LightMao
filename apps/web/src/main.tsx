@@ -6,7 +6,7 @@ import { applyAppearance } from './appearance';
 import './styles.css';
 import './peach-light.css';
 import './blue-pulse.css';
-import './snow-garden.css';
+import './cool-skins.css';
 import './desktop-page-theme.css';
 import './skin-artwork.css';
 

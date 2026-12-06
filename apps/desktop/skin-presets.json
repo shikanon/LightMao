@@ -20,7 +20,7 @@
   },
   "moonlit-swordswoman": {
     "name": "月下剑影",
-    "palette": "blue-pulse",
+    "palette": "moonlit-swordswoman",
     "artwork": "moonlit-swordswoman",
     "opacity": 24
   }

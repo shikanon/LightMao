@@ -15,8 +15,8 @@ import {
 import { saveDesktopAppearance } from '../desktop';
 import './desktop-skin-settings.css';
 
-const palettes: SkinPalette[] = ['default', 'peach-light', 'blue-pulse', 'snow-garden'];
-const presetIds = [...palettes, 'moonlit-swordswoman'] as const;
+const presetIds = Object.keys(skinPresets) as SkinPalette[];
+const artworkIds = presetIds.filter((id) => id !== 'default');
 
 function SkinThumbnail({ profile }: { profile: SkinProfile }) {
   if (profile.artwork === 'none')
@@ -168,9 +168,9 @@ export function DesktopSkinSettings() {
                   disabled={locked}
                   onChange={(event) => edit({ palette: event.target.value as SkinPalette })}
                 >
-                  {palettes.map((id) => (
+                  {presetIds.map((id) => (
                     <option key={id} value={id}>
-                      {skinPresets[id].name}
+                      {id === 'moonlit-swordswoman' ? '月下浅蓝' : skinPresets[id].name}
                     </option>
                   ))}
                 </select>
@@ -192,7 +192,7 @@ export function DesktopSkinSettings() {
                   }}
                 >
                   <option value="none">纯色</option>
-                  {presetIds.slice(1).map((id) => (
+                  {artworkIds.map((id) => (
                     <option key={id} value={id}>
                       {skinPresets[id].name}
                     </option>

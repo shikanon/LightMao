@@ -6,7 +6,7 @@ import snowGarden from './assets/themes/snow-garden.png';
 import moonlitSwordswoman from './assets/themes/moonlit-swordswoman.png';
 
 type Preset = keyof typeof presets;
-export type SkinPalette = Exclude<Preset, 'moonlit-swordswoman'>;
+export type SkinPalette = Preset;
 export type SkinArtwork = Exclude<Preset, 'default'> | 'none' | 'personal';
 export interface SkinProfile {
   name: string;

@@ -152,7 +152,7 @@ try {
   await window.locator(activeSkin + moonlit).waitFor();
   assert(await window.getByRole('radio', { name: /月下剑影 · 原有配色/ }).isChecked());
   await option('月下剑影').click();
-  await window.locator(`html[data-lightmao-skin="blue-pulse"]${moonlit}`).waitFor();
+  await window.locator(`html[data-lightmao-skin="moonlit-swordswoman"]${moonlit}`).waitFor();
   const image = await window
     .locator('.skin-option')
     .filter({ has: option('月下剑影') })
@@ -171,13 +171,23 @@ try {
   assert.match(background, /linear-gradient.*moonlit-swordswoman/);
   assert.doesNotMatch(background, /blue-pulse/);
   assert.equal(
+    await messages.evaluate((node) => getComputedStyle(node).backgroundColor),
+    'rgb(239, 247, 255)',
+  );
+  assert.equal(
+    await window
+      .getByRole('heading', { name: '从一个想法，开始创造。', exact: true })
+      .evaluate((node) => getComputedStyle(node).color),
+    'rgb(24, 47, 75)',
+  );
+  assert.equal(
     await messages.evaluate((node) =>
       getComputedStyle(node).getPropertyValue('--skin-art-opacity').trim(),
     ),
     '24%',
   );
   record(
-    'Legacy skin and illustration migrate together; Moonlit is a single preset with softened artwork',
+    'Legacy skin and art migrate together; Moonlit shows light blue surfaces and softened artwork',
   );
   await setting();
   await appearance();
