@@ -470,7 +470,22 @@ export interface Skill {
   fileCount?: number;
   totalBytes?: number;
 }
-export type SkillSummary = Omit<Skill, 'content'>;
+export type SkillSummary = Omit<Skill, 'content'> & { bundleSha256?: string };
+export interface SkillMarketEntry {
+  id: string;
+  name: string;
+  description: string;
+  category: '策划' | '程序' | '美术' | '测试' | '自定义';
+  publisher: string;
+  version: string;
+  sha256: string;
+  fileCount: number;
+  totalBytes: number;
+}
+export interface SkillMarketPackage {
+  rootName: string;
+  files: { path: string; base64: string }[];
+}
 export interface SkillResource {
   path: string;
   bytes: number;

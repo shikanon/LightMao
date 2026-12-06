@@ -17,11 +17,21 @@ import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
 import { PageHeading, SearchBox, Toggle, Modal, Empty, formatTime } from '../components/UI';
 import { SkillResources, skillSize } from './SkillResources';
-import type { Skill, SkillSummary, SkillImportPreview } from '../../../../packages/shared/types';
+import { SkillMarket } from './SkillMarket';
+import type {
+  Skill,
+  SkillSummary,
+  SkillImportPreview,
+  SkillMarketEntry,
+  SkillMarketPackage,
+} from '../../../../packages/shared/types';
 const endpoint = (skill: SkillSummary) =>
   `${skill.origin === 'local' ? '/local' : '/api'}/skills/${encodeURIComponent(skill.id)}`;
 export function Skills() {
   const w = useWorkspace();
+  const [view, setView] = useState<'library' | 'market'>('library');
+  const [marketEntry, setMarketEntry] = useState<SkillMarketEntry>();
+  const [downloadId, setDownloadId] = useState('');
   const [query, setQuery] = useState(''),
     [source, setSource] = useState('all');
   const [editor, setEditor] = useState<Skill | null | undefined>();
@@ -38,6 +48,7 @@ export function Skills() {
   const closePreview = useCallback(() => {
       const grant = preview?.grantId;
       setPreview(undefined);
+      setMarketEntry(undefined);
       if (grant && currentAuthUser() === previewOwner.current)
         void api(`/local/skill-stages/${encodeURIComponent(grant)}`, { method: 'DELETE' }).catch(
           () => {},
@@ -70,6 +81,36 @@ export function Skills() {
       }
     });
     setBusy(false);
+  };
+  const downloadSkill = async (entry: SkillMarketEntry) => {
+    const owner = currentAuthUser();
+    setDownloadId(entry.id);
+    try {
+      await w.perform(async () => {
+        const bundle = await api<SkillMarketPackage>(
+          `/api/skill-market/${encodeURIComponent(entry.id)}/${encodeURIComponent(entry.version)}`,
+        );
+        if (currentAuthUser() !== owner) throw new Error('账号已切换，请重新下载技能。');
+        const value = await post<SkillImportPreview>('/local/skills/prepare', bundle);
+        if (currentAuthUser() !== owner) return;
+        if (value.sha256 !== entry.sha256) {
+          await api(`/local/skill-stages/${encodeURIComponent(value.grantId)}`, {
+            method: 'DELETE',
+          }).catch(() => {});
+          throw new Error('下载的技能包与市场版本不一致，请重新打开市场后重试。');
+        }
+        previewOwner.current = owner;
+        setMarketEntry(entry);
+        setPreview(value);
+      });
+    } finally {
+      setDownloadId('');
+    }
+  };
+  const showInstalled = () => {
+    setView('library');
+    setSource('local');
+    setQuery('');
   };
   const uploadFolder = async (input: HTMLInputElement) => {
     const files = [...(input.files || [])];
@@ -118,207 +159,243 @@ export function Skills() {
           title="把经验，变成技能。"
           description="保留你的工作方法，按需要读取指引与资源。"
           action={
-            <div className="skill-page-actions">
-              <button
-                className="button secondary"
-                disabled={busy}
-                onClick={() => void prepareImport()}
-              >
-                <FolderInput size={16} />
-                导入技能包
-              </button>
-              <button
-                className="button secondary"
-                disabled={busy}
-                onClick={() => markdownInput.current?.click()}
-              >
-                <FileUp size={16} />
-                导入 Markdown
-              </button>
-              <button className="button primary" disabled={busy} onClick={() => setEditor(null)}>
-                <Plus size={17} />
-                创建技能
-              </button>
-            </div>
+            view === 'library' ? (
+              <div className="skill-page-actions">
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => void prepareImport()}
+                >
+                  <FolderInput size={16} />
+                  导入技能包
+                </button>
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => markdownInput.current?.click()}
+                >
+                  <FileUp size={16} />
+                  导入 Markdown
+                </button>
+                <button className="button primary" disabled={busy} onClick={() => setEditor(null)}>
+                  <Plus size={17} />
+                  创建技能
+                </button>
+              </div>
+            ) : undefined
           }
         />
-        <input
-          hidden
-          type="file"
-          multiple
-          aria-label="选择技能包目录"
-          ref={(node) => {
-            folderInput.current = node;
-            node?.setAttribute('webkitdirectory', '');
-          }}
-          onChange={(e) => void uploadFolder(e.currentTarget)}
-        />
-        <input
-          hidden
-          type="file"
-          accept=".md,.markdown"
-          aria-label="选择 Markdown 技能"
-          ref={markdownInput}
-          onChange={(e) => {
-            const file = e.currentTarget.files?.[0];
-            e.currentTarget.value = '';
-            if (!file) return;
-            const owner = currentAuthUser();
-            void w.perform(async () => {
-              if (file.size > 120000) throw new Error('Markdown 技能最多 30,000 字符');
-              const content = await file.text();
-              if (content.length > 30000) throw new Error('Markdown 技能最多 30,000 字符');
-              if (currentAuthUser() !== owner) return;
-              setEditor({
-                id: '',
-                name: file.name.replace(/\.(md|markdown)$/i, '').slice(0, 80),
-                description: '',
-                category: '自定义',
-                content,
-                enabled: true,
-                origin: 'cloud',
-                updatedAt: new Date().toISOString(),
-              });
-            });
-          }}
-        />
-        <div className="collection-toolbar">
-          <div className="tabs">
-            {[
-              ['all', '全部'],
-              ['local', '本机'],
-              ['cloud', '云端'],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                className={source === value ? 'selected' : ''}
-                onClick={() => setSource(value)}
-              >
-                {label}
-                <span>
-                  {
-                    w.skills.filter(
-                      (skill) => value === 'all' || (skill.origin || 'cloud') === value,
-                    ).length
-                  }
-                </span>
-              </button>
-            ))}
-          </div>
-          <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
-        </div>
-        {busy && (
-          <p className="form-hint" role="status">
-            正在检查技能包…
-          </p>
-        )}
-        <div className="skills-list">
-          {list.map((skill) => {
-            const Icon =
-              skill.category === '策划'
-                ? BookOpen
-                : skill.category === '程序'
-                  ? Code2
-                  : skill.category === '美术'
-                    ? Palette
-                    : Lightbulb;
-            return (
-              <article key={skill.id} className="skill-row">
-                <div
-                  className={`plugin-icon ${skill.category === '美术' ? 'orange' : skill.category === '程序' ? 'blue' : 'violet'}`}
-                >
-                  <Icon size={25} strokeWidth={1.5} />
-                </div>
-                <button
-                  className="skill-content"
-                  disabled={loadingId === skill.id}
-                  onClick={() => void openEditor(skill)}
-                >
-                  <div>
-                    <h2>{skill.name}</h2>
-                    <span>{skill.category}</span>
-                  </div>
-                  <p>{skill.description}</p>
-                  <small>
-                    {skill.origin === 'local'
-                      ? `本机技能包 · ${skill.fileCount} 个文件`
-                      : '云端 Markdown'}{' '}
-                    · 更新于 {formatTime(skill.updatedAt)}
-                  </small>
-                </button>
-                <div className="skill-row-actions">
-                  <Toggle
-                    checked={skill.enabled}
-                    label={`启用${skill.name}`}
-                    onChange={() =>
-                      void w.perform(
-                        async () => {
-                          await patch(endpoint(skill), {
-                            enabled: !skill.enabled,
-                            ...(skill.revision !== undefined ? { revision: skill.revision } : {}),
-                          });
-                          await w.refresh();
-                        },
-                        skill.enabled ? '技能已停用' : '技能已启用',
-                      )
-                    }
-                  />
-                  {skill.origin === 'local' && (
-                    <>
-                      <button
-                        className="icon-button"
-                        aria-label={`查看技能资源${skill.name}`}
-                        onClick={() => setResources(skill)}
-                      >
-                        <Files size={17} />
-                      </button>
-                      <button
-                        className="icon-button"
-                        aria-label={`更新技能包${skill.name}`}
-                        disabled={busy}
-                        onClick={() => void prepareImport(skill.id)}
-                      >
-                        <RefreshCw size={16} />
-                      </button>
-                    </>
-                  )}
-                  <button
-                    className="icon-button"
-                    aria-label={`编辑${skill.name}`}
-                    disabled={loadingId === skill.id}
-                    onClick={() => void openEditor(skill)}
-                  >
-                    <ArrowUpRight size={18} />
-                  </button>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-        {!list.length && (
-          <Empty
-            icon={<Search size={28} />}
-            title="还没有匹配的技能"
-            description="创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。"
+        <nav className="skill-view-nav" aria-label="技能页面">
+          <button
+            aria-pressed={view === 'library'}
+            disabled={!!downloadId}
+            onClick={() => setView('library')}
+          >
+            我的技能
+          </button>
+          <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
+            技能市场
+          </button>
+        </nav>
+        {view === 'market' ? (
+          <SkillMarket
+            key={w.cloud.user.id}
+            installed={
+              new Set(
+                w.skills
+                  .filter((skill) => skill.origin === 'local')
+                  .map((skill) => skill.bundleSha256),
+              )
+            }
+            busyId={downloadId}
+            onDownload={(entry) => void downloadSkill(entry)}
+            onShowInstalled={showInstalled}
           />
+        ) : (
+          <>
+            <input
+              hidden
+              type="file"
+              multiple
+              aria-label="选择技能包目录"
+              ref={(node) => {
+                folderInput.current = node;
+                node?.setAttribute('webkitdirectory', '');
+              }}
+              onChange={(e) => void uploadFolder(e.currentTarget)}
+            />
+            <input
+              hidden
+              type="file"
+              accept=".md,.markdown"
+              aria-label="选择 Markdown 技能"
+              ref={markdownInput}
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                if (!file) return;
+                const owner = currentAuthUser();
+                void w.perform(async () => {
+                  if (file.size > 120000) throw new Error('Markdown 技能最多 30,000 字符');
+                  const content = await file.text();
+                  if (content.length > 30000) throw new Error('Markdown 技能最多 30,000 字符');
+                  if (currentAuthUser() !== owner) return;
+                  setEditor({
+                    id: '',
+                    name: file.name.replace(/\.(md|markdown)$/i, '').slice(0, 80),
+                    description: '',
+                    category: '自定义',
+                    content,
+                    enabled: true,
+                    origin: 'cloud',
+                    updatedAt: new Date().toISOString(),
+                  });
+                });
+              }}
+            />
+            <div className="collection-toolbar">
+              <div className="tabs">
+                {[
+                  ['all', '全部'],
+                  ['local', '本机'],
+                  ['cloud', '云端'],
+                ].map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={source === value ? 'selected' : ''}
+                    onClick={() => setSource(value)}
+                  >
+                    {label}
+                    <span>
+                      {
+                        w.skills.filter(
+                          (skill) => value === 'all' || (skill.origin || 'cloud') === value,
+                        ).length
+                      }
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
+            </div>
+            {busy && (
+              <p className="form-hint" role="status">
+                正在检查技能包…
+              </p>
+            )}
+            <div className="skills-list">
+              {list.map((skill) => {
+                const Icon =
+                  skill.category === '策划'
+                    ? BookOpen
+                    : skill.category === '程序'
+                      ? Code2
+                      : skill.category === '美术'
+                        ? Palette
+                        : Lightbulb;
+                return (
+                  <article key={skill.id} className="skill-row">
+                    <div
+                      className={`plugin-icon ${skill.category === '美术' ? 'orange' : skill.category === '程序' ? 'blue' : 'violet'}`}
+                    >
+                      <Icon size={25} strokeWidth={1.5} />
+                    </div>
+                    <button
+                      className="skill-content"
+                      disabled={loadingId === skill.id}
+                      onClick={() => void openEditor(skill)}
+                    >
+                      <div>
+                        <h2>{skill.name}</h2>
+                        <span>{skill.category}</span>
+                      </div>
+                      <p>{skill.description}</p>
+                      <small>
+                        {skill.origin === 'local'
+                          ? `本机技能包 · ${skill.fileCount} 个文件`
+                          : '云端 Markdown'}{' '}
+                        · 更新于 {formatTime(skill.updatedAt)}
+                      </small>
+                    </button>
+                    <div className="skill-row-actions">
+                      <Toggle
+                        checked={skill.enabled}
+                        label={`启用${skill.name}`}
+                        onChange={() =>
+                          void w.perform(
+                            async () => {
+                              await patch(endpoint(skill), {
+                                enabled: !skill.enabled,
+                                ...(skill.revision !== undefined
+                                  ? { revision: skill.revision }
+                                  : {}),
+                              });
+                              await w.refresh();
+                            },
+                            skill.enabled ? '技能已停用' : '技能已启用',
+                          )
+                        }
+                      />
+                      {skill.origin === 'local' && (
+                        <>
+                          <button
+                            className="icon-button"
+                            aria-label={`查看技能资源${skill.name}`}
+                            onClick={() => setResources(skill)}
+                          >
+                            <Files size={17} />
+                          </button>
+                          <button
+                            className="icon-button"
+                            aria-label={`更新技能包${skill.name}`}
+                            disabled={busy}
+                            onClick={() => void prepareImport(skill.id)}
+                          >
+                            <RefreshCw size={16} />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        className="icon-button"
+                        aria-label={`编辑${skill.name}`}
+                        disabled={loadingId === skill.id}
+                        onClick={() => void openEditor(skill)}
+                      >
+                        <ArrowUpRight size={18} />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+            {!list.length && (
+              <Empty
+                icon={<Search size={28} />}
+                title="还没有匹配的技能"
+                description="创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。"
+              />
+            )}
+            <div className="skill-tip">
+              <Lightbulb size={20} />
+              <div>
+                <strong>技能，是你给 Agent 的工作手册</strong>
+                <p>
+                  在会话中点击「＋」选择已启用技能。Agent
+                  先读取指引，再按需读取资源。本机技能包保存在此设备；创建或导入的 Markdown
+                  保存到当前账号。按需读取的技能内容会进入当前模型的上下文。
+                </p>
+              </div>
+            </div>
+          </>
         )}
-        <div className="skill-tip">
-          <Lightbulb size={20} />
-          <div>
-            <strong>技能，是你给 Agent 的工作手册</strong>
-            <p>
-              在会话中点击「＋」选择已启用技能。Agent
-              先读取指引，再按需读取资源。本机技能包保存在此设备；创建或导入的 Markdown
-              保存到当前账号。按需读取的技能内容会进入当前模型的上下文。
-            </p>
-          </div>
-        </div>
       </div>
       {resources && <SkillResources skill={resources} onClose={closeResources} />}
       {preview && (
         <Modal
-          title={preview.replaceId ? '更新本机技能包' : '导入本机技能包'}
-          description={`${preview.files.length} 个文件 · ${skillSize(preview.totalBytes)} · 保存在此设备`}
+          title={
+            marketEntry ? '安装本机技能' : preview.replaceId ? '更新本机技能包' : '导入本机技能包'
+          }
+          description={`${marketEntry ? `${marketEntry.publisher} · v${marketEntry.version} · ` : ''}${preview.files.length} 个文件 · ${skillSize(preview.totalBytes)} · 保存在此设备`}
           onClose={closePreview}
           wide
         >
@@ -330,7 +407,7 @@ export function Skills() {
               void w
                 .perform(async () => {
                   if (currentAuthUser() !== previewOwner.current)
-                    throw new Error('账号已切换，请重新选择技能目录');
+                    throw new Error('账号已切换，请重新打开技能包预览。');
                   const value = await post<{ skill: SkillSummary; duplicate: boolean }>(
                     '/local/skills/import',
                     {
@@ -342,7 +419,13 @@ export function Skills() {
                   );
                   await w.refresh();
                   closePreview();
-                  w.notify(value.duplicate ? '技能包已存在，保留现有设置' : '技能包已导入');
+                  w.notify(
+                    value.duplicate
+                      ? '技能包已存在，保留现有设置'
+                      : marketEntry
+                        ? '技能已安装到本机'
+                        : '技能包已导入',
+                  );
                 })
                 .finally(() => setBusy(false));
             }}
@@ -357,7 +440,7 @@ export function Skills() {
                   defaultValue={
                     preview.replaceId
                       ? w.skills.find((skill) => skill.id === preview.replaceId)?.name
-                      : preview.name
+                      : (marketEntry?.name ?? preview.name)
                   }
                 />
               </label>
@@ -369,7 +452,7 @@ export function Skills() {
                   defaultValue={
                     preview.replaceId
                       ? w.skills.find((skill) => skill.id === preview.replaceId)?.category
-                      : '自定义'
+                      : (marketEntry?.category ?? '自定义')
                   }
                 >
                   {['策划', '程序', '美术', '测试', '自定义'].map((category) => (
@@ -401,10 +484,10 @@ export function Skills() {
                 defaultChecked={
                   preview.replaceId
                     ? w.skills.find((skill) => skill.id === preview.replaceId)?.enabled
-                    : true
+                    : !marketEntry
                 }
               />
-              导入后启用，可在会话中选择
+              {marketEntry ? '安装后启用，可在会话中选择' : '导入后启用，可在会话中选择'}
             </label>
             <p className="form-hint">
               支持指引、参考文档和素材。脚本作为资源文本保存，执行权限由独立工具控制。每包最多 128
@@ -415,7 +498,15 @@ export function Skills() {
                 取消
               </button>
               <button className="button primary" disabled={busy}>
-                {busy ? '导入中…' : preview.replaceId ? '确认更新' : '确认导入'}
+                {marketEntry
+                  ? busy
+                    ? '安装中…'
+                    : '确认安装'
+                  : busy
+                    ? '导入中…'
+                    : preview.replaceId
+                      ? '确认更新'
+                      : '确认导入'}
               </button>
             </footer>
           </form>

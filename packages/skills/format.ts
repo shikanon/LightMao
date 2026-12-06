@@ -105,6 +105,9 @@ export function packageDigest(files: SkillResource[]) {
     JSON.stringify([...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))),
   );
 }
+export function describeSkillResource(path: string, bytes: Buffer): SkillResource {
+  return { path, bytes: bytes.length, sha256: digest(bytes), mime: resourceMime(path) };
+}
 export function skillSummary(skill: Skill, origin: 'local' | 'cloud' = 'cloud'): SkillSummary {
   return {
     id: skill.id,

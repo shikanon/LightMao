@@ -1,0 +1,27 @@
+{
+  "default": { "name": "默认外观", "palette": "default", "artwork": "none", "opacity": 0 },
+  "peach-light": {
+    "name": "蜜桃微光",
+    "palette": "peach-light",
+    "artwork": "peach-light",
+    "opacity": 22
+  },
+  "blue-pulse": {
+    "name": "蓝脉冲",
+    "palette": "blue-pulse",
+    "artwork": "blue-pulse",
+    "opacity": 22
+  },
+  "snow-garden": {
+    "name": "雪庭",
+    "palette": "snow-garden",
+    "artwork": "snow-garden",
+    "opacity": 24
+  },
+  "moonlit-swordswoman": {
+    "name": "月下剑影",
+    "palette": "blue-pulse",
+    "artwork": "moonlit-swordswoman",
+    "opacity": 24
+  }
+}

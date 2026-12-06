@@ -4,7 +4,6 @@
   --snow-selected: #e1e9eb;
   --snow-edge: #c4d1d7;
   --snow-on-accent: #f4fafc;
-  --snow-wash: #f8faf8;
   --snow-shadow: #30526716;
   --snow-halo: #f7faf4;
   --page-background: var(--snow-paper);
@@ -120,23 +119,12 @@
     background-color: var(--snow-selected);
   }
 
-  & .workbench {
-    background:
-      linear-gradient(
-        90deg,
-        color-mix(in srgb, var(--snow-wash) 88%, transparent),
-        color-mix(in srgb, var(--snow-wash) 56%, transparent) 48%,
-        transparent 79%
-      ),
-      url('./assets/themes/snow-garden.png') right center / cover;
+  & :is(.workbench, .conversation) {
+    background-color: var(--page-background);
   }
 
-  & :is(.conversation, .composer-region) {
+  & .composer-region {
     background: transparent;
-  }
-
-  & .workbench[data-skin-view='conversation'] .conversation {
-    background-color: color-mix(in srgb, var(--snow-paper) 94%, transparent);
   }
 
   & .preview-panel {

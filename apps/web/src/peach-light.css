@@ -151,20 +151,11 @@
     border-color: var(--accent);
   }
 
-  & .workbench {
-    --skin-wash: linear-gradient(90deg, #fff9f3eb 0%, #fff9f3c4 42%, #fff9f330 63%, #fff9f300 82%);
-    background-image: var(--skin-wash), url('./assets/themes/peach-light.png');
-    background-position:
-      center,
-      right center;
-    background-size: cover;
+  & :is(.workbench, .conversation) {
+    background-color: var(--page-background);
   }
 
-  & .workbench[data-skin-view='conversation'] {
-    --skin-wash: linear-gradient(90deg, #fffaf5f5 0%, #fffaf5ed 52%, #fff4e6ae 100%);
-  }
-
-  & :is(.conversation, .composer-region) {
+  & .composer-region {
     background-color: transparent;
   }
 
