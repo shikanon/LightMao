@@ -1,0 +1,109 @@
+.project-capabilities {
+  --tools-muted: #63697e;
+  --tools-accent: #5647bb;
+  --tools-line: #e8e8ef;
+  display: grid;
+  gap: 14px;
+}
+.project-capability-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #f5f4fb;
+  color: #514b6b;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.project-capability-note svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--tools-accent);
+}
+.project-capability-search {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  color: var(--tools-muted);
+  font-size: 12px;
+}
+.project-capability-search .searchbox {
+  min-width: 0;
+}
+.project-capability-search > span {
+  white-space: nowrap;
+}
+.project-capability-list {
+  margin: 0;
+  padding: 0;
+  max-height: min(44dvh, 400px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--line);
+  list-style: none;
+}
+.project-capability-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 62px;
+  padding: 10px 4px;
+}
+.project-capability-item + .project-capability-item {
+  border-top: 1px solid var(--line);
+}
+.project-capability-identity {
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.project-capability-badges,
+.project-capability-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+.project-capability-badges {
+  margin-top: 4px;
+}
+.project-capability-controls {
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+.project-capability-controls .status.orange {
+  color: #825419;
+  background: #fff2e5;
+}
+.project-capability-controls .button[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: wait;
+}
+.project-capability-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 0;
+  font-size: 13px;
+  color: var(--tools-muted);
+}
+@media (max-width: 540px) {
+  .project-capabilities .tool-tabs-segment {
+    max-width: 100%;
+  }
+  .project-capabilities .tool-tabs-segment > button {
+    gap: 4px;
+    padding-inline: 7px;
+  }
+  .project-capability-item {
+    flex-wrap: wrap;
+  }
+  .project-capability-controls {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+  }
+}

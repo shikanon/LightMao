@@ -22,10 +22,12 @@ import {
 import { Logo, Spinner } from './UI';
 import { useWorkspace, type Page } from '../context';
 import { ProjectEditor } from '../features/Projects';
+import { ProjectSettings } from '../features/ProjectSettings';
 import { ManageSessionDialog } from '../features/SessionActions';
 import { desktopShortcutLabels, useDesktopShortcuts } from '../features/useDesktopShortcuts';
 import { isToolPage } from '../features/toolNavigation';
 import type { SessionSummary } from '../../../../packages/shared/types';
+import { ProjectContextMenu } from './ProjectContextMenu';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: typeof House }[] = [
@@ -41,12 +43,16 @@ export function Sidebar({ close }: { close: () => void }) {
     [collapsedMatches, setCollapsedMatches] = useState<string[]>([]),
     [accountOpen, setAccountOpen] = useState(false),
     [filter, setFilter] = useState(''),
+    [configuredProjectId, setConfiguredProjectId] = useState<string>(),
+    [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLButtonElement }>(),
     [managedSession, setManagedSession] = useState<SessionSummary>();
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null),
     filterInput = useRef<HTMLInputElement>(null);
   const toolsActive = isToolPage(w.page);
   const needle = filter.trim().toLowerCase();
+  const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
+  const menuProject = w.local.projects.find((project) => project.id === projectMenu?.id);
   const projects = w.local.projects
     .filter((project) => project.status !== 'archived')
     .flatMap((project) => {
@@ -78,6 +84,16 @@ export function Sidebar({ close }: { close: () => void }) {
   }, [accountOpen]);
 
   const closeModal = useCallback(() => setModal(false), []);
+  const closeSettings = useCallback(() => setConfiguredProjectId(undefined), []);
+  const dismissProjectMenu = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) projectMenu?.trigger.focus({ preventScroll: true });
+    setProjectMenu(undefined);
+  }, [projectMenu]);
+  const openProjectMenu = (id: string, trigger: HTMLButtonElement, point?: { x: number; y: number }) => {
+    const rect = trigger.getBoundingClientRect();
+    setAccountOpen(false);
+    setProjectMenu({ id, trigger, x: point?.x ?? rect.left + 8, y: point?.y ?? rect.bottom + 4 });
+  };
   const updateFilter = (value: string) => {
     setFilter(value);
     setCollapsedMatches([]);
@@ -221,12 +237,27 @@ export function Sidebar({ close }: { close: () => void }) {
           const sessionListId = `sidebar-project-${p.id}`;
           return (
             <div key={p.id} className="project-group">
-              <div className="project-name-row">
+              <div
+                className="project-name-row"
+                data-menu-open={projectMenu?.id === p.id || undefined}
+                onContextMenu={(event) => {
+                  const trigger = event.currentTarget.querySelector<HTMLButtonElement>('.project-name');
+                  if (!trigger) return;
+                  event.preventDefault();
+                  openProjectMenu(p.id, trigger, event.clientX || event.clientY
+                    ? { x: event.clientX, y: event.clientY } : undefined);
+                }}
+              >
                 <button
                   className="project-name"
                   aria-expanded={!isClosed}
                   aria-controls={sessionListId}
                   title={p.name}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+                    event.preventDefault();
+                    openProjectMenu(p.id, event.currentTarget);
+                  }}
                   onClick={() =>
                     toggle((old) =>
                       old.includes(p.id) ? old.filter((id) => id !== p.id) : [...old, p.id],
@@ -251,6 +282,19 @@ export function Sidebar({ close }: { close: () => void }) {
                     <Plus size={15} />
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="project-row-configure"
+                  title={`配置「${p.name}」`}
+                  aria-label={`配置项目：${p.name}`}
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    setConfiguredProjectId(p.id);
+                  }}
+                >
+                  配置
+                </button>
               </div>
               <div id={sessionListId} className="session-tree" hidden={isClosed}>
                 {!isClosed &&
@@ -352,7 +396,24 @@ export function Sidebar({ close }: { close: () => void }) {
           </div>
         </div>
       </footer>
+      {projectMenu && menuProject && (
+        <ProjectContextMenu
+          name={menuProject.name}
+          x={projectMenu.x}
+          y={projectMenu.y}
+          onDismiss={dismissProjectMenu}
+          onConfigure={() => {
+            dismissProjectMenu(true);
+            setConfiguredProjectId(menuProject.id);
+          }}
+          onCreateSession={menuProject.access !== 'revoked' && !w.creatingSession ? () => {
+            dismissProjectMenu(false);
+            createSession(menuProject.id);
+          } : undefined}
+        />
+      )}
       {modal && <ProjectEditor mode="create" onClose={closeModal} />}
+      {configuredProject && <ProjectSettings project={configuredProject} onClose={closeSettings} />}
       {managedSession && (
         <ManageSessionDialog
           session={managedSession}

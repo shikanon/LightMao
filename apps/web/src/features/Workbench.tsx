@@ -30,6 +30,8 @@ import {
   Aperture,
   Maximize2,
   Minimize2,
+  UsersRound,
+  SlidersHorizontal,
 } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { useWorkspace } from '../context';
@@ -72,7 +74,11 @@ import {
 } from './ExecutionTrace';
 import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
+import { ProjectSettings } from './ProjectSettings';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
+import {
+  gameExpertTeam, resolveExpertTeam, skillAvailable, type ExpertTeamChoice,
+} from '../../../../packages/shared/expert-teams';
 const Markdown = memo(ReactMarkdown);
 const MediaCanvas = lazy(() => import('./MediaCanvas').then((module) => ({ default: module.MediaCanvas })));
 const isGoalSupervisorMessage = (message: { role: string; origin?: unknown }) =>
@@ -204,8 +210,10 @@ export function Workbench() {
     !!s?.archivedAt ||
     !!w.sessionError;
   const [fork, setFork] = useState<{ messageId?: string }>(),
-    [manage, setManage] = useState(false);
+    [manage, setManage] = useState(false),
+    [showProjectSettings, setShowProjectSettings] = useState(false);
   const closeFork = useCallback(() => setFork(undefined), []),
+    closeProjectSettings = useCallback(() => setShowProjectSettings(false), []),
     closeManage = useCallback(() => setManage(false), []);
   const expandedRuns = useMemo(
     () => new Set(artifactTabs.value.expandedRuns),
@@ -288,11 +296,18 @@ export function Workbench() {
   });
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
-  const predictedMode = gameRequestWorkMode({
+  const [teamDraft, setTeamDraft] = useState<{ sessionId: string; choice: ExpertTeamChoice }>();
+  const teamChoice = teamDraft && teamDraft.sessionId === s?.id
+    ? teamDraft.choice : s?.expertTeamChoice ?? 'project';
+  const activeTeam = resolveExpertTeam(teamChoice, project?.expertTeamId);
+  const scopedSkills = w.skills.filter((skill) =>
+    skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
+  const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
+  const predictedMode = activeTeam ? gameRequestWorkMode({
     prompt: draftMode.text,
     workMode: draftMode.explicitMode,
     access: project?.access === 'write' ? 'write' : 'read',
-  });
+  }) : draftMode.explicitMode ?? 'act';
   const workMode = slash.mode;
   const viewport = useConversationViewport({
     scope: conversationScope,
@@ -328,6 +343,7 @@ export function Workbench() {
     setActivities({});
     setFork(undefined);
     setManage(false);
+    setShowProjectSettings(false);
   }, [s?.id]);
   useEffect(() => {
     if (s?.id && w.focusMessageId)
@@ -428,11 +444,11 @@ export function Workbench() {
       w.notify('一条消息最多引用8份资料，请减少已选资料后发送。');
       return;
     }
-    const selectedMode = gameRequestWorkMode({
+    const selectedMode = activeTeam ? gameRequestWorkMode({
       prompt: text,
       workMode: explicitMode,
       access: project?.access === 'write' ? 'write' : 'read',
-    });
+    }) : explicitMode ?? 'act';
     if (selectedMode !== 'act' && !workflowSupported) {
       w.notify('当前本地 Agent 不支持 Plan / Goal，请先升级后再发送；此次指令未执行。');
       return;
@@ -449,13 +465,14 @@ export function Workbench() {
           : w.local.runtime.automaticGameGoals
             ? {}
             : { workMode: selectedMode }),
-        skillIds,
+        expertTeamChoice: teamChoice,
+        skillIds: availableSkillIds,
         assetIds: selectedAssets,
         ...(input.referenceIds.length ? { referenceIds: input.referenceIds } : {}),
         ...(explicitMode === 'goal'
           ? {
               goalOptions: {
-                evidencePolicy,
+                evidencePolicy: activeTeam ? evidencePolicy : 'artifact',
                 ...(w.local.runtime.referenceMedia ? { visualMinScore } : {}),
               },
             }
@@ -634,6 +651,17 @@ export function Workbench() {
             >
               <Folder size={17} />
             </button>
+            {project && (
+              <button
+                type="button"
+                className="workbench-project-settings"
+                aria-haspopup="dialog"
+                onClick={() => setShowProjectSettings(true)}
+              >
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                项目配置
+              </button>
+            )}
             <button
               className="icon-button"
               title="从选定轮次分叉"
@@ -970,17 +998,17 @@ export function Workbench() {
                   完成依据{' '}
                   <select
                     aria-label="目标验收方式"
-                    value={evidencePolicy}
+                    value={activeTeam ? evidencePolicy : 'artifact'}
                     onChange={(e) => setEvidencePolicy(e.target.value as typeof evidencePolicy)}
                     disabled={!!s.activeRunId}
                   >
                     <option value="artifact">文件产物</option>
-                    <option value="runtime">实际运行</option>
-                    <option value="playtest">自动试玩</option>
+                    {activeTeam && <option value="runtime">实际运行</option>}
+                    {activeTeam && <option value="playtest">自动试玩</option>}
                   </select>
                 </label>
                 <span>按目标持续推进，定期检查实际进展；可随时暂停。</span>
-                {w.local.runtime.referenceMedia && evidencePolicy === 'playtest' && (
+                {activeTeam && w.local.runtime.referenceMedia && evidencePolicy === 'playtest' && (
                   <label>
                     参考作品视觉门槛{' '}
                     <input
@@ -999,9 +1027,9 @@ export function Workbench() {
               </div>
             </details>
           )}
-          {(skillIds.length > 0 || assetIds.length > 0) && (
+          {(availableSkillIds.length > 0 || assetIds.length > 0) && (
             <div className="context-chips">
-              {skillIds.map((id) => (
+              {availableSkillIds.map((id) => (
                 <button key={id} onClick={() => setSkillIds((old) => old.filter((x) => x !== id))}>
                   <Lightbulb size={12} />
                   {w.skills.find((s) => s.id === id)?.name}
@@ -1068,6 +1096,21 @@ export function Workbench() {
               >
                 <Plus size={19} />
               </button>
+              <label className={`model-select composer-expert-team${activeTeam ? ' is-active' : ''}`}>
+                <UsersRound size={14} aria-hidden="true" />
+                <select
+                  aria-label="专家团"
+                  title={activeTeam ? gameExpertTeam.name : '选择专家团'}
+                  value={teamChoice}
+                  disabled={busy || !!s.activeRunId || unavailable}
+                  onChange={(event) => setTeamDraft({ sessionId: s.id, choice: event.target.value as ExpertTeamChoice })}
+                >
+                  <option value="project">{project?.expertTeamId ? `跟随项目 · ${gameExpertTeam.name}` : '专家团 · 跟随项目'}</option>
+                  <option value="none">不使用专家团</option>
+                  <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>
+                </select>
+                <ChevronDown size={12} aria-hidden="true" />
+              </label>
               <SlashModePill composer={slash} />
               <AgentModelSelect mode={mode} setMode={setMode} running={!!s.activeRunId} />
               <span className="workspace-chip" title={project?.name || '本地工作区'}>
@@ -1385,6 +1428,9 @@ export function Workbench() {
       </aside>
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
+      {showProjectSettings && project && (
+        <ProjectSettings project={project} onClose={closeProjectSettings} />
+      )}
       {picker && (
         <Modal
           title="添加上下文"
@@ -1406,9 +1452,7 @@ export function Workbench() {
               <Lightbulb size={17} />
               技能
             </h3>
-            {w.skills
-              .filter((s) => s.enabled)
-              .map((s) => (
+            {scopedSkills.map((s) => (
                 <label key={s.id}>
                   <input
                     type="checkbox"

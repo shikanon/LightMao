@@ -3769,6 +3769,7 @@ export function sessionHistoryReader(
   sessions: SessionService,
   scope: Scope,
   provenance?: (ref: string, item: number, input: HistoryPageInput) => SessionHistoryPage,
+  projectCheckpoint?: (messages: AgentMessage[]) => AgentMessage[],
 ): AgentTool {
   return {
     name: 'read_session_history',
@@ -3808,7 +3809,7 @@ export function sessionHistoryReader(
         fail('CONTEXT_HISTORY_NOT_FOUND', '请明确回读单条消息、一个轮次或一个摘要条目的来源。');
       const page = grouped
         ? provenance!(input.summaryRef!, input.item!, input)
-        : sessions.history(scope.ownerId, scope.sessionId, input);
+        : sessions.history(scope.ownerId, scope.sessionId, input, projectCheckpoint);
       return {
         content: [
           {

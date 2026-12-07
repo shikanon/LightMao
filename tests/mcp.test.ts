@@ -288,11 +288,17 @@ test(
         tools: ['game_asset_inventory'],
       });
       const renamed = projects.patch(owner, project.id, { name: 'Renamed game' });
+      assert.equal(manager.tools(owner, renamed, new AbortController().signal).length, 0);
       assert.equal(
-        manager.tools(owner, renamed, new AbortController().signal).length,
+        manager.tools(owner, renamed, new AbortController().signal, 'game-development').length,
         1,
-        'renaming does not expand filesystem scope',
+        'the packaged MCP is available only when its team is selected',
       );
+      await manager.patch(owner, installed.id, { scope: { kind: 'project', projectId: project.id } });
+      const rescoped = await manager.probe(owner, installed.id);
+      await manager.approve(owner, installed.id, {
+        catalogHash: rescoped.catalogHash!, tools: ['game_asset_inventory'],
+      });
       await manager.suspendProject(owner, project.id);
       assert.equal(manager.tools(owner, renamed, new AbortController().signal).length, 0);
       await assert.rejects(

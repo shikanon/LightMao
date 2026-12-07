@@ -2,7 +2,6 @@ import { useState, useCallback, useRef } from 'react';
 import {
   Plus,
   Lightbulb,
-  ArrowUpRight,
   Search,
   BookOpen,
   Code2,
@@ -10,14 +9,24 @@ import {
   FolderInput,
   FileUp,
   Files,
+  Pencil,
   RefreshCw,
 } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
-import { PageHeading, SearchBox, Toggle, Modal, Empty, formatTime } from '../components/UI';
+import { PageHeading, SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
 import { SkillResources, skillSize } from './SkillResources';
 import { SkillMarket } from './SkillMarket';
+import { bundledGameSkill, skillScope } from '../../../../packages/shared/expert-teams';
+import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
+import {
+  CapabilityScopeFilter,
+  capabilityScopeLabel,
+  gameTeamScope,
+  type ScopeFilter,
+} from './CapabilityScopeDisplay';
+import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import type {
   Skill,
   SkillSummary,
@@ -27,13 +36,165 @@ import type {
 } from '../../../../packages/shared/types';
 const endpoint = (skill: SkillSummary) =>
   `${skill.origin === 'local' ? '/local' : '/api'}/skills/${encodeURIComponent(skill.id)}`;
-export function Skills() {
+const skillLocation = (skill: SkillSummary) =>
+  skill.origin === 'local' ? `本机技能包 · ${skill.fileCount} 个文件` : '云端 Markdown';
+
+function SkillStatus({ enabled }: { enabled: boolean }) {
+  return <Status tone={enabled ? 'green' : 'neutral'}>{enabled ? '已启用' : '已停用'}</Status>;
+}
+
+function SkillConfiguration({
+  skill,
+  loading,
+  importing,
+  onClose,
+  onEdit,
+  onResources,
+  onReplace,
+  onDelete,
+}: {
+  skill: SkillSummary;
+  loading: boolean;
+  importing: boolean;
+  onClose: () => void;
+  onEdit: () => void;
+  onResources: () => void;
+  onReplace: () => void;
+  onDelete: () => void;
+}) {
   const w = useWorkspace();
+  const [enabled, setEnabled] = useState(skill.enabled);
+  const [saving, setSaving] = useState(false);
+  const [scopeChanged, setScopeChanged] = useState(false);
+  const locked = bundledGameSkill(skill);
+  const scope = skillScope(skill);
+  const busy = loading || importing || saving;
+  const dirty = enabled !== skill.enabled || scopeChanged;
+  return (
+    <Modal
+      title={`配置 · ${skill.name}`}
+      description={`${skill.category} · ${skillLocation(skill)} · 更新于 ${formatTime(skill.updatedAt)}`}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const next = locked ? scope : readCapabilityScope(new FormData(event.currentTarget));
+          if (busy || !dirty) return;
+          setSaving(true);
+          void w
+            .perform(async () => {
+              await patch(endpoint(skill), {
+                enabled,
+                ...(scopeChanged ? { scope: next } : {}),
+                ...(skill.revision !== undefined ? { revision: skill.revision } : {}),
+              });
+              await w.refresh();
+              onClose();
+            }, '技能配置已保存')
+            .finally(() => setSaving(false));
+        }}
+      >
+        <CapabilitySettingRow
+          label="全局启停"
+          description={globalEnablementHint}
+        >
+          <SkillStatus enabled={enabled} />
+          <Toggle
+            checked={enabled}
+            label={`全局启用${skill.name}`}
+            disabled={busy}
+            onChange={() => setEnabled(!enabled)}
+          />
+        </CapabilitySettingRow>
+        <CapabilityScopeFields
+          scope={scope}
+          projects={w.local.projects.filter(
+            (project) => project.status !== 'archived' && project.access !== 'revoked',
+          )}
+          defaultProjectId={w.session?.projectId}
+          locked={locked}
+          onChange={(next) => setScopeChanged(JSON.stringify(next) !== JSON.stringify(scope))}
+        />
+        <div className="capability-config-links" aria-label="技能内容与资源">
+          <button
+            type="button"
+            className="button secondary small-button"
+            disabled={busy || dirty}
+            onClick={onEdit}
+          >
+            <Pencil size={14} aria-hidden="true" /> 编辑内容
+          </button>
+          {skill.origin === 'local' && (
+            <>
+              <button
+                type="button"
+                className="button secondary small-button"
+                disabled={busy || dirty}
+                onClick={onResources}
+              >
+                <Files size={15} aria-hidden="true" /> 查看资源
+              </button>
+              <button
+                type="button"
+                className="button secondary small-button"
+                disabled={busy || dirty}
+                onClick={onReplace}
+              >
+                <RefreshCw size={14} aria-hidden="true" /> 更新技能包
+              </button>
+            </>
+          )}
+        </div>
+        {dirty && <p className="capability-config-note">保存配置后可编辑内容或管理资源。</p>}
+        <footer>
+          <button
+            type="button"
+            className="button danger-quiet"
+            disabled={busy || dirty}
+            onClick={onDelete}
+          >
+            删除技能
+          </button>
+          <button type="button" className="button secondary" disabled={saving} onClick={onClose}>
+            取消
+          </button>
+          <button className="button primary" disabled={busy || !dirty}>
+            {saving ? '保存中…' : '保存配置'}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
+  const w = useWorkspace();
+  const scopeProjects = w.local.projects.filter(
+    (project) => project.status !== 'archived' && project.access !== 'revoked',
+  );
   const [view, setView] = useState<'library' | 'market'>('library');
   const [marketEntry, setMarketEntry] = useState<SkillMarketEntry>();
   const [downloadId, setDownloadId] = useState('');
   const [query, setQuery] = useState(''),
     [source, setSource] = useState('all');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamMembers ? 'expert-team' : 'all');
+  const [configuredSkill, setConfiguredSkill] = useState<SkillSummary>();
+  const configured =
+    configuredSkill &&
+    w.skills.find(
+      (skill) => skill.id === configuredSkill.id && skill.origin === configuredSkill.origin,
+    );
+  const closeConfiguration = useCallback(() => setConfiguredSkill(undefined), []);
+  const configTrigger = useRef<HTMLElement | null>(null);
+  const finishConfiguration = useCallback(() => {
+    const trigger = configTrigger.current;
+    closeConfiguration();
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected) trigger.focus();
+      else document.querySelector<HTMLElement>('.skills-page .capability-scope-filter')?.focus();
+    });
+  }, [closeConfiguration]);
   const [editor, setEditor] = useState<Skill | null | undefined>();
   const [busy, setBusy] = useState(false),
     [loadingId, setLoadingId] = useState('');
@@ -56,10 +217,19 @@ export function Skills() {
     }, [preview?.grantId]),
     closeResources = useCallback(() => setResources(undefined), []),
     closeDelete = useCallback(() => setDeleting(undefined), []);
-  const list = w.skills.filter(
-    (skill) =>
-      (source === 'all' || (skill.origin || 'cloud') === source) &&
-      (skill.name + skill.description).toLowerCase().includes(query.toLowerCase()),
+  const scoped = w.skills.filter(
+    (skill) => scopeFilter === 'all' || skillScope(skill).kind === scopeFilter,
+  );
+  const needle = query.trim().toLowerCase();
+  const list = enabledFirst(
+    scoped.filter(
+      (skill) =>
+        (source === 'all' || (skill.origin || 'cloud') === source) &&
+        `${skill.name} ${skill.description} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
+          .toLowerCase()
+          .includes(needle),
+    ),
+    (skill) => skill.enabled,
   );
   const openEditor = async (skill: SkillSummary) => {
     setLoadingId(skill.id);
@@ -111,6 +281,7 @@ export function Skills() {
     setView('library');
     setSource('local');
     setQuery('');
+    setScopeFilter('all');
   };
   const uploadFolder = async (input: HTMLInputElement) => {
     const files = [...(input.files || [])];
@@ -154,10 +325,10 @@ export function Skills() {
   };
   return (
     <div className="page-scroll">
-      <div className="page-content">
+      <div className="page-content skills-page">
         <PageHeading
           title="把经验，变成技能。"
-          description="保留你的工作方法，按需要读取指引与资源。"
+          description="保留你的工作方法，指定主 Agent 在哪些项目或专家团中发现它。"
           action={
             view === 'library' ? (
               <div className="skill-page-actions">
@@ -268,7 +439,7 @@ export function Skills() {
                     {label}
                     <span>
                       {
-                        w.skills.filter(
+                        scoped.filter(
                           (skill) => value === 'all' || (skill.origin || 'cloud') === value,
                         ).length
                       }
@@ -276,14 +447,17 @@ export function Skills() {
                   </button>
                 ))}
               </div>
-              <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
+              <div className="capability-list-controls">
+                <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} />
+                <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
+              </div>
             </div>
             {busy && (
               <p className="form-hint" role="status">
                 正在检查技能包…
               </p>
             )}
-            <div className="skills-list">
+            <div className="capability-grid">
               {list.map((skill) => {
                 const Icon =
                   skill.category === '策划'
@@ -294,77 +468,24 @@ export function Skills() {
                         ? Palette
                         : Lightbulb;
                 return (
-                  <article key={skill.id} className="skill-row">
-                    <div
-                      className={`plugin-icon ${skill.category === '美术' ? 'orange' : skill.category === '程序' ? 'blue' : 'violet'}`}
-                    >
-                      <Icon size={25} strokeWidth={1.5} />
-                    </div>
-                    <button
-                      className="skill-content"
-                      disabled={loadingId === skill.id}
-                      onClick={() => void openEditor(skill)}
-                    >
-                      <div>
-                        <h2>{skill.name}</h2>
-                        <span>{skill.category}</span>
-                      </div>
-                      <p>{skill.description}</p>
-                      <small>
-                        {skill.origin === 'local'
-                          ? `本机技能包 · ${skill.fileCount} 个文件`
-                          : '云端 Markdown'}{' '}
-                        · 更新于 {formatTime(skill.updatedAt)}
-                      </small>
-                    </button>
-                    <div className="skill-row-actions">
-                      <Toggle
-                        checked={skill.enabled}
-                        label={`启用${skill.name}`}
-                        onChange={() =>
-                          void w.perform(
-                            async () => {
-                              await patch(endpoint(skill), {
-                                enabled: !skill.enabled,
-                                ...(skill.revision !== undefined
-                                  ? { revision: skill.revision }
-                                  : {}),
-                              });
-                              await w.refresh();
-                            },
-                            skill.enabled ? '技能已停用' : '技能已启用',
-                          )
-                        }
-                      />
-                      {skill.origin === 'local' && (
-                        <>
-                          <button
-                            className="icon-button"
-                            aria-label={`查看技能资源${skill.name}`}
-                            onClick={() => setResources(skill)}
-                          >
-                            <Files size={17} />
-                          </button>
-                          <button
-                            className="icon-button"
-                            aria-label={`更新技能包${skill.name}`}
-                            disabled={busy}
-                            onClick={() => void prepareImport(skill.id)}
-                          >
-                            <RefreshCw size={16} />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        className="icon-button"
-                        aria-label={`编辑${skill.name}`}
-                        disabled={loadingId === skill.id}
-                        onClick={() => void openEditor(skill)}
-                      >
-                        <ArrowUpRight size={18} />
-                      </button>
-                    </div>
-                  </article>
+                  <CapabilityCard
+                    key={`${skill.origin}-${skill.id}`}
+                    name={skill.name}
+                    description={skill.description}
+                    icon={Icon}
+                    color={
+                      skill.category === '美术'
+                        ? 'orange'
+                        : skill.category === '程序'
+                          ? 'blue'
+                          : 'violet'
+                    }
+                    status={<SkillStatus enabled={skill.enabled} />}
+                    onConfigure={(button) => {
+                      configTrigger.current = button;
+                      setConfiguredSkill(skill);
+                    }}
+                  />
                 );
               })}
             </div>
@@ -372,7 +493,25 @@ export function Skills() {
               <Empty
                 icon={<Search size={28} />}
                 title="还没有匹配的技能"
-                description="创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。"
+                description={
+                  needle || scopeFilter !== 'all'
+                    ? '试试其他关键词，或清除范围筛选。'
+                    : '创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。'
+                }
+                action={
+                  needle || scopeFilter !== 'all' || source !== 'all' ? (
+                    <button
+                      className="button secondary"
+                      onClick={() => {
+                        setQuery('');
+                        setScopeFilter('all');
+                        setSource('all');
+                      }}
+                    >
+                      查看全部
+                    </button>
+                  ) : undefined
+                }
               />
             )}
             <div className="skill-tip">
@@ -380,15 +519,27 @@ export function Skills() {
               <div>
                 <strong>技能，是你给 Agent 的工作手册</strong>
                 <p>
-                  在会话中点击「＋」选择已启用技能。Agent
-                  先读取指引，再按需读取资源。本机技能包保存在此设备；创建或导入的 Markdown
-                  保存到当前账号。按需读取的技能内容会进入当前模型的上下文。
+                  主 Agent 按安装范围发现已启用的技能，也可以在会话中点击「＋」手动选择。
+                  本机技能包保存在此设备，云端 Markdown 保存到当前账号。
                 </p>
               </div>
             </div>
           </>
         )}
       </div>
+      {configured && !resources && !preview && editor === undefined && !deleting && (
+        <SkillConfiguration
+          key={`${configured.origin}-${configured.id}-${configured.revision}`}
+          skill={configured}
+          loading={loadingId === configured.id}
+          importing={busy}
+          onClose={finishConfiguration}
+          onEdit={() => void openEditor(configured)}
+          onResources={() => setResources(configured)}
+          onReplace={() => void prepareImport(configured.id)}
+          onDelete={() => setDeleting(configured)}
+        />
+      )}
       {resources && <SkillResources skill={resources} onClose={closeResources} />}
       {preview && (
         <Modal
@@ -415,6 +566,7 @@ export function Skills() {
                       name: values.get('name'),
                       category: values.get('category'),
                       enabled: values.get('enabled') === 'on',
+                      scope: readCapabilityScope(values),
                     },
                   );
                   await w.refresh();
@@ -461,6 +613,20 @@ export function Skills() {
                 </select>
               </label>
             </div>
+            <CapabilityScopeFields
+              scope={
+                !preview.replaceId && scopeFilter === 'expert-team'
+                  ? gameTeamScope
+                  : skillScope(
+                      w.skills.find((skill) => skill.id === preview.replaceId) ?? {
+                        id: marketEntry?.id ?? '',
+                        slug: preview.name,
+                      },
+                    )
+              }
+              projects={scopeProjects}
+              defaultProjectId={w.session?.projectId}
+            />
             <p className="skill-import-description">{preview.description}</p>
             <details className="skill-instructions">
               <summary>查看 SKILL.md 指引</summary>
@@ -527,7 +693,8 @@ export function Skills() {
             onSubmit={(e) => {
               e.preventDefault();
               setBusy(true);
-              const values = Object.fromEntries(new FormData(e.currentTarget));
+              const form = new FormData(e.currentTarget);
+              const values = Object.fromEntries(form);
               void w
                 .perform(async () => {
                   const data =
@@ -539,8 +706,13 @@ export function Skills() {
                           revision: editor.revision || 0,
                         }
                       : {
-                          ...values,
-                          ...(editor?.id ? { revision: editor.revision || 0 } : { enabled: true }),
+                          name: values.name,
+                          category: values.category,
+                          description: values.description,
+                          content: values.content,
+                          ...(editor?.id
+                            ? { revision: editor.revision || 0 }
+                            : { enabled: true, scope: readCapabilityScope(form) }),
                         };
                   if (editor?.id) await patch(endpoint(editor), data);
                   else await post('/api/skills', data);
@@ -574,6 +746,15 @@ export function Skills() {
                 </select>
               </label>
             </div>
+            {!editor?.id && (
+              <CapabilityScopeFields
+                scope={
+                  scopeFilter === 'expert-team' ? gameTeamScope : skillScope(editor ?? { id: '' })
+                }
+                projects={scopeProjects}
+                defaultProjectId={w.session?.projectId}
+              />
+            )}
             {editor?.origin !== 'local' && (
               <label>
                 一句话描述
@@ -604,18 +785,6 @@ export function Skills() {
               />
             </label>
             <footer>
-              {editor?.id && (
-                <button
-                  type="button"
-                  className="button danger-quiet"
-                  onClick={() => {
-                    setDeleting(editor);
-                    close();
-                  }}
-                >
-                  删除技能
-                </button>
-              )}
               <button type="button" className="button secondary" onClick={close}>
                 取消
               </button>
@@ -646,7 +815,7 @@ export function Skills() {
                     await api(endpoint(deleting), { method: 'DELETE' });
                     await w.refresh();
                     closeDelete();
-                    close();
+                    closeConfiguration();
                   }, '技能已删除')
                   .finally(() => setBusy(false));
               }}

@@ -12,6 +12,7 @@ await build({
   entryPoints: ['apps/plugins/game-assets.ts'],
   outfile: 'dist/plugins/game-assets.cjs',
   bundle: true,
+  minify: true,
   platform: 'node',
   format: 'cjs',
   target: 'node24',

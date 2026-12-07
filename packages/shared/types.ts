@@ -2,6 +2,9 @@ export type Mode = 'demo' | 'ark';
 export type WorkMode = 'act' | 'plan' | 'goal';
 import type { GoalAcceptanceAnchor, GoalRuntimeState } from './long-horizon.ts';
 import type { GoalSupervision, GoalCreditState } from './goal-supervision.ts';
+import type {
+  CapabilityScope, ExpertTeamChoice, ExpertTeamId, ProjectCapabilityPauses,
+} from './expert-teams.ts';
 export type PlanAction = 'read' | 'edit' | 'create' | 'assemble' | 'playtest' | 'validate' | 'assess' | 'observe';
 export interface PlanTarget {
   path?: string;
@@ -187,6 +190,8 @@ export interface Project {
   name: string;
   description: string;
   engine: string;
+  expertTeamId?: ExpertTeamId | null;
+  capabilityPauses?: ProjectCapabilityPauses;
   root: string;
   createdAt: string;
   updatedAt?: string;
@@ -313,6 +318,7 @@ export interface Session {
   activeRunId?: string;
   status: RunStatus | 'idle';
   workMode?: WorkMode;
+  expertTeamChoice?: ExpertTeamChoice;
   createdAt: string;
   updatedAt: string;
   projectRevision?: number;
@@ -342,6 +348,8 @@ export interface Run {
   status: RunStatus;
   mode: Mode;
   workMode?: WorkMode;
+  expertTeamId?: ExpertTeamId | null;
+  discoveredSkillIds?: string[];
   goalId?: string;
   prompt: string;
   startedAt: string;
@@ -456,6 +464,7 @@ export interface Plugin {
 }
 export interface Skill {
   id: string;
+  scope?: CapabilityScope;
   name: string;
   description: string;
   content: string;
@@ -1191,6 +1200,7 @@ export interface McpToolInfo {
   readOnly: boolean;
 }
 export interface McpPlugin {
+  scope?: CapabilityScope;
   id: string;
   projectId: string;
   name: string;

@@ -4,6 +4,9 @@ import { homedir } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Store } from '../../packages/shared/store.ts';
 import { now, type Project, type ProjectDirectoryGrant } from '../../packages/shared/types.ts';
+import type {
+  ProjectCapabilityKind, ProjectCapabilityPauses,
+} from '../../packages/shared/expert-teams.ts';
 import { projectPath } from './sandbox.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 
@@ -38,6 +41,33 @@ export class ProjectService {
       .filter((p) => !p.internalTaskId)
       .map((p) => this.get(p.id, userId));
   }
+  capabilityPauses(userId: string, id: string): ProjectCapabilityPauses {
+    return this.store.get<{ pauses: ProjectCapabilityPauses }>(
+      'project-capability-pauses', id, userId,
+    )?.pauses ?? {};
+  }
+  setCapabilityPause(
+    userId: string,
+    id: string,
+    kind: ProjectCapabilityKind,
+    capabilityId: string,
+    paused: boolean,
+  ): ProjectCapabilityPauses {
+    const project = this.get(id, userId);
+    if (project.status === 'archived' || project.access === 'revoked')
+      return fail(409, '请先恢复项目，再配置技能与工具', 'PROJECT_UNAVAILABLE');
+    const pauses = this.capabilityPauses(userId, id);
+    const ids = new Set(pauses[kind]);
+    if (paused) ids.add(capabilityId);
+    else ids.delete(capabilityId);
+    if (ids.size > 500) return fail(400, '此项目停用的能力已达上限', 'PROJECT_CAPABILITY_LIMIT');
+    if (ids.size) pauses[kind] = [...ids];
+    else delete pauses[kind];
+    if (Object.keys(pauses).length)
+      this.store.put('project-capability-pauses', userId, { id, pauses });
+    else this.store.remove('project-capability-pauses', id, userId);
+    return pauses;
+  }
   async identity(root: string) {
     const canonical = await realpath(root);
     const stat = await lstat(canonical, { bigint: true });
@@ -46,7 +76,7 @@ export class ProjectService {
   }
   async create(
     userId: string,
-    input: { name: string; description: string; engine: string },
+    input: { name: string; description: string; engine: string; expertTeamId?: Project['expertTeamId'] },
     seed?: {
       restoredFrom: NonNullable<Project['restoredFrom']>;
       copy: (root: string) => Promise<void>;
@@ -205,7 +235,7 @@ export class ProjectService {
   async connect(
     userId: string,
     token: string,
-    input: { name?: string; description?: string },
+    input: { name?: string; description?: string; expertTeamId?: Project['expertTeamId'] },
     projectId?: string,
     busy?: () => boolean,
   ) {
@@ -237,6 +267,7 @@ export class ProjectService {
       id: old?.id || randomUUID(),
       name: input.name || old?.name || grant.name,
       description: input.description ?? old?.description ?? '',
+      expertTeamId: input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId,
       engine: grant.engine,
       root: grant.root,
       rootIdentity: grant.rootIdentity,
@@ -264,6 +295,7 @@ export class ProjectService {
     patch: {
       name?: string;
       description?: string;
+      expertTeamId?: Project['expertTeamId'];
       status?: 'active' | 'archived';
       access?: 'revoked';
     },

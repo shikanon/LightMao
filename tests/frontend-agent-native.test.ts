@@ -79,7 +79,7 @@ test('ordinary native Agent requests install the real library, search/read origi
       })).statusCode, 200);
       await local.app.inject({ url: '/local/bootstrap', headers });
       const project = (await local.app.inject({ method: 'POST', url: '/local/projects', headers,
-        payload: { name: 'Native Three.js', engine: 'Three.js', description: '' } })).json();
+        payload: { name: 'Native Three.js', engine: 'Three.js', description: '', expertTeamId: 'game-development' } })).json();
       const session = (await local.app.inject({ method: 'POST', url: '/local/sessions', headers,
         payload: { projectId: project.id } })).json();
       const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,

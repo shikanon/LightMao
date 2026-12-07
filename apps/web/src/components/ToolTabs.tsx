@@ -8,13 +8,15 @@ export function ToolTabs<T extends string>({
   onSelect,
   variant = 'line',
   children,
+  renderPanel,
 }: {
   label: string;
   items: readonly { id: T; label: string; icon?: LucideIcon }[];
   selected: T;
   onSelect: (id: T) => void;
   variant?: 'line' | 'segment';
-  children: ReactNode;
+  children?: ReactNode;
+  renderPanel?: (id: T) => ReactNode;
 }) {
   const prefix = useId();
   const tabs = items.map((item) => `${prefix}-${item.id}-tab`);
@@ -72,7 +74,7 @@ export function ToolTabs<T extends string>({
           aria-labelledby={tabs[index]}
           hidden={id !== selected}
         >
-          {id === selected && children}
+          {renderPanel ? renderPanel(id) : id === selected && children}
         </div>
       ))}
     </>

@@ -15,6 +15,7 @@ export function capabilityLoader(
     goal?: boolean;
     engine?: string;
     loadedGroups?: readonly string[];
+    gameTeamActive?: boolean;
     onLoaded?: (groups: string[]) => void;
   } = {},
 ) {
@@ -71,7 +72,15 @@ export function capabilityLoader(
   groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
   groups.browser = groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
+  const availableNames = new Set(pool.map((tool) => tool.name));
+  if (options.gameTeamActive === false)
+    for (const group of Object.keys(groups)) {
+      groups[group] = groups[group].filter((name) => availableNames.has(name));
+      if (!groups[group].length) delete groups[group];
+    }
+  const groupNames = Object.keys(groups);
   const deferred = new Set(Object.values(groups).flat());
+  const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
   // A preservation constraint such as "不写文件" is not a source-search request.
   // Keep positive coding/read intent in the rest of the same instruction.
@@ -85,58 +94,57 @@ export function capabilityLoader(
     );
   if (!planning) {
     for (const group of options.loadedGroups || [])
-      if (Object.hasOwn(groups, group)) loaded.add(group);
-    if (codeIntent) loaded.add('code');
+      load(group);
+    if (codeIntent) load('code');
     if (
       options.goal ||
       /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(
         intent,
       )
     )
-      loaded.add('progress');
+      load('progress');
     if (
       !/不写|不要写|只读|仅阅读|read.?only/i.test(intent) &&
       /创建|实现|修复|修改|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
         intent,
       )
     )
-      loaded.add('project');
-    if (collaborationIntent(intent, { ...options, planning })) loaded.add('collaboration');
+      load('project');
+    if (collaborationIntent(intent, { ...options, planning })) load('collaboration');
     if (
       /图片|立绘|角色图|贴图|序列帧|图标|透明|角色.{0,8}(走|跑|待机|动画)|sprite|seedream/i.test(
         intent,
       ) ||
       (/参考|复刻|还原|reference/i.test(intent) && /游戏|godot|game/i.test(intent))
     )
-      loaded.add('image');
+      load('image');
     if (/生成.{0,24}视频|制作.{0,24}视频|视频生成|大招动画|过场|seedance|\bCG\b/i.test(intent))
-      loaded.add('video');
+      load('video');
     if (
       pool.some((tool) => tool.name === 'generate_audio') &&
       (/配乐|音效|BGM|soundtrack|sound effects?|seed-audio/i.test(intent) ||
         (/复刻|还原|reference|replicat/i.test(intent) && /游戏|godot|game/i.test(intent)))
     )
-      loaded.add('audio');
+      load('audio');
     if (/游戏|godot|试玩|素材槽位|候选素材|切换.{0,12}素材|playtest|game/i.test(intent)) {
       const nativeIntent = /\bgodot\b/i.test(intent);
       const browserIntent = /浏览器|\bbrowser\b|\bhtml\b|\bcanvas\b|\bthree\.?js\b|\bweb\b/i.test(intent);
       const nativeProject = options.engine?.toLowerCase() === 'godot';
       const browserProject = isBrowserGameEngine(options.engine || '');
-      loaded.add(nativeIntent && browserIntent ? 'game'
+      load(nativeIntent && browserIntent ? 'game'
         : nativeIntent ? 'godot' : browserIntent ? 'browser'
         : nativeProject ? 'godot' : browserProject ? 'browser' : 'game');
     }
     if (/参考|视觉|音频|录屏|评分|感知|序列帧|图标|透明|reference|perception/i.test(intent))
-      loaded.add('perception');
+      load('perception');
     options.onLoaded?.([...loaded]);
   }
   const loader: AgentTool = {
     name: 'load_capabilities',
     label: '按需加载能力',
-    description:
-      'Next-turn authorized groups: code=search/links; project=writes/inventory; godot/browser=run/playtest/log/preview/slots; game=both; image/video/audio=media; perception=analysis; collaboration=Sub-Agents/leases/evidence; progress=private notes. No execution/grants.',
+    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.`,
     parameters: Type.Object({
-      groups: Type.Array(Type.Enum(Object.keys(groups)), {
+      groups: Type.Array(Type.Enum(groupNames), {
         minItems: 1,
         maxItems: 4,
       }),
@@ -145,21 +153,7 @@ export function capabilityLoader(
       const input = z
         .object({
           groups: z
-            .array(
-              z.enum([
-                'project',
-                'game',
-                'godot',
-                'browser',
-                'image',
-                'video',
-                'audio',
-                'collaboration',
-                'perception',
-                'progress',
-                'code',
-              ]),
-            )
+            .array(z.enum(groupNames))
             .min(1)
             .max(4),
         })
@@ -197,10 +191,10 @@ export function capabilityLoader(
   };
   function select() {
     const names = new Set([...loaded].flatMap((g) => groups[g]));
-    if (planning && codeIntent) for (const name of groups.code) names.add(name);
+    if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
     return project([
       ...pool.filter((t) => !deferred.has(t.name) || names.has(t.name)),
-      ...(!planning ? [loader] : []),
+      ...(!planning && groupNames.length ? [loader] : []),
     ]);
   }
   return { select, loadedGroups: () => [...loaded] };

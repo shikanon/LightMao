@@ -208,6 +208,7 @@
 }
 .project-name-row:hover,
 .project-name-row:focus-within,
+.project-name-row[data-menu-open],
 .session-row:hover,
 .session-row:focus-within {
   background: var(--rail-hover);
@@ -230,7 +231,55 @@
   font-weight: 620;
 }
 .project-name > svg {
+  flex: none;
   color: var(--rail-muted);
+}
+.sidebar .project-row-configure {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  min-height: 28px;
+  margin-right: 2px;
+  border-radius: 6px;
+  color: #575d71;
+  font-size: 11px;
+  font-weight: 650;
+}
+.sidebar .project-row-configure:hover,
+.sidebar .project-row-configure:focus-visible {
+  background: #e7e2f8;
+  color: var(--rail-accent);
+}
+.project-context-menu {
+  position: fixed;
+  z-index: 60;
+  display: grid;
+  width: 154px;
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border: 1px solid #e3e5ed;
+  border-radius: 8px;
+  background: #fff;
+  color: #35394a;
+  box-shadow: 0 6px 22px #29274320;
+}
+.project-context-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 8px;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 13px;
+}
+.project-context-menu > button:is(:hover, :focus) {
+  background: #f1eefb;
+  color: #5244b5;
+}
+.project-context-menu > button:focus-visible {
+  outline-offset: -2px;
 }
 .project-name > span,
 .session-item > span:first-child,
@@ -444,6 +493,10 @@
   .sidebar .session-row-more {
     width: 34px;
     height: 34px;
+  }
+  .sidebar .project-row-configure {
+    min-width: 40px;
+    min-height: 36px;
   }
 }
 @media (hover: none), (max-width: 720px) {

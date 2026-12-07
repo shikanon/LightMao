@@ -4496,6 +4496,7 @@ export function workflowTools(
   planning: boolean,
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?: { purpose: 'plan-step' }) => Promise<GoalEvidence[]>,
+  { gameTeamActive = true, goalInScope = true }: { gameTeamActive?: boolean; goalInScope?: boolean } = {},
 ): AgentTool[] {
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -4627,8 +4628,27 @@ export function workflowTools(
       }),
     },
   ];
+  if (!gameTeamActive) {
+    const planTool = tools[0];
+    planTool.description =
+      'Save an actionable plan. For each step state the task and its acceptance criteria. Use target.path for a known file, and dependsOn for prerequisite step IDs.';
+    planTool.parameters = Type.Object({
+      objective: Type.Optional(Type.String({ maxLength: 4000 })),
+      contractHash: Type.Optional(Type.String({ maxLength: 64 })),
+      steps: Type.Array(Type.Object({
+        id: Type.String(),
+        text: Type.String(),
+        status: Type.Enum(['pending', 'in_progress', 'completed']),
+        acceptance: Type.String(),
+        action: Type.Optional(Type.Enum(['read', 'edit', 'create', 'validate'])),
+        target: Type.Optional(Type.Object({ path: Type.String() }, { additionalProperties: false })),
+        dependsOn: Type.Optional(Type.Array(Type.String(), { maxItems: 11, uniqueItems: true })),
+      }, { additionalProperties: false })),
+    });
+  }
+  if (!goalInScope) tools.shift();
   if (!planning) {
-    const goal = service.goal(owner, session);
+    const goal = goalInScope ? service.goal(owner, session) : undefined;
     const binding = goal ? { goalId: goal.id, contractHash: goal.contractHash || '' } : null;
     tools.push({
       name: 'record_progress',
@@ -4671,18 +4691,20 @@ export function workflowTools(
       }),
     });
   }
-  if (!planning && service.goal(owner, session)?.status === 'active')
+  if (!planning && goalInScope && service.goal(owner, session)?.status === 'active')
     tools.push({
       name: 'complete_goal',
       label: '核对目标完成证据',
       executionMode: 'sequential',
-      description:
+      description: !gameTeamActive
+        ? 'Submit a file in the current project as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
+        :
         '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为当前项目内文件路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',
       parameters: Type.Object({
         contractHash: Type.Optional(Type.String({ maxLength: 64 })),
         evidence: Type.Array(
           Type.Object({
-            kind: Type.Union([
+            kind: !gameTeamActive ? Type.Literal('file') : Type.Union([
               Type.Literal('file'),
               Type.Literal('engine-job'),
               Type.Literal('playtest'),
@@ -4706,7 +4728,7 @@ export function workflowTools(
               .array(
                 z
                   .object({
-                    kind: z.enum([
+                    kind: !gameTeamActive ? z.literal('file') : z.enum([
                       'file',
                       'engine-job',
                       'playtest',

@@ -1320,6 +1320,10 @@ button:hover {
   align-items: center;
   gap: 3px;
 }
+.project-card-footer > .project-card-primary-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .project-card-footer .icon-button {
   width: 32px;
   height: 34px;
@@ -1488,6 +1492,24 @@ button:hover {
   display: flex;
   gap: 4px;
 }
+.workbench-project-settings {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  color: #575d71;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.workbench-project-settings:hover,
+.workbench-project-settings:focus-visible {
+  background: #f0edf9;
+  color: #5244b5;
+}
 .breadcrumb {
   display: flex;
   align-items: center;
@@ -1502,6 +1524,9 @@ button:hover {
 }
 .breadcrumb > span {
   color: #8b8f9e;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .breadcrumb > svg:not(:first-child) {
   color: #babdc8;
@@ -1837,6 +1862,22 @@ button:hover {
   cursor: pointer;
   box-shadow: none !important;
 }
+.composer-expert-team {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.composer-expert-team svg { flex-shrink: 0; }
+.composer-expert-team select {
+  display: block;
+  min-width: 0;
+  max-width: clamp(92px, 18vw, 178px);
+  text-overflow: ellipsis;
+}
+.composer-expert-team.is-active {
+  color: var(--accent);
+  border-color: currentColor;
+}
+.composer-expert-team.is-active select { color: inherit; }
 .workspace-chip {
   display: inline-flex;
   align-items: center;
@@ -2475,53 +2516,6 @@ button:hover {
   font-size: 10px;
   color: #a9a9b6;
   line-height: 1.7;
-}
-.skills-list {
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  overflow: hidden;
-}
-.skill-row {
-  display: flex;
-  gap: 19px;
-  padding: 23px 24px;
-  align-items: center;
-  border-bottom: 1px solid var(--line);
-}
-.skill-row:last-child {
-  border-bottom: 0;
-}
-.skill-content {
-  flex: 1;
-  text-align: left;
-  min-width: 0;
-}
-.skill-content > div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.skill-content h2 {
-  font-size: 15px;
-  font-weight: 550;
-  color: #4f5669;
-}
-.skill-content > div > span {
-  font-size: 8px;
-  border: 1px solid #eae9f2;
-  color: #acabb8;
-  padding: 2px 5px;
-  border-radius: 4px;
-}
-.skill-content p {
-  font-size: 11px;
-  color: #979cac;
-  margin: 8px 0 9px;
-  line-height: 1.7;
-}
-.skill-content small {
-  font-size: 8px;
-  color: #b0b2c0;
 }
 .skill-tip {
   display: flex;
@@ -3770,10 +3764,6 @@ td strong {
   .admin-stats > div:nth-child(2) {
     border-right: 0;
   }
-  .skill-row {
-    gap: 13px;
-    padding: 20px 18px;
-  }
 }
 @media (max-width: 720px) {
   .mobile-toolbar {
@@ -3921,33 +3911,6 @@ td strong {
   }
   .tabs > button {
     font-size: 11px;
-  }
-  .skill-row {
-    padding: 18px 15px;
-    gap: 12px;
-  }
-  .skill-row .plugin-icon {
-    height: 37px;
-    width: 37px;
-    border-radius: 10px;
-  }
-  .skill-row .plugin-icon svg {
-    width: 21px;
-  }
-  .skill-content h2 {
-    font-size: 13px;
-  }
-  .skill-content p {
-    font-size: 10px;
-  }
-  .skill-content small {
-    font-size: 8px;
-  }
-  .skill-content > div > span {
-    display: none;
-  }
-  .skill-row > .icon-button {
-    display: none;
   }
   .skill-tip {
     padding: 20px 17px;
@@ -4197,14 +4160,6 @@ td strong {
 .searchbox input {
   font-size: 12px;
 }
-.skill-content p {
-  color: #787f93;
-  font-size: 12px;
-}
-.skill-content small {
-  color: #9298aa;
-  font-size: 10px;
-}
 .skill-tip p {
   color: #9386a5;
   font-size: 11px;
@@ -4421,12 +4376,6 @@ td {
     font-size: 10px;
   }
   .schedule-content small {
-    font-size: 9px;
-  }
-  .skill-content p {
-    font-size: 11px;
-  }
-  .skill-content small {
     font-size: 9px;
   }
   .tool-activity strong {
@@ -4728,16 +4677,6 @@ td {
   gap: 8px;
   justify-content: flex-end;
 }
-.skill-row-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.skill-content p,
-.skill-content h2 {
-  overflow-wrap: anywhere;
-}
 .skill-import-description {
   font-size: 13px;
   line-height: 1.8;
@@ -4856,16 +4795,6 @@ td {
   .skill-page-actions .button {
     padding: 8px 10px;
     font-size: 11px;
-  }
-  .skill-row {
-    flex-wrap: wrap;
-  }
-  .skill-row .skill-content {
-    flex-basis: calc(100% - 56px);
-  }
-  .skill-row-actions {
-    width: 100%;
-    justify-content: flex-end;
   }
   .skill-resource-toolbar {
     flex-wrap: wrap;

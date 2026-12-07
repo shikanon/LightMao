@@ -12,6 +12,10 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import {
+  capabilityInScope, capabilityPaused, mcpScope, type ExpertTeamId, type ProjectCapabilityPauses,
+} from '../../packages/shared/expert-teams.ts';
+import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
+import {
   now,
   type McpPlugin,
   type McpFileGrant,
@@ -47,6 +51,7 @@ const domains = z
 export const mcpCreateSchema = z
   .object({
     projectId: z.string().min(1),
+    scope: capabilityScopeSchema.optional(),
     name: z.string().trim().min(1).max(60),
     transport: z.enum(['stdio', 'http']),
     access: z.enum(['read', 'write']).default('read'),
@@ -60,6 +65,7 @@ export const mcpCreateSchema = z
 export const mcpPatchSchema = z
   .object({
     name: z.string().trim().min(1).max(60).optional(),
+    scope: capabilityScopeSchema.optional(),
     access: z.enum(['read', 'write']).optional(),
     domains: domains.optional(),
     env: credentials.optional(),
@@ -80,8 +86,28 @@ type Config = McpPlugin & {
   approvedHash?: string;
   approvedProjectScope?: string;
 };
+export const mcpToolPrefix = (pluginId: string) => `mcp_${pluginId.replaceAll('-', '').slice(0, 12)}_`;
 const projectScope = (project: Project) =>
   hash(JSON.stringify([project.root, project.rootIdentity, project.access]));
+function approvalScope(config: Pick<Config, 'projectId' | 'scope'>, project: Project) {
+  const scope = mcpScope(config);
+  return scope.kind === 'project' ? projectScope(project) : hash(JSON.stringify(scope));
+}
+function approvedInProject(config: Config, project: Project) {
+  if (config.approvedProjectScope === approvalScope(config, project)) return true;
+  // Older installs of the example retain their original project approval
+  // until the user grants the connection its new scope explicitly.
+  return !config.scope && config.filename === 'game-assets.cjs' &&
+    config.projectId === project.id && config.approvedProjectScope === projectScope(project);
+}
+function probeProjectId(config: Pick<Config, 'projectId' | 'scope'>) {
+  const scope = mcpScope(config);
+  return scope.kind === 'project' ? scope.projectId : config.projectId;
+}
+function managementProjectId(config: Config, requested?: string) {
+  const projectId = probeProjectId(config);
+  return mcpScope(config).kind === 'project' ? projectId : requested ?? projectId;
+}
 type Grant = Omit<McpFileGrant, 'grantId'> & {
   id: string;
   projectId: string;
@@ -119,7 +145,10 @@ export class McpManager {
   list(owner: string, projectId?: string) {
     return this.options.store
       .list<Config>('mcp-plugin', owner)
-      .filter((p) => !projectId || p.projectId === projectId)
+      .filter((p) => {
+        const scope = mcpScope(p);
+        return !projectId || scope.kind !== 'project' || scope.projectId === projectId;
+      })
       .map((p) => this.public(p));
   }
   private secret(config: Config) {
@@ -218,6 +247,9 @@ export class McpManager {
     }
   }
   async create(owner: string, input: z.infer<typeof mcpCreateSchema>) {
+    const target = probeProjectId(input);
+    if (target !== input.projectId)
+      fail(400, '请在目标项目中添加项目 MCP 连接');
     const project = await this.options.projects.requireAccess(
       input.projectId,
       owner,
@@ -230,6 +262,7 @@ export class McpManager {
     const config: Config = {
       id: randomUUID(),
       projectId: input.projectId,
+      scope: input.scope,
       name: input.name,
       transport: input.transport,
       access: input.access,
@@ -310,7 +343,11 @@ export class McpManager {
       secret = this.secret(config);
     if (input.env) secret.env = input.env;
     if (input.headers) secret.headers = input.headers;
-    const changing = Object.keys(input).some((key) => !['enabled', 'name'].includes(key));
+    const scopeChanged = !!input.scope && JSON.stringify(input.scope) !== JSON.stringify(mcpScope(config));
+    const changing = scopeChanged || Object.keys(input).some((key) => !['enabled', 'name', 'scope'].includes(key));
+    if (scopeChanged && input.scope?.kind === 'project')
+      await this.options.projects.requireAccess(input.scope.projectId, owner, (input.access ?? config.access) === 'write');
+    if (this.get(id, owner).revision !== config.revision) fail(409, '插件配置已更改，请重新打开编辑');
     const updated: Config = {
       ...config,
       ...input,
@@ -337,11 +374,11 @@ export class McpManager {
     await this.invalidate(owner, config.projectId, id);
     return { ok: true };
   }
-  private async connect(owner: string, config: Config, signal: AbortSignal) {
+  private async connect(owner: string, config: Config, signal: AbortSignal, projectId = probeProjectId(config)) {
     signal.throwIfAborted();
     if (this.stopped) fail(503, '本地插件运行器已停止');
     const project = await this.options.projects.requireAccess(
-      config.projectId,
+      projectId,
       owner,
       config.access === 'write',
     );
@@ -471,9 +508,10 @@ export class McpManager {
     }
     return fail(400, '插件工具分页超过上限');
   }
-  async probe(owner: string, id: string) {
+  async probe(owner: string, id: string, requestedProjectId?: string) {
     const config = this.get(id, owner);
-    const connection = await this.connect(owner, config, new AbortController().signal).catch(
+    const projectId = managementProjectId(config, requestedProjectId);
+    const connection = await this.connect(owner, config, new AbortController().signal, projectId).catch(
       (error) => {
         const current = this.get(id, owner);
         if (current.revision === config.revision)
@@ -496,7 +534,7 @@ export class McpManager {
       const current = this.get(id, owner);
       if (current.revision !== config.revision) fail(409, '探测期间插件配置已更改');
       const project = await this.options.projects.requireAccess(
-        config.projectId,
+        projectId,
         owner,
         config.access === 'write',
       );
@@ -528,10 +566,10 @@ export class McpManager {
       await connection.close();
     }
   }
-  async approve(owner: string, id: string, input: { catalogHash: string; tools: string[] }) {
+  async approve(owner: string, id: string, input: { catalogHash: string; tools: string[]; projectId?: string }) {
     let config = this.get(id, owner);
     const project = await this.options.projects.requireAccess(
-      config.projectId,
+      managementProjectId(config, input.projectId),
       owner,
       config.access === 'write',
     );
@@ -553,42 +591,54 @@ export class McpManager {
       fail(400, '只读权限只能启用声明为只读的工具；声明本身不是远程服务的安全保证');
     const others = this.options.store
       .list<Config>('mcp-plugin', owner)
-      .filter((p) => p.projectId === config.projectId && p.id !== id && p.enabled)
-      .flatMap((p) => p.tools.filter((t) => p.approvedTools.includes(t.name)));
+      .filter((p) => p.id !== id && p.enabled);
     const selected = config.tools.filter((t) => input.tools.includes(t.name));
-    const all = [...others, ...selected];
-    if (all.length > 24 || JSON.stringify(all).length > 48000)
-      fail(
-        400,
-        '项目启用的 MCP 工具最多 24 个，定义总量最多 48,000 字符；请减少选择或停用其他插件',
-      );
+    const scope = mcpScope(config);
+    const projects = new Set([project.id, ...others.map(probeProjectId)]);
+    for (const projectId of projects) {
+      if (scope.kind === 'project' && scope.projectId !== projectId) continue;
+      const all = [...selected, ...others.flatMap((p) => {
+        const other = mcpScope(p);
+        return other.kind !== 'project' || other.projectId === projectId
+          ? p.tools.filter((tool) => p.approvedTools.includes(tool.name)) : [];
+      })];
+      if (all.length > 24 || JSON.stringify(all).length > 48000)
+        fail(400, '会话可启用的 MCP 工具最多 24 个，定义总量最多 48,000 字符；请减少授权工具');
+    }
     const updated = {
       ...config,
       revision: config.revision + 1,
       approvedTools: [...new Set(input.tools)],
       approvedHash: config.catalogHash,
-      approvedProjectScope: projectScope(project),
+      approvedProjectScope: approvalScope(config, project),
       enabled: true,
     };
     this.options.store.put('mcp-plugin', owner, updated);
     await this.invalidate(owner, config.projectId, id);
     return this.public(updated);
   }
-  tools(owner: string, project: Project, signal: AbortSignal): AgentTool[] {
+  tools(
+    owner: string,
+    project: Project,
+    signal: AbortSignal,
+    team: ExpertTeamId | null = null,
+    pauses?: ProjectCapabilityPauses,
+  ): AgentTool[] {
     const configs = this.options.store
       .list<Config>('mcp-plugin', owner)
       .filter(
         (p) =>
-          p.projectId === project.id &&
+          capabilityInScope(mcpScope(p), project.id, team) &&
+          !capabilityPaused(pauses, 'mcp', p.id) &&
           p.enabled &&
           p.approvedHash === p.catalogHash &&
-          p.approvedProjectScope === projectScope(project) &&
+          approvedInProject(p, project) &&
           (p.access === 'read' || project.access === 'write'),
       );
     const result: AgentTool[] = [];
     for (const config of configs)
       for (const tool of config.tools.filter((t) => config.approvedTools.includes(t.name))) {
-        const name = `mcp_${config.id.replaceAll('-', '').slice(0, 12)}_${hash(tool.name).slice(0, 12)}`;
+        const name = `${mcpToolPrefix(config.id)}${hash(tool.name).slice(0, 12)}`;
         const parallel = config.access === 'read' && tool.readOnly;
         result.push({
           name,
@@ -613,7 +663,10 @@ export class McpManager {
                   owner,
                   config.access === 'write',
                 );
-                if (fresh.revision !== project.revision) fail(409, '项目授权已改变，请重新运行');
+                if (fresh.revision !== project.revision || fresh.root !== project.root ||
+                    !capabilityInScope(mcpScope(current), fresh.id, team) ||
+                    !approvedInProject(current, fresh))
+                  fail(409, '项目权限或安装范围已改变，请重新运行');
                 if (
                   JSON.stringify(args).length > 128000 ||
                   !Value.Check(safeMcpSchema(tool.inputSchema), args)
@@ -623,7 +676,10 @@ export class McpManager {
                   owner,
                   current,
                   AbortSignal.any([signal, ...(toolSignal ? [toolSignal] : [])]),
+                  fresh.id,
                 );
+                if (connection.project.revision !== fresh.revision)
+                  fail(409, '项目授权已改变，请重新运行');
                 const catalog = await this.catalog(connection.client, connection.signal, config);
                 if (hash(JSON.stringify(catalog)) !== config.catalogHash) {
                   const latest = this.get(config.id, owner);
@@ -706,8 +762,7 @@ export class McpManager {
         .filter(
           (c) =>
             c.ownerId === owner &&
-            c.projectId === projectId &&
-            (!pluginId || c.pluginId === pluginId),
+            (pluginId ? c.pluginId === pluginId : c.projectId === projectId),
         )
         .map((c) => c.close()),
     );
@@ -715,7 +770,10 @@ export class McpManager {
   async suspendProject(owner: string, projectId: string) {
     for (const config of this.options.store
       .list<Config>('mcp-plugin', owner)
-      .filter((p) => p.projectId === projectId))
+      .filter((p) => {
+        const scope = mcpScope(p);
+        return scope.kind === 'project' && scope.projectId === projectId;
+      }))
       this.options.store.put('mcp-plugin', owner, {
         ...config,
         enabled: false,

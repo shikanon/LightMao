@@ -115,6 +115,7 @@ export class SessionService {
       offset?: number;
       limit?: number;
     } = {},
+    projectCheckpoint?: (messages: AgentMessage[]) => AgentMessage[],
   ): SessionHistoryPage {
     const session = this.contextSources(sessionId, owner);
     let data: unknown;
@@ -138,12 +139,13 @@ export class SessionService {
       );
       if (!checkpoint)
         return fail(409, '该历史轮次没有可验证的原始上下文', 'SESSION_CHECKPOINT_UNAVAILABLE');
+      const messages = this.load(owner, checkpoint, session.messages.slice(0, point + 1));
       data = {
         type: 'historical_checkpoint',
         referenceOnly: true,
         runId: run.id,
         status: run.status,
-        messages: this.load(owner, checkpoint, session.messages.slice(0, point + 1)),
+        messages: projectCheckpoint ? projectCheckpoint(messages) : messages,
       };
     } else {
       const matching = session.messages.filter(
