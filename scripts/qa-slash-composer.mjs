@@ -210,7 +210,7 @@ try {
   });
   await page.goto('http://127.0.0.1:' + proxy.address().port);
   await usable();
-  assert.equal(await page.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await page.title(), 'LightMao · Agent 工作台');
   assert(await page.getByRole('navigation', { name: '主导航' }).isVisible());
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   assert.equal(await page.getByRole('combobox', { name: '工作模式' }).count(), 0);

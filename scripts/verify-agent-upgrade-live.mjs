@@ -8,6 +8,7 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { safeUser } from '../apps/api/auth.ts';
+import { gameProductionTeamForEngine } from '../packages/shared/expert-teams.ts';
 
 // Explicit, bounded live verification. Never repeats a media submission to poll it.
 const stage = process.argv[2];
@@ -208,11 +209,16 @@ async function request(app, method, url, payload) {
   return response.json();
 }
 async function project(kind, title) {
+  const engine = kind === 'browser' ? 'Web' : kind === 'threejs' ? 'Three.js' : 'Godot';
+  const team = gameProductionTeamForEngine(engine);
+  assert(team);
   const p = await request(local.app, 'POST', '/local/projects', {
     name: title,
-    engine: kind === 'browser' ? 'Web' : 'Godot',
+    engine,
+    expertTeamId: team.id,
     description: 'Isolated live verification ' + id,
   });
+  assert.equal(p.expertTeamId, team.id);
   const s = await request(local.app, 'POST', '/local/sessions', { projectId: p.id, title });
   return { p, s };
 }
@@ -302,6 +308,7 @@ try {
       const shot = await capture(final, kind + '-actual');
       receipt.results.push({
         kind,
+        expertTeamId: p.expertTeamId,
         projectId: p.id,
         sessionId: s.id,
         job: final,
@@ -315,8 +322,8 @@ try {
   } else if (stage === 'games') {
     const kinds = process.env.LIGHTMAO_VERIFY_GAME_KIND
       ? [process.env.LIGHTMAO_VERIFY_GAME_KIND]
-      : ['browser', 'godot'];
-    assert(kinds.every((kind) => ['browser', 'godot'].includes(kind)));
+      : (previousReceipt?.requestedKinds ?? ['browser', 'threejs', 'godot']);
+    assert(kinds.every((kind) => ['browser', 'threejs', 'godot'].includes(kind)));
     receipt.requestedKinds = kinds;
     for (const kind of kinds) {
       const old = receipt.results.find((r) => r.kind === kind);
@@ -325,7 +332,7 @@ try {
             p: local.store.get('project', old.projectId, login.user.id),
             s: await request(local.app, 'GET', '/local/sessions/' + old.sessionId),
           }
-        : await project(kind, kind === 'browser' ? '星轨冲刺 Web' : '星轨守卫 Godot');
+        : await project(kind, kind === 'browser' ? '星轨冲刺 Canvas' : kind === 'threejs' ? '星轨冲刺 Three.js' : '星轨守卫 Godot');
       if (kind === 'godot' && !old) {
         await writeFile(
           join(p.root, 'project.godot'),
@@ -336,6 +343,8 @@ try {
       const prompt =
         kind === 'browser'
           ? '做一个能直接玩的浏览器小游戏：星轨冲刺。玩家左右移动躲避陨石、收集星光，带连击与冲刺冷却，有得分、胜负、清楚的操作提示和重开。画面精致一些。完成后实际试玩、修复发现的问题，保留验证证据。'
+          : kind === 'threejs'
+          ? '用本地 Three.js 做一个能直接玩的浏览器 3D 小游戏：星轨冲刺。用真实 WebGL 场景表现航道、飞船、星光和陨石。左右移动躲避陨石并收集星光，有得分、胜负、操作说明和重开。完成后用真实输入与 WebGL 截图验证，修复问题并保留证据。'
           : '用 Godot 做一个能直接玩的原生小游戏：星轨守卫。玩家左右移动接住星光、躲避陨石，带连击和护盾，有得分、胜负、清楚的操作提示和重开。用程序图形先做好核心玩法。完成后打开实际原生画面试玩、修复问题并保留截图和验证证据。';
       const started = old
         ? { id: old.firstRunId }
@@ -345,8 +354,10 @@ try {
             workMode: 'goal',
             goalOptions: { maxRounds: 3, evidencePolicy: 'playtest' },
           });
+      if (!old) assert.equal(started.expertTeamId, p.expertTeamId, 'Game run must enter the matching expert team');
       const result = old || {
         kind,
+        expertTeamId: p.expertTeamId,
         projectId: p.id,
         sessionId: s.id,
         firstRunId: started.id,

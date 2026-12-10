@@ -77,7 +77,8 @@ import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
 import {
-  gameExpertTeam, resolveExpertTeam, skillAvailable, type ExpertTeamChoice,
+  expertTeamById, gameExpertTeam, gameProductionTeamForEngine, resolveExpertTeam, skillAvailable,
+  type ExpertTeamChoice,
 } from '../../../../packages/shared/expert-teams';
 const Markdown = memo(ReactMarkdown);
 const MediaCanvas = lazy(() => import('./MediaCanvas').then((module) => ({ default: module.MediaCanvas })));
@@ -300,6 +301,10 @@ export function Workbench() {
   const teamChoice = teamDraft && teamDraft.sessionId === s?.id
     ? teamDraft.choice : s?.expertTeamChoice ?? 'project';
   const activeTeam = resolveExpertTeam(teamChoice, project?.expertTeamId);
+  const gameRoute = gameProductionTeamForEngine(project?.engine);
+  const defaultTeam = expertTeamById(project?.expertTeamId);
+  const showLegacyTeam = teamChoice === gameExpertTeam.id || s?.expertTeamChoice === gameExpertTeam.id ||
+    defaultTeam?.id === gameExpertTeam.id;
   const scopedSkills = w.skills.filter((skill) =>
     skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
   const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
@@ -1068,7 +1073,7 @@ export function Workbench() {
                         ? '描述目标，先制定计划…'
                         : workMode === 'goal'
                           ? '描述希望持续完成并验收的目标…'
-                          : '描述你想创造的世界，输入 / 选择工作方式…'
+                          : '描述你想完成的任务，输入 / 选择工作方式…'
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
@@ -1100,14 +1105,15 @@ export function Workbench() {
                 <UsersRound size={14} aria-hidden="true" />
                 <select
                   aria-label="专家团"
-                  title={activeTeam ? gameExpertTeam.name : '选择专家团'}
+                  title={expertTeamById(activeTeam)?.name ?? '选择专家团'}
                   value={teamChoice}
                   disabled={busy || !!s.activeRunId || unavailable}
                   onChange={(event) => setTeamDraft({ sessionId: s.id, choice: event.target.value as ExpertTeamChoice })}
                 >
-                  <option value="project">{project?.expertTeamId ? `跟随项目 · ${gameExpertTeam.name}` : '专家团 · 跟随项目'}</option>
+                  <option value="project">{defaultTeam ? `跟随项目 · ${defaultTeam.name}` : '专家团 · 跟随项目'}</option>
                   <option value="none">不使用专家团</option>
-                  <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>
+                  {gameRoute && <option value={gameRoute.id}>{gameRoute.name}</option>}
+                  {showLegacyTeam && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
                 </select>
                 <ChevronDown size={12} aria-hidden="true" />
               </label>

@@ -7,12 +7,17 @@ import { now, type Project, type ProjectDirectoryGrant } from '../../packages/sh
 import type {
   ProjectCapabilityKind, ProjectCapabilityPauses,
 } from '../../packages/shared/expert-teams.ts';
+import { expertTeamMatchesEngine } from '../../packages/shared/expert-teams.ts';
 import { projectPath } from './sandbox.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 
 const fail = (statusCode: number, message: string, code: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
+function assertTeamEngine(team: Project['expertTeamId'], engine: string) {
+  if (!expertTeamMatchesEngine(team, engine))
+    fail(400, '所选游戏制作专家团与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
+}
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const contains = (parent: string, child: string) => {
   const path = relative(parent, child);
@@ -82,6 +87,7 @@ export class ProjectService {
       copy: (root: string) => Promise<void>;
     },
   ) {
+    assertTeamEngine(input.expertTeamId, input.engine);
     const id = randomUUID(),
       root = resolve(this.dataDir, 'workspaces', userId, id);
     await mkdir(dirname(root), { recursive: true, mode: 0o700 });
@@ -91,7 +97,9 @@ export class ProjectService {
       else
         await writeFile(
           join(root, 'README.md'),
-          `# ${input.name}\n\n${input.description || '一个新的游戏项目。'}\n\n引擎：${input.engine}\n`,
+          input.engine === '通用'
+            ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
+            : `# ${input.name}\n\n${input.description || '一个新的游戏项目。'}\n\n引擎：${input.engine}\n`,
           { mode: 0o600 },
         );
       return this.store.put<Project>('project', userId, {
@@ -262,13 +270,18 @@ export class ProjectService {
     if (busy?.()) return fail(409, '请先停止项目中的运行，再更换目录授权', 'PROJECT_BUSY');
     this.assertNoOverlap(grant.root, projectId);
     const old = projectId ? this.get(projectId, userId) : undefined;
+    const expertTeamId = input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId;
+    // Explicit imports must match. Re-authorizing an existing project keeps its route
+    // when files in an early scaffold do not yet identify an engine.
+    const engine = old?.expertTeamId && grant.engine === '通用' ? old.engine : grant.engine;
+    assertTeamEngine(expertTeamId, engine);
     const project: Project = {
       ...old,
       id: old?.id || randomUUID(),
       name: input.name || old?.name || grant.name,
       description: input.description ?? old?.description ?? '',
-      expertTeamId: input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId,
-      engine: grant.engine,
+      expertTeamId,
+      engine,
       root: grant.root,
       rootIdentity: grant.rootIdentity,
       source: old?.source || 'imported',
@@ -301,6 +314,7 @@ export class ProjectService {
     },
   ) {
     const project = this.get(id, userId);
+    assertTeamEngine(patch.expertTeamId, project.engine);
     return this.store.put<Project>('project', userId, {
       ...project,
       ...patch,

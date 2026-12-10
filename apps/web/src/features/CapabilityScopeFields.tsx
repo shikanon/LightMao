@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { gameExpertTeam, type CapabilityScope } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameExpertTeam, gameProductionTeams, type CapabilityScope } from '../../../../packages/shared/expert-teams';
 import {
   CapabilityScopeBadge,
   CapabilityScopeRow,
@@ -10,7 +10,8 @@ import {
 export function readCapabilityScope(values: FormData): CapabilityScope {
   const kind = values.get('scopeKind');
   if (kind === 'project') return { kind, projectId: String(values.get('scopeProjectId') || '') };
-  if (kind === 'expert-team') return { kind, expertTeamId: gameExpertTeam.id };
+  if (kind === 'expert-team')
+    return { kind, expertTeamId: expertTeamById(values.get('scopeExpertTeamId'))?.id ?? gameProductionTeams[0].id };
   return { kind: 'global' };
 }
 
@@ -28,6 +29,9 @@ export function CapabilityScopeFields({
   onChange?: (scope: CapabilityScope) => void;
 }) {
   const [kind, setKind] = useState(scope.kind);
+  const [teamId, setTeamId] = useState(
+    scope.kind === 'expert-team' ? scope.expertTeamId : gameProductionTeams[0].id,
+  );
   const [projectId, setProjectId] = useState(
     scope.kind === 'project'
       ? scope.projectId
@@ -60,7 +64,7 @@ export function CapabilityScopeFields({
               next === 'project'
                 ? { kind: next, projectId }
                 : next === 'expert-team'
-                  ? { kind: next, expertTeamId: gameExpertTeam.id }
+                  ? { kind: next, expertTeamId: teamId }
                   : { kind: next },
             );
           }}
@@ -110,10 +114,19 @@ export function CapabilityScopeFields({
         </label>
       )}
       {kind === 'expert-team' && (
-        <div className="capability-scope-target">
-          <span>安装到专家团</span>
-          <CapabilityScopeBadge scope={{ kind, expertTeamId: gameExpertTeam.id }} />
-        </div>
+        <label>
+          安装到专家团
+          <select name="scopeExpertTeamId" value={teamId} onChange={(event) => {
+            const team = expertTeamById(event.target.value);
+            if (!team) return;
+            setTeamId(team.id);
+            onChange?.({ kind: 'expert-team', expertTeamId: team.id });
+          }}>
+            {gameProductionTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+            {scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id &&
+              <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
+          </select>
+        </label>
       )}
     </div>
   );

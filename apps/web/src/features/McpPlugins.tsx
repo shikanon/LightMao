@@ -11,13 +11,13 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import type { McpPlugin, McpFileGrant } from '../../../../packages/shared/types';
-import { mcpScope } from '../../../../packages/shared/expert-teams';
+import { mcpScope, type ExpertTeamId } from '../../../../packages/shared/expert-teams';
 import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
 import {
   CapabilityScopeBadge,
   CapabilityScopeFilter,
   CapabilityScopeRow,
-  gameTeamScope,
+  expertScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
 import { McpConnectionStatus } from './McpConnectionStatus';
@@ -42,12 +42,14 @@ function McpEditor({
   projectId,
   plugin,
   teamMembers,
+  teamId,
   onClose,
   onSaved,
 }: {
   projectId: string;
   plugin?: McpPlugin;
   teamMembers: boolean;
+  teamId?: ExpertTeamId;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
@@ -194,7 +196,7 @@ function McpEditor({
           key={plugin?.id ?? (grant?.filename === 'game-assets.cjs' ? 'game-example' : 'new')}
           scope={
             !plugin && teamMembers
-              ? gameTeamScope
+              ? expertScope(teamId)
               : mcpScope(plugin ?? { projectId, filename: grant?.filename })
           }
           projects={w.local.projects.filter(
@@ -373,13 +375,13 @@ function McpReview({
     </Modal>
   );
 }
-export function McpPlugins({ teamMembers = false }: { teamMembers?: boolean }) {
+export function McpPlugins({ teamId }: { teamId?: ExpertTeamId }) {
   const w = useWorkspace();
   const projects = w.local.projects.filter(
     (p) => p.status !== 'archived' && p.access !== 'revoked',
   );
   const [requestedProject, setRequestedProject] = useState(w.session?.projectId);
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamMembers ? 'expert-team' : 'all');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
   const projectSelect = useRef<HTMLSelectElement>(null);
   function selectProject(id: string) {
     const hasFocus = document.activeElement === projectSelect.current;
@@ -409,6 +411,7 @@ export function McpPlugins({ teamMembers = false }: { teamMembers?: boolean }) {
       onSelectProject={selectProject}
       projectSelect={projectSelect}
       scopeFilter={scopeFilter}
+      teamId={teamId}
       onScopeFilter={setScopeFilter}
     />
   );
@@ -420,6 +423,7 @@ function McpProjectConnections({
   onSelectProject,
   projectSelect,
   scopeFilter,
+  teamId,
   onScopeFilter,
 }: {
   projectId: string;
@@ -427,6 +431,7 @@ function McpProjectConnections({
   onSelectProject: (id: string) => void;
   projectSelect: RefObject<HTMLSelectElement | null>;
   scopeFilter: ScopeFilter;
+  teamId?: ExpertTeamId;
   onScopeFilter: (value: ScopeFilter) => void;
 }) {
   const w = useWorkspace();
@@ -454,7 +459,11 @@ function McpProjectConnections({
     closeRemove = useCallback(() => setRemove(undefined), []);
   const path = `/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`;
   const visible = enabledFirst(
-    items.filter((plugin) => scopeFilter === 'all' || mcpScope(plugin).kind === scopeFilter),
+    items.filter((plugin) => {
+      const scope = mcpScope(plugin);
+      return scopeFilter === 'all' || (scope.kind === scopeFilter &&
+        (scope.kind !== 'expert-team' || !teamId || scope.expertTeamId === teamId));
+    }),
     (plugin) => plugin.enabled,
   );
   const configured = items.find((plugin) => plugin.id === configuredId);
@@ -708,6 +717,7 @@ function McpProjectConnections({
           projectId={projectId}
           plugin={editor.plugin}
           teamMembers={scopeFilter === 'expert-team'}
+          teamId={teamId}
           onClose={closeEditor}
           onSaved={async () => {
             await load();

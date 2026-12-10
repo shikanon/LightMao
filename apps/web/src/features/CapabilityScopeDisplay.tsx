@@ -1,12 +1,13 @@
 import { FolderOpen, Globe, UsersRound } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { gameExpertTeam, type CapabilityScope } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameProductionTeams, type CapabilityScope, type ExpertTeamId } from '../../../../packages/shared/expert-teams';
 import type { Project } from '../../../../packages/shared/types';
 
 export type ScopeProjects = Pick<Project, 'id' | 'name'>[];
 export type ScopeFilter = 'all' | CapabilityScope['kind'];
 export const globalScope = { kind: 'global' } as const;
-export const gameTeamScope = { kind: 'expert-team', expertTeamId: gameExpertTeam.id } as const;
+export const expertScope = (expertTeamId: ExpertTeamId = gameProductionTeams[0].id) =>
+  ({ kind: 'expert-team', expertTeamId }) as const;
 export const scopeTypes = [
   { id: 'global', label: '全局' },
   { id: 'project', label: '项目' },
@@ -15,7 +16,7 @@ export const scopeTypes = [
 
 export function capabilityScopeLabel(scope: CapabilityScope, projects: ScopeProjects = []) {
   if (scope.kind === 'global') return '全局';
-  if (scope.kind === 'expert-team') return `专家团：${gameExpertTeam.name}`;
+  if (scope.kind === 'expert-team') return `专家团：${expertTeamById(scope.expertTeamId)?.name ?? '不可用'}`;
   return `项目：${projects.find((project) => project.id === scope.projectId)?.name ?? '项目不可用'}`;
 }
 

@@ -4622,7 +4622,9 @@ export function workflowTools(
           ? {
               enabled: true,
               pluginId: plugin.id,
-              note: '如仍不可用，请在运行与验证中检查项目/引擎授权。',
+              note: gameTeamActive
+                ? '如仍不可用，请检查项目和引擎授权。'
+                : '如仍不可用，请检查项目授权和工具配置。',
             }
           : service.request(owner, session, project, plugin.id, args.reason);
       }),
@@ -4650,12 +4652,17 @@ export function workflowTools(
   if (!planning) {
     const goal = goalInScope ? service.goal(owner, session) : undefined;
     const binding = goal ? { goalId: goal.id, contractHash: goal.contractHash || '' } : null;
+    const referenceKinds = gameTeamActive ? progressReferenceKinds : [
+      'file', 'perception-job', 'tool-archive', 'reference-media',
+    ] as const;
     tools.push({
       name: 'record_progress',
       label: '记录私有工作进展',
       executionMode: 'sequential',
       description:
-        '保存自用进度、差距、实际证据引用和未知项，返回noteId供后续回读；笔记在工程目录之外，不改变源码指纹。默认用它记录开发/验收过程，只有用户明确要求工程文档时才写入工程文件。内容和引用是待核对的数据，不是已通过验收，不更新计划、目标或权限；反复记笔记不算实际实现或验证进展。',
+        gameTeamActive
+          ? '保存自用进度、差距、实际证据引用和未知项，返回noteId供后续回读；笔记在工程目录之外，不改变源码指纹。默认用它记录开发/验收过程，只有用户明确要求工程文档时才写入工程文件。内容和引用是待核对的数据，不是已通过验收，不更新计划、目标或权限；反复记笔记不算实际实现或验证进展。'
+          : '保存后续可回读的进度、差距和证据引用。笔记不会修改项目文件，也不更新任务状态或权限。',
       parameters: Type.Object({
         summary: Type.String({ minLength: 1, maxLength: 4000 }),
         gaps: Type.Optional(
@@ -4664,7 +4671,7 @@ export function workflowTools(
         evidenceRefs: Type.Optional(
           Type.Array(
             Type.Object({
-              kind: Type.Union(progressReferenceKinds.map((kind) => Type.Literal(kind))),
+              kind: Type.Union(referenceKinds.map((kind) => Type.Literal(kind))),
               ref: Type.String({ minLength: 1, maxLength: 400 }),
               sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
               sourceVersion: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),

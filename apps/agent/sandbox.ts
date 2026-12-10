@@ -30,6 +30,11 @@ import {
 
 export const maxProjectTextBytes = 128_000;
 export const maxPagedProjectTextBytes = 512 * 1024;
+/** Bare read_file delivers an exact first page instead of a full blob that the
+ * context projector would otherwise lossily excerpt. This matches the largest
+ * certified page (TOOL_CONTEXT_LIMITS.page) and keeps the whole envelope inside
+ * the exact-page projection allowance. */
+export const defaultReadFilePageChars = 4000;
 const queues = new Map<string, Promise<unknown>>();
 const denied = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 403, code: 'PROJECT_PATH_FORBIDDEN' });
@@ -567,7 +572,7 @@ export function createProjectTools(
       name: 'read_file',
       label: '读取项目文件',
       description:
-        'Original source<=512KiB: line/offset, limit<=4000 chars, follow nextOffset. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Never rewrite excerpts.',
+        'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.',
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -581,12 +586,16 @@ export function createProjectTools(
         if (args.valueOffset !== undefined && args.jsonPointer === undefined)
           return { ...result({ error: 'valueOffset只能与jsonPointer一同使用', code: 'PROJECT_JSON_PAGE_INVALID' }),
             details: { failed: true, outcome: 'failed' } };
+        if (args.jsonPointer !== undefined)
+          return execute('read_file_json', args, signal);
+        if (args.offset !== undefined || args.limit !== undefined || args.line !== undefined)
+          return execute('read_file_page', args, signal);
+        // No paging arguments: host selects the exact first-page size. Do not
+        // mutate `args` (the archived/model arguments stay bare); the executor
+        // only receives an internal page limit.
         return execute(
-          args.jsonPointer !== undefined ? 'read_file_json'
-            : args.offset !== undefined || args.limit !== undefined || args.line !== undefined
-            ? 'read_file_page'
-            : 'read_file',
-          args,
+          'read_file_page',
+          { ...args, limit: defaultReadFilePageChars },
           signal,
         );
       },

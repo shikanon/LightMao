@@ -350,6 +350,18 @@ evaluate_game_visuals比较真实作品与真实参考，核对后期/BOSS截图
 调用自动试玩传自然语言目标、有意义且可复现的状态断言和合理步数；验证输入反馈、得分/胜负及重开。失败读取日志修复，再跑当前版本。返回可玩预览和证据；Goal 模式以本目标产生的真实 playtest ID 提交 complete_goal。不得把静态阅读或编译称为试玩，技术通过不代表高可玩性。缺少能力用 request_capability，由用户在界面启用。`,
   },
   {
+    id: 'threejs-game-loop',
+    name: 'Three.js 3D 游戏制作与试玩',
+    description: '用本地 Three.js 搭建可玩的 WebGL 场景，核对实际输入、状态和画面。',
+    category: '程序',
+    enabled: true,
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    content: `# Three.js 3D 游戏制作与试玩
+通过 prepare_frontend_engine 导入固定版本的本地 ESM 库，从自包含 HTML 加载游戏模块。用 Three.js 实现场景、主体、相机和实际空间交互；状态与提示可用 DOM 展示。不得依赖 CDN、预录视频或 2D 占位画面。
+用 requestAnimationFrame 更新，按实际时间处理移动与玩法；窗口尺寸变化时更新渲染区及相机比例。给出清楚的操作、即时反馈、胜负与重开。按实际键盘事件驱动状态。
+给浏览器试玩提供 data-lightmao-playtest JSON，state 从真实游戏变量取值，actions 标明可操作按键。用 run_browser_playtest 完成至少一次真实输入、核对有意义的状态断言并查看 WebGL 实际截图。Canvas 画图调用和静态链接不能证明 WebGL 画面正确。修复后在当前版本复验，同时记录入口、真实试玩 ID 和未覆盖项。`,
+  },
+  {
     id: 'godot-game-loop',
     name: 'Godot原生游戏制作与试玩',
     description: '创建可运行的Godot游戏，以真实引擎输入、逐帧状态和截图验证并修复。',

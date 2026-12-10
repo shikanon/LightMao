@@ -6,14 +6,17 @@ import { Empty, SearchBox, Spinner, Status } from '../components/UI';
 import { useWorkspace } from '../context';
 import {
   builtinPluginToolsByScope,
+  capabilityInScope,
   capabilityPaused,
+  gameProductionTeamForEngine,
   mcpScope,
+  skillInScope,
   skillScope,
   type ProjectCapabilityKind,
   type ProjectCapabilityPauses,
 } from '../../../../packages/shared/expert-teams';
 import type { McpPlugin, Project } from '../../../../packages/shared/types';
-import { CapabilityScopeBadge, gameTeamScope, globalScope } from './CapabilityScopeDisplay';
+import { CapabilityScopeBadge, expertScope, globalScope } from './CapabilityScopeDisplay';
 import { McpConnectionStatus } from './McpConnectionStatus';
 import './project-capabilities.css';
 
@@ -41,6 +44,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
   const [retry, setRetry] = useState(0);
   const path = `/local/projects/${encodeURIComponent(project.id)}/capabilities`;
   const pauses = project.capabilityPauses;
+  const teamId = project.expertTeamId ?? gameProductionTeamForEngine(project.engine)?.id ?? null;
 
   useEffect(() => {
     let active = true;
@@ -64,15 +68,17 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
     kind === 'skills'
       ? w.skills.flatMap((skill) => {
           const scope = skillScope(skill);
-          if (scope.kind === 'project' && scope.projectId !== project.id) return [];
-          return [{ id: skill.id, name: skill.name, enabled: skill.enabled, source: badge(scope) }];
+          if (!skillInScope(skill, project.id, teamId)) return [];
+          return [{ id: skill.id, name: skill.name, enabled: skill.enabled,
+            source: badge(scope.kind === 'expert-team' && teamId ? expertScope(teamId) : scope) }];
         })
       : kind === 'plugins'
         ? w.cloud.plugins
             .filter((plugin) => plugin.installed)
-            .map((plugin) => {
-              const { global, expertTeam } = builtinPluginToolsByScope(plugin);
-              return {
+            .flatMap((plugin) => {
+              const { global, expertTeam } = builtinPluginToolsByScope(plugin, teamId ?? undefined);
+              if (!global.length && (!teamId || !expertTeam.length)) return [];
+              return [{
                 id: plugin.id,
                 name: plugin.name,
                 enabled: plugin.enabled && plugin.available !== false,
@@ -80,18 +86,22 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
                 source: (
                   <>
                     {global.length > 0 && badge(globalScope)}
-                    {expertTeam.length > 0 && badge(gameTeamScope)}
+                    {teamId && expertTeam.length > 0 && badge(expertScope(teamId))}
                   </>
                 ),
-              };
+              }];
             })
-        : (mcp ?? []).map((plugin) => ({
-            id: plugin.id,
-            name: plugin.name,
-            enabled: plugin.enabled,
-            source: badge(mcpScope(plugin)),
-            unavailable: <McpConnectionStatus plugin={plugin} showGlobal />,
-          }));
+        : (mcp ?? []).flatMap((plugin) => {
+            const scope = mcpScope(plugin);
+            if (!capabilityInScope(scope, project.id, teamId)) return [];
+            return [{
+              id: plugin.id,
+              name: plugin.name,
+              enabled: plugin.enabled,
+              source: badge(scope),
+              unavailable: <McpConnectionStatus plugin={plugin} showGlobal />,
+            }];
+          });
   const needle = query.trim().toLowerCase();
   const visible = entries.filter(({ name }) => name.toLowerCase().includes(needle));
   const category = categories.find((item) => item.id === kind)!;

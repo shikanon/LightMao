@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { referenceBenchmarkOptions, referenceGamePrompt, referenceGameRunPayload, referenceGameInitialAdmission, referenceGoalIsSettled, referenceProviderKind, referenceRelayTimeout, referenceContinuationLimit, referenceGameCaps } from '../scripts/reference-game-benchmark.ts';
+import { referenceBenchmarkOptions, referenceGamePrompt, referenceGameRunPayload, referenceGameInitialAdmission, referenceGameTeam, referenceGoalIsSettled, referenceProviderKind, referenceRelayTimeout, referenceContinuationLimit, referenceGameCaps } from '../scripts/reference-game-benchmark.ts';
 test('engine comparison changes only the requested engine and retains ordinary admission payload and limits', () => {
   assert.equal(referenceBenchmarkOptions([], {}).engine, 'Web');
+  assert.deepEqual((['Web', 'Three.js', 'Godot'] as const).map(referenceGameTeam),
+    ['game-canvas-2d', 'game-threejs-3d', 'game-godot']);
   for (const engine of ['Three.js', 'Godot'] as const) {
     const options = referenceBenchmarkOptions(['--engine', engine], {});
     assert.equal(options.engine, engine);
@@ -36,10 +38,11 @@ test('admission checks native objective, Run linkage, exact original references 
   };
   const run = {
     id: 'actual-run', workMode: 'goal' as const, goalId: goal.id,
+    expertTeamId: 'game-canvas-2d' as const,
     prompt: payload.prompt, referenceIds: payload.referenceIds.slice(),
   };
   const snapshot = JSON.stringify({ run, goal, payload });
-  const admitted = referenceGameInitialAdmission(run, goal, payload);
+  const admitted = referenceGameInitialAdmission(run, goal, payload, 'game-canvas-2d');
   assert.equal(admitted.valid, true);
   assert.equal(admitted.objective, payload.prompt);
   assert.equal(admitted.contractHash, goal.contractHash);
@@ -50,12 +53,13 @@ test('admission checks native objective, Run linkage, exact original references 
     undefined, { ...goal, objective: 'different-game' },
     { ...goal, id: 'different-goal' }, { ...goal, visualMinScore: 89 },
     { ...goal, evidencePolicy: 'artifact' as const },
-  ]) assert.equal(referenceGameInitialAdmission(run, invalid, payload).valid, false);
+  ]) assert.equal(referenceGameInitialAdmission(run, invalid, payload, 'game-canvas-2d').valid, false);
   for (const invalid of [
     { ...run, workMode: 'act' as const }, { ...run, prompt: 'different-request' },
     { ...run, goalId: undefined }, { ...run, referenceIds: [] },
     { ...run, referenceIds: ['different-reference'] },
-  ]) assert.equal(referenceGameInitialAdmission(invalid, goal, payload).valid, false);
+    { ...run, expertTeamId: 'game-godot' as const },
+  ]) assert.equal(referenceGameInitialAdmission(invalid, goal, payload, 'game-canvas-2d').valid, false);
   admitted.runReferenceIds!.push('local-mutation');
   assert.equal(JSON.stringify({ run, goal, payload }), snapshot);
 });

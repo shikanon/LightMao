@@ -79,7 +79,7 @@ test('ordinary native Agent requests install the real library, search/read origi
       })).statusCode, 200);
       await local.app.inject({ url: '/local/bootstrap', headers });
       const project = (await local.app.inject({ method: 'POST', url: '/local/projects', headers,
-        payload: { name: 'Native Three.js', engine: 'Three.js', description: '', expertTeamId: 'game-development' } })).json();
+        payload: { name: 'Native Three.js', engine: 'Three.js', description: '', expertTeamId: 'game-threejs-3d' } })).json();
       const session = (await local.app.inject({ method: 'POST', url: '/local/sessions', headers,
         payload: { projectId: project.id } })).json();
       const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
@@ -91,6 +91,7 @@ test('ordinary native Agent requests install the real library, search/read origi
       assert.deepEqual(errors, []);
       const final = local.store.get<Run>('run', run.id, owner)!;
       assert.equal(final.status, 'completed', final.error);
+      assert.equal(final.expertTeamId, 'game-threejs-3d');
       assert.equal(seen.length, 5);
       const details = local.store.list<ToolDetail>('tool-detail', owner).filter(d => d.runId === run.id);
       assert(details.every(d => d.state === 'completed' && !d.isError), JSON.stringify(details.map(d => ({

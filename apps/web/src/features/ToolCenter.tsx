@@ -7,6 +7,7 @@ import { Plugins } from './Plugins';
 import { Schedules } from './Schedules';
 import { Skills } from './Skills';
 import { ExpertTeams, type TeamMemberList } from './ExpertTeams';
+import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
 import { isToolPage, toolSections } from './toolNavigation';
 import './tools.css';
 
@@ -22,9 +23,9 @@ const tabs = toolSections.map((section) => ({ ...section, icon: icons[section.id
 
 export function ToolCenter() {
   const { page, setPage } = useWorkspace();
-  const [members, setMembers] = useState<TeamMemberList>();
-  const openMembers = (list: TeamMemberList) => {
-    setMembers(list);
+  const [members, setMembers] = useState<{ list: TeamMemberList; team: ExpertTeamId }>();
+  const openMembers = (list: TeamMemberList, team: ExpertTeamId) => {
+    setMembers({ list, team });
     setPage(list === 'skills' ? 'skills' : 'plugins');
   };
   if (!isToolPage(page)) return null;
@@ -39,8 +40,8 @@ export function ToolCenter() {
           setPage(section);
         }}
       >
-        {page === 'plugins' && <Plugins teamMembers={members === 'skills' ? undefined : members} />}
-        {page === 'skills' && <Skills teamMembers={members === 'skills'} />}
+        {page === 'plugins' && <Plugins teamMembers={members?.list === 'skills' ? undefined : members?.list} teamId={members?.team} />}
+        {page === 'skills' && <Skills teamId={members?.list === 'skills' ? members.team : undefined} />}
         {page === 'expert-teams' && <ExpertTeams onManage={openMembers} />}
         {page === 'schedules' && <Schedules />}
         {page === 'engines' && (

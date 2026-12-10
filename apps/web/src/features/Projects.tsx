@@ -14,7 +14,7 @@ import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
 import { hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
 import { projectEngineNames, projectEngineLabel } from '../../../../packages/shared/game-engines';
-import { gameExpertTeam } from '../../../../packages/shared/expert-teams';
+import { expertTeamById } from '../../../../packages/shared/expert-teams';
 import { PageHeading, Modal, Spinner, Status, SearchBox, Empty } from '../components/UI';
 import { ProjectDefaultTeamField, ProjectIdentityFields, ProjectSettings } from './ProjectSettings';
 import type { Project, ProjectDirectoryGrant, Session } from '../../../../packages/shared/types';
@@ -31,7 +31,8 @@ export function ProjectEditor({
   const w = useWorkspace();
   const [busy, setBusy] = useState(false),
     [access, setAccess] = useState<'read' | 'write'>('read'),
-    [selection, setSelection] = useState<ProjectDirectoryGrant>();
+    [selection, setSelection] = useState<ProjectDirectoryGrant>(),
+    [engine, setEngine] = useState('通用');
   const directoryMode = mode === 'import' || mode === 'connect';
   const title =
     mode === 'create'
@@ -54,7 +55,7 @@ export function ProjectEditor({
           event.preventDefault();
           setBusy(true);
           const values = Object.fromEntries(new FormData(event.currentTarget));
-          const expertTeamId = values.expertTeamId === gameExpertTeam.id ? gameExpertTeam.id : null;
+          const expertTeamId = expertTeamById(values.expertTeamId)?.id ?? null;
           void w
             .perform(
               async () => {
@@ -90,14 +91,21 @@ export function ProjectEditor({
         {mode !== 'connect' && <ProjectIdentityFields />}
         {mode === 'create' && (
           <label>
-            游戏引擎
-            <select name="engine" aria-label="游戏引擎">
-              {projectEngineNames.map(engine =>
-                <option key={engine} value={engine}>{projectEngineLabel(engine)}</option>)}
+            项目类型
+            <select name="engine" aria-label="项目类型" value={engine} onChange={(event) => setEngine(event.target.value)}>
+              <option value="通用">通用项目</option>
+              {projectEngineNames.filter((item) => item !== '通用').map(item =>
+                <option key={item} value={item}>{projectEngineLabel(item)}</option>)}
             </select>
           </label>
         )}
-        {mode !== 'connect' && <ProjectDefaultTeamField />}
+        {mode !== 'connect' && (
+          <ProjectDefaultTeamField
+            key={mode === 'create' ? engine : selection?.engine}
+            engine={mode === 'create' ? engine : selection?.engine}
+            preselect={mode === 'create'}
+          />
+        )}
         {directoryMode && (
           <>
             <fieldset className="project-access-picker">

@@ -18,6 +18,12 @@ import {
 } from './module-link-context.ts';
 import { matchesProjectGlob } from './project-search.ts';
 import { godotSourceFilesDigest } from './godot-integration.ts';
+import {
+  buildToolOutputTooLargeText,
+  evaluateToolOutputGuard,
+  TOOL_OUTPUT_TOO_LARGE_CODE,
+  type ToolOutputGuardPolicy,
+} from './tool-output-guard.ts';
 import { engineRunSchema } from './engine-runner.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { godotIntegrationContext } from './godot-integration-context.ts';
@@ -2056,6 +2062,7 @@ export class ToolContextArchive {
     isError: boolean,
     at: string,
     receivedArguments?: ToolCall['arguments'],
+    guardPolicy?: ToolOutputGuardPolicy,
   ): ToolDetail {
     const id = hash(`${scope.projectId}\0${scope.runId}\0${call.id}`);
     const existing = this.store.get<ToolDetail>('tool-detail', id, scope.ownerId);
@@ -2275,7 +2282,7 @@ export class ToolContextArchive {
       ].includes(call.name) ||
       (call.name === 'read_file' &&
         (result.details as { filePage?: boolean } | undefined)?.filePage === true);
-    const summary =
+    const projectedSummary =
       subagentLogPage ??
       memoryPage ??
       taskContextPage ??
@@ -2297,6 +2304,20 @@ export class ToolContextArchive {
         : exactPage
         ? clip(source, TOOL_CONTEXT_LIMITS.page + 800)
         : summarizeToolOutput(call.name, source, isError));
+    // The generic fallback is a lossy head/tail excerpt. When the raw output is
+    // itself larger than the model's per-turn input ceiling, upgrade that silent
+    // compression into an explicit, recoverable TOOL_OUTPUT_TOO_LARGE error.
+    // Certified exact pages and dedicated projectors are already bounded.
+    const guardDecision = guardPolicy
+      ? evaluateToolOutputGuard(source, guardPolicy, { certifiedBounded: exactPage, isError })
+      : undefined;
+    const genericExcerptPrefix = `${isError ? '执行失败' : '结果摘录'} · ${call.name} · 原始 `;
+    const usesGenericExcerpt = !exactPage && projectedSummary.startsWith(genericExcerptPrefix);
+    const outputGuard =
+      guardDecision?.blocked && usesGenericExcerpt ? guardDecision.receipt : undefined;
+    const summary = outputGuard
+      ? buildToolOutputTooLargeText({ name: call.name, decision: guardDecision!, ref: id })
+      : projectedSummary;
     const payload = json({
       arguments: call.arguments,
       ...(receivedArguments !== undefined && json(receivedArguments) !== json(call.arguments)
@@ -2330,6 +2351,7 @@ export class ToolContextArchive {
       at,
       version: 1,
       exactPage,
+      ...(outputGuard ? { outputGuard } : {}),
       ...(sourceMutation ? { sourceMutation } : {}),
     };
     detail.retainedChars = this.modelText(detail).length + detail.argsSummary.length;
@@ -2393,6 +2415,7 @@ export class ToolContextArchive {
     summary: string;
     originalChars: number;
     retainedChars: number;
+    outputGuard?: ToolDetail['outputGuard'];
   }> {
     const pixelRead = detail.state === 'completed' && !detail.isError &&
       ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame'].includes(detail.name);
@@ -2406,6 +2429,7 @@ export class ToolContextArchive {
         summary: detail.summary,
         originalChars: detail.originalChars,
         retainedChars: detail.retainedChars,
+        ...(detail.outputGuard ? { outputGuard: detail.outputGuard } : {}),
         ...(direct ? { directImageRead: direct.receipt } : {}),
       },
     };
@@ -3322,7 +3346,11 @@ export class ToolContextArchive {
           if (detail.toolCallId !== call.id || detail.name !== call.name ||
               json(archived.arguments) !== json(args)) return fail();
         }
-        normalized[next] = { ...result, ...projected, isError: detail.isError };
+        normalized[next] = {
+          ...result,
+          ...projected,
+          isError: detail.isError || detail.outputGuard?.code === TOOL_OUTPUT_TOO_LARGE_CODE,
+        };
         group.resultIndices.push(next);
         // Tool text is a wire string, and function.arguments is itself JSON
         // encoded inside a wire string. Charge UTF-8 and both escape layers.

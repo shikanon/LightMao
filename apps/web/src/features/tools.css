@@ -103,6 +103,10 @@
   font-size: 13px;
   line-height: 1.65;
 }
+.expert-team-list {
+  display: grid;
+  gap: 16px;
+}
 .expert-team-card {
   --team-inset: clamp(14px, 3cqw, 23px);
   max-width: 780px;

@@ -606,7 +606,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
           <p>
             把创意、代码与素材放在一起。
             <br />
-            与你的游戏开发 Agent，一起创造。
+            用 LightMao 整理资料、开发项目、推进任务。
           </p>
         </div>
         <img src="/assets/forest.png" alt="阳光穿过森林，旅人走向一座古老的拱门" />
@@ -627,7 +627,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               </button>
             )}
           </div>
-          <p>{register ? '开启下一段游戏创作旅程' : '登录以继续你的项目与会话'}</p>
+          <p>{register ? '创建账户以开始使用 LightMao' : '登录以继续你的项目与会话'}</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();

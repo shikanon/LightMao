@@ -73,7 +73,7 @@ export function capabilityLoader(
   groups.browser = groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
   const availableNames = new Set(pool.map((tool) => tool.name));
-  if (options.gameTeamActive === false)
+  if (options.gameTeamActive !== undefined)
     for (const group of Object.keys(groups)) {
       groups[group] = groups[group].filter((name) => availableNames.has(name));
       if (!groups[group].length) delete groups[group];
@@ -179,7 +179,9 @@ export function capabilityLoader(
               ...(withheld.length
                 ? {
                     temporarilyWithheld: withheld,
-                    note: '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。',
+                    note: options.gameTeamActive === false
+                      ? '能力已加载；当前阶段暂缓部分工具，请按当前可用工具推进。'
+                      : '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。',
                   }
                 : {}),
             }),

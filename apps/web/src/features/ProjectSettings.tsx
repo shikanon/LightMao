@@ -4,7 +4,7 @@ import { patch } from '../api';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
-import { gameExpertTeam } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameExpertTeam, gameProductionTeamForEngine } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import type { Project } from '../../../../packages/shared/types';
 import { ProjectCapabilityControls } from './ProjectCapabilities';
@@ -25,7 +25,7 @@ export function ProjectIdentityFields({ project }: { project?: Project }) {
         <input
           name="name"
           defaultValue={project?.name}
-          placeholder="例如：云端冒险"
+          placeholder="例如：产品资料整理"
           required
           maxLength={60}
         />
@@ -36,7 +36,7 @@ export function ProjectIdentityFields({ project }: { project?: Project }) {
           name="description"
           aria-labelledby={descriptionLabelId}
           defaultValue={project?.description}
-          placeholder="描述玩法、风格或目标…"
+          placeholder="描述项目目标或需要交付的成果…"
           rows={2}
           maxLength={300}
         />
@@ -45,15 +45,22 @@ export function ProjectIdentityFields({ project }: { project?: Project }) {
   );
 }
 
-export function ProjectDefaultTeamField({ project }: { project?: Project }) {
+export function ProjectDefaultTeamField({
+  project, engine = project?.engine, preselect = false,
+}: { project?: Project; engine?: string; preselect?: boolean }) {
+  const team = gameProductionTeamForEngine(engine);
+  const legacy = project?.expertTeamId === gameExpertTeam.id;
   return (
     <label>
       默认专家团
-      <select name="expertTeamId" defaultValue={project?.expertTeamId ?? ''}>
+      <select name="expertTeamId" defaultValue={project?.expertTeamId ?? (preselect ? team?.id ?? '' : '')}>
         <option value="">不使用专家团</option>
-        <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>
+        {team && <option value={team.id}>{team.name}</option>}
+        {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
-      <small>会话默认跟随项目，可在输入框单独切换。</small>
+      <small>{team || legacy
+        ? '会话默认跟随项目，可在输入框单独切换。'
+        : '该项目类型没有对应的内置游戏制作专家团。'}</small>
     </label>
   );
 }
@@ -90,8 +97,7 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                   const values = new FormData(event.currentTarget);
                   const name = String(values.get('name')).trim();
                   const description = String(values.get('description'));
-                  const expertTeamId =
-                    values.get('expertTeamId') === gameExpertTeam.id ? gameExpertTeam.id : null;
+                  const expertTeamId = expertTeamById(values.get('expertTeamId'))?.id ?? null;
                   if (
                     name === project.name &&
                     description === project.description &&
@@ -116,7 +122,7 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
               >
                 <dl className="project-settings-facts">
                   <div>
-                    <dt>游戏引擎</dt>
+                    <dt>项目类型</dt>
                     <dd>{projectEngineLabel(project.engine)}</dd>
                   </div>
                   <div>

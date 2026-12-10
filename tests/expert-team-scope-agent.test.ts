@@ -11,7 +11,7 @@ import { mcpToolPrefix } from '../apps/agent/mcp.ts';
 import {
   gameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
 } from '../packages/shared/expert-teams.ts';
-import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail } from '../packages/shared/types.ts';
+import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail, WorkMode } from '../packages/shared/types.ts';
 
 async function readBody(req: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -99,10 +99,11 @@ test('Main discovers global, project and team capabilities only in the configure
     const hasTool = (index: number, plugin: McpPlugin) => requests[index].tools?.some(
       (tool) => tool.function.name.startsWith(mcpToolPrefix(plugin.id)),
     );
-    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。') {
+    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode) {
       const index = requests.length;
       const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
-        prompt, mode: 'ark', ...(choice ? { expertTeamChoice: choice, workMode: 'act' } : {}),
+        prompt, mode: 'ark', ...(choice ? { expertTeamChoice: choice } : {}),
+        ...(workMode || choice ? { workMode: workMode ?? 'act' } : {}),
       });
       const deadline = Date.now() + 8000;
       let current: Run;
@@ -123,6 +124,8 @@ test('Main discovers global, project and team capabilities only in the configure
     assert(!capture(ordinary.index).includes(bundled.id));
     assert(!capture(ordinary.index).includes('prepare_frontend_engine'));
     assert(!capture(ordinary.index).includes('game_contract'));
+    assert(!/LightMao game dev|实际试玩|当前引擎：|run_browser_playtest|export_reference_foreground/.test(capture(ordinary.index)));
+    assert(!/"playtest"|"engine-job"|"visual-assessment"/.test(JSON.stringify(requests[ordinary.index].tools)));
     assert(hasTool(ordinary.index, connections[0]));
     assert(hasTool(ordinary.index, connections[1]));
     assert(!hasTool(ordinary.index, connections[2]));
@@ -217,6 +220,66 @@ test('Main discovers global, project and team capabilities only in the configure
     assert(hasNamedTool(restored.index, 'search_web_guidance'));
     assert(hasTool(restored.index, connections[0]));
     assert(!hasTool(restored.index, connections[2]));
+
+    await post('/api/plugins/playtest', { installed: true, enabled: true }, 'PATCH');
+    const canvas = await post<Project>(`/local/projects/${other.id}`, { expertTeamId: 'game-canvas-2d' }, 'PATCH');
+    const godot = await post<Project>('/local/projects', {
+      name: 'Godot route', engine: 'Godot', expertTeamId: 'game-godot',
+    });
+    const nativeSession = await post<Session>('/local/sessions', { projectId: godot.id });
+    const private3d = await post<Skill>('/api/skills', {
+      name: 'Three.js private marker', content: '# Three.js private marker\nTEAM_3D_ONLY',
+      description: 'Scope fixture', category: '测试', enabled: true,
+      scope: { kind: 'expert-team', expertTeamId: 'game-threejs-3d' },
+    });
+    const playtestPrompt = '制作可玩的游戏，再实际试玩。';
+    const browser2d = await turn(following.id, 'project', playtestPrompt);
+    const browser3d = await turn(session.id, 'game-threejs-3d', playtestPrompt);
+    const native = await turn(nativeSession.id, 'project', playtestPrompt);
+    assert.equal(browser2d.run.expertTeamId, canvas.expertTeamId);
+    assert.equal(browser3d.run.expertTeamId, 'game-threejs-3d');
+    assert.equal(native.run.expertTeamId, godot.expertTeamId);
+    const toolPresent = (result: typeof browser2d, name: string) => !!hasNamedTool(result.index, name);
+    assert.deepEqual([browser2d, browser3d, native].map((result) => [
+      toolPresent(result, 'run_browser_playtest'),
+      toolPresent(result, 'prepare_frontend_engine'),
+      toolPresent(result, 'inspect_godot_integration'),
+      toolPresent(result, 'run_godot_playtest'),
+    ]), [
+      [true, false, false, false],
+      [true, true, false, false],
+      [false, false, true, false], // native execution still needs a separate engine grant
+    ]);
+    assert.match(capture(browser2d.index), /当前引擎：纯前端HTML/);
+    assert.match(capture(browser3d.index), /当前引擎：Three\.js 3D/);
+    assert.match(capture(native.index), /当前引擎：Godot/);
+    const routeSkills = stock.filter((skill) =>
+      ['browser-game-loop', 'threejs-game-loop', 'godot-game-loop'].includes(skill.slug ?? skill.id));
+    assert.equal(routeSkills.length, 3);
+    for (const [result, slug] of [
+      [browser2d, 'browser-game-loop'], [browser3d, 'threejs-game-loop'], [native, 'godot-game-loop'],
+    ] as const) {
+      assert.deepEqual(routeSkills.filter((skill) => result.run.discoveredSkillIds?.includes(skill.id))
+        .map((skill) => skill.slug ?? skill.id), [slug]);
+      assert.equal(result.run.discoveredSkillIds?.includes(private3d.id), slug === 'threejs-game-loop');
+    }
+    const generalPlan = await turn(nativeSession.id, 'none', '先给一份接口迁移计划。', 'plan');
+    const planRequest = requests[generalPlan.index];
+    const systemAndTools = JSON.stringify({
+      messages: planRequest.messages.filter((m) => (m as { role?: string }).role === 'system'),
+      tools: planRequest.tools,
+    });
+    assert.doesNotMatch(systemAndTools, /LightMao game dev|当前引擎：|实际试玩|原生游戏制作|replayRecipeSha256/);
+    for (const [url, payload] of [
+      ['/local/projects', { name: 'Mismatched', engine: 'Godot', expertTeamId: 'game-canvas-2d' }],
+      [`/local/sessions/${session.id}/runs`, {
+        prompt: '检查项目', mode: 'ark', expertTeamChoice: 'game-godot',
+      }],
+    ] as const) {
+      const mismatch = await local.app.inject({ method: 'POST', url, headers, payload });
+      assert.equal(mismatch.statusCode, 400, mismatch.body);
+      assert.match(mismatch.body, /所选游戏制作专家团与项目引擎不匹配/);
+    }
   } finally {
     await local.app.close();
     await api.app.close();

@@ -2,9 +2,13 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ArrowUpRight, ChevronDown, Gamepad2, Lightbulb, Plug, Puzzle } from 'lucide-react';
 import {
   builtinPluginToolsByScope,
+  bundledGameSkill,
   gameExpertTeam,
+  gameProductionTeams,
   mcpScope,
+  skillInScope,
   skillScope,
+  type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import type { McpPlugin } from '../../../../packages/shared/types';
 import { api } from '../api';
@@ -95,7 +99,7 @@ function TeamTools({
 
 type Connections = { state: 'loading' | 'error' } | { state: 'loaded'; items: McpPlugin[] };
 
-export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList) => void }) {
+export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, team: ExpertTeamId) => void }) {
   const w = useWorkspace();
   const [connections, setConnections] = useState<Connections>({ state: 'loading' });
   const [retry, setRetry] = useState(0);
@@ -107,10 +111,7 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList) 
         if (!controller.signal.aborted)
           setConnections({
             state: 'loaded',
-            items: items.filter((plugin) => {
-              const scope = mcpScope(plugin);
-              return scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id;
-            }),
+            items: items.filter((plugin) => mcpScope(plugin).kind === 'expert-team'),
           });
       },
       () => {
@@ -119,43 +120,75 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList) 
     );
     return () => controller.abort();
   }, [w.cloud.user.id, retry]);
-  const skills = w.skills.filter((skill) => {
-    const scope = skillScope(skill);
-    return scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id;
-  });
-  const builtins = w.cloud.plugins
-    .map((plugin) => ({
-      plugin,
-      ...builtinPluginToolsByScope(plugin),
-    }))
-    .filter(({ expertTeam }) => expertTeam.length);
-  const enabledBuiltins = builtins.filter(
-    ({ plugin }) => plugin.available !== false && plugin.installed && plugin.enabled,
-  );
-  const mcp = connections.state === 'loaded' ? connections.items : [];
-
+  const showLegacy = w.local.projects.some((project) => project.expertTeamId === gameExpertTeam.id) ||
+    (connections.state === 'loaded' && connections.items.some((plugin) => {
+      const scope = mcpScope(plugin);
+      return scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id;
+    })) || w.skills.some((skill) => {
+      const scope = skillScope(skill);
+      return !bundledGameSkill(skill) && scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id;
+    });
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
         <header className="tools-heading">
           <h1>专家团</h1>
-          <p>把特定任务需要的技能和工具放在一起，按会话选用。</p>
+          <p>游戏制作按技术路线组织。通用会话只在选用专家团后才会加载对应的游戏能力。</p>
         </header>
-        <article className="expert-team-card" aria-labelledby="game-team-name">
+        <div className="expert-team-list">
+          {[...gameProductionTeams, ...(showLegacy ? [gameExpertTeam] : [])].map((team) => (
+            <ExpertTeamCard key={team.id} team={team} connections={connections}
+              onRetry={() => setRetry((value) => value + 1)}
+              onManage={(list) => onManage(list, team.id)}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ExpertTeamCard({ team, connections, onRetry, onManage }: {
+  team: { id: ExpertTeamId; name: string; description: string };
+  connections: Connections;
+  onRetry: () => void;
+  onManage: (members: TeamMemberList) => void;
+}) {
+  const w = useWorkspace();
+  const skills = w.skills.filter((skill) => {
+    const scope = skillScope(skill);
+    return scope.kind === 'expert-team' && skillInScope(skill, '', team.id);
+  });
+  const builtins = w.cloud.plugins
+    .map((plugin) => ({
+      plugin,
+      ...builtinPluginToolsByScope(plugin, team.id),
+    }))
+    .filter(({ expertTeam }) => expertTeam.length);
+  const enabledBuiltins = builtins.filter(
+    ({ plugin }) => plugin.available !== false && plugin.installed && plugin.enabled,
+  );
+  const mcp = connections.state === 'loaded' ? connections.items.filter((plugin) => {
+    const scope = mcpScope(plugin);
+    return scope.kind === 'expert-team' && scope.expertTeamId === team.id;
+  }) : [];
+
+  return (
+        <article className="expert-team-card" aria-labelledby={`${team.id}-team-name`}>
           <header>
             <div className="expert-team-icon">
               <Gamepad2 size={24} aria-hidden="true" />
             </div>
             <div>
               <p>内置专家团</p>
-              <h2 id="game-team-name">{gameExpertTeam.name}</h2>
-              <span>{gameExpertTeam.description}</span>
+              <h2 id={`${team.id}-team-name`}>{team.name}</h2>
+              <span>{team.description}</span>
             </div>
           </header>
           <div className="expert-team-usage">
             <strong>如何启用团内能力</strong>
             <p>
-              在输入框选用该团，或设为项目默认值。主 Agent 随后可发现团内已启用的技能和工具，MCP
+              在匹配引擎的项目中，在输入框选用该团，或设为项目默认值。主 Agent 随后可发现团内已启用的技能和工具，MCP
               仍需授权。
             </p>
             <button type="button" className="text-button" onClick={() => w.setPage('projects')}>
@@ -258,7 +291,7 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList) 
                 <button
                   type="button"
                   className="text-button"
-                  onClick={() => setRetry((value) => value + 1)}
+                  onClick={onRetry}
                 >
                   重试
                 </button>
@@ -282,7 +315,5 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList) 
             )}
           </TeamMembers>
         </article>
-      </div>
-    </div>
   );
 }

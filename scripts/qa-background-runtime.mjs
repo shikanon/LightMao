@@ -124,7 +124,7 @@ async function launch() {
     }
   });
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
-  assert.equal(await window.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await window.title(), 'LightMao · Agent 工作台');
   assert.equal(await window.locator('vite-error-overlay').count(), 0);
   assert((await window.locator('body').innerText()).length > 100);
   const login = await fetch(apiBase + '/api/auth/demo', {

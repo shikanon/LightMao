@@ -149,7 +149,7 @@ test('native Main receives exact startup evidence, repairs the delivered path an
     })).statusCode, 200);
     await local.app.inject({ url: '/local/bootstrap', headers });
     project = (await local.app.inject({ method: 'POST', url: '/local/projects', headers,
-      payload: { name: 'Unpaid startup observation fixture', engine: 'Web' } })).json<Project>();
+      payload: { name: 'Unpaid startup observation fixture', engine: 'Web', expertTeamId: 'game-canvas-2d' } })).json<Project>();
     await mkdir(join(project.root, 'src'), { recursive: true });
     await writeFile(join(project.root, 'index.html'), index);
     await writeFile(join(project.root, 'src/main.js'), main);
@@ -158,6 +158,7 @@ test('native Main receives exact startup evidence, repairs the delivered path an
     const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
       payload: { prompt: '用浏览器试玩现有程序，检查启动错误和实际按键输入，按回执修复缺失文件，再以同样输入复验。', mode: 'ark', workMode: 'act' } });
     assert.equal(started.statusCode, 200, started.body); run = started.json<Run>();
+    assert.equal(run.expertTeamId, 'game-canvas-2d');
     const deadline = Date.now() + 65000;
     while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', run.id, owner)?.status === 'running')
       await delay(25);

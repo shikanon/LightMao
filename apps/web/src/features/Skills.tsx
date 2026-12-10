@@ -18,12 +18,19 @@ import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
 import { PageHeading, SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
 import { SkillResources, skillSize } from './SkillResources';
 import { SkillMarket } from './SkillMarket';
-import { bundledGameSkill, skillScope } from '../../../../packages/shared/expert-teams';
+import {
+  bundledGameSkill,
+  gameExpertTeam,
+  gameProductionTeamForEngine,
+  skillInScope,
+  skillScope,
+  type ExpertTeamId,
+} from '../../../../packages/shared/expert-teams';
 import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
 import {
   CapabilityScopeFilter,
   capabilityScopeLabel,
-  gameTeamScope,
+  expertScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
 import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
@@ -168,7 +175,7 @@ function SkillConfiguration({
   );
 }
 
-export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
+export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   const w = useWorkspace();
   const scopeProjects = w.local.projects.filter(
     (project) => project.status !== 'archived' && project.access !== 'revoked',
@@ -178,7 +185,7 @@ export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
   const [downloadId, setDownloadId] = useState('');
   const [query, setQuery] = useState(''),
     [source, setSource] = useState('all');
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamMembers ? 'expert-team' : 'all');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
   const [configuredSkill, setConfiguredSkill] = useState<SkillSummary>();
   const configured =
     configuredSkill &&
@@ -217,9 +224,11 @@ export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
     }, [preview?.grantId]),
     closeResources = useCallback(() => setResources(undefined), []),
     closeDelete = useCallback(() => setDeleting(undefined), []);
-  const scoped = w.skills.filter(
-    (skill) => scopeFilter === 'all' || skillScope(skill).kind === scopeFilter,
-  );
+  const scoped = w.skills.filter((skill) => scopeFilter === 'all' ||
+    (skillScope(skill).kind === scopeFilter &&
+      (scopeFilter !== 'expert-team' || !teamId || skillInScope(skill, '', teamId))));
+  const activeProject = w.local.projects.find((project) => project.id === w.session?.projectId);
+  const activeTeam = gameProductionTeamForEngine(activeProject?.engine)?.id;
   const needle = query.trim().toLowerCase();
   const list = enabledFirst(
     scoped.filter(
@@ -614,16 +623,15 @@ export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
               </label>
             </div>
             <CapabilityScopeFields
-              scope={
-                !preview.replaceId && scopeFilter === 'expert-team'
-                  ? gameTeamScope
-                  : skillScope(
-                      w.skills.find((skill) => skill.id === preview.replaceId) ?? {
-                        id: marketEntry?.id ?? '',
-                        slug: preview.name,
-                      },
-                    )
-              }
+              scope={(() => {
+                const existing = w.skills.find((skill) => skill.id === preview.replaceId);
+                if (existing) return skillScope(existing);
+                if (scopeFilter === 'expert-team') return expertScope(teamId ?? activeTeam);
+                const suggested = skillScope({ id: marketEntry?.id ?? '', slug: preview.name });
+                return suggested.kind === 'expert-team' && suggested.expertTeamId === gameExpertTeam.id
+                  ? expertScope(activeTeam)
+                  : suggested;
+              })()}
               projects={scopeProjects}
               defaultProjectId={w.session?.projectId}
             />
@@ -749,7 +757,7 @@ export function Skills({ teamMembers = false }: { teamMembers?: boolean }) {
             {!editor?.id && (
               <CapabilityScopeFields
                 scope={
-                  scopeFilter === 'expert-team' ? gameTeamScope : skillScope(editor ?? { id: '' })
+                  scopeFilter === 'expert-team' ? expertScope(teamId) : skillScope(editor ?? { id: '' })
                 }
                 projects={scopeProjects}
                 defaultProjectId={w.session?.projectId}

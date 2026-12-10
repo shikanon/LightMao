@@ -1,0 +1,10 @@
+ARG NODE_IMAGE=node:24-bookworm-slim
+FROM ${NODE_IMAGE} AS dsh
+RUN npm install -g --no-audit --no-fund @deepseek-ai/dsh@0.2.2-rc.5
+ENV HOME=/tmp DSH_HOME=/tmp/dsh
+ENTRYPOINT ["dsh"]
+
+FROM ${NODE_IMAGE} AS codex
+RUN npm install -g --no-audit --no-fund @openai/codex@0.174.0
+ENV HOME=/tmp CODEX_HOME=/tmp/codex
+ENTRYPOINT ["codex"]

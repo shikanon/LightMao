@@ -12,7 +12,7 @@ import { createReferenceGameRelay } from './reference-game-relay.ts';
 import { readReferenceProviderProbeCharges } from './reference-provider-probes.ts';
 import { seedAudioEndpoint } from '../apps/api/seed-audio.ts';
 import {
-  benchmarkRoot, referenceBenchmarkOptions, referenceGamePromptForEngine, referenceGameRunPayload,
+  benchmarkRoot, referenceBenchmarkOptions, referenceGamePromptForEngine, referenceGameRunPayload, referenceGameTeam,
   referenceGameInitialAdmission,
   referenceGoalIsSettled, referenceContinuationLimit, referenceContinuationCaps,
 } from './reference-game-benchmark.ts';
@@ -175,6 +175,7 @@ for (const path of [
   'scripts/reference-provider-probes.ts',
   'scripts/reference-game-host-stop.ts',
   'packages/shared/game-engines.ts', 'packages/shared/frontend-development-skills.ts',
+  'packages/shared/expert-teams.ts', 'apps/agent/game-team-prompt.ts',
   'apps/agent/frontend-engine-tools.ts', 'apps/agent/frontend-engine-runtime.ts',
   'apps/agent/web-guidance.ts', 'apps/agent/web-guidance-tools.ts',
   'apps/agent/engines.ts', 'scripts/build-frontend-engines.mjs',
@@ -271,6 +272,7 @@ verifyCase: try {
     receipt.beforeProjectCreation = await auditReferenceGameColdStart({ apiDataDir, localDataDir, owner });
   project = previous ? receipt.project : await call('POST', '/local/projects', {
     name: '录屏复刻验证', engine: options.engine,
+    expertTeamId: referenceGameTeam(options.engine),
     description: '由 LightMao 根据用户录屏自主开发并验证',
   });
   session = previous ? await call('GET', '/local/sessions/' + receipt.sessionId)
@@ -279,6 +281,9 @@ verifyCase: try {
   if (previous && options.explicitEngine && project.engine !== options.engine)
     throw Error('Selected engine differs from original case');
   receipt.engine = project.engine;
+  receipt.expertTeamId = project.expertTeamId ?? null;
+  if (!previous && receipt.expertTeamId !== referenceGameTeam(project.engine))
+    throw Error('The selected game production team was not set on the benchmark project');
   receipt.sessionId = session.id;
   if (previous && options.explicitReference &&
     await referenceGameFileHash(options.reference) !== previous.reference.sha256)
@@ -350,12 +355,12 @@ verifyCase: try {
       const admitted = local.workflows.goal(owner, session.id);
       receipt.initialAdmission = {
         at: new Date().toISOString(),
-        ...referenceGameInitialAdmission(started, admitted, payload),
+        ...referenceGameInitialAdmission(started, admitted, payload, referenceGameTeam(project.engine)),
         hostLimits: { maxMinutes: options.maxMinutes, caps: { ...receipt.caps } },
       };
       await save();
       if (!receipt.initialAdmission.valid)
-        throw Error('Ordinary full-game request did not enter the native strict automatic Goal');
+        throw Error('Full-game request did not enter the selected expert team and native strict automatic Goal');
     }
     receipt.invocation.independentAttempt = !previous;
     await save();

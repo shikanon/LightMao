@@ -1,0 +1,50 @@
+{
+  "sources": {
+    "cegame": {
+      "repo": "ZexDong/CEGame",
+      "revision": "03732acf0e4716348aa5d5f0ed268737bafb23dd"
+    },
+    "gamedev": {
+      "repo": "waynchi/gamedevbench",
+      "revision": "54589a477d6c1a15255707a861db6b01126797aa"
+    },
+    "gameanything": {
+      "repo": "AetherLabsAI/GameAnything-Bench",
+      "revision": "dbabd54f77bf09f5ccd7c5c5478c159498c95fe6",
+      "mediaRevision": "7ee9a467e5cf4cc92b2d6e22ba2e984140272b4c",
+      "hostRevision": "a82f15448e9b015440d3bbdf5e10801b260c4e9f"
+    }
+  },
+  "cases": [
+    {
+      "id": "FourShot",
+      "suite": "cegame",
+      "purpose": "Complete game: combat, upgrades, multiple stages"
+    },
+    {
+      "id": "SpaceInvaders",
+      "suite": "cegame",
+      "purpose": "Complete game: arcade first-level victory loop"
+    },
+    {
+      "id": "task_0002",
+      "suite": "gamedev",
+      "purpose": "Existing 2D project: projectile lifecycle and quest progress"
+    },
+    {
+      "id": "task_0017",
+      "suite": "gamedev",
+      "purpose": "Existing 3D project: scene graph, bones and IK targets"
+    },
+    {
+      "id": "T-IO-83e0f0a96c",
+      "suite": "gameanything",
+      "purpose": "Godot TPS image-to-world: billiard room and visual fidelity"
+    },
+    {
+      "id": "T-IO-ba73f854d1",
+      "suite": "gameanything",
+      "purpose": "Godot TPS image-to-mechanic: repeatable bridge and boat traffic"
+    }
+  ]
+}

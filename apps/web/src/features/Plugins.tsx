@@ -22,12 +22,14 @@ import { useWorkspace } from '../context';
 import type { Plugin } from '../../../../packages/shared/types';
 import {
   builtinPluginToolsByScope,
-  gameExpertTeam,
+  expertTeamById,
+  gameProductionTeams,
+  type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import {
   CapabilityScopeBadge,
   CapabilityScopeFilter,
-  gameTeamScope,
+  expertScope,
   globalScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
@@ -75,7 +77,7 @@ function BuiltinStatus({ plugin }: { plugin: Plugin }) {
   );
 }
 
-export function Plugins({ teamMembers }: { teamMembers?: 'builtin' | 'mcp' }) {
+export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mcp'; teamId?: ExpertTeamId }) {
   const w = useWorkspace();
   const [source, setSource] = useState<(typeof sources)[number]['id']>(teamMembers ?? 'builtin');
   const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(
@@ -88,7 +90,7 @@ export function Plugins({ teamMembers }: { teamMembers?: 'builtin' | 'mcp' }) {
   const close = useCallback(() => setDetailId(undefined), []);
   const plugins = w.cloud.plugins.map((plugin) => ({
     plugin,
-    ...builtinPluginToolsByScope(plugin),
+    ...builtinPluginToolsByScope(plugin, teamMembers === 'builtin' ? teamId : undefined),
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
   const scoped = plugins.filter(
@@ -105,7 +107,7 @@ export function Plugins({ teamMembers }: { teamMembers?: 'builtin' | 'mcp' }) {
     scoped.filter(
       ({ plugin: p, global, expertTeam }) =>
         (filter === 'all' || p.installed) &&
-        `${p.name} ${p.description} ${p.category} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? gameExpertTeam.name : ''}`
+        `${p.name} ${p.description} ${p.category} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -150,7 +152,7 @@ export function Plugins({ teamMembers }: { teamMembers?: 'builtin' | 'mcp' }) {
           variant="segment"
         >
           {source === 'mcp' ? (
-            <McpPlugins teamMembers={teamMembers === 'mcp'} />
+            <McpPlugins teamId={teamMembers === 'mcp' ? teamId : undefined} />
           ) : (
             <>
               <div className="catalog-toolbar">
@@ -261,15 +263,16 @@ export function Plugins({ teamMembers }: { teamMembers?: 'builtin' | 'mcp' }) {
                 tools: detail.global,
                 hint: '插件启用后，主 Agent 可在所有项目中发现。',
               },
-              {
-                scope: gameTeamScope,
-                tools: detail.expertTeam,
-                hint: '插件启用后，选用该专家团时主 Agent 才能发现。',
-              },
+              ...(teamMembers === 'builtin' && teamId ? [expertTeamById(teamId)!] : gameProductionTeams)
+                .map((team) => ({
+                  scope: expertScope(team.id),
+                  tools: builtinPluginToolsByScope(detail.plugin, team.id).expertTeam,
+                  hint: '插件启用后，选用该专家团时主 Agent 才能发现。',
+                })),
             ]
               .filter(({ tools }) => tools.length)
               .map(({ scope, tools, hint }) => (
-                <div key={scope.kind}>
+                <div key={scope.kind === 'expert-team' ? scope.expertTeamId : scope.kind}>
                   <CapabilityScopeBadge scope={scope} />
                   <p>{hint}</p>
                   <div className="code-tags">

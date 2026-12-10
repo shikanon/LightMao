@@ -1214,7 +1214,7 @@ export async function createApi(options: ApiOptions) {
     const s = store.get<Skill>('skill', req.params.id, actor(req).id);
     if (!s) return fail(404, '技能不存在');
     const { revision, ...change } = skillPatchSchema.parse(req.body);
-    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能属于游戏开发设计专家团');
+    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的专家团范围固定');
     if (revision !== undefined && revision !== (s.revision || 0))
       fail(409, '技能已被修改，请重新打开编辑');
     const next = { ...s, ...change, revision: (s.revision || 0) + 1, updatedAt: now() };

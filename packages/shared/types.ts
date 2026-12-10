@@ -355,6 +355,7 @@ export interface Run {
   startedAt: string;
   endedAt?: string;
   error?: string;
+  stopReason?: 'repeated-tool-loop';
   text: string;
   taskId?: string;
   taskOccurrenceId?: string;
@@ -410,9 +411,16 @@ export interface SessionHistoryPage {
   source?: { id: string; role: ChatMessage['role']; at: string; runId?: string };
 }
 export type RunActivity = Omit<Run, 'prompt' | 'text'>;
+export type ToolOutputGuardReceipt = {
+  code: 'TOOL_OUTPUT_TOO_LARGE';
+  originalChars: number;
+  originalUtf8Bytes: number;
+  inputLimitBytes: number;
+};
 export interface ToolDetail {
   sourceMutation?: import('./source-mutation.ts').SourceMutationReceipt;
   exactPage?: boolean;
+  outputGuard?: ToolOutputGuardReceipt;
   id: string;
   ownerId: string;
   projectId: string;

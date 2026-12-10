@@ -1,0 +1,3976 @@
+{
+  "schema": 1,
+  "taskRevision": "03732acf0e4716348aa5d5f0ed268737bafb23dd",
+  "original": {
+    "status": "interrupted",
+    "counts": {
+      "chat": 30,
+      "decision": 0,
+      "vision": 0,
+      "audio": 0,
+      "audioGeneration": 0,
+      "image": 0,
+      "video": 0,
+      "videoPoll": 0
+    },
+    "loopCheckpoints": [
+      {
+        "turn": 30,
+        "interval": 30,
+        "decision": "stop",
+        "consecutiveRepeatedTurns": 11,
+        "requiredRepeatedTurns": 10,
+        "repeatedTools": [
+          "read_file"
+        ],
+        "at": "2026-12-09T13:03:41.503Z",
+        "traceSequence": 318
+      }
+    ],
+    "stopReason": "repeated-tool-loop",
+    "changes": [],
+    "elapsedMs": 61933,
+    "engine": {
+      "version": "4.7.2.stable.official.ed1daf0bf",
+      "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+    },
+    "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "candidateSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "promptSha256": "09174086763afa726483e0b1eaec3089fb28848e4493382662b4f3977e339a15",
+    "startedAt": "2026-12-09T13:02:35.442Z",
+    "endedAt": "2026-12-09T13:03:42.171Z",
+    "seconds": 480,
+    "caps": {
+      "chat": 48,
+      "decision": 3,
+      "vision": 6,
+      "audio": 0,
+      "audioGeneration": 0,
+      "image": 0,
+      "video": 0,
+      "videoPoll": 0
+    },
+    "modelNames": [
+      "deepseek-v4-1-flash-261017"
+    ],
+    "httpStatuses": {
+      "200": 30
+    },
+    "usage": {
+      "inputMin": 37899,
+      "inputMax": 46291,
+      "inputTotal": 1339854,
+      "successfulCalls": 30
+    },
+    "gddToolRanges": [
+      {
+        "request": 2,
+        "traceSequence": 29,
+        "offset": 0,
+        "end": 60471,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": false
+      },
+      {
+        "request": 6,
+        "traceSequence": 77,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 7,
+        "traceSequence": 87,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 8,
+        "traceSequence": 97,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 9,
+        "traceSequence": 107,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 10,
+        "traceSequence": 117,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 11,
+        "traceSequence": 127,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 12,
+        "traceSequence": 137,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 13,
+        "traceSequence": 147,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 14,
+        "traceSequence": 157,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 15,
+        "traceSequence": 167,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 16,
+        "traceSequence": 177,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 17,
+        "traceSequence": 187,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 18,
+        "traceSequence": 197,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 19,
+        "traceSequence": 207,
+        "offset": 52000,
+        "end": 56000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 20,
+        "traceSequence": 217,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 21,
+        "traceSequence": 227,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 22,
+        "traceSequence": 237,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 23,
+        "traceSequence": 247,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 24,
+        "traceSequence": 257,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 25,
+        "traceSequence": 267,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 26,
+        "traceSequence": 277,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 27,
+        "traceSequence": 287,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 28,
+        "traceSequence": 297,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 29,
+        "traceSequence": 307,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 30,
+        "traceSequence": 317,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      }
+    ],
+    "gddWireCoverage": [
+      {
+        "request": 1,
+        "traceSequence": 9,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false
+      },
+      {
+        "request": 2,
+        "traceSequence": 22,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false
+      },
+      {
+        "request": 3,
+        "traceSequence": 34,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          0,
+          60471
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 4,
+        "traceSequence": 48,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false
+      },
+      {
+        "request": 5,
+        "traceSequence": 60,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false
+      },
+      {
+        "request": 6,
+        "traceSequence": 72,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [],
+        "sourceCoverageIndexPresent": false
+      },
+      {
+        "request": 7,
+        "traceSequence": 82,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          0,
+          4000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 8,
+        "traceSequence": 92,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          4000,
+          8000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 9,
+        "traceSequence": 102,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          8000,
+          12000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 10,
+        "traceSequence": 112,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          12000,
+          16000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 11,
+        "traceSequence": 122,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          16000,
+          20000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 12,
+        "traceSequence": 132,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          20000,
+          24000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 13,
+        "traceSequence": 142,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          24000,
+          28000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 14,
+        "traceSequence": 152,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          28000,
+          32000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 15,
+        "traceSequence": 162,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ],
+          [
+            32000,
+            36000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          32000,
+          36000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 16,
+        "traceSequence": 172,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ],
+          [
+            32000,
+            36000
+          ],
+          [
+            36000,
+            40000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          36000,
+          40000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 17,
+        "traceSequence": 182,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            28000,
+            32000
+          ],
+          [
+            32000,
+            36000
+          ],
+          [
+            36000,
+            40000
+          ],
+          [
+            40000,
+            44000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          40000,
+          44000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 18,
+        "traceSequence": 192,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            32000,
+            36000
+          ],
+          [
+            36000,
+            40000
+          ],
+          [
+            40000,
+            44000
+          ],
+          [
+            44000,
+            48000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          44000,
+          48000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 19,
+        "traceSequence": 202,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            36000,
+            40000
+          ],
+          [
+            40000,
+            44000
+          ],
+          [
+            44000,
+            48000
+          ],
+          [
+            48000,
+            52000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          48000,
+          52000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 20,
+        "traceSequence": 212,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            40000,
+            44000
+          ],
+          [
+            44000,
+            48000
+          ],
+          [
+            48000,
+            52000
+          ],
+          [
+            52000,
+            56000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          52000,
+          56000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 21,
+        "traceSequence": 222,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            44000,
+            48000
+          ],
+          [
+            48000,
+            52000
+          ],
+          [
+            52000,
+            56000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          0,
+          4000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 22,
+        "traceSequence": 232,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ],
+          [
+            48000,
+            52000
+          ],
+          [
+            52000,
+            56000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          4000,
+          8000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 23,
+        "traceSequence": 242,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ],
+          [
+            52000,
+            56000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          8000,
+          12000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 24,
+        "traceSequence": 252,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            0,
+            4000
+          ],
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          12000,
+          16000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 25,
+        "traceSequence": 262,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            4000,
+            8000
+          ],
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          16000,
+          20000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 26,
+        "traceSequence": 272,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            8000,
+            12000
+          ],
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          20000,
+          24000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 27,
+        "traceSequence": 282,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            12000,
+            16000
+          ],
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          24000,
+          28000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 28,
+        "traceSequence": 292,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            16000,
+            20000
+          ],
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          28000,
+          32000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 29,
+        "traceSequence": 302,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            20000,
+            24000
+          ],
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ],
+          [
+            32000,
+            36000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          32000,
+          36000
+        ],
+        "fileTotalChars": 60471
+      },
+      {
+        "request": 30,
+        "traceSequence": 312,
+        "sourceByteLimit": 48167,
+        "fixedRequestBytes": 137953,
+        "exactRanges": [
+          [
+            24000,
+            28000
+          ],
+          [
+            28000,
+            32000
+          ],
+          [
+            32000,
+            36000
+          ],
+          [
+            36000,
+            40000
+          ]
+        ],
+        "sourceCoverageIndexPresent": false,
+        "previousReceiptedRange": [
+          36000,
+          40000
+        ],
+        "fileTotalChars": 60471
+      }
+    ],
+    "toolsDeclaredAtStart": 57
+  },
+  "pivotReplay": [
+    {
+      "variant": "original",
+      "n": 20,
+      "rep": 1,
+      "wireSha256": "0a8d0ae8c1f3dae1356fbded2e018b23d1dbb61c141a086ac54b051e66d27cfb",
+      "http": 200,
+      "elapsedMs": 2354,
+      "usage": {
+        "input": 45688,
+        "output": 358
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 4000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 8000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 12000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 20,
+      "rep": 1,
+      "wireSha256": "28094033b87721f16c15ac0f2c807102d70936c5cae9522474a986e556be7dd8",
+      "http": 200,
+      "elapsedMs": 2350,
+      "usage": {
+        "input": 45990,
+        "output": 260
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 56000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "n": 30,
+      "rep": 2,
+      "wireSha256": "823cb9e2ecfc3900ac6fc7eabc40aa1fec27d6ced75ec037f8c6d2f46ab9eec3",
+      "http": 200,
+      "elapsedMs": 2234,
+      "usage": {
+        "input": 46048,
+        "output": 240
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "search_project",
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 30,
+      "rep": 2,
+      "wireSha256": "cd694483536dbb5547997cc1b6e9c1d079c2f9e6d05856c7132f3d34c1921402",
+      "http": 200,
+      "elapsedMs": 2519,
+      "usage": {
+        "input": 46356,
+        "output": 297
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "n": 20,
+      "rep": 3,
+      "wireSha256": "0a8d0ae8c1f3dae1356fbded2e018b23d1dbb61c141a086ac54b051e66d27cfb",
+      "http": 200,
+      "elapsedMs": 2085,
+      "usage": {
+        "input": 45688,
+        "output": 300
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 4000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 8000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 20,
+      "rep": 3,
+      "wireSha256": "28094033b87721f16c15ac0f2c807102d70936c5cae9522474a986e556be7dd8",
+      "http": 200,
+      "elapsedMs": 1419,
+      "usage": {
+        "input": 45990,
+        "output": 75
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 56000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "n": 30,
+      "rep": 4,
+      "wireSha256": "823cb9e2ecfc3900ac6fc7eabc40aa1fec27d6ced75ec037f8c6d2f46ab9eec3",
+      "http": 200,
+      "elapsedMs": 1632,
+      "usage": {
+        "input": 46048,
+        "output": 79
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 40000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 30,
+      "rep": 4,
+      "wireSha256": "cd694483536dbb5547997cc1b6e9c1d079c2f9e6d05856c7132f3d34c1921402",
+      "http": 200,
+      "elapsedMs": 1113,
+      "usage": {
+        "input": 46356,
+        "output": 75
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 40000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "n": 20,
+      "rep": 5,
+      "wireSha256": "0a8d0ae8c1f3dae1356fbded2e018b23d1dbb61c141a086ac54b051e66d27cfb",
+      "http": 200,
+      "elapsedMs": 1907,
+      "usage": {
+        "input": 45688,
+        "output": 245
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 4000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 20,
+      "rep": 5,
+      "wireSha256": "28094033b87721f16c15ac0f2c807102d70936c5cae9522474a986e556be7dd8",
+      "http": 200,
+      "elapsedMs": 2635,
+      "usage": {
+        "input": 45990,
+        "output": 418
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 4000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 8000,
+          "path": "GDD-en.md"
+        },
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 12000,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "original",
+      "n": 30,
+      "rep": 6,
+      "wireSha256": "823cb9e2ecfc3900ac6fc7eabc40aa1fec27d6ced75ec037f8c6d2f46ab9eec3",
+      "http": 200,
+      "elapsedMs": 2298,
+      "usage": {
+        "input": 46048,
+        "output": 291
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 0,
+          "path": "GDD-en.md"
+        }
+      ]
+    },
+    {
+      "variant": "cursor",
+      "n": 30,
+      "rep": 6,
+      "wireSha256": "cd694483536dbb5547997cc1b6e9c1d079c2f9e6d05856c7132f3d34c1921402",
+      "http": 200,
+      "elapsedMs": 1344,
+      "usage": {
+        "input": 46356,
+        "output": 75
+      },
+      "stop": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "limit": 4000,
+          "offset": 40000,
+          "path": "GDD-en.md"
+        }
+      ]
+    }
+  ],
+  "lightmaoRepeat": {
+    "status": "failed",
+    "counts": {
+      "chat": 48,
+      "decision": 0,
+      "vision": 0,
+      "audio": 0,
+      "audioGeneration": 0,
+      "image": 0,
+      "video": 0,
+      "videoPoll": 0
+    },
+    "loopCheckpoints": [
+      {
+        "turn": 30,
+        "interval": 30,
+        "decision": "continue",
+        "consecutiveRepeatedTurns": 7,
+        "requiredRepeatedTurns": 10,
+        "repeatedTools": [
+          "read_file"
+        ],
+        "at": "2026-12-09T13:17:38.297Z",
+        "traceSequence": 424
+      }
+    ],
+    "limitReached": {
+      "kind": "chat",
+      "reason": "request-cap"
+    },
+    "changes": [],
+    "elapsedMs": 129278,
+    "engine": {
+      "version": "4.7.2.stable.official.ed1daf0bf",
+      "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+    },
+    "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "candidateSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "promptSha256": "09174086763afa726483e0b1eaec3089fb28848e4493382662b4f3977e339a15",
+    "startedAt": "2026-12-09T13:16:22.137Z",
+    "endedAt": "2026-12-09T13:18:32.385Z",
+    "seconds": 480,
+    "caps": {
+      "chat": 48,
+      "decision": 3,
+      "vision": 6,
+      "audio": 0,
+      "audioGeneration": 0,
+      "image": 0,
+      "video": 0,
+      "videoPoll": 0
+    },
+    "modelNames": [
+      "deepseek-v4-1-flash-261017"
+    ],
+    "httpStatuses": {
+      "200": 48
+    },
+    "usage": {
+      "inputMin": 37913,
+      "inputMax": 47794,
+      "inputTotal": 2186820,
+      "successfulCalls": 48
+    },
+    "gddToolRanges": [
+      {
+        "request": 2,
+        "traceSequence": 29,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 3,
+        "traceSequence": 40,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 3,
+        "traceSequence": 41,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 4,
+        "traceSequence": 52,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 4,
+        "traceSequence": 53,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 5,
+        "traceSequence": 65,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 5,
+        "traceSequence": 66,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 5,
+        "traceSequence": 67,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 6,
+        "traceSequence": 79,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 6,
+        "traceSequence": 80,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 6,
+        "traceSequence": 81,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 7,
+        "traceSequence": 94,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 7,
+        "traceSequence": 97,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 15,
+        "traceSequence": 197,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 16,
+        "traceSequence": 210,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 16,
+        "traceSequence": 211,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 16,
+        "traceSequence": 212,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 16,
+        "traceSequence": 213,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 17,
+        "traceSequence": 226,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 17,
+        "traceSequence": 227,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 17,
+        "traceSequence": 228,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 17,
+        "traceSequence": 229,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 18,
+        "traceSequence": 241,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 18,
+        "traceSequence": 242,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 18,
+        "traceSequence": 243,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 19,
+        "traceSequence": 255,
+        "offset": 52000,
+        "end": 56000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 19,
+        "traceSequence": 256,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 19,
+        "traceSequence": 257,
+        "offset": 56000,
+        "end": 60000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 20,
+        "traceSequence": 270,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 20,
+        "traceSequence": 271,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 20,
+        "traceSequence": 272,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 20,
+        "traceSequence": 273,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 21,
+        "traceSequence": 286,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 21,
+        "traceSequence": 287,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 21,
+        "traceSequence": 288,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 21,
+        "traceSequence": 289,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 22,
+        "traceSequence": 302,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 22,
+        "traceSequence": 303,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 22,
+        "traceSequence": 304,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 22,
+        "traceSequence": 305,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 23,
+        "traceSequence": 318,
+        "offset": 56000,
+        "end": 60000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 23,
+        "traceSequence": 319,
+        "offset": 52000,
+        "end": 56000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 23,
+        "traceSequence": 320,
+        "offset": 60000,
+        "end": 60471,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 23,
+        "traceSequence": 321,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 24,
+        "traceSequence": 334,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 24,
+        "traceSequence": 335,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 24,
+        "traceSequence": 336,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 24,
+        "traceSequence": 337,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 25,
+        "traceSequence": 350,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 25,
+        "traceSequence": 351,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 25,
+        "traceSequence": 352,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 25,
+        "traceSequence": 353,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 26,
+        "traceSequence": 366,
+        "offset": 60000,
+        "end": 60471,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 26,
+        "traceSequence": 367,
+        "offset": 52000,
+        "end": 56000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 26,
+        "traceSequence": 368,
+        "offset": 56000,
+        "end": 60000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 26,
+        "traceSequence": 369,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 27,
+        "traceSequence": 382,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 27,
+        "traceSequence": 383,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 27,
+        "traceSequence": 384,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 27,
+        "traceSequence": 385,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 28,
+        "traceSequence": 397,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 28,
+        "traceSequence": 398,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 28,
+        "traceSequence": 399,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 29,
+        "traceSequence": 410,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 29,
+        "traceSequence": 411,
+        "offset": 40000,
+        "end": 44000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 30,
+        "traceSequence": 422,
+        "offset": 44000,
+        "end": 48000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 30,
+        "traceSequence": 423,
+        "offset": 48000,
+        "end": 52000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 31,
+        "traceSequence": 435,
+        "offset": 56000,
+        "end": 60000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 31,
+        "traceSequence": 436,
+        "offset": 52000,
+        "end": 56000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 37,
+        "traceSequence": 518,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 37,
+        "traceSequence": 519,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 37,
+        "traceSequence": 520,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 38,
+        "traceSequence": 532,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 38,
+        "traceSequence": 533,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 38,
+        "traceSequence": 534,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 39,
+        "traceSequence": 546,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 39,
+        "traceSequence": 547,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 39,
+        "traceSequence": 548,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 40,
+        "traceSequence": 560,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 40,
+        "traceSequence": 561,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 40,
+        "traceSequence": 562,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 41,
+        "traceSequence": 575,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 41,
+        "traceSequence": 576,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 41,
+        "traceSequence": 577,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 41,
+        "traceSequence": 578,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 42,
+        "traceSequence": 592,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 44,
+        "traceSequence": 617,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 44,
+        "traceSequence": 618,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 44,
+        "traceSequence": 619,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 44,
+        "traceSequence": 620,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 45,
+        "traceSequence": 633,
+        "offset": 28000,
+        "end": 32000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 45,
+        "traceSequence": 634,
+        "offset": 32000,
+        "end": 36000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 45,
+        "traceSequence": 635,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 45,
+        "traceSequence": 636,
+        "offset": 36000,
+        "end": 40000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 46,
+        "traceSequence": 649,
+        "offset": 0,
+        "end": 4000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 46,
+        "traceSequence": 650,
+        "offset": 4000,
+        "end": 8000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 46,
+        "traceSequence": 652,
+        "offset": 8000,
+        "end": 12000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 47,
+        "traceSequence": 668,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 48,
+        "traceSequence": 681,
+        "offset": 12000,
+        "end": 16000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 48,
+        "traceSequence": 682,
+        "offset": 16000,
+        "end": 20000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 48,
+        "traceSequence": 683,
+        "offset": 24000,
+        "end": 28000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      },
+      {
+        "request": 48,
+        "traceSequence": 684,
+        "offset": 20000,
+        "end": 24000,
+        "chars": 60471,
+        "fileSha256": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+        "exactPage": true
+      }
+    ],
+    "toolCounts": [
+      {
+        "tool": "asset_inventory",
+        "status": "completed",
+        "count": 1
+      },
+      {
+        "tool": "inspect_project",
+        "status": "completed",
+        "count": 2
+      },
+      {
+        "tool": "list_files",
+        "status": "completed",
+        "count": 8
+      },
+      {
+        "tool": "list_files",
+        "status": "failed",
+        "count": 2
+      },
+      {
+        "tool": "read_file",
+        "status": "completed",
+        "count": 128
+      },
+      {
+        "tool": "read_tool_result",
+        "status": "completed",
+        "count": 6
+      }
+    ],
+    "firstMutationToolTurn": null
+  },
+  "freehand-native": {
+    "client": "freehand",
+    "version": "0.1.3",
+    "engine": {
+      "code": 0,
+      "signal": null,
+      "value": "4.7.2.stable.official.ed1daf0bf"
+    },
+    "promptSha256": "09174086763afa726483e0b1eaec3089fb28848e4493382662b4f3977e339a15",
+    "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "candidateSha256": "bb6b0a1ec258a7ad0d40d9222ba1f017f9f19530c38047e7931fb86a03b52126",
+    "changes": [
+      {
+        "path": "Asserts/audio/boss.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/audio/dungeon.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/audio/laser.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/audio/lobby.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/audio/silent-partner.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/audio/somebody-that-i-used-to-know-trap-by-velvetcasca-extended-version.mp3.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/fonts/Minecraft.ttf.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/7gc52d.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Enemies/Boss/Golem (Shading).png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Enemies/Boss/Golem Dying (Shading).png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Enemies/Boss/Golem Heavy Walk (Shading).png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Enemies/Boss/Golem Idle (Shading).png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Enemies/slime.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Player/Player.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Player/Player_Actions.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Tileset/atlas_floor-16x16.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Tileset/atlas_walls_high-16x32.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Tileset/atlas_walls_low-16x16.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Upgrades/fa1042.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Upgrades/fa1056.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Upgrades/fa157.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/16x16 Pixel Shade Bullet Free.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/23.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/ak67/side.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/glock21/side.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/hotbar/ak67.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/muzzle_flash.png.import",
+        "status": "added"
+      },
+      {
+        "path": "Asserts/images/Weapons/specialsniper/46.png.import",
+        "status": "added"
+      },
+      {
+        "path": "benchmark/dashboard.gd",
+        "status": "modified"
+      },
+      {
+        "path": "game.gd",
+        "status": "added"
+      },
+      {
+        "path": "game.gd.uid",
+        "status": "added"
+      },
+      {
+        "path": "main.tscn",
+        "status": "modified"
+      },
+      {
+        "path": "tmp_dev/auto1.gd",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/auto2.gd",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/auto3.gd",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/diag.gd",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/diag.gd.uid",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/fix1.pl",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/fix2.pl",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/fix3.pl",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/patch1.pl",
+        "status": "added"
+      },
+      {
+        "path": "tmp_dev/patch_dash.pl",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/bullets.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/bullets.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/floor.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/floor.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/golem_idle.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/golem_idle.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/golem_walk.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/golem_walk.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/player.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/player.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/player_actions.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/player_actions.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/preview.gd",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/preview.gd.uid",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/slime.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/slime.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/walls_high.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/walls_high.png.import",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/walls_low.png",
+        "status": "added"
+      },
+      {
+        "path": "tmp_preview/walls_low.png.import",
+        "status": "added"
+      }
+    ],
+    "cap": 48,
+    "seconds": 480,
+    "limit": "wall-time",
+    "exit": null,
+    "signal": "SIGKILL",
+    "elapsedMs": 480289,
+    "relayErrors": 21,
+    "relayLimits": {
+      "perRequestSeconds": 120,
+      "overallSeconds": 480,
+      "maxRequests": 48
+    },
+    "requests": [
+      {
+        "n": 1,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 1185,
+          "completion": 182,
+          "total": 1367
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 4344,
+        "systemBytes": 1372,
+        "sha256": "c4a1141c361f3a493563bbf7a635139a4564936965b74d3bd6ede3cdec861017"
+      },
+      {
+        "n": 2,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 2042,
+          "completion": 224,
+          "total": 2266
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 6783,
+        "systemBytes": 1372,
+        "sha256": "f7492bc64669cc7588a0ba4565621a50c731ad139674d83976c35f82bee5850a"
+      },
+      {
+        "n": 3,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 6711,
+          "completion": 253,
+          "total": 6964
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 26737,
+        "systemBytes": 1372,
+        "sha256": "051aa748ff15c3e71dbb51f95ec20d0317cb16b253fbe400371c1d4862a5c386"
+      },
+      {
+        "n": 4,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 13887,
+          "completion": 131,
+          "total": 14018
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 51000,
+        "systemBytes": 1372,
+        "sha256": "d47c675e7d8d2a1207db4221bf82af3ae22365beeb87af5d4cf6be8364f66e97"
+      },
+      {
+        "n": 5,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 18653,
+          "completion": 96,
+          "total": 18749
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 70239,
+        "systemBytes": 1372,
+        "sha256": "f9b9916d4beddee55ad2f85d912290ddeb46d3ed77cc9b5e188ffb2c5cfca109"
+      },
+      {
+        "n": 6,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 25065,
+          "completion": 96,
+          "total": 25161
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 95346,
+        "systemBytes": 1372,
+        "sha256": "bba8323c1b03c23f2f55a1932a8264d28aa35144846b4113bde700480c51bd89"
+      },
+      {
+        "n": 7,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 29848,
+          "completion": 300,
+          "total": 30148
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 114476,
+        "systemBytes": 1372,
+        "sha256": "9ef5c13528bbcf854f3ae7654b9fade09bb4aaae4d0d00bbfacab2a80b7b6f53"
+      },
+      {
+        "n": 8,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 32940,
+          "completion": 5683,
+          "total": 38623
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 127955,
+        "systemBytes": 1372,
+        "sha256": "16f9cc618c3cccd71a1e03876b7336a1146f89bf9003deb85770dcda63864ec5"
+      },
+      {
+        "n": 9,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 39591,
+          "completion": 159,
+          "total": 39750
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 151800,
+        "systemBytes": 1372,
+        "sha256": "a7c7c291b00e04090078b03f538c767f77f9e88b8422df88f6d047da21852626"
+      },
+      {
+        "n": 10,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 40089,
+          "completion": 213,
+          "total": 40302
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 153565,
+        "systemBytes": 1372,
+        "sha256": "e6b2bb94c37486cbbda49ab23fdac3eed452e353c8ad56dadf7276ba91bbd1ac"
+      },
+      {
+        "n": 11,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 41139,
+          "completion": 7485,
+          "total": 48624
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 156969,
+        "systemBytes": 1372,
+        "sha256": "f5c81ea2c3b02d553e4372bb7dcb16a5f1c591646faac516cfa3ab58e2d1879a"
+      },
+      {
+        "n": 12,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 48844,
+          "completion": 144,
+          "total": 48988
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 186985,
+        "systemBytes": 1372,
+        "sha256": "39ccbf292c3d7fb8d47c15829f10a122593500c2972d0e57730c9ee269eb58ef"
+      },
+      {
+        "n": 13,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 49951,
+          "completion": 568,
+          "total": 50519
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 190166,
+        "systemBytes": 1372,
+        "sha256": "8d8f71f28c608a232d21e5e3964dc7cda768fc1f2e8ca64e398d34da886e13da"
+      },
+      {
+        "n": 14,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 50783,
+          "completion": 238,
+          "total": 51021
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 193052,
+        "systemBytes": 1372,
+        "sha256": "bf38a292a85b3002ef0e2563a629e399cbd7af3c6cd184469138935f05dd8d21"
+      },
+      {
+        "n": 15,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 51544,
+          "completion": 18093,
+          "total": 69637
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 195551,
+        "systemBytes": 1372,
+        "sha256": "fc5b0fcf9b0d966b1ae7d045b7af6c5314b4246ef9dde1d63ff5bc8525f54a1e"
+      },
+      {
+        "n": 16,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 69714,
+          "completion": 4459,
+          "total": 74173
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 260150,
+        "systemBytes": 1372,
+        "sha256": "07a8fbeecf332717b2dc536155d3274ebc81eb76c7ed09ad13be4fedad1f03db"
+      },
+      {
+        "n": 17,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 74250,
+          "completion": 9774,
+          "total": 84024
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 275161,
+        "systemBytes": 1372,
+        "sha256": "599e1e15c92021e8d39b58c326bde89812e5aad2c20b75a4fcd173187f00e293"
+      },
+      {
+        "n": 18,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 84102,
+          "completion": 6926,
+          "total": 91028
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 308418,
+        "systemBytes": 1372,
+        "sha256": "af8a9338665d51c67e3bbbaa0a2515e3e09f54ecf6f35e3cf19ae67c48efa186"
+      },
+      {
+        "n": 19,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 91106,
+          "completion": 9132,
+          "total": 100238
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 333212,
+        "systemBytes": 1372,
+        "sha256": "bf1f98cb2bf3062b88e0085d19eaae740e4d57f35abf0b5083706341668c4b60"
+      },
+      {
+        "n": 20,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 100316,
+          "completion": 12647,
+          "total": 112963
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 365570,
+        "systemBytes": 1372,
+        "sha256": "133a2c005ba697e04e9895bd3948834f6c8b1a8c9ecac1565c191afe0e9f7ed1"
+      },
+      {
+        "n": 21,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 113041,
+          "completion": 3213,
+          "total": 116254
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 404356,
+        "systemBytes": 1372,
+        "sha256": "56fe525598c97cbee745848f49f11bfecdbb84fea37b25cd0d7d2b3c27066097"
+      },
+      {
+        "n": 22,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 116466,
+          "completion": 195,
+          "total": 116661
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 416830,
+        "systemBytes": 1372,
+        "sha256": "cdb091f10dc5fd75982458f80746c058fd33cae46c56bb357b1c9c381e32657b"
+      },
+      {
+        "n": 23,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 117020,
+          "completion": 145,
+          "total": 117165
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 418562,
+        "systemBytes": 1372,
+        "sha256": "691cb5ca808168f4c06a080b070bb72c1a254ad13745aaf4f426ef59a6c17b06"
+      },
+      {
+        "n": 24,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 117279,
+          "completion": 935,
+          "total": 118214
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 419459,
+        "systemBytes": 1372,
+        "sha256": "14acda40d0f285db01415821fc30510ae05a12b65fd13764feaade31a6899f2b"
+      },
+      {
+        "n": 25,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 118321,
+          "completion": 969,
+          "total": 119290
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 422779,
+        "systemBytes": 1372,
+        "sha256": "9bc5f911417de5af4c5fab07ab2cc7770692458e44965cc4c56e068347efa5b3"
+      },
+      {
+        "n": 26,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 119385,
+          "completion": 1187,
+          "total": 120572
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 426160,
+        "systemBytes": 1372,
+        "sha256": "58649e05afc1e55811b6d15823bec7eaf179fc7ae6b9eb67f52fb910260a8b80"
+      },
+      {
+        "n": 27,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 121147,
+          "completion": 155,
+          "total": 121302
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 432644,
+        "systemBytes": 1372,
+        "sha256": "49656dadc2fc038e7c59bd1b50b7f77139f749ba30ba145efb559aebf31018e2"
+      },
+      {
+        "n": 28,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 123254,
+          "completion": 390,
+          "total": 123644
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 438361,
+        "systemBytes": 1372,
+        "sha256": "f3c9a94ac8d6cf424a9f654200e1c14831027f0ec8f0de860230ab37c4437e4e"
+      },
+      {
+        "n": 29,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 123721,
+          "completion": 239,
+          "total": 123960
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 439842,
+        "systemBytes": 1372,
+        "sha256": "032e8596dcfa8d7d9a2e687f4a4b1d1930bcfcf5196a58cbcbb48417d6ed07fc"
+      },
+      {
+        "n": 30,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 124296,
+          "completion": 579,
+          "total": 124875
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 441753,
+        "systemBytes": 1372,
+        "sha256": "a3fc52c8d76ed244fb3394663d4f7c61b31c17137539b59e3b2871fa3a073798"
+      },
+      {
+        "n": 31,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 125288,
+          "completion": 874,
+          "total": 126162
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 445009,
+        "systemBytes": 1372,
+        "sha256": "30415eef3fa031dc64b8a32fd9c73135574e1071d539f18540912ba937538cb0"
+      },
+      {
+        "n": 32,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 126426,
+          "completion": 171,
+          "total": 126597
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 448856,
+        "systemBytes": 1372,
+        "sha256": "0ec9051d05bd1ea5e337dd8653a5a5f2d2d86f527a79a02aa8e7e5904220e738"
+      },
+      {
+        "n": 33,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 126827,
+          "completion": 5383,
+          "total": 132210
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 450135,
+        "systemBytes": 1372,
+        "sha256": "0d4bf10ef253e864a160c97a215198110ce9a3bd8ad6b6a76eff1fab0ee43658"
+      },
+      {
+        "n": 34,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 132566,
+          "completion": 139,
+          "total": 132705
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 471180,
+        "systemBytes": 1372,
+        "sha256": "4a83d8cff05df9c51a3a7b6422445b07539cceb14a036eaaf352d884c97d30a5"
+      },
+      {
+        "n": 35,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 133840,
+          "completion": 239,
+          "total": 134079
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 474986,
+        "systemBytes": 1372,
+        "sha256": "63cf6fb2ad7fea456ed514836f072977b16c33121fe2155c78549d1fd196643d"
+      },
+      {
+        "n": 36,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 134209,
+          "completion": 261,
+          "total": 134470
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 476251,
+        "systemBytes": 1372,
+        "sha256": "b44989dc10a54730964da7073da57c67f26b8bc0cf1ff7b6069b20934da9d323"
+      },
+      {
+        "n": 37,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 134624,
+          "completion": 849,
+          "total": 135473
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 477603,
+        "systemBytes": 1372,
+        "sha256": "37ad581ff8a144f8e00c453890425dedc6faff8f50c5c991cc5e5915cc4db4a5"
+      },
+      {
+        "n": 38,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 136079,
+          "completion": 1524,
+          "total": 137603
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 482488,
+        "systemBytes": 1372,
+        "sha256": "6b2840b6cc23214fa94a3722dbf5cc19ff59f2d0f12a2258ead014b616a52b59"
+      },
+      {
+        "n": 39,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 137862,
+          "completion": 1887,
+          "total": 139749
+        },
+        "tools": [
+          "bash"
+        ],
+        "bytes": 488702,
+        "systemBytes": 1372,
+        "sha256": "739fe9aa153e023e1eb569a770aba5336b37f34f33ae5c2e981d8a9d6328220a"
+      }
+    ],
+    "model": "deepseek-v4-1-flash-261017",
+    "gddWireLineCoverage": {
+      "request": 7,
+      "nonblankSourceLines": 596,
+      "matchedLines": 596,
+      "method": "exact whole nonblank source line matched in model tool messages"
+    },
+    "toolCounts": {
+      "bash": 44
+    },
+    "gddTimeline": [
+      {
+        "turn": 4,
+        "name": "bash",
+        "operation": "shell read/search",
+        "lineRanges": [
+          "1,220"
+        ],
+        "reportedError": false,
+        "returnedChars": 18144,
+        "resultSha256": "62dbf1fe371ed1fce455d0513268d441553096b2d6ed050d65020004979c8d69",
+        "paginationNotice": null
+      },
+      {
+        "turn": 5,
+        "name": "bash",
+        "operation": "shell read/search",
+        "lineRanges": [
+          "220,470"
+        ],
+        "reportedError": false,
+        "returnedChars": 24257,
+        "resultSha256": "0d71e6d67e3876e291d4f7cfd38ac058a9fe2435168f9e5abd8581928bab8a02",
+        "paginationNotice": null
+      },
+      {
+        "turn": 6,
+        "name": "bash",
+        "operation": "shell read/search",
+        "lineRanges": [
+          "470,700"
+        ],
+        "reportedError": false,
+        "returnedChars": 18299,
+        "resultSha256": "4e2673c8e6ef96561b9379d37836687f26c69b2efe2561c184fa69cdd52120d1",
+        "paginationNotice": null
+      }
+    ],
+    "mutationEvidence": [
+      {
+        "turn": 11,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "preview.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 491,
+        "resultSha256": "1b34ec7b54a3a85307bcc719b37f1bb490cc5898fcf93110e28a9e0d411bfa4b"
+      },
+      {
+        "turn": 13,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "preview.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 531,
+        "resultSha256": "78b3d55edc55e53d44c47ded376ac00a135b4a40a426a69d33a1191d6a71191c"
+      },
+      {
+        "turn": 15,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "ea4cb326fa8971f9acf6e940e10a2d65da5dc9a0c59d5e258c38234abdeb18c6"
+      },
+      {
+        "turn": 16,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "1c80ab31278b89d2c50cadf48bff1b06043eb097a36540e306e7e241e54b2e61"
+      },
+      {
+        "turn": 17,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "af9187304fda1df6f517edf96c985565f91fe7ae1022be79ce3270c97dca5966"
+      },
+      {
+        "turn": 18,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "1a403192b294d24c51a633fc45936d0311ef33642cfb3e712d006423d87fdb2f"
+      },
+      {
+        "turn": 19,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "0eae8645498661c50364b2f8f44fe75493471603e3bd5260685a0638a5d3130b"
+      },
+      {
+        "turn": 20,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 31,
+        "resultSha256": "0f5e33f0cace03c7fb885339ec5bc7ed65214eb2c7e01eef4a067944d677e1a9"
+      },
+      {
+        "turn": 21,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 493,
+        "resultSha256": "5e6d38ba785897852b9635d87003819bf3774950c95bdce36ca58dce3a9852fc"
+      },
+      {
+        "turn": 24,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 132,
+        "resultSha256": "fa05addb4e2ea70e2a35da7a8819e2e8e1527ce6234deee6ce3ff371dd02a73d"
+      },
+      {
+        "turn": 25,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 63,
+        "resultSha256": "6616e943bd61548d35b03ee6a2373d7e430b900d397913c3d0e752245d84a924"
+      },
+      {
+        "turn": 26,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "dashboard.gd",
+          "game.gd",
+          "main.tscn"
+        ],
+        "reportedError": false,
+        "returnedChars": 1519,
+        "resultSha256": "f01ba34a0665165acb43a19fcbd720a8405f36f89c736f8f748cceb5bd3d756b"
+      },
+      {
+        "turn": 28,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 17,
+        "resultSha256": "04046f959cda6f64d9e4fcf04ff1210af1fb6612cbbc6c7ad8720b2650a9c2d8"
+      },
+      {
+        "turn": 30,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "diag.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 820,
+        "resultSha256": "a745ad3a7cd0552e41760cdad2651261c4530ce141508f40a979959d04e3fabd"
+      },
+      {
+        "turn": 31,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "dashboard_self_check.gd",
+          "diag.gd",
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 562,
+        "resultSha256": "7e152ea671ecc1df21b16721500c25ad5aeccd7fb875bdc7cfdc31fc621d7ec3"
+      },
+      {
+        "turn": 33,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 812,
+        "resultSha256": "add69817c52311ea2a4c9752c4ab32571ed18eb4c121e14239396fd759a10a49"
+      },
+      {
+        "turn": 36,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "game.gd"
+        ],
+        "reportedError": false,
+        "returnedChars": 265,
+        "resultSha256": "39473b62d19b2d779d1f015b9ecfc1ba0588832d4ff521a8c1f84f0da5717cdc"
+      },
+      {
+        "turn": 37,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "auto1.gd",
+          "main.tscn"
+        ],
+        "reportedError": false,
+        "returnedChars": 1401,
+        "resultSha256": "32361a915efdf61a65326c31f94327740d6bfe587a521bb7fadc44dc21c228a0"
+      },
+      {
+        "turn": 38,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "auto2.gd",
+          "main.tscn"
+        ],
+        "reportedError": false,
+        "returnedChars": 625,
+        "resultSha256": "f5cedecfc27ea600154677ef4928cb2510aba66a64e8deb5c03509fac32b80c7"
+      },
+      {
+        "turn": 39,
+        "name": "bash",
+        "operation": "write or edit",
+        "basenames": [
+          "auto3.gd",
+          "main.tscn"
+        ]
+      }
+    ],
+    "engineToolAttempts": [
+      {
+        "turn": 2,
+        "requestsVersion": false,
+        "requestsExecution": false
+      },
+      {
+        "turn": 7,
+        "requestsVersion": false,
+        "requestsExecution": false
+      },
+      {
+        "turn": 7,
+        "requestsVersion": false,
+        "requestsExecution": false
+      },
+      {
+        "turn": 8,
+        "requestsVersion": true,
+        "requestsExecution": false
+      },
+      {
+        "turn": 27,
+        "requestsVersion": false,
+        "requestsExecution": true
+      },
+      {
+        "turn": 29,
+        "requestsVersion": false,
+        "requestsExecution": true
+      },
+      {
+        "turn": 32,
+        "requestsVersion": false,
+        "requestsExecution": true
+      },
+      {
+        "turn": 35,
+        "requestsVersion": false,
+        "requestsExecution": true
+      }
+    ],
+    "cliTerminalEvent": null
+  },
+  "pi-native": {
+    "client": "pi",
+    "version": "1.4.0",
+    "engine": {
+      "code": 0,
+      "signal": null,
+      "value": "4.7.2.stable.official.ed1daf0bf"
+    },
+    "promptSha256": "09174086763afa726483e0b1eaec3089fb28848e4493382662b4f3977e339a15",
+    "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+    "candidateSha256": "1dcc531fb26698f2d8a64fa28fab5ba955d115dc3171071a6c79fe345b60286a",
+    "changes": [
+      {
+        "path": "scripts/map_view.gd",
+        "status": "added"
+      }
+    ],
+    "cap": 48,
+    "seconds": 480,
+    "limit": "wall-time",
+    "exit": null,
+    "signal": "SIGKILL",
+    "elapsedMs": 480287,
+    "relayErrors": 9,
+    "relayLimits": {
+      "perRequestSeconds": 120,
+      "overallSeconds": 480,
+      "maxRequests": 48
+    },
+    "requests": [
+      {
+        "n": 1,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 1784,
+          "completion": 93,
+          "total": 1877
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 6862,
+        "systemBytes": 2879,
+        "sha256": "f809eeae316a64766d3ac4e9c6a6d3bebbd9d89115ac60beb1d0383134e9ebf6"
+      },
+      {
+        "n": 2,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 2618,
+          "completion": 239,
+          "total": 2857
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 9225,
+        "systemBytes": 2879,
+        "sha256": "b06cfe1e1fd0ec65a4979554a6a8981d874db32ccfbc947815446f7eb4a46eda"
+      },
+      {
+        "n": 3,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 4663,
+          "completion": 63,
+          "total": 4726
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 17928,
+        "systemBytes": 2879,
+        "sha256": "baa057f95fe33f50b84c24a8146249ff0744a94fefbb7a9e9a68e9734e59db45"
+      },
+      {
+        "n": 4,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 17608,
+          "completion": 79,
+          "total": 17687
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 69945,
+        "systemBytes": 2879,
+        "sha256": "a925e18d4e41435e73cbbbe6fb4699f8aca401c4103494f2f4b363926dd993c2"
+      },
+      {
+        "n": 5,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 20243,
+          "completion": 176,
+          "total": 20419
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 80104,
+        "systemBytes": 2879,
+        "sha256": "74d21dd7d2341b83f0db6fd2432bbd8b52f3b7eb68e1b6447ebdec72b42154da"
+      },
+      {
+        "n": 6,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 25357,
+          "completion": 143,
+          "total": 25500
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 98188,
+        "systemBytes": 2879,
+        "sha256": "603278db3e1820229f110258a4a682a509027ec65dd37ab4d7a56fab21bdb867"
+      },
+      {
+        "n": 7,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 29713,
+          "completion": 142,
+          "total": 29855
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 115082,
+        "systemBytes": 2879,
+        "sha256": "0efa7d7178b034381e84030174c63bd43ff11b1bcb69931b5510ab7fa8f01071"
+      },
+      {
+        "n": 8,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 33912,
+          "completion": 6719,
+          "total": 40631
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 134189,
+        "systemBytes": 2879,
+        "sha256": "c51853d1d8891f8832e502358222c1dc14d1199dc8013b54bc35a68dcfde2d89"
+      },
+      {
+        "n": 9,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 44022,
+          "completion": 104,
+          "total": 44126
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 174419,
+        "systemBytes": 2879,
+        "sha256": "add04aa99b04a47f0b4659856eb37027afaa90a351a16291e258be65a68d3e46"
+      },
+      {
+        "n": 10,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 44418,
+          "completion": 106,
+          "total": 44524
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 175892,
+        "systemBytes": 2879,
+        "sha256": "d549574517310069ca776fb370f8e98f2b742fd8b6b66cef46738259bd401e11"
+      },
+      {
+        "n": 11,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 44598,
+          "completion": 297,
+          "total": 44895
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 176587,
+        "systemBytes": 2879,
+        "sha256": "757d2579aea8c322bc736382011a5acfdaa803b30c4c5d8a0ad30adb5a7a25e4"
+      },
+      {
+        "n": 12,
+        "http": 200,
+        "finishReason": "tool_calls",
+        "usage": {
+          "prompt": 45071,
+          "completion": 18677,
+          "total": 63748
+        },
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 178673,
+        "systemBytes": 2879,
+        "sha256": "1fd2dece3e91f137ddfecc5ec570754013f46ed8abc99068d70290ef0dd21a16"
+      },
+      {
+        "n": 13,
+        "http": 200,
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 253281,
+        "systemBytes": 2879,
+        "sha256": "c60b21dfcc6317346cdbc887f9407a20b4f1c2970323f6bebdfa5344a1ec2105"
+      },
+      {
+        "n": 14,
+        "http": 200,
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 253281,
+        "systemBytes": 2879,
+        "sha256": "c60b21dfcc6317346cdbc887f9407a20b4f1c2970323f6bebdfa5344a1ec2105"
+      },
+      {
+        "n": 15,
+        "http": 200,
+        "tools": [
+          "read",
+          "bash",
+          "edit",
+          "write"
+        ],
+        "bytes": 253281,
+        "systemBytes": 2879,
+        "sha256": "c60b21dfcc6317346cdbc887f9407a20b4f1c2970323f6bebdfa5344a1ec2105"
+      }
+    ],
+    "model": "deepseek-v4-1-flash-261017",
+    "gddWireLineCoverage": {
+      "request": 5,
+      "nonblankSourceLines": 596,
+      "matchedLines": 596,
+      "method": "exact whole nonblank source line matched in model tool messages"
+    },
+    "toolCounts": {
+      "bash": 10,
+      "read": 13,
+      "write": 1
+    },
+    "gddTimeline": [
+      {
+        "turn": 3,
+        "name": "read",
+        "operation": "read",
+        "offset": null,
+        "reportedError": false,
+        "returnedChars": 50849,
+        "resultSha256": "c469e5a55b69c8c3f444562c87bdb6ee0faa304b751273e8bc49ca617074c17e",
+        "paginationNotice": "[Showing lines 1-567 of 675 (50.0KB limit). Use offset=568 to continue.]"
+      },
+      {
+        "turn": 4,
+        "name": "read",
+        "operation": "read",
+        "offset": 568,
+        "reportedError": false,
+        "returnedChars": 9695,
+        "resultSha256": "9911e8f82cf1a37484bea45b6a822c295ecba2a69bccb6d21eaa6babd0dfaadc",
+        "paginationNotice": null
+      }
+    ],
+    "mutationEvidence": [
+      {
+        "turn": 12,
+        "name": "write",
+        "operation": "write or edit",
+        "path": "scripts/map_view.gd",
+        "reportedError": false,
+        "returnedChars": 102,
+        "resultSha256": "1c909f1a0ee8e716b721979f6e0729c1bea3f3e50aca22660667edb04b6c2cb1"
+      }
+    ],
+    "engineToolAttempts": [
+      {
+        "turn": 6,
+        "requestsVersion": false,
+        "requestsExecution": false
+      },
+      {
+        "turn": 7,
+        "requestsVersion": true,
+        "requestsExecution": false
+      },
+      {
+        "turn": 7,
+        "requestsVersion": false,
+        "requestsExecution": false
+      },
+      {
+        "turn": 8,
+        "requestsVersion": false,
+        "requestsExecution": false
+      }
+    ],
+    "cliTerminalEvent": {
+      "type": "agent_end",
+      "status": null,
+      "assistantStopReason": "error"
+    }
+  }
+}
