@@ -60,7 +60,7 @@ export function verifyGameMainWriteScope(scope: GameMainWriteScope) {
 }
 
 export function gameMainImplementationPath(call: { name: string; arguments: unknown }) {
-  if (!['write_file', 'edit_file'].includes(call.name)) return;
+  if (!['write_file', 'edit_file', 'delete_file'].includes(call.name)) return;
   const path = (call.arguments as { path?: unknown } | null)?.path;
   if (typeof path !== 'string') return;
   try {

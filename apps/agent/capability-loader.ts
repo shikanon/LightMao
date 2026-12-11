@@ -22,7 +22,7 @@ export function capabilityLoader(
   const groups: Record<string, string[]> = {
     code: ['search_project', 'inspect_module_links', 'read_game_version', 'search_web_guidance', 'read_web_guidance'],
     progress: ['record_progress'],
-    project: ['write_file', 'edit_file', 'asset_inventory', 'prepare_frontend_engine'],
+    project: ['write_file', 'edit_file', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
     collaboration: collaborationToolNames,
     perception: [
       'list_references',
@@ -73,6 +73,12 @@ export function capabilityLoader(
   groups.browser = groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
   const availableNames = new Set(pool.map((tool) => tool.name));
+  // Memory is file-first: the read-only project_memory tool stays always
+  // available (it is intentionally not in a deferred group). The memory group
+  // surfaces the ordinary file writers plus summary disputes for memory intents.
+  // Group visibility is not a grant; write access is rechecked per call.
+  const noteTools=['write_file','edit_file','delete_file','dispute_history_summary'].filter(n=>availableNames.has(n));
+  if(noteTools.length)groups.memory=noteTools;
   if (options.gameTeamActive !== undefined)
     for (const group of Object.keys(groups)) {
       groups[group] = groups[group].filter((name) => availableNames.has(name));
@@ -93,6 +99,7 @@ export function capabilityLoader(
       sourceIntent,
     );
   if (!planning) {
+    if (/记忆|笔记|经验|避坑|更正|复盘|memory|note|retrospect/i.test(intent)) load('memory');
     for (const group of options.loadedGroups || [])
       load(group);
     if (codeIntent) load('code');

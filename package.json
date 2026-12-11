@@ -18,6 +18,7 @@
   },
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "memory:storage": "node --import tsx scripts/memory-storage.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
     "dev:api": "tsx apps/api/index.ts",

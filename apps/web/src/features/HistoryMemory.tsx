@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, post } from '../api';
 import { useWorkspace } from '../context';
 import { Modal, Spinner } from '../components/UI';
 import type { ConversationMemoryView, SessionHistoryPage } from '../../../../packages/shared/types';
@@ -43,6 +43,7 @@ function MemoryDialog({
     [error, setError] = useState(''),
     [source, setSource] = useState(''),
     [retry, setRetry] = useState(0);
+  const [editing,setEditing]=useState<number>(),[reason,setReason]=useState(''),[saving,setSaving]=useState(false);
   useEffect(() => {
     const abort = new AbortController();
     setError('');
@@ -83,6 +84,13 @@ function MemoryDialog({
             <article key={index}>
               <strong>{names[item.kind]}</strong>
               <p>{item.text}</p>
+              {item.disputedReason && <p role="status">待复核 · {item.disputedReason}</p>}
+              <button type="button" className="text-button" onClick={()=>{setEditing(index);setReason(item.disputedReason??'');}}>纠正此条</button>
+              {editing===index && <form onSubmit={e=>{e.preventDefault();setSaving(true);
+                void post(`/local/sessions/${sessionId}/context/${reference}/dispute`,{item:index,reason})
+                  .then(()=>{setEditing(undefined);setRetry(v=>v+1);}).catch(e=>setError(String(e.message))).finally(()=>setSaving(false));}}>
+                <label>哪一点不准确？<input value={reason} maxLength={240} required onChange={e=>setReason(e.target.value)}/></label>
+                <button disabled={saving||!reason.trim()}>标记待复核</button></form>}
               <div className="memory-source-buttons">
                 {item.sourceIds.map((id) => {
                   const original = value.sources.find((v) => v.id === id);

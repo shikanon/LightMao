@@ -570,6 +570,30 @@ export class SubagentMemoryService {
     return result;
   }
 
+  /** The immutable transcript already stores the full message array. Keep the
+   * old inline format for small logs; avoid a second large copy at each turn. */
+  saveLogMirror(c:SubagentMemoryCheckpoint,messages:unknown[]) {
+    const {ownerId,taskId:id}=c.binding;
+    if(c.transcript.bytes<32*1024){
+      this.store.put('subagent-transcript',ownerId,{id,messages});return;
+    }
+    // A resumed legacy checkpoint may preserve original JSON whitespace.
+    // Fall back to inline if the live SDK array is not byte-identical.
+    if(hash(JSON.stringify(messages))!==c.transcript.sha256){
+      this.store.put('subagent-transcript',ownerId,{id,messages});return;
+    }
+    this.store.put('subagent-transcript',ownerId,{id,format:'checkpoint-array-v1',ref:c.id});
+  }
+  readLogMirror(owner:string,id:string,binding:()=>SubagentMemoryBinding) {
+    const r=this.store.get<{id:string;format?:string;ref?:string;messages?:unknown[]}>('subagent-transcript',id,owner);
+    if(!r?.format)return r??{messages:[]};
+    const b=binding();
+    if(b.ownerId!==owner||b.taskId!==id||r.id!==b.taskId||r.format!=='checkpoint-array-v1'||!r.ref) fail('SUBAGENT_MEMORY_INTEGRITY','日志引用无效');
+    const c=this.checkpoint(b,r.ref),messages=JSON.parse(this.raw(b,c).toString('utf8'));
+    if(!Array.isArray(messages))fail('SUBAGENT_MEMORY_INTEGRITY','日志消息无效');
+    return {id:r.id,messages};
+  }
+
   async write(
     binding: SubagentMemoryBinding,
     input: SubagentMemoryWrite,

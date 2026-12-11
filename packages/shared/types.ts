@@ -389,6 +389,7 @@ export interface HistoryContextStats {
   summaryCalls: number;
 }
 export interface ConversationMemoryItem {
+  disputedReason?: string;
   kind: 'goal' | 'constraint' | 'decision' | 'reported' | 'pending';
   text: string;
   sourceIds: string[];

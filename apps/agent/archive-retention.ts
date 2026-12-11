@@ -1,0 +1,458 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+
+/**
+ * Retention / garbage collection for the local archive.
+ *
+ * The 8.9GB-scale local database is dominated by immutable `tool-payload`
+ * blobs (full tool outputs). Maintenance previously only offered manual
+ * stats/compact/pack with no deletion. This module adds a safety-first
+ * retention planner + executor:
+ *
+ *   - a hard minimum-age protection window so freshly created archives are
+ *     never swept (the failure mode that deleted brand-new knowledge in an
+ *     earlier auto-cleanup design);
+ *   - preview (dry run) before any destructive operation;
+ *   - bounded batches and a persisted report for every apply;
+ *   - per-owner opt-in automatic sweeps, defaulting to OFF;
+ *   - FTS index rows are removed by the records DELETE triggers.
+ *
+ * Memory notes / goals / experience records are never touched.
+ */
+
+export const RETENTION_CONFIG_KIND = 'archive-retention-config-v1';
+export const GC_REPORT_KIND = 'archive-gc-report-v1';
+const GC_STATE_KIND = 'archive-gc-state-v1';
+export const SYSTEM_OWNER = '__system__';
+
+export type RetentionConfig = {
+  id: string;
+  owner: string;
+  /** Master switch for the idle automatic sweep. Manual preview/apply work regardless. */
+  enabled: boolean;
+  /** Delete tool-payload blobs whose tool-detail is older than this many days. */
+  payloadDays: number;
+  /** Delete whole old session records (and their tool archives) after this many days. */
+  sessionDays: number;
+  /** Hard protection window: nothing younger than this is ever deleted. */
+  minAgeDays: number;
+  /** Whether old sessions themselves are removed (payload GC runs independently). */
+  purgeSessions: boolean;
+  /** Max rows deleted per apply call / idle tick. */
+  batchLimit: number;
+  updatedAt: string;
+};
+
+export const DEFAULT_RETENTION = Object.freeze({
+  enabled: false,
+  payloadDays: 120,
+  sessionDays: 365,
+  minAgeDays: 14,
+  purgeSessions: false,
+  batchLimit: 2000,
+});
+
+export const RETENTION_LIMITS = {
+  minDays: 1,
+  maxDays: 3650,
+  minMinAgeDays: 0,
+  maxBatch: 20000,
+  /** Automatic idle sweep cadence. */
+  autoIntervalMs: 6 * 60 * 60 * 1000,
+} as const;
+
+export function configIdForOwner(owner: string): string {
+  return 'default:' + owner;
+}
+
+export function normalizeRetentionConfig(
+  owner: string,
+  input?: Partial<RetentionConfig>,
+  now: Date = new Date(),
+): RetentionConfig {
+  const num = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    id: configIdForOwner(owner),
+    owner,
+    enabled: typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_RETENTION.enabled,
+    payloadDays: num(input?.payloadDays, DEFAULT_RETENTION.payloadDays, RETENTION_LIMITS.minDays, RETENTION_LIMITS.maxDays),
+    sessionDays: num(input?.sessionDays, DEFAULT_RETENTION.sessionDays, RETENTION_LIMITS.minDays, RETENTION_LIMITS.maxDays),
+    minAgeDays: num(input?.minAgeDays, DEFAULT_RETENTION.minAgeDays, RETENTION_LIMITS.minMinAgeDays, RETENTION_LIMITS.maxDays),
+    purgeSessions:
+      typeof input?.purgeSessions === 'boolean' ? input.purgeSessions : DEFAULT_RETENTION.purgeSessions,
+    batchLimit: num(input?.batchLimit, DEFAULT_RETENTION.batchLimit, 1, RETENTION_LIMITS.maxBatch),
+    updatedAt: now.toISOString(),
+  };
+}
+
+export function getRetentionConfig(db: DatabaseSync, owner: string): RetentionConfig {
+  const row = db
+    .prepare(`SELECT data FROM records WHERE kind=? AND id=? AND owner=?`)
+    .get(RETENTION_CONFIG_KIND, configIdForOwner(owner), owner) as { data: string } | undefined;
+  if (!row) return normalizeRetentionConfig(owner);
+  try {
+    return normalizeRetentionConfig(owner, JSON.parse(row.data));
+  } catch {
+    return normalizeRetentionConfig(owner);
+  }
+}
+
+export function putRetentionConfig(db: DatabaseSync, cfg: RetentionConfig): RetentionConfig {
+  db.prepare(
+    `INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
+     ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE records.owner=excluded.owner`,
+  ).run(RETENTION_CONFIG_KIND, cfg.id, cfg.owner, JSON.stringify(cfg));
+  return cfg;
+}
+
+export function listRetentionConfigs(db: DatabaseSync): RetentionConfig[] {
+  const rows = db.prepare(`SELECT owner,data FROM records WHERE kind=?`).all(RETENTION_CONFIG_KIND) as {
+    owner: string; data: string;
+  }[];
+  return rows
+    .map((r) => {
+      try {
+        return normalizeRetentionConfig(r.owner, JSON.parse(r.data));
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((c): c is RetentionConfig => !!c);
+}
+
+function isoCutoff(days: number, minAgeDays: number, nowMs: number): string {
+  const effectiveDays = Math.max(days, minAgeDays);
+  return new Date(nowMs - effectiveDays * 86_400_000).toISOString();
+}
+
+/**
+ * A payload is protected when its owning session is explicitly pinned or still
+ * active. Pinning is a user intent to keep the conversation (and its archives);
+ * an active run must never have its tool output swept underneath it. Payloads
+ * whose session record no longer exists (or never existed) remain eligible.
+ */
+const PROTECTED_SESSION_NOT_EXISTS = `
+  AND NOT EXISTS (
+    SELECT 1 FROM records s
+    WHERE s.kind='session' AND s.owner=p.owner
+      AND s.id = json_extract(d.data,'$.sessionId')
+      AND (
+        COALESCE(json_extract(s.data,'$.pinned'),0)=1
+        OR COALESCE(json_extract(s.data,'$.status'),'idle') IN ('running','queued')
+        OR json_extract(s.data,'$.activeRunId') IS NOT NULL
+      )
+  )`;
+
+const OLD_SESSION = `
+  COALESCE(json_extract(s.data,'$.updatedAt'), json_extract(s.data,'$.createdAt')) < ?
+  AND COALESCE(json_extract(s.data,'$.pinned'),0)=0
+  AND COALESCE(json_extract(s.data,'$.status'),'idle') NOT IN ('running','queued')
+  AND json_extract(s.data,'$.activeRunId') IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM records d
+    WHERE d.kind='tool-detail' AND d.owner=s.owner AND json_extract(d.data,'$.sessionId')=s.id
+      AND (json_extract(d.data,'$.at') IS NULL OR json_extract(d.data,'$.at') >= ?)
+  )`;
+
+export type RetentionPlan = {
+  at: string;
+  owner: string;
+  config: RetentionConfig;
+  cutoff: { payload: string; session: string };
+  payload: { candidates: number; bytes: number };
+  sessions: {
+    candidates: number;
+    bytes: number;
+    toolDetails: number;
+    toolPayloads: number;
+    payloadBytes: number;
+  };
+  totals: { candidates: number; bytes: number };
+};
+
+/** Read-only dry run. Nothing is deleted. */
+export function planRetention(
+  db: DatabaseSync,
+  owner: string,
+  cfg: RetentionConfig = getRetentionConfig(db, owner),
+  nowMs: number = Date.now(),
+): RetentionPlan {
+  const payloadCutoff = isoCutoff(cfg.payloadDays, cfg.minAgeDays, nowMs);
+  const sessionCutoff = isoCutoff(cfg.sessionDays, cfg.minAgeDays, nowMs);
+  const archiveProtectionCutoff = isoCutoff(0, cfg.minAgeDays, nowMs);
+
+  const payloadRow = db
+    .prepare(
+      `SELECT count(*) AS n, COALESCE(sum(octet_length(p.data)),0) AS bytes
+       FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
+       WHERE p.kind='tool-payload' AND p.owner=?
+         AND json_extract(d.data,'$.at') IS NOT NULL
+         AND json_extract(d.data,'$.at') < ?
+         ${PROTECTED_SESSION_NOT_EXISTS}`,
+    )
+    .get(owner, payloadCutoff) as { n: number; bytes: number };
+
+  const sessionAgg = cfg.purgeSessions ? db
+    .prepare(
+      `SELECT count(*) AS n, COALESCE(sum(length(s.data)),0) AS bytes
+       FROM records s
+       WHERE s.kind='session' AND s.owner=?
+         AND ${OLD_SESSION}`,
+    )
+    .get(owner, sessionCutoff, archiveProtectionCutoff) as { n: number; bytes: number } : undefined;
+
+  // Tool archives belonging to those sessions (for accurate space preview).
+  const sessionArchive = cfg.purgeSessions ? db
+    .prepare(
+      `WITH old_sessions AS (
+         SELECT id FROM records s
+         WHERE s.kind='session' AND s.owner=?
+           AND ${OLD_SESSION}
+       )
+       SELECT count(DISTINCT d.id) AS details,
+              count(DISTINCT p.id) AS payloads,
+              COALESCE(sum(octet_length(p.data)),0) AS payloadBytes,
+              COALESCE(sum(CASE WHEN json_extract(d.data,'$.at') >= ? THEN octet_length(p.data) END),0) AS additionalPayloadBytes
+       FROM old_sessions os
+       LEFT JOIN records d ON d.kind='tool-detail' AND d.owner=? AND json_extract(d.data,'$.sessionId')=os.id
+       LEFT JOIN records p ON p.kind='tool-payload' AND p.owner=d.owner AND p.id=d.id`,
+    )
+    .get(owner, sessionCutoff, archiveProtectionCutoff, payloadCutoff, owner) as
+      { details: number; payloads: number; payloadBytes: number; additionalPayloadBytes: number } : undefined;
+
+  const payloadCandidates = Number(payloadRow.n ?? 0);
+  const sessionCandidates = sessionAgg?.n ?? 0;
+  const payloadBytes = Number(payloadRow.bytes ?? 0);
+  const sessionBytes = sessionAgg?.bytes ?? 0;
+  const archiveBytes = sessionArchive?.payloadBytes ?? 0;
+
+  return {
+    at: new Date(nowMs).toISOString(),
+    owner,
+    config: cfg,
+    cutoff: { payload: payloadCutoff, session: sessionCutoff },
+    payload: { candidates: payloadCandidates, bytes: payloadBytes },
+    sessions: {
+      candidates: sessionCandidates,
+      bytes: sessionBytes,
+      toolDetails: sessionArchive?.details ?? 0,
+      toolPayloads: sessionArchive?.payloads ?? 0,
+      payloadBytes: archiveBytes,
+    },
+    totals: {
+      candidates: payloadCandidates + sessionCandidates,
+      bytes: payloadBytes + sessionBytes + (sessionArchive?.additionalPayloadBytes ?? 0),
+    },
+  };
+}
+
+export type GcReport = {
+  id: string;
+  owner: string;
+  at: string;
+  mode: 'apply';
+  cutoff: { payload: string; session: string };
+  deletedPayloads: number;
+  freedPayloadBytes: number;
+  deletedSessions: number;
+  deletedSessionBytes: number;
+  deletedToolDetails: number;
+  deletedSessionPayloads: number;
+  freedSessionPayloadBytes: number;
+  remainingPayloadCandidates: number;
+  batches: number;
+};
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/**
+ * Delete expired archives in bounded batches. Re-checks the age predicate at
+ * delete time so a record created after the plan can never be removed.
+ */
+export function applyRetention(
+  db: DatabaseSync,
+  owner: string,
+  cfg: RetentionConfig = getRetentionConfig(db, owner),
+  opts: { nowMs?: number; signal?: AbortSignal; maxRows?: number } = {},
+): GcReport {
+  const nowMs = opts.nowMs ?? Date.now();
+  const payloadCutoff = isoCutoff(cfg.payloadDays, cfg.minAgeDays, nowMs);
+  const sessionCutoff = isoCutoff(cfg.sessionDays, cfg.minAgeDays, nowMs);
+  const archiveProtectionCutoff = isoCutoff(0, cfg.minAgeDays, nowMs);
+  const maxRows = Math.min(opts.maxRows ?? cfg.batchLimit, RETENTION_LIMITS.maxBatch);
+
+  const report: GcReport = {
+    id: randomUUID(),
+    owner,
+    at: new Date(nowMs).toISOString(),
+    mode: 'apply',
+    cutoff: { payload: payloadCutoff, session: sessionCutoff },
+    deletedPayloads: 0,
+    freedPayloadBytes: 0,
+    deletedSessions: 0,
+    deletedSessionBytes: 0,
+    deletedToolDetails: 0,
+    deletedSessionPayloads: 0,
+    freedSessionPayloadBytes: 0,
+    remainingPayloadCandidates: 0,
+    batches: 0,
+  };
+
+  // ---- 1) Expired standalone tool-payload blobs -------------------------
+  const selectPayloadIds = db.prepare(
+    `SELECT p.rowid AS rid, octet_length(p.data) AS bytes
+     FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
+     WHERE p.kind='tool-payload' AND p.owner=?
+       AND json_extract(d.data,'$.at') IS NOT NULL
+       AND json_extract(d.data,'$.at') < ?
+       ${PROTECTED_SESSION_NOT_EXISTS}
+     ORDER BY p.rowid LIMIT ?`,
+  );
+  const deletePayload = db.prepare(`DELETE FROM records WHERE kind='tool-payload' AND rowid=? AND owner=?`);
+  let guard = 0;
+  while (report.deletedPayloads < maxRows && guard++ < 1000) {
+    opts.signal?.throwIfAborted();
+    let rows: { rid: number; bytes: number }[];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      rows = selectPayloadIds.all(owner, payloadCutoff, Math.min(500, maxRows - report.deletedPayloads)) as typeof rows;
+      for (const r of rows) {
+        deletePayload.run(r.rid, owner);
+        report.deletedPayloads++;
+        report.freedPayloadBytes += r.bytes;
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    if (!rows.length) break;
+    report.batches++;
+    if (rows.length < 500) break;
+  }
+
+  // ---- 2) Optional whole old-session cascade ----------------------------
+  if (cfg.purgeSessions) {
+    const selectSessions = db.prepare(
+      `SELECT rowid AS rid, id, length(data) AS bytes FROM records s
+       WHERE s.kind='session' AND s.owner=?
+         AND ${OLD_SESSION}
+       ORDER BY rowid LIMIT ?`,
+    );
+    const detailIds = db.prepare(
+      `SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.sessionId')=?`,
+    );
+    const payloadByDetail = db.prepare(
+      `SELECT rowid AS rid, octet_length(data) AS bytes FROM records WHERE kind='tool-payload' AND owner=? AND id=?`,
+    );
+    const deleteByRowid = db.prepare(`DELETE FROM records WHERE kind=? AND rowid=? AND owner=?`);
+    let sessionGuard = 0;
+    while (report.deletedSessions < maxRows && sessionGuard++ < 1000) {
+      opts.signal?.throwIfAborted();
+      let sessions: { rid: number; id: string; bytes: number }[];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        sessions = selectSessions.all(
+          owner, sessionCutoff, archiveProtectionCutoff, Math.min(200, maxRows - report.deletedSessions),
+        ) as typeof sessions;
+        for (const s of sessions) {
+          const details = detailIds.all(owner, s.id) as { id: string }[];
+          for (const d of details) {
+            const payloads = payloadByDetail.all(owner, d.id) as { rid: number; bytes: number }[];
+            for (const p of payloads) {
+              deleteByRowid.run('tool-payload', p.rid, owner);
+              report.deletedSessionPayloads++;
+              report.freedSessionPayloadBytes += p.bytes;
+            }
+            const dr = db.prepare(
+              `SELECT rowid AS rid FROM records WHERE kind='tool-detail' AND id=? AND owner=?`,
+            ).get(d.id, owner) as { rid: number } | undefined;
+            if (dr) {
+              deleteByRowid.run('tool-detail', dr.rid, owner);
+              report.deletedToolDetails++;
+            }
+          }
+          deleteByRowid.run('session', s.rid, owner);
+          report.deletedSessions++;
+          report.deletedSessionBytes += s.bytes;
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      if (!sessions.length) break;
+      report.batches++;
+      if (sessions.length < 200) break;
+    }
+  }
+
+  report.remainingPayloadCandidates = Number(
+    db
+      .prepare(
+        `SELECT count(*) AS n FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
+         WHERE p.kind='tool-payload' AND p.owner=? AND json_extract(d.data,'$.at') < ?
+         ${PROTECTED_SESSION_NOT_EXISTS}`,
+      )
+      .get(owner, payloadCutoff)?.n ?? 0,
+  );
+
+  db.prepare(
+    `INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
+     ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE records.owner=excluded.owner`,
+  ).run(GC_REPORT_KIND, report.id, owner, JSON.stringify(report));
+  return report;
+}
+
+export function listGcReports(db: DatabaseSync, owner: string, limit = 20): GcReport[] {
+  const rows = db
+    .prepare(`SELECT data FROM records WHERE kind=? AND owner=? ORDER BY rowid DESC LIMIT ?`)
+    .all(GC_REPORT_KIND, owner, limit) as { data: string }[];
+  return rows.map((r) => JSON.parse(r.data) as GcReport);
+}
+
+/** Idle-throttled automatic sweep across owners that opted in. */
+export function runRetentionSweep(
+  db: DatabaseSync,
+  opts: { nowMs?: number; force?: boolean; signal?: AbortSignal } = {},
+): { ran: boolean; reports: GcReport[]; skipped: number } {
+  const nowMs = opts.nowMs ?? Date.now();
+  const stateRow = db
+    .prepare(`SELECT data FROM records WHERE kind=? AND id='sweep'`)
+    .get(GC_STATE_KIND) as { data: string } | undefined;
+  let lastAt = 0;
+  try {
+    lastAt = stateRow ? Number(JSON.parse(stateRow.data).lastAt) || 0 : 0;
+  } catch {
+    lastAt = 0;
+  }
+  if (!opts.force && nowMs - lastAt < RETENTION_LIMITS.autoIntervalMs)
+    return { ran: false, reports: [], skipped: 0 };
+
+  const configs = listRetentionConfigs(db).filter((c) => c.enabled);
+  const reports: GcReport[] = [];
+  let skipped = 0;
+  for (const cfg of configs) {
+    opts.signal?.throwIfAborted();
+    try {
+      reports.push(applyRetention(db, cfg.owner, cfg, { nowMs }));
+    } catch {
+      skipped++;
+    }
+  }
+  db.prepare(
+    `INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
+     ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data`,
+  ).run(GC_STATE_KIND, 'sweep', SYSTEM_OWNER, JSON.stringify({ lastAt: nowMs, reports: reports.length }));
+  return { ran: true, reports, skipped };
+}
+
+/** Keep chunk referenced for future batched statement helpers. */
+export const retentionChunks = chunk;

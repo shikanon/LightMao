@@ -209,6 +209,22 @@ async function fixture() {
     } else {
       const lastUser = body.messages.findLastIndex((m) => m.role === 'user');
       const prompt = text(body.messages[lastUser]);
+      if(prompt.startsWith('WRITE_PROJECT_NOTE ') && !body.messages.slice(lastUser+1).some(m=>m.role==='tool')){
+        const notePath='memory/decisions/engine-migration.md';
+        const noteContent=[
+          '---',
+          'title: Engine migration fixture',
+          'category: decisions',
+          'status: draft',
+          '---',
+          '',
+          'Recheck the version on migration.',
+          '',
+        ].join('\n');
+        res.write(frame({role:'assistant',tool_calls:[{index:0,id:'note-observation',type:'function',
+          function:{name:'write_file',arguments:JSON.stringify({path:notePath,content:noteContent})}}]}));
+        res.write(frame({},'tool_calls'));res.end('data: [DONE]\n\n');return;
+      }
       if (
         prompt.includes('RECALL_HISTORY') &&
         !body.messages.slice(lastUser + 1).some((m) => m.role === 'tool')
@@ -390,6 +406,33 @@ async function fixture() {
     },
   };
 }
+
+test('Main writes a sourced draft; review controls the next real session request, and summary disputes do not rewrite archives',async()=>{
+  const f=await fixture();
+  try{
+    const s=await f.create();await f.send(s.id,'PINNED ENGINE 441');
+    const msg=f.local.store.get<Session>('session',s.id,f.owner)!.messages.find(m=>m.text==='PINNED ENGINE 441')!;
+    const noted=await f.send(s.id,'WRITE_PROJECT_NOTE '+msg.id);
+    assert.equal(noted.status,'completed',noted.error);
+    const base=`/local/projects/${s.projectId}/memory`, [n]=await f.good(base);
+    assert.equal(n.status,'candidate');await f.good(`${base}/${n.id}/review`,{status:'approved',revision:n.revision,reason:'verified source'});
+    const fresh=await f.create();assert.equal((await f.send(fresh.id,'inspect current project')).status,'completed');
+    assert.ok(f.requests.at(-1)!.messages.some(m=>text(m).includes('Engine migration fixture')));
+    assert.ok(!f.requests.at(-1)!.messages.some(m=>text(m).includes('PINNED ENGINE 441')));
+    await f.good(`${base}/${n.id}/review`,{status:'retired',revision:n.revision+1,reason:'obsolete'});
+    const next=await f.create();await f.send(next.id,'inspect current project');
+    assert.ok(!f.requests.at(-1)!.messages.some(m=>text(m).includes('Engine migration fixture')));
+    await f.budget(32768);const long=await f.create();seedConversation(f.local.store,f.owner,long.id,8,1800,f.marker);
+    const r=await f.send(long.id,'check original history');assert.ok(r.historyContext?.summaryRef,r.error);
+    const ref=r.historyContext.summaryRef, archive=digest(f.local.store.get('conversation-memory',ref,f.owner));
+    const path=`/local/sessions/${long.id}/context/${ref}`;
+    await f.good(path+'/dispute',{item:0,reason:'COUNTEREXAMPLE_472'});
+    assert.equal((await f.good(path)).items[0].disputedReason,'COUNTEREXAMPLE_472');
+    await f.send(long.id,'continue reviewing the result');
+    assert.ok(f.requests.at(-1)!.messages.some(m=>text(m).includes('COUNTEREXAMPLE_472')));
+    assert.equal(digest(f.local.store.get('conversation-memory',ref,f.owner)),archive);
+  }finally{await f.close();}
+});
 
 test('actual Pi summarizes long conversation separately, preserves raw checkpoints, scopes recall and reuses memory after restart and fork', async () => {
   const f = await fixture();

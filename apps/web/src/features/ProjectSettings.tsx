@@ -9,10 +9,12 @@ import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import type { Project } from '../../../../packages/shared/types';
 import { ProjectCapabilityControls } from './ProjectCapabilities';
 import './project-settings.css';
+import { ProjectMemory } from './ProjectMemory';
 
 const tabs = [
   { id: 'general', label: '基本信息', icon: Folder },
   { id: 'capabilities', label: '技能与工具', icon: SlidersHorizontal },
+  { id: 'memory', label: '项目经验' },
 ] as const;
 type ProjectSettingsTab = (typeof tabs)[number]['id'];
 
@@ -151,6 +153,8 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                   </button>
                 </footer>
               </form>
+            ) : id==='memory' ? (
+              tab==='memory' && !disconnected && <ProjectMemory key={project.id} projectId={project.id} writable={!archived && project.access==='write'}/>
             ) : (
               openedCapabilities && (
                 <>

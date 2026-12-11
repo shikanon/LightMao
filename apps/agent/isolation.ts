@@ -338,6 +338,7 @@ export class IsolatedExecutor {
       const profile =
         words[boundary + 2] +
         (policy.graphics ? nativeGraphicsSandboxProfile : '') +
+        `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
         '\n(deny process-fork)\n' +
         `(deny process-exec (require-not (literal ${JSON.stringify(command)})))\n` +
         `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`;

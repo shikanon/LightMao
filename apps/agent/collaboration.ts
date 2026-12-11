@@ -2749,7 +2749,7 @@ export class CollaborationService {
           revision: checkpoint.revision, checkpointId: checkpoint.id,
           sourceSha256: initial.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
         } });
-        this.options.store.put('subagent-transcript', owner, { id, messages: lastMessages });
+        this.memories.saveLogMirror(checkpoint,lastMessages);
       });
       memoryState = startingState;
       await assertLive();
@@ -2821,7 +2821,7 @@ export class CollaborationService {
                   sourceSha256: actual.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
                 },
               });
-              this.options.store.put('subagent-transcript', owner, { id, messages: nextMessages });
+              this.memories.saveLogMirror(checkpoint,nextMessages);
             },
           );
           memoryState = nextState;
@@ -3817,7 +3817,7 @@ export class CollaborationService {
     }
   }
   transcript(owner: string, project: string, id: string, offset = 0, detailRef?: string, limit = 4000) {
-    this.get(owner, project, id);
+    const task=this.get(owner, project, id);
     if (!Number.isInteger(limit) || limit < 1 || limit > 4000)
       fail('子任务记录每页长度必须为1至4000的整数');
     let text: string;
@@ -3852,7 +3852,7 @@ export class CollaborationService {
       text = payload!.text;
     } else {
       text = JSON.stringify(
-        this.options.store.get('subagent-transcript', id, owner) || { messages: [] },
+        this.memories.readLogMirror(owner,id,()=>bindSubagentMemory(owner,task,{actorId:task.agentId})),
         null,
         2,
       );

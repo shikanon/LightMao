@@ -166,7 +166,7 @@ export function buildToolOutputTooLargeText(input: {
     `完整原始输出已归档，ref=${ref}；可用 read_tool_result({ ref: "${ref}", offset: 0, limit: 4000 }) 分页回读，不会重新执行该工具。`,
     `请不要用相同参数重复调用。按以下任一方式取数：`,
     `1) ${toolSpecificRemediation(name)}`,
-    `2) 用 read_tool_result 按 ref 分页读取归档原文；`,
+    `2) 用 search_tool_result({ref,query}) 定位匹配，再用 read_tool_result 按返回的 view 和 offset 回读；`,
     `3) 让该工具把完整结果先写入项目内文件，再用 read_file 跟随 nextOffset 逐页读取。`,
   ].join('\n');
 }

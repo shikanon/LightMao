@@ -3,6 +3,7 @@ import {
   readProjectFile,
   maxPagedProjectTextBytes,
   writeProjectFile,
+  deleteProjectFile,
   importProjectAsset,
   editProjectFile,
   editProjectFileBatch,
@@ -158,6 +159,8 @@ async function main() {
         args.newText!,
         args.expectedSha256,
       );
+    else if (operation === 'delete_file')
+      value = await deleteProjectFile(root, args.path!, undefined, args.expectedSha256);
     else if (operation === 'import_asset')
       value = await importProjectAsset(
         root,
