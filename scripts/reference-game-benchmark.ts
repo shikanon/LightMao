@@ -2,37 +2,46 @@ import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AgentGoal, Run } from '../packages/shared/types.ts';
+import { gameProductionTeamForEngine, type GameProductionTeamId } from '../packages/shared/expert-teams.ts';
 
 export const benchmarkRoot = fileURLToPath(new URL('../', import.meta.url));
 export const referenceGamePrompt =
   '请根据所附游戏录屏，完整复刻为可以直接游玩的浏览器游戏，并通过实际操作和录屏对照持续修正玩法、画面、动画与声音。';
 export type ReferenceGameEngine = 'Web' | 'Three.js' | 'Godot';
+export function referenceGameTeam(engine: ReferenceGameEngine) {
+  const team = gameProductionTeamForEngine(engine);
+  if (!team) throw Error(`No game production team for ${engine}`);
+  return team.id;
+}
 export function referenceGamePromptForEngine(engine: ReferenceGameEngine = 'Web') {
   return engine === 'Web' ? referenceGamePrompt :
     '请根据所附游戏录屏，完整复刻为可以直接游玩的' +
     (engine === 'Three.js' ? 'Three.js 3D浏览器游戏' : 'Godot游戏') +
     '，并通过实际操作和录屏对照持续修正玩法、画面、动画与声音。';
 }
-/** Same unselected input as the ordinary composer. Native admission owns the
- * lifecycle and defaults; external benchmark limits never select a Goal. */
+/** Ordinary composer input follows the project's expert team. Native admission
+ * owns lifecycle and defaults; external benchmark limits never select a Goal. */
 export function referenceGameRunPayload(referenceId: string, engine: ReferenceGameEngine = 'Web') {
   return { prompt: referenceGamePromptForEngine(engine), mode: 'ark' as const, referenceIds: [referenceId] };
 }
 /** Typed native facts, including the actual objective field. Preserve an
  * invalid admission snapshot without mistaking evaluator settings for it. */
 export function referenceGameInitialAdmission(
-  run: Pick<Run, 'id' | 'workMode' | 'goalId' | 'prompt' | 'referenceIds'>,
+  run: Pick<Run, 'id' | 'workMode' | 'goalId' | 'prompt' | 'referenceIds' | 'expertTeamId'>,
   goal: Pick<AgentGoal,
     'id' | 'objective' | 'contractHash' | 'evidencePolicy' | 'visualMinScore' |
     'maxRounds' | 'maxMinutes' | 'mediaBudget'> | undefined,
   payload: ReturnType<typeof referenceGameRunPayload>,
+  expectedTeamId: GameProductionTeamId,
 ) {
   return {
     valid: run.workMode === 'goal' && !!goal && run.goalId === goal.id &&
+      run.expertTeamId === expectedTeamId &&
       goal.objective === payload.prompt && run.prompt === payload.prompt &&
       JSON.stringify(run.referenceIds) === JSON.stringify(payload.referenceIds) &&
       goal.evidencePolicy === 'playtest' && goal.visualMinScore === 90,
     runId: run.id, runWorkMode: run.workMode,
+    expertTeamId: run.expertTeamId, expectedTeamId,
     runPrompt: run.prompt, runReferenceIds: run.referenceIds?.slice(),
     goalId: goal?.id, objective: goal?.objective, contractHash: goal?.contractHash,
     evidencePolicy: goal?.evidencePolicy, visualMinScore: goal?.visualMinScore,

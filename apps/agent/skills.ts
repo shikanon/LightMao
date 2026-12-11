@@ -15,6 +15,8 @@ import { join, basename, resolve, relative, isAbsolute, sep } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
+import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
+import { skillScope } from '../../packages/shared/expert-teams.ts';
 import type { Skill, SkillImportPreview, SkillResource } from '../../packages/shared/types.ts';
 import {
   digest,
@@ -67,6 +69,7 @@ export const importSkillSchema = z
     name: z.string().trim().min(1).max(80).optional(),
     category: z.string().trim().min(1).max(30).default('自定义'),
     enabled: z.boolean().default(true),
+    scope: capabilityScopeSchema.optional(),
   })
   .strict();
 export const patchLocalSkillSchema = z
@@ -76,6 +79,7 @@ export const patchLocalSkillSchema = z
     content: z.string().min(1).max(SKILL_LIMITS.instructionChars).optional(),
     enabled: z.boolean().optional(),
     revision: z.number().int().min(0).optional(),
+    scope: capabilityScopeSchema.optional(),
   })
   .strict();
 export class LocalSkills {
@@ -323,11 +327,15 @@ export class LocalSkills {
       for (const file of stage.manifest) await this.bytes(owner, file);
       const file = stage.manifest.find((f) => f.path === 'SKILL.md')!;
       const parsed = parseSkill((await this.bytes(owner, file)).toString('utf8'));
+      if (input.scope?.kind === 'project') this.projects.get(input.scope.projectId, owner);
+      const scope = input.scope ?? previous?.scope;
+      const effectiveScope = skillScope({ id: previous?.id ?? '', slug: parsed.name, origin: 'local', scope });
       const duplicate =
         !previous &&
         this.store
           .list<LocalSkill>('local-skill', owner)
-          .find((s) => s.bundleHash === stage.bundleHash);
+          .find((s) => s.bundleHash === stage.bundleHash &&
+            JSON.stringify(skillScope(s)) === JSON.stringify(effectiveScope));
       if (duplicate) {
         this.store.put('skill-stage', owner, { ...stage, importedId: duplicate.id });
         return { skill: duplicate, duplicate: true };
@@ -338,6 +346,7 @@ export class LocalSkills {
         name: input.name || previous?.name || parsed.name,
         description: parsed.description,
         slug: parsed.name,
+        scope,
         content: parsed.content,
         category: input.category,
         enabled: input.enabled,
@@ -351,7 +360,7 @@ export class LocalSkills {
         totalBytes: stage.totalBytes,
       };
       skill.sha256 = digest(
-        JSON.stringify([skill.name, skill.description, skill.category, skill.bundleHash]),
+        JSON.stringify([skill.name, skill.description, skill.category, skill.bundleHash, ...(skill.scope ? [skill.scope] : [])]),
       );
       this.store.db.exec('BEGIN IMMEDIATE');
       try {
@@ -371,6 +380,7 @@ export class LocalSkills {
       if (input.revision !== undefined && input.revision !== (current.revision || 0))
         fail(409, '技能已被修改，请重新打开编辑', 'SKILL_CHANGED');
       const { revision: _, ...change } = input;
+      if (input.scope?.kind === 'project') this.projects.get(input.scope.projectId, owner);
       let next = {
         ...current,
         ...change,
@@ -398,7 +408,7 @@ export class LocalSkills {
         };
       }
       next.sha256 = digest(
-        JSON.stringify([next.name, next.description, next.category, next.bundleHash]),
+        JSON.stringify([next.name, next.description, next.category, next.bundleHash, ...(next.scope ? [next.scope] : [])]),
       );
       return this.store.put('local-skill', owner, next);
     });

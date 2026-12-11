@@ -30,6 +30,11 @@ import {
 
 export const maxProjectTextBytes = 128_000;
 export const maxPagedProjectTextBytes = 512 * 1024;
+/** Bare read_file delivers an exact first page instead of a full blob that the
+ * context projector would otherwise lossily excerpt. This matches the largest
+ * certified page (TOOL_CONTEXT_LIMITS.page) and keeps the whole envelope inside
+ * the exact-page projection allowance. */
+export const defaultReadFilePageChars = 4000;
 const queues = new Map<string, Promise<unknown>>();
 const denied = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 403, code: 'PROJECT_PATH_FORBIDDEN' });
@@ -263,6 +268,49 @@ export async function writeProjectFile(
     if (queues.get(canonical) === work) queues.delete(canonical);
   }
 }
+
+/**
+ * Delete a single regular project file. Directories and symlinks are never
+ * removed, so this cannot recursively wipe a tree. Runs on the same per-root
+ * write queue as write_file to avoid racing concurrent edits.
+ */
+export async function deleteProjectFile(
+  root: string,
+  path: string,
+  signal?: AbortSignal,
+  expectedSha256?: string,
+) {
+  const canonical = realpathSync(root);
+  const previous = queues.get(canonical) || Promise.resolve();
+  const work = previous
+    .catch(() => {})
+    .then(async () => {
+      signal?.throwIfAborted();
+      const destination = await projectPath(canonical, path);
+      const stat = await lstat(destination);
+      if (stat.isSymbolicLink()) denied('不允许删除符号链接');
+      if (!stat.isFile())
+        throw Object.assign(new Error('delete_file 仅删除普通文件；目录请在宿主/终端处理'), {
+          statusCode: 400,
+          code: 'PROJECT_DELETE_NOT_FILE',
+        });
+      if (expectedSha256) {
+        const actual = await projectFileDigest(canonical, path);
+        if (actual.sha256 !== expectedSha256)
+          throw Object.assign(new Error('文件版本已变化，删除未执行；请回读后重试'), { statusCode: 409 });
+      }
+      signal?.throwIfAborted();
+      await unlink(destination);
+      recordWorkerFileMutation(canonical, path);
+      return { path, deleted: true };
+    });
+  queues.set(canonical, work);
+  try {
+    return await work;
+  } finally {
+    if (queues.get(canonical) === work) queues.delete(canonical);
+  }
+}
 const result = (data: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
   details: {},
@@ -375,7 +423,7 @@ export function createProjectTools(
     try {
       const value = await executor.file(
         root,
-        ['write_file', 'edit_file'].includes(operation),
+        ['write_file', 'edit_file', 'delete_file'].includes(operation),
         operation,
         args,
         signal,
@@ -567,7 +615,7 @@ export function createProjectTools(
       name: 'read_file',
       label: '读取项目文件',
       description:
-        'Original source<=512KiB: line/offset, limit<=4000 chars, follow nextOffset. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Never rewrite excerpts.',
+        'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.',
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -581,12 +629,16 @@ export function createProjectTools(
         if (args.valueOffset !== undefined && args.jsonPointer === undefined)
           return { ...result({ error: 'valueOffset只能与jsonPointer一同使用', code: 'PROJECT_JSON_PAGE_INVALID' }),
             details: { failed: true, outcome: 'failed' } };
+        if (args.jsonPointer !== undefined)
+          return execute('read_file_json', args, signal);
+        if (args.offset !== undefined || args.limit !== undefined || args.line !== undefined)
+          return execute('read_file_page', args, signal);
+        // No paging arguments: host selects the exact first-page size. Do not
+        // mutate `args` (the archived/model arguments stay bare); the executor
+        // only receives an internal page limit.
         return execute(
-          args.jsonPointer !== undefined ? 'read_file_json'
-            : args.offset !== undefined || args.limit !== undefined || args.line !== undefined
-            ? 'read_file_page'
-            : 'read_file',
-          args,
+          'read_file_page',
+          { ...args, limit: defaultReadFilePageChars },
           signal,
         );
       },
@@ -663,6 +715,21 @@ export function createProjectTools(
         ],
       }),
       execute: async (_, p, signal) => execute('edit_file', p as Record<string, unknown>, signal),
+    },
+    {
+      name: 'delete_file',
+      label: '删除项目文件',
+      description:
+        'Delete one ordinary project text/asset file inside the project directory (no directories, no symlinks, no path escape). Use to remove a file you no longer need, clean up failed scratch/helper files, or retire an old entry during a rename/module split. Sub-agents may only delete paths inside their assigned writePaths; the deletion is sealed as a net Delete diff and the host re-checks the pre-image hash before applying to the main project. Optionally pass expectedSha256 from the current read to avoid deleting a changed file. For memory notes the host reconciles the deletion: approved notes become a recoverable missing/audit event. Prefer moving content to an archive over irreversible deletion when unsure.',
+      parameters: Type.Object({
+        path: Type.String({ minLength: 1 }),
+        expectedSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+      }, { additionalProperties: false }),
+      executionMode: 'sequential',
+      execute: async (_, p, signal) => {
+        assertExecutableArguments(p);
+        return execute('delete_file', p as Record<string, unknown>, signal);
+      },
     },
     {
       name: 'inspect_project',

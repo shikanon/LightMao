@@ -4,12 +4,20 @@ import { homedir } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Store } from '../../packages/shared/store.ts';
 import { now, type Project, type ProjectDirectoryGrant } from '../../packages/shared/types.ts';
+import type {
+  ProjectCapabilityKind, ProjectCapabilityPauses,
+} from '../../packages/shared/expert-teams.ts';
+import { expertTeamMatchesEngine } from '../../packages/shared/expert-teams.ts';
 import { projectPath } from './sandbox.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 
 const fail = (statusCode: number, message: string, code: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
+function assertTeamEngine(team: Project['expertTeamId'], engine: string) {
+  if (!expertTeamMatchesEngine(team, engine))
+    fail(400, '所选游戏制作专家团与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
+}
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const contains = (parent: string, child: string) => {
   const path = relative(parent, child);
@@ -38,6 +46,33 @@ export class ProjectService {
       .filter((p) => !p.internalTaskId)
       .map((p) => this.get(p.id, userId));
   }
+  capabilityPauses(userId: string, id: string): ProjectCapabilityPauses {
+    return this.store.get<{ pauses: ProjectCapabilityPauses }>(
+      'project-capability-pauses', id, userId,
+    )?.pauses ?? {};
+  }
+  setCapabilityPause(
+    userId: string,
+    id: string,
+    kind: ProjectCapabilityKind,
+    capabilityId: string,
+    paused: boolean,
+  ): ProjectCapabilityPauses {
+    const project = this.get(id, userId);
+    if (project.status === 'archived' || project.access === 'revoked')
+      return fail(409, '请先恢复项目，再配置技能与工具', 'PROJECT_UNAVAILABLE');
+    const pauses = this.capabilityPauses(userId, id);
+    const ids = new Set(pauses[kind]);
+    if (paused) ids.add(capabilityId);
+    else ids.delete(capabilityId);
+    if (ids.size > 500) return fail(400, '此项目停用的能力已达上限', 'PROJECT_CAPABILITY_LIMIT');
+    if (ids.size) pauses[kind] = [...ids];
+    else delete pauses[kind];
+    if (Object.keys(pauses).length)
+      this.store.put('project-capability-pauses', userId, { id, pauses });
+    else this.store.remove('project-capability-pauses', id, userId);
+    return pauses;
+  }
   async identity(root: string) {
     const canonical = await realpath(root);
     const stat = await lstat(canonical, { bigint: true });
@@ -46,12 +81,13 @@ export class ProjectService {
   }
   async create(
     userId: string,
-    input: { name: string; description: string; engine: string },
+    input: { name: string; description: string; engine: string; expertTeamId?: Project['expertTeamId'] },
     seed?: {
       restoredFrom: NonNullable<Project['restoredFrom']>;
       copy: (root: string) => Promise<void>;
     },
   ) {
+    assertTeamEngine(input.expertTeamId, input.engine);
     const id = randomUUID(),
       root = resolve(this.dataDir, 'workspaces', userId, id);
     await mkdir(dirname(root), { recursive: true, mode: 0o700 });
@@ -61,7 +97,9 @@ export class ProjectService {
       else
         await writeFile(
           join(root, 'README.md'),
-          `# ${input.name}\n\n${input.description || '一个新的游戏项目。'}\n\n引擎：${input.engine}\n`,
+          input.engine === '通用'
+            ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
+            : `# ${input.name}\n\n${input.description || '一个新的游戏项目。'}\n\n引擎：${input.engine}\n`,
           { mode: 0o600 },
         );
       return this.store.put<Project>('project', userId, {
@@ -205,7 +243,7 @@ export class ProjectService {
   async connect(
     userId: string,
     token: string,
-    input: { name?: string; description?: string },
+    input: { name?: string; description?: string; expertTeamId?: Project['expertTeamId'] },
     projectId?: string,
     busy?: () => boolean,
   ) {
@@ -232,12 +270,18 @@ export class ProjectService {
     if (busy?.()) return fail(409, '请先停止项目中的运行，再更换目录授权', 'PROJECT_BUSY');
     this.assertNoOverlap(grant.root, projectId);
     const old = projectId ? this.get(projectId, userId) : undefined;
+    const expertTeamId = input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId;
+    // Explicit imports must match. Re-authorizing an existing project keeps its route
+    // when files in an early scaffold do not yet identify an engine.
+    const engine = old?.expertTeamId && grant.engine === '通用' ? old.engine : grant.engine;
+    assertTeamEngine(expertTeamId, engine);
     const project: Project = {
       ...old,
       id: old?.id || randomUUID(),
       name: input.name || old?.name || grant.name,
       description: input.description ?? old?.description ?? '',
-      engine: grant.engine,
+      expertTeamId,
+      engine,
       root: grant.root,
       rootIdentity: grant.rootIdentity,
       source: old?.source || 'imported',
@@ -264,11 +308,13 @@ export class ProjectService {
     patch: {
       name?: string;
       description?: string;
+      expertTeamId?: Project['expertTeamId'];
       status?: 'active' | 'archived';
       access?: 'revoked';
     },
   ) {
     const project = this.get(id, userId);
+    assertTeamEngine(patch.expertTeamId, project.engine);
     return this.store.put<Project>('project', userId, {
       ...project,
       ...patch,

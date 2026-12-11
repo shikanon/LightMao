@@ -10,7 +10,7 @@ import { observedDirectoryPath } from './missing-directory-observation.ts';
 export const sourceMutationDigest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const operations = new Set([
-  'write_file', 'edit_file', 'import_asset', 'apply_changes', 'commit_game_asset_bundle',
+  'write_file', 'edit_file', 'delete_file', 'import_asset', 'apply_changes', 'commit_game_asset_bundle',
   'install_frontend_engine', 'install_canvas_animation', 'install_canvas_tiles', 'install_three_media',
   'install_web_audio_runtime', 'prepare_event_audio',
 ]);

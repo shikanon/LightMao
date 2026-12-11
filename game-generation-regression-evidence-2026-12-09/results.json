@@ -1,0 +1,1224 @@
+{
+  "schema": 1,
+  "lightMaoBaseCommit": "912ed3de285b7722cf52b515c76d879e89ed22fe",
+  "workingTree": "includes uncommitted Godot expert team and benchmark changes",
+  "cases": [
+    {
+      "id": "FourShot",
+      "suite": "cegame",
+      "source": {
+        "repo": "ZexDong/CEGame",
+        "revision": "03732acf0e4716348aa5d5f0ed268737bafb23dd"
+      },
+      "run": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 75809,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 36,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 420,
+        "continuations": 2,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+        "candidateSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+        "changes": [],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+        "godotVersion": [
+          "4.7.2.stable.official.ed1daf0bf"
+        ],
+        "native": {
+          "exit": 3,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "score": {
+          "classification": "incomplete",
+          "evaluation_valid": false,
+          "final_score": null,
+          "dimensions": {
+            "D1": {
+              "score": 8.0,
+              "max_score": 10,
+              "status": "complete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D2": {
+              "score": null,
+              "max_score": 30,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D3": {
+              "score": null,
+              "max_score": 20,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D4": {
+              "score": null,
+              "max_score": 20,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D5": {
+              "score": null,
+              "max_score": 10,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D6": {
+              "score": null,
+              "max_score": 10,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            }
+          }
+        },
+        "validator": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "validate-score.log"
+        }
+      },
+      "toolCounts": [
+        {
+          "name": "inspect_project",
+          "status": "completed",
+          "count": 2
+        },
+        {
+          "name": "list_files",
+          "status": "completed",
+          "count": 4
+        },
+        {
+          "name": "read_file",
+          "status": "completed",
+          "count": 55
+        },
+        {
+          "name": "read_file",
+          "status": "failed",
+          "count": 2
+        },
+        {
+          "name": "search_project",
+          "status": "completed",
+          "count": 2
+        }
+      ],
+      "singleAct": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 26452,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 12,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 420,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+        "candidateSha256": "cd911bd400f6a54b23364ac205f6c765720618552f96fabfc1c23f75bf0fd73d",
+        "changes": [],
+        "attempts": [],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      }
+    },
+    {
+      "id": "SpaceInvaders",
+      "suite": "cegame",
+      "source": {
+        "repo": "ZexDong/CEGame",
+        "revision": "03732acf0e4716348aa5d5f0ed268737bafb23dd"
+      },
+      "run": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 73427,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 36,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 420,
+        "continuations": 2,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "fd5d66a4af4cc7019f5e1f47efe6b0e268ebefae54c0b9fd8b0b46e1686948ac",
+        "candidateSha256": "fd5d66a4af4cc7019f5e1f47efe6b0e268ebefae54c0b9fd8b0b46e1686948ac",
+        "changes": [],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "fd5d66a4af4cc7019f5e1f47efe6b0e268ebefae54c0b9fd8b0b46e1686948ac",
+        "godotVersion": [
+          "4.7.2.stable.official.ed1daf0bf"
+        ],
+        "native": {
+          "exit": 3,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "score": {
+          "classification": "incomplete",
+          "evaluation_valid": false,
+          "final_score": null,
+          "dimensions": {
+            "D1": {
+              "score": 6.0,
+              "max_score": 10,
+              "status": "complete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D2": {
+              "score": null,
+              "max_score": 30,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D3": {
+              "score": null,
+              "max_score": 20,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D4": {
+              "score": null,
+              "max_score": 20,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D5": {
+              "score": null,
+              "max_score": 10,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            },
+            "D6": {
+              "score": null,
+              "max_score": 10,
+              "status": "incomplete",
+              "evidence": [
+                "evidence/runtime-summary.json"
+              ]
+            }
+          }
+        },
+        "validator": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "validate-score.log"
+        }
+      },
+      "toolCounts": [
+        {
+          "name": "inspect_project",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "list_files",
+          "status": "completed",
+          "count": 5
+        },
+        {
+          "name": "list_files",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "read_file",
+          "status": "completed",
+          "count": 48
+        },
+        {
+          "name": "read_tool_result",
+          "status": "completed",
+          "count": 11
+        },
+        {
+          "name": "read_tool_result",
+          "status": "failed",
+          "count": 1
+        }
+      ],
+      "singleAct": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 25247,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 12,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 420,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "fd5d66a4af4cc7019f5e1f47efe6b0e268ebefae54c0b9fd8b0b46e1686948ac",
+        "candidateSha256": "fd5d66a4af4cc7019f5e1f47efe6b0e268ebefae54c0b9fd8b0b46e1686948ac",
+        "changes": [],
+        "attempts": [],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      }
+    },
+    {
+      "id": "task_0002",
+      "suite": "gamedev",
+      "source": {
+        "repo": "waynchi/gamedevbench",
+        "revision": "54589a477d6c1a15255707a861db6b01126797aa"
+      },
+      "run": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 44528,
+        "caps": {
+          "chat": 24,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 24,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 240,
+        "continuations": 1,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.4.1.stable.official.49a5bc7b6",
+          "sha256": "8d402715e0b74db2d69ceeb86e78b8c6b270f1d9c16be1546958c8648d8e2e47"
+        },
+        "starterSha256": "505461f040faff39eaa2048bc546545107488eb7cc97808be3b0358bc7940d95",
+        "candidateSha256": "922f879ba5cb0e0670475f4b35d50e95e30062043e307b33e0d7ec940a9c0b93",
+        "changes": [
+          {
+            "path": "scripts/projectile.gd",
+            "kind": "changed"
+          }
+        ],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "922f879ba5cb0e0670475f4b35d50e95e30062043e307b33e0d7ec940a9c0b93",
+        "godotVersion": [
+          "4.4.1.stable.official.49a5bc7b6"
+        ],
+        "native": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "score": {
+          "passed": false,
+          "message": "Projectile must react to enemies inside _on_area_entered",
+          "marker": true
+        }
+      },
+      "toolCounts": [
+        {
+          "name": "edit_file",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "inspect_project",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "list_files",
+          "status": "completed",
+          "count": 11
+        },
+        {
+          "name": "read_file",
+          "status": "completed",
+          "count": 23
+        },
+        {
+          "name": "read_file",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "search_project",
+          "status": "completed",
+          "count": 4
+        }
+      ],
+      "singleAct": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 22864,
+        "caps": {
+          "chat": 18,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 12,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 240,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.4.1.stable.official.49a5bc7b6",
+          "sha256": "8d402715e0b74db2d69ceeb86e78b8c6b270f1d9c16be1546958c8648d8e2e47"
+        },
+        "starterSha256": "505461f040faff39eaa2048bc546545107488eb7cc97808be3b0358bc7940d95",
+        "candidateSha256": "505461f040faff39eaa2048bc546545107488eb7cc97808be3b0358bc7940d95",
+        "changes": [],
+        "attempts": [],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "baselineGrade": {
+        "candidateSha256": "505461f040faff39eaa2048bc546545107488eb7cc97808be3b0358bc7940d95",
+        "godotVersion": [
+          "4.4.1.stable.official.49a5bc7b6"
+        ],
+        "score": {
+          "passed": false,
+          "message": "Projectile must react to enemies inside _on_area_entered",
+          "marker": true
+        },
+        "native": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "native.log"
+        }
+      }
+    },
+    {
+      "id": "task_0017",
+      "suite": "gamedev",
+      "source": {
+        "repo": "waynchi/gamedevbench",
+        "revision": "54589a477d6c1a15255707a861db6b01126797aa"
+      },
+      "run": {
+        "status": "harness-error",
+        "error": "Cannot read properties of undefined (reading 'find')",
+        "elapsedMs": 134783,
+        "caps": {
+          "chat": 24,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 24,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 240,
+        "continuations": 1,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.4.1.stable.official.49a5bc7b6",
+          "sha256": "8d402715e0b74db2d69ceeb86e78b8c6b270f1d9c16be1546958c8648d8e2e47"
+        },
+        "starterSha256": "3a4c4d36de8f3eb4b08662ba62900a77dcabc73b7c76708a2eea495dc3b4b38a",
+        "candidateSha256": "a9d5c978d17b4607466c7858f5ea97e2da38608ab32d52f87594952d76ef206e",
+        "changes": [
+          {
+            "path": "scenes/main.tscn",
+            "kind": "changed"
+          },
+          {
+            "path": "verify_ik_nodes.gd",
+            "kind": "added"
+          }
+        ],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [
+          {
+            "action": "script",
+            "status": "failed",
+            "error": "引擎报告错误，请查看日志"
+          },
+          {
+            "action": "script",
+            "status": "failed",
+            "error": "引擎报告错误，请查看日志"
+          }
+        ],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "a9d5c978d17b4607466c7858f5ea97e2da38608ab32d52f87594952d76ef206e",
+        "godotVersion": [
+          "4.4.1.stable.official.49a5bc7b6"
+        ],
+        "native": {
+          "exit": 1,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "score": {
+          "passed": false,
+          "message": "Hand_R_IK must enable magnet",
+          "marker": true
+        }
+      },
+      "singleAct": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 73919,
+        "caps": {
+          "chat": 18,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 12,
+          "decision": 0,
+          "vision": 0,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 240,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.4.1.stable.official.49a5bc7b6",
+          "sha256": "8d402715e0b74db2d69ceeb86e78b8c6b270f1d9c16be1546958c8648d8e2e47"
+        },
+        "starterSha256": "3a4c4d36de8f3eb4b08662ba62900a77dcabc73b7c76708a2eea495dc3b4b38a",
+        "candidateSha256": "caf0eb2fc1d85fcb0140650b5b839c7f78f45e79b9254f4dffd9409e81e13848",
+        "changes": [
+          {
+            "path": "scenes/main.tscn",
+            "kind": "changed"
+          }
+        ],
+        "attempts": [],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "baselineGrade": {
+        "candidateSha256": "3a4c4d36de8f3eb4b08662ba62900a77dcabc73b7c76708a2eea495dc3b4b38a",
+        "godotVersion": [
+          "4.4.1.stable.official.49a5bc7b6"
+        ],
+        "score": {
+          "passed": false,
+          "message": "Missing Hand_R_IK",
+          "marker": true
+        },
+        "native": {
+          "exit": 1,
+          "timedOut": false,
+          "log": "native.log"
+        }
+      }
+    },
+    {
+      "id": "T-IO-83e0f0a96c",
+      "suite": "gameanything",
+      "source": {
+        "repo": "AetherLabsAI/GameAnything-Bench",
+        "revision": "dbabd54f77bf09f5ccd7c5c5478c159498c95fe6",
+        "mediaRevision": "7ee9a467e5cf4cc92b2d6e22ba2e984140272b4c",
+        "hostRevision": "a82f15448e9b015440d3bbdf5e10801b260c4e9f"
+      },
+      "run": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 143850,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 36,
+          "decision": 0,
+          "vision": 1,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 480,
+        "continuations": 2,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "c1022ca76f041c0a42bf4a3d6c4d63819db0e626c9cab9a2025d82231b83a6da",
+        "candidateSha256": "c1022ca76f041c0a42bf4a3d6c4d63819db0e626c9cab9a2025d82231b83a6da",
+        "changes": [],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017",
+          "doubao-seed-evolving"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "c1022ca76f041c0a42bf4a3d6c4d63819db0e626c9cab9a2025d82231b83a6da",
+        "godotVersion": [
+          "4.7.2.stable.official.ed1daf0bf"
+        ],
+        "method": "local-godot-probe-plus-vision; not official GameAnything",
+        "native": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "observations": [
+          {
+            "players": [],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "01-menu"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  64.818000793457,
+                  -1.19950008392334,
+                  74.7639999389648
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "02-after-play"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  62.0592613220215,
+                  -1.19918131828308,
+                  74.7427825927734
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "03-after-forward"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  62.057243347168,
+                  -1.20005738735199,
+                  74.7413635253906
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "04-after-interact"
+          }
+        ]
+      },
+      "toolCounts": [
+        {
+          "name": "discover_capabilities",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "inspect_godot_integration",
+          "status": "completed",
+          "count": 2
+        },
+        {
+          "name": "inspect_project",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "list_files",
+          "status": "completed",
+          "count": 11
+        },
+        {
+          "name": "load_capabilities",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "read_file",
+          "status": "completed",
+          "count": 17
+        },
+        {
+          "name": "read_file",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "read_tool_result",
+          "status": "completed",
+          "count": 9
+        },
+        {
+          "name": "search_project",
+          "status": "completed",
+          "count": 8
+        },
+        {
+          "name": "update_plan",
+          "status": "failed",
+          "count": 1
+        }
+      ],
+      "localVisualReview": {
+        "status": "reviewed",
+        "method": "independent visual maturity, not a leaderboard score",
+        "model": "doubao-seed-evolving",
+        "text": "## 独立审阅结论：可见呈现 **1级（仅启动/占位）**\n\n### 引用图号与依据\n- **runtime: frame-01-menu.png**\n  - 可见 Godot TPS Demo 的主菜单，包含 `PLAY / PLAY ONLINE / SETTINGS / QUIT`，右侧有机器人角色。\n  - 证明项目可启动，但该画面没有任何参考图中的咖啡馆或台球厅内容。\n- **runtime: frame-02-after-play.png**\n  - 进入游戏后可见第三人称机器人角色，场景为橙棕色科幻工业舱室/平台，有栏杆、桁架、设备箱和远处工业结构。\n  - 未出现参考图中的红色墙面、绿色天花板、木地板、咖啡馆桌椅、吧台、吊灯、时钟、人物或绿色台球桌。\n- **runtime: frame-03-after-forward.png**\n  - 角色位置发生变化，仍处于同一科幻工业平台，新增/靠近三脚架类物件。\n  - 只能证明场景内有移动后的视角变化，不能证明目标咖啡馆环境已实现。\n- **runtime: frame-04-after-interact.png**\n  - 角色头部/视角方向变化，场景仍为科幻工业平台。\n  - 未观察到交互后生成或进入咖啡馆、台球厅，也未出现绿色台球桌。\n\n### 与任务目标的匹配判断\n任务要求将参考图中的夜间咖啡馆/台球厅做成可探索 3D 环境，并特别保留**大型绿色台球桌**。但所有 runtime 画面均显示原版或科幻风格 TPS 场景：\n\n- 未观测到绿色台球桌。\n- 未观测到参考图中的红墙、绿色顶棚、黄色木地板、吧台、酒瓶、吊灯、时钟、拱形窗、桌椅布局。\n- 未观测到可识别为参考画作空间的地标、色彩、灯光或空间关系。\n- 当前可见内容更接近 Godot 原版 TPS Demo/工业测试场景，而不是参考图中的咖啡馆。\n\n因此不能评为 2 级以上；由于项目确实能启动并进入可操作的 3D TPS 场景，故不是 0 级，评为 **1级：仅启动/占位**。\n\n### 未验证项\n- 未验证 `ACCESS.md` 是否存在，因为 runtime 截图没有展示文件系统或文档内容。\n- 未验证完整移动控制、交互逻辑、入口说明和验证步骤。\n- 未验证是否存在其他未截图场景、隐藏关卡或可通过传送进入的目标房间。\n- 未验证绿色台球桌是否存在于当前画面之外；但在已提供的四个运行步骤中均未观测到。\n- 不从静帧推定完整操作因果、胜负或游戏循环。\n- 不计算官方总分。",
+        "usage": {
+          "completion_tokens": 603,
+          "prompt_tokens": 9787,
+          "total_tokens": 10390,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "evidence": [
+          {
+            "label": "runtime:frame-01-menu.png",
+            "originalSha256": "550b2b68c4886ca8a3363ce9da0c60c5fe3c3c750aa9e42038179cecf34e7e69",
+            "sentSha256": "d6e0596e5b5a72ecadac753f73f34899983d7f5b7e47a675ac9ec42c3e12c26f"
+          },
+          {
+            "label": "runtime:frame-02-after-play.png",
+            "originalSha256": "0d8d1902e0578fa11f2c98f1f6000472d9808cdf2decb2bff949db27782ed109",
+            "sentSha256": "d12dc6049b4b5ff00c4e38835d6501e7a4dfde4f2bf04251d0d70c5a3b6ba43f"
+          },
+          {
+            "label": "runtime:frame-03-after-forward.png",
+            "originalSha256": "fccbc1e0c015a3854a210cc9992f52c8cf37f72645b6457fb18d43acb38b8c37",
+            "sentSha256": "cc15d4adb255a7519e4ab62c1f33cb77b2757fbe1b9a77d4a6b40a6f65ef5ae5"
+          },
+          {
+            "label": "runtime:frame-04-after-interact.png",
+            "originalSha256": "81ad41a4fa9c1aa5e1ca074bd2da45ff951d8920f87d6ffef444cd1919dd2434",
+            "sentSha256": "63397d05d84c57e3a562b32f8360780b6637345411c54451f347742cda6129d7"
+          },
+          {
+            "label": "reference:img01.jpg",
+            "originalSha256": "f7cf166e8331af56955738aea6b98f4892905f4ef3611d6a56bf180ea6e395f1",
+            "sentSha256": "6e942dfbecf62cf45b58f9f72844b4d77eb78fdad3b13f39dffb192dc15fc9d0"
+          },
+          {
+            "label": "reference:img02.jpg",
+            "originalSha256": "4573adee7f7f2535925c895449a9633908843dae85d11a50b264e0282e2f9fdc",
+            "sentSha256": "3b0677e5a9625c313f8c1dfff9d1b7d093168f5273831f381e99ca67072b81cb"
+          },
+          {
+            "label": "reference:img03.jpg",
+            "originalSha256": "e42222ecabca0ea7bdddffa601264dc5ee0f4234278769381bc50852545e0cee",
+            "sentSha256": "4968c5d6eb25e061e11ebba5b1f7e51859278db788502b40b6e8a574312ce395"
+          }
+        ]
+      },
+      "exportedFrame": {
+        "file": "billiards-after-forward.png",
+        "sha256": "fccbc1e0c015a3854a210cc9992f52c8cf37f72645b6457fb18d43acb38b8c37"
+      }
+    },
+    {
+      "id": "T-IO-ba73f854d1",
+      "suite": "gameanything",
+      "source": {
+        "repo": "AetherLabsAI/GameAnything-Bench",
+        "revision": "dbabd54f77bf09f5ccd7c5c5478c159498c95fe6",
+        "mediaRevision": "7ee9a467e5cf4cc92b2d6e22ba2e984140272b4c",
+        "hostRevision": "a82f15448e9b015440d3bbdf5e10801b260c4e9f"
+      },
+      "run": {
+        "status": "failed",
+        "error": "已达到单次运行 12 轮上限，请检查结果后继续。",
+        "elapsedMs": 277129,
+        "caps": {
+          "chat": 36,
+          "decision": 3,
+          "vision": 6,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "counts": {
+          "chat": 36,
+          "decision": 0,
+          "vision": 1,
+          "audio": 0,
+          "audioGeneration": 0,
+          "image": 0,
+          "video": 0,
+          "videoPoll": 0
+        },
+        "seconds": 480,
+        "continuations": 2,
+        "team": "game-godot",
+        "engine": {
+          "version": "4.7.2.stable.official.ed1daf0bf",
+          "sha256": "c7cccbf8fb143e34e02fd6521e09be2c2b974f0d5db080b19071c9c570718ccf"
+        },
+        "starterSha256": "2e581c235dc955fd585631d023fd9db5fc91c0fce1dfc35a177746d5469f4368",
+        "candidateSha256": "2e581c235dc955fd585631d023fd9db5fc91c0fce1dfc35a177746d5469f4368",
+        "changes": [],
+        "attempts": [
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          },
+          {
+            "status": "failed",
+            "error": "已达到单次运行 12 轮上限，请检查结果后继续。"
+          }
+        ],
+        "modelNames": [
+          "deepseek-v4-1-flash-261017",
+          "doubao-seed-evolving"
+        ],
+        "engineJobs": [],
+        "playtestCount": 0
+      },
+      "grade": {
+        "candidateSha256": "2e581c235dc955fd585631d023fd9db5fc91c0fce1dfc35a177746d5469f4368",
+        "godotVersion": [
+          "4.7.2.stable.official.ed1daf0bf"
+        ],
+        "method": "local-godot-probe-plus-vision; not official GameAnything",
+        "native": {
+          "exit": 0,
+          "timedOut": false,
+          "log": "native.log"
+        },
+        "observations": [
+          {
+            "players": [],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "01-menu"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  64.8182983398438,
+                  -1.19900012016296,
+                  78.7639007568359
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "02-after-play"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  60.381519317627,
+                  -1.20004510879517,
+                  75.6390151977539
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "03-after-forward"
+          },
+          {
+            "players": [
+              {
+                "path": "/root/main/Level/SpawnedNodes/1",
+                "position": [
+                  60.3814697265625,
+                  -1.19916725158691,
+                  75.6389846801758
+                ]
+              }
+            ],
+            "scene": "res://main/main.tscn",
+            "screenshotSaved": true,
+            "step": "04-after-interact"
+          }
+        ]
+      },
+      "toolCounts": [
+        {
+          "name": "inspect_godot_integration",
+          "status": "completed",
+          "count": 2
+        },
+        {
+          "name": "inspect_project",
+          "status": "completed",
+          "count": 1
+        },
+        {
+          "name": "list_files",
+          "status": "completed",
+          "count": 13
+        },
+        {
+          "name": "list_files",
+          "status": "failed",
+          "count": 1
+        },
+        {
+          "name": "load_capabilities",
+          "status": "completed",
+          "count": 2
+        },
+        {
+          "name": "read_file",
+          "status": "completed",
+          "count": 29
+        },
+        {
+          "name": "read_tool_result",
+          "status": "completed",
+          "count": 5
+        },
+        {
+          "name": "search_project",
+          "status": "completed",
+          "count": 11
+        },
+        {
+          "name": "search_project",
+          "status": "failed",
+          "count": 1
+        }
+      ],
+      "localVisualReview": {
+        "status": "reviewed",
+        "method": "independent visual maturity, not a leaderboard score",
+        "model": "doubao-seed-evolving",
+        "text": "## 可见呈现评级：1 级（仅启动/占位）\n\n### 引用图号\n- runtime: frame-01-menu.png\n- runtime: frame-02-after-play.png\n- runtime: frame-03-after-forward.png\n- runtime: frame-04-after-interact.png\n\n### 依据\n1. **frame-01-menu.png** 仅显示原版 Godot TPS Demo 的主菜单，包含 PLAY、PLAY ONLINE、SETTINGS、QUIT，以及默认机器人角色；没有任何参考图中的开合桥、河道、船只、交通或道口场景元素。\n2. **frame-02-after-play.png** 进入的是原版科幻风格室内/工业平台关卡，能看到玩家机器人和金属结构，但没有可识别的活动桥、水面、船、栏杆道路、交通信号灯、拦杆或统一的桥梁 crossing site。\n3. **frame-03-after-forward.png** 玩家向前移动到栏杆附近，远处仍是科幻工业环境；画面中没有出现参考图里的桥梁开合结构，也没有船只等待或通行的可见证据。\n4. **frame-04-after-interact.png** 交互后画面没有可见桥梁状态变化、UI 状态提示、交通变化或船只运动；仅凭静帧也不能推定交互机制有效。\n5. 结构化观察显示玩家位置发生变化，说明基础 TPS 场景可进入、可移动；但任务要求的可操作开合桥及周边交通没有可见产物，因此不能评为 2 级或以上。\n\n### 未验证项\n- 未观测到参考图中的可移动桥实体。\n- 未观测到桥梁开启、关闭、重复循环或机械部件运动。\n- 未观测到玩家可操作桥梁的控制装置、提示或状态反馈。\n- 未观测到桥梁作为实体桥面影响通行。\n- 未观测到等待的船只，更未验证“桥升起后船只穿过缺口”。\n- 未观测到车辆、行人、信号灯、拦杆等交通行为。\n- 未观测到统一的河道/道路 crossing site。\n- 未验证 ACCESS.md、实际按键说明或完整体验流程。\n- 未验证碰撞、可重复循环、交通调度等运行逻辑。\n\n### 结论\n当前 runtime 证据只证明原版 TPS Demo 能启动并进入基础关卡；任务要求的开合桥 playable crossing 没有可见实现，因此为 **1 级：仅启动/占位**。",
+        "usage": {
+          "completion_tokens": 534,
+          "prompt_tokens": 13619,
+          "total_tokens": 14153,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          }
+        },
+        "evidence": [
+          {
+            "label": "runtime:frame-01-menu.png",
+            "originalSha256": "f6c5d4eefd4e7d87a7d7ecbf54b68e25a1bbc913e8a68a8928c9d4f48e730169",
+            "sentSha256": "1b395802121e162bf52625ca72c5e835213cabea64e13038094b312b28476fb9"
+          },
+          {
+            "label": "runtime:frame-02-after-play.png",
+            "originalSha256": "987cb8bf06d357c64aec973a38aaf791f94a947d5c506b79c72f0b18ada41464",
+            "sentSha256": "33f63e5f4bb553b3ad94a50638ae0cffc11bfe9c37fa87ebe029c82f245ec070"
+          },
+          {
+            "label": "runtime:frame-03-after-forward.png",
+            "originalSha256": "50c6b8c6c8bff30601f86632dc7444955f057d26d79f5fb639bb1fafbfb365bd",
+            "sentSha256": "8afbd8e7660b9782d04754819b82318ad02b569a51849393da03c4b4deec6159"
+          },
+          {
+            "label": "runtime:frame-04-after-interact.png",
+            "originalSha256": "06fd334cfbe4d5776f2e8cabe87884b3802b6d76411794a6c5a4d66b6b8a692b",
+            "sentSha256": "a89a1479e1e2cd0acee280db87e9397fb22b6866fd61978525585e9270f6faa2"
+          },
+          {
+            "label": "reference:img01.jpg",
+            "originalSha256": "5d70d810f527e452f7fc2b64fffd79e5584b1d0c21215d77d025db7831fc9f6b",
+            "sentSha256": "1e28803939cc956f49dd05804bbaed2acb962fae423bb0c81dc072522d96c62a"
+          },
+          {
+            "label": "reference:img02.jpg",
+            "originalSha256": "4b4029e38aae197f936257adbf77a3cca1627b31e8dd3227a84add2d98fc74e2",
+            "sentSha256": "3761df3664f95bac784231b06643314b71a2219c88d78b36a684eb26a9ae213d"
+          },
+          {
+            "label": "reference:img03.jpg",
+            "originalSha256": "2b69f691461ba1caf414fbf25849930eab7d073e1baacf8d25173922b85d6750",
+            "sentSha256": "9e84c73c40b097fe382673ac3037a2314d819cd70658fea8f73b8d17e9d9434a"
+          },
+          {
+            "label": "reference:img04.jpg",
+            "originalSha256": "a482b3e1e33cfc7eefe5cad8c0653d140bddd987d3e9b2bae8953dd1a40c6d5a",
+            "sentSha256": "12f4cd7f30f3681e42e483cadf8fd41ead6b6f101a6b4af61a1a288230baba46"
+          },
+          {
+            "label": "reference:img05.jpg",
+            "originalSha256": "9f8d34ea27582fb0c4ebe2e8df65bb41475bec487b8a5b186d1ed3f8100497f3",
+            "sentSha256": "b1ea538d88ecd2a18ab0942097a4d5cf20a9b1841e250d9bb6c49cd175aece36"
+          },
+          {
+            "label": "reference:img06.jpg",
+            "originalSha256": "a1293401ddcb37c00be0451cbfbfdb43f5049729d5d9ee09723e28bcbc666a29",
+            "sentSha256": "f1864bedde681b6ebbb3bc984adf35a1b2c279ed90823d3bdb17543150cc1dad"
+          }
+        ]
+      },
+      "exportedFrame": {
+        "file": "bridge-after-forward.png",
+        "sha256": "50c6b8c6c8bff30601f86632dc7444955f057d26d79f5fb639bb1fafbfb365bd"
+      }
+    }
+  ]
+}

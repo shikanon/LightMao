@@ -1,0 +1,243 @@
+import type { Plugin, SkillSummary } from './types.ts';
+
+export const gameExpertTeam = {
+  id: 'game-development',
+  name: '游戏制作专家团 · 旧版兼容',
+  description: '保留既有项目、会话及安装范围。',
+} as const;
+
+export const gameProductionTeams = [
+  { id: 'game-canvas-2d', engine: 'Web', name: '游戏制作专家团 · Canvas 2D',
+    description: '用 HTML 与 Canvas 制作 2D 游戏，通过浏览器实际操作和验收。' },
+  { id: 'game-threejs-3d', engine: 'Three.js', name: '游戏制作专家团 · Three.js 3D',
+    description: '用本地 Three.js 制作 3D 游戏，在浏览器中验证 WebGL 画面与实际操作。' },
+  { id: 'game-godot', engine: 'Godot', name: '游戏制作专家团 · Godot',
+    description: '用 Godot 制作游戏，通过已授权的本机引擎检查脚本、场景与实际试玩。' },
+] as const;
+const expertTeams = [gameExpertTeam, ...gameProductionTeams] as const;
+export const expertTeamIds = expertTeams.map(({ id }) => id);
+export type GameProductionTeamId = (typeof gameProductionTeams)[number]['id'];
+export type ExpertTeamId = (typeof expertTeams)[number]['id'];
+export type ExpertTeamChoice = ExpertTeamId | 'project' | 'none';
+export function expertTeamById(id: unknown) {
+  return expertTeams.find((team) => team.id === id);
+}
+export function gameProductionTeamForEngine(engine: string | undefined) {
+  return gameProductionTeams.find((team) => team.engine === engine);
+}
+export function expertTeamMatchesEngine(team: ExpertTeamId | null | undefined, engine: string) {
+  return !team || team === gameExpertTeam.id || gameProductionTeamForEngine(engine)?.id === team;
+}
+
+export type CapabilityScope =
+  | { kind: 'global' }
+  | { kind: 'project'; projectId: string }
+  | { kind: 'expert-team'; expertTeamId: ExpertTeamId };
+export const projectCapabilityKinds = ['skills', 'plugins', 'mcp'] as const;
+export type ProjectCapabilityKind = (typeof projectCapabilityKinds)[number];
+export type ProjectCapabilityPauses = Partial<Record<ProjectCapabilityKind, string[]>>;
+
+export function capabilityPaused(
+  pauses: ProjectCapabilityPauses | undefined,
+  kind: ProjectCapabilityKind,
+  id: string,
+) {
+  return pauses?.[kind]?.includes(id) ?? false;
+}
+
+export function resolveExpertTeam(
+  choice?: ExpertTeamChoice,
+  projectDefault?: ExpertTeamId | null,
+): ExpertTeamId | null {
+  return choice === 'none'
+    ? null
+    : choice && choice !== 'project'
+      ? expertTeamById(choice)?.id ?? null
+      : expertTeamById(projectDefault)?.id ?? null;
+}
+
+const gameSkills = new Set([
+  'level-design',
+  'code-review',
+  'asset-naming',
+  'frontend-game-development',
+  'game-development-orchestration',
+  'gameplay-design',
+  'game-art-production',
+  'game-architecture',
+  'game-implementation',
+  'game-static-audit',
+  'game-player-testing',
+  'game-artifact-review',
+  'reference-game-replication',
+  'browser-game-loop',
+  'threejs-game-loop',
+  'godot-game-loop',
+  'reference-roguelite-validation',
+  'game-media-pipeline',
+  'character-sprite-sequence',
+  'character-ultimate-alpha',
+  'batch-game-icons',
+  'game-asset-chroma-grid',
+  'playtest-observation',
+  'game-feature-brief',
+  'asset-handoff-sheet',
+]);
+const legacyGameNames = new Set([
+  '关卡设计',
+  '游戏代码审查',
+  '素材整理规范',
+  '参考视频复刻与长程验收',
+  '浏览器游戏制作与试玩',
+  'Godot原生游戏制作与试玩',
+  '参考游戏复刻与构筑验收',
+  '游戏角色与技能演出素材',
+  '角色动画序列帧制作',
+  '角色大招透明动画制作',
+  '批量游戏图标制作',
+]);
+
+type SkillIdentity = Pick<SkillSummary, 'id' | 'slug' | 'origin'> & { name?: string };
+export function gameTeamSkill(skill: SkillIdentity) {
+  return (
+    gameSkills.has(skill.id) ||
+    (!!skill.slug && gameSkills.has(skill.slug)) ||
+    (!skill.slug && !!skill.name && legacyGameNames.has(skill.name))
+  );
+}
+
+export function bundledGameSkill(skill: SkillIdentity) {
+  return skill.origin !== 'local' && gameTeamSkill(skill);
+}
+
+function bundledSkillRoute(skill: SkillIdentity): GameProductionTeamId | undefined {
+  const key = skill.slug || skill.id;
+  if (key === 'godot-game-loop' || skill.name === 'Godot原生游戏制作与试玩') return 'game-godot';
+  if (key === 'browser-game-loop' || skill.name === '浏览器游戏制作与试玩') return 'game-canvas-2d';
+  if (key === 'threejs-game-loop') return 'game-threejs-3d';
+}
+
+type ScopedSkill = SkillIdentity & Pick<SkillSummary, 'scope'>;
+export function skillScope(skill: ScopedSkill): CapabilityScope {
+  if (skill.scope && !bundledGameSkill(skill)) return skill.scope;
+  return gameTeamSkill(skill)
+    ? { kind: 'expert-team', expertTeamId: bundledSkillRoute(skill) ?? gameExpertTeam.id }
+    : { kind: 'global' };
+}
+
+export function mcpScope(plugin: {
+  projectId: string;
+  scope?: CapabilityScope;
+  filename?: string;
+}): CapabilityScope {
+  if (plugin.scope) return plugin.scope;
+  if (plugin.filename === 'game-assets.cjs')
+    return { kind: 'expert-team', expertTeamId: gameExpertTeam.id };
+  return { kind: 'project', projectId: plugin.projectId };
+}
+
+export function capabilityInScope(
+  scope: CapabilityScope,
+  projectId: string,
+  team: ExpertTeamId | null,
+) {
+  if (scope.kind === 'project') return scope.projectId === projectId;
+  if (scope.kind === 'expert-team') return scope.expertTeamId === team;
+  return true;
+}
+
+export function skillInScope(skill: ScopedSkill, projectId: string, team: ExpertTeamId | null) {
+  if (bundledGameSkill(skill) && team) {
+    if (team === gameExpertTeam.id) return true;
+    const route = bundledSkillRoute(skill);
+    if (route) return team === route;
+    if ((skill.slug || skill.id) === 'frontend-game-development') return team !== 'game-godot';
+    return true;
+  }
+  return capabilityInScope(skillScope(skill), projectId, team);
+}
+
+export function skillAvailable(
+  skill: ScopedSkill & Pick<SkillSummary, 'enabled'>,
+  projectId: string,
+  team: ExpertTeamId | null,
+  pauses?: ProjectCapabilityPauses,
+) {
+  return skill.enabled && !capabilityPaused(pauses, 'skills', skill.id) &&
+    skillInScope(skill, projectId, team);
+}
+
+const gamePlugins = new Set([
+  'collaboration',
+  'playtest',
+  'image-generation',
+  'audio-generation',
+  'video-generation',
+  'godot',
+  'inspector',
+  'assets',
+]);
+const gameTools = new Set([
+  'prepare_frontend_engine',
+  'inspect_godot_integration',
+  'read_game_version',
+  'evaluate_game_visuals',
+  'inspect_playtest_capture',
+  'decompose_reference_image',
+  'export_reference_foreground',
+]);
+const browserTools = new Set(['start_game_preview', 'list_game_previews', 'close_game_preview', 'run_browser_playtest']);
+const godotTools = new Set(['run_godot', 'run_godot_playtest', 'read_engine_log', 'inspect_godot_integration']);
+
+export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, team?: ExpertTeamId) {
+  const specialized = (tool: string) => gamePlugins.has(plugin.id) || gameTools.has(tool);
+  const belongsToTeam = (tool: string) => {
+    if (!team || team === gameExpertTeam.id) return true;
+    if (godotTools.has(tool)) return team === 'game-godot';
+    if (browserTools.has(tool)) return team !== 'game-godot';
+    if (tool === 'prepare_frontend_engine') return team === 'game-threejs-3d';
+    return true;
+  };
+  return {
+    global: plugin.tools.filter((tool) => !specialized(tool)),
+    expertTeam: plugin.tools.filter((tool) => specialized(tool) && belongsToTeam(tool)),
+  };
+}
+
+export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
+  if (team === gameExpertTeam.id) return plugins;
+  return plugins.flatMap((plugin) => {
+    const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);
+    const tools = team ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
+    if (!tools.length) return [];
+    if (plugin.id === 'frontend-engine' && !tools.includes('prepare_frontend_engine'))
+      return [
+        {
+          ...plugin,
+          name: '官方现代 Web 指南',
+          description: '离线搜索和阅读官方 Web 开发指南。',
+          capabilities: ['离线搜索和分页读取官方 Web 指南'],
+          tools,
+        },
+      ];
+    if (plugin.id === 'perception' && !team)
+      return [
+        {
+          ...plugin,
+          description: '理解当前项目所选的录屏、图片和音频。',
+          capabilities: ['读取和分析所选参考媒体与附件'],
+          tools,
+        },
+      ];
+    if (plugin.id === 'playtest' && team)
+      return [{
+        ...plugin,
+        description: team === 'game-godot'
+          ? '在已授权的 Godot 工程副本中实际试玩，保存操作轨迹和断言。'
+          : '在浏览器预览中实际试玩，保存操作轨迹和断言。',
+        capabilities: ['运行本路线的游戏并保存试玩证据'],
+        tools,
+      }];
+    return [{ ...plugin, tools }];
+  });
+}

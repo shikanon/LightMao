@@ -5,16 +5,18 @@ import {
   Plus,
   FolderInput,
   Archive,
-  MoreHorizontal,
   ShieldCheck,
   Unplug,
   RefreshCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
 import { hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
 import { projectEngineNames, projectEngineLabel } from '../../../../packages/shared/game-engines';
+import { expertTeamById } from '../../../../packages/shared/expert-teams';
 import { PageHeading, Modal, Spinner, Status, SearchBox, Empty } from '../components/UI';
+import { ProjectDefaultTeamField, ProjectIdentityFields, ProjectSettings } from './ProjectSettings';
 import type { Project, ProjectDirectoryGrant, Session } from '../../../../packages/shared/types';
 
 export function ProjectEditor({
@@ -22,23 +24,22 @@ export function ProjectEditor({
   project,
   onClose,
 }: {
-  mode: 'create' | 'import' | 'connect' | 'edit';
+  mode: 'create' | 'import' | 'connect';
   project?: Project;
   onClose: () => void;
 }) {
   const w = useWorkspace();
   const [busy, setBusy] = useState(false),
     [access, setAccess] = useState<'read' | 'write'>('read'),
-    [selection, setSelection] = useState<ProjectDirectoryGrant>();
+    [selection, setSelection] = useState<ProjectDirectoryGrant>(),
+    [engine, setEngine] = useState('通用');
   const directoryMode = mode === 'import' || mode === 'connect';
   const title =
     mode === 'create'
       ? '创建项目'
       : mode === 'import'
         ? '导入已有项目'
-        : mode === 'edit'
-          ? '编辑项目'
-          : '重新连接项目目录';
+        : '重新连接项目目录';
   return (
     <Modal
       title={title}
@@ -54,16 +55,12 @@ export function ProjectEditor({
           event.preventDefault();
           setBusy(true);
           const values = Object.fromEntries(new FormData(event.currentTarget));
+          const expertTeamId = expertTeamById(values.expertTeamId)?.id ?? null;
           void w
             .perform(
               async () => {
                 let result: Project;
-                if (mode === 'edit')
-                  result = await patch(`/local/projects/${project!.id}`, {
-                    name: values.name,
-                    description: values.description,
-                  });
-                else if (mode === 'connect')
+                if (mode === 'connect')
                   result = await post(`/local/projects/${project!.id}/connect`, {
                     grantId: selection!.grantId,
                   });
@@ -72,8 +69,9 @@ export function ProjectEditor({
                     name: values.name,
                     description: values.description,
                     grantId: selection!.grantId,
+                    expertTeamId,
                   });
-                else result = await post('/local/projects', values);
+                else result = await post('/local/projects', { ...values, expertTeamId });
                 if (mode === 'create' || mode === 'import') {
                   const session = await post<Session>('/local/sessions', { projectId: result.id });
                   await w.refresh();
@@ -83,47 +81,30 @@ export function ProjectEditor({
               },
               mode === 'connect'
                 ? '项目目录已重新授权'
-                : mode === 'edit'
-                  ? '项目已更新'
-                  : mode === 'import'
-                    ? '项目已连接'
-                    : '项目已创建',
+                : mode === 'import'
+                  ? '项目已连接'
+                  : '项目已创建',
             )
             .finally(() => setBusy(false));
         }}
       >
-        {mode !== 'connect' && (
-          <>
-            <label>
-              项目名称
-              <input
-                name="name"
-                defaultValue={project?.name}
-                placeholder="例如：云端冒险"
-                required
-                maxLength={60}
-              />
-            </label>
-            <label>
-              项目简介
-              <textarea
-                name="description"
-                defaultValue={project?.description}
-                placeholder="描述玩法、风格或目标…"
-                rows={2}
-                maxLength={300}
-              />
-            </label>
-          </>
-        )}
+        {mode !== 'connect' && <ProjectIdentityFields />}
         {mode === 'create' && (
           <label>
-            游戏引擎
-            <select name="engine" aria-label="游戏引擎">
-              {projectEngineNames.map(engine =>
-                <option key={engine} value={engine}>{projectEngineLabel(engine)}</option>)}
+            项目类型
+            <select name="engine" aria-label="项目类型" value={engine} onChange={(event) => setEngine(event.target.value)}>
+              <option value="通用">通用项目</option>
+              {projectEngineNames.filter((item) => item !== '通用').map(item =>
+                <option key={item} value={item}>{projectEngineLabel(item)}</option>)}
             </select>
           </label>
+        )}
+        {mode !== 'connect' && (
+          <ProjectDefaultTeamField
+            key={mode === 'create' ? engine : selection?.engine}
+            engine={mode === 'create' ? engine : selection?.engine}
+            preselect={mode === 'create'}
+          />
         )}
         {directoryMode && (
           <>
@@ -197,9 +178,7 @@ export function ProjectEditor({
               ? '确认连接'
               : mode === 'import'
                 ? '连接项目'
-                : mode === 'edit'
-                  ? '保存修改'
-                  : '创建并开始'}
+                : '创建并开始'}
           </button>
         </footer>
       </form>
@@ -212,13 +191,16 @@ export function Projects() {
   const [query, setQuery] = useState(''),
     [tab, setTab] = useState<'active' | 'archived'>('active');
   const [editor, setEditor] = useState<{
-    mode: 'create' | 'import' | 'edit' | 'connect';
+    mode: 'create' | 'import' | 'connect';
     project?: Project;
   }>();
   const [confirm, setConfirm] = useState<{ project: Project; action: 'archive' | 'revoke' }>(),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [configuredProjectId, setConfiguredProjectId] = useState<string>();
   const closeEditor = useCallback(() => setEditor(undefined), []),
+    closeSettings = useCallback(() => setConfiguredProjectId(undefined), []),
     closeConfirm = useCallback(() => setConfirm(undefined), []);
+  const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
   const projects = w.local.projects.filter(
     (p) =>
       (p.status || 'active') === tab &&
@@ -296,19 +278,30 @@ export function Projects() {
                 {p.root}
               </code>
               <div className="project-card-footer">
-                <button
-                  className="button secondary small-button"
-                  disabled={
-                    !(
-                      w.local.sessionCounts?.[p.id]?.total ??
-                      w.local.sessions.filter((s) => s.projectId === p.id).length
-                    ) &&
-                    (tab === 'archived' || p.access === 'revoked')
-                  }
-                  onClick={() => void w.perform(() => open(p))}
-                >
-                  {tab === 'archived' || p.access === 'revoked' ? '查看会话' : '打开项目'}
-                </button>
+                <div className="project-card-primary-actions">
+                  <button
+                    className="button secondary small-button"
+                    disabled={
+                      !(
+                        w.local.sessionCounts?.[p.id]?.total ??
+                        w.local.sessions.filter((s) => s.projectId === p.id).length
+                      ) &&
+                      (tab === 'archived' || p.access === 'revoked')
+                    }
+                    onClick={() => void w.perform(() => open(p))}
+                  >
+                    {tab === 'archived' || p.access === 'revoked' ? '查看会话' : '打开项目'}
+                  </button>
+                  <button
+                    className="button secondary small-button"
+                    aria-label={`项目配置：${p.name}`}
+                    aria-haspopup="dialog"
+                    onClick={() => setConfiguredProjectId(p.id)}
+                  >
+                    <SlidersHorizontal size={15} aria-hidden="true" />
+                    项目配置
+                  </button>
+                </div>
                 <div>
                   {tab === 'archived' ? (
                     <button
@@ -362,14 +355,6 @@ export function Projects() {
                       </button>
                     </>
                   )}
-                  <button
-                    className="icon-button"
-                    title="编辑项目"
-                    aria-label={`编辑项目${p.name}`}
-                    onClick={() => setEditor({ mode: 'edit', project: p })}
-                  >
-                    <MoreHorizontal size={18} />
-                  </button>
                 </div>
               </div>
             </article>
@@ -390,6 +375,7 @@ export function Projects() {
         )}
       </div>
       {editor && <ProjectEditor {...editor} onClose={closeEditor} />}
+      {configuredProject && <ProjectSettings project={configuredProject} onClose={closeSettings} />}
       {confirm && (
         <Modal
           title={confirm.action === 'archive' ? '归档这个项目？' : '断开项目目录？'}

@@ -245,7 +245,7 @@ try {
     async () => !(await page.getByRole('textbox', { name: '发送消息', exact: true }).isDisabled()),
     'Composer did not become usable',
   );
-  assert.equal(await page.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await page.title(), 'LightMao · Agent 工作台');
   assert(await page.getByRole('navigation', { name: '主导航' }).isVisible());
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   record('Intended page renders a nonblank workspace without a framework overlay');

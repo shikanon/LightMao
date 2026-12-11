@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sourceMutationReceipt, sourceMutationDigest } from './source-mutation.ts';
+import { archiveMatches, archiveSearchInput } from './search-archive.ts';
+import { searchArchiveFts } from './archive-fts.ts';
 import type { AgentMessage, AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
@@ -18,6 +20,12 @@ import {
 } from './module-link-context.ts';
 import { matchesProjectGlob } from './project-search.ts';
 import { godotSourceFilesDigest } from './godot-integration.ts';
+import {
+  buildToolOutputTooLargeText,
+  evaluateToolOutputGuard,
+  TOOL_OUTPUT_TOO_LARGE_CODE,
+  type ToolOutputGuardPolicy,
+} from './tool-output-guard.ts';
 import { engineRunSchema } from './engine-runner.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { godotIntegrationContext } from './godot-integration-context.ts';
@@ -360,7 +368,7 @@ export function summarizeToolOutput(
   isError: boolean,
   limit = TOOL_CONTEXT_LIMITS.result - 220,
 ) {
-  if (isError && ['write_file', 'edit_file'].includes(name)) {
+  if (isError && ['write_file', 'edit_file', 'delete_file'].includes(name)) {
     const header = `Validation failed for tool "${name}":`;
     const start = source.startsWith(header) ? header.length : -1;
     const end = source.indexOf('\nReceived arguments:', Math.max(0, start));
@@ -537,6 +545,7 @@ export function summarizeToolOutput(
     [
       'write_file',
       'edit_file',
+      'delete_file',
       'import_generated_asset',
       'import_reference_frame',
       'prepare_game_asset',
@@ -1858,7 +1867,7 @@ export class ToolContextArchive {
        AND ${TOOL_CONTEXT_JSON.projectId}=? AND ${TOOL_CONTEXT_JSON.sessionId}=?
        AND ${TOOL_CONTEXT_JSON.runId} IN (SELECT value FROM json_each(?))
        AND (lightmao_context_native_mutation_affects_v1(json_extract(data,'$.sourceMutation'),?,?,?)=1
-         OR (?=0 AND ${TOOL_CONTEXT_JSON.name} IN ('write_file','edit_file')
+         OR (?=0 AND ${TOOL_CONTEXT_JSON.name} IN ('write_file','edit_file','delete_file')
        AND (${TOOL_CONTEXT_JSON.state}='unknown'
          OR (${TOOL_CONTEXT_JSON.state}='completed' AND NOT ${TOOL_CONTEXT_JSON.isError}))
        AND lightmao_context_mutation_affects_v1((
@@ -2056,6 +2065,7 @@ export class ToolContextArchive {
     isError: boolean,
     at: string,
     receivedArguments?: ToolCall['arguments'],
+    guardPolicy?: ToolOutputGuardPolicy,
   ): ToolDetail {
     const id = hash(`${scope.projectId}\0${scope.runId}\0${call.id}`);
     const existing = this.store.get<ToolDetail>('tool-detail', id, scope.ownerId);
@@ -2244,6 +2254,7 @@ export class ToolContextArchive {
       } catch { /* Keep malformed results in their original archive. */ }
     }
     const exactPage =
+      (!isError && source.length<=TOOL_CONTEXT_LIMITS.page && ['search_tool_result','project_memory','dispute_history_summary'].includes(call.name)) ||
       subagentLogPage !== undefined ||
       memoryPage !== undefined ||
       taskContextPage !== undefined ||
@@ -2275,7 +2286,7 @@ export class ToolContextArchive {
       ].includes(call.name) ||
       (call.name === 'read_file' &&
         (result.details as { filePage?: boolean } | undefined)?.filePage === true);
-    const summary =
+    const projectedSummary =
       subagentLogPage ??
       memoryPage ??
       taskContextPage ??
@@ -2297,6 +2308,20 @@ export class ToolContextArchive {
         : exactPage
         ? clip(source, TOOL_CONTEXT_LIMITS.page + 800)
         : summarizeToolOutput(call.name, source, isError));
+    // The generic fallback is a lossy head/tail excerpt. When the raw output is
+    // itself larger than the model's per-turn input ceiling, upgrade that silent
+    // compression into an explicit, recoverable TOOL_OUTPUT_TOO_LARGE error.
+    // Certified exact pages and dedicated projectors are already bounded.
+    const guardDecision = guardPolicy
+      ? evaluateToolOutputGuard(source, guardPolicy, { certifiedBounded: exactPage, isError })
+      : undefined;
+    const genericExcerptPrefix = `${isError ? '执行失败' : '结果摘录'} · ${call.name} · 原始 `;
+    const usesGenericExcerpt = !exactPage && projectedSummary.startsWith(genericExcerptPrefix);
+    const outputGuard =
+      guardDecision?.blocked && usesGenericExcerpt ? guardDecision.receipt : undefined;
+    const summary = outputGuard
+      ? buildToolOutputTooLargeText({ name: call.name, decision: guardDecision!, ref: id })
+      : projectedSummary;
     const payload = json({
       arguments: call.arguments,
       ...(receivedArguments !== undefined && json(receivedArguments) !== json(call.arguments)
@@ -2330,6 +2355,7 @@ export class ToolContextArchive {
       at,
       version: 1,
       exactPage,
+      ...(outputGuard ? { outputGuard } : {}),
       ...(sourceMutation ? { sourceMutation } : {}),
     };
     detail.retainedChars = this.modelText(detail).length + detail.argsSummary.length;
@@ -2393,6 +2419,7 @@ export class ToolContextArchive {
     summary: string;
     originalChars: number;
     retainedChars: number;
+    outputGuard?: ToolDetail['outputGuard'];
   }> {
     const pixelRead = detail.state === 'completed' && !detail.isError &&
       ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame'].includes(detail.name);
@@ -2406,6 +2433,7 @@ export class ToolContextArchive {
         summary: detail.summary,
         originalChars: detail.originalChars,
         retainedChars: detail.retainedChars,
+        ...(detail.outputGuard ? { outputGuard: detail.outputGuard } : {}),
         ...(direct ? { directImageRead: direct.receipt } : {}),
       },
     };
@@ -2946,6 +2974,61 @@ export class ToolContextArchive {
     return pages;
   }
 
+  searcher(scope: Scope, runIds: Set<string>): AgentTool {
+    return { name: 'search_tool_result', label: '搜索执行原文',
+      description: 'Find up to four literal or regex matches in a visible archive. Read the same ref/view at a match offset with read_tool_result. nextOffset continues the search.',
+      parameters: Type.Object({ref:Type.String(), query:Type.String({minLength:1,maxLength:200}),
+        isRegex:Type.Optional(Type.Boolean()), view:Type.Optional(Type.Enum(['archive','result'])),
+        offset:Type.Optional(Type.Integer({minimum:0}))}),
+      execute: async (_,args,signal) => {
+        signal?.throwIfAborted();
+        const a=archiveSearchInput.parse(args), d=this.find(scope.ownerId,scope.projectId,a.ref);
+        if (!runIds.has(d.runId)) return fail();
+        const p=this.store.get<{text:string}>('tool-payload',a.ref,scope.ownerId);
+        if (!p || hash(p.text)!==d.sha256) return fail();
+        const result = a.view==='result' ? JSON.parse(p.text).result : undefined;
+        const text = a.view==='archive' ? p.text : result ? textOf(result) : '';
+        const out={ref:a.ref,view:a.view,textSha256:hash(text),totalChars:text.length,
+          ...archiveMatches(text,a.query,a.isRegex,a.offset)};
+        return {content:[{type:'text',text:JSON.stringify(out)}],details:{}};
+      }};
+  }
+
+  /**
+   * Cross-archive full-text search backed by SQLite FTS5 (trigram). Unlike
+   * search_tool_result it does not require a ref and searches the whole visible
+   * project/run archive via the index; short queries fall back to a bounded
+   * scan. Use read_tool_result/search_tool_result with a returned ref to read.
+   */
+  archiveSearcher(scope: Scope, runIds?: Set<string>): AgentTool {
+    return {
+      name: 'search_archive',
+      label: '全文检索归档原文',
+      description:
+        '在当前可见的历史工具执行原文中做跨记录全文检索（SQLite FTS5，支持中英文子串，查询至少 3 个字符效果最佳）。' +
+        '返回匹配的 ref、来源工具与片段；再用 read_tool_result 或 search_tool_result 按 ref 回读完整原文。' +
+        '1-2 个字符的短查询走有界扫描；正则请先用本工具定位 ref，再用 search_tool_result 的 isRegex。',
+      parameters: Type.Object({
+        query: Type.String({ minLength: 1, maxLength: 200 }),
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+        offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 5000 })),
+      }),
+      execute: async (_, args, signal) => {
+        signal?.throwIfAborted();
+        const a = args as { query: string; limit?: number; offset?: number };
+        const result = searchArchiveFts(this.store.db, {
+          owner: scope.ownerId,
+          projectId: scope.projectId,
+          ...(runIds ? { runIds } : {}),
+          query: a.query,
+          ...(a.limit ? { limit: a.limit } : {}),
+          ...(a.offset ? { offset: a.offset } : {}),
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
+      },
+    };
+  }
+
   reader(scope: Scope, runIds?: Set<string>): AgentTool {
     return {
       name: 'read_tool_result',
@@ -3322,7 +3405,11 @@ export class ToolContextArchive {
           if (detail.toolCallId !== call.id || detail.name !== call.name ||
               json(archived.arguments) !== json(args)) return fail();
         }
-        normalized[next] = { ...result, ...projected, isError: detail.isError };
+        normalized[next] = {
+          ...result,
+          ...projected,
+          isError: detail.isError || detail.outputGuard?.code === TOOL_OUTPUT_TOO_LARGE_CODE,
+        };
         group.resultIndices.push(next);
         // Tool text is a wire string, and function.arguments is itself JSON
         // encoded inside a wire string. Charge UTF-8 and both escape layers.
@@ -3373,7 +3460,7 @@ export class ToolContextArchive {
             if (detail.name === 'read_file' || page === false) group.unverifiedFilePage = true;
           } else group.otherCost += cost;
           if (
-            ['write_file', 'edit_file'].includes(detail.name) &&
+            ['write_file', 'edit_file', 'delete_file'].includes(detail.name) &&
             ['completed', 'unknown'].includes(detail.state)
           ) {
             const payload = this.payload(detail, scope.ownerId),

@@ -128,7 +128,7 @@ try {
   if (!native) await page.goto(base);
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   base = page.url();
-  assert.equal(await page.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await page.title(), 'LightMao · Agent 工作台');
   assert((await page.locator('body').innerText()).length > 100);
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   if (native) {

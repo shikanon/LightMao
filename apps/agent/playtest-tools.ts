@@ -108,7 +108,7 @@ export function createPlaytestTools(options: {
       label: '打开可玩作品预览',
       executionMode: 'sequential',
       description:
-        '为当前会话HTML游戏打开独立来源预览；同入口和真实源码SHA复用，源码变化只替换本会话同入口闲置预览，不关闭实际试玩中的窗口。资源占用先list_game_previews，非游戏代码失败。限定工程副本和本地资源，不允许外部网络或Node。返回15分钟有效URL。页面应自包含，不依赖CDN。Godot原生工程使用run_godot验证。',
+        '为当前会话HTML游戏打开独立来源预览；同入口和真实源码SHA复用，源码变化只替换本会话同入口闲置预览，不关闭实际试玩中的窗口。资源占用先list_game_previews，非游戏代码失败。限定工程副本和本地资源，不允许外部网络或Node。返回15分钟有效URL。页面应自包含，不依赖CDN。',
       parameters: Type.Object({ entry: Type.Optional(Type.String({ maxLength: 300 })) }),
       execute: async (callId, raw, signal) => {
         try {

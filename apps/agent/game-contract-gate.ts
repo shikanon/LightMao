@@ -139,6 +139,7 @@ const prerequisiteWrites = new Set([
   'prepare_game_asset',
   'prepare_frontend_engine',
   'edit_game_asset_slot',
+  'delete_file',
   'plan_subagents',
   'delegate_subagent',
 ]);

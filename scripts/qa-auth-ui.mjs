@@ -286,7 +286,7 @@ try {
   await page.getByRole('dialog').getByRole('button', { name: '创建并开始', exact: true }).click();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
   await page.getByRole('button', { name: '管理当前项目', exact: true }).click();
-  await manager.getByRole('button', { name: '编辑项目晨光山谷', exact: true }).click();
+  await manager.getByRole('button', { name: '项目配置：晨光山谷', exact: true }).click();
   await page.getByRole('dialog').getByLabel('项目名称', { exact: true }).fill('晨光山谷 · 编辑版');
   await page.getByRole('dialog').getByRole('button', { name: '保存修改', exact: true }).click();
   await manager.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }).waitFor();
@@ -326,12 +326,13 @@ try {
   await modal.getByLabel('服务地址').fill(`http://127.0.0.1:${mcpServer.address().port}/mcp`);
   await modal.getByRole('button', { name: '添加连接', exact: true }).click();
   await page.getByText('插件已添加，探测工具后可选择授权', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '配置：远程素材联调', exact: true }).click();
   await page.getByRole('button', { name: '探测并授权', exact: true }).click();
   modal = page.getByRole('dialog');
   await modal.getByRole('checkbox', { name: /asset_lookup/ }).check();
   await screenshot('mcp-remote-review');
-  await modal.getByRole('button', { name: '允许并启用所选工具', exact: true }).click();
-  await page.getByText('已启用所选 MCP 工具', { exact: true }).waitFor();
+  await modal.getByRole('button', { name: '授权并全局启用', exact: true }).click();
+  await page.getByText('所选 MCP 工具已全局启用', { exact: true }).waitFor();
   await screenshot('mcp-remote-desktop');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(
@@ -350,6 +351,7 @@ try {
     .fill('远程素材联调 · 已编辑');
   await page.getByRole('dialog').getByRole('button', { name: '保存连接', exact: true }).click();
   await page.getByText('连接已保存，请重新探测并授权工具', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '配置：远程素材联调 · 已编辑', exact: true }).click();
   await page.getByRole('button', { name: '卸载', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '确认卸载', exact: true }).click();
   await page.getByText('MCP 插件已卸载', { exact: true }).waitFor();

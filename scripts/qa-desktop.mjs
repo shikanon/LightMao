@@ -270,7 +270,7 @@ try {
   await window.getByRole('button', { name: '工具', exact: true }).click();
   await window.getByRole('tab', { name: '插件', exact: true }).click();
   await window.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
-  await window.getByLabel('MCP 所属项目').selectOption(project.id);
+  await window.getByLabel('MCP 项目视图').selectOption(project.id);
   await window.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
   await window.getByRole('dialog').getByLabel('连接名称', { exact: true }).fill('游戏素材 MCP');
   await window.getByRole('dialog').getByRole('button', { name: '选择文件', exact: true }).click();
@@ -278,6 +278,7 @@ try {
   await window.getByRole('dialog').getByRole('button', { name: '添加连接', exact: true }).click();
   await window.getByText('插件已添加，探测工具后可选择授权', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, false);
+  await window.getByRole('button', { name: '配置：游戏素材 MCP', exact: true }).click();
   await window.getByRole('button', { name: '探测并授权', exact: true }).click();
   await window
     .getByRole('dialog')
@@ -291,9 +292,9 @@ try {
   });
   await window
     .getByRole('dialog')
-    .getByRole('button', { name: '允许并启用所选工具', exact: true })
+    .getByRole('button', { name: '授权并全局启用', exact: true })
     .click();
-  await window.getByText('已启用所选 MCP 工具', { exact: true }).waitFor();
+  await window.getByText('所选 MCP 工具已全局启用', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, true);
   await window.screenshot({
     path: join(artifacts, 'electron-mcp-installed.jpg'),
@@ -301,8 +302,8 @@ try {
     quality: 85,
     animations: 'disabled',
   });
-  await window.getByRole('button', { name: '停用', exact: true }).click();
-  await window.getByText('插件已停用', { exact: true }).waitFor();
+  await window.getByRole('button', { name: '全局停用', exact: true }).click();
+  await window.getByText('MCP 连接已全局停用', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, false);
   await window.getByRole('button', { name: '卸载', exact: true }).click();
   await window.getByRole('dialog').getByRole('button', { name: '确认卸载', exact: true }).click();

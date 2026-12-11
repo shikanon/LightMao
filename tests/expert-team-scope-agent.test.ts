@@ -1,0 +1,290 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer, type IncomingMessage } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createApi } from '../apps/api/server.ts';
+import { createLocalAgent } from '../apps/agent/server.ts';
+import { mcpToolPrefix } from '../apps/agent/mcp.ts';
+import {
+  gameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
+} from '../packages/shared/expert-teams.ts';
+import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail, WorkMode } from '../packages/shared/types.ts';
+
+async function readBody(req: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+test('Main discovers global, project and team capabilities only in the configured scope', { timeout: 45_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-expert-team-'));
+  const requests: { messages: unknown[]; tools?: { function: { name: string } }[] }[] = [];
+  const calls: { name: string; args: unknown }[] = [];
+  const mcpCalls: string[] = [];
+  const upstream = createServer(async (req, res) => {
+    if (req.url?.startsWith('/mcp/')) {
+      if (req.method !== 'POST') return res.writeHead(405).end();
+      const message = await readBody(req);
+      if (message.id === undefined) return res.writeHead(202).end();
+      const result = message.method === 'initialize'
+        ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'scope fixture', version: '1' } }
+        : message.method === 'tools/list'
+          ? { tools: [{ name: 'scope_echo', description: 'Read a fixture marker', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } }] }
+          : { content: [{ type: 'text', text: `MCP_PRIVATE_RESULT_${mcpCalls.push(req.url)}` }] };
+      return res.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+    }
+    requests.push(await readBody(req));
+    const call = calls.shift();
+    const delta = call ? {
+      role: 'assistant',
+      tool_calls: [{ index: 0, id: `scope-${requests.length}`, type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }],
+    } : { role: 'assistant', content: '已完成范围检查。' };
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const final of [false, true]) {
+      res.write(`data: ${JSON.stringify({
+        id: 'scope-fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture',
+        choices: [{ index: 0, delta: final ? {} : delta, finish_reason: final ? (call ? 'tool_calls' : 'stop') : null }],
+        ...(final ? { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } } : {}),
+      })}\n\n`);
+    }
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((done) => upstream.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+  const api = await createApi({ dataDir: dir, demo: true, arkKey: 'unpaid-scope-fixture', arkBase: `${base}/api/v3` });
+  await api.app.listen({ host: '127.0.0.1', port: 0 });
+  const local = await createLocalAgent({ dataDir: dir, apiUrl: api.app.listeningOrigin, tickMs: 3_600_000 });
+  try {
+    const login = (await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })).json();
+    const owner = login.user.id;
+    const headers = { authorization: `Bearer ${login.token}` };
+    async function post<T>(url: string, payload: Record<string, unknown>, method: 'POST' | 'PATCH' = 'POST') {
+      const app = url.startsWith('/api/') ? api.app : local.app;
+      const response = await app.inject({ method, url, payload, headers });
+      assert.equal(response.statusCode, 200, `${url}: ${response.body}`);
+      return response.json<T>();
+    }
+    const project = await post<Project>('/local/projects', { name: 'A', engine: 'Three.js' });
+    const other = await post<Project>('/local/projects', { name: 'B', engine: 'Web' });
+    const session = await post<Session>('/local/sessions', { projectId: project.id });
+    const following = await post<Session>('/local/sessions', { projectId: other.id });
+    const { skills: stock } = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
+    const bundled = stock.find((skill) => skill.slug === 'frontend-game-development');
+    assert(bundled);
+    const scopes: CapabilityScope[] = [
+      { kind: 'global' }, { kind: 'project', projectId: project.id },
+      { kind: 'expert-team', expertTeamId: gameExpertTeam.id },
+    ];
+    const skills = await Promise.all(scopes.map((scope) => post<Skill>('/api/skills', {
+      name: `Skill ${scope.kind}`, description: 'Fixture capability', category: '测试',
+      content: `# Scope skill\nSKILL_PRIVATE_BODY_${scope.kind}`, enabled: true, scope,
+    })));
+    const connections: McpPlugin[] = [];
+    for (const scope of scopes) {
+      const plugin = await post<McpPlugin>('/local/mcp-plugins', {
+        projectId: project.id, name: `MCP ${scope.kind}`, transport: 'http',
+        endpoint: `${base}/mcp/${scope.kind}`, scope,
+      });
+      const probe = await post<McpPlugin>(`/local/mcp-plugins/${plugin.id}/probe`, {});
+      connections.push(await post<McpPlugin>(`/local/mcp-plugins/${plugin.id}/approve`, {
+        catalogHash: probe.catalogHash, tools: ['scope_echo'],
+      }));
+    }
+    const capture = (index: number) => JSON.stringify(requests[index]);
+    const hasTool = (index: number, plugin: McpPlugin) => requests[index].tools?.some(
+      (tool) => tool.function.name.startsWith(mcpToolPrefix(plugin.id)),
+    );
+    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode) {
+      const index = requests.length;
+      const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
+        prompt, mode: 'ark', ...(choice ? { expertTeamChoice: choice } : {}),
+        ...(workMode || choice ? { workMode: workMode ?? 'act' } : {}),
+      });
+      const deadline = Date.now() + 8000;
+      let current: Run;
+      do {
+        await delay(25);
+        current = local.store.get<Run>('run', run.id, owner)!;
+      } while (current.status === 'running' && Date.now() < deadline);
+      assert.equal(current.status, 'completed', current.error);
+      assert(requests.length > index, 'the Main model saw a request');
+      return { run: current, index };
+    }
+    const ordinary = await turn(session.id, undefined, '创建一个可玩的 Three.js 游戏。');
+    assert.equal(ordinary.run.workMode, 'act');
+    assert.equal(ordinary.run.expertTeamId, null);
+    assert(capture(ordinary.index).includes(skills[0].id));
+    assert(capture(ordinary.index).includes(skills[1].id));
+    assert(!capture(ordinary.index).includes(skills[2].id));
+    assert(!capture(ordinary.index).includes(bundled.id));
+    assert(!capture(ordinary.index).includes('prepare_frontend_engine'));
+    assert(!capture(ordinary.index).includes('game_contract'));
+    assert(!/LightMao game dev|实际试玩|当前引擎：|run_browser_playtest|export_reference_foreground/.test(capture(ordinary.index)));
+    assert(!/"playtest"|"engine-job"|"visual-assessment"/.test(JSON.stringify(requests[ordinary.index].tools)));
+    assert(hasTool(ordinary.index, connections[0]));
+    assert(hasTool(ordinary.index, connections[1]));
+    assert(!hasTool(ordinary.index, connections[2]));
+
+    // Names are generated after approval; discover the exact declaration in a real run.
+    const selected = await turn(session.id, gameExpertTeam.id);
+    assert(capture(selected.index).includes(skills[2].id));
+    assert(capture(selected.index).includes(bundled.id));
+    const selectedTool = requests[selected.index].tools?.find((tool) =>
+      tool.function.name.startsWith(mcpToolPrefix(connections[2].id)))?.function.name;
+    assert(selectedTool);
+    calls.push(
+      { name: 'read_skill_resource', args: { skillId: skills[2].id } },
+      { name: selectedTool, args: {} },
+    );
+    const used = await turn(session.id);
+    assert.equal(used.run.expertTeamId, gameExpertTeam.id, 'the composer choice persists on the session');
+    assert.deepEqual(mcpCalls, ['/mcp/expert-team']);
+    const skillResult = local.store.list<ToolDetail>('tool-detail', owner)
+      .find((detail) => detail.runId === used.run.id && detail.name === 'read_skill_resource');
+    assert(skillResult);
+    assert(JSON.stringify(requests.slice(used.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
+    calls.push(
+      { name: 'read_session_history', args: { runId: used.run.id, limit: 4000 } },
+      { name: 'read_tool_result', args: { ref: skillResult.id } },
+    );
+    const off = await turn(session.id, 'none');
+    assert.equal(off.run.expertTeamId, null);
+    assert(!JSON.stringify(requests.slice(off.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
+    assert(!JSON.stringify(requests.slice(off.index)).includes('MCP_PRIVATE_RESULT_1'));
+
+    await post(`/local/projects/${other.id}`, { expertTeamId: gameExpertTeam.id }, 'PATCH');
+    const inherited = await turn(following.id, 'project');
+    assert.equal(inherited.run.expertTeamId, gameExpertTeam.id);
+    assert(capture(inherited.index).includes(skills[0].id) && capture(inherited.index).includes(skills[2].id));
+    assert(!capture(inherited.index).includes(skills[1].id));
+    assert(hasTool(inherited.index, connections[0]) && hasTool(inherited.index, connections[2]));
+    assert(!hasTool(inherited.index, connections[1]));
+    const override = await turn(following.id, 'none');
+    assert.equal(override.run.expertTeamId, null);
+    assert(!hasTool(override.index, connections[2]));
+    const blocked = await local.app.inject({
+      method: 'POST', url: `/local/sessions/${following.id}/runs`, headers,
+      payload: { prompt: '读取', mode: 'ark', expertTeamChoice: 'none', skillIds: [bundled.id] },
+    });
+    assert.equal(blocked.statusCode, 400, blocked.body);
+
+    const policyPath = `/local/projects/${project.id}/capabilities`;
+    const setPause = (kind: ProjectCapabilityKind, capabilityId: string, paused: boolean) =>
+      post(policyPath, { kind, capabilityId, paused }, 'PATCH');
+    const hasNamedTool = (index: number, name: string) =>
+      requests[index].tools?.some((tool) => tool.function.name === name);
+    assert(hasNamedTool(ordinary.index, 'search_web_guidance'));
+    const settings = [
+      ['skills', skills[0].id], ['skills', skills[2].id],
+      ['plugins', 'frontend-engine'], ['mcp', connections[0].id], ['mcp', connections[2].id],
+    ] as const;
+    for (const [kind, id] of settings) await setPause(kind, id, true);
+    const state = (await local.app.inject({ url: '/local/bootstrap', headers })).json<LocalBootstrap>();
+    const changed = state.projects.find((p) => p.id === project.id);
+    assert.equal(changed?.revision, project.revision, 'project folder authorization is unchanged');
+    assert.deepEqual(changed?.capabilityPauses?.mcp, [connections[0].id, connections[2].id]);
+    const otherState = state.projects.find((p) => p.id === other.id);
+    assert.deepEqual(otherState?.capabilityPauses, {});
+    const paused = await turn(session.id, gameExpertTeam.id);
+    assert(!paused.run.discoveredSkillIds?.includes(skills[0].id));
+    assert(!paused.run.discoveredSkillIds?.includes(skills[2].id));
+    assert(paused.run.discoveredSkillIds?.includes(skills[1].id));
+    assert(!hasNamedTool(paused.index, 'search_web_guidance'));
+    assert(!hasNamedTool(paused.index, 'prepare_frontend_engine'));
+    assert(!hasTool(paused.index, connections[0]));
+    assert(hasTool(paused.index, connections[1]));
+    assert(!hasTool(paused.index, connections[2]));
+    assert(!capture(paused.index).includes('MCP_PRIVATE_RESULT_1'));
+    const pausedPick = await local.app.inject({
+      method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
+      payload: { prompt: '读取此技能', mode: 'ark', expertTeamChoice: gameExpertTeam.id, skillIds: [skills[0].id] },
+    });
+    assert.equal(pausedPick.statusCode, 400, pausedPick.body);
+
+    const unaffected = await turn(following.id, 'project');
+    assert(unaffected.run.discoveredSkillIds?.includes(skills[0].id));
+    assert(unaffected.run.discoveredSkillIds?.includes(skills[2].id));
+    assert(hasNamedTool(unaffected.index, 'search_web_guidance'));
+    assert(hasTool(unaffected.index, connections[0]) && hasTool(unaffected.index, connections[2]));
+
+    await post(`/api/skills/${skills[0].id}`, { enabled: false }, 'PATCH');
+    for (const [kind, id] of settings) await setPause(kind, id, false);
+    const restored = await turn(session.id, 'none');
+    assert(!restored.run.discoveredSkillIds?.includes(skills[0].id), 'global disable takes precedence');
+    assert(!restored.run.discoveredSkillIds?.includes(skills[2].id), 'restoring does not select the team');
+    assert(hasNamedTool(restored.index, 'search_web_guidance'));
+    assert(hasTool(restored.index, connections[0]));
+    assert(!hasTool(restored.index, connections[2]));
+
+    await post('/api/plugins/playtest', { installed: true, enabled: true }, 'PATCH');
+    const canvas = await post<Project>(`/local/projects/${other.id}`, { expertTeamId: 'game-canvas-2d' }, 'PATCH');
+    const godot = await post<Project>('/local/projects', {
+      name: 'Godot route', engine: 'Godot', expertTeamId: 'game-godot',
+    });
+    const nativeSession = await post<Session>('/local/sessions', { projectId: godot.id });
+    const private3d = await post<Skill>('/api/skills', {
+      name: 'Three.js private marker', content: '# Three.js private marker\nTEAM_3D_ONLY',
+      description: 'Scope fixture', category: '测试', enabled: true,
+      scope: { kind: 'expert-team', expertTeamId: 'game-threejs-3d' },
+    });
+    const playtestPrompt = '制作可玩的游戏，再实际试玩。';
+    const browser2d = await turn(following.id, 'project', playtestPrompt);
+    const browser3d = await turn(session.id, 'game-threejs-3d', playtestPrompt);
+    const native = await turn(nativeSession.id, 'project', playtestPrompt);
+    assert.equal(browser2d.run.expertTeamId, canvas.expertTeamId);
+    assert.equal(browser3d.run.expertTeamId, 'game-threejs-3d');
+    assert.equal(native.run.expertTeamId, godot.expertTeamId);
+    const toolPresent = (result: typeof browser2d, name: string) => !!hasNamedTool(result.index, name);
+    assert.deepEqual([browser2d, browser3d, native].map((result) => [
+      toolPresent(result, 'run_browser_playtest'),
+      toolPresent(result, 'prepare_frontend_engine'),
+      toolPresent(result, 'inspect_godot_integration'),
+      toolPresent(result, 'run_godot_playtest'),
+    ]), [
+      [true, false, false, false],
+      [true, true, false, false],
+      [false, false, true, false], // native execution still needs a separate engine grant
+    ]);
+    assert.match(capture(browser2d.index), /当前引擎：纯前端HTML/);
+    assert.match(capture(browser3d.index), /当前引擎：Three\.js 3D/);
+    assert.match(capture(native.index), /当前引擎：Godot/);
+    const routeSkills = stock.filter((skill) =>
+      ['browser-game-loop', 'threejs-game-loop', 'godot-game-loop'].includes(skill.slug ?? skill.id));
+    assert.equal(routeSkills.length, 3);
+    for (const [result, slug] of [
+      [browser2d, 'browser-game-loop'], [browser3d, 'threejs-game-loop'], [native, 'godot-game-loop'],
+    ] as const) {
+      assert.deepEqual(routeSkills.filter((skill) => result.run.discoveredSkillIds?.includes(skill.id))
+        .map((skill) => skill.slug ?? skill.id), [slug]);
+      assert.equal(result.run.discoveredSkillIds?.includes(private3d.id), slug === 'threejs-game-loop');
+    }
+    const generalPlan = await turn(nativeSession.id, 'none', '先给一份接口迁移计划。', 'plan');
+    const planRequest = requests[generalPlan.index];
+    const systemAndTools = JSON.stringify({
+      messages: planRequest.messages.filter((m) => (m as { role?: string }).role === 'system'),
+      tools: planRequest.tools,
+    });
+    assert.doesNotMatch(systemAndTools, /LightMao game dev|当前引擎：|实际试玩|原生游戏制作|replayRecipeSha256/);
+    for (const [url, payload] of [
+      ['/local/projects', { name: 'Mismatched', engine: 'Godot', expertTeamId: 'game-canvas-2d' }],
+      [`/local/sessions/${session.id}/runs`, {
+        prompt: '检查项目', mode: 'ark', expertTeamChoice: 'game-godot',
+      }],
+    ] as const) {
+      const mismatch = await local.app.inject({ method: 'POST', url, headers, payload });
+      assert.equal(mismatch.statusCode, 400, mismatch.body);
+      assert.match(mismatch.body, /所选游戏制作专家团与项目引擎不匹配/);
+    }
+  } finally {
+    await local.app.close();
+    await api.app.close();
+    upstream.closeAllConnections();
+    await new Promise<void>((done) => upstream.close(() => done()));
+    await rm(dir, { recursive: true, force: true });
+  }
+});

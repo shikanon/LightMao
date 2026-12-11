@@ -12,6 +12,7 @@ export type Page =
   | 'sessions'
   | 'plugins'
   | 'skills'
+  | 'expert-teams'
   | 'assets'
   | 'schedules'
   | 'settings'

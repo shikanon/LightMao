@@ -49,7 +49,7 @@ test('ownership covers browser and Godot implementation writes without restricti
     'project.godot',
     'assets/procedural-hero.svg',
   ])
-    for (const name of ['write_file', 'edit_file'])
+    for (const name of ['write_file', 'edit_file', 'delete_file'])
       assert(gameMainImplementationPath({ name, arguments: { path } }), `${name} ${path}`);
   for (const path of [
     'styles.css',

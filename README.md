@@ -1,8 +1,8 @@
 # LightMao
 
-面向游戏开发的桌面 Agent 工作台，包含 Electron 桌面端、本地 Pi Agent、React 管理页面和 Fastify 后端。
+LightMao 是通用桌面 Agent 工作台，包含 Electron 桌面端、本地 Pi Agent、React 管理页面和 Fastify 后端。
 
-支持项目与会话、恢复与分叉、Plan / Goal、Sub-Agent、插件与技能、资料空间、定时任务和 Trace。可调用方舟图片、视频、视觉理解及 System One 模型，制作游戏素材并验证浏览器与 Godot 游戏。
+支持项目与会话、恢复与分叉、Plan / Goal、Sub-Agent、插件与技能、资料空间、定时任务和 Trace。需要制作游戏时，可按项目引擎选用专家团，调用游戏素材和试玩能力。
 
 参与开发请参阅 [贡献指南](CONTRIBUTING.md)；改动通过 PR 合并到 `main`。
 
@@ -31,7 +31,17 @@ pnpm desktop
 
 「工具 → 技能 → 技能市场」提供由 LightMao 后端发布的技能包。下载安装前可查看 `SKILL.md` 和文件清单；安装后在「我的技能 → 本机」管理，启用后可在会话中选择。整个技能包保存在当前设备。使用市场需要连接包含 `/api/skill-market` 的新版后端。
 
+技能和 MCP 连接可安装到「全局」「项目」或「专家团」。主 Agent 会自动发现已启用的全局能力和当前项目的能力；只有本轮选用专家团时，才会发现团内能力。MCP 仍需探测并授权具体工具。
+
+新建项目默认是通用项目。游戏制作在「工具 → 专家团」按三条路线组织：**Canvas 2D**（HTML/Canvas，浏览器试玩）、**Three.js 3D**（本地 3D 库，浏览器 WebGL 试玩）和 **Godot**（授权本机引擎，原生运行和试玩）。选择游戏项目类型时可设匹配的默认专家团；会话可以跟随项目、单独选团或不使用专家团。普通会话不会因为用户提到游戏而自动加载游戏工作流。Unity、Unreal 可以作为项目类型，目前没有内置的自动试玩专家团。
+
+已有专家团选择仍可通过旧版兼容团运行；旧项目未设置专家团时仍保持不选团。自装技能和 MCP 可分路线安装。历史兼容团里的连接保留原范围，可在工具管理中选新路线并按提示重新授权。
+
+技能和 MCP 支持全局、项目、专家团三种安装范围。主 Agent 会发现全局能力、当前项目专用能力，以及本次选用的专家团能力。工具中心的「全局启停」决定能力是否能在已安装的范围内使用。左侧项目名旁点「配置」（也支持右键），或在项目卡片、会话顶部点「项目配置」，可查看基本信息并在「技能与工具」中单独停用，下一次运行生效。恢复跟随全局会保留原安装范围和 MCP 授权要求。
+
 ## 模型与本地工具
+
+对比不同提示词、Harness 或 LightMao 版本时，可用 [Agent 评测集](evals/agent/README.md)。它使用固定任务和独立判分，留下逐题的完成、质量、耗时和模型用量记录。
 
 仅在 API 服务所在机器的 `.env` 填写方舟密钥，变量见 [.env.example](.env.example)。前端及本地 Agent 不接收服务端模型或 OSS 密钥。
 
@@ -55,7 +65,7 @@ LIGHTMAO_FFMPEG_PATH=/absolute/path/ffmpeg
 
 Godot 在项目副本中运行；媒体处理需要 FFmpeg。当前本地执行隔离主要验证 macOS Seatbelt，其他平台的隔离执行仍待完善。
 
-创建项目时可选择「纯前端 · HTML / Canvas 2D」或「纯前端 · Three.js 3D」。
+创建项目时可选择「纯前端 · HTML / Canvas 2D」、「纯前端 · Three.js 3D」或「Godot」。
 Three.js 使用应用内打包的本地运行库，Agent 可通过 `prepare_frontend_engine`
 准备依赖后开发、预览、真实操作和导出游戏。已接入 GoogleChrome
 [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) 的离线原版搜索与指南读取；
@@ -88,7 +98,7 @@ pnpm test:desktop
 
 普通测试使用独立临时数据和本地协议夹具，不调用收费模型。浏览器测试需要 Playwright Chromium；原生测试使用 Electron。`verify:*live` 等实测脚本会访问真实模型或存储，运行前应检查其范围与额度。
 
-录屏复刻的独立验证使用一句通用指令，默认读取 `examples/游戏录屏.mp4`，从新账号、新工程和空缓存开始。先运行不调用模型的预检，再运行真实模型验证：
+录屏复刻的独立验证使用一句指令，默认读取 `examples/游戏录屏.mp4`，从新账号、新工程和空缓存开始，并按 `--engine` 设置匹配的专家团。回执记录实际运行使用的专家团。先运行不调用模型的预检，再运行真实模型验证：
 
 ```bash
 pnpm verify:reference-game --preflight-only
@@ -97,6 +107,12 @@ pnpm verify:reference-game --engine Three.js --preflight-only
 pnpm verify:reference-game --engine Godot --preflight-only
 pnpm verify:game-engines --output /path/to/new-engine-check
 ```
+
+从自然语言生成并试玩小游戏可用 `LIGHTMAO_VERIFY_GAME_KIND=browser|threejs|godot` 指定一条路线。例如 `LIGHTMAO_VERIFY_GAME_KIND=threejs pnpm verify:games-live`。通用 Agent 的本地交付评测不选择专家团，见 [Agent 评测集](evals/agent/README.md)。
+
+Godot 游戏制作专家团另有一组[公开游戏回归样本](evals/games/README.md)：CEGame-Bench、GameDevBench、GameAnything-Bench 各两题。用 `pnpm verify:games-bench list` 查看；实测按题启动，官方判分与本地视觉诊断分开记录。
+
+普通主 Agent 没有固定的模型轮数上限。默认每 30 轮检查最近的工具证据，发现连续重复且结果没有变化时暂停，保留文件和会话供续跑。可在本地 Agent 进程设置 `LIGHTMAO_ACT_LOOP_CHECK_INTERVAL`（6–300）；该值是检查频率，Goal 仍使用自己的监督与验收。
 
 默认启用 smart 角色路由：主控/编程使用 DeepSeek，素材角色使用 Kimi，评审使用 Seed；视觉、音频、图片和视频能力沿用后端配置。默认回执、源码、截图和诊断保存在新的系统临时目录，命令会输出路径；`--output /path/to/new-case` 可指定不存在的目录。`--resume /path/to/case` 明确表示续跑，不作为新的独立尝试。`--caps '{"image":4,"video":2}'` 可覆盖累计调用上限；视频轮询另计，`--min-score` 默认 90。技术通过和模型分数不代表已经达到 1:1。
 

@@ -18,6 +18,7 @@
   },
   "packageManager": "pnpm@11.25.0",
   "scripts": {
+    "memory:storage": "node --import tsx scripts/memory-storage.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:web": "vite --host 127.0.0.1",
     "dev:api": "tsx apps/api/index.ts",
@@ -37,6 +38,7 @@
     "verify:skills-live": "node --import tsx scripts/verify-skills-live.mjs",
     "verify:context-live": "node --import tsx scripts/verify-context-live.mjs",
     "verify:reference-game": "node --import tsx scripts/verify-reference-game-live.mjs",
+    "verify:games-bench": "node --import tsx evals/games/run.mjs",
     "verify:game-engines": "node --import tsx scripts/verify-game-engines.mjs",
     "diagnose:goal": "node --import tsx scripts/diagnose-reference-goal.ts",
     "test:installed-system": "node scripts/verify-installed-system-live.mjs --protocol",

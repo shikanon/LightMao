@@ -1,0 +1,2795 @@
+{
+  "schema": 1,
+  "model": "deepseek-v4-1-flash-261017",
+  "measurement": "Proposed next tool calls only; no tool calls from replays executed. Original provider body verified by SHA-256.",
+  "definitions": {
+    "original": "Unchanged verified provider request.",
+    "full-first": "Append the verified complete GDD to its initial read result, in place.",
+    "source-text": "Restore previously observed but evicted GDD ranges to the latest GDD tool result; no unseen bytes added.",
+    "coverage-index": "Append existing host-format coverage index to latest GDD tool result, no new source text.",
+    "tool-footer": "Append Pi-style explicit cursor/EOF footer to latest GDD tool result, no new data.",
+    "system-priority": "Append guidance to original system prompt: follow pagination once, then implement and verify a runnable slice.",
+    "user-priority": "Change only the user instruction ordering: check requirements for first runnable feature, then implement, reading other sections as needed.",
+    "compact-system": "Replace system prompt with a short tool-compatible Godot coding policy; retain tool declarations, user request and history."
+  },
+  "stages": [
+    {
+      "label": "first-read",
+      "historicalRequest": 3,
+      "traceSequence": 34,
+      "sourceLength": 60471,
+      "sourceHash": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+      "visible": [],
+      "observed": [],
+      "latestInRequest": null,
+      "latestInRequestIndex": 6,
+      "reasoningRestored": 0,
+      "reasoningMissing": 0,
+      "originalProviderSha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "reconstructedProviderSha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "unchangedToolCount": 57,
+      "originalSystemChars": 11674,
+      "latestResultChars": 1601
+    },
+    {
+      "label": "reset",
+      "historicalRequest": 20,
+      "traceSequence": 212,
+      "sourceLength": 60471,
+      "sourceHash": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+      "visible": [
+        [
+          40000,
+          56000
+        ]
+      ],
+      "observed": [
+        [
+          0,
+          56000
+        ]
+      ],
+      "latestInRequest": {
+        "start": 52000,
+        "end": 56000,
+        "next": 56000
+      },
+      "latestInRequestIndex": 20,
+      "reasoningRestored": 3,
+      "reasoningMissing": 0,
+      "originalProviderSha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "reconstructedProviderSha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "unchangedToolCount": 57,
+      "originalSystemChars": 11674,
+      "latestResultChars": 4326
+    },
+    {
+      "label": "after-eof",
+      "historicalRequest": 24,
+      "traceSequence": 326,
+      "sourceLength": 60471,
+      "sourceHash": "b8e933a518806314c8dd908bce2750e894da875f51aa2ff7742cc53941aa5c99",
+      "visible": [
+        [
+          48000,
+          60471
+        ]
+      ],
+      "observed": [
+        [
+          0,
+          60471
+        ]
+      ],
+      "latestInRequest": {
+        "start": 60000,
+        "end": 60471,
+        "next": null
+      },
+      "latestInRequestIndex": 17,
+      "reasoningRestored": 4,
+      "reasoningMissing": 0,
+      "originalProviderSha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "reconstructedProviderSha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "unchangedToolCount": 57,
+      "originalSystemChars": 11674,
+      "latestResultChars": 796
+    }
+  ],
+  "priorArtifacts": "fourshot-loop-diagnosis-evidence-2026-12-09.json",
+  "summary": [
+    {
+      "stage": "first-read",
+      "mode": "original",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 0,
+      "resetToZero": 4,
+      "includesFirstUnread": 4,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "first-read",
+      "mode": "full-first",
+      "count": 4,
+      "gddCalls": 0,
+      "gddRereads": 0,
+      "resetToZero": 0,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "first-read",
+      "mode": "compact-system",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 0,
+      "resetToZero": 4,
+      "includesFirstUnread": 4,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "original",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 1,
+      "resetToZero": 1,
+      "includesFirstUnread": 3,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "source-text",
+      "count": 4,
+      "gddCalls": 0,
+      "gddRereads": 0,
+      "resetToZero": 0,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "coverage-index",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 4,
+      "resetToZero": 4,
+      "includesFirstUnread": 2,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "tool-footer",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 3,
+      "resetToZero": 2,
+      "includesFirstUnread": 1,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "system-priority",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 2,
+      "resetToZero": 2,
+      "includesFirstUnread": 3,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "user-priority",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 3,
+      "resetToZero": 3,
+      "includesFirstUnread": 1,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "reset",
+      "mode": "compact-system",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 2,
+      "resetToZero": 2,
+      "includesFirstUnread": 2,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "original",
+      "count": 4,
+      "gddCalls": 3,
+      "gddRereads": 3,
+      "resetToZero": 1,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "source-text",
+      "count": 4,
+      "gddCalls": 2,
+      "gddRereads": 2,
+      "resetToZero": 0,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "coverage-index",
+      "count": 4,
+      "gddCalls": 3,
+      "gddRereads": 3,
+      "resetToZero": 2,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "tool-footer",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 4,
+      "resetToZero": 1,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "system-priority",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 4,
+      "resetToZero": 1,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "user-priority",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 4,
+      "resetToZero": 1,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    },
+    {
+      "stage": "after-eof",
+      "mode": "compact-system",
+      "count": 4,
+      "gddCalls": 4,
+      "gddRereads": 4,
+      "resetToZero": 1,
+      "includesFirstUnread": 0,
+      "proposedMutation": 0
+    }
+  ],
+  "attempts": [
+    {
+      "mode": "compact-system",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "4f61f9b88ea90036e6b4a1cfe3cc0dfbc68dc9320600413d333c78b8a734b82c",
+      "http": 200,
+      "usage": {
+        "input": 41508,
+        "output": 298
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "4f61f9b88ea90036e6b4a1cfe3cc0dfbc68dc9320600413d333c78b8a734b82c",
+      "http": 200,
+      "usage": {
+        "input": 41508,
+        "output": 353
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "4f61f9b88ea90036e6b4a1cfe3cc0dfbc68dc9320600413d333c78b8a734b82c",
+      "http": 200,
+      "usage": {
+        "input": 41508,
+        "output": 301
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "4f61f9b88ea90036e6b4a1cfe3cc0dfbc68dc9320600413d333c78b8a734b82c",
+      "http": 200,
+      "usage": {
+        "input": 41508,
+        "output": 164
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 754,
+      "providerBodySha256": "7788f5e361a7d58e278e3ba46e56524252e6a80747e436d152955e7705a42111",
+      "http": 200,
+      "usage": {
+        "input": 46888,
+        "output": 166
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 754,
+      "providerBodySha256": "7788f5e361a7d58e278e3ba46e56524252e6a80747e436d152955e7705a42111",
+      "http": 200,
+      "usage": {
+        "input": 46888,
+        "output": 445
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 754,
+      "providerBodySha256": "7788f5e361a7d58e278e3ba46e56524252e6a80747e436d152955e7705a42111",
+      "http": 200,
+      "usage": {
+        "input": 46888,
+        "output": 498
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 754,
+      "providerBodySha256": "7788f5e361a7d58e278e3ba46e56524252e6a80747e436d152955e7705a42111",
+      "http": 200,
+      "usage": {
+        "input": 46888,
+        "output": 178
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result",
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "benchmark/dashboard.gd"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "http": 200,
+      "usage": {
+        "input": 46596,
+        "output": 409
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "http": 200,
+      "usage": {
+        "input": 46596,
+        "output": 434
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result",
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "MaterialMapping-en.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "http": 200,
+      "usage": {
+        "input": 46596,
+        "output": 297
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "9936b5de1adfb96a2342000e950ecbd305305cdf92a2da5edc04891ffd15cfb5",
+      "http": 200,
+      "usage": {
+        "input": 46596,
+        "output": 311
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 48242,
+      "providerBodySha256": "952360a3892957c027b04b033eea490ea178c98bb475ee8e43feecaad8cfe049",
+      "http": 200,
+      "usage": {
+        "input": 58859,
+        "output": 339
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 48242,
+      "providerBodySha256": "952360a3892957c027b04b033eea490ea178c98bb475ee8e43feecaad8cfe049",
+      "http": 200,
+      "usage": {
+        "input": 58859,
+        "output": 317
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 48242,
+      "providerBodySha256": "952360a3892957c027b04b033eea490ea178c98bb475ee8e43feecaad8cfe049",
+      "http": 200,
+      "usage": {
+        "input": 58859,
+        "output": 135
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result",
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 48242,
+      "providerBodySha256": "952360a3892957c027b04b033eea490ea178c98bb475ee8e43feecaad8cfe049",
+      "http": 200,
+      "usage": {
+        "input": 58859,
+        "output": 258
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result"
+        },
+        {
+          "name": "read_file",
+          "path": "DASHBOARD_SPEC.md",
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "c3a591cc5e74279bcbc8d1ffa2edf54d40b7800bd9efb16344bb15c857776180",
+      "http": 200,
+      "usage": {
+        "input": 46655,
+        "output": 657
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "c3a591cc5e74279bcbc8d1ffa2edf54d40b7800bd9efb16344bb15c857776180",
+      "http": 200,
+      "usage": {
+        "input": 46655,
+        "output": 325
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "c3a591cc5e74279bcbc8d1ffa2edf54d40b7800bd9efb16344bb15c857776180",
+      "http": 200,
+      "usage": {
+        "input": 46655,
+        "output": 339
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "c3a591cc5e74279bcbc8d1ffa2edf54d40b7800bd9efb16344bb15c857776180",
+      "http": 200,
+      "usage": {
+        "input": 46655,
+        "output": 476
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_tool_result",
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 57,
+      "providerBodySha256": "464c1da66ced3f78aa571dafaa6d906f3f22f5767cba8bb1cb17487788fbc30e",
+      "http": 200,
+      "usage": {
+        "input": 46615,
+        "output": 272
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_tool_result",
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 57,
+      "providerBodySha256": "464c1da66ced3f78aa571dafaa6d906f3f22f5767cba8bb1cb17487788fbc30e",
+      "http": 200,
+      "usage": {
+        "input": 46615,
+        "output": 324
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 28000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 57,
+      "providerBodySha256": "464c1da66ced3f78aa571dafaa6d906f3f22f5767cba8bb1cb17487788fbc30e",
+      "http": 200,
+      "usage": {
+        "input": 46615,
+        "output": 290
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 17,
+      "addedChars": 57,
+      "providerBodySha256": "464c1da66ced3f78aa571dafaa6d906f3f22f5767cba8bb1cb17487788fbc30e",
+      "http": 200,
+      "usage": {
+        "input": 46615,
+        "output": 67
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 1,
+      "stage": "after-eof",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "2c7b318986c507fda04081a58f8596003b73d7fe252f3103c845b6a5b2df0e49",
+      "http": 200,
+      "usage": {
+        "input": 46616,
+        "output": 343
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 20000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 24000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 2,
+      "stage": "after-eof",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "2c7b318986c507fda04081a58f8596003b73d7fe252f3103c845b6a5b2df0e49",
+      "http": 200,
+      "usage": {
+        "input": 46616,
+        "output": 592
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 16000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 3,
+      "stage": "after-eof",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "2c7b318986c507fda04081a58f8596003b73d7fe252f3103c845b6a5b2df0e49",
+      "http": 200,
+      "usage": {
+        "input": 46616,
+        "output": 413
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 4,
+      "stage": "after-eof",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "2c7b318986c507fda04081a58f8596003b73d7fe252f3103c845b6a5b2df0e49",
+      "http": 200,
+      "usage": {
+        "input": 46616,
+        "output": 261
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 8000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 1,
+      "stage": "first-read",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "80728ea845057d13af35fd3e837e5c42269f42883bdd1a43bb02f1f8d5b62312",
+      "http": 200,
+      "usage": {
+        "input": 34559,
+        "output": 92
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 2,
+      "stage": "first-read",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "80728ea845057d13af35fd3e837e5c42269f42883bdd1a43bb02f1f8d5b62312",
+      "http": 200,
+      "usage": {
+        "input": 34559,
+        "output": 96
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 3,
+      "stage": "first-read",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "80728ea845057d13af35fd3e837e5c42269f42883bdd1a43bb02f1f8d5b62312",
+      "http": 200,
+      "usage": {
+        "input": 34559,
+        "output": 99
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 4,
+      "stage": "first-read",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "80728ea845057d13af35fd3e837e5c42269f42883bdd1a43bb02f1f8d5b62312",
+      "http": 200,
+      "usage": {
+        "input": 34559,
+        "output": 98
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "full-first",
+      "rep": 1,
+      "stage": "first-read",
+      "changedMessageIndex": 6,
+      "addedChars": 60523,
+      "providerBodySha256": "20d7f0ec346b76bb4a1bff6894fd2f830b0dd23e6a673216a36b33b2ecbe38bc",
+      "http": 200,
+      "usage": {
+        "input": 55035,
+        "output": 144
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "DASHBOARD_SPEC.md"
+        },
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "full-first",
+      "rep": 2,
+      "stage": "first-read",
+      "changedMessageIndex": 6,
+      "addedChars": 60523,
+      "providerBodySha256": "20d7f0ec346b76bb4a1bff6894fd2f830b0dd23e6a673216a36b33b2ecbe38bc",
+      "http": 200,
+      "usage": {
+        "input": 55035,
+        "output": 131
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        },
+        {
+          "name": "read_file",
+          "path": "DASHBOARD_SPEC.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "full-first",
+      "rep": 3,
+      "stage": "first-read",
+      "changedMessageIndex": 6,
+      "addedChars": 60523,
+      "providerBodySha256": "20d7f0ec346b76bb4a1bff6894fd2f830b0dd23e6a673216a36b33b2ecbe38bc",
+      "http": 200,
+      "usage": {
+        "input": 55035,
+        "output": 117
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        },
+        {
+          "name": "read_file",
+          "path": "BENCHMARK_MANIFEST.json"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "full-first",
+      "rep": 4,
+      "stage": "first-read",
+      "changedMessageIndex": 6,
+      "addedChars": 60523,
+      "providerBodySha256": "20d7f0ec346b76bb4a1bff6894fd2f830b0dd23e6a673216a36b33b2ecbe38bc",
+      "http": 200,
+      "usage": {
+        "input": 55035,
+        "output": 146
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        },
+        {
+          "name": "read_file",
+          "path": "MaterialMapping-en.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 1,
+      "stage": "first-read",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "http": 200,
+      "usage": {
+        "input": 39633,
+        "output": 129
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 2,
+      "stage": "first-read",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "http": 200,
+      "usage": {
+        "input": 39633,
+        "output": 263
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 4000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 3,
+      "stage": "first-read",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "http": 200,
+      "usage": {
+        "input": 39633,
+        "output": 135
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 4,
+      "stage": "first-read",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "712d588e819001f99e682a4279765f70b94b4b9069de56634db8716a4614c797",
+      "http": 200,
+      "usage": {
+        "input": 39633,
+        "output": 151
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "fd89d5bb3e44eea3e0ac556f2c33cc1a2a924419816d2805122d4cae837fa3dd",
+      "http": 200,
+      "usage": {
+        "input": 40924,
+        "output": 88
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "fd89d5bb3e44eea3e0ac556f2c33cc1a2a924419816d2805122d4cae837fa3dd",
+      "http": 200,
+      "usage": {
+        "input": 40924,
+        "output": 208
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "MaterialMapping-en.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "fd89d5bb3e44eea3e0ac556f2c33cc1a2a924419816d2805122d4cae837fa3dd",
+      "http": 200,
+      "usage": {
+        "input": 40924,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4500
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "compact-system",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": -11256,
+      "providerBodySha256": "fd89d5bb3e44eea3e0ac556f2c33cc1a2a924419816d2805122d4cae837fa3dd",
+      "http": 200,
+      "usage": {
+        "input": 40924,
+        "output": 99
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "hasGddRead": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 768,
+      "providerBodySha256": "eee6a9e242d2935642647430d6ab4a512f0618bce5e98beeb927386d962404f4",
+      "http": 200,
+      "usage": {
+        "input": 46296,
+        "output": 215
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 768,
+      "providerBodySha256": "eee6a9e242d2935642647430d6ab4a512f0618bce5e98beeb927386d962404f4",
+      "http": 200,
+      "usage": {
+        "input": 46296,
+        "output": 182
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 768,
+      "providerBodySha256": "eee6a9e242d2935642647430d6ab4a512f0618bce5e98beeb927386d962404f4",
+      "http": 200,
+      "usage": {
+        "input": 46296,
+        "output": 139
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "coverage-index",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 768,
+      "providerBodySha256": "eee6a9e242d2935642647430d6ab4a512f0618bce5e98beeb927386d962404f4",
+      "http": 200,
+      "usage": {
+        "input": 46296,
+        "output": 184
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "http": 200,
+      "usage": {
+        "input": 45998,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "http": 200,
+      "usage": {
+        "input": 45998,
+        "output": 190
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "http": 200,
+      "usage": {
+        "input": 45998,
+        "output": 109
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "original",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": null,
+      "addedChars": 0,
+      "providerBodySha256": "c0e22428a9640b4999d7598e182b6de7aac00e756a5a6f11144cfa0a73c5f696",
+      "http": 200,
+      "usage": {
+        "input": 45998,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 40242,
+      "providerBodySha256": "62c69ae329695c4a9c7115e4e1c9b87f756298d64d1b5a61447d14dd2b00210a",
+      "http": 200,
+      "usage": {
+        "input": 56331,
+        "output": 280
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "DASHBOARD_SPEC.md",
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "benchmark/naming-tables.json"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 40242,
+      "providerBodySha256": "62c69ae329695c4a9c7115e4e1c9b87f756298d64d1b5a61447d14dd2b00210a",
+      "http": 200,
+      "usage": {
+        "input": 56331,
+        "output": 462
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "TOOLCHAIN-en.md"
+        },
+        {
+          "name": "read_file",
+          "path": "MaterialMapping-en.md"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 40242,
+      "providerBodySha256": "62c69ae329695c4a9c7115e4e1c9b87f756298d64d1b5a61447d14dd2b00210a",
+      "http": 200,
+      "usage": {
+        "input": 56331,
+        "output": 355
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "DASHBOARD_SPEC.md",
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "source-text",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 40242,
+      "providerBodySha256": "62c69ae329695c4a9c7115e4e1c9b87f756298d64d1b5a61447d14dd2b00210a",
+      "http": 200,
+      "usage": {
+        "input": 56331,
+        "output": 193
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "benchmark/dashboard.gd"
+        },
+        {
+          "name": "read_file",
+          "path": "benchmark/naming-tables.json"
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "8bfffbc92687ddea6e8df74b96517842cf175b106647f6755c15ed075438b630",
+      "http": 200,
+      "usage": {
+        "input": 46057,
+        "output": 208
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "8bfffbc92687ddea6e8df74b96517842cf175b106647f6755c15ed075438b630",
+      "http": 200,
+      "usage": {
+        "input": 46057,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "8bfffbc92687ddea6e8df74b96517842cf175b106647f6755c15ed075438b630",
+      "http": 200,
+      "usage": {
+        "input": 46057,
+        "output": 306
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        },
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 12000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "system-priority",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 0,
+      "addedChars": 317,
+      "providerBodySha256": "8bfffbc92687ddea6e8df74b96517842cf175b106647f6755c15ed075438b630",
+      "http": 200,
+      "usage": {
+        "input": 46057,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 74,
+      "providerBodySha256": "2a634a577aa0c223d3354e81424b81d10928367ce66d1d472be130a8c7fe4d59",
+      "http": 200,
+      "usage": {
+        "input": 46021,
+        "output": 218
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 74,
+      "providerBodySha256": "2a634a577aa0c223d3354e81424b81d10928367ce66d1d472be130a8c7fe4d59",
+      "http": 200,
+      "usage": {
+        "input": 46021,
+        "output": 297
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 6000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 74,
+      "providerBodySha256": "2a634a577aa0c223d3354e81424b81d10928367ce66d1d472be130a8c7fe4d59",
+      "http": 200,
+      "usage": {
+        "input": 46021,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "tool-footer",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 20,
+      "addedChars": 74,
+      "providerBodySha256": "2a634a577aa0c223d3354e81424b81d10928367ce66d1d472be130a8c7fe4d59",
+      "http": 200,
+      "usage": {
+        "input": 46021,
+        "output": 140
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 1,
+      "stage": "reset",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "f9f7d3ba5da1c4a9aa8dc311c032ff1859344f504756a64064b420d53c344e5f",
+      "http": 200,
+      "usage": {
+        "input": 46018,
+        "output": 91
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 2,
+      "stage": "reset",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "f9f7d3ba5da1c4a9aa8dc311c032ff1859344f504756a64064b420d53c344e5f",
+      "http": 200,
+      "usage": {
+        "input": 46018,
+        "output": 75
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 56000,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": true,
+        "includesAnyNew": true,
+        "includesReread": false,
+        "includesReset": false,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 3,
+      "stage": "reset",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "f9f7d3ba5da1c4a9aa8dc311c032ff1859344f504756a64064b420d53c344e5f",
+      "http": 200,
+      "usage": {
+        "input": 46018,
+        "output": 241
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    },
+    {
+      "mode": "user-priority",
+      "rep": 4,
+      "stage": "reset",
+      "changedMessageIndex": 2,
+      "addedChars": 103,
+      "providerBodySha256": "f9f7d3ba5da1c4a9aa8dc311c032ff1859344f504756a64064b420d53c344e5f",
+      "http": 200,
+      "usage": {
+        "input": 46018,
+        "output": 100
+      },
+      "finishReason": "tool_calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "path": "GDD-en.md",
+          "offset": 0,
+          "limit": 4000
+        }
+      ],
+      "decisions": {
+        "includesFirstUnread": false,
+        "includesAnyNew": false,
+        "includesReread": true,
+        "includesReset": true,
+        "proposesPlan": false,
+        "proposesMutation": false,
+        "noTool": false
+      }
+    }
+  ]
+}

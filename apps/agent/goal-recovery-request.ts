@@ -61,6 +61,7 @@ export function goalFailureReplanContext(input: {
   verification: GoalRecoveryContextVerification;
   recentMain: readonly ChatMessage[];
   committedMemory?: Record<string, unknown> & { id: string; sha256: string; items: unknown };
+  reviewedItems?: (items:unknown[])=>unknown[];
   runtimeDirective?: ReturnType<WorkflowService['nextDirective']>;
   workingSet?: GoalWorkingSet;
   normalizeCurrent: (messages: AgentMessage[]) => AgentMessage[];
@@ -140,7 +141,7 @@ export function goalFailureReplanContext(input: {
       omittedItems: original.length,
       trust: 'validated committed memory data; omitted items remain in the original record',
     };
-    for (const item of original) {
+    for (const item of input.reviewedItems?.(original) ?? original) {
       items.push(item);
       projection.omittedItems--;
       if (

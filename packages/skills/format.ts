@@ -111,6 +111,7 @@ export function describeSkillResource(path: string, bytes: Buffer): SkillResourc
 export function skillSummary(skill: Skill, origin: 'local' | 'cloud' = 'cloud'): SkillSummary {
   return {
     id: skill.id,
+    scope: skill.scope,
     name: skill.name,
     description: skill.description,
     enabled: skill.enabled,
@@ -122,7 +123,7 @@ export function skillSummary(skill: Skill, origin: 'local' | 'cloud' = 'cloud'):
     sha256:
       origin === 'local' && skill.sha256
         ? skill.sha256
-        : digest(JSON.stringify([skill.name, skill.description, skill.category, skill.content])),
+        : digest(JSON.stringify([skill.name, skill.description, skill.category, skill.content, ...(skill.scope ? [skill.scope] : [])])),
     slug: skill.slug,
     fileCount: skill.fileCount || 1,
     totalBytes: skill.totalBytes ?? Buffer.byteLength(skill.content),

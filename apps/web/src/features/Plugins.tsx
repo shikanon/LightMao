@@ -1,6 +1,5 @@
 import { useCallback, useState } from 'react';
 import {
-  ChevronRight,
   Eye,
   FilePenLine,
   Film,
@@ -8,7 +7,6 @@ import {
   Gamepad2,
   Image,
   Music,
-  Plus,
   Puzzle,
   ScanLine,
   Search,
@@ -22,6 +20,20 @@ import { ToolTabs } from '../components/ToolTabs';
 import { Empty, Modal, SearchBox, Spinner, Status } from '../components/UI';
 import { useWorkspace } from '../context';
 import type { Plugin } from '../../../../packages/shared/types';
+import {
+  builtinPluginToolsByScope,
+  expertTeamById,
+  gameProductionTeams,
+  type ExpertTeamId,
+} from '../../../../packages/shared/expert-teams';
+import {
+  CapabilityScopeBadge,
+  CapabilityScopeFilter,
+  expertScope,
+  globalScope,
+  type ScopeFilter,
+} from './CapabilityScopeDisplay';
+import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const icons: Record<string, LucideIcon> = {
@@ -45,22 +57,61 @@ const filters = [
   { id: 'installed', label: '已安装' },
 ] as const;
 
-export function Plugins() {
+function builtinEnabled(plugin: Plugin) {
+  return plugin.available !== false && plugin.installed && plugin.enabled;
+}
+
+function BuiltinStatus({ plugin }: { plugin: Plugin }) {
+  return (
+    <Status
+      tone={plugin.available === false ? 'orange' : builtinEnabled(plugin) ? 'green' : 'neutral'}
+    >
+      {plugin.available === false
+        ? '已下架'
+        : !plugin.installed
+          ? '未安装'
+          : plugin.enabled
+            ? '已启用'
+            : '已停用'}
+    </Status>
+  );
+}
+
+export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mcp'; teamId?: ExpertTeamId }) {
   const w = useWorkspace();
-  const [source, setSource] = useState<(typeof sources)[number]['id']>('builtin');
+  const [source, setSource] = useState<(typeof sources)[number]['id']>(teamMembers ?? 'builtin');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(
+    teamMembers === 'builtin' ? 'expert-team' : 'all',
+  );
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all');
   const [detailId, setDetailId] = useState<string>();
   const [pending, setPending] = useState('');
   const close = useCallback(() => setDetailId(undefined), []);
-  const plugins = w.cloud.plugins;
-  const detail = plugins.find((plugin) => plugin.id === detailId);
-  const counts = { all: plugins.length, installed: plugins.filter((p) => p.installed).length };
+  const plugins = w.cloud.plugins.map((plugin) => ({
+    plugin,
+    ...builtinPluginToolsByScope(plugin, teamMembers === 'builtin' ? teamId : undefined),
+  }));
+  const detail = plugins.find(({ plugin }) => plugin.id === detailId);
+  const scoped = plugins.filter(
+    ({ global, expertTeam }) =>
+      scopeFilter === 'all' ||
+      (scopeFilter === 'global' ? global.length > 0 : expertTeam.length > 0),
+  );
+  const counts = {
+    all: scoped.length,
+    installed: scoped.filter(({ plugin }) => plugin.installed).length,
+  };
   const needle = query.trim().toLowerCase();
-  const visible = plugins.filter(
-    (p) =>
-      (filter === 'all' || p.installed) &&
-      `${p.name} ${p.description} ${p.category} ${p.id}`.toLowerCase().includes(needle),
+  const visible = enabledFirst(
+    scoped.filter(
+      ({ plugin: p, global, expertTeam }) =>
+        (filter === 'all' || p.installed) &&
+        `${p.name} ${p.description} ${p.category} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
+          .toLowerCase()
+          .includes(needle),
+    ),
+    ({ plugin }) => builtinEnabled(plugin),
   );
 
   async function update(p: Plugin, change: { installed?: boolean; enabled?: boolean }) {
@@ -75,12 +126,12 @@ export function Plugins() {
         change.installed === false
           ? '插件已卸载'
           : change.installed
-            ? '插件已安装并启用'
+            ? '插件已安装并全局启用'
             : change.enabled
-              ? '插件已启用'
-              : '插件已停用',
+              ? '插件已全局启用'
+              : '插件已全局停用',
       );
-      if (result && change.installed === false) close();
+      if (result && filter === 'installed' && change.installed === false) close();
     } finally {
       setPending('');
     }
@@ -91,7 +142,7 @@ export function Plugins() {
       <div className="page-content tools-page">
         <header className="tools-heading">
           <h1>插件</h1>
-          <p>安装内置插件来扩展 Agent 的能力，或为项目添加 MCP 连接。</p>
+          <p>查看内置插件在哪些场景可用，也可安装全局、项目或专家团专用的 MCP 连接。</p>
         </header>
         <ToolTabs
           label="插件来源"
@@ -101,7 +152,7 @@ export function Plugins() {
           variant="segment"
         >
           {source === 'mcp' ? (
-            <McpPlugins />
+            <McpPlugins teamId={teamMembers === 'mcp' ? teamId : undefined} />
           ) : (
             <>
               <div className="catalog-toolbar">
@@ -118,144 +169,143 @@ export function Plugins() {
                     </button>
                   ))}
                 </div>
-                <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
+                <div className="capability-list-controls">
+                  <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} builtin />
+                  <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
+                </div>
               </div>
               {visible.length ? (
-                <div className="catalog-grid">
-                  {visible.map((p) => {
-                    const Icon = icons[p.icon] || Puzzle;
-                    const unavailable = p.available === false;
-                    const status = unavailable ? '已下架' : p.enabled ? '已启用' : '已停用';
-                    return (
-                      <article className="catalog-plugin" key={p.id}>
-                        <div className={`plugin-icon ${p.color}`}>
-                          <Icon size={20} strokeWidth={1.75} aria-hidden="true" />
-                        </div>
-                        <div className="catalog-plugin-content">
-                          <h2 id={`catalog-plugin-${p.id}`}>
-                            <button type="button" onClick={() => setDetailId(p.id)}>
-                              {p.name}
-                              <ChevronRight size={14} aria-hidden="true" />
-                            </button>
-                          </h2>
-                          <p className="catalog-plugin-description">{p.description}</p>
-                          <div className="catalog-plugin-meta">
-                            <span>{p.category}</span>
-                            {(p.installed || unavailable) && (
-                              <Status
-                                tone={unavailable ? 'orange' : p.enabled ? 'green' : 'neutral'}
-                              >
-                                {status}
-                              </Status>
-                            )}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="button secondary catalog-action"
-                          disabled={!!pending || unavailable}
-                          aria-busy={pending === p.id}
-                          aria-describedby={`catalog-plugin-${p.id}`}
-                          onClick={() =>
-                            void update(
-                              p,
-                              p.installed
-                                ? { enabled: !p.enabled }
-                                : { installed: true, enabled: true },
-                            )
-                          }
-                        >
-                          {pending === p.id ? (
-                            <Spinner />
-                          ) : (
-                            !p.installed && !unavailable && <Plus size={14} aria-hidden="true" />
-                          )}
-                          {unavailable
-                            ? '不可用'
-                            : p.installed
-                              ? p.enabled
-                                ? '停用'
-                                : '启用'
-                              : '安装'}
-                        </button>
-                      </article>
-                    );
-                  })}
+                <div className="capability-grid">
+                  {visible.map(({ plugin }) => (
+                    <CapabilityCard
+                      key={plugin.id}
+                      name={plugin.name}
+                      description={plugin.description}
+                      icon={icons[plugin.icon] || Puzzle}
+                      color={plugin.color}
+                      status={<BuiltinStatus plugin={plugin} />}
+                      onConfigure={() => setDetailId(plugin.id)}
+                    />
+                  ))}
                 </div>
               ) : (
                 <Empty
                   icon={needle ? <Search size={23} /> : <Puzzle size={23} />}
                   title={
-                    needle
+                    needle || scopeFilter !== 'all'
                       ? '没有匹配的插件'
                       : filter === 'installed'
                         ? '还没有安装插件'
                         : '暂无内置插件'
                   }
                   description={
-                    needle
-                      ? '试试其他名称、类别或关键词。'
+                    needle || scopeFilter !== 'all'
+                      ? '试试其他关键词，或清除范围筛选。'
                       : filter === 'installed'
                         ? '在全部插件中选择需要的工具。'
                         : '稍后再回来查看。'
                   }
                   action={
-                    needle || filter === 'installed' ? (
+                    needle || filter === 'installed' || scopeFilter !== 'all' ? (
                       <button
                         className="button secondary"
-                        onClick={() => (needle ? setQuery('') : setFilter('all'))}
+                        onClick={() => {
+                          setQuery('');
+                          setFilter('all');
+                          setScopeFilter('all');
+                        }}
                       >
-                        {needle ? '清空搜索' : '查看全部'}
+                        查看全部
                       </button>
                     ) : undefined
                   }
                 />
               )}
-              <p className="tools-footnote">
-                <ShieldCheck size={16} aria-hidden="true" />
-                内置工具按项目权限运行。点击插件名称可查看权限和工具清单。
-              </p>
             </>
           )}
         </ToolTabs>
       </div>
       {detail && (
         <Modal
-          title={detail.name}
-          description={`${detail.publisher} · v${detail.version}`}
+          title={`配置 · ${detail.plugin.name}`}
+          description={`${detail.plugin.category} · ${detail.plugin.publisher} · v${detail.plugin.version}`}
           onClose={close}
         >
-          <p className="detail-description">{detail.description}</p>
-          <h3>插件权限</h3>
-          <ul className="permission-list">
-            {detail.capabilities.map((permission) => (
-              <li key={permission}>
-                <ShieldCheck size={16} />
-                {permission}
-              </li>
-            ))}
-          </ul>
-          <h3>可用工具</h3>
-          <div className="code-tags">
-            {detail.tools.map((tool) => (
-              <code key={tool}>{tool}</code>
-            ))}
+          <p className="detail-description">{detail.plugin.description}</p>
+          <CapabilitySettingRow label="全局启停" description={globalEnablementHint}>
+            <BuiltinStatus plugin={detail.plugin} />
+            {detail.plugin.available !== false && (
+              <button
+                type="button"
+                className="button secondary small-button"
+                disabled={!!pending}
+                onClick={() =>
+                  void update(
+                    detail.plugin,
+                    detail.plugin.installed
+                      ? { enabled: !detail.plugin.enabled }
+                      : { installed: true, enabled: true },
+                  )
+                }
+              >
+                {pending === detail.plugin.id && <Spinner />}
+                {!detail.plugin.installed
+                  ? '安装并全局启用'
+                  : detail.plugin.enabled ? '全局停用' : '全局启用'}
+              </button>
+            )}
+          </CapabilitySettingRow>
+          <h3>{detail.plugin.installed ? '安装范围与工具' : '安装后的范围与工具'}</h3>
+          <div className="plugin-scope-groups">
+            {[
+              {
+                scope: globalScope,
+                tools: detail.global,
+                hint: '插件启用后，主 Agent 可在所有项目中发现。',
+              },
+              ...(teamMembers === 'builtin' && teamId ? [expertTeamById(teamId)!] : gameProductionTeams)
+                .map((team) => ({
+                  scope: expertScope(team.id),
+                  tools: builtinPluginToolsByScope(detail.plugin, team.id).expertTeam,
+                  hint: '插件启用后，选用该专家团时主 Agent 才能发现。',
+                })),
+            ]
+              .filter(({ tools }) => tools.length)
+              .map(({ scope, tools, hint }) => (
+                <div key={scope.kind === 'expert-team' ? scope.expertTeamId : scope.kind}>
+                  <CapabilityScopeBadge scope={scope} />
+                  <p>{hint}</p>
+                  <div className="code-tags">
+                    {tools.map((tool) => (
+                      <code key={tool}>{tool}</code>
+                    ))}
+                  </div>
+                </div>
+              ))}
           </div>
-          <p className="form-hint">
-            {detail.available === false
-              ? '管理员已下架该插件，Agent 当前无法使用它的工具。'
-              : detail.id === 'godot'
-                ? '还需在「运行与验证」中为具体项目授权本机 Godot。执行工程副本中的代码，禁止联网和派生程序。'
-                : '内置工具仅在已授权项目目录内工作，不执行外部安装脚本。'}
-          </p>
+          <details className="capability-config-details">
+            <summary>查看插件权限</summary>
+            <ul className="permission-list">
+              {detail.plugin.capabilities.map((permission) => (
+                <li key={permission}>
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  {permission}
+                </li>
+              ))}
+            </ul>
+            <p className="form-hint">
+              {detail.plugin.id === 'godot'
+                ? '还需在「运行与验证」中为具体项目授权本机 Godot。'
+                : '内置工具仅在已授权项目目录内工作。'}
+            </p>
+          </details>
           <footer>
-            {detail.installed && (
+            {detail.plugin.installed && detail.plugin.available !== false && (
               <button
                 className="button danger-quiet"
                 disabled={!!pending}
-                onClick={() => void update(detail, { installed: false })}
+                onClick={() => void update(detail.plugin, { installed: false })}
               >
-                {pending === detail.id && <Spinner />}
                 卸载插件
               </button>
             )}

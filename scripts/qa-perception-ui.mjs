@@ -196,7 +196,7 @@ try {
   );
   await page.goto(base);
   await page.getByRole('button', { name: '参考录屏', exact: true }).click();
-  assert.equal(await page.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await page.title(), 'LightMao · Agent 工作台');
   await page.locator('video').waitFor();
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
   assert(Math.abs((await page.locator('video').evaluate((v) => v.duration)) - 167.67) < 1);

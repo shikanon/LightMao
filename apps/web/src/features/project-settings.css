@@ -1,0 +1,40 @@
+.project-settings {
+  --tools-muted: #63697e;
+  --tools-accent: #5647bb;
+  --tools-line: #e8e8ef;
+}
+.project-settings > .tool-tab-panel:not([hidden]) {
+  margin-top: 14px;
+}
+.project-settings-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--tools-line);
+  border-radius: 9px;
+  background: #f8f8fb;
+}
+.project-settings-facts dt {
+  color: var(--tools-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.project-settings-facts dd {
+  margin: 3px 0 0;
+  color: #303347;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.project-settings-path {
+  grid-column: 1 / -1;
+}
+.project-settings-path code {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+.project-settings-facts .status.orange {
+  color: #825419;
+  background: #fff2e5;
+}

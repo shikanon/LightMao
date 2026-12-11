@@ -311,6 +311,7 @@ test(
             name: 'Private progressing role protocol fixture',
             engine: 'Web',
             description: '',
+            expertTeamId: 'game-development',
           },
         })
       ).json<Project>();

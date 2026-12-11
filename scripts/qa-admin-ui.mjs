@@ -218,7 +218,7 @@ try {
   await login();
   await page.getByRole('heading', { name: '管理工作空间', exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, '/admin');
-  assert.equal(await page.title(), 'LightMao · 游戏创作工作台');
+  assert.equal(await page.title(), 'LightMao · Agent 工作台');
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   assert((await page.locator('body').innerText()).length > 100);
   await page.getByText('共 60 条 · 第 1 页', { exact: true }).waitFor();

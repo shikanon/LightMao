@@ -2,6 +2,9 @@ export type Mode = 'demo' | 'ark';
 export type WorkMode = 'act' | 'plan' | 'goal';
 import type { GoalAcceptanceAnchor, GoalRuntimeState } from './long-horizon.ts';
 import type { GoalSupervision, GoalCreditState } from './goal-supervision.ts';
+import type {
+  CapabilityScope, ExpertTeamChoice, ExpertTeamId, ProjectCapabilityPauses,
+} from './expert-teams.ts';
 export type PlanAction = 'read' | 'edit' | 'create' | 'assemble' | 'playtest' | 'validate' | 'assess' | 'observe';
 export interface PlanTarget {
   path?: string;
@@ -187,6 +190,8 @@ export interface Project {
   name: string;
   description: string;
   engine: string;
+  expertTeamId?: ExpertTeamId | null;
+  capabilityPauses?: ProjectCapabilityPauses;
   root: string;
   createdAt: string;
   updatedAt?: string;
@@ -313,6 +318,7 @@ export interface Session {
   activeRunId?: string;
   status: RunStatus | 'idle';
   workMode?: WorkMode;
+  expertTeamChoice?: ExpertTeamChoice;
   createdAt: string;
   updatedAt: string;
   projectRevision?: number;
@@ -342,11 +348,14 @@ export interface Run {
   status: RunStatus;
   mode: Mode;
   workMode?: WorkMode;
+  expertTeamId?: ExpertTeamId | null;
+  discoveredSkillIds?: string[];
   goalId?: string;
   prompt: string;
   startedAt: string;
   endedAt?: string;
   error?: string;
+  stopReason?: 'repeated-tool-loop';
   text: string;
   taskId?: string;
   taskOccurrenceId?: string;
@@ -380,6 +389,7 @@ export interface HistoryContextStats {
   summaryCalls: number;
 }
 export interface ConversationMemoryItem {
+  disputedReason?: string;
   kind: 'goal' | 'constraint' | 'decision' | 'reported' | 'pending';
   text: string;
   sourceIds: string[];
@@ -402,9 +412,16 @@ export interface SessionHistoryPage {
   source?: { id: string; role: ChatMessage['role']; at: string; runId?: string };
 }
 export type RunActivity = Omit<Run, 'prompt' | 'text'>;
+export type ToolOutputGuardReceipt = {
+  code: 'TOOL_OUTPUT_TOO_LARGE';
+  originalChars: number;
+  originalUtf8Bytes: number;
+  inputLimitBytes: number;
+};
 export interface ToolDetail {
   sourceMutation?: import('./source-mutation.ts').SourceMutationReceipt;
   exactPage?: boolean;
+  outputGuard?: ToolOutputGuardReceipt;
   id: string;
   ownerId: string;
   projectId: string;
@@ -456,6 +473,7 @@ export interface Plugin {
 }
 export interface Skill {
   id: string;
+  scope?: CapabilityScope;
   name: string;
   description: string;
   content: string;
@@ -1191,6 +1209,7 @@ export interface McpToolInfo {
   readOnly: boolean;
 }
 export interface McpPlugin {
+  scope?: CapabilityScope;
   id: string;
   projectId: string;
   name: string;

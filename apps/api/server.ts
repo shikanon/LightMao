@@ -62,6 +62,8 @@ import {
   sampleDesign,
 } from '../../packages/shared/catalog.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
+import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
+import { bundledGameSkill } from '../../packages/shared/expert-teams.ts';
 import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
@@ -125,6 +127,7 @@ function fail(statusCode: number, message: string): never {
   throw Object.assign(new Error(message), { statusCode });
 }
 const skillSchema = z.object({
+  scope: capabilityScopeSchema.optional(),
   name: z.string().trim().min(1).max(80),
   description: z.string().max(300),
   content: z.string().min(1).max(30000),
@@ -506,7 +509,7 @@ export async function createApi(options: ApiOptions) {
           store.put('plugin', user.id, { ...p, id, catalogId: p.id });
       }
       for (const s of defaultSkills)
-        store.put('skill', user.id, { ...s, id: randomUUID(), updatedAt: now() });
+        store.put('skill', user.id, { ...s, slug: s.slug ?? s.id, id: randomUUID(), updatedAt: now() });
       store.put('account-seed', user.id, { id: user.id });
       store.db.exec('COMMIT');
     } catch (error) {
@@ -534,7 +537,7 @@ export async function createApi(options: ApiOptions) {
                 (value) => value.name === skill.name || (skill.slug && value.slug === skill.slug),
               )
             )
-              store.put('skill', user.id, { ...skill, id: randomUUID(), updatedAt: now() });
+              store.put('skill', user.id, { ...skill, slug: skill.slug ?? skill.id, id: randomUUID(), updatedAt: now() });
           }
           store.put('skill-upgrade', user.id, { id });
         }
@@ -1211,6 +1214,7 @@ export async function createApi(options: ApiOptions) {
     const s = store.get<Skill>('skill', req.params.id, actor(req).id);
     if (!s) return fail(404, '技能不存在');
     const { revision, ...change } = skillPatchSchema.parse(req.body);
+    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的专家团范围固定');
     if (revision !== undefined && revision !== (s.revision || 0))
       fail(409, '技能已被修改，请重新打开编辑');
     const next = { ...s, ...change, revision: (s.revision || 0) + 1, updatedAt: now() };

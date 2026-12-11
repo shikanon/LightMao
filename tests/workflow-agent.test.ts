@@ -133,6 +133,7 @@ test(
         headers,
         payload: {
           prompt: '给这个游戏规划移动和冲刺，先不要实现。',
+          expertTeamChoice: 'game-development',
           mode: 'ark',
           workMode: 'plan',
         },
@@ -485,6 +486,7 @@ test(
           prompt: 'BUDGET_ONLY 保存持续目标。' + nextFixtureDecision,
           mode: 'ark',
           workMode: 'goal',
+          expertTeamChoice: 'game-development',
           goalOptions: { maxRounds: 2, evidencePolicy: 'runtime' },
         },
       });
@@ -551,6 +553,7 @@ test(
             nextFixtureDecision,
           mode: 'ark',
           workMode: 'goal',
+          expertTeamChoice: 'game-development',
           goalOptions: { maxRounds: 3, evidencePolicy: 'playtest' },
         },
       });
