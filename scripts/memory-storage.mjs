@@ -21,7 +21,7 @@ if (
   (isPackRestore ? !destination : false)
 )
   throw Error(
-    'memory-storage stats|compact|dedupe-preview|dedupe-apply|fts-status|fts-rebuild DB  /  gc-preview DB [owner]  /  gc-apply DB [owner] --yes  /  pack DB NEW.sqlite.gz  /  restore ARCHIVE NEW.sqlite',
+    'memory-storage stats|compact|dedupe-preview|dedupe-apply|fts-status DB  /  fts-rebuild DB [--reset]  /  gc-preview DB [owner]  /  gc-apply DB [owner] --yes  /  pack DB NEW.sqlite.gz  /  restore ARCHIVE NEW.sqlite',
   );
 const src = resolve(arg),
   dest = destination && resolve(destination);
@@ -63,6 +63,7 @@ if (mode.startsWith('dedupe-')) {
       console.log(JSON.stringify(archiveFtsStatus(db), null, 2));
     } else {
       const result = await rebuildArchiveFts(db, {
+        reset: argv.includes('--reset'),
         onProgress: (p) => {
           if (p.indexed % 1000 === 0 || p.indexed === p.total)
             console.error(`fts rebuild ${p.indexed}/${p.total}`);

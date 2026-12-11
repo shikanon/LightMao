@@ -30,6 +30,8 @@ import {
 } from '../apps/agent/subagent-memory.ts';
 import { snapshotEngineProject } from '../apps/agent/engine-snapshot.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
+import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
+import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import {
   SubagentToolObservations,
   restoreSubagentToolObservations,
@@ -149,6 +151,56 @@ async function fixture(t: TestContext) {
     binding: bindSubagentMemory(ownerId, task()),
   };
 }
+
+test('project intake requires bound child failure and validation receipts and recovers a finished checkpoint once', async (t) => {
+  const f = await fixture(t);
+  const worker = task();
+  const projectRoot = join(f.root, 'project');
+  await mkdir(projectRoot);
+  const projectMemory = new ProjectMemoryFiles(f.store, projectRoot);
+  const intake = new ProjectMemoryIntake(f.store, async () => projectRoot);
+  const reported = state();
+  const hypothesis = '旧裁切顺序导致材质未能导入';
+  reported.attempts = [{ id: 'import-error', hypothesis, outcome: 'reported_failure' }];
+  reported.facts = [{ id: 'unproven', text: '我已经检查完，所有功能成功。' }];
+  const save = async (revision: number) => {
+    const saved = await f.memory.write(f.binding, write({ expectedRevision: revision, state: reported }));
+    const settled: SubAgentTask = {
+      ...worker, status: 'reported',
+      memory: { revision: saved.revision, checkpointId: saved.checkpoint.id, projection: 'published',
+        sourceSha256: source.branchSha256, savedAt: saved.checkpoint.createdAt },
+    };
+    f.store.put('subagent-task', ownerId, settled);
+    return settled;
+  };
+  const alone = await save(0);
+  assert.equal(intake.captureChild(ownerId, alone), undefined);
+
+  const archive = new ToolContextArchive(f.store);
+  const scope = { ownerId, projectId: worker.id, sessionId: worker.id, runId: worker.id };
+  const saveTool = (name: string, isError: boolean) => archive.save(
+    scope, { id: name, name, arguments: {} },
+    { content: [{ type: 'text', text: name + ' authoritative raw result' }], details: {} },
+    isError, '2026-12-12T00:00:00Z',
+  );
+  const failure = saveTool('inspect_game_asset_pixels', true);
+  const verified = saveTool('run_browser_playtest', false);
+  reported.attempts[0].refs = [{ kind: 'tool', id: failure.id, sha256: failure.sha256 }];
+  reported.facts[0].refs = [{ kind: 'tool', id: verified.id, sha256: verified.sha256 }];
+  // A separate field contains the same text. Evidence must point at the attempt.
+  reported.facts[0].text = 'reported_failure: ' + hypothesis;
+  const settled = await save(1);
+  await intake.drainIdle();
+  await intake.drainIdle();
+  const notes = await projectMemory.list(ownerId, worker.projectId);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].status, 'candidate');
+  assert.equal(notes[0].source?.ref, settled.memory!.checkpointId);
+  assert.ok((notes[0].source?.range?.start ?? 0) > 0);
+  assert.match(notes[0].text, new RegExp(failure.id));
+  assert.match(notes[0].text, new RegExp(verified.id));
+  assert.match(notes[0].text, /待人工复核/);
+});
 
 test('host-archived media handles survive empty semantic memory, process restart and publication without becoming acceptance or leaking progress internals', async (t) => {
   const f = await fixture(t);
@@ -1051,4 +1103,77 @@ test('80 actual normalized checkpoints deduplicate stable messages despite chang
       flatManifestMetadataStillGrows: true,
     }),
   );
+});
+
+test('startup memory keeps unresolved work visible and every locator reads its immutable original', async (t) => {
+  for (const crowdedField of ['facts', 'attempts', 'assetHandoffs'] as const) {
+    await t.test(crowdedField, async (t) => {
+      const f = await fixture(t);
+      const semantic = state();
+      const long = '旧记录 🐱 "text" '.repeat(55);
+      if (crowdedField === 'facts')
+        semantic.facts = Array.from({ length: 20 }, (_, i) => ({ id: 'old-fact-' + i, text: long }));
+      if (crowdedField === 'attempts')
+        semantic.attempts = Array.from({ length: 20 }, (_, i) => ({
+          id: 'old-attempt-' + i, hypothesis: long, outcome: 'reported_failure' as const,
+        }));
+      if (crowdedField === 'assetHandoffs')
+        semantic.assetHandoffs = Array.from({ length: 20 }, (_, i) => ({
+          id: 'terminal-handoff-' + i, stage: 'qa_passed' as const,
+          refs: [{ kind: 'asset' as const, id: 'asset-' + 'x'.repeat(220) },
+                 { kind: 'job' as const, id: 'job-' + 'y'.repeat(220) }],
+        }));
+      semantic.assetHandoffs.push({ id: 'waiting-handoff', stage: 'prepared' });
+      // More pending items than the projection can fit, after a completed
+      // entry in the raw state. Their locators must skip the completed entry.
+      semantic.externalTasks.push(...Array.from({ length: 24 }, (_, i) => ({
+        kind: 'generation' as const, status: 'running' as const,
+        requestId: 'loading-request-' + i, jobId: 'loading-job-' + i + 'z'.repeat(220),
+      })));
+      semantic.next = [{ action: 'next-exact-action <child-data>' }];
+      const receipt = await f.memory.write(f.binding, write({ state: semantic }));
+      f.reopen();
+      const view = f.memory.startupWorkingSet(f.binding, receipt.checkpoint.id);
+      const section = (field: string) => {
+        const line = view.text.split('\n').find((line) => line.startsWith('{"field":"' + field + '"'));
+        assert.ok(line, field);
+        return JSON.parse(line) as {
+          omitted?: { count: number; offset: number };
+          terminal?: { count: number; offset: number };
+          entries: { offset: number; [key: string]: unknown }[];
+        };
+      };
+      const readAt = (offset: number) => f.memory.read(
+        f.binding, { checkpointId: view.checkpointId, offset, limit: 4000 },
+      );
+
+      assert.ok(view.text.length <= SUBAGENT_MEMORY_LIMITS.startupChars);
+      assert.match(view.text, /unknown-request-id/u);
+      assert.match(view.text, /next-exact-action/u);
+      assert.match(view.text, /waiting-handoff/u);
+      assert.doesNotMatch(view.text, /<child-data>|HOST_ONLY_COUNTER|terminal-handoff-0/u);
+      assert.equal(view.revision, receipt.revision);
+
+      const pending = section('externalTasks');
+      assert.equal(pending.entries[0].requestId, 'unknown-request-id');
+      assert.ok(readAt(pending.entries[0].offset).text.startsWith('{"kind":"perception"'));
+      assert.ok(pending.omitted);
+      const omitted = readAt(pending.omitted.offset);
+      assert.match(omitted.text, /^\{"jobId":"loading-job-/u);
+      assert.equal(omitted.sha256, receipt.projection.sha256);
+      assert.ok(pending.terminal);
+      assert.equal(pending.terminal.count, 1);
+      assert.match(readAt(pending.terminal.offset).text, /^\{"assetIds":\["original-asset-id"\]/u);
+      assert.equal(section('next').entries[0].action, semantic.next[0].action);
+      assert.match(readAt(section('next').entries[0].offset).text, /^\{"action":"next-exact-action <child-data>"/u);
+      assert.match(readAt(section('assetHandoffs').entries.at(-1)!.offset).text, /^\{"id":"waiting-handoff"/u);
+
+      await f.memory.write(f.binding, write({ expectedRevision: receipt.revision }));
+      const historical = readAt(pending.omitted.offset);
+      assert.deepEqual(historical, omitted);
+      assert.throws(() => f.memory.startupWorkingSet(f.binding, receipt.checkpoint.id), {
+        code: 'SUBAGENT_MEMORY_CONFLICT',
+      });
+    });
+  }
 });

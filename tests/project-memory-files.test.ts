@@ -1,9 +1,10 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile, mkdir, unlink } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile, mkdir, symlink, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
+import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import {
   ProjectMemoryFiles,
   parseMemoryMarkdown,
@@ -38,14 +39,18 @@ function noteMarkdown(overrides: {
   body?: string;
   source?: Record<string, unknown>;
   links?: string[];
+  tags?: string[];
   counterTo?: string;
+  reason?: string;
 } = {}) {
   const fm: string[] = [];
   fm.push(`title: ${JSON.stringify(overrides.title ?? 'Renderer decision')}`);
   fm.push(`category: ${overrides.category ?? 'decisions'}`);
   fm.push(`status: ${overrides.status ?? 'draft'}`);
   if (overrides.links) fm.push(`links: ${JSON.stringify(overrides.links)}`);
+  if (overrides.tags) fm.push(`tags: ${JSON.stringify(overrides.tags)}`);
   if (overrides.counterTo) fm.push(`counterTo: ${JSON.stringify(overrides.counterTo)}`);
+  if (overrides.reason) fm.push(`reason: ${JSON.stringify(overrides.reason)}`);
   if (overrides.source) fm.push(`source: ${JSON.stringify(overrides.source)}`);
   return `---\n${fm.join('\n')}\n---\n\n${overrides.body ?? 'Use the new renderer path.'}\n`;
 }
@@ -57,7 +62,10 @@ async function putNote(root: string, rel: string, content: string) {
 }
 
 function seedMessage(db: Store, id: string, text: string) {
-  db.put('session', OWNER, { id: SESSION, projectId: PROJECT, messages: [{ id, role: 'user', text }] });
+  const prior = db.get<{ messages: { id: string; role: string; text: string }[] }>('session', SESSION, OWNER);
+  db.put('session', OWNER, {
+    id: SESSION, projectId: PROJECT, messages: [...(prior?.messages ?? []), { id, role: 'user', text }],
+  });
 }
 
 test('frontmatter parses draft/approved aliases and falls back to heading/filename', () => {
@@ -109,6 +117,11 @@ test('agent correction to an approved note is live with valid evidence, audited,
     root,
     'decisions/engine.md',
     noteMarkdown({
+      title: 'Original decision',
+      category: 'architecture',
+      links: ['original-link'],
+      tags: ['original-tag'],
+      counterTo: 'prior-decision',
       source: { kind: 'message', sessionId: SESSION, ref: 'm1', quote: 'old approach uses 441' },
       body: 'Use 441.',
     }),
@@ -117,13 +130,19 @@ test('agent correction to an approved note is live with valid evidence, audited,
   await mem.review(OWNER, PROJECT, view.id, 1, 'approved');
   view = await mem.entry(OWNER, PROJECT, view.id);
   assert.equal(view.revision, 2);
-  assert.ok((await mem.index(OWNER, PROJECT)).includes('Renderer decision'));
+  assert.ok((await mem.index(OWNER, PROJECT)).includes('Original decision'));
+  const baseline = await readFile(join(root, 'memory', 'decisions', 'engine.md'), 'utf8');
 
   // Agent directly rewrites the file with new evidence.
   await putNote(
     root,
     'decisions/engine.md',
     noteMarkdown({
+      title: 'Corrected decision',
+      category: 'performance',
+      links: ['corrected-link'],
+      tags: ['corrected-tag'],
+      counterTo: 'different-decision',
       source: { kind: 'message', sessionId: SESSION, ref: 'm2', quote: 'we switched to 472' },
       body: 'Use 472.',
     }),
@@ -135,16 +154,32 @@ test('agent correction to an approved note is live with valid evidence, audited,
   assert.equal(view.revision, 3);
   assert.equal(view.text, 'Use 472.');
   // Valid new evidence keeps it injectable immediately.
-  assert.ok((await mem.index(OWNER, PROJECT)).includes('Renderer decision'));
+  assert.ok((await mem.index(OWNER, PROJECT)).includes('Corrected decision'));
   const queue = await mem.queue(OWNER, PROJECT);
   assert.equal(queue.corrections.length, 1);
 
   // Rollback restores the approved baseline bytes.
   await mem.revertCorrection(OWNER, PROJECT, view.id, 3, 'wrong switch');
   const restored = await readFile(join(root, 'memory', 'decisions', 'engine.md'), 'utf8');
-  assert.match(restored, /Use 441\./);
+  assert.equal(restored, baseline);
   const after = await mem.entry(OWNER, PROJECT, view.id);
   assert.equal(after.text, 'Use 441.');
+  assert.equal(after.source?.ref, 'm1');
+  assert.equal(after.source?.sha256, memoryContentSha('old approach uses 441'));
+  assert.deepEqual(after.tags, ['original-tag']);
+  assert.deepEqual(after.links, ['original-link']);
+  assert.equal(after.counterTo, 'prior-decision');
+  assert.equal(after.title, 'Original decision');
+  assert.equal(after.category, 'architecture');
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id)).source.ref, 'm1');
+  const byId = await mem.recall(OWNER, PROJECT, undefined, view.id);
+  const byKeyword = await mem.recall(OWNER, PROJECT, 'original-tag');
+  assert.ok(!Array.isArray(byId) && byId.text === after.text && byId.source?.ref === 'm1');
+  assert.ok(Array.isArray(byKeyword) && byKeyword[0]?.text === after.text && byKeyword[0]?.source?.ref === 'm1');
+  assert.match(await mem.index(OWNER, PROJECT), /Original decision/);
+  const readme = await readFile(join(root, 'memory', 'README.md'), 'utf8');
+  assert.match(readme, /architecture[\s\S]*Original decision[\s\S]*Use 441/);
+  assert.doesNotMatch(readme, /Corrected decision|Use 472/);
   assert.equal((await mem.queue(OWNER, PROJECT)).corrections.length, 0);
 });
 
@@ -158,11 +193,16 @@ test('correction with invalid evidence is held out of the index until confirmed'
     kind: 'message', sessionId: SESSION, ref: 'missing', quote: 'does not exist anywhere',
   } }));
   await mem.sync(OWNER, PROJECT);
-  view = await mem.entry(OWNER, PROJECT, view.id);
-  assert.equal(view.evidenceValid, false);
+  const pending = await mem.entry(OWNER, PROJECT, view.id);
+  assert.equal(pending.evidenceValid, false);
+  assert.equal(pending.effective, null);
+  assert.equal(pending.workingDraft?.text, 'unsupported claim');
   assert.equal(await mem.index(OWNER, PROJECT), '');
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, undefined, view.id), []);
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, 'unsupported'), []);
+  await assert.rejects(readFile(join(root, 'memory', 'README.md'), 'utf8'), { code: 'ENOENT' });
   // Human confirms the edit anyway -> trusted baseline.
-  await mem.confirmCorrection(OWNER, PROJECT, view.id, view.revision);
+  await mem.confirmCorrection(OWNER, PROJECT, view.id, pending.revision);
   assert.ok((await mem.index(OWNER, PROJECT)).includes('x'));
 });
 
@@ -234,9 +274,14 @@ test('inspect reads message evidence and returns following messages from session
   assert.match(inspected.subsequent[1].excerpt, /follow two/);
 });
 
-test('locked note edits are not adopted; baseline stays effective and a locked-divergence attention is raised', async (t) => {
-  const { root, mem } = await fixture(t);
-  await putNote(root, 'constraints/locked.md', noteMarkdown({ category: 'constraints', body: 'stable rule' }));
+test('locked divergence preserves an entire effective version beside the working draft', async (t) => {
+  const { root, db, mem } = await fixture(t);
+  seedMessage(db, 'before-lock', 'the stable rule belongs in constraints');
+  seedMessage(db, 'after-lock', 'a distinct source must stay in the working draft');
+  await putNote(root, 'constraints/locked.md', noteMarkdown({
+    title: 'Stable constraint', category: 'constraints', body: 'stable rule', tags: ['stable-tag'],
+    source: { kind: 'message', sessionId: SESSION, ref: 'before-lock', quote: 'the stable rule' },
+  }));
   let view = (await mem.list(OWNER, PROJECT))[0];
   await mem.review(OWNER, PROJECT, view.id, 1, 'approved');
   view = await mem.entry(OWNER, PROJECT, view.id);
@@ -244,16 +289,34 @@ test('locked note edits are not adopted; baseline stays effective and a locked-d
   view = await mem.entry(OWNER, PROJECT, view.id);
   assert.equal(view.locked, true);
 
-  await putNote(root, 'constraints/locked.md', noteMarkdown({ category: 'constraints', body: 'agent changed rule' }));
+  await putNote(root, 'constraints/locked.md', noteMarkdown({
+    title: 'Changed constraint', category: 'other', body: 'external changed rule', tags: ['draft-tag'],
+    source: { kind: 'message', sessionId: SESSION, ref: 'after-lock', quote: 'a distinct source' },
+  }));
   await mem.sync(OWNER, PROJECT);
-  view = await mem.entry(OWNER, PROJECT, view.id);
-  assert.equal(view.pendingLockedEdit, true);
-  assert.equal(view.text, 'stable rule');
+  const pending = await mem.entry(OWNER, PROJECT, view.id);
+  assert.equal(pending.pendingLockedEdit, true);
+  assert.equal(pending.text, 'stable rule');
+  assert.equal(pending.title, 'Stable constraint');
+  assert.equal(pending.category, 'constraints');
+  assert.deepEqual(pending.tags, ['stable-tag']);
+  assert.equal(pending.correctedBy, 'unknown');
+  assert.equal(pending.workingDraft?.title, 'Changed constraint');
+  assert.equal(pending.workingDraft?.source?.ref, 'after-lock');
+  assert.equal(pending.effective?.source?.ref, 'before-lock');
+  assert.ok(pending.effective && pending.effective.revision < pending.revision);
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id)).source.ref, 'before-lock');
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id, 0, true)).source.ref, 'after-lock');
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, 'draft-tag'), []);
+  assert.match(await mem.index(OWNER, PROJECT), /Stable constraint/);
+  const indexFile = await readFile(join(root, 'memory', 'README.md'), 'utf8');
+  assert.match(indexFile, /Stable constraint/);
+  assert.doesNotMatch(indexFile, /Changed constraint|external changed rule/);
   const queue = await mem.queue(OWNER, PROJECT);
   assert.ok(queue.attention.some((a) => a.kind === 'locked-divergence'));
 
   // Revert clears the divergence and restores baseline.
-  await mem.revertCorrection(OWNER, PROJECT, view.id, view.revision);
+  await mem.revertCorrection(OWNER, PROJECT, view.id, pending.revision);
   const after = await mem.entry(OWNER, PROJECT, view.id);
   assert.equal(after.text, 'stable rule');
   assert.equal(after.pendingLockedEdit, false);
@@ -289,17 +352,35 @@ test('deleting an approved note is flagged missing with attention and restorable
   assert.notEqual(after.missing, true);
 });
 
-test('memoryPathLock detects locked notes for the delete_file host gate', async (t) => {
+test('the mutation gate resolves equivalent paths and protects locked notes and ancestors', async (t) => {
   const { root, mem } = await fixture(t);
   await putNote(root, 'constraints/keep.md', noteMarkdown({ category: 'constraints', body: 'locked rule' }));
   let view = (await mem.list(OWNER, PROJECT))[0];
   await mem.review(OWNER, PROJECT, view.id, 1, 'approved');
   view = await mem.entry(OWNER, PROJECT, view.id);
   await mem.setLocked(OWNER, PROJECT, view.id, view.revision, true, 'human lock');
-  const gate = mem.memoryPathLock(OWNER, PROJECT, './memory/constraints/keep.md');
-  assert.equal(gate.underMemory, true);
-  assert.equal(gate.locked, true);
-  assert.equal(gate.noteId, view.id);
+  for (const path of ['./memory/./constraints//keep.md', 'memory/constraints', 'memory']) {
+    const gate = mem.memoryPathLock(OWNER, PROJECT, path);
+    assert.equal(gate.underMemory, true);
+    assert.equal(gate.locked, true);
+    assert.equal(gate.noteId, view.id);
+    await assert.rejects(
+      mem.withAgentMutation(OWNER, PROJECT, ['src/main.ts', path], async () => assert.fail('locked mutation executed')),
+      { code: 'MEMORY_LOCKED' },
+    );
+  }
+  const caseAlias = 'MEMORY/CONSTRAINTS/KEEP.md';
+  try {
+    await readFile(join(root, caseAlias));
+    assert.equal(mem.memoryPathLock(OWNER, PROJECT, caseAlias).locked, true);
+    await assert.rejects(
+      mem.withAgentMutation(OWNER, PROJECT, caseAlias, async () => assert.fail('case alias mutation executed')),
+      { code: 'MEMORY_LOCKED' },
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  assert.equal(await mem.withAgentMutation(OWNER, PROJECT, ['src/main.ts'], async () => 'allowed'), 'allowed');
 });
 
 test('index enforces at most four titles and the byte budget', async (t) => {
@@ -324,9 +405,9 @@ test('index enforces at most four titles and the byte budget', async (t) => {
   assert.ok(Buffer.byteLength(titleLines, 'utf8') <= 640);
 });
 
-test('recall tool returns only effective memories and rejects short query', async (t) => {
+test('recall tool serves effective memories with one-character Chinese queries', async (t) => {
   const { root, mem } = await fixture(t);
-  await putNote(root, 'workflow/ship.md', noteMarkdown({ category: 'workflow', body: 'Run the checks before ship.' }));
+  await putNote(root, 'workflow/ship.md', noteMarkdown({ category: 'workflow', body: 'Run the checks before ship. 审查。' }));
   const view = (await mem.list(OWNER, PROJECT))[0];
   await mem.review(OWNER, PROJECT, view.id, 1, 'approved');
   const tool = mem.tools(OWNER, PROJECT, SESSION)[0] as unknown as {
@@ -335,8 +416,10 @@ test('recall tool returns only effective memories and rejects short query', asyn
   const parse = (r: { content: { text: string }[] }) => JSON.parse(r.content[0].text);
   const ok = parse(await tool.execute('call-1', { query: 'checks' }));
   assert.match(JSON.stringify(ok), /Run the checks/);
-  const short = parse(await tool.execute('call-2', { query: 'a' }));
-  assert.ok(short.error);
+  const short = parse(await tool.execute('call-2', { query: '审' }));
+  assert.equal(short.memories[0].id, view.id);
+  const absent = parse(await tool.execute('call-3', { query: '焰' }));
+  assert.deepEqual(absent.memories, []);
 });
 
 test('registry path traversal is rejected on host writes', async (t) => {
@@ -355,7 +438,7 @@ test('registry path traversal is rejected on host writes', async (t) => {
   );
 });
 
-test('legacy SQLite experiences migrate to markdown with status and id preserved, idempotently', async (t) => {
+test('legacy SQLite experiences retain their status and scoped aliases after idempotent migration', async (t) => {
   const { root, db } = await fixture(t);
   db.put('project', OWNER, { id: PROJECT, root });
   db.put('project-experience-v1', OWNER, {
@@ -383,23 +466,184 @@ test('legacy SQLite experiences migrate to markdown with status and id preserved
   });
   const first = await migrateLegacyProjectExperience(db);
   assert.equal(first.notes, 2);
-  const approved = db.get<{ id: string; status: string; locked: boolean }>(
-    'project-memory-file-v1',
-    'legacy-note-1',
-    OWNER,
-  );
-  assert.equal(approved?.status, 'approved');
-  assert.equal(approved?.locked, true);
+  const mem = new ProjectMemoryFiles(db, root);
+  const approved = await mem.entry(OWNER, PROJECT, 'legacy-note-1');
+  assert.notEqual(approved.id, 'legacy-note-1');
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.locked, true);
   const md = await readFile(join(root, 'memory', 'migrated', 'legacy-note-1.md'), 'utf8');
   assert.match(md, /Legacy rule/);
   assert.match(md, /locked: true/);
   // Approved migrated note is immediately indexed.
-  const mem = new ProjectMemoryFiles(db, root);
   assert.ok((await mem.index(OWNER, PROJECT)).includes('Legacy rule'));
   // Second run is a no-op for notes.
   const second = await migrateLegacyProjectExperience(db);
   assert.equal(second.notes, 0);
   assert.equal(second.skipped, 2);
+});
+
+test('scope migration keeps notes and history isolated across owners and projects', async (t) => {
+  const { dir, root, db, mem } = await fixture(t);
+  const path = 'decisions/shared.md';
+  const oldId = memoryContentSha('lightmao-memory-v1:' + path).slice(0, 16);
+  const raw = noteMarkdown({ status: 'approved', title: 'First decision', body: 'Approved in the first project.' });
+  const digest = memoryContentSha(raw);
+  const at = new Date().toISOString();
+  const legacy = {
+    id: oldId, owner: OWNER, projectId: PROJECT, path, category: 'decisions', title: 'First decision',
+    body: 'Approved in the first project.', status: 'approved', revision: 2, tags: [], links: [],
+    diskSha: digest, liveSha: digest, baselineSha: digest, baselineText: raw, at, updatedAt: at,
+    pendingCorrection: false, pendingLockedEdit: false, locked: false,
+  };
+  db.put('project-memory-file-v1', OWNER, legacy);
+  for (const projectId of [PROJECT, 'second']) {
+    db.put('project-memory-file-history', OWNER, {
+      id: 'old-history-' + projectId, owner: OWNER, projectId, noteId: oldId, revision: 2, at,
+      note: { topic: projectId, text: 'Historical note in ' + projectId }, status: 'approved',
+    });
+  }
+  db.put('project-memory-file-audit', OWNER, {
+    id: 'old-audit', noteId: oldId, projectId: PROJECT, revision: 1, fromRevision: 1,
+    reason: 'prior discussion', quote: '', status: 'confirmed', at,
+  });
+  db.put('project-memory-dream-candidate-v1', OWNER, {
+    id: 'old-dream', owner: OWNER, projectId: PROJECT, noteId: oldId, noteRevision: 2,
+    proposedText: 'Edited from a historical source.', evidenceSha256: digest, status: 'pending', createdAt: at,
+  });
+  await putNote(root, path, raw);
+  const first = await mem.entry(OWNER, PROJECT, oldId);
+  assert.equal(first.status, 'approved');
+  assert.notEqual(first.id, oldId);
+  assert.equal(mem.history(OWNER, PROJECT, oldId)[0]?.text, 'Historical note in ' + PROJECT);
+  assert.equal(db.get<{ noteId: string }>('project-memory-file-audit', 'old-audit', OWNER)?.noteId, first.id);
+  assert.equal(mem.listDreamCandidates(OWNER, PROJECT)[0]?.noteId, first.id);
+  assert.equal(db.get('project-memory-file-v1', oldId, OWNER), undefined);
+
+  const otherRoot = join(dir, 'second');
+  const thirdRoot = join(dir, 'third');
+  for (const [folder, title] of [[otherRoot, 'Second decision'], [thirdRoot, 'Third decision']]) {
+    await putNote(folder, path, noteMarkdown({ status: 'approved', title, body: title + ' body' }));
+  }
+  const second = new ProjectMemoryFiles(db, otherRoot);
+  const third = new ProjectMemoryFiles(db, thirdRoot);
+  const secondCandidate = await second.entry(OWNER, 'second', oldId);
+  const thirdCandidate = (await third.list('other-owner', PROJECT))[0];
+  assert.equal(secondCandidate.status, 'candidate');
+  assert.equal(secondCandidate.effective, null);
+  assert.equal(thirdCandidate.status, 'candidate');
+  assert.equal(new Set([first.id, secondCandidate.id, thirdCandidate.id]).size, 3);
+  await assert.rejects(third.entry('other-owner', PROJECT, oldId), { code: 'MEMORY_NOT_FOUND' });
+  await assert.rejects(mem.entry(OWNER, PROJECT, secondCandidate.id), { code: 'MEMORY_NOT_FOUND' });
+  assert.ok(second.history(OWNER, 'second', secondCandidate.id)
+    .some((record) => record.text === 'Historical note in second'));
+  assert.ok((await second.queue(OWNER, 'second')).attention.some((item) => item.kind === 'baseline-unverified'));
+  const secondApproved = await second.review(OWNER, 'second', secondCandidate.id, secondCandidate.revision, 'approved');
+  const thirdApproved = await third.review('other-owner', PROJECT, thirdCandidate.id, thirdCandidate.revision, 'approved');
+  await second.review(OWNER, 'second', secondApproved.id, secondApproved.revision, 'approved', undefined, 'Corrected second body.');
+  await third.review('other-owner', PROJECT, thirdApproved.id, thirdApproved.revision, 'approved', undefined, 'Corrected third body.');
+  for (const folder of [root, otherRoot, thirdRoot])
+    await rename(join(folder, 'memory', path), join(folder, 'memory', 'decisions', 'renamed.md'));
+  const restartedDb = new Store(join(dir, 'local.sqlite'));
+  t.after(() => restartedDb.close());
+  for (const [folder, owner, project, noteId, body] of [
+    [root, OWNER, PROJECT, first.id, 'Approved in the first project.'],
+    [otherRoot, OWNER, 'second', secondApproved.id, 'Corrected second body.'],
+    [thirdRoot, 'other-owner', PROJECT, thirdApproved.id, 'Corrected third body.'],
+  ]) {
+    const restarted = new ProjectMemoryFiles(restartedDb, folder);
+    const notes = await restarted.list(owner, project);
+    assert.deepEqual(notes.map((note) => [note.id, note.path, note.text]), [[noteId, 'decisions/renamed.md', body]]);
+    assert.equal((await restarted.sync(owner, project)).changed, 0);
+  }
+});
+
+test('human operations reject external changes to the reviewed bytes, including locked drafts', async (t) => {
+  const { root, mem } = await fixture(t);
+  const path = 'decisions/stale.md';
+  await putNote(root, path, noteMarkdown({ body: 'Draft one' }));
+  const first = (await mem.list(OWNER, PROJECT))[0];
+  const observed = noteMarkdown({ body: 'Draft two' });
+  await putNote(root, path, observed);
+  await assert.rejects(mem.review(OWNER, PROJECT, first.id, first.revision, 'approved'), { code: 'MEMORY_REVISION_CONFLICT' });
+  assert.equal(await readFile(join(root, 'memory', path), 'utf8'), observed);
+  const current = await mem.entry(OWNER, PROJECT, first.id);
+  const approved = await mem.review(OWNER, PROJECT, first.id, current.revision, 'approved');
+  await mem.setLocked(OWNER, PROJECT, first.id, approved.revision, true);
+  await putNote(root, path, noteMarkdown({ body: 'Review pending' }));
+  const pending = await mem.entry(OWNER, PROJECT, first.id);
+  const external = noteMarkdown({ body: 'External change during review' });
+  await putNote(root, path, external);
+  await assert.rejects(mem.confirmCorrection(OWNER, PROJECT, first.id, pending.revision), { code: 'MEMORY_REVISION_CONFLICT' });
+  await assert.rejects(mem.revertCorrection(OWNER, PROJECT, first.id, pending.revision), { code: 'MEMORY_REVISION_CONFLICT' });
+  assert.equal(await readFile(join(root, 'memory', path), 'utf8'), external);
+  const refreshed = await mem.entry(OWNER, PROJECT, first.id);
+  assert.equal(refreshed.workingDraft?.text, 'External change during review');
+  const outcomes = await Promise.allSettled([
+    mem.confirmCorrection(OWNER, PROJECT, first.id, refreshed.revision),
+    mem.revertCorrection(OWNER, PROJECT, first.id, refreshed.revision),
+  ]);
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.filter((outcome) => outcome.status === 'rejected' &&
+    outcome.reason?.code === 'MEMORY_REVISION_CONFLICT').length, 1);
+  assert.equal((await mem.entry(OWNER, PROJECT, first.id)).text, 'External change during review');
+  const currentApproved = await mem.entry(OWNER, PROJECT, first.id);
+  const retired = await mem.review(OWNER, PROJECT, first.id, currentApproved.revision, 'retired');
+  assert.equal(retired.status, 'retired');
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, undefined, first.id), []);
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, 'External change'), []);
+});
+
+test('reconciliation resumes an interrupted approval move without duplicating notes or revisions', async (t) => {
+  const { root, db, mem } = await fixture(t);
+  const from = '_inbox/resume.md';
+  const to = 'decisions/resume.md';
+  await putNote(root, from, noteMarkdown({ body: 'Approved with a durable receipt.' }));
+  const initial = (await mem.list(OWNER, PROJECT))[0];
+  const reg = db.get<Record<string, unknown>>('project-memory-file-v2', initial.id, OWNER)!;
+  const raw = noteMarkdown({ status: 'approved', body: 'Approved with a durable receipt.' });
+  const sha = memoryContentSha(raw);
+  const next = {
+    ...reg, path: to, status: 'approved', revision: initial.revision + 1,
+    diskSha: sha, liveSha: sha, baselineSha: sha, baselineText: raw,
+    baselineRevision: initial.revision + 1, baselinePath: to,
+  };
+  db.put('project-memory-file-write', OWNER, {
+    id: initial.id, projectId: PROJECT, previousPath: from, previousSha: reg.diskSha,
+    next, raw, action: 'approved', auditDecision: 'confirmed',
+  });
+  // The target exists, but the previous process stopped before removing
+  // the draft and recording the approved version.
+  await putNote(root, to, raw);
+  const replacement = new ProjectMemoryFiles(db, root);
+  const recovered = (await replacement.list(OWNER, PROJECT));
+  assert.deepEqual(recovered.map((entry) => [entry.id, entry.path, entry.status]), [[initial.id, to, 'approved']]);
+  await assert.rejects(readFile(join(root, 'memory', from), 'utf8'), { code: 'ENOENT' });
+  assert.equal(db.get('project-memory-file-write', initial.id, OWNER), undefined);
+  assert.equal((await replacement.sync(OWNER, PROJECT)).changed, 0);
+  assert.deepEqual(replacement.history(OWNER, PROJECT, initial.id).map((entry) => entry.revision), [2, 1]);
+});
+
+test('host review rejects symlink note paths and never writes through an external target', async (t) => {
+  const { dir, root, mem } = await fixture(t);
+  const path = 'decisions/guard.md';
+  const external = join(dir, 'outside.md');
+  await writeFile(external, 'outside approval scope');
+  await putNote(root, path, noteMarkdown());
+  const note = (await mem.list(OWNER, PROJECT))[0];
+  await mem.review(OWNER, PROJECT, note.id, note.revision, 'approved');
+  await putNote(root, 'decisions/other.md', noteMarkdown({ title: 'Other decision' }));
+  const other = (await mem.list(OWNER, PROJECT, 'Other decision'))[0];
+  await mem.review(OWNER, PROJECT, other.id, other.revision, 'approved');
+  const file = join(root, 'memory', path);
+  await unlink(file);
+  await symlink(external, file);
+  const unavailable = await mem.entry(OWNER, PROJECT, note.id);
+  assert.equal(unavailable.unreadable, true);
+  assert.equal(unavailable.effective, null);
+  assert.equal(unavailable.workingDraft, null);
+  assert.match(await mem.index(OWNER, PROJECT), /Other decision/);
+  await assert.rejects(mem.review(OWNER, PROJECT, note.id, unavailable.revision, 'approved'), { code: 'PROJECT_PATH_FORBIDDEN' });
+  assert.equal(await readFile(external, 'utf8'), 'outside approval scope');
 });
 
 // ------------------------------------------------------- model-driven dream candidates

@@ -506,11 +506,14 @@ test(
           } else if (turn === 3) {
             assert(JSON.stringify(body.messages).includes(facts.child));
             tools(response, 'main-resume-same-task', [['resume_subagent', { taskId: targetId }]]);
-          } else if (turn === 4)
+          } else if (turn === 4) {
+            const reply = body.messages.find((message) => message.tool_call_id === 'main-resume-same-task-0');
+            assert.ok(reply);
+            assert.match(textOf(reply.content), /执行中|running|queued|恢复/);
             tools(response, 'main-wait-original-task', [
               ['get_subagent_result', { taskId: targetId, waitSeconds: 25 }],
             ]);
-          else if (turn === 5) {
+          } else if (turn === 5) {
             assert(JSON.stringify(body.messages).includes('reported'));
             text(
               response,
@@ -561,7 +564,12 @@ test(
           method: 'POST',
           url: '/local/projects',
           headers,
-          payload: { name: 'Private memory actual Pi fixture', engine: 'Web', description: '' },
+          payload: {
+            name: 'Private memory actual Pi fixture',
+            engine: 'Web',
+            expertTeamId: 'game-canvas-2d',
+            description: '',
+          },
         })
       ).json<Project>();
       session = (

@@ -1975,7 +1975,7 @@ export class CollaborationService {
       assertCurrent();
       if (recoveryRoots.some((root, index) =>
         recoveryDigest(this.options.executor.fileSourceBoundary(root)) !== recoveryDigest(recoveryActivity[index])) ||
-        recoveryDigest(this.currentGoal(owner, session)) !== recoveryDigest(currentGoal))
+        recoveryDigest(this.currentGoal(owner, session) ?? null) !== recoveryDigest(currentGoal ?? null))
         fail('恢复源码发生原生写入、未知写入结束或当前完整Goal变化，未接续任务');
       if (subagentRecoveryArchives(this.options.store, owner, original).unresolved.length)
         fail('恢复准备期间新增结果未知的工具调用，未接续原子任务');
@@ -2495,7 +2495,7 @@ export class CollaborationService {
       const current = this.get(owner, project.id, id);
       if (current.status !== 'queued') fail('任务在初始化期间已撤销或已结束');
       if (restored && (!recoveryPreparation ||
-        recoveryDigest(this.currentGoal(owner, task.sessionId)) !== recoveryDigest(recoveryPreparation.currentGoal) ||
+        recoveryDigest(this.currentGoal(owner, task.sessionId) ?? null) !== recoveryDigest(recoveryPreparation.currentGoal ?? null) ||
         recoveryDigest(this.options.store.get('project', project.id, owner)) !== recoveryDigest(recoveryPreparation.mainProject) ||
         recoveryDigest(this.options.store.get('project', task.id, owner)) !== recoveryDigest(recoveryPreparation.privateProject)))
         fail('恢复初始化的完整Goal或Main/私有授权已变化');
@@ -2964,22 +2964,9 @@ export class CollaborationService {
         },
         needsMemoryRead: () => semanticRevisions.requiresRead,
         memoryContext: () => {
-          const view = task.memory
-            ? this.memories.restore(binding, { maxChars: 10000 }).workingSet
-            : undefined;
-          return {
-            revision: task.memory?.revision || 0,
-            checkpointId: task.memory?.checkpointId,
-            ...(view
-              ? {
-                  workingSet:
-                    view.text +
-                    (view.truncated
-                      ? `\n[独立记忆摘录：仅显示前10000/${view.totalChars}字符；未显示不等于不存在。用read_subagent_memory分页读取，不从截断JSON猜造事实或任务状态。]`
-                      : ''),
-                }
-              : {}),
-          };
+          if (!task.memory) return { revision: 0 };
+          const view = this.memories.startupWorkingSet(binding, task.memory.checkpointId, signal);
+          return { revision: view.revision, checkpointId: view.checkpointId, workingSet: view.text };
         },
         readMemory: async (offset, requestSignal, selectedCheckpointId) => {
           await memoryQueue;

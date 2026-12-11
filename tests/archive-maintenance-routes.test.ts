@@ -226,3 +226,46 @@ test('fts status endpoint reports support and counts', async () => {
     await rm(f.dir, { recursive: true, force: true });
   }
 });
+
+test('archive maintenance exposes scoped cursors before and after idle catch-up', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-archive-idle-'));
+  const db = new Store(join(dir, 'local.sqlite'));
+  const app = Fastify();
+  const maintenance = archiveMaintenanceRoutes(app, db, () => OWNER);
+  const archive = (id: string, sessionId: string) => {
+    db.put('tool-detail', OWNER, { id, projectId: PROJECT, sessionId });
+    db.put('tool-payload', OWNER, { id, text: 'archived marker' });
+  };
+  try {
+    archive('old', SESSION);
+    archive('other-session', 'hidden-session');
+    await app.inject('/local/maintenance/archive/fts');
+    archive('live', SESSION);
+
+    const url = '/local/maintenance/archive/search?query=marker&limit=1&sessionId=' + SESSION;
+    const first = (await app.inject(url)).json();
+    assert.equal(first.engine, 'hybrid');
+    assert.deepEqual(first.matches.map((m: { ref: string }) => m.ref), ['live']);
+    assert.equal(first.indexLag, 1);
+    assert.ok(first.nextCursor);
+
+    maintenance.startIdleBackfill();
+    let status = (await app.inject('/local/maintenance/archive/fts/rebuild-status')).json();
+    for (let i = 0; i < 20 && status.running; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      status = (await app.inject('/local/maintenance/archive/fts/rebuild-status')).json();
+    }
+    assert.equal(status.running, false);
+    assert.equal(status.indexed, 3);
+    assert.equal(status.error, undefined);
+    const next = (await app.inject(url + '&cursor=' + first.nextCursor)).json();
+    assert.equal(next.engine, 'fts5-trigram');
+    assert.deepEqual(next.matches.map((m: { ref: string }) => m.ref), ['old']);
+    assert.equal(next.hasMore, false);
+  } finally {
+    await maintenance.stop();
+    await app.close();
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

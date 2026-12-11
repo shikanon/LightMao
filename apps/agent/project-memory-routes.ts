@@ -31,9 +31,10 @@ export function projectMemoryRoutes(
       .object({
         query: z.string().max(200).default(''),
         offset: z.coerce.number().int().nonnegative().default(0),
+        scope: z.enum(['effective', 'review', 'all']).default('all'),
       })
       .parse(req.query);
-    return service(auth).list(auth.owner, p, q.query, q.offset, 25, true);
+    return service(auth).list(auth.owner, p, q.query, q.offset, 25, q.scope);
   });
 
   app.get<{ Params: { id: string; note: string } }>(path + '/:note', async (req, reply) => {
@@ -48,9 +49,22 @@ export function projectMemoryRoutes(
     const p = req.params.id;
     const auth = await authorize(req, p, false);
     const q = z
-      .object({ offset: z.coerce.number().int().nonnegative().optional() })
+      .object({
+        offset: z.coerce.number().int().nonnegative().optional(),
+        version: z.enum(['display', 'working']).optional(),
+      })
       .parse(req.query);
-    return service(auth).inspect(auth.owner, p, req.params.note, q.offset ?? 0);
+    return service(auth).inspect(auth.owner, p, req.params.note, q.offset ?? 0, q.version === 'working');
+  });
+
+  app.get<{ Params: { id: string; note: string } }>(path + '/:note/code', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const auth = await authorize(req, req.params.id, false);
+    const query = z.object({
+      path: z.string().min(1).max(240),
+      offset: z.coerce.number().int().nonnegative().default(0),
+    }).parse(req.query);
+    return service(auth).inspectReviewCode(auth.owner, req.params.id, req.params.note, query.path, query.offset);
   });
 
   app.post<{ Params: { id: string; note: string } }>(path + '/:note/review', async (req) => {
@@ -175,7 +189,7 @@ export function projectMemoryRoutes(
       const auth = await authorize(req, p, true);
       const a = z
         .object({
-          decision: z.enum(['approved', 'rejected']),
+          decision: z.enum(['approved', 'rejected', 'reopen']),
           reason: z.string().trim().max(400).optional(),
         })
         .strict()
