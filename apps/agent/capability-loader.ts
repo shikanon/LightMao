@@ -77,7 +77,7 @@ export function capabilityLoader(
   // available (it is intentionally not in a deferred group). The memory group
   // surfaces the ordinary file writers plus summary disputes for memory intents.
   // Group visibility is not a grant; write access is rechecked per call.
-  const noteTools=['write_file','edit_file','delete_file','dispute_history_summary'].filter(n=>availableNames.has(n));
+  const noteTools=['write_file','edit_file','delete_file','dispute_history_summary','propose_project_memory'].filter(n=>availableNames.has(n));
   if(noteTools.length)groups.memory=noteTools;
   if (options.gameTeamActive !== undefined)
     for (const group of Object.keys(groups)) {

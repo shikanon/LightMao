@@ -201,7 +201,9 @@ test('native child receives its full private memory pages and keeps semantic CAS
       assert.equal(r.statusCode, 200, r.body); return r.json();
     };
     await good('/local/bootstrap');
-    project = await good('/local/projects', { name: 'Unpaid child private memory', engine: 'Web' });
+    project = await good('/local/projects', {
+      name: 'Unpaid child private memory', engine: 'Web', expertTeamId: 'game-canvas-2d',
+    });
     session = await good('/local/sessions', { projectId: project.id });
     snapshot = await snapshotEngineProject(project.root, false, false);
     const started = await good(`/local/sessions/${session.id}/runs`, { mode: 'ark', workMode: 'act',

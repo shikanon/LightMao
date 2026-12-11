@@ -264,13 +264,17 @@ export function conversationRecompositionAttemptId(options: {
 }
 const uncertain =
   /\b(?:unknown|unconfirmed|unverified|uncertain|unresolved|not[_ -]?started|resubmit|retry|billing|fee|fees|charge|payment)\b|未知|未确认|未核验|待核对|费用|计费|收费|重发|重提|重试|重复提交|投递未明|回执未明/iu;
+export function hasUnresolvedConversationMemoryRisk(text: string) {
+  return uncertain.test(text);
+}
+
 const protectedItem = (
   item: StoredConversationMemoryItem,
   version: RecompositionOperationVersion,
 ) =>
   ['goal', 'constraint', 'pending'].includes(item.kind) ||
   (version === CURRENT_CONVERSATION_RECOMPOSITION_OPERATION_VERSION && item.kind === 'decision') ||
-  uncertain.test(item.text);
+  hasUnresolvedConversationMemoryRisk(item.text);
 export function isProtectedConversationMemoryItem(item: StoredConversationMemoryItem) {
   return protectedItem(item, CURRENT_CONVERSATION_RECOMPOSITION_OPERATION_VERSION);
 }
@@ -278,6 +282,24 @@ const shortest = (items: readonly { kind: string; text: string }[]) =>
   JSON.stringify(
     items.map((item, index) => ({ kind: item.kind, text: item.text, sourceRef: 'm' + index })),
   ).length;
+
+/** View-only sizing telemetry; never appended to existing sealed plans. */
+export function conversationRecompositionPressure(
+  items: readonly StoredConversationMemoryItem[],
+  visibleTarget: number,
+  version: RecompositionOperationVersion = CURRENT_CONVERSATION_RECOMPOSITION_OPERATION_VERSION,
+) {
+  const protectedItems = items.filter(item => protectedItem(item, version));
+  const protectedVisibleChars = shortest(protectedItems);
+  return {
+    protectedItems: protectedItems.length,
+    rewritableItems: items.length - protectedItems.length,
+    protectedVisibleChars,
+    visibleTarget,
+    protectedUsage: protectedVisibleChars / Math.max(visibleTarget, 1),
+  };
+}
+
 
 /** Previous-only host operation. The caller has already checked original Units
  * and citation authority; normalization still verifies that exact closure. */

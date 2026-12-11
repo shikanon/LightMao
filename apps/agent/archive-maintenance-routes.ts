@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   archiveFtsStatus,
+  archiveFtsHasGaps,
   rebuildArchiveFts,
   searchArchiveFts,
 } from './archive-fts.ts';
@@ -35,13 +36,17 @@ export function archiveMaintenanceRoutes(
   const ftsPath = '/local/maintenance/archive/fts';
   let rebuildJob: RebuildJob = { running: false, indexed: 0, total: 0 };
 
-  app.get(ftsPath, async () => archiveFtsStatus(store.db));
+  let jobPromise: Promise<void> | undefined;
+  let controller: AbortController | undefined;
+  let stopped = false;
 
-  app.post(ftsPath + '/rebuild', async () => {
-    if (rebuildJob.running) return { started: false, job: rebuildJob };
+  function startBackfill(reset = false) {
+    if (stopped || jobPromise) return false;
+    controller = new AbortController();
     rebuildJob = { running: true, indexed: 0, total: 0, startedAt: new Date().toISOString() };
-    // Background: a multi-GB rebuild must not hold the HTTP request open.
-    void rebuildArchiveFts(store.db, {
+    jobPromise = rebuildArchiveFts(store.db, {
+      reset,
+      signal: controller.signal,
       onProgress: (p) => {
         rebuildJob.indexed = p.indexed;
         rebuildJob.total = p.total;
@@ -51,9 +56,22 @@ export function archiveMaintenanceRoutes(
         rebuildJob = { ...rebuildJob, running: false, indexed: p.indexed, total: p.total, finishedAt: new Date().toISOString() };
       })
       .catch((error: Error) => {
-        rebuildJob = { ...rebuildJob, running: false, finishedAt: new Date().toISOString(), error: error.message };
+        rebuildJob = { ...rebuildJob, running: false, finishedAt: new Date().toISOString(),
+          ...(controller?.signal.aborted ? {} : { error: error.message }),
+        };
+      })
+      .finally(() => {
+        jobPromise = undefined;
+        controller = undefined;
       });
-    return { started: true, job: rebuildJob };
+    return true;
+  }
+
+  app.get(ftsPath, async () => archiveFtsStatus(store.db));
+
+  app.post(ftsPath + '/rebuild', async (req) => {
+    const { reset } = z.object({ reset: z.boolean().default(false) }).strict().parse(req.body ?? {});
+    return { started: startBackfill(reset), job: rebuildJob };
   });
 
   app.get(ftsPath + '/rebuild-status', async () => rebuildJob);
@@ -67,6 +85,7 @@ export function archiveMaintenanceRoutes(
         sessionId: z.string().max(120).optional(),
         limit: z.coerce.number().int().min(1).max(50).default(10),
         offset: z.coerce.number().int().min(0).max(5000).default(0),
+        cursor: z.coerce.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
       })
       .parse(req.query);
     return searchArchiveFts(store.db, {
@@ -76,6 +95,7 @@ export function archiveMaintenanceRoutes(
       query: q.query,
       limit: q.limit,
       offset: q.offset,
+      ...(q.cursor === undefined ? {} : { cursor: q.cursor }),
     });
   });
 
@@ -128,4 +148,14 @@ export function archiveMaintenanceRoutes(
     const owner = ownerOf(req);
     return listGcReports(store.db, owner);
   });
+  return {
+    startIdleBackfill() {
+      if (!stopped && !jobPromise && archiveFtsHasGaps(store.db)) startBackfill();
+    },
+    async stop() {
+      stopped = true;
+      controller?.abort();
+      await jobPromise;
+    },
+  };
 }
