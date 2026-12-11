@@ -3007,15 +3007,17 @@ export class ToolContextArchive {
       description:
         '在当前可见的历史工具执行原文中做跨记录全文检索（SQLite FTS5，支持中英文子串，查询至少 3 个字符效果最佳）。' +
         '返回匹配的 ref、来源工具与片段；再用 read_tool_result 或 search_tool_result 按 ref 回读完整原文。' +
-        '1-2 个字符的短查询走有界扫描；正则请先用本工具定位 ref，再用 search_tool_result 的 isRegex。',
+        '短查询及索引未覆盖部分走有界扫描。coverage.complete=false 时还有未检索范围。' +
+        '有 nextCursor 时传给下一页的 cursor，即使当前没有命中。正则用 search_tool_result 的 isRegex。',
       parameters: Type.Object({
         query: Type.String({ minLength: 1, maxLength: 200 }),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 5000 })),
+        cursor: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
       }),
       execute: async (_, args, signal) => {
         signal?.throwIfAborted();
-        const a = args as { query: string; limit?: number; offset?: number };
+        const a = args as { query: string; limit?: number; offset?: number; cursor?: number };
         const result = searchArchiveFts(this.store.db, {
           owner: scope.ownerId,
           projectId: scope.projectId,
@@ -3023,6 +3025,7 @@ export class ToolContextArchive {
           query: a.query,
           ...(a.limit ? { limit: a.limit } : {}),
           ...(a.offset ? { offset: a.offset } : {}),
+          ...(a.cursor ? { cursor: a.cursor } : {}),
         });
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
       },

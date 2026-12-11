@@ -67,7 +67,7 @@ async function fixture() {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const frame = (delta: unknown, finish: string | null = null) =>
       `data: ${JSON.stringify({ id: 'context-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-    let content: string;
+    let content = 'LONG_CONTEXT_VERIFIED';
     if (summary) {
       if (summaryMode === 'tool') {
         res.write(
@@ -209,13 +209,31 @@ async function fixture() {
     } else {
       const lastUser = body.messages.findLastIndex((m) => m.role === 'user');
       const prompt = text(body.messages[lastUser]);
+      if (prompt.startsWith('RECALL_PROJECT_MEMORY ')) {
+        const result = body.messages.slice(lastUser + 1).find((message) => message.role === 'tool');
+        if (!result) {
+          res.write(frame({ role: 'assistant', tool_calls: [{
+            index: 0, id: 'recall-project-note', type: 'function',
+            function: { name: 'project_memory', arguments: JSON.stringify({
+              query: prompt.slice('RECALL_PROJECT_MEMORY '.length),
+            }) },
+          }] }));
+          res.write(frame({}, 'tool_calls'));
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+        const id = text(result).match(/"id":"([a-z0-9_-]+)"/i)?.[1];
+        content = id ? 'Recovered and cited [memory:' + id + ']' : 'No approved project memory';
+      }
       if(prompt.startsWith('WRITE_PROJECT_NOTE ') && !body.messages.slice(lastUser+1).some(m=>m.role==='tool')){
         const notePath='memory/decisions/engine-migration.md';
+        const [, ref, sessionId] = prompt.split(' ');
         const noteContent=[
           '---',
           'title: Engine migration fixture',
           'category: decisions',
           'status: draft',
+          'source: ' + JSON.stringify({ kind: 'message', sessionId, ref, quote: 'PINNED ENGINE 441' }),
           '---',
           '',
           'Recheck the version on migration.',
@@ -273,7 +291,6 @@ async function fixture() {
         res.end('data: [DONE]\n\n');
         return;
       }
-      content = 'LONG_CONTEXT_VERIFIED';
     }
     res.write(frame({ role: 'assistant', content }));
     res.write(frame({}, 'stop'));
@@ -412,14 +429,20 @@ test('Main writes a sourced draft; review controls the next real session request
   try{
     const s=await f.create();await f.send(s.id,'PINNED ENGINE 441');
     const msg=f.local.store.get<Session>('session',s.id,f.owner)!.messages.find(m=>m.text==='PINNED ENGINE 441')!;
-    const noted=await f.send(s.id,'WRITE_PROJECT_NOTE '+msg.id);
+    const writePrompt = 'WRITE_PROJECT_NOTE ' + msg.id + ' ' + s.id;
+    const noted=await f.send(s.id,writePrompt);
     assert.equal(noted.status,'completed',noted.error);
     const base=`/local/projects/${s.projectId}/memory`, [n]=await f.good(base);
-    assert.equal(n.status,'candidate');await f.good(`${base}/${n.id}/review`,{status:'approved',revision:n.revision,reason:'verified source'});
+    assert.equal(n.status,'candidate');
+    assert.equal(n.source.ref, msg.id);
+    const approved = await f.good(`${base}/${n.id}/review`,{status:'approved',revision:n.revision,reason:'verified source'});
     const fresh=await f.create();assert.equal((await f.send(fresh.id,'inspect current project')).status,'completed');
     assert.ok(f.requests.at(-1)!.messages.some(m=>text(m).includes('Engine migration fixture')));
     assert.ok(!f.requests.at(-1)!.messages.some(m=>text(m).includes('PINNED ENGINE 441')));
-    await f.good(`${base}/${n.id}/review`,{status:'retired',revision:n.revision+1,reason:'obsolete'});
+    const locked = await f.good(`${base}/${n.id}/lock`, { locked: true, revision: approved.revision });
+    assert.equal((await f.send(s.id, writePrompt)).toolErrorCount, 1);
+    assert.equal((await f.good(`${base}/${n.id}`)).revision, locked.revision);
+    await f.good(`${base}/${n.id}/review`,{status:'retired',revision:locked.revision,reason:'obsolete'});
     const next=await f.create();await f.send(next.id,'inspect current project');
     assert.ok(!f.requests.at(-1)!.messages.some(m=>text(m).includes('Engine migration fixture')));
     await f.budget(32768);const long=await f.create();seedConversation(f.local.store,f.owner,long.id,8,1800,f.marker);
@@ -428,10 +451,47 @@ test('Main writes a sourced draft; review controls the next real session request
     const path=`/local/sessions/${long.id}/context/${ref}`;
     await f.good(path+'/dispute',{item:0,reason:'COUNTEREXAMPLE_472'});
     assert.equal((await f.good(path)).items[0].disputedReason,'COUNTEREXAMPLE_472');
+    const [disputeDraft] = await f.good(base + '?scope=review&query=' + encodeURIComponent('历史摘要异议'));
+    assert.equal(disputeDraft.status, 'candidate');
+    assert.equal(disputeDraft.source.kind, 'message');
+    assert.match(disputeDraft.text, /COUNTEREXAMPLE_472/);
+    assert.ok(disputeDraft.source.range.end > disputeDraft.source.range.start);
     await f.send(long.id,'continue reviewing the result');
     assert.ok(f.requests.at(-1)!.messages.some(m=>text(m).includes('COUNTEREXAMPLE_472')));
     assert.equal(digest(f.local.store.get('conversation-memory',ref,f.owner)),archive);
   }finally{await f.close();}
+});
+
+test('an explicit project correction becomes one sourced draft and is recalled and cited in a second session after approval', async () => {
+  const f = await fixture();
+  try {
+    const original = await f.create();
+    const base = `/local/projects/${original.projectId}/memory`;
+    const correction = '更正：首帧缓存 从 RenderCacheV1 改为 RenderCacheV2';
+    const first = await f.send(original.id, correction);
+    assert.equal(first.status, 'completed', first.error);
+    const [note] = await f.good(base + '?scope=review');
+    assert.equal(note.status, 'candidate');
+    assert.equal(note.title, '首帧缓存');
+    assert.equal(note.source.quote, correction);
+    assert.equal(note.source.sha256, createHash('sha256').update(correction).digest('hex'));
+    assert.deepEqual(await f.good(base + '?scope=effective'), []);
+    const second = await f.create();
+    const before = await f.send(second.id, 'RECALL_PROJECT_MEMORY RenderCacheV2 首帧');
+    assert.equal(before.text, 'No approved project memory');
+    await f.good(base + '/' + note.id + '/review', { status: 'approved', revision: note.revision });
+    const after = await f.send(second.id, 'RECALL_PROJECT_MEMORY RenderCacheV2 首帧');
+    assert.equal(after.status, 'completed', after.error);
+    assert.equal(after.text, 'Recovered and cited [memory:' + note.id + ']');
+    const effective = await f.good(base + '?scope=effective&query=' + encodeURIComponent('RenderCacheV2 首帧'));
+    assert.deepEqual(effective.map((item: { id: string }) => item.id), [note.id]);
+    assert.deepEqual(await f.good(base + '/metrics'), {
+      intake: [{ trigger: 'user-correction', triggered: 1, written: 1, unavailable: 0, approved: 1 }],
+      usage: { recalled: 1, cited: 1 },
+    });
+  } finally {
+    await f.close();
+  }
 });
 
 test('actual Pi summarizes long conversation separately, preserves raw checkpoints, scopes recall and reuses memory after restart and fork', async () => {
@@ -547,7 +607,7 @@ test('actual Pi summarizes long conversation separately, preserves raw checkpoin
     });
     assert.equal((await f.send(realBranch.id, 'REAL_CHECKPOINT_BRANCH')).status, 'completed');
     const realPolicy = text(f.requests.at(-1)!.messages.find((m) => m.role === 'system')!);
-    assert.match(realPolicy, /仅在用户明确要求时写入文件/);
+    assert.match(realPolicy, /仅按用户要求写文件/);
     assert.match(realPolicy, /本会话为对话分支，共享当前项目文件/);
     const empty = await f.create();
     assert.equal(

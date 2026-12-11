@@ -1,21 +1,34 @@
 import { useEffect, useState } from 'react';
 import { api, post } from '../api';
-import type { Experience, CorrectionAudit, MemoryAttention } from '../../../agent/project-memory-files';
+import type {
+  Experience, CorrectionAudit, MemoryAttention, MemoryReviewView,
+} from '../../../agent/project-memory-files';
+import type { MemoryReviewObservation } from '../../../agent/project-memory-review';
+import type { DreamCandidate } from '../../../agent/project-dream-candidates';
 const labels: Record<string, string> = {
   approved: '已确认',
   candidate: '待审阅',
   disputed: '有争议',
   retired: '已停用',
 };
-type Entry = Experience & {
-  backlinks: { id: string; topic: string }[];
-  parallels: { id: string; topic: string }[];
-};
+type Entry = MemoryReviewView;
+function draftDifferences(entry: Entry) {
+  const { effective, workingDraft } = entry;
+  if (!effective || !workingDraft) return [];
+  const fields = [
+    ['title', '标题'], ['category', '分类'], ['text', '正文'], ['tags', '标签'],
+    ['links', '链接'], ['counterTo', '异议关联'], ['source', '来源'], ['reason', '说明'],
+  ] as const;
+  return fields.filter(([key]) => JSON.stringify(workingDraft[key]) !==
+    JSON.stringify(effective[key])).map(([, label]) => label);
+}
 type Review = {
   examined: number;
   candidateObservations: number;
   disputed: number;
   attention?: number;
+  reviewObservations?: number;
+  crossNoteProposals?: number;
   unavailable: number;
   nextCursor: number | null;
 };
@@ -24,6 +37,7 @@ type SourcePage = {
   nextOffset: number | null;
   subsequent: { id: string; role: string; excerpt: string }[];
   originalStillMatches: boolean;
+  reviewObservations?: MemoryReviewObservation[];
 };
 type QueueCorrection = CorrectionAudit & {
   topic: string;
@@ -42,21 +56,6 @@ type HistoryItem = {
   sourceKind?: string;
   locked: boolean;
   correctedBy: string | null;
-};
-type DreamCandidate = {
-  id: string;
-  noteId: string;
-  noteRevision: number;
-  noteTitle: string;
-  proposedTitle?: string;
-  proposedText: string;
-  reason: string;
-  evidenceQuote: string;
-  confidence?: number;
-  model?: string;
-  status: 'pending' | 'approved' | 'rejected';
-  createdAt: string;
-  resultingRevision?: number;
 };
 type DreamSummary = {
   examined: number;
@@ -121,6 +120,7 @@ type GcReport = {
 export function ProjectMemory({ projectId, writable }: { projectId: string; writable: boolean }) {
   const base = `/local/projects/${encodeURIComponent(projectId)}/memory`;
   const [query, Q] = useState(''),
+    [scope, setScope] = useState<'effective' | 'review' | 'all'>('all'),
     [offset, O] = useState(0),
     [rev, R] = useState(0),
     [items, L] = useState<Experience[]>([]),
@@ -134,15 +134,24 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
     [replacement, U] = useState(''),
     [queue, Qq] = useState<Queue>({ corrections: [], attention: [] }),
     [history, H] = useState<HistoryItem[]>([]),
-    [loaded, P] = useState<{ id: string; page: SourcePage }>(),
+    [loaded, P] = useState<{ id: string; version: 'display' | 'working'; page: SourcePage }>(),
     [cands, C] = useState<DreamCandidate[]>([]),
     [dreamSummary, DS] = useState<DreamSummary>();
-  const source = loaded?.id === open ? loaded.page : undefined;
+  const source = loaded && loaded.id === entry?.id ? loaded.page : undefined;
+  const changes = entry ? draftDifferences(entry) : [];
+  const showSource = (version: 'display' | 'working') => {
+    if (!entry) return;
+    const next = loaded?.id === entry.id && loaded.version === version ? loaded.page.nextOffset : null;
+    void api<SourcePage>(base + '/' + entry.id + '/source?' +
+      new URLSearchParams({ version, ...(next == null ? {} : { offset: String(next) }) }))
+      .then((page) => P({ id: entry.id, version, page }))
+      .catch((e) => F(e.message));
+  };
   useEffect(() => {
     const c = new AbortController();
     F('');
     L([]);
-    void api<Experience[]>(base + '?query=' + encodeURIComponent(query) + '&offset=' + offset, {
+    void api<Experience[]>(base + '?query=' + encodeURIComponent(query) + '&offset=' + offset + '&scope=' + scope, {
       signal: c.signal,
     })
       .then((v) => {
@@ -152,7 +161,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
         if (!c.signal.aborted) F(e.message);
       });
     return () => c.abort();
-  }, [base, query, offset, rev]);
+  }, [base, query, offset, rev, scope]);
   useEffect(() => {
     const c = new AbortController();
     E(undefined);
@@ -163,7 +172,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
         .then((v) => {
           if (!c.signal.aborted) {
             E(v);
-            U(v.text);
+            U(v.workingDraft?.text ?? v.text);
           }
         })
         .catch((e) => {
@@ -229,19 +238,19 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       const summary = await post<DreamSummary>(base + '/dream-llm', {});
       DS(summary);
     });
-  const decideCandidate = (id: string, decision: 'approved' | 'rejected') =>
+  const decideCandidate = (id: string, decision: 'approved' | 'rejected' | 'reopen') =>
     act(() =>
       post(base + '/dream-candidates/' + encodeURIComponent(id) + '/decide', { decision }),
     );
   return (
     <section aria-label="项目经验">
       <p>
-        记忆是项目内 <code>memory/</code> 目录下按类别组织的 Markdown 文件，模型用读写文件工具增改、用 project_memory 只读检索。新笔记默认进入 <code>memory/_inbox/</code>，人工批准后才移入分类目录并进入新会话索引（最多四条标题）；原始对话和私有任务状态不会随笔记载入。
-        已批准笔记被直接修改会即时生效并进入下方审计队列，可一键回滚；人工锁定的笔记模型不能覆盖，只会产生异议待办。
+        在对话中发送 <code>更正：引擎版本从 4.1 改为 4.2</code>，或用 <code>请记住：名称 = 内容</code> 提交新记忆。
+        这两种声明会生成带原文的待审 Markdown。批准后可在新会话检索，待审稿可在下方切换检索范围查看。
       </p>
       {writable && (queue.corrections.length > 0 || queue.attention.length > 0) && (
         <div aria-label="待审计与待处理" style={{ border: '1px solid currentColor', padding: 8 }}>
-          <h3>模型纠错审计（{queue.corrections.length}）</h3>
+          <h3>修改审计（{queue.corrections.length}）</h3>
           {queue.corrections.map((c) => (
             <div key={c.id}>
               <button className="text-button" onClick={() => S(c.noteId)}>
@@ -249,36 +258,9 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               </button>
               <span> · 修订 {c.revision} · {c.reason}</span>
               <blockquote>新引文：{c.quote}</blockquote>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void act(() =>
-                    post(base + '/' + c.noteId + '/audit', {
-                      revision: c.noteRevision,
-                      decision: 'confirm',
-                    }),
-                  )
-                }
-              >
-                确认纠正
-              </button>{' '}
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void act(() =>
-                    post(base + '/' + c.noteId + '/audit', {
-                      revision: c.noteRevision,
-                      decision: 'revert',
-                      ...(auditReason.trim() ? { reason: auditReason.trim() } : {}),
-                    }),
-                  )
-                }
-              >
-                回滚到纠错前
-              </button>
             </div>
           ))}
-          <h3>锁定经验的异议（{queue.attention.length}）</h3>
+          <h3>待处理（{queue.attention.length}）</h3>
           {queue.attention.map((a) => (
             <div key={a.id}>
               <button className="text-button" onClick={() => S(a.noteId)}>
@@ -305,6 +287,17 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           }}
         />
       </label>
+      <label>
+        检索范围
+        <select value={scope} onChange={(e) => {
+          setScope(e.target.value as typeof scope);
+          O(0);
+        }}>
+          <option value="all">全部笔记</option>
+          <option value="effective">已生效（Agent 检索范围）</option>
+          <option value="review">待审和待复核</option>
+        </select>
+      </label>
       {error && <p role="alert">{error}</p>}
       {items.map((n) => (
         <div key={n.id}>
@@ -314,7 +307,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           · {labels[n.status] ?? n.status}
           {n.locked && <span> · 已锁定</span>}
           {n.missing && <span> · 文件已删除（可恢复）</span>}
-          {n.auditStatus === 'pending' && <span> · 模型纠错待审计</span>}
+          {n.unreadable && <span> · 工作稿无法读取</span>}
+          {n.auditStatus === 'pending' && <span> · 修改待审计</span>}
           {n.auditStatus === 'confirmed' && n.correctedBy === 'agent' && <span> · 模型纠错已确认</span>}
         </div>
       ))}
@@ -334,11 +328,37 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               {entry.evidenceValid === false ? ' · 来源校验未通过' : ''}
             </small>
           )}
+          <p><small>
+            {entry.effective ? `已生效版本 · 修订 ${entry.effective.revision}`
+              : entry.workingDraft ? '工作稿 · 待生效'
+                : entry.unreadable ? '工作稿无法读取 · 最近保存的版本' : '文件缺失 · 最近保存的版本'}
+          </small></p>
           <p>{entry.text}</p>
+          <p><small>{entry.category}{entry.tags.length > 0 ? ` · 标签 ${entry.tags.join('、')}` : ''}</small></p>
+          {changes.length > 0 && entry.workingDraft && (
+            <details open>
+              <summary>磁盘工作稿 · 修订 {entry.workingDraft.revision} · 变更 {changes.join('、')}</summary>
+              <p>{entry.workingDraft.title} · {entry.workingDraft.category}</p>
+              <p>{entry.workingDraft.text}</p>
+              {entry.workingDraft.tags.length > 0 && <p>标签 {entry.workingDraft.tags.join('、')}</p>}
+              {entry.workingDraft.links.length > 0 && <p>链接 {entry.workingDraft.links.join('、')}</p>}
+              {entry.workingDraft.counterTo && <p>异议关联 {entry.workingDraft.counterTo}</p>}
+              {entry.workingDraft.reason && <p>说明 {entry.workingDraft.reason}</p>}
+              {entry.workingDraft.source && (
+                <>
+                  <blockquote>{entry.workingDraft.source.quote}</blockquote>
+                  <button onClick={() => showSource('working')}>
+                    {loaded?.version === 'working' && source?.nextOffset != null ? '下一页工作稿来源' : '查看工作稿来源'}
+                  </button>
+                </>
+              )}
+            </details>
+          )}
           <small>
             修订 {entry.revision}
             {entry.locked ? ' · 人工锁定' : ''}
             {entry.pendingLockedEdit ? ' · 有未采纳的文件修改' : ''}
+            {entry.correctedBy === 'unknown' ? ' · 文件修改来源未确认' : ''}
             {entry.correctedBy === 'agent'
               ? entry.auditStatus === 'pending'
                 ? ' · 模型即时纠错，待审计'
@@ -347,7 +367,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   : ' · 模型纠错已回滚'
               : ''}
           </small>
-          {entry.correctedBy === 'agent' && entry.correctionReason && (
+          {entry.correctionReason && (
             <p>纠错理由：{entry.correctionReason}</p>
           )}
           {entry.source ? (
@@ -358,20 +378,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                 {entry.source.kind} · {entry.source.ref}
               </small>
               <div>
-                <button
-                  onClick={() =>
-                    void api<SourcePage>(
-                      base +
-                        '/' +
-                        entry.id +
-                        '/source' +
-                        (source?.nextOffset != null ? '?offset=' + source.nextOffset : ''),
-                    )
-                      .then((page) => P({ id: entry.id, page }))
-                      .catch((e) => F(e.message))
-                  }
-                >
-                  {source?.nextOffset != null ? '下一页原文' : '查看原文和随后消息'}
+                <button onClick={() => showSource('display')}>
+                  {loaded?.version === 'display' && source?.nextOffset != null ? '下一页原文' : '查看原文和随后消息'}
                 </button>
               </div>
             </>
@@ -392,6 +400,11 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
             </aside>
           )}
           {entry.reason && <p>审阅记录：{entry.reason}</p>}
+          <MemoryReviewEvidence
+            key={entry.id + ':' + entry.revision}
+            endpoint={base + '/' + encodeURIComponent(entry.id) + '/code'}
+            observations={source?.reviewObservations ?? entry.reviewObservations ?? []}
+          />
           {history.length > 0 && (
             <details>
               <summary>修订历史（{history.length}）</summary>
@@ -437,7 +450,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           )}
           {writable && (
             <>
-              {entry.auditStatus === 'pending' && entry.correctedBy === 'agent' && (
+              {entry.auditStatus === 'pending' && entry.workingDraft && (
                 <div>
                   <label>
                     审计/回滚说明
@@ -446,12 +459,12 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   <button disabled={busy} onClick={() => audit('confirm')}>
                     确认该纠正
                   </button>{' '}
-                  <button disabled={busy} onClick={() => audit('revert')}>
+                  <button disabled={busy || !entry.restorable} onClick={() => audit('revert')}>
                     回滚到纠错前版本
                   </button>
                 </div>
               )}
-              {entry.missing && (
+              {entry.missing && entry.restorable && (
                 <div>
                   <p>该 Markdown 文件已从 memory/ 目录删除；仍保留人工批准基线，可恢复到原路径。</p>
                   <button disabled={busy} onClick={() => audit('revert')}>
@@ -460,13 +473,13 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                 </div>
               )}
               <div>
-                <button disabled={busy} onClick={toggleLock}>
+                <button disabled={busy || !entry.workingDraft} onClick={toggleLock}>
                   {entry.locked ? '解除人工锁定（允许模型纠正）' : '人工锁定（模型只能异议）'}
                 </button>
               </div>
               <label>
                 经验表述
-                <textarea maxLength={800} value={replacement} onChange={(e) => U(e.target.value)} />
+                <textarea maxLength={20000} value={replacement} onChange={(e) => U(e.target.value)} />
               </label>
               <label>
                 审阅依据
@@ -477,9 +490,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   key={status}
                   disabled={
                     busy ||
+                    !entry.workingDraft ||
                     !reason.trim() ||
                     !replacement.trim() ||
-                    (entry.status === status && replacement === entry.text)
+                    (entry.status === status && entry.auditStatus !== 'pending' && replacement === entry.workingDraft.text)
                   }
                   onClick={() =>
                     void act(() =>
@@ -518,14 +532,16 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       {review && (
         <p role="status">
           本批检查 {review.examined} 条记录，提取或重见 {review.candidateObservations} 条候选，标记{' '}
-          {review.disputed} 条争议，{review.attention ?? 0} 条锁定待人工处理，{review.unavailable} 条暂不可核对。
+          {review.disputed} 条争议，{review.attention ?? 0} 条待人工处理，{review.unavailable} 条暂不可核对。
+          {review.reviewObservations ? `发现 ${review.reviewObservations} 条后续证据或源码变化。` : ''}
+          {review.crossNoteProposals ? `生成 ${review.crossNoteProposals} 条关联笔记提议。` : ''}
         </p>
       )}
       {writable && (
         <div aria-label="模型离线纠错整合" style={{ border: '1px solid currentColor', padding: 8, marginTop: 12 }}>
           <h3>离线纠错整合（模型只提候选，人工确认才写入）</h3>
           <p>
-            读取笔记引用的已认证来源原文，让模型提出纠错候选；每条候选的引文必须逐字命中来源，采纳时会再次校验修订号与来源哈希。
+            根据原出处、用户后续更正和关联源码提出待审阅修改。采纳时再次核对笔记修订及证据。
           </p>
           <button disabled={busy} onClick={runDreamLlm}>
             模型离线整合纠错
@@ -553,13 +569,21 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                         {c.model ? ` · ${c.model}` : ''}
                       </small>
                     </div>
+                    {c.relatedNote && (
+                      <p>
+                        关联笔记 <button className="text-button" onClick={() => S(c.relatedNote!.id)}>{c.relatedNote.title}</button>
+                        {' '}· 修订 {c.relatedNote.revision}。确认关联后仍可分别审阅原笔记。
+                      </p>
+                    )}
+                    {c.observation?.kind === 'user-correction' && <small>后续更正消息 {c.observation.source.ref}</small>}
+                    {c.observation?.kind === 'code-drift' && <small>当前源码 <code>{c.observation.current.path}</code></small>}
                     <blockquote>来源逐字引文：{c.evidenceQuote}</blockquote>
                     <p>建议正文：</p>
                     <pre style={{ whiteSpace: 'pre-wrap' }}>{c.proposedText}</pre>
                     <small>理由：{c.reason}</small>
                     <div>
                       <button disabled={busy} onClick={() => void decideCandidate(c.id, 'approved')}>
-                        采纳并写入
+                        {c.relatedNote ? '确认关联' : '采纳并写入'}
                       </button>{' '}
                       <button disabled={busy} onClick={() => void decideCandidate(c.id, 'rejected')}>
                         拒绝
@@ -577,8 +601,13 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   .filter((c) => c.status !== 'pending')
                   .map((c) => (
                     <li key={c.id}>
-                      {c.noteTitle} · {c.status === 'approved' ? '已采纳' : '已拒绝'}
+                      {c.noteTitle} · {c.status === 'approved' ? (c.relatedNote ? '已确认关联' : '已采纳') : '已拒绝'}
                       {c.resultingRevision ? ` · 新修订 ${c.resultingRevision}` : ''}
+                      {c.relatedNote && (
+                        <button disabled={busy} onClick={() => void decideCandidate(c.id, 'reopen')}>
+                          撤回决定
+                        </button>
+                      )}
                     </li>
                   ))}
               </ul>
@@ -588,6 +617,61 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       )}
       <ArchiveMaintenance defaultProjectId={projectId} writable={writable} />
     </section>
+  );
+}
+
+type CodeReviewPage = {
+  observation: Extract<MemoryReviewObservation, { kind: 'code-drift' }>;
+  text?: string;
+  nextOffset: number | null;
+};
+
+function MemoryReviewEvidence({
+  endpoint, observations,
+}: {
+  endpoint: string;
+  observations: MemoryReviewObservation[];
+}) {
+  const [page, setPage] = useState<CodeReviewPage>();
+  const [error, setError] = useState('');
+  if (!observations.length) return null;
+  return (
+    <aside aria-label="复核证据">
+      <h4>待复核证据</h4>
+      {observations.map(item => {
+        if (item.kind === 'user-correction') return (
+          <div key={item.source.ref}>
+            <span>用户有后续更正。原批准版本仍可回读。</span>
+            <blockquote>{item.source.quote}</blockquote>
+            <small>消息 {item.source.ref}</small>
+          </div>
+        );
+        const path = item.current.path;
+        const visible = page?.observation.current.path === path ? page : undefined;
+        return (
+          <div key={path}>
+            <p><code>{path}</code> · {item.current.state === 'read' ? '内容已变化' : item.current.state === 'missing' ? '文件已不存在' : '当前无法读取'}</p>
+            {item.approved.state === 'read' && <p><small>批准时 SHA-256 <code>{item.approved.sha256}</code></small></p>}
+            {item.current.state === 'read' && (
+              <>
+                <button
+                  onClick={() => {
+                    setError('');
+                    void api<CodeReviewPage>(endpoint + '?' + new URLSearchParams({
+                      path, offset: String(visible?.nextOffset ?? 0),
+                    })).then(setPage).catch(e => setError(e.message));
+                  }}
+                >
+                  {visible?.nextOffset != null ? '下一页当前源码' : '查看当前源码'}
+                </button>
+                {visible?.text !== undefined && <pre style={{ whiteSpace: 'pre-wrap' }}>{visible.text}</pre>}
+              </>
+            )}
+          </div>
+        );
+      })}
+      {error && <p role="alert">{error}</p>}
+    </aside>
   );
 }
 

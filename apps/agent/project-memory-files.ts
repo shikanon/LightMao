@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import {
+  link,
+  lstat,
   mkdir,
   readFile,
   readdir,
   rename,
-  stat,
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
+import { PROJECT_MEMORY_RECALL_LIMIT, projectMemoryStartupOrder, rankProjectMemory } from './project-memory-search.ts';
+import { projectPath } from './sandbox.ts';
 import {
   memoryContentSha,
+  memoryQuoteMatches,
   readMemoryEvidence,
   type MemoryEvidenceSource,
 } from './memory-evidence.ts';
@@ -31,14 +36,32 @@ import {
   type DreamComplete,
   type DreamGenerationSummary,
 } from './project-dream-candidates.ts';
+import {
+  captureMemoryCodeBaseline,
+  claimMemoryReview,
+  findSubsequentMemoryCorrection,
+  finishMemoryReview,
+  hasMemoryCodeBaseline,
+  matchUserCorrectionEvent,
+  memoryCodePaths,
+  memoryReviewVersion,
+  observeMemoryCodeDrift,
+  readObservedMemoryCode,
+  readLaterMemoryMessages,
+  readUserCorrectionEvent,
+  reviewObservations,
+  reviewStatus,
+  storeMemoryCodeBaseline,
+  storeReviewObservations,
+  type MemoryReviewObservation,
+} from './project-memory-review.ts';
 
 /**
  * File-first project memory.
  *
  * The markdown files under `<project.root>/memory/` are the authoring surface
- * and the human-readable source of truth for note content. The agent is
- * expected to create/edit/delete them with the ordinary file tools; there are
- * no bespoke memory write tools.
+ * for reviewing and editing note content. The ordinary file tools can edit
+ * drafts, and the intake service can materialize grounded proposals there.
  *
  * Because a model can also rewrite frontmatter (including a self-declared
  * `status: approved`), the host keeps a small trust registry in SQLite:
@@ -50,6 +73,7 @@ import {
 
 export type MemoryStatus = 'candidate' | 'approved' | 'disputed' | 'retired';
 export type AuditStatus = 'pending' | 'confirmed' | 'reverted';
+export type ProjectMemoryListScope = 'effective' | 'review' | 'all';
 
 export type MemorySource = MemoryEvidenceSource;
 
@@ -71,7 +95,8 @@ export type MemoryAttention = {
   id: string;
   noteId: string;
   projectId: string;
-  kind: 'evidence-drift' | 'locked-divergence' | 'counterexample' | 'missing';
+  kind: 'evidence-drift' | 'locked-divergence' | 'counterexample' | 'missing' | 'unreadable' |
+    'baseline-unverified' | 'write-conflict';
   detail: string;
   at: string;
   status: 'open' | 'dismissed' | 'resolved';
@@ -95,7 +120,7 @@ export type MemoryNoteView = {
   at: string;
   updatedAt: string;
   locked: boolean;
-  correctedBy?: 'agent';
+  correctedBy?: 'agent' | 'unknown';
   auditStatus?: AuditStatus;
   correctionReason?: string;
   prevRevision?: number;
@@ -103,6 +128,8 @@ export type MemoryNoteView = {
   evidenceReason?: string;
   pendingLockedEdit?: boolean;
   missing?: boolean;
+  unreadable?: boolean;
+  reviewObservations?: MemoryReviewObservation[];
   backlinks: { id: string; topic: string }[];
   parallels: { id: string; topic: string }[];
 };
@@ -110,6 +137,15 @@ export type MemoryNoteView = {
 // Compatibility aliases for the existing review UI types.
 export type Experience = MemoryNoteView;
 export type CorrectionAudit = MemoryCorrectionAudit;
+
+type MemoryVersionView = Pick<MemoryNoteView, 'path' | 'title' | 'category' | 'text' |
+  'revision' | 'reason' | 'source' | 'links' | 'tags' | 'counterTo' | 'evidenceValid'>;
+
+export type MemoryReviewView = MemoryNoteView & {
+  workingDraft: MemoryVersionView | null;
+  effective: MemoryVersionView | null;
+  restorable: boolean;
+};
 
 type FileRegistry = {
   id: string;
@@ -136,17 +172,23 @@ type FileRegistry = {
   /** Last human-confirmed baseline raw text and hash (rollback anchor). */
   baselineSha: string;
   baselineText: string;
+  baselineRevision?: number;
+  baselinePath?: string;
+  /** Persisted aliases are only usable within this registry's owner/project. */
+  legacyIds?: string[];
+  intakeFilename?: string;
   /** An unlocked agent edit is live but awaiting audit. */
   pendingCorrection: boolean;
   /** A locked file has an unaccepted on-disk divergence. */
   pendingLockedEdit: boolean;
   auditStatus?: AuditStatus;
-  correctedBy?: 'agent';
+  correctedBy?: 'agent' | 'unknown';
   correctionReason?: string;
   prevRevision?: number;
   evidenceValid?: boolean;
   evidenceReason?: string;
   missing?: boolean;
+  unreadable?: boolean;
   at: string;
   updatedAt: string;
 };
@@ -161,16 +203,19 @@ type HistoryRecord = {
   reason?: string;
   note: { topic: string; text: string };
   status: MemoryStatus;
-  correctedBy?: 'agent';
+  correctedBy?: 'agent' | 'unknown';
   auditStatus?: AuditStatus;
   correctionReason?: string;
 };
 
-const REG_KIND = 'project-memory-file-v1';
+const LEGACY_REG_KIND = 'project-memory-file-v1';
+const REG_KIND = 'project-memory-file-v2';
 const AUDIT_KIND = 'project-memory-file-audit';
 const ATT_KIND = 'project-memory-file-attention';
 const HIST_KIND = 'project-memory-file-history';
 const META_KIND = 'project-memory-file-meta';
+const WRITE_KIND = 'project-memory-file-write';
+const projectOperations = new Map<string, Promise<unknown>>();
 
 export const MEMORY_DIRNAME = 'memory';
 const INBOX_DIR = '_inbox';
@@ -183,13 +228,30 @@ const INDEX_TITLE_CHARS = 48;
 const INDEX_MAX_BYTES = 640;
 
 const nowIso = () => new Date().toISOString();
+const unavailableFile = (error: unknown) => [
+  'EACCES', 'EPERM', 'EISDIR', 'EROFS', 'PROJECT_PATH_FORBIDDEN', 'MEMORY_PATH_CONFLICT', 'MEMORY_FILE_ENCODING',
+].includes((error as NodeJS.ErrnoException)?.code ?? '');
 
 const fail = (statusCode: number, message: string, code: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
 
-const noteIdForPath = (relPath: string) =>
+const legacyIdForPath = (relPath: string) =>
   memoryContentSha('lightmao-memory-v1:' + relPath).slice(0, 16);
+const noteIdForScope = (owner: string, projectId: string, seed: string) =>
+  memoryContentSha(JSON.stringify(['lightmao-memory-v2', owner, projectId, seed])).slice(0, 32);
+
+type NoteWrite = {
+  id: string;
+  projectId: string;
+  previousPath: string;
+  previousSha: string | null;
+  raw: string;
+  next: FileRegistry;
+  action: string;
+  reason?: string;
+  auditDecision?: AuditStatus;
+};
 
 function byteLength(value: string) {
   return Buffer.byteLength(value, 'utf8');
@@ -274,6 +336,10 @@ function normalizeSource(value: unknown): MemorySource | undefined {
   if (typeof s.sessionId !== 'string' || typeof s.ref !== 'string' || typeof s.quote !== 'string')
     return undefined;
   if (s.quote.length < 8 || s.quote.length > 12000) return undefined;
+  const range = s.range as { start?: unknown; end?: unknown } | undefined;
+  if (range !== undefined && (!range || typeof range.start !== 'number' ||
+      typeof range.end !== 'number' || !Number.isSafeInteger(range.start) ||
+      !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start)) return undefined;
   return {
     kind,
     sessionId: s.sessionId,
@@ -281,7 +347,26 @@ function normalizeSource(value: unknown): MemorySource | undefined {
     quote: s.quote,
     sha256: typeof s.sha256 === 'string' ? s.sha256 : '',
     ...(typeof s.taskId === 'string' ? { taskId: s.taskId } : {}),
+    ...(range ? { range: { start: range.start as number, end: range.end as number } } : {}),
   };
+}
+
+function parseNoteAtPath(raw: string, path: string) {
+  const top = path.includes('/') ? path.split('/')[0] : '';
+  return parseMemoryMarkdown(raw, basename(path, '.md'),
+    top && top !== INBOX_DIR && top !== ARCHIVE_DIR ? top : 'general');
+}
+
+function applyParsedNote(reg: FileRegistry, parsed: ParsedNote) {
+  reg.category = parsed.category;
+  reg.title = parsed.title;
+  reg.body = parsed.body;
+  reg.links = parsed.links;
+  reg.tags = parsed.tags;
+  reg.extraFrontmatter = pickExtraFrontmatter(parsed.frontmatter);
+  reg.counterTo = parsed.counterTo;
+  reg.reason = parsed.reason;
+  reg.source = parsed.source;
 }
 
 /** Frontmatter keys the host owns and rewrites canonically. Everything else
@@ -335,7 +420,7 @@ export class ProjectMemoryFiles {
     private readonly store: Store,
     private readonly root: string,
   ) {
-    this.memoryDir = join(root, MEMORY_DIRNAME);
+    this.memoryDir = resolve(root, MEMORY_DIRNAME);
   }
 
   // ---------------------------------------------------------------- paths
@@ -355,8 +440,33 @@ export class ProjectMemoryFiles {
       : '';
   }
 
-  private async ensureDir() {
-    await mkdir(this.memoryDir, { recursive: true, mode: 0o700 });
+  private safeNotePath(relPath: string, create = false) {
+    this.resolveInside(relPath);
+    return projectPath(this.root, MEMORY_DIRNAME + '/' + relPath, create);
+  }
+
+  private async readNote(relPath: string): Promise<string | undefined> {
+    try {
+      const path = await this.safeNotePath(relPath);
+      if (!(await lstat(path)).isFile())
+        throw fail(409, '记忆路径已被替换为非文件', 'MEMORY_PATH_CONFLICT');
+      const bytes = await readFile(path);
+      const text = bytes.toString('utf8');
+      if (!bytes.equals(Buffer.from(text)))
+        throw fail(409, '记忆文件必须使用 UTF-8 编码', 'MEMORY_FILE_ENCODING');
+      return text;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+
+  private serialized<T>(operation: () => Promise<T>, key = this.memoryDir): Promise<T> {
+    const result = (projectOperations.get(key) ?? Promise.resolve()).catch(() => undefined).then(operation);
+    projectOperations.set(key, result);
+    return result.finally(() => {
+      if (projectOperations.get(key) === result) projectOperations.delete(key);
+    });
   }
 
   // ------------------------------------------------------------- scanning
@@ -367,14 +477,15 @@ export class ProjectMemoryFiles {
       let entries;
       try {
         entries = await readdir(dir, { withFileTypes: true });
-      } catch {
-        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
       }
       for (const entry of entries) {
         if (entry.name.startsWith('.')) continue;
         const abs = join(dir, entry.name);
         if (entry.isDirectory()) await walk(abs);
-        else if (entry.isFile() && entry.name.endsWith('.md')) out.push(abs);
+        else if ((entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.md')) out.push(abs);
       }
     };
     await walk(this.memoryDir);
@@ -382,9 +493,80 @@ export class ProjectMemoryFiles {
   }
 
   private regs(owner: string, projectId: string): FileRegistry[] {
-    return this.store
-      .list<FileRegistry>(REG_KIND, owner)
-      .filter((r) => r.projectId === projectId);
+    this.migrateFileRegistry(owner, projectId);
+    return this.projectRecords<FileRegistry>(REG_KIND, owner, projectId);
+  }
+
+  private projectRecords<T>(kind: string, owner: string, projectId: string): T[] {
+    const rows = this.store.db.prepare(
+      `SELECT data FROM records WHERE kind=? AND owner=? AND json_extract(data,'$.projectId')=? ORDER BY rowid`,
+    ).all(kind, owner, projectId) as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as T);
+  }
+
+  private transaction<T>(operation: () => T): T {
+    this.store.db.exec('SAVEPOINT project_memory');
+    try {
+      const result = operation();
+      this.store.db.exec('RELEASE project_memory');
+      return result;
+    } catch (error) {
+      this.store.db.exec('ROLLBACK TO project_memory; RELEASE project_memory');
+      throw error;
+    }
+  }
+
+  private migrateFileRegistry(owner: string, projectId: string) {
+    const legacy = this.projectRecords<FileRegistry>(LEGACY_REG_KIND, owner, projectId);
+    if (!legacy.length) return;
+    this.transaction(() => {
+      for (const old of legacy) {
+        const id = noteIdForScope(owner, projectId, 'legacy:' + old.id);
+        const reg: FileRegistry = {
+          ...old, id, owner, projectId, legacyIds: [old.id], tags: old.tags ?? [],
+          baselinePath: old.path,
+        };
+        if (old.baselineText) {
+          const approved = this.projectRecords<HistoryRecord>(HIST_KIND, owner, projectId)
+            .filter((h) => h.noteId === old.id && h.status === 'approved' &&
+              (h.auditStatus === 'confirmed' || h.auditStatus === undefined))
+            .map((h) => h.revision);
+          reg.baselineRevision = approved.length
+            ? Math.max(...approved) : (old.pendingCorrection ? old.prevRevision ?? old.revision : old.revision);
+          if (old.diskSha === old.baselineSha && memoryContentSha(old.baselineText) === old.baselineSha) {
+            applyParsedNote(reg, parseNoteAtPath(old.baselineText, old.path));
+            this.verifyEvidence(reg, owner);
+          }
+        }
+        this.requireTrustedBaseline(reg);
+        this.putReg(reg, owner);
+        this.remapNoteReferences(owner, projectId, old.id, id);
+        this.store.remove(LEGACY_REG_KIND, old.id, owner);
+      }
+    });
+  }
+
+  private remapNoteReferences(owner: string, projectId: string, oldId: string, id: string) {
+    for (const kind of [AUDIT_KIND, ATT_KIND, HIST_KIND, DREAM_CANDIDATE_KIND]) {
+      for (const record of this.projectRecords<{ id: string; noteId: string }>(kind, owner, projectId)) {
+        if (record.noteId !== oldId) continue;
+        record.noteId = id;
+        if (kind === DREAM_CANDIDATE_KIND) {
+          const dream = record as DreamCandidate;
+          dream.receipt = dreamReceipt({ ...dream, owner, projectId });
+        }
+        this.store.put(kind, owner, record);
+      }
+    }
+  }
+
+  private requireTrustedBaseline(reg: FileRegistry) {
+    if (reg.status !== 'approved' && reg.status !== 'disputed') return;
+    if (reg.baselineText && reg.baselineSha === memoryContentSha(reg.baselineText)) return;
+    reg.status = 'candidate';
+    reg.pendingCorrection = false;
+    reg.pendingLockedEdit = false;
+    this.upsertAttention(reg, 'baseline-unverified', '找不到可核验的历史批准基线，需重新审阅', reg.owner);
   }
 
   private putReg(reg: FileRegistry, owner: string) {
@@ -392,32 +574,90 @@ export class ProjectMemoryFiles {
   }
 
   private requireReg(id: string, owner: string, projectId: string): FileRegistry {
-    const reg = this.store.get<FileRegistry>(REG_KIND, id, owner);
-    if (!reg || reg.projectId !== projectId)
+    const reg = this.regs(owner, projectId).find((r) => r.id === id || r.legacyIds?.includes(id));
+    if (!reg)
       throw fail(404, '未找到这条项目记忆', 'MEMORY_NOT_FOUND');
     return reg;
   }
 
   /**
-   * Host gate for the model-facing delete_file tool. Returns whether the target
-   * is a memory/ Markdown note and whether its trust anchor is locked. Locked
-   * notes must not be removed by the model even though the raw file tool exists.
+   * Host gate for model-facing mutations, including directory deletion.
    */
   memoryPathLock(
     owner: string,
     projectId: string,
     rawPath: string,
   ): { underMemory: boolean; locked: boolean; noteId?: string } {
-    const normalized = String(rawPath ?? '')
-      .replace(/\\/g, '/')
-      .replace(/^\.\//, '')
-      .replace(/^\/+/, '');
-    const prefix = MEMORY_DIRNAME + '/';
-    if (normalized !== MEMORY_DIRNAME && !normalized.startsWith(prefix))
+    const target = resolve(this.root, rawPath.replace(/\\/g, '/'));
+    const inside = (candidate: string, base: string) => candidate === base || candidate.startsWith(base + sep);
+    const folded = (value: string) => value.normalize('NFC').toLowerCase();
+    if (!inside(folded(target), folded(this.memoryDir)))
       return { underMemory: false, locked: false };
-    const rel = normalized.slice(prefix.length);
-    const reg = this.regs(owner, projectId).find((r) => r.path === rel);
+    let rel = inside(target, this.memoryDir) ? relative(this.memoryDir, target).split(sep).join('/') : undefined;
+    let compare = (value: string) => value;
+    try {
+      const memory = realpathSync.native(this.memoryDir);
+      const canonical = realpathSync.native(target);
+      if (inside(canonical, memory)) rel = relative(memory, canonical).split(sep).join('/');
+    } catch {
+      // A missing target still belongs to the lock on a case-insensitive volume.
+      try {
+        if (realpathSync.native(this.memoryDir) === realpathSync.native(join(this.root, MEMORY_DIRNAME.toUpperCase()))) {
+          rel = folded(target).slice(folded(this.memoryDir).length).replace(/^[/\\]/, '').split(sep).join('/');
+          compare = folded;
+        }
+      } catch {
+        // Keep the lexical path when the directory does not exist.
+      }
+    }
+    if (rel === undefined) return { underMemory: false, locked: false };
+    const regs = this.regs(owner, projectId);
+    const direct = regs.find((r) => compare(r.path) === rel);
+    const reg = direct?.locked ? direct : regs.find((r) =>
+      r.locked && (!rel || compare(r.path).startsWith(rel + '/'))) ?? direct;
     return { underMemory: true, locked: !!reg?.locked, noteId: reg?.id };
+  }
+
+  async withAgentMutation<T>(owner: string, projectId: string, paths: string | string[], action: () => Promise<T>): Promise<T> {
+    const targets = typeof paths === 'string' ? [paths] : paths;
+    if (!targets.some((path) => this.memoryPathLock(owner, projectId, path).underMemory)) return action();
+    return this.serialized(async () => {
+      await this.syncProject(owner, projectId);
+      if (targets.some((path) => this.memoryPathLock(owner, projectId, path).locked))
+        throw fail(409, '记忆已被人工锁定，模型不能修改或删除', 'MEMORY_LOCKED');
+      return action();
+    });
+  }
+
+  async createIntakeDraft(
+    owner: string,
+    projectId: string,
+    filename: string,
+    draft: { title: string; category: string; body: string; source: MemorySource; tags?: string[]; counterTo?: string },
+  ): Promise<string> {
+    if (!/^[A-Za-z0-9_-]{1,100}\.md$/.test(filename))
+      throw fail(400, '候选记忆文件名无效', 'MEMORY_INTAKE_FILENAME');
+    return this.serialized(async () => {
+      await this.recoverWrites(owner, projectId);
+      const id = noteIdForScope(owner, projectId, 'intake:' + filename);
+      if (this.store.get(REG_KIND, id, owner)) return id;
+      const path = INBOX_DIR + '/' + filename;
+      const timestamp = nowIso();
+      const reg: FileRegistry = {
+        ...draft, id, owner, projectId, path, intakeFilename: filename, links: [],
+        status: 'candidate', locked: false, tags: draft.tags ?? [], revision: 1,
+        title: clampChars(draft.title, MAX_TITLE_CHARS), body: clampChars(draft.body, MAX_NOTE_CHARS),
+        diskSha: '', liveSha: '', baselineSha: '', baselineText: '',
+        pendingCorrection: false, pendingLockedEdit: false, at: timestamp, updatedAt: timestamp,
+      };
+      this.verifyEvidence(reg, owner, false);
+      if (reg.evidenceValid !== true)
+        throw fail(409, '候选记忆引文无法核对', 'MEMORY_SOURCE_UNAVAILABLE');
+      const raw = serializeMemoryMarkdown(reg);
+      reg.diskSha = reg.liveSha = memoryContentSha(raw);
+      await this.commitDecision({ ...reg, missing: true }, reg, raw, 'intake-created');
+      return id;
+    });
   }
 
   /**
@@ -426,45 +666,63 @@ export class ProjectMemoryFiles {
    * every session/index build: unchanged files are cheap.
    */
   async sync(owner: string, projectId: string): Promise<{ changed: number }> {
+    return this.serialized(() => this.syncProject(owner, projectId));
+  }
+
+  private async syncProject(owner: string, projectId: string): Promise<{ changed: number }> {
+    await this.recoverWrites(owner, projectId);
     // Read/index paths must not materialize a memory/ directory in projects
     // that have never used memory. Only host writes (approve/migrate) create it.
     let dirExists = true;
     try {
-      await stat(this.memoryDir);
-    } catch {
+      if (!(await lstat(this.memoryDir)).isDirectory())
+        throw fail(409, '记忆目录已被替换', 'MEMORY_PATH_CONFLICT');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       dirExists = false;
     }
     if (!dirExists && this.regs(owner, projectId).length === 0) return { changed: 0 };
     const files = await this.listMarkdownFiles();
-    const byPath = new Map<string, string>(); // relPath -> abs
+    const byPath = new Map<string, { raw: string; sha: string }>();
+    const unreadable = new Set<string>();
     for (const abs of files) {
       const rel = this.relOf(abs);
       if (!rel || rel === INDEX_FILENAME) continue;
-      byPath.set(rel, abs);
+      try {
+        const raw = await this.readNote(rel);
+        if (raw !== undefined) byPath.set(rel, { raw, sha: memoryContentSha(raw) });
+      } catch (error) {
+        if (!unavailableFile(error)) throw error;
+        unreadable.add(rel);
+      }
     }
 
     const regs = this.regs(owner, projectId);
-    const byId = new Map(regs.map((r) => [r.id, r]));
-    const seenPaths = new Set<string>();
+    const byRegisteredPath = new Map(regs.map((r) => [r.path, r]));
+    const missingByDigest = new Map<string, FileRegistry[]>();
+    const newByDigest = new Map<string, number>();
+    for (const reg of regs) {
+      if (byPath.has(reg.path) || unreadable.has(reg.path)) continue;
+      const matches = missingByDigest.get(reg.diskSha) ?? [];
+      matches.push(reg);
+      missingByDigest.set(reg.diskSha, matches);
+    }
+    for (const [rel, { sha }] of byPath) {
+      if (!byRegisteredPath.has(rel)) newByDigest.set(sha, (newByDigest.get(sha) ?? 0) + 1);
+    }
     let changed = 0;
 
-    for (const [rel, abs] of byPath) {
-      seenPaths.add(rel);
-      const raw = await readFile(abs, 'utf8');
-      const sha = memoryContentSha(raw);
-      const id = noteIdForPath(rel);
-      const topDir = rel.includes('/') ? rel.split('/')[0] : '';
-      const fallbackCategory =
-        topDir && topDir !== INBOX_DIR && topDir !== ARCHIVE_DIR ? topDir : 'general';
-      const fallbackTitle = rel.split('/').pop()!.replace(/\.md$/, '');
-      const parsed = parseMemoryMarkdown(raw, fallbackTitle, fallbackCategory);
-      const existing =
-        regs.find((r) => r.path === rel) ?? (byId.has(id) ? byId.get(id) : undefined);
+    for (const [rel, { raw, sha }] of byPath) {
+      const parsed = parseNoteAtPath(raw, rel);
+      const possibleMoves = missingByDigest.get(sha);
+      const existing = byRegisteredPath.get(rel) ??
+        (possibleMoves?.length === 1 && newByDigest.get(sha) === 1 ? possibleMoves[0] : undefined);
 
       if (!existing) {
+        const legacyId = legacyIdForPath(rel);
         const status: MemoryStatus = rel.startsWith(ARCHIVE_DIR + '/') ? 'retired' : 'candidate';
         const reg: FileRegistry = {
-          id,
+          id: noteIdForScope(owner, projectId, randomUUID()),
           owner,
           projectId,
           path: rel,
@@ -479,7 +737,7 @@ export class ProjectMemoryFiles {
           tags: parsed.tags,
           extraFrontmatter: pickExtraFrontmatter(parsed.frontmatter),
           counterTo: parsed.counterTo,
-          locked: parsed.locked,
+          locked: false,
           diskSha: sha,
           liveSha: sha,
           baselineSha: '',
@@ -492,35 +750,59 @@ export class ProjectMemoryFiles {
           updatedAt: nowIso(),
         };
         this.verifyEvidence(reg, owner);
-        this.putReg(reg, owner);
-        this.recordHistory(reg, 'created', parsed.reason);
+        const previousVersions = [AUDIT_KIND, HIST_KIND, ATT_KIND, DREAM_CANDIDATE_KIND].flatMap((kind) =>
+          this.projectRecords<{ noteId: string; revision?: number; noteRevision?: number }>(kind, owner, projectId)
+            .filter((r) => r.noteId === legacyId));
+        const hasPreviousHistory = previousVersions.length > 0;
+        this.transaction(() => {
+          if (hasPreviousHistory && !regs.some((r) => r.legacyIds?.includes(legacyId))) {
+            reg.legacyIds = [legacyId];
+            reg.revision += Math.max(...previousVersions.map((r) => r.revision ?? r.noteRevision ?? 0));
+            this.remapNoteReferences(owner, projectId, legacyId, reg.id);
+          }
+          this.putReg(reg, owner);
+          this.recordHistory(reg, 'created', parsed.reason);
+          if (status === 'candidate' && (parsed.status === 'approved' || hasPreviousHistory))
+            this.upsertAttention(reg, 'baseline-unverified', '未找到这份文件的可信批准基线，需人工审阅', owner);
+        });
         if (parsed.source && reg.evidenceValid === false)
           this.upsertAttention(reg, 'evidence-drift', '新记忆的来源引文未通过校验', owner);
         changed++;
         continue;
       }
 
-      if (existing.missing) existing.missing = false;
-      if (existing.diskSha === sha && existing.path === rel) {
-        // File unchanged since last reconciliation (but refresh parsed titles
-        // in case only registry projection is stale).
+      if (existing.diskSha === sha) {
+        const moved = existing.path !== rel;
+        if (moved || existing.missing || existing.unreadable) {
+          existing.path = rel;
+          existing.missing = false;
+          existing.unreadable = false;
+          if (moved) {
+            applyParsedNote(existing, parsed);
+            this.verifyEvidence(existing, owner);
+            existing.revision++;
+            existing.updatedAt = nowIso();
+          }
+          this.transaction(() => {
+            this.putReg(existing, owner);
+            if (moved) this.recordHistory(existing, 'renamed');
+            this.resolveAttention(owner, existing, 'missing', 'unreadable');
+          });
+          changed++;
+        }
         continue;
       }
 
       // The file changed on disk.
       changed++;
       const prevRevision = existing.revision;
-      existing.category = parsed.category;
-      existing.title = parsed.title;
-      existing.body = parsed.body;
-      existing.links = parsed.links;
-      existing.tags = parsed.tags;
-      existing.extraFrontmatter = pickExtraFrontmatter(parsed.frontmatter);
-      existing.counterTo = parsed.counterTo;
-      existing.reason = parsed.reason ?? existing.reason;
-      existing.source = parsed.source ?? existing.source;
+      applyParsedNote(existing, parsed);
+      existing.missing = false;
+      existing.unreadable = false;
+      this.resolveAttention(owner, existing, 'missing', 'unreadable');
       existing.diskSha = sha;
       existing.updatedAt = nowIso();
+      existing.revision++;
       this.verifyEvidence(existing, owner);
 
       const wasActive = existing.status === 'approved' || existing.status === 'disputed';
@@ -529,127 +811,188 @@ export class ProjectMemoryFiles {
         if (rel.startsWith(ARCHIVE_DIR + '/')) existing.status = 'retired';
         else if (existing.status === 'retired' && !rel.startsWith(ARCHIVE_DIR + '/'))
           existing.status = 'candidate';
-        this.putReg(existing, owner);
+        this.transaction(() => {
+          this.putReg(existing, owner);
+          this.recordHistory(existing, 'draft-edited');
+          this.resolveAttention(owner, existing, 'missing');
+        });
         continue;
       }
 
-      if (existing.locked) {
+      if (sha === existing.baselineSha) {
+        this.clearCorrection(existing);
+        existing.liveSha = sha;
+        existing.baselineRevision = existing.revision;
+        this.transaction(() => {
+          this.putReg(existing, owner);
+          this.recordHistory(existing, 'restored-baseline');
+          this.resolveAuditsForNote(owner, existing, 'reverted');
+          this.resolveAttention(owner, existing, 'missing', 'locked-divergence', 'evidence-drift');
+        });
+        continue;
+      }
+
+      if (existing.locked || existing.pendingLockedEdit) {
         // Locked baseline is never replaced by a raw edit. The divergence is
         // held for human review and the effective projection stays baseline.
         existing.pendingLockedEdit = true;
         existing.auditStatus = 'pending';
-        this.putReg(existing, owner);
-        this.upsertAttention(
-          existing,
-          'locked-divergence',
-          '锁定记忆被直接修改，尚未采纳；可确认或回滚',
-          owner,
-        );
-        this.writeAudit(existing, prevRevision, parsed.reason ?? '文件直接修改（锁定）', parsed.source?.quote ?? '');
+        existing.pendingCorrection = false;
+        existing.correctedBy = 'unknown';
+        existing.correctionReason = parsed.reason ?? '检测到来源未确认的文件修改（锁定）';
+        this.transaction(() => {
+          this.putReg(existing, owner);
+          this.recordHistory(existing, 'locked-file-diverged', existing.correctionReason);
+          this.upsertAttention(existing, 'locked-divergence', '检测到锁定记忆有来源未确认的文件改动，尚未采纳', owner);
+          this.writeAudit(existing, prevRevision, existing.correctionReason!, parsed.source?.quote ?? '');
+        });
         continue;
       }
 
       // Unlocked active note: the edit is an immediate correction, live but
       // audited and rollback-able. The previous approved text is the baseline.
-      existing.status = 'approved';
       existing.pendingCorrection = true;
       existing.pendingLockedEdit = false;
       existing.auditStatus = 'pending';
-      existing.correctedBy = 'agent';
-      existing.correctionReason = parsed.reason ?? '通过文件工具直接修正记忆';
+      existing.correctedBy = 'unknown';
+      existing.correctionReason = parsed.reason ?? '检测到来源未确认的文件修改';
       existing.prevRevision = prevRevision;
-      existing.revision = prevRevision + 1;
       existing.liveSha = sha;
-      this.putReg(existing, owner);
-      this.recordHistory(existing, 'corrected', existing.correctionReason);
-      this.writeAudit(existing, prevRevision, existing.correctionReason, parsed.source?.quote ?? '');
-      if (existing.evidenceValid === false)
-        this.upsertAttention(existing, 'evidence-drift', '修正后的来源引文未通过校验', owner);
+      this.transaction(() => {
+        this.putReg(existing, owner);
+        this.recordHistory(existing, 'corrected', existing.correctionReason);
+        this.writeAudit(existing, prevRevision, existing.correctionReason!, parsed.source?.quote ?? '');
+        if (existing.evidenceValid === false)
+          this.upsertAttention(existing, 'evidence-drift', '修正后的来源引文未通过校验', owner);
+      });
     }
 
     // Files that disappeared.
     for (const reg of regs) {
-      if (reg.path && !seenPaths.has(reg.path) && !reg.missing) {
+      if (unreadable.has(reg.path)) {
+        if (!reg.unreadable) {
+          this.putReg({ ...reg, unreadable: true, missing: false }, owner);
+          this.upsertAttention(reg, 'unreadable', '记忆工作稿无法安全读取，已暂停该笔记的默认检索', owner);
+          changed++;
+        }
+        continue;
+      }
+      if (reg.path && !byPath.has(reg.path) && !reg.missing) {
         reg.missing = true;
+        reg.unreadable = false;
         reg.updatedAt = nowIso();
         this.putReg(reg, owner);
+        changed++;
         if (reg.status === 'approved')
           this.upsertAttention(reg, 'missing', '记忆文件已被删除，索引已移除；可从审计/历史恢复', owner);
       }
     }
 
-    await this.rebuildReadmeIfNeeded(owner, projectId, regs);
+    await this.rebuildReadmeIfNeeded(owner, projectId);
     return { changed };
   }
 
-  private verifyEvidence(reg: FileRegistry, owner: string) {
+  private verifyEvidence(reg: FileRegistry, owner: string, bind = true) {
     if (!reg.source) {
       reg.evidenceValid = undefined;
       reg.evidenceReason = '缺少来源引文';
       return;
     }
-    const verified = readMemoryEvidence(this.store, owner, reg.projectId, reg.source);
-    if (verified === undefined || !verified.includes(reg.source.quote)) {
+    let verified: string | undefined;
+    try {
+      verified = readMemoryEvidence(this.store, owner, reg.projectId, reg.source);
+    } catch {
+      // A missing checkpoint or an unreadable archive cannot authenticate a quote.
+    }
+    if (verified === undefined || !memoryQuoteMatches(verified, reg.source) ||
+        (!bind && reg.source.sha256 && reg.source.sha256 !== memoryContentSha(verified))) {
       reg.evidenceValid = false;
       reg.evidenceReason = '来源不存在或引文已不匹配';
       return;
     }
     // Recompute the authoritative source hash.
-    reg.source = { ...reg.source, sha256: memoryContentSha(verified) };
+    if (bind) reg.source = { ...reg.source, sha256: memoryContentSha(verified) };
     reg.evidenceValid = true;
     reg.evidenceReason = undefined;
   }
 
   // ------------------------------------------------------------ projections
 
+  private projectEffective(reg: FileRegistry): FileRegistry | undefined {
+    if (reg.missing || reg.unreadable || reg.status !== 'approved' || !reg.baselineText ||
+        reg.baselineSha !== memoryContentSha(reg.baselineText)) return undefined;
+    if (reg.pendingCorrection) return reg.evidenceValid === true ? reg : undefined;
+    if (reg.pendingLockedEdit || reg.diskSha !== reg.baselineSha) {
+      const baseline = {
+        ...reg, liveSha: reg.baselineSha,
+        revision: reg.pendingLockedEdit ? reg.baselineRevision ?? reg.revision : reg.revision,
+      };
+      applyParsedNote(baseline, parseNoteAtPath(reg.baselineText, reg.baselinePath ?? reg.path));
+      this.verifyEvidence(baseline, reg.owner, false);
+      return baseline;
+    }
+    return reg;
+  }
+
   /** Notes eligible for the startup index / default recall. */
   effectiveRegs(owner: string, projectId: string): FileRegistry[] {
-    return this.regs(owner, projectId).filter((r) => {
-      if (r.missing) return false;
-      if (r.status !== 'approved') return false;
-      if (r.pendingLockedEdit) return true; // serve the locked baseline
-      if (r.pendingCorrection) return r.evidenceValid === true; // new evidence required
-      return true; // human-approved baseline
+    return this.regs(owner, projectId).flatMap((reg) => {
+      const effective = this.projectEffective(reg);
+      return effective ? [effective] : [];
     });
   }
 
-  async index(owner: string, projectId: string): Promise<string> {
+  async index(owner: string, projectId: string, intent = ''): Promise<string> {
     await this.sync(owner, projectId);
-    const regs = this.effectiveRegs(owner, projectId)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const regs = projectMemoryStartupOrder(this.effectiveRegs(owner, projectId), intent);
     const titles: string[] = [];
     let bytes = 0;
     for (const reg of regs) {
-      const title = clampChars(reg.title, INDEX_TITLE_CHARS);
-      const line = `- ${title}（memory/${reg.path}）`;
+      const title = clampChars(reg.title.replace(/[\r\n]+/g, ' '), INDEX_TITLE_CHARS);
+      const pending = this.observationsFor(reg).length > 0 ? ' · 有待复核观察' : '';
+      const line = `- [${reg.category.replace(/[\r\n]+/g, ' ')}] ${title}（memory/${reg.path.replace(/[\r\n]+/g, ' ')}）${pending}`;
       const size = byteLength(line) + 1;
-      if (titles.length >= INDEX_MAX_ITEMS || bytes + size > INDEX_MAX_BYTES) break;
+      if (titles.length >= INDEX_MAX_ITEMS) break;
+      if (bytes + size > INDEX_MAX_BYTES) continue;
       titles.push(line);
       bytes += size;
     }
     if (!titles.length) return '';
     return `\n\n## 项目记忆（memory/ 目录，已人工确认；只读检索）\n${titles.join('\n')}\n` +
-      `完整内容用 project_memory 按标题/关键词读取；新增或修正记忆请直接用文件工具编辑 memory/ 下的 Markdown，新笔记需人工批准，修正进入审计可回滚。`;
+      `用 project_memory 按标题、标签或关键词核对正文与来源；用 propose_project_memory 提交带来源的待审候选。`;
   }
 
-  private async rebuildReadmeIfNeeded(owner: string, projectId: string, regs: FileRegistry[]) {
-    const active = regs
-      .filter((r) => !r.missing && r.status === 'approved')
+  private async rebuildReadmeIfNeeded(owner: string, projectId: string) {
+    const active = this.effectiveRegs(owner, projectId)
       .sort((a, b) => a.path.localeCompare(b.path));
-    const metaId = `readme:${projectId}`;
-    const signature = active.map((r) => `${r.path}:${r.liveSha}`).join('|');
+    const metaId = `readme:${noteIdForScope(owner, projectId, 'readme')}`;
+    const legacyMetaId = `readme:${projectId}`;
+    let current: string | undefined;
+    try {
+      current = await this.readNote(INDEX_FILENAME);
+    } catch (error) {
+      if (!unavailableFile(error)) throw error;
+      return;
+    }
     const meta = this.store.get<{ id: string; signature: string }>(META_KIND, metaId, owner);
+    const oldMeta = this.store.get<{ id: string; signature: string }>(META_KIND, legacyMetaId, owner);
     if (active.length === 0) {
       // Never create an index for a project with no approved notes; remove a
       // previously generated one so the directory stays clean after retirement.
-      if (meta) {
-        await unlink(this.resolveInside(INDEX_FILENAME)).catch(() => undefined);
+      if (meta || oldMeta || current?.startsWith('# 项目记忆索引\n\n本文件由 LightMao 宿主')) {
+        if (current !== undefined) {
+          try {
+            await unlink(await this.safeNotePath(INDEX_FILENAME));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && !unavailableFile(error)) throw error;
+            return;
+          }
+        }
         this.store.remove(META_KIND, metaId, owner);
+        this.store.remove(META_KIND, legacyMetaId, owner);
       }
       return;
     }
-    if (meta?.signature === signature) return;
-
     const groups = new Map<string, FileRegistry[]>();
     for (const reg of active) {
       const list = groups.get(reg.category) ?? [];
@@ -661,7 +1004,8 @@ export class ProjectMemoryFiles {
       '',
       '本文件由 LightMao 宿主根据已批准的记忆自动生成，请勿手工维护本索引。',
       '记忆正文是本目录下的 Markdown 文件：用文件工具直接增删改查；新建笔记默认待人工批准，',
-      '修改已批准笔记会即时生效并进入审计（可回滚），锁定笔记的修改不会被自动采纳。',
+      '有有效证据的修正可在审计期间生效；锁定笔记仍显示人工批准的版本。',
+      '链接指向文件工作稿，已生效正文可通过 project_memory 或项目经验审阅页查看。',
       '',
     ];
     for (const [category, list] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -672,13 +1016,26 @@ export class ProjectMemoryFiles {
           .map((l) => l.trim())
           .find((l) => l && !l.startsWith('#') && !l.startsWith('-')) ?? '';
         const snippet = clampChars(summary.replace(/[*_`]/g, ''), 100);
-        lines.push(`- [${reg.title}](${reg.path})${snippet ? ' — ' + snippet : ''}`);
+        const observations = this.observationsFor(reg);
+        const warning = observations.some(item => item.kind === 'user-correction')
+          ? ' — 待复核（用户后续更正）'
+          : observations.length ? ' — 待复核（关联源码已变化）' : '';
+        lines.push(`- [${reg.title}](${reg.path})${warning || (snippet ? ' — ' + snippet : '')}`);
       }
       lines.push('');
     }
-    await this.ensureDir();
-    await writeFile(this.resolveInside(INDEX_FILENAME), lines.join('\n'), 'utf8');
-    this.store.put(META_KIND, owner, { id: metaId, signature });
+    const raw = lines.join('\n');
+    const signature = memoryContentSha(raw);
+    if (raw !== current) {
+      try {
+        await this.writeAtomic(INDEX_FILENAME, raw);
+      } catch (error) {
+        if (!unavailableFile(error)) throw error;
+        return;
+      }
+    }
+    if (meta?.signature !== signature) this.store.put(META_KIND, owner, { id: metaId, signature });
+    if (oldMeta) this.store.remove(META_KIND, legacyMetaId, owner);
   }
 
   // ---------------------------------------------------------------- views
@@ -691,6 +1048,7 @@ export class ProjectMemoryFiles {
     const bare = key.replace(/\.md$/, '');
     return (
       regs.find((r) => r.id === key) ??
+      regs.find((r) => r.legacyIds?.includes(key)) ??
       regs.find((r) => r.path === key || r.path === bare + '.md') ??
       regs.find((r) => r.path.split('/').pop()!.replace(/\.md$/, '') === bare) ??
       regs.find((r) => r.title === key)
@@ -719,11 +1077,6 @@ export class ProjectMemoryFiles {
       if ([...myLinks].some((id) => otherLinks.has(id)))
         parallels.push({ id: other.id, topic: other.title });
     }
-    // For locked-divergence the effective text is the approved baseline.
-    const effectiveBody =
-      reg.pendingLockedEdit && reg.baselineText
-        ? this.extractBody(reg.baselineText)
-        : reg.body;
     return {
       id: reg.id,
       projectId: reg.projectId,
@@ -731,7 +1084,7 @@ export class ProjectMemoryFiles {
       category: reg.category,
       topic: reg.title,
       title: reg.title,
-      text: effectiveBody,
+      text: reg.body,
       status: reg.status,
       revision: reg.revision,
       reason: reg.reason,
@@ -750,13 +1103,39 @@ export class ProjectMemoryFiles {
       evidenceReason: reg.evidenceReason,
       pendingLockedEdit: reg.pendingLockedEdit,
       missing: reg.missing,
+      unreadable: reg.unreadable,
+      reviewObservations: this.observationsFor(reg),
       backlinks,
       parallels,
     };
   }
 
-  private extractBody(raw: string): string {
-    return parseMemoryMarkdown(raw, '', 'general').body;
+  private versionView(reg: FileRegistry): MemoryVersionView {
+    return {
+      path: reg.path,
+      title: reg.title,
+      category: reg.category,
+      text: reg.body,
+      revision: reg.revision,
+      reason: reg.reason,
+      source: reg.source,
+      links: reg.links,
+      tags: reg.tags,
+      counterTo: reg.counterTo,
+      evidenceValid: reg.evidenceValid,
+    };
+  }
+
+  private reviewView(reg: FileRegistry, all: FileRegistry[]): MemoryReviewView {
+    const effective = this.projectEffective(reg);
+    return {
+      ...this.toView(effective ?? reg, all),
+      revision: reg.revision,
+      workingDraft: reg.missing || reg.unreadable ? null : this.versionView(reg),
+      effective: effective ? this.versionView(effective) : null,
+      restorable: !!reg.baselineText && reg.baselineSha === memoryContentSha(reg.baselineText) &&
+        reg.status !== 'retired' && !reg.unreadable,
+    };
   }
 
   async list(
@@ -765,45 +1144,43 @@ export class ProjectMemoryFiles {
     query = '',
     skip = 0,
     limit = 30,
-    includeRetired = false,
+    scope: ProjectMemoryListScope | boolean = false,
   ): Promise<MemoryNoteView[]> {
     await this.sync(owner, projectId);
-    const all = this.regs(owner, projectId).filter((r) => !r.missing);
-    const q = query.trim().toLocaleLowerCase();
-    const matched = all.filter((r) => {
-      if (!includeRetired && r.status === 'retired') return false;
-      if (!q) return true;
-      const hay = `${r.title}\n${r.body}\n${r.links.join(' ')}`.toLocaleLowerCase();
-      return q.split(/\s+/).every((term) => hay.includes(term));
-    });
-    matched.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return matched.slice(skip, skip + Math.min(limit, 100)).map((r) => this.toView(r, all));
+    const all = scope === 'effective'
+      ? this.effectiveRegs(owner, projectId)
+      : this.regs(owner, projectId).filter((r) => !r.missing).flatMap((reg) => {
+          const effective = this.projectEffective(reg);
+          if (scope === 'review' &&
+              (reg.status === 'retired' || (effective && !reg.pendingCorrection &&
+                !reg.pendingLockedEdit && !this.observationsFor(effective).length))) return [];
+          if (scope === false && reg.status === 'retired') return [];
+          return [effective ?? reg];
+        });
+    return rankProjectMemory(all, query)
+      .slice(skip, skip + Math.min(limit, 100))
+      .map((reg) => this.toView(reg, all));
   }
 
-  async entry(owner: string, projectId: string, id: string): Promise<MemoryNoteView> {
+  async entry(owner: string, projectId: string, id: string): Promise<MemoryReviewView> {
     await this.sync(owner, projectId);
     const reg = this.requireReg(id, owner, projectId);
-    return this.toView(reg, this.regs(owner, projectId));
+    const all = this.regs(owner, projectId).map((r) => this.projectEffective(r) ?? r);
+    return this.reviewView(reg, all);
   }
 
   /** Read-only retrieval tool payload: injectable notes only. */
   async recall(owner: string, projectId: string, query?: string, id?: string) {
     await this.sync(owner, projectId);
-    const all = this.regs(owner, projectId);
-    if (id) {
-      const reg = this.requireReg(id, owner, projectId);
-      return this.toView(reg, all);
-    }
     const eligible = this.effectiveRegs(owner, projectId);
-    const q = query?.trim().toLocaleLowerCase() ?? '';
-    const matched = q
-      ? eligible.filter((r) => `${r.title}\n${r.body}`.toLocaleLowerCase().includes(q))
-      : eligible;
-    return matched
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 8)
+    if (id) {
+      const reg = eligible.find((r) => r.id === id || r.legacyIds?.includes(id));
+      return reg ? this.toView(reg, eligible) : [];
+    }
+    return rankProjectMemory(eligible, query ?? '')
+      .slice(0, PROJECT_MEMORY_RECALL_LIMIT)
       .map((r) => {
-        const view = this.toView(r, all);
+        const view = this.toView(r, eligible);
         return {
           id: view.id,
           topic: view.topic,
@@ -811,15 +1188,19 @@ export class ProjectMemoryFiles {
           text: view.text.slice(0, 6000),
           source: view.source ? { kind: view.source.kind, ref: view.source.ref, quote: view.source.quote } : undefined,
           links: view.links,
+          tags: view.tags,
           revision: view.revision,
+          ...(view.reviewObservations?.length ? { reviewObservations: view.reviewObservations } : {}),
         };
       });
   }
 
   // ------------------------------------------------------------- evidence
 
-  async inspect(owner: string, projectId: string, id: string, offset = 0) {
-    const reg = this.requireReg(id, owner, projectId);
+  async inspect(owner: string, projectId: string, id: string, offset = 0, workingDraft = false) {
+    await this.sync(owner, projectId);
+    const working = this.requireReg(id, owner, projectId);
+    const reg = workingDraft ? working : this.projectEffective(working) ?? working;
     if (!reg.source) throw fail(409, '这条记忆没有可核对的来源', 'MEMORY_NO_SOURCE');
     const full = readMemoryEvidence(this.store, owner, projectId, reg.source);
     if (full === undefined) throw fail(409, '来源不可读或引文已不匹配', 'MEMORY_SOURCE_UNAVAILABLE');
@@ -829,42 +1210,12 @@ export class ProjectMemoryFiles {
     const nextOffset = safeOffset + pageSize < full.length ? safeOffset + pageSize : null;
     const originalStillMatches =
       reg.source.quote.length > 0 &&
-      full.includes(reg.source.quote) &&
+      memoryQuoteMatches(full, reg.source) &&
       (!reg.source.sha256 || reg.source.sha256 === memoryContentSha(full));
 
-    // A handful of later messages for context (message-kind sources).
-    // Messages live in the session record's data.messages JSON array, not a
-    // session_event table; order by the json_each array key.
-    const subsequent: { id: string; role: string; excerpt: string }[] = [];
-    if (reg.source.kind === 'message') {
-      const rows = this.store.db
-        .prepare(
-          `SELECT json_extract(m.value,'$.id') AS id,
-                  json_extract(m.value,'$.role') AS role,
-                  substr(json_extract(m.value,'$.text'),1,600) AS excerpt
-           FROM records r, json_each(r.data,'$.messages') m
-           WHERE r.kind='session' AND r.owner=? AND r.id=?
-             AND json_extract(r.data,'$.projectId')=?
-             AND cast(m.key AS integer) > (
-               SELECT cast(orig.key AS integer)
-               FROM json_each(r.data,'$.messages') orig
-               WHERE json_extract(orig.value,'$.id')=? LIMIT 1
-             )
-           ORDER BY cast(m.key AS integer) ASC LIMIT 4`,
-        )
-        .all(owner, reg.source.sessionId, projectId, reg.source.ref) as {
-        id: string | null;
-        role: string | null;
-        excerpt: string | null;
-      }[];
-      for (const row of rows) {
-        subsequent.push({
-          id: row.id ?? '',
-          role: row.role ?? 'unknown',
-          excerpt: row.excerpt ?? '',
-        });
-      }
-    }
+    const subsequent = readLaterMemoryMessages(this.store, owner, projectId, reg.source, 4)
+      .map(message => ({ id: message.id, role: message.role, excerpt: message.text?.slice(0, 600) ?? '' }));
+    const reviewObservations = await this.observeNoteReview(reg);
     return {
       source: reg.source,
       text,
@@ -872,49 +1223,190 @@ export class ProjectMemoryFiles {
       nextOffset,
       originalStillMatches,
       subsequent,
+      reviewObservations,
     };
   }
 
   // ------------------------------------------------------- human decisions
 
-  private async writeNoteFile(reg: FileRegistry, patch: {
-    title?: string;
-    category?: string;
-    status?: MemoryStatus;
-    body?: string;
-    links?: string[];
-    counterTo?: string;
-    reason?: string;
-    locked?: boolean;
-    source?: MemorySource;
-  }): Promise<{ path: string; raw: string; sha: string }> {
-    const body = patch.body !== undefined ? clampChars(patch.body, MAX_NOTE_CHARS) : reg.body;
-    const title = patch.title ?? reg.title;
-    const category = patch.category ?? reg.category;
-    const status = patch.status ?? reg.status;
-    const raw = serializeMemoryMarkdown({
-      title,
-      category,
-      status,
-      links: patch.links ?? reg.links,
-      tags: reg.tags,
-      extra: reg.extraFrontmatter,
-      counterTo: patch.counterTo ?? reg.counterTo,
-      reason: patch.reason ?? reg.reason,
-      locked: patch.locked ?? reg.locked,
-      source: patch.source ?? reg.source,
-      body,
+  private async writeAtomic(
+    path: string,
+    raw: string,
+    expected?: string | null,
+  ) {
+    const target = await this.safeNotePath(path, true);
+    const temp = join(dirname(target), '.' + randomUUID() + '.tmp');
+    try {
+      await writeFile(temp, raw, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      if (expected === null) {
+        await link(temp, target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EEXIST') throw error;
+          return this.revisionConflict();
+        });
+      } else {
+        if (expected !== undefined) await this.assertDisk(path, expected);
+        await rename(temp, target);
+      }
+    } finally {
+      await unlink(temp).catch(() => undefined);
+    }
+  }
+
+  private revisionConflict(): never {
+    return fail(409, '记忆或工作稿已更新，请刷新后重试', 'MEMORY_REVISION_CONFLICT');
+  }
+
+  private async diskDigest(path: string): Promise<string | null> {
+    const raw = await this.readNote(path);
+    return raw === undefined ? null : memoryContentSha(raw);
+  }
+
+  private async assertDisk(path: string, expected: string | null) {
+    if (await this.diskDigest(path) !== expected) this.revisionConflict();
+  }
+
+  private async requireDecision(
+    owner: string, projectId: string, id: string, revision: number, allowMissing = false,
+  ) {
+    await this.recoverWrites(owner, projectId);
+    const reg = this.requireReg(id, owner, projectId);
+    if (reg.revision !== revision) this.revisionConflict();
+    await this.assertDisk(reg.path, reg.missing ? null : reg.diskSha);
+    if (reg.missing && !allowMissing)
+      throw fail(409, '记忆文件已不存在', 'MEMORY_FILE_MISSING');
+    return reg;
+  }
+
+  private clearCorrection(reg: FileRegistry) {
+    reg.pendingCorrection = false;
+    reg.pendingLockedEdit = false;
+    reg.auditStatus = undefined;
+    reg.correctedBy = undefined;
+    reg.correctionReason = undefined;
+    reg.prevRevision = undefined;
+  }
+
+  private approveBaseline(reg: FileRegistry, raw: string) {
+    this.clearCorrection(reg);
+    reg.auditStatus = 'confirmed';
+    reg.baselineSha = reg.diskSha;
+    reg.baselineText = raw;
+    reg.baselineRevision = reg.revision;
+    reg.baselinePath = reg.path;
+  }
+
+  /** A persisted write intent bridges the file and SQLite transaction. */
+  private async commitDecision(
+    previous: FileRegistry,
+    next: FileRegistry,
+    raw: string,
+    action: string,
+    reason?: string,
+    auditDecision?: AuditStatus,
+  ) {
+    const write: NoteWrite = {
+      id: previous.id, projectId: next.projectId, previousPath: previous.path,
+      previousSha: previous.missing ? null : previous.diskSha,
+      raw, next, action, reason, auditDecision,
+    };
+    await this.assertDisk(previous.path, write.previousSha);
+    if (next.path !== previous.path) await this.assertDisk(next.path, null);
+    this.transaction(() => {
+      const current = this.store.get<FileRegistry>(REG_KIND, previous.id, next.owner);
+      const creating = action === 'intake-created' || action === 'legacy-imported';
+      if (creating ? current !== undefined :
+        (!current || current.projectId !== previous.projectId || current.revision !== previous.revision ||
+          current.diskSha !== previous.diskSha || Boolean(current.missing) !== Boolean(previous.missing))) {
+        this.revisionConflict();
+      }
+      if (!this.store.db.prepare(
+        'INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?) ON CONFLICT(kind,id) DO NOTHING',
+      ).run(WRITE_KIND, write.id, next.owner, JSON.stringify(write)).changes) this.revisionConflict();
     });
-    const target = this.resolveInside(reg.path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, raw, 'utf8');
-    return { path: reg.path, raw, sha: memoryContentSha(raw) };
+    await this.finishWrite(write, next.owner);
+    await this.rebuildReadmeIfNeeded(next.owner, next.projectId);
+    return this.reviewView(next, this.regs(next.owner, next.projectId));
+  }
+
+  private async finishWrite(write: NoteWrite, owner: string) {
+    const active = this.store.get<NoteWrite>(WRITE_KIND, write.id, owner);
+    if (!active || JSON.stringify(active) !== JSON.stringify(write)) this.revisionConflict();
+    const { previousPath, previousSha, next } = write;
+    const samePath = previousPath === next.path;
+    const targetSha = await this.diskDigest(next.path);
+    if (samePath) {
+      if (targetSha !== next.diskSha) {
+        if (targetSha !== previousSha) this.revisionConflict();
+        await this.writeAtomic(next.path, write.raw, previousSha);
+      }
+    } else {
+      const oldSha = await this.diskDigest(previousPath);
+      if (oldSha !== previousSha && !(oldSha === null && targetSha === next.diskSha)) {
+        // A staged move can be abandoned while the user's changed original
+        // remains intact. The target had to be absent before the intent.
+        if (targetSha === next.diskSha) await unlink(await this.safeNotePath(next.path));
+        this.revisionConflict();
+      }
+      if (targetSha !== next.diskSha) {
+        if (targetSha !== null) this.revisionConflict();
+        await this.writeAtomic(next.path, write.raw, null);
+      }
+      if (oldSha !== null) {
+        await this.assertDisk(previousPath, previousSha);
+        await unlink(await this.safeNotePath(previousPath));
+      }
+    }
+
+    await this.assertDisk(next.path, next.diskSha);
+    const committed = this.transaction(() => {
+      if (!this.consumeWrite(write, owner)) return false;
+      this.putReg(next, owner);
+      this.recordHistory(next, write.action, write.reason);
+      if (write.auditDecision) this.resolveAuditsForNote(owner, next, write.auditDecision, write.reason);
+      if (write.auditDecision === 'confirmed' || write.auditDecision === 'reverted')
+        this.resolveAttention(owner, next, 'baseline-unverified', 'locked-divergence', 'evidence-drift', 'missing', 'write-conflict');
+      return true;
+    });
+    if (committed && (write.action === 'approved' || write.action === 'audit-confirmed'))
+      await this.captureApprovedReviewBaseline(next);
+  }
+
+  private consumeWrite(write: NoteWrite, owner: string) {
+    return this.store.db.prepare('DELETE FROM records WHERE kind=? AND id=? AND owner=? AND data=?')
+      .run(WRITE_KIND, write.id, owner, JSON.stringify(write)).changes !== 0;
+  }
+
+  private async recoverWrites(owner: string, projectId: string) {
+    for (const write of this.projectRecords<NoteWrite>(WRITE_KIND, owner, projectId)) {
+      try {
+        await this.finishWrite(write, owner);
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'MEMORY_REVISION_CONFLICT') throw error;
+        this.transaction(() => {
+          if (!this.consumeWrite(write, owner)) return;
+          this.upsertAttention(write.next, 'write-conflict', '恢复审阅操作时发现工作稿已变化，请重新审阅当前文件', owner);
+        });
+      }
+    }
+  }
+
+  private async reviewPath(reg: FileRegistry, status: MemoryStatus): Promise<string> {
+    const base = basename(reg.path);
+    let target = reg.path;
+    if (status === 'approved' && reg.path.startsWith(INBOX_DIR + '/')) {
+      const category = reg.category.replace(/[\\/]/g, '-').replace(/^_?(?:inbox|archive)$/i, 'general');
+      target = (category || 'general') + '/' + base;
+    } else if (status === 'retired' && !reg.path.startsWith(ARCHIVE_DIR + '/')) {
+      target = ARCHIVE_DIR + '/' + base;
+    }
+    if (target !== reg.path && await this.diskDigest(target) !== null)
+      target = dirname(target) + '/' + reg.id + '.md';
+    return target;
   }
 
   /**
-   * Human review. `status='approved'` is the trust receipt: it records the
-   * current file text as the rollback baseline and (optionally) moves an
-   * inbox note into its category directory.
+   * Human decisions bind the reviewed revision to the observed exact bytes.
+   * The stored intent is replayable if the process stops between writes.
    */
   async review(
     owner: string,
@@ -924,92 +1416,29 @@ export class ProjectMemoryFiles {
     status: MemoryStatus,
     reason?: string,
     replacement?: string,
+    proposal?: { title?: string; source?: MemorySource },
   ): Promise<MemoryNoteView> {
-    const reg = this.requireReg(id, owner, projectId);
-    if (reg.revision !== revision)
-      throw fail(409, '记忆已被更新，请刷新后重试', 'MEMORY_REVISION_CONFLICT');
-    if (!['approved', 'disputed', 'retired', 'candidate'].includes(status))
-      throw fail(400, '无效的审阅状态', 'MEMORY_STATUS_INVALID');
-
-    let body = reg.body;
-    if (replacement !== undefined && replacement !== null) body = clampChars(replacement, MAX_NOTE_CHARS);
-
-    if (status === 'approved') {
-      // Approve in place; if it is still in _inbox, file it under category.
-      let relPath = reg.path;
-      if (relPath.startsWith(INBOX_DIR + '/')) {
-        const category = reg.category || 'general';
-        const base = relPath.split('/').pop()!;
-        relPath = `${category}/${base}`;
-        const target = this.resolveInside(relPath);
-        await mkdir(dirname(target), { recursive: true });
-        try {
-          await rename(this.resolveInside(reg.path), target);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        reg.path = relPath;
-      }
-      const written = await this.writeNoteFile(reg, { status: 'approved', body, reason });
-      reg.body = this.extractBody(written.raw);
-      reg.title = parseMemoryMarkdown(written.raw, reg.title, reg.category).title;
-      reg.status = 'approved';
-      reg.pendingCorrection = false;
-      reg.pendingLockedEdit = false;
-      reg.auditStatus = 'confirmed';
-      reg.baselineText = written.raw;
-      reg.baselineSha = written.sha;
-      reg.liveSha = written.sha;
-      reg.diskSha = written.sha;
-      reg.missing = false;
-      reg.revision += 1;
-      reg.updatedAt = nowIso();
-      this.putReg(reg, owner);
-      this.recordHistory(reg, 'approved', reason);
-      this.resolveAuditsForNote(owner, reg.id, 'confirmed', reason);
-      await this.rebuildReadmeIfNeeded(owner, projectId, this.regs(owner, projectId));
-      return this.toView(reg, this.regs(owner, projectId));
-    }
-
-    if (status === 'retired') {
-      let relPath = reg.path;
-      if (!relPath.startsWith(ARCHIVE_DIR + '/')) {
-        const base = relPath.split('/').pop()!;
-        relPath = `${ARCHIVE_DIR}/${Date.now()}-${base}`;
-        const target = this.resolveInside(relPath);
-        await mkdir(dirname(target), { recursive: true });
-        try {
-          await rename(this.resolveInside(reg.path), target);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        reg.path = relPath;
-      }
-      const written = await this.writeNoteFile(reg, { status: 'retired', body, reason });
-      reg.status = 'retired';
-      reg.body = this.extractBody(written.raw);
-      reg.diskSha = written.sha;
-      reg.liveSha = written.sha;
-      reg.pendingCorrection = false;
-      reg.pendingLockedEdit = false;
-      reg.revision += 1;
-      reg.updatedAt = nowIso();
-      this.putReg(reg, owner);
-      this.recordHistory(reg, 'retired', reason);
-      await this.rebuildReadmeIfNeeded(owner, projectId, this.regs(owner, projectId));
-      return this.toView(reg, this.regs(owner, projectId));
-    }
-
-    const written = await this.writeNoteFile(reg, { status, body, reason });
-    reg.status = status;
-    reg.body = this.extractBody(written.raw);
-    reg.diskSha = written.sha;
-    reg.liveSha = written.sha;
-    reg.revision += 1;
-    reg.updatedAt = nowIso();
-    this.putReg(reg, owner);
-    this.recordHistory(reg, status, reason);
-    return this.toView(reg, this.regs(owner, projectId));
+    return this.serialized(async () => {
+      const reg = await this.requireDecision(owner, projectId, id, revision);
+      if (!['approved', 'disputed', 'retired', 'candidate'].includes(status))
+        throw fail(400, '无效的审阅状态', 'MEMORY_STATUS_INVALID');
+      const next = {
+        ...reg, status, path: await this.reviewPath(reg, status),
+        title: proposal?.title ?? reg.title, source: proposal?.source ?? reg.source,
+        body: replacement == null ? reg.body : clampChars(replacement, MAX_NOTE_CHARS),
+        reason: reason ?? reg.reason, revision: reg.revision + 1, updatedAt: nowIso(),
+      };
+      this.verifyEvidence(next, owner);
+      if (proposal?.source && next.evidenceValid !== true)
+        throw fail(409, '拟采纳的引文已无法核对', 'MEMORY_SOURCE_UNAVAILABLE');
+      const raw = serializeMemoryMarkdown({ ...next, extra: next.extraFrontmatter });
+      applyParsedNote(next, parseNoteAtPath(raw, next.path));
+      next.diskSha = next.liveSha = memoryContentSha(raw);
+      this.clearCorrection(next);
+      if (status === 'approved') this.approveBaseline(next, raw);
+      return this.commitDecision(reg, next, raw, status, reason,
+        status === 'approved' ? 'confirmed' : 'reverted');
+    });
   }
 
   async setLocked(
@@ -1020,17 +1449,25 @@ export class ProjectMemoryFiles {
     locked: boolean,
     reason?: string,
   ): Promise<MemoryNoteView> {
-    const reg = this.requireReg(id, owner, projectId);
-    if (reg.revision !== revision)
-      throw fail(409, '记忆已被更新，请刷新后重试', 'MEMORY_REVISION_CONFLICT');
-    reg.locked = locked;
-    const written = await this.writeNoteFile(reg, { locked });
-    reg.diskSha = written.sha;
-    reg.revision += 1;
-    reg.updatedAt = nowIso();
-    this.putReg(reg, owner);
-    this.recordHistory(reg, locked ? 'locked' : 'unlocked', reason);
-    return this.toView(reg, this.regs(owner, projectId));
+    return this.serialized(async () => {
+      const reg = await this.requireDecision(owner, projectId, id, revision);
+      const next = { ...reg, locked, revision: reg.revision + 1, updatedAt: nowIso() };
+      if (locked && next.pendingCorrection) {
+        next.pendingLockedEdit = true;
+        next.pendingCorrection = false;
+      }
+      const raw = serializeMemoryMarkdown({ ...next, extra: next.extraFrontmatter });
+      next.diskSha = memoryContentSha(raw);
+      if (!next.pendingLockedEdit && !next.pendingCorrection) {
+        next.liveSha = next.diskSha;
+        if (reg.baselineSha && reg.baselineSha === reg.diskSha) {
+          next.baselineText = raw;
+          next.baselineSha = next.diskSha;
+          next.baselineRevision = next.revision;
+        }
+      }
+      return this.commitDecision(reg, next, raw, locked ? 'locked' : 'unlocked', reason);
+    });
   }
 
   async confirmCorrection(
@@ -1040,28 +1477,19 @@ export class ProjectMemoryFiles {
     revision: number,
     reason?: string,
   ): Promise<MemoryNoteView> {
-    const reg = this.requireReg(id, owner, projectId);
-    if (reg.revision !== revision)
-      throw fail(409, '纠错已被更新，请刷新后重试', 'MEMORY_REVISION_CONFLICT');
-    const raw = await readFile(this.resolveInside(reg.path), 'utf8').catch(() => undefined);
-    if (raw === undefined) throw fail(409, '记忆文件已不存在，无法确认', 'MEMORY_FILE_MISSING');
-    const sha = memoryContentSha(raw);
-    reg.baselineText = raw;
-    reg.baselineSha = sha;
-    reg.liveSha = sha;
-    reg.diskSha = sha;
-    reg.pendingCorrection = false;
-    reg.pendingLockedEdit = false;
-    reg.auditStatus = 'confirmed';
-    reg.status = 'approved';
-    reg.revision += 1;
-    reg.updatedAt = nowIso();
-    this.verifyEvidence(reg, owner);
-    this.putReg(reg, owner);
-    this.recordHistory(reg, 'audit-confirmed', reason);
-    this.resolveAuditsForNote(owner, id, 'confirmed', reason);
-    await this.rebuildReadmeIfNeeded(owner, projectId, this.regs(owner, projectId));
-    return this.toView(reg, this.regs(owner, projectId));
+    return this.serialized(async () => {
+      const reg = await this.requireDecision(owner, projectId, id, revision);
+      if (!reg.pendingCorrection && !reg.pendingLockedEdit)
+        throw fail(409, '没有可确认的待审修改', 'MEMORY_NO_PENDING_CORRECTION');
+      const next: FileRegistry = {
+        ...reg, status: 'approved', revision: revision + 1, updatedAt: nowIso(),
+      };
+      this.verifyEvidence(next, owner);
+      const raw = serializeMemoryMarkdown({ ...next, extra: next.extraFrontmatter });
+      next.diskSha = next.liveSha = memoryContentSha(raw);
+      this.approveBaseline(next, raw);
+      return this.commitDecision(reg, next, raw, 'audit-confirmed', reason, 'confirmed');
+    });
   }
 
   async revertCorrection(
@@ -1071,31 +1499,19 @@ export class ProjectMemoryFiles {
     revision: number,
     reason?: string,
   ): Promise<MemoryNoteView> {
-    const reg = this.requireReg(id, owner, projectId);
-    if (reg.revision !== revision)
-      throw fail(409, '纠错已被更新，请刷新后重试', 'MEMORY_REVISION_CONFLICT');
-    if (!reg.baselineText)
-      throw fail(409, '没有可回滚的已批准基线', 'MEMORY_NO_BASELINE');
-    const target = this.resolveInside(reg.path);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, reg.baselineText, 'utf8');
-    const sha = memoryContentSha(reg.baselineText);
-    reg.body = this.extractBody(reg.baselineText);
-    reg.title = parseMemoryMarkdown(reg.baselineText, reg.title, reg.category).title;
-    reg.diskSha = sha;
-    reg.liveSha = reg.baselineSha || sha;
-    reg.pendingCorrection = false;
-    reg.pendingLockedEdit = false;
-    reg.missing = false;
-    reg.auditStatus = undefined;
-    reg.status = 'approved';
-    reg.revision += 1;
-    reg.updatedAt = nowIso();
-    this.putReg(reg, owner);
-    this.recordHistory(reg, 'audit-reverted', reason);
-    this.resolveAuditsForNote(owner, id, 'reverted', reason);
-    await this.rebuildReadmeIfNeeded(owner, projectId, this.regs(owner, projectId));
-    return this.toView(reg, this.regs(owner, projectId));
+    return this.serialized(async () => {
+      const reg = await this.requireDecision(owner, projectId, id, revision, true);
+      if (!reg.baselineText || reg.baselineSha !== memoryContentSha(reg.baselineText) || reg.status === 'retired')
+        throw fail(409, '没有可回滚的已批准基线', 'MEMORY_NO_BASELINE');
+      const next: FileRegistry = {
+        ...reg, status: 'approved', diskSha: reg.baselineSha, liveSha: reg.baselineSha,
+        missing: false, revision: revision + 1, baselineRevision: revision + 1, updatedAt: nowIso(),
+      };
+      this.clearCorrection(next);
+      applyParsedNote(next, parseNoteAtPath(reg.baselineText, reg.baselinePath ?? reg.path));
+      this.verifyEvidence(next, owner, false);
+      return this.commitDecision(reg, next, reg.baselineText, 'audit-reverted', reason, 'reverted');
+    });
   }
 
   // ------------------------------------------------------------- audit/queue
@@ -1123,13 +1539,12 @@ export class ProjectMemoryFiles {
 
   private resolveAuditsForNote(
     owner: string,
-    noteId: string,
+    reg: FileRegistry,
     status: AuditStatus,
     decisionReason?: string,
   ) {
-    const audits = this.store
-      .list<MemoryCorrectionAudit>(AUDIT_KIND, owner)
-      .filter((a) => a.noteId === noteId && a.status === 'pending');
+    const audits = this.projectRecords<MemoryCorrectionAudit>(AUDIT_KIND, owner, reg.projectId)
+      .filter((a) => a.noteId === reg.id && a.status === 'pending');
     for (const audit of audits) {
       audit.status = status;
       audit.decidedAt = nowIso();
@@ -1145,7 +1560,8 @@ export class ProjectMemoryFiles {
     owner: string,
   ) {
     const id = `${reg.id}:${kind}`;
-    const existing = this.store.get<MemoryAttention>(ATT_KIND, id, owner);
+    const existing = this.projectRecords<MemoryAttention>(ATT_KIND, owner, reg.projectId)
+      .find((a) => a.noteId === reg.id && a.kind === kind && a.status === 'open');
     if (existing && existing.status === 'open') {
       existing.detail = detail;
       existing.at = nowIso();
@@ -1162,6 +1578,13 @@ export class ProjectMemoryFiles {
       status: 'open',
     };
     this.store.put(ATT_KIND, owner, attention);
+  }
+
+  private resolveAttention(owner: string, reg: FileRegistry, ...kinds: MemoryAttention['kind'][]) {
+    for (const attention of this.projectRecords<MemoryAttention>(ATT_KIND, owner, reg.projectId)) {
+      if (attention.noteId === reg.id && attention.status === 'open' && kinds.includes(attention.kind))
+        this.store.put(ATT_KIND, owner, { ...attention, status: 'resolved' });
+    }
   }
 
   dismissAttention(owner: string, projectId: string, attentionId: string) {
@@ -1200,7 +1623,7 @@ export class ProjectMemoryFiles {
     const reg = this.requireReg(id, owner, projectId);
     return this.store
       .list<HistoryRecord>(HIST_KIND, owner)
-      .filter((h) => h.projectId === projectId && h.noteId === id)
+      .filter((h) => h.projectId === projectId && h.noteId === reg.id)
       .sort((a, b) => b.revision - a.revision || b.at.localeCompare(a.at))
       .slice(0, 100)
       .map((h) => ({
@@ -1237,53 +1660,185 @@ export class ProjectMemoryFiles {
 
   // ------------------------------------------------------------------ dream
 
-  /**
-   * Host-side evidence drift review. Reconciles files and re-checks every
-   * citation. Real LLM dreaming is a separate scheduled step; this keeps the
-   * deterministic trust loop honest.
-   */
-  async dream(owner: string, projectId: string) {
-    await this.sync(owner, projectId);
-    const regs = this.regs(owner, projectId);
-    let candidateObservations = 0;
-    let disputed = 0;
-    let unavailable = 0;
-    let attention = 0;
-    for (const reg of regs) {
-      if (reg.status === 'candidate') candidateObservations++;
-      if (reg.status === 'disputed') disputed++;
-      if (reg.source) {
-        this.verifyEvidence(reg, owner);
-        this.putReg(reg, owner);
-        if (reg.evidenceValid === false) {
-          unavailable++;
-          if (reg.status === 'approved')
-            this.upsertAttention(reg, 'evidence-drift', '已批准记忆的来源引文现在无法核对', owner);
-        }
-      }
+  private observationsFor(reg: FileRegistry): MemoryReviewObservation[] {
+    return reviewObservations(this.store, reg);
+  }
+
+  private async captureApprovedReviewBaseline(reg: FileRegistry) {
+    const paths = memoryCodePaths(reg.extraFrontmatter?.codePaths);
+    const files = await captureMemoryCodeBaseline(this.root, paths);
+    const current = this.requireReg(reg.id, reg.owner, reg.projectId);
+    if (current.revision !== reg.revision || current.liveSha !== reg.liveSha || current.status !== 'approved') return;
+    storeMemoryCodeBaseline(this.store, reg, files);
+  }
+
+  private verifiedReviewEvidence(reg: FileRegistry, source = reg.source) {
+    if (!source) return;
+    try {
+      const full = readMemoryEvidence(this.store, reg.owner, reg.projectId, source);
+      if (full !== undefined && memoryQuoteMatches(full, source) && memoryContentSha(full) === source.sha256)
+        return full;
+    } catch {
+      // A bad archive or an absent checkpoint is a failed evidence check.
     }
-    attention = this.store
-      .list<MemoryAttention>(ATT_KIND, owner)
-      .filter((a) => a.projectId === projectId && a.status === 'open').length;
+  }
+
+  private currentUserCorrection(reg: FileRegistry) {
+    const prior = this.observationsFor(reg).find(item => item.kind === 'user-correction');
+    if (!prior) return;
+    const event = readUserCorrectionEvent(this.store, reg.owner, reg.projectId, prior.source.sessionId, prior.source.ref);
+    if (event) return matchUserCorrectionEvent(this.store, reg, event);
+  }
+
+  private async observeNoteReview(reg: FileRegistry) {
+    const latest = findSubsequentMemoryCorrection(this.store, reg);
+    const code = await observeMemoryCodeDrift(this.store, this.root, reg);
+    const prior = this.currentUserCorrection(reg);
+    const correction = prior && (!latest || Date.parse(prior.at ?? '') > Date.parse(latest.at ?? ''))
+      ? prior
+      : latest;
+    const observations = [...(correction ? [correction] : []), ...code];
+    storeReviewObservations(this.store, reg, observations);
+    return observations;
+  }
+
+  async observeUserCorrection(owner: string, projectId: string, sessionId: string, messageId: string) {
+    const event = readUserCorrectionEvent(this.store, owner, projectId, sessionId, messageId);
+    if (!event) return 0;
+    await this.sync(owner, projectId);
+    let marked = 0;
+    for (const note of this.effectiveRegs(owner, projectId)) {
+      const correction = matchUserCorrectionEvent(this.store, note, event);
+      if (!correction) continue;
+      const prior = this.currentUserCorrection(note);
+      if (prior && Date.parse(prior.at ?? '') > Date.parse(correction.at ?? '')) continue;
+      if (storeReviewObservations(this.store, note, [
+        correction,
+        ...this.observationsFor(note).filter(observation => observation.kind !== 'user-correction'),
+      ])) marked++;
+    }
+    if (marked) await this.rebuildReadmeIfNeeded(owner, projectId);
+    return marked;
+  }
+
+  async refreshCodeReview(owner: string, projectId: string) {
+    const tracked = this.effectiveRegs(owner, projectId)
+      .filter(note => hasMemoryCodeBaseline(this.store, note))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    if (!tracked.length) return 0;
+    const cursorId = 'code-review:' + noteIdForScope(owner, projectId, 'code-review');
+    const last = this.store.get<{ id: string; noteId: string }>(META_KIND, cursorId, owner)?.noteId ?? '';
+    const first = tracked.findIndex(note => note.id > last);
+    const start = first < 0 ? 0 : first;
+    const sampled = [...tracked.slice(start), ...tracked.slice(0, start)].slice(0, 16);
+    let changed = 0;
+    for (const note of sampled) {
+      const code = await observeMemoryCodeDrift(this.store, this.root, note);
+      const current = this.projectEffective(this.requireReg(note.id, owner, projectId));
+      if (!current || memoryReviewVersion(current) !== memoryReviewVersion(note)) continue;
+      const observations = this.observationsFor(current).filter(item => item.kind !== 'code-drift');
+      if (storeReviewObservations(this.store, current, [...observations, ...code])) changed++;
+    }
+    if (sampled.length < tracked.length)
+      this.store.put(META_KIND, owner, { id: cursorId, noteId: sampled.at(-1)!.id });
+    if (changed) await this.rebuildReadmeIfNeeded(owner, projectId);
+    return changed;
+  }
+
+  async inspectReviewCode(owner: string, projectId: string, id: string, path: string, offset = 0) {
+    await this.sync(owner, projectId);
+    const raw = this.requireReg(id, owner, projectId);
+    const reg = this.effectiveRegs(owner, projectId).find(note => note.id === raw.id) ?? raw;
+    const observation = (await this.observeNoteReview(reg)).find(item =>
+      item.kind === 'code-drift' && item.current.path === path);
+    if (!observation || observation.kind !== 'code-drift') {
+      throw fail(404, '未找到该记忆正在复核的源码证据', 'MEMORY_CODE_OBSERVATION_NOT_FOUND');
+    }
+    const text = await readObservedMemoryCode(this.root, observation.current);
+    const at = Math.min(Math.max(0, offset), text?.length ?? 0);
     return {
-      examined: regs.length,
-      candidateObservations,
-      disputed,
-      attention,
-      unavailable,
-      nextCursor: null as number | null,
+      observation,
+      text: text?.slice(at, at + 4000),
+      nextOffset: text !== undefined && text.length > at + 4000 ? at + 4000 : null,
     };
   }
 
-  // ------------------------------------------------- model-driven dream
+  /** Re-read approved evidence and working-tree dependencies without rewriting
+   * the original source hash or the previously approved note. */
+  async dream(owner: string, projectId: string) {
+    await this.sync(owner, projectId);
+    const regs = this.regs(owner, projectId);
+    const effective = new Map(this.effectiveRegs(owner, projectId).map(note => [note.id, note]));
+    let candidateObservations = 0;
+    let disputed = 0;
+    let unavailable = 0;
+    let reviewObservations = 0;
+    for (const raw of regs) {
+      if (raw.status === 'candidate') candidateObservations++;
+      if (raw.missing || raw.status === 'retired') continue;
+      const reg = effective.get(raw.id) ?? raw;
+      const observations = await this.observeNoteReview(reg);
+      reviewObservations += observations.length;
+      if (reg.status === 'disputed' || observations.some(item => item.kind === 'user-correction')) disputed++;
+      if (reg.source && this.verifiedReviewEvidence(reg) === undefined) {
+        unavailable++;
+        if (reg.status === 'approved') this.upsertAttention(
+          reg, 'evidence-drift', '已批准记忆的来源原件已变化或无法核对', owner,
+        );
+      }
+    }
+    const crossNoteProposals = this.proposeRelatedNotes([...effective.values()], owner, projectId);
+    await this.rebuildReadmeIfNeeded(owner, projectId);
+    const attention = this.store
+      .list<MemoryAttention>(ATT_KIND, owner)
+      .filter((a) => a.projectId === projectId && a.status === 'open').length;
+    return {
+      examined: regs.length, candidateObservations, disputed, attention, unavailable,
+      reviewObservations, crossNoteProposals, nextCursor: null as number | null,
+    };
+  }
 
-  /**
-   * Model-driven offline integration. For each eligible note it re-reads the
-   * authenticated source (quote inclusion + sha), asks the injected model for
-   * correction candidates, re-validates every quote against that source, and
-   * persists PENDING candidates. Nothing here mutates a note: a human decides
-   * through {@link decideDreamCandidate}.
-   */
+  private proposeRelatedNotes(regs: FileRegistry[], owner: string, projectId: string) {
+    let proposals = 0;
+    const existing = new Set(this.listDreamCandidates(owner, projectId).map(value => value.receipt));
+    for (const replacement of regs) {
+      if (!replacement.counterTo || !replacement.source || this.verifiedReviewEvidence(replacement) === undefined) continue;
+      const related = regs.filter(note => this.resolveLink(replacement.counterTo!, [note])?.id === note.id);
+      if (related.length !== 1) continue;
+      const [prior] = related;
+      if (prior.id === replacement.id || prior.locked || prior.body === replacement.body) continue;
+      const source = replacement.source;
+      const receipt = dreamReceipt({
+        owner, projectId, noteId: prior.id, noteRevision: prior.revision, evidenceSha256: source.sha256,
+        proposedText: replacement.body, evidenceRef: replacement.id + ':' + replacement.liveSha,
+      });
+      if (existing.has(receipt)) continue;
+      const candidate: DreamCandidate = {
+        id: randomUUID(), owner, projectId, noteId: prior.id, noteRevision: prior.revision,
+        noteTitle: prior.title, proposedText: replacement.body,
+        relatedNote: { id: replacement.id, title: replacement.title, revision: replacement.revision, sha256: replacement.liveSha },
+        reason: '另一条已批准笔记明确关联为替代或反例。请核对两条笔记，这条提议保留原件和各自的来源。',
+        evidenceQuote: source.quote, evidenceSha256: source.sha256, source,
+        originalSource: prior.source, status: 'pending', receipt, createdAt: nowIso(),
+      };
+      this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);
+      existing.add(receipt);
+      proposals++;
+    }
+    return proposals;
+  }
+
+  private reviewExcerpt(full: string, source: MemorySource, length: number) {
+    const quoteAt = source.range?.start ?? full.indexOf(source.quote);
+    const margin = Math.floor(Math.max(0, length - source.quote.length) / 2);
+    const start = Math.max(0, quoteAt - margin);
+    return full.slice(start, start + length);
+  }
+
+  private reviewFingerprint(reg: FileRegistry, observations: MemoryReviewObservation[]) {
+    return memoryContentSha(JSON.stringify([memoryReviewVersion(reg), reg.revision, observations]));
+  }
+
   async generateDreamCandidates(
     owner: string,
     projectId: string,
@@ -1292,98 +1847,119 @@ export class ProjectMemoryFiles {
   ): Promise<DreamGenerationSummary> {
     await this.sync(owner, projectId);
     const summary: DreamGenerationSummary = {
-      examined: 0,
-      verified: 0,
-      called: 0,
-      candidates: 0,
-      duplicated: 0,
-      invalid: 0,
-      errors: [],
+      examined: 0, verified: 0, called: 0, candidates: 0, duplicated: 0, invalid: 0, errors: [],
     };
-    const limit = Math.min(opts.limit ?? DREAM_LIMITS.maxNotes, DREAM_LIMITS.maxNotes);
-    const existing = this.store
-      .list<DreamCandidate>(DREAM_CANDIDATE_KIND, owner)
-      .filter((c) => c.projectId === projectId);
-    const liveReceipts = new Set(
-      existing.filter((c) => c.status === 'pending' || c.status === 'approved').map((c) => c.receipt),
-    );
-
-    const regs = this.regs(owner, projectId)
-      .filter((r) => (r.status === 'approved' || r.status === 'candidate') && !!r.source && !r.locked)
-      .slice(0, limit);
-
+    const limit = Math.max(1, Math.min(opts.limit ?? DREAM_LIMITS.maxNotes, DREAM_LIMITS.maxNotes));
+    const liveReceipts = new Set(this.listDreamCandidates(owner, projectId).map(value => value.receipt));
+    const regs = [
+      ...this.effectiveRegs(owner, projectId),
+      ...this.regs(owner, projectId).filter(r => r.status === 'candidate' && !r.missing),
+    ];
+    const ranked = [];
     for (const reg of regs) {
       opts.signal?.throwIfAborted();
-      summary.examined++;
-      let evidence: string | undefined;
-      try {
-        evidence = reg.source ? readMemoryEvidence(this.store, owner, projectId, reg.source) : undefined;
-      } catch {
-        evidence = undefined;
-      }
-      if (!reg.source || evidence === undefined || !evidence.includes(reg.source.quote) ||
-          memoryContentSha(evidence) !== reg.source.sha256) {
-        // Only authenticated sources may feed the model.
+      if (reg.locked || !reg.source) continue;
+      const observations = await this.observeNoteReview(reg);
+      const fingerprint = this.reviewFingerprint(reg, observations);
+      const checked = reviewStatus(this.store, reg, fingerprint, Date.now());
+      ranked.push({ reg, observations, fingerprint, ...checked });
+    }
+    ranked.sort((a, b) =>
+      a.lastAttemptAt - b.lastAttemptAt ||
+      Number(b.observations.length > 0) - Number(a.observations.length > 0) ||
+      a.reg.id.localeCompare(b.reg.id),
+    );
+
+    for (const entry of ranked) {
+      opts.signal?.throwIfAborted();
+      if (summary.examined >= limit) break;
+      const { reg, observations, fingerprint } = entry;
+      if (entry.busy) continue;
+      if (entry.checked) {
+        summary.duplicated += entry.checked.proposals;
         continue;
       }
+      summary.examined++;
+      const source = reg.source;
+      const full = this.verifiedReviewEvidence(reg);
+      if (!source || full === undefined) continue;
+      const evidence = this.reviewExcerpt(full, source, DREAM_LIMITS.maxEvidenceChars);
       summary.verified++;
-      let responseText = '';
-      let model: string | undefined;
+      const following: { ref: string; title: string; text: string; observation: MemoryReviewObservation }[] = [];
+      for (const observation of observations.slice(0, 4)) {
+        const text = observation.kind === 'user-correction'
+          ? this.verifiedReviewEvidence(reg, observation.source)
+          : await readObservedMemoryCode(this.root, observation.current);
+        if (text === undefined) continue;
+        following.push({
+          ref: 'observation-' + (following.length + 1),
+          title: observation.kind === 'user-correction' ? '用户后续明确更正' : '当前源码 ' + observation.current.path,
+          text: observation.kind === 'user-correction'
+            ? this.reviewExcerpt(text, observation.source, 2400)
+            : text.slice(0, 2400),
+          observation,
+        });
+      }
+      const attempt = claimMemoryReview(this.store, reg, fingerprint);
+      if (!attempt) continue;
+      let proposalCount: number | undefined;
       try {
         const result = await complete({
           system: DREAM_SYSTEM_PROMPT,
-          prompt: buildDreamPrompt({ title: reg.title, body: reg.body, evidence }),
+          prompt: buildDreamPrompt({ title: reg.title, body: reg.body, evidence, following: following.map(
+            ({ ref, title, text }) => ({ ref, title, text }),
+          ) }),
           signal: opts.signal,
         });
-        responseText = result.text;
-        model = result.model;
-      } catch (error) {
-        summary.errors.push({ noteId: reg.id, message: (error as Error).message?.slice(0, 200) || '模型调用失败' });
-        continue;
-      }
-      summary.called++;
-      summary.model = model || summary.model;
-      let parsed: unknown;
-      try {
-        parsed = extractJsonPayload(responseText);
-      } catch {
-        summary.invalid++;
-        continue;
-      }
-      const proposals = validateDreamProposals(parsed, { currentBody: reg.body, evidence });
-      for (const p of proposals) {
-        const receipt = dreamReceipt({
-          owner, projectId, noteId: reg.id, noteRevision: reg.revision,
-          evidenceSha256: reg.source.sha256, proposedText: p.proposedText,
-        });
-        if (liveReceipts.has(receipt)) {
-          summary.duplicated++;
+        opts.signal?.throwIfAborted();
+        summary.called++;
+        summary.model = result.model || summary.model;
+        let parsed: unknown;
+        try {
+          parsed = extractJsonPayload(result.text);
+        } catch {
+          summary.invalid++;
           continue;
         }
-        const candidate: DreamCandidate = {
-          id: randomUUID(),
-          owner,
-          projectId,
-          noteId: reg.id,
-          noteRevision: reg.revision,
-          noteTitle: reg.title,
-          ...(p.proposedTitle ? { proposedTitle: p.proposedTitle } : {}),
-          proposedText: p.proposedText,
-          reason: p.reason,
-          evidenceQuote: p.evidenceQuote,
-          evidenceSha256: reg.source.sha256,
-          source: reg.source,
-          ...(p.confidence !== undefined ? { confidence: p.confidence } : {}),
-          ...(model ? { model } : {}),
-          status: 'pending',
-          receipt,
-          createdAt: nowIso(),
-        };
-        this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);
-        liveReceipts.add(receipt);
-        summary.candidates++;
+        const proposals = validateDreamProposals(parsed, { currentBody: reg.body, evidence, following });
+        const explicitlyEmpty = Array.isArray((parsed as { candidates?: unknown } | null)?.candidates) &&
+          (parsed as { candidates: unknown[] }).candidates.length === 0;
+        if (proposals.length || explicitlyEmpty) proposalCount = 0;
+        for (const proposal of proposals) {
+          const observation = following.find(s => s.ref === proposal.evidenceRef)?.observation;
+          if (!observation && observations.some(item => item.kind === 'user-correction')) continue;
+          const selectedSource = observation?.kind === 'user-correction' ? observation.source : source;
+          const receipt = dreamReceipt({
+            owner, projectId, noteId: reg.id, noteRevision: reg.revision,
+            evidenceSha256: selectedSource.sha256, proposedText: proposal.proposedText,
+            evidenceRef: observation && memoryContentSha(JSON.stringify(observation)),
+          });
+          proposalCount = (proposalCount ?? 0) + 1;
+          if (liveReceipts.has(receipt)) {
+            summary.duplicated++;
+            continue;
+          }
+          const candidate: DreamCandidate = {
+            id: randomUUID(), owner, projectId, noteId: reg.id, noteRevision: reg.revision, noteTitle: reg.title,
+            proposedTitle: proposal.proposedTitle, proposedText: proposal.proposedText,
+            reason: proposal.reason, evidenceQuote: proposal.evidenceQuote,
+            evidenceSha256: selectedSource.sha256, source: selectedSource,
+            originalSource: source, observation, reviewFingerprint: fingerprint, confidence: proposal.confidence,
+            model: result.model, status: 'pending', receipt, createdAt: nowIso(),
+          };
+          this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);
+          liveReceipts.add(receipt);
+          summary.candidates++;
+        }
+        if (proposalCount === undefined) summary.invalid++;
+      } catch (error) {
+        opts.signal?.throwIfAborted();
+        summary.errors.push({ noteId: reg.id, message: (error as Error).message?.slice(0, 200) || '模型调用失败' });
+      } finally {
+        finishMemoryReview(this.store, reg, attempt, proposalCount);
       }
     }
+    await this.rebuildReadmeIfNeeded(owner, projectId);
     return summary;
   }
 
@@ -1407,12 +1983,33 @@ export class ProjectMemoryFiles {
     owner: string,
     projectId: string,
     candidateId: string,
-    decision: 'approved' | 'rejected',
+    decision: 'approved' | 'rejected' | 'reopen',
+    reason?: string,
+  ): Promise<DreamCandidate> {
+    return this.serialized(
+      () => this.applyDreamDecision(owner, projectId, candidateId, decision, reason),
+      this.memoryDir + '\0dream:' + candidateId,
+    );
+  }
+
+  private async applyDreamDecision(
+    owner: string,
+    projectId: string,
+    candidateId: string,
+    decision: 'approved' | 'rejected' | 'reopen',
     reason?: string,
   ): Promise<DreamCandidate> {
     const candidate = this.store.get<DreamCandidate>(DREAM_CANDIDATE_KIND, candidateId, owner);
     if (!candidate || candidate.projectId !== projectId)
       throw fail(404, '未找到离线整合候选', 'DREAM_CANDIDATE_NOT_FOUND');
+    if (decision === 'reopen') {
+      if (!candidate.relatedNote || candidate.status === 'pending')
+        throw fail(409, '只有已处理的笔记关联提议可撤回决定', 'DREAM_CANDIDATE_NOT_REOPENABLE');
+      candidate.status = 'pending';
+      delete candidate.decidedAt;
+      delete candidate.decisionReason;
+      return this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);
+    }
     if (candidate.status !== 'pending')
       throw fail(409, '该候选已处理', 'DREAM_CANDIDATE_DECIDED');
 
@@ -1428,16 +2025,32 @@ export class ProjectMemoryFiles {
     const reg = this.requireReg(candidate.noteId, owner, projectId);
     if (reg.revision !== candidate.noteRevision)
       throw fail(409, '笔记在候选生成后已更新，请重新生成候选', 'MEMORY_REVISION_CONFLICT');
-    // Re-verify the grounding source at decision time.
-    const evidence = readMemoryEvidence(this.store, owner, projectId, candidate.source);
+    const effective = this.effectiveRegs(owner, projectId).find(note => note.id === reg.id) ?? reg;
+    if (candidate.reviewFingerprint) {
+      const observations = await this.observeNoteReview(effective);
+      if (this.reviewFingerprint(effective, observations) !== candidate.reviewFingerprint)
+        throw fail(409, '复核证据在候选生成后已变化，请重新生成候选', 'DREAM_SOURCE_DRIFT');
+    }
+    if (candidate.relatedNote) {
+      const related = this.effectiveRegs(owner, projectId).find(note => note.id === candidate.relatedNote?.id);
+      if (!related || related.revision !== candidate.relatedNote.revision || related.liveSha !== candidate.relatedNote.sha256)
+        throw fail(409, '关联笔记在提议生成后已变化，请重新本地复盘', 'DREAM_SOURCE_DRIFT');
+    }
+    const observation = candidate.observation;
+    const evidence = observation?.kind === 'code-drift'
+      ? await readObservedMemoryCode(this.root, observation.current)
+      : this.verifiedReviewEvidence(reg, candidate.source);
     if (
       evidence === undefined ||
       !evidence.includes(candidate.evidenceQuote) ||
-      memoryContentSha(evidence) !== candidate.evidenceSha256
+      candidate.source.sha256 !== candidate.evidenceSha256
     )
       throw fail(409, '候选引用的认证来源已变化或不可核对，不能采纳', 'DREAM_SOURCE_DRIFT');
 
-    const view = await this.review(
+    // Cross-note relationships are human proposals. Acknowledging the linkage
+    // preserves both original notes, their revisions, and their private source
+    // scopes. Individual revisions or retirement use the normal review path.
+    const view = candidate.relatedNote ? undefined : await this.review(
       owner,
       projectId,
       reg.id,
@@ -1445,11 +2058,15 @@ export class ProjectMemoryFiles {
       'approved',
       reason?.trim() || `采纳离线纠错整合候选 ${candidate.id.slice(0, 8)}`,
       candidate.proposedText,
+      {
+        title: candidate.proposedTitle,
+        ...(observation?.kind === 'user-correction' ? { source: candidate.source } : {}),
+      },
     );
     candidate.status = 'approved';
     candidate.decidedAt = nowIso();
     candidate.decisionReason = reason?.slice(0, 400);
-    candidate.resultingRevision = view.revision;
+    candidate.resultingRevision = view?.revision;
     this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);
     return candidate;
   }
@@ -1458,7 +2075,7 @@ export class ProjectMemoryFiles {
 
   /**
    * Import one note from the superseded SQLite-only ProjectExperience store.
-   * Preserves the original id so old links / audit records keep resolving.
+   * Keeps the original id as a project-scoped alias for existing references.
    * Idempotent: an existing registry id is left untouched.
    */
   async importLegacyExperience(owner: string, legacy: {
@@ -1479,74 +2096,44 @@ export class ProjectMemoryFiles {
     correctionReason?: string;
     prevRevision?: number;
   }): Promise<boolean> {
-    if (this.store.get(REG_KIND, legacy.id, owner)) return false;
-    const status: MemoryStatus =
-      legacy.status === 'approved' ||
-      legacy.status === 'disputed' ||
-      legacy.status === 'retired'
-        ? legacy.status
-        : 'candidate';
-    const safeId = legacy.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) ||
-      memoryContentSha(legacy.id).slice(0, 16);
-    const relPath = `${status === 'retired' ? ARCHIVE_DIR : 'migrated'}/${safeId}.md`;
-    const title = clampChars(legacy.topic || '迁移的项目经验', MAX_TITLE_CHARS);
-    const body = clampChars(legacy.text || '', MAX_NOTE_CHARS);
-    const source = legacy.source ? normalizeSource(legacy.source) : undefined;
-    const raw = serializeMemoryMarkdown({
-      title,
-      category: 'migrated',
-      status,
-      links: legacy.links ?? [],
-      counterTo: legacy.counterTo,
-      reason: legacy.reason,
-      locked: !!legacy.locked,
-      source,
-      body,
+    return this.serialized(async () => {
+      const { projectId } = legacy;
+      await this.recoverWrites(owner, projectId);
+      if (this.regs(owner, projectId).some((reg) => reg.legacyIds?.includes(legacy.id))) return false;
+      const id = noteIdForScope(owner, projectId, 'legacy:' + legacy.id);
+      const unconfirmed = legacy.status === 'approved' && legacy.auditStatus === 'pending';
+      const status = unconfirmed ? 'candidate' : legacy.status ?? 'candidate';
+      const safeId = legacy.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80) || id;
+      const directory = status === 'retired' ? ARCHIVE_DIR : 'migrated';
+      let path = directory + '/' + safeId + '.md';
+      if (await this.diskDigest(path) !== null) path = directory + '/' + id + '.md';
+      const timestamp = nowIso();
+      const reg: FileRegistry = {
+        id, owner, projectId, path, category: 'migrated', legacyIds: [legacy.id],
+        title: clampChars(legacy.topic || '迁移的项目经验', MAX_TITLE_CHARS),
+        body: clampChars(legacy.text || '', MAX_NOTE_CHARS),
+        status, revision: legacy.revision ?? 1, reason: legacy.reason,
+        source: normalizeSource(legacy.source), links: legacy.links ?? [], tags: [],
+        counterTo: legacy.counterTo, locked: !!legacy.locked,
+        diskSha: '', liveSha: '', baselineSha: '', baselineText: '',
+        pendingCorrection: false, pendingLockedEdit: false,
+        at: legacy.at ?? timestamp, updatedAt: timestamp,
+      };
+      this.verifyEvidence(reg, owner, false);
+      const raw = serializeMemoryMarkdown(reg);
+      reg.diskSha = reg.liveSha = memoryContentSha(raw);
+      if (status === 'approved' || status === 'disputed') this.approveBaseline(reg, raw);
+      await this.commitDecision({ ...reg, missing: true }, reg, raw, 'legacy-imported');
+      if (unconfirmed)
+        this.upsertAttention(reg, 'baseline-unverified', '旧版已批准笔记有待审修改，缺少可信的回滚基线', owner);
+      return true;
     });
-    const target = this.resolveInside(relPath);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, raw, 'utf8');
-    const sha = memoryContentSha(raw);
-    const revision = legacy.revision ?? 1;
-    const reg: FileRegistry = {
-      id: legacy.id,
-      owner,
-      projectId: legacy.projectId,
-      path: relPath,
-      category: 'migrated',
-      title,
-      body,
-      status,
-      revision,
-      reason: legacy.reason,
-      source,
-      links: legacy.links ?? [],
-      tags: [],
-      counterTo: legacy.counterTo,
-      locked: !!legacy.locked,
-      diskSha: sha,
-      liveSha: status === 'approved' ? sha : '',
-      baselineSha: status === 'approved' ? sha : '',
-      baselineText: status === 'approved' ? raw : '',
-      pendingCorrection:
-        status === 'approved' && legacy.correctedBy === 'agent' && legacy.auditStatus === 'pending',
-      pendingLockedEdit: false,
-      auditStatus: legacy.auditStatus,
-      correctedBy: legacy.correctedBy,
-      correctionReason: legacy.correctionReason,
-      prevRevision: legacy.prevRevision,
-      at: legacy.at ?? nowIso(),
-      updatedAt: nowIso(),
-    };
-    this.verifyEvidence(reg, owner);
-    this.putReg(reg, owner);
-    return true;
   }
 
   // ------------------------------------------------------------------ tools
 
   /** The single read-only recall tool exposed to the model. */
-  tools(owner: string, projectId: string, _sessionId: string): AgentTool[] {
+  tools(owner: string, projectId: string, _sessionId: string, onRecall?: (ids: string[]) => void): AgentTool[] {
     const service = this;
     const ret = (data: unknown) => ({
       content: [{ type: 'text' as const, text: JSON.stringify(data) }],
@@ -1556,12 +2143,9 @@ export class ProjectMemoryFiles {
       name: 'project_memory',
       label: '检索项目记忆',
       description:
-        '检索本项目 memory/ 目录下已经人工确认或通过证据校验的 Markdown 项目经验（架构约束、决策、坑、工作流、偏好）。' +
-        '可按关键词 query 或记忆 id 读取完整正文与来源。记忆以项目内 memory/ 目录的 Markdown 文件为准：' +
-        '新增记忆请直接用 write_file 在 memory/<分类>/ 下创建 .md（可放 memory/_inbox/），' +
-        '修正已有记忆用 edit_file/write_file 修改对应文件并在 frontmatter.source 给出可验证新证据；' +
-        '新笔记需人工批准才进入启动索引，修改已批准笔记会即时生效但进入审计可回滚，锁定笔记不可被模型直接改。' +
-        '不要把临时过程或未经验证的猜测写成记忆。',
+        '按关键词、标题、标签或分类查询本项目已生效的记忆，按 id 读取完整版本和来源。' +
+        '带待复核标记的内容需要回读证据。新笔记可用 propose_project_memory 提交，批准后进入检索。' +
+        '锁定笔记保留已批准版本。已批准笔记的修正通过引文校验后可在人工审计期间生效。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
         id: Type.Optional(Type.String()),
@@ -1570,8 +2154,6 @@ export class ProjectMemoryFiles {
         const value = (raw ?? {}) as { query?: unknown; id?: unknown };
         const query = typeof value.query === 'string' ? value.query.slice(0, 200) : undefined;
         const id = typeof value.id === 'string' ? value.id.trim() : undefined;
-        if (query !== undefined && query.length < 2)
-          return ret({ error: 'query 至少需要 2 个字符；或提供 id 读取指定记忆' });
         const result = await service.recall(owner, projectId, query, id);
         if (Array.isArray(result) && result.length === 0)
           return ret({
@@ -1579,6 +2161,7 @@ export class ProjectMemoryFiles {
             message:
               '没有匹配的已生效记忆。可直接用文件工具查看/编辑 memory/ 目录；新笔记写入后需人工批准。',
           });
+        onRecall?.(Array.isArray(result) ? result.map((note) => note.id) : [result.id]);
         return ret({ memories: result });
       },
     };
@@ -1597,6 +2180,7 @@ export async function reconcileAllProjectMemory(store: Store): Promise<void> {
       if (!project.id || !project.root || project.status === 'archived') continue;
       const service = new ProjectMemoryFiles(store, project.root);
       await service.sync(row.owner, project.id);
+      await service.refreshCodeReview(row.owner, project.id);
     } catch {
       // A single unavailable project must not break the global timer.
     }
@@ -1639,6 +2223,31 @@ export async function migrateLegacyProjectExperience(
 
   // Carry over still-open correction audits and attention items so the human
   // review queue is not lost in the storage cutover.
+  const imported = store.list<FileRegistry>(REG_KIND);
+  const currentId = (owner: string, projectId: string, oldId: string) => imported.find(
+    (reg) => reg.owner === owner && reg.projectId === projectId &&
+      (reg.id === oldId || reg.legacyIds?.includes(oldId)),
+  )?.id;
+  const historyRows = store.db
+    .prepare("SELECT owner, data FROM records WHERE kind='project-experience-history'")
+    .all() as { owner: string; data: string }[];
+  for (const row of historyRows) {
+    try {
+      const old = JSON.parse(row.data) as {
+        id: string; projectId: string; noteId: string; revision: number; at: string; status: MemoryStatus;
+        topic: string; text: string; reason?: string; correctedBy?: 'agent'; auditStatus?: AuditStatus;
+      };
+      const noteId = currentId(row.owner, old.projectId, old.noteId);
+      if (!noteId) continue;
+      const id = `legacy:${noteId}:${old.revision}`;
+      if (store.get(HIST_KIND, id, row.owner)) continue;
+      store.put(HIST_KIND, row.owner, {
+        ...old, id, noteId, owner: row.owner, note: { topic: old.topic, text: old.text },
+      } satisfies HistoryRecord);
+    } catch {
+      // Skip malformed legacy history without overwriting a usable note.
+    }
+  }
   let audits = 0;
   let attention = 0;
   const auditRows = store.db
@@ -1649,7 +2258,8 @@ export async function migrateLegacyProjectExperience(
       const audit = JSON.parse(row.data) as MemoryCorrectionAudit;
       if (audit.status !== 'pending') continue;
       if (store.get(AUDIT_KIND, audit.id, row.owner)) continue;
-      store.put(AUDIT_KIND, row.owner, audit);
+      const noteId = currentId(row.owner, audit.projectId, audit.noteId) ?? audit.noteId;
+      store.put(AUDIT_KIND, row.owner, { ...audit, noteId });
       audits++;
     } catch {
       // ignore malformed audit rows
@@ -1663,7 +2273,8 @@ export async function migrateLegacyProjectExperience(
       const att = JSON.parse(row.data) as Omit<MemoryAttention, 'status'> & { status?: string };
       if (!att.id || att.status === 'dismissed') continue;
       if (store.get(ATT_KIND, att.id, row.owner)) continue;
-      store.put(ATT_KIND, row.owner, { ...att, status: 'open' });
+      const noteId = currentId(row.owner, att.projectId, att.noteId) ?? att.noteId;
+      store.put(ATT_KIND, row.owner, { ...att, noteId, status: 'open' });
       attention++;
     } catch {
       // ignore malformed attention rows

@@ -28,9 +28,9 @@ export const ARCHIVE_FTS_LIMITS = {
   maxLimit: 50,
   maxOffset: 5000,
   rebuildBatch: 200,
-  /** Bounded fallback scan for very short queries when FTS cannot tokenise. */
+  rebuildBatchBytes: 8 * 1024 * 1024,
   fallbackBytes: 64 * 1024 * 1024,
-  fallbackMatches: 20,
+  fallbackRows: 400,
 } as const;
 
 /** FTS5 availability depends on the SQLite build shipped with the runtime. */
@@ -56,6 +56,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ${ARCHIVE_FTS_TABLE} USING fts5(
   owner UNINDEXED,
   tokenize='trigram'
 );`;
+
+const RESET_DDL = `
+DROP TRIGGER IF EXISTS ${TRIGGER_AI};
+DROP TRIGGER IF EXISTS ${TRIGGER_AD};
+DROP TRIGGER IF EXISTS ${TRIGGER_AU};
+DROP TABLE IF EXISTS ${ARCHIVE_FTS_TABLE};`;
 
 const TRIGGER_DDL = `
 CREATE TRIGGER IF NOT EXISTS ${TRIGGER_AI} AFTER INSERT ON records
@@ -101,6 +107,11 @@ function archiveFtsCounts(db: ArchiveFtsDb) {
   return { indexed, payloads, missing: Math.max(0, payloads - indexed) };
 }
 
+/** Cheap idle check. Payload bodies are only opened by an actual backfill. */
+export function archiveFtsHasGaps(db: ArchiveFtsDb): boolean {
+  return ensureArchiveFts(db).supported && archiveFtsCounts(db).missing > 0;
+}
+
 export function archiveFtsStatus(db: ArchiveFtsDb): ArchiveFtsStatus {
   if (!archiveFtsSupported(db))
     return { supported: false, indexed: 0, payloads: 0, missing: 0, payloadBytes: 0 };
@@ -118,66 +129,81 @@ export function archiveFtsStatus(db: ArchiveFtsDb): ArchiveFtsStatus {
 export type RebuildProgress = { indexed: number; total: number };
 
 /**
- * Rebuild the derived index in keyset batches. Source records are never modified.
- * Keep the triggers active between batches so writes during rebuild are indexed.
+ * Backfill gaps in committed keyset batches. The docsize table is the durable
+ * progress record, so interruption or reopening does not discard finished work.
+ * Reset only for explicit index repair. Source records are never modified.
  */
 export async function rebuildArchiveFts(
   db: ArchiveFtsDb,
   opts: {
     batchSize?: number;
+    reset?: boolean;
     signal?: AbortSignal;
     onProgress?: (p: RebuildProgress) => void;
   } = {},
 ): Promise<RebuildProgress> {
-  if (!archiveFtsSupported(db)) throw Object.assign(new Error('当前运行时不支持 SQLite FTS5'), { code: 'ARCHIVE_FTS_UNSUPPORTED' });
-  const batchSize = Math.max(1, opts.batchSize ?? ARCHIVE_FTS_LIMITS.rebuildBatch);
-  const total = Number(
-    db.prepare(`SELECT count(*) AS n FROM records WHERE kind='tool-payload'`).get()?.n ?? 0,
-  );
   opts.signal?.throwIfAborted();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    db.exec(`DROP TRIGGER IF EXISTS ${TRIGGER_AI};
-      DROP TRIGGER IF EXISTS ${TRIGGER_AD};
-      DROP TRIGGER IF EXISTS ${TRIGGER_AU};
-      DROP TABLE IF EXISTS ${ARCHIVE_FTS_TABLE};`);
-    db.exec(FTS_DDL);
-    db.exec(TRIGGER_DDL);
-    db.exec('COMMIT');
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
+  if (!ensureArchiveFts(db).supported)
+    throw Object.assign(new Error('当前运行时不支持 SQLite FTS5'), { code: 'ARCHIVE_FTS_UNSUPPORTED' });
+  const batchSize = Math.max(1, opts.batchSize ?? ARCHIVE_FTS_LIMITS.rebuildBatch);
+  if (opts.reset) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(RESET_DDL);
+      db.exec(FTS_DDL);
+      db.exec(TRIGGER_DDL);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
   }
-  let indexed = 0;
+  const before = archiveFtsCounts(db);
+  let indexed = before.indexed;
   let lastRowid = 0;
   const select = db.prepare(
-    `SELECT rowid AS rid, id, owner, COALESCE(json_extract(data,'$.text'),'') AS body
+    `SELECT rowid AS rid, id, owner, octet_length(data) AS bytes
      FROM records WHERE kind='tool-payload' AND rowid > ?
        AND rowid NOT IN (SELECT id FROM ${ARCHIVE_FTS_TABLE}_docsize)
      ORDER BY rowid LIMIT ?`,
   );
+  const readBody = db.prepare("SELECT COALESCE(json_extract(data,'$.text'),'') AS body FROM records WHERE rowid=?");
   const insert = db.prepare(
     `INSERT INTO ${ARCHIVE_FTS_TABLE}(rowid, body, kind, ref, owner) VALUES (?,?,'tool-payload',?,?)`,
   );
   while (true) {
     opts.signal?.throwIfAborted();
     db.exec('BEGIN IMMEDIATE');
-    let rows: { rid: number; id: string; owner: string; body: string }[];
+    let count = 0;
+    let bytes = 0;
+    let exhausted = true;
     try {
-      rows = select.all(lastRowid, batchSize) as typeof rows;
-      for (const r of rows) insert.run(r.rid, r.body, r.id, r.owner);
+      const rows = select.all(lastRowid, batchSize) as {
+        rid: number; id: string; owner: string; bytes: number;
+      }[];
+      for (const r of rows) {
+        // An individual large original still gets indexed on its own.
+        if (count > 0 && bytes + r.bytes > ARCHIVE_FTS_LIMITS.rebuildBatchBytes) {
+          exhausted = false;
+          break;
+        }
+        insert.run(r.rid, String(readBody.get(r.rid)?.body ?? ''), r.id, r.owner);
+        count++;
+        bytes += r.bytes;
+        lastRowid = r.rid;
+      }
       db.exec('COMMIT');
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
     }
-    if (!rows.length) break;
-    indexed += rows.length;
-    lastRowid = rows[rows.length - 1].rid;
-    opts.onProgress?.({ indexed, total });
-    // Yield to the event loop so a long rebuild does not block the host.
+    if (!count) break;
+    indexed += count;
+    opts.onProgress?.({ indexed, total: before.payloads });
+    // Yield to the event loop so a long backfill does not block the host.
     await new Promise((resolve) => setImmediate(resolve));
-    if (rows.length < batchSize) break;
+    opts.signal?.throwIfAborted();
+    if (exhausted && count < batchSize) break;
   }
   const final = archiveFtsCounts(db);
   return { indexed: final.indexed, total: final.payloads };
@@ -213,185 +239,210 @@ export type ArchiveFtsQuery = {
   query: string;
   limit?: number;
   offset?: number;
+  cursor?: number;
 };
 
 export type ArchiveFtsResult = {
-  engine: 'fts5-trigram' | 'short-scan' | 'scan-unbuilt' | 'unavailable';
+  engine: 'fts5-trigram' | 'hybrid' | 'short-scan' | 'scan-unbuilt' | 'unavailable';
   matches: ArchiveFtsMatch[];
   limit: number;
   offset: number;
   hasMore: boolean;
-  /** Present when the index is behind the source table and a rebuild is advised. */
+  nextCursor?: number;
+  /** Visible payloads missing from the index in the requested range. */
   indexLag?: number;
+  coverage: {
+    complete: boolean;
+    scannedPayloads: number;
+    scannedBytes: number;
+    stopReason?: 'row-limit' | 'byte-limit';
+    skippedOversizedPayloads?: number;
+  };
 };
 
 type DetailRow = { data: string };
+type Found = { rowid: number; match: ArchiveFtsMatch };
+type ScanResult = {
+  found: Found[];
+  coverage: ArchiveFtsResult['coverage'];
+  /** Last visited payload when the scan budget stopped before the next row. */
+  after?: number;
+};
 
-/**
- * Search archived originals scoped to an owner/project/session/visible runs.
- * Visibility is enforced by joining tool-detail (the same scope record the
- * per-ref reader authenticates) — FTS rows without a matching detail are never
- * returned.
- */
-export function searchArchiveFts(db: ArchiveFtsDb, q: ArchiveFtsQuery): ArchiveFtsResult {
-  const query = q.query.trim();
-  const limit = Math.min(q.limit ?? ARCHIVE_FTS_LIMITS.defaultLimit, ARCHIVE_FTS_LIMITS.maxLimit);
-  const offset = Math.min(q.offset ?? 0, ARCHIVE_FTS_LIMITS.maxOffset);
-  const empty: ArchiveFtsResult = { engine: 'unavailable', matches: [], limit, offset, hasMore: false };
-  if (!query) return { ...empty, engine: 'short-scan' };
-  if (q.runIds && q.runIds.size === 0)
-    return { engine: 'fts5-trigram', matches: [], limit, offset, hasMore: false };
-  const chars = Array.from(query).length;
-  if (chars < ARCHIVE_FTS_LIMITS.minQueryChars)
-    return boundedShortScan(db, q, query, limit, offset, 'short-scan');
-  if (!ensureArchiveFts(db).supported)
-    return boundedShortScan(db, q, query, limit, offset, 'unavailable');
-  const status = archiveFtsCounts(db);
-  // Upgraded database whose historical corpus has not been rebuilt yet: the FTS
-  // table is empty, so an FTS query would silently return nothing. Fall back to
-  // the bounded recent scan and surface the lag so a rebuild is triggered.
-  if (status.indexed === 0 && status.payloads > 0) {
-    const scanned = boundedShortScan(db, q, query, limit, offset, 'scan-unbuilt');
-    return { ...scanned, indexLag: status.payloads };
-  }
+const noScan = (): ScanResult => ({
+  found: [],
+  coverage: { complete: true, scannedPayloads: 0, scannedBytes: 0 },
+});
 
-  const where: string[] = [`${ARCHIVE_FTS_TABLE} MATCH ?`, 'f.owner=?'];
-  const params: Array<string | number> = [archiveFtsPhrase(query), q.owner];
+function scopeFilters(q: ArchiveFtsQuery, payloadAlias: 'p' | 'f') {
+  const where: string[] = [`${payloadAlias}.owner=?`];
+  const params: Array<string | number> = [q.owner];
   if (q.projectId) {
-    where.push(`json_extract(d.data,'$.projectId')=?`);
+    where.push("json_extract(d.data,'$.projectId')=?");
     params.push(q.projectId);
   }
   if (q.sessionId) {
-    where.push(`json_extract(d.data,'$.sessionId')=?`);
+    where.push("json_extract(d.data,'$.sessionId')=?");
     params.push(q.sessionId);
   }
   if (q.runIds) {
-    const ids = [...q.runIds];
-    where.push(`json_extract(d.data,'$.runId') IN (${ids.map(() => '?').join(',')})`);
-    params.push(...ids);
+    where.push("json_extract(d.data,'$.runId') IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify([...q.runIds]));
   }
-  const sql = `
-    SELECT f.ref AS ref, f.owner AS owner,
-      snippet(${ARCHIVE_FTS_TABLE}, 0, '〔', '〕', '…', 14) AS snippet,
-      d.data AS ddata
-    FROM ${ARCHIVE_FTS_TABLE} f
-    JOIN records d ON d.kind='tool-detail' AND d.id=f.ref AND d.owner=f.owner
-    WHERE ${where.join(' AND ')}
-    ORDER BY rank
-    LIMIT ? OFFSET ?`;
-  let rows: { ref: string; owner: string; snippet: string; ddata: string }[];
-  try {
-    rows = db.prepare(sql).all(...params, limit + 1, offset) as typeof rows;
-  } catch {
-    // A malformed MATCH (e.g. phrase edge cases) must not break retrieval.
-    return boundedShortScan(db, q, query, limit, offset, 'short-scan');
+  if (q.cursor !== undefined) {
+    where.push(`${payloadAlias}.rowid < ?`);
+    params.push(q.cursor);
   }
-  const hasMore = rows.length > limit;
-  rows = rows.slice(0, limit);
-  const matches: ArchiveFtsMatch[] = rows.map((r) => {
-    const d = JSON.parse(r.ddata) as Partial<{
-      name: string; at: string; runId: string; sessionId: string; projectId: string;
-    }>;
-    return {
-      ref: r.ref,
-      owner: r.owner,
-      name: d.name ?? '',
-      at: d.at ?? '',
-      runId: d.runId ?? '',
-      sessionId: d.sessionId ?? '',
-      projectId: d.projectId ?? '',
-      snippet: r.snippet,
-    };
-  });
+  return { where, params };
+}
+
+function toMatch(owner: string, ref: string, snippet: string, detail: string): ArchiveFtsMatch {
+  const d = JSON.parse(detail) as Partial<ArchiveFtsMatch>;
   return {
-    engine: 'fts5-trigram',
-    matches,
-    limit,
-    offset,
-    hasMore,
-    ...(status.missing > 0 ? { indexLag: status.missing } : {}),
+    ref,
+    owner,
+    name: d.name ?? '',
+    at: d.at ?? '',
+    runId: d.runId ?? '',
+    sessionId: d.sessionId ?? '',
+    projectId: d.projectId ?? '',
+    snippet,
   };
 }
 
+const missingFromIndex = `NOT EXISTS (SELECT 1 FROM ${ARCHIVE_FTS_TABLE}_docsize i WHERE i.id=p.rowid)`;
+const scopedPayloads = `FROM records p
+  JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
+  WHERE p.kind='tool-payload'`;
+
 /**
- * Bounded fallback for 1-2 character queries (and runtimes without FTS5). It
- * scans only scoped, newest-first payloads up to a strict byte budget — never
- * the whole multi-GB library. Long queries should use the FTS path.
+ * Both paths authenticate against the tool-detail scope. A strict rowid order
+ * keeps a result in place when backfill moves it from the scan to FTS. A cursor
+ * also stays usable as new payloads arrive or old ones expire.
  */
-function boundedShortScan(
-  db: ArchiveFtsDb,
-  q: ArchiveFtsQuery,
-  query: string,
-  limit: number,
-  offset: number,
-  engine: 'short-scan' | 'scan-unbuilt' | 'unavailable',
-): ArchiveFtsResult {
-  const where: string[] = ["p.kind='tool-payload'", 'p.owner=?'];
-  const params: Array<string | number> = [q.owner];
-  if (q.projectId) {
-    where.push(`EXISTS (SELECT 1 FROM records d WHERE d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
-      AND json_extract(d.data,'$.projectId')=?)`);
-    params.push(q.projectId);
-  }
-  if (q.sessionId) {
-    where.push(`EXISTS (SELECT 1 FROM records d WHERE d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
-      AND json_extract(d.data,'$.sessionId')=?)`);
-    params.push(q.sessionId);
-  }
-  if (q.runIds) {
-    const ids = [...q.runIds];
-    where.push(`EXISTS (SELECT 1 FROM records d WHERE d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
-      AND json_extract(d.data,'$.runId') IN (${ids.map(() => '?').join(',')}))`);
-    params.push(...ids);
-  }
-  const rows = db
-    .prepare(
-      `SELECT p.id AS ref, p.data AS pdata, d.data AS ddata
-       FROM records p
-       JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
-       WHERE ${where.join(' AND ')}
-       ORDER BY p.rowid DESC LIMIT 400`,
-    )
-    .iterate(...params);
-  const needle = query.toLowerCase();
-  const matches: ArchiveFtsMatch[] = [];
-  let scannedBytes = 0;
-  for (const row of rows) {
-    const r = row as { ref: string; pdata: string; ddata: string };
-    scannedBytes += Buffer.byteLength(r.pdata);
-    if (scannedBytes > ARCHIVE_FTS_LIMITS.fallbackBytes) break;
-    let text = '';
-    try {
-      text = String(JSON.parse(r.pdata)?.text ?? '');
-    } catch {
-      continue;
-    }
-    const idx = text.toLowerCase().indexOf(needle);
-    if (idx < 0) continue;
-    const d = JSON.parse(r.ddata) as Partial<{
-      name: string; at: string; runId: string; sessionId: string; projectId: string;
-    }>;
-    const start = Math.max(0, idx - 32);
-    matches.push({
-      ref: r.ref,
-      owner: q.owner,
-      name: d.name ?? '',
-      at: d.at ?? '',
-      runId: d.runId ?? '',
-      sessionId: d.sessionId ?? '',
-      projectId: d.projectId ?? '',
-      snippet: text.slice(start, Math.min(text.length, idx + needle.length + 48)),
-    });
-    if (matches.length >= ARCHIVE_FTS_LIMITS.fallbackMatches) break;
-  }
-  const paged = matches.slice(offset, offset + limit);
-  return {
-    engine,
-    matches: paged,
-    limit,
-    offset,
-    hasMore: offset + limit < matches.length,
+export function searchArchiveFts(db: ArchiveFtsDb, q: ArchiveFtsQuery): ArchiveFtsResult {
+  const query = q.query.trim();
+  const limit = Math.max(1, Math.min(q.limit ?? ARCHIVE_FTS_LIMITS.defaultLimit, ARCHIVE_FTS_LIMITS.maxLimit));
+  const offset = q.cursor === undefined ? Math.max(0, Math.min(q.offset ?? 0, ARCHIVE_FTS_LIMITS.maxOffset)) : 0;
+  const empty = { coverage: noScan().coverage, limit, offset, hasMore: false, matches: [] };
+  if (!query) return { ...empty, engine: 'short-scan' };
+  if (q.runIds?.size === 0) return { ...empty, engine: 'fts5-trigram' };
+
+  const page = (engine: ArchiveFtsResult['engine'], scanned: ScanResult, indexed: Found[] = [], indexLag = 0): ArchiveFtsResult => {
+    const distinct = new Map([...scanned.found, ...indexed].map((row) => [row.rowid, row]));
+    const found = [...distinct.values()].sort((a, b) => b.rowid - a.rowid);
+    const slice = found.slice(offset, offset + limit);
+    const overflow = found.length > offset + limit;
+    const nextCursor = overflow ? slice[slice.length - 1]?.rowid : scanned.after;
+    return {
+      engine,
+      coverage: scanned.coverage,
+      limit,
+      offset,
+      hasMore: nextCursor !== undefined,
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+      ...(indexLag > 0 ? { indexLag } : {}),
+      matches: slice.map((row) => row.match),
+    };
   };
+
+  if (Array.from(query).length < ARCHIVE_FTS_LIMITS.minQueryChars)
+    return page('short-scan', boundedScan(db, q, query));
+  if (!ensureArchiveFts(db).supported)
+    return page('unavailable', boundedScan(db, q, query));
+
+  // Keep the coverage check, scan and FTS queries in one read snapshot
+  // even when the maintenance CLI is backfilling through another connection.
+  db.exec('SAVEPOINT archive_search');
+  try {
+    const status = archiveFtsCounts(db);
+    let indexLag = 0;
+    if (status.missing > 0) {
+      const scope = scopeFilters(q, 'p');
+      indexLag = Number(db.prepare(
+        `SELECT count(*) AS n ${scopedPayloads} AND ${scope.where.join(' AND ')} AND ${missingFromIndex}`,
+      ).get(...scope.params)?.n ?? 0);
+    }
+    const scanned = indexLag ? boundedScan(db, q, query, true) : noScan();
+    if (status.indexed === 0 && indexLag) return page('scan-unbuilt', scanned, [], indexLag);
+
+    const scope = scopeFilters(q, 'f');
+    if (scanned.after !== undefined) {
+      // Older indexed hits may interleave with missing originals we had no
+      // budget to search yet. Leave the entire older range to the next cursor.
+      scope.where.push('f.rowid >= ?');
+      scope.params.push(scanned.after);
+    }
+    try {
+      const rows = db.prepare(
+        `SELECT f.rowid AS rid, f.ref AS ref, f.owner AS owner,
+          snippet(${ARCHIVE_FTS_TABLE}, 0, '〔', '〕', '…', 14) AS snippet,
+          d.data AS detail
+        FROM ${ARCHIVE_FTS_TABLE} f
+        JOIN records d ON d.kind='tool-detail' AND d.id=f.ref AND d.owner=f.owner
+        WHERE ${ARCHIVE_FTS_TABLE} MATCH ? AND ${scope.where.join(' AND ')}
+        ORDER BY f.rowid DESC LIMIT ?`,
+      ).all(archiveFtsPhrase(query), ...scope.params, offset + limit + 1) as {
+        rid: number; ref: string; owner: string; snippet: string; detail: string;
+      }[];
+      const indexed = rows.map((r) => ({
+        rowid: r.rid,
+        match: toMatch(r.owner, r.ref, r.snippet, r.detail),
+      }));
+      return page(indexLag ? 'hybrid' : 'fts5-trigram', scanned, indexed, indexLag);
+    } catch {
+      // A MATCH edge case must not prevent a literal search of visible originals.
+      return page('short-scan', boundedScan(db, q, query), [], indexLag);
+    }
+  } finally {
+    db.exec('RELEASE archive_search');
+  }
+}
+
+function boundedScan(db: ArchiveFtsDb, q: ArchiveFtsQuery, query: string, onlyMissing = false): ScanResult {
+  const scope = scopeFilters(q, 'p');
+  if (onlyMissing) scope.where.push(missingFromIndex);
+  // Fetch sizes first, so an oversized payload never enters JS or consumes
+  // the entire scan budget ahead of eligible smaller originals.
+  const rows = db.prepare(
+    `SELECT p.rowid AS rid, p.id AS ref, octet_length(p.data) AS bytes, d.data AS detail
+     ${scopedPayloads} AND ${scope.where.join(' AND ')}
+     ORDER BY p.rowid DESC LIMIT ?`,
+  ).iterate(...scope.params, ARCHIVE_FTS_LIMITS.fallbackRows + 1);
+  const readText = db.prepare("SELECT CASE WHEN json_valid(data) THEN json_extract(data,'$.text') END AS text FROM records WHERE rowid=?");
+  const needle = query.toLowerCase();
+  const result = noScan();
+  const coverage = result.coverage;
+  let visited = 0;
+  let lastVisited: number | undefined;
+  for (const row of rows) {
+    const { rid, ref, bytes, detail } = row as { rid: number; ref: string; bytes: number; detail: string };
+    if (visited === ARCHIVE_FTS_LIMITS.fallbackRows) {
+      coverage.stopReason = 'row-limit';
+      break;
+    }
+    if (bytes > ARCHIVE_FTS_LIMITS.fallbackBytes) {
+      coverage.skippedOversizedPayloads = (coverage.skippedOversizedPayloads ?? 0) + 1;
+    } else {
+      if (coverage.scannedBytes + bytes > ARCHIVE_FTS_LIMITS.fallbackBytes) {
+        coverage.stopReason = 'byte-limit';
+        break;
+      }
+      coverage.scannedPayloads++;
+      coverage.scannedBytes += bytes;
+      const text = String(readText.get(rid)?.text ?? '');
+      const idx = text.toLowerCase().indexOf(needle);
+      if (idx >= 0) {
+        const snippet = text.slice(Math.max(0, idx - 32), idx + needle.length + 48);
+        result.found.push({ rowid: rid, match: toMatch(q.owner, ref, snippet, detail) });
+      }
+    }
+    visited++;
+    lastVisited = rid;
+  }
+  if (coverage.stopReason) result.after = lastVisited;
+  coverage.complete = !coverage.stopReason && !coverage.skippedOversizedPayloads;
+  return result;
 }
 
 /** Count tool-payload rows visible to a scope, used by maintenance UIs. */

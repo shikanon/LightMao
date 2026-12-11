@@ -209,3 +209,92 @@ test('a rebuild keeps the index synchronized with writes and searches between ba
     await f.close();
   }
 });
+
+test('partial index merges old and new hits within scope and paginates across backfill', async () => {
+  const f = await fixture();
+  try {
+    seedArchive(f.store, 'old-visible', 'original zeta report');
+    seedArchive(f.store, 'old-other-run', 'original zeta report', { run: 'run-2' });
+    seedArchive(f.store, 'old-other-session', 'original zeta report', { session: 'sess-2' });
+    seedArchive(f.store, 'old-other-project', 'original zeta report', { project: 'proj-2' });
+    seedArchive(f.store, 'old-other-owner', 'original zeta report', { owner: 'owner-2' });
+    const scope = { owner: OWNER, projectId: PROJECT, sessionId: SESSION, runIds: new Set([RUN]), query: 'zeta' };
+    const refs = (opts = {}) => searchArchiveFts(f.store.db, { ...scope, ...opts }).matches.map((m) => m.ref);
+    assert.deepEqual(refs(), ['old-visible']);
+
+    seedArchive(f.store, 'new-unrelated', 'different record');
+    assert.deepEqual(refs(), ['old-visible']);
+    assert.equal(searchArchiveFts(f.store.db, scope).indexLag, 1);
+    seedArchive(f.store, 'new-visible', 'latest zeta result');
+    const first = searchArchiveFts(f.store.db, { ...scope, limit: 1 });
+    assert.equal(first.engine, 'hybrid');
+    assert.deepEqual(first.matches.map((m) => m.ref), ['new-visible']);
+    assert.ok(first.nextCursor);
+    assert.deepEqual(refs({ limit: 1, offset: 1 }), ['old-visible']);
+
+    await rebuildArchiveFts(f.store.db, {
+      batchSize: 1,
+      onProgress: () => assert.deepEqual(refs({ limit: 1, cursor: first.nextCursor }), ['old-visible']),
+    });
+    assert.deepEqual(refs({ limit: 1, cursor: first.nextCursor }), ['old-visible']);
+    assert.deepEqual(refs(), ['new-visible', 'old-visible']);
+    assert.equal(searchArchiveFts(f.store.db, scope).coverage.complete, true);
+  } finally {
+    await f.close();
+  }
+});
+
+test('a bounded fallback describes incomplete coverage and continues even with no hits in the first window', async () => {
+  const f = await fixture();
+  try {
+    seedArchive(f.store, 'old-visible', 'known zephyr report');
+    for (let i = 0; i < 400; i++) seedArchive(f.store, 'filler-' + i, 'no match here');
+    ensureArchiveFts(f.store.db);
+    seedArchive(f.store, 'new-unrelated', 'still no match');
+    const query = { owner: OWNER, projectId: PROJECT, runIds: new Set([RUN]), query: 'zephyr' };
+    const first = searchArchiveFts(f.store.db, query);
+    assert.deepEqual(first.matches, []);
+    assert.equal(first.coverage.complete, false);
+    assert.equal(first.coverage.stopReason, 'row-limit');
+    assert.equal(first.coverage.scannedPayloads, 400);
+    assert.equal(first.hasMore, true);
+    assert.ok(first.nextCursor);
+    const older = searchArchiveFts(f.store.db, { ...query, cursor: first.nextCursor });
+    assert.deepEqual(older.matches.map((m) => m.ref), ['old-visible']);
+    assert.equal(older.coverage.complete, true);
+    assert.equal(older.hasMore, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('interrupted backfill resumes committed batches after the database reopens', async () => {
+  const f = await fixture();
+  try {
+    seedArchive(f.store, 'one', 'old keyword one');
+    seedArchive(f.store, 'two', 'old keyword two');
+    seedArchive(f.store, 'three', 'old keyword three');
+    const controller = new AbortController();
+    await assert.rejects(rebuildArchiveFts(f.store.db, {
+      batchSize: 1,
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    }), { name: 'AbortError' });
+    assert.equal(archiveFtsStatus(f.store.db).indexed, 1);
+
+    const reopened = new Store(join(f.dir, 'local.sqlite'));
+    try {
+      const batches: number[] = [];
+      assert.deepEqual(await rebuildArchiveFts(reopened.db, {
+        batchSize: 1, onProgress: (p) => batches.push(p.indexed),
+      }), { indexed: 3, total: 3 });
+      assert.deepEqual(batches, [2, 3]);
+      assert.deepEqual(searchArchiveFts(reopened.db, { owner: OWNER, query: 'old keyword' }).matches.map((m) => m.ref),
+        ['three', 'two', 'one']);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await f.close();
+  }
+});

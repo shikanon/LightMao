@@ -35,6 +35,7 @@ import {
 } from '../../packages/shared/model-budget.ts';
 import { ConversationCitationGraph } from './conversation-citation-graph.ts';
 import { ConversationMeasurement } from './conversation-measurement.ts';
+import { projectClosedGoalTasks } from './goal-history-projection.ts';
 import {
   classifySummaryDataClaims,
   SUMMARY_AUTHORITY_KIND,
@@ -46,6 +47,7 @@ import {
   composeConversationRecomposition,
   ConversationRecompositionStore,
   conversationRecompositionAttemptId,
+  conversationRecompositionPressure,
   CONVERSATION_RECOMPOSITION_OPERATION_VERSION,
   CURRENT_CONVERSATION_RECOMPOSITION_OPERATION_VERSION,
   isProtectedConversationMemoryItem,
@@ -730,6 +732,13 @@ export class ConversationContext {
       continuous?: boolean;
       signal: AbortSignal;
       wrapStream?: (fn: StreamFunction, operation?: 'summary' | 'recomposition') => StreamFunction;
+      onDispute?: (input: {
+        summaryRef: string;
+        item: number;
+        reason: string;
+        author: 'user' | 'agent';
+        evidence: Session['messages'][number];
+      }) => void;
       report: (
         stats: HistoryContextStats,
         event?: { type: string; data: Record<string, unknown> },
@@ -1439,6 +1448,13 @@ export class ConversationContext {
           throw error;
       }
     }
+    const scopeForMetrics = this.options.scope;
+    const goalId = this.options.store.get<Run>('run', scopeForMetrics.runId, scopeForMetrics.ownerId)?.goalId;
+    const pressure = conversationRecompositionPressure(
+      work.items,
+      planned.status === 'ready' ? planned.plan.visibleTarget : planned.visibleTarget,
+      planned.status === 'ready' ? planned.plan.operationVersion : undefined,
+    );
     if (planned.status !== 'ready') {
       this.options.report(
         {
@@ -1452,7 +1468,7 @@ export class ConversationContext {
         },
         {
           type: 'context.recomposition.unavailable',
-          data: { ...planned, sourceWork: this.archiveWorkRef(work), witness },
+          data: { ...planned, ...pressure, goalId, sourceWork: this.archiveWorkRef(work), witness },
         },
       );
       this.overflowCheckpoint = work;
@@ -1518,6 +1534,8 @@ export class ConversationContext {
           data: {
             attemptId: id,
             originalRunId: existing.runId,
+            goalId,
+            ...pressure,
             sourceWork: this.archiveWorkRef(work),
             work: this.archiveWorkRef(derived),
             consumedNewParts: 0,
@@ -1634,9 +1652,8 @@ export class ConversationContext {
           sourceWork: this.archiveWorkRef(work),
           witness,
           consumedNewParts: 0,
-          protectedItems: plan.protectedRefs.length,
-          rewritableItems: plan.rewritableRefs.length,
-          visibleTarget: plan.visibleTarget,
+          goalId,
+          ...pressure,
         },
       },
     );
@@ -1693,6 +1710,8 @@ export class ConversationContext {
             work: this.archiveWorkRef(derived),
             consumedNewParts: 0,
             visibleChars: JSON.stringify(modelVisibleSummaryItems(derived.items)).length,
+            goalId,
+            ...pressure,
             originalWorkPreserved: true,
             grantsAcceptance: false,
           },
@@ -1874,19 +1893,31 @@ export class ConversationContext {
       message.role !== 'system' && (index >= start || retainedContext.has(message)),
     );
   }
+  private historicalItems(items: StoredConversationMemoryItem[], sources: readonly Source[]) {
+    return projectClosedGoalTasks({
+      store: this.options.store,
+      scope: this.options.scope,
+      items: this.reviewedItems(items),
+      sources,
+      sourceIds: item => 'sourceIds' in item
+        ? item.sourceIds
+        : this.citationSources(item.citationRef, sources).sources.map(source => source.messageId),
+    });
+  }
   private project(
     messages: AgentMessage[], sources: Source[], memory: Memory | undefined,
     retainedContext: ReadonlySet<AgentMessage>,
   ) {
     const head = getCurrentSystemMessage(messages);
     if (!memory) return head ? [head, ...messages.filter((m) => m.role !== 'system')] : messages;
-    this.checkedLineage(memory.items, sources.slice(0, memory.sourceIds.length));
+    const cited = sources.slice(0, memory.sourceIds.length);
+    this.checkedLineage(memory.items, cited);
     const following = sources.slice(memory.sourceIds.length).find((m) => m.role === 'user');
     const start = this.anchor(messages, following);
     if (start < 0) return undefined;
     return [
       ...(head ? [head] : []),
-      memoryMessage({...memory,items:this.reviewedItems(memory.items)},false,this.disputeReminders(memory.sourceIds)),
+      memoryMessage({...memory,items:this.historicalItems(memory.items, cited)},false,this.disputeReminders(memory.sourceIds)),
       ...this.projectedTail(messages, start, retainedContext),
     ];
   }
@@ -1919,7 +1950,7 @@ export class ConversationContext {
     )))
       fail('CONTEXT_CHECKPOINT_INVALID', '工作记忆引用超出了已校验原文。');
     const memory = memoryMessage({
-      id: work.id, at: work.at, items: this.reviewedItems(work.items), sourceIds: cited.map((source) => source.id),
+      id: work.id, at: work.at, items: this.historicalItems(work.items, cited), sourceIds: cited.map((source) => source.id),
       unconfirmedRuns: new Set(cited.flatMap((source) =>
         source.runId && !['completed', 'sample'].includes(source.outcome) ? [source.runId] : [],
       )).size,
@@ -3726,25 +3757,43 @@ export class ConversationContext {
       return correction ? {...item,kind:'reported' as const,text:`此摘要条目已被${correction.author==='user'?'用户':'Agent'}标记待复核：${correction.reason}；请回读来源。`} : item;
     });
   }
-  dispute(ref:string,index:number,reason:string,author:'user'|'agent') {
+  dispute(ref:string,index:number,reason:string,author:'user'|'agent',evidenceMessageId?:string) {
     const visible=this.view(ref);
     if(!Number.isSafeInteger(index)||index<0||!visible.items[index])fail('CONTEXT_HISTORY_NOT_FOUND','摘要条目不存在。');
     const text=z.string().trim().min(1).max(240).parse(reason);
-    const {scope,store}=this.options;
+    const {scope,store,sessions,onDispute}=this.options;
     const item=store.get<Memory>('conversation-memory',ref,scope.ownerId)!.items[index];
     const key=this.correctionKey(item);
     const current=store.get<{author:string}>('conversation-item-dispute',key,scope.ownerId);
     if(current?.author==='user' && author==='agent')fail('CONTEXT_CHECKPOINT_INVALID','已有用户更正，不能由模型覆盖。');
-    store.put('conversation-item-dispute',scope.ownerId,{id:key,ref,index,reason:text,author,sessionId:scope.sessionId,
-      projectId:scope.projectId,anchor:visible.items[index].sourceIds[0],at:new Date().toISOString()});
+    const originalIds = visible.items[index].sourceIds;
+    const messages = sessions.contextSources(scope.sessionId, scope.ownerId).messages;
+    const evidence = messages.find((message) =>
+      !message.sample && !message.origin &&
+      (evidenceMessageId ? message.id === evidenceMessageId : originalIds.includes(message.id)));
+    if (evidenceMessageId && !evidence)
+      fail('CONTEXT_HISTORY_NOT_FOUND', '当前会话没有该原始消息。');
+    store.db.exec('BEGIN IMMEDIATE');
+    try {
+      store.put('conversation-item-dispute',scope.ownerId,{id:key,ref,index,reason:text,author,sessionId:scope.sessionId,
+        projectId:scope.projectId,anchor:originalIds[0],evidenceMessageId:evidence?.id,at:new Date().toISOString()});
+      if (evidence && (author === 'user' || evidenceMessageId))
+        onDispute?.({ summaryRef: ref, item: index, reason: text, author, evidence });
+      store.db.exec('COMMIT');
+    } catch (error) {
+      store.db.exec('ROLLBACK');
+      throw error;
+    }
     return {disputed:true,ref,index};
   }
   disputeTool():AgentTool {
     return {name:'dispute_history_summary',label:'纠正历史整理',
       description:'Flag a misinterpreted summary item and explain the counterevidence. Preserves original messages; creates no new instruction.',
-      parameters:Type.Object({summaryRef:Type.String(),item:Type.Integer({minimum:0}),reason:Type.String({minLength:1,maxLength:240})}),
-      execute:async(_,args)=>{const a=z.object({summaryRef:z.string(),item:z.number().int(),reason:z.string()}).parse(args);
-        return {content:[{type:'text',text:JSON.stringify(this.dispute(a.summaryRef,a.item,a.reason,'agent'))}],details:{}};}};
+      parameters:Type.Object({summaryRef:Type.String(),item:Type.Integer({minimum:0}),reason:Type.String({minLength:1,maxLength:240}),
+        evidenceMessageId:Type.Optional(Type.String({maxLength:256,description:'Original message containing the counterevidence.'}))}),
+      execute:async(_,args)=>{const a=z.object({summaryRef:z.string(),item:z.number().int(),reason:z.string(),
+        evidenceMessageId:z.string().min(1).max(256).optional()}).parse(args);
+        return {content:[{type:'text',text:JSON.stringify(this.dispute(a.summaryRef,a.item,a.reason,'agent',a.evidenceMessageId))}],details:{}};}};
   }
   view(ref: string): ConversationMemoryView {
     const { scope, sessions, store } = this.options,
