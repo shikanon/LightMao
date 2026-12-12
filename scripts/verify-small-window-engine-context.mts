@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { cp, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { Transform } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,11 +12,12 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import { ConversationContext, contextSegments } from '../apps/agent/conversation-context.ts';
 import { modelDefaults } from '../packages/shared/model-budget.ts';
 import type { EngineGrant, EngineJob, Project, Run, Session } from '../packages/shared/types.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // A new no-paid local fixture, never a resume of a reference-game run.
 const { values } = parseArgs({ options: { expect: { type: 'string', default: 'completed' } } });
 assert(['blocked', 'completed'].includes(values.expect!));
-const root = await mkdtemp(join(tmpdir(), 'lm-small-window-engine-'));
+const root = await newVerificationRun('small-window-engine');
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const sources = await Promise.all([

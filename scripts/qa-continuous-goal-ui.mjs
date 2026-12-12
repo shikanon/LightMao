@@ -1,22 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available. Private Playwright profile and isolated services.
 // The runs POST is intercepted: this verifies rendered controls and request payloads,
 // never paid model/game quality, and does not touch the user's running Agent/database.
-const root = await mkdtemp(join(tmpdir(), 'lm-continuous-ui-'));
-const gallery = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    '/Users/bytedance/.codex/visualizations/2026/11/03/lightmao-continuous-goal-ui',
-);
+const root = await newVerificationRun('qa-continuous-goal-ui');
+const gallery = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 const webRoot = resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web');
 await mkdir(gallery, { recursive: true });
 const receipt = {

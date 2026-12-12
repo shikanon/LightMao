@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
+import { newVerificationRun } from './verification-output.mjs';
 process.loadEnvFile();
 assert(process.env.ARK_API_KEY && process.env.ARK_MODEL_ID, 'Configure the private backend first');
 const id = randomUUID();
-const dir = await mkdtemp(join(tmpdir(), 'lightmao-skills-live-'));
+const dir = await newVerificationRun('skills-live');
 const receipt = {
   id,
   at: new Date().toISOString(),
@@ -20,7 +20,7 @@ const receipt = {
   passed: false,
   checks: {},
 };
-const path = resolve(`.lightmao/verification/skills-live-${id}.json`);
+const path = join(dir, 'receipt.json');
 const api = await createApi({
   dataDir: dir,
   demo: true,
@@ -217,7 +217,6 @@ try {
   db?.close();
   api.app.server.closeAllConnections();
   await api.app.close();
-  await mkdir(resolve('.lightmao/verification'), { recursive: true, mode: 0o700 });
   await writeFile(path, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
   console.log(JSON.stringify({ ...receipt, receipt: path }));
 }

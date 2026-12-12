@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, realpath, writeFile, unlink } from 'node:fs/promises';
+import { readFile, realpath, writeFile, unlink } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -17,7 +18,7 @@ assert(['ref-a', 'ref-b', 'stale', 'foreign', 'reference-race', 'nested-web', 'n
   'legacy'].includes(scenario));
 const workspace = resolve(import.meta.dirname, '..'), sha = (v: string | Uint8Array) =>
   createHash('sha256').update(v).digest('hex');
-const root = await realpath(await mkdtemp('/tmp/lm-reference-owner-'));
+const root = await realpath(await newVerificationRun('reference-scope-ownership'));
 let facadePath: string | undefined, facadeReceipt: any;
 const source = async (path: string) => import(pathToFileURL(join(workspace, path)).href);
 let modules: any;

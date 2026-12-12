@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +14,7 @@ import { persistRuntimeSession } from '../apps/agent/session-runtime.ts';
 const [runtime = 'source', scenario = 'ready'] = process.argv.slice(2);
 assert(['source', 'dist'].includes(runtime));
 assert(['ready', 'blocked-dependency'].includes(scenario));
-const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await mkdtemp('/tmp/lm-validation-debt-'));
+const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await newVerificationRun('game-validation-debt'));
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
 const load = (path: string) => import(pathToFileURL(join(workspace, runtime === 'source'
   ? path.replace(/\.js$/u, '.ts') : 'dist/' + path.replace(/^apps\//u, ''))).href);

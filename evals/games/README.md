@@ -14,7 +14,7 @@
 
 ```bash
 pnpm verify:games-bench list
-case_dir="$(mktemp -d /tmp/lightmao-game.XXXXXX)"
+case_dir="$(node scripts/verification-output.mjs games-bench)"
 godot="/path/to/Godot-4.4.1.app"
 
 python3.12 -B evals/games/prepare.py task_0002 --output "$case_dir/prepared"
@@ -28,7 +28,7 @@ python3.12 -B evals/games/grade.py --prepared "$case_dir/prepared" \
   --project "$case_dir/run/candidate" --output "$case_dir/grade" --godot "$godot"
 ```
 
-没有 pnpm 时可直接用 `node --import tsx evals/games/run.mjs list` 或将 `list` 换成相同的 `run` 参数。把 `--project` 改为 `$case_dir/prepared/project` 可单独判分原始工程，用来识别已有玩法、启动异常或评测器问题。CEGame `--trajectory` 可指定单条上游轨迹，`--headless` 只用于行为诊断。GameAnything 的窗口探针尝试点击 `Play` 后输入 `W`、`E`，并记录实景和玩家位置；如果题目入口不同，需要按候选的真实入口补看。调用独立视觉审阅：
+上面的 `case_dir` 在 macOS 本地默认建在 `~/Downloads/LightMao-verification/`，本次验证的源码、素材、评分和截图集中在这里。没有 pnpm 时可直接用 `node --import tsx evals/games/run.mjs list` 或将 `list` 换成相同的 `run` 参数。把 `--project` 改为 `$case_dir/prepared/project` 可单独判分原始工程，用来识别已有玩法、启动异常或评测器问题。CEGame `--trajectory` 可指定单条上游轨迹，`--headless` 只用于行为诊断。GameAnything 的窗口探针尝试点击 `Play` 后输入 `W`、`E`，并记录实景和玩家位置；如果题目入口不同，需要按候选的真实入口补看。调用独立视觉审阅：
 
 ```bash
 node --import tsx evals/games/review.mjs --prepared "$case_dir/prepared" \

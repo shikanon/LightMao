@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {
-  mkdtemp,
   mkdir,
   readFile,
   writeFile,
@@ -11,7 +10,6 @@ import {
   rename,
 } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn, execFile, execFileSync } from 'node:child_process';
@@ -21,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron, chromium } from 'playwright';
 import OSS from 'ali-oss';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available. Only this run's readonly mounted app, profile,
 // API process and verified CDP endpoint are controlled; user Chrome is untouched.
@@ -29,13 +28,12 @@ const protocol = process.argv.includes('--protocol');
 if (!protocol) process.loadEnvFile();
 const id = randomUUID(),
   run = promisify(execFile);
-const root = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-installed-system-')));
+const root = await realpath(
+  await newVerificationRun(`installed-system-${protocol ? 'protocol' : 'live'}`),
+);
 const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 await mkdir(artifacts, { recursive: true });
-await mkdir('.lightmao/verification', { recursive: true, mode: 0o700 });
-const receiptPath = resolve(
-  `.lightmao/verification/installed-system-${protocol ? 'protocol' : 'live'}-${id}.json`,
-);
+const receiptPath = join(root, 'receipt.json');
 const desktopPackage = JSON.parse(await readFile('release/latest-desktop.json', 'utf8'));
 const backendPackage = JSON.parse(await readFile('release/latest-backend.json', 'utf8'));
 const mount = join(root, 'Readonly Distribution'),

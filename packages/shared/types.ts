@@ -200,6 +200,8 @@ export interface Project {
   access?: 'read' | 'write' | 'revoked';
   revision?: number;
   rootIdentity?: { dev: string; ino: string };
+  /** Host-only marker on an internal task project after its Git checkout is retired. */
+  workspaceArchived?: boolean;
   restoredFrom?: Pick<BrowserGameVersion, 'projectId' | 'playtestId' | 'sourceSha256' | 'entry'>;
 }
 export interface ProjectDirectoryGrant {

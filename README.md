@@ -43,6 +43,15 @@ pnpm desktop
 
 对比不同提示词、Harness 或 LightMao 版本时，可用 [Agent 评测集](evals/agent/README.md)。它使用固定任务和独立判分，留下逐题的完成、质量、耗时和模型用量记录。
 
+macOS 本地验证默认把生成的工程、游戏素材、截图、日志和回执放在 `~/Downloads/LightMao-verification/`，每次运行单独建目录。手动验证可用 `node scripts/verification-output.mjs <名称>` 建目录；设置绝对路径 `LIGHTMAO_VERIFICATION_ROOT` 可覆盖默认位置。单次命令指定的输出目录或续跑目录仍然有效。
+
+要用 Web 界面手动验证，可用单独的数据目录启动开发服务，让验证产生的本地项目、素材和会话也留在这次运行的目录里：
+
+```bash
+case_dir="$(node scripts/verification-output.mjs manual-ui)" &&
+  LIGHTMAO_DATA_DIR="$case_dir" LIGHTMAO_HOME="$case_dir" LIGHTMAO_STORAGE=local pnpm dev
+```
+
 仅在 API 服务所在机器的 `.env` 填写方舟密钥，变量见 [.env.example](.env.example)。前端及本地 Agent 不接收服务端模型或 OSS 密钥。
 
 - 主 Agent 默认使用 `deepseek-v4-1-flash-261017`，最大输出配置为 128000。
@@ -114,7 +123,13 @@ Godot 游戏制作专家团另有一组[公开游戏回归样本](evals/games/RE
 
 普通主 Agent 没有固定的模型轮数上限。默认每 30 轮检查最近的工具证据，发现连续重复且结果没有变化时暂停，保留文件和会话供续跑。可在本地 Agent 进程设置 `LIGHTMAO_ACT_LOOP_CHECK_INTERVAL`（6–300）；该值是检查频率，Goal 仍使用自己的监督与验收。
 
-默认启用 smart 角色路由：主控/编程使用 DeepSeek，素材角色使用 Kimi，评审使用 Seed；视觉、音频、图片和视频能力沿用后端配置。默认回执、源码、截图和诊断保存在新的系统临时目录，命令会输出路径；`--output /path/to/new-case` 可指定不存在的目录。`--resume /path/to/case` 明确表示续跑，不作为新的独立尝试。`--caps '{"image":4,"video":2}'` 可覆盖累计调用上限；视频轮询另计，`--min-score` 默认 90。技术通过和模型分数不代表已经达到 1:1。
+子 Agent 在独立目录工作。对授权读写且有提交的 Git 项目，宿主在 `$LIGHTMAO_HOME/worktrees/{projectId}/{taskId}` 创建 detached worktree；`LIGHTMAO_HOME` 默认是 `~/.lightmao`，可指定仓外的绝对路径。派发基线包含暂存、未暂存和未忽略的新源码；已有冻结契约的任务沿用其原始基线。项目设置显示 Git worktree 的可用状态。非 Git 项目仍可使用独立副本，文件系统支持时通过写时复制创建。
+
+如果测试依赖被 Git 忽略的本地配置，在仓库根目录的 `.worktreeinclude` 每行写一条规则，例如 `.env.test`。支持相对路径、glob、`#` 注释与 `!` 排除；这类运行配置不进入交付。任务不涉及依赖清单时，可共享项目根下的 `node_modules` 或 `.venv`。实现角色可用 `check_private_workspace` 在只读沙箱运行项目的 `tsc --noEmit` 或 Node 内置测试；需要任意 shell 或派生进程的脚本不在这个工具的支持范围内。
+
+主 Agent 核验后，Handoff 只将已封存的文件增量应用到主检出，不修改主分支或暂存区。合入后归档可审阅的源码并释放临时检出；要继续在检出中开发，请在合入前点击子任务的「保留为分支」。这会保留工作目录及未提交内容，不会替用户提交。
+
+默认启用 smart 角色路由：主控/编程使用 DeepSeek，素材角色使用 Kimi，评审使用 Seed；视觉、音频、图片和视频能力沿用后端配置。默认回执、生成源码、素材、截图和诊断保存在新的验证目录，命令会输出路径；`--output /path/to/new-case` 可指定不存在的目录。`--resume /path/to/case` 明确表示续跑，不作为新的独立尝试。`--caps '{"image":4,"video":2}'` 可覆盖累计调用上限；视频轮询另计，`--min-score` 默认 90。技术通过和模型分数不代表已经达到 1:1。
 
 达到验证时长或请求上限时，验证器通过本地宿主关服入口停止调度和任务，保留真实中断、源码及原请求身份供后续核对。新案例默认允许 12 次音频理解，为原片时间窗与实玩音频对照保留容量；显式上限和旧案例累计上限保留。用户主动暂停或停止任务仍沿用用户取消规则；验证器不改写旧取消记录，也不自动重放未结算请求。
 

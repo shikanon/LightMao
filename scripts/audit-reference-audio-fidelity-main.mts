@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { authenticateReferenceRuntime } from './reference-game-runtime.mjs';
@@ -62,7 +62,7 @@ assert.equal(r.nativeCapture, true); assert.equal(r.protocolJudgmentsOnly, true)
 assert.equal(r.paidCalls, 0); assert.equal(r.gameFidelityAcceptance, false);
 const runtime = await authenticateReferenceRuntime(r.runtime.root, r.runtime.sha256);
 const local = await records(join(root, 'agent/local.sqlite')), cloud = await records(join(root, 'api/server.sqlite'));
-const owner = r.owner, directory = await mkdtemp(join(tmpdir(), 'lm-native-audio-fidelity-independent-'));
+const owner = r.owner, directory = await newVerificationRun('audit-reference-audio-fidelity');
 const executor = new IsolatedExecutor(join(directory, 'sandbox'));
 assert.equal((await executor.ready()).available, true);
 const binary = await detectFfmpeg(); assert(binary);

@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Folder, SlidersHorizontal } from 'lucide-react';
-import { patch } from '../api';
+import { api, patch } from '../api';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
@@ -74,6 +74,16 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
   const [busy, setBusy] = useState(false);
   const archived = project.status === 'archived';
   const disconnected = project.access === 'revoked';
+  const [worktree, setWorktree] = useState<{ enabled: boolean; reason: string }>();
+  useEffect(() => {
+    setWorktree(undefined);
+    if (archived || disconnected) return;
+    const ctl = new AbortController();
+    void api<{ enabled: boolean; reason: string }>(`/local/projects/${encodeURIComponent(project.id)}/worktree`, { signal: ctl.signal })
+      .then(v => { if (!ctl.signal.aborted) setWorktree(v); })
+      .catch(() => { if (!ctl.signal.aborted) setWorktree({ enabled: false, reason: '无法确认检出状态' }); });
+    return () => ctl.abort();
+  }, [project.id, project.revision, archived, disconnected]);
   return (
     <Modal
       title={`${project.name} · 项目配置`}
@@ -133,6 +143,12 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                       <Status tone={disconnected ? 'orange' : 'neutral'}>
                         {disconnected ? '已断开' : project.access === 'read' ? '只读' : '可读写'}
                       </Status>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Git worktree</dt>
+                    <dd aria-disabled={!worktree?.enabled} className={!worktree?.enabled ? 'muted' : undefined}>
+                      {worktree?.reason ?? (archived || disconnected ? '项目不可用' : '正在检查…')}
                     </dd>
                   </div>
                   <div className="project-settings-path">

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
 import type { AgentGoal, Run } from '../packages/shared/types.ts';
@@ -14,6 +14,7 @@ import { SubagentChangesService } from '../apps/agent/subagent-changes.ts';
 import { createGameAssetProduction, readGameAssetProduction,
   gameAssetProductionKind } from '../apps/agent/game-asset-production.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Authored local service/file protocol verification. No API, provider, media
 // generation or perception submission is configured or called by this script.
@@ -35,7 +36,7 @@ type Mutation = (f: { store: Store; owner: string; task: SubAgentTask;
   record: any; receipt: any; snapshot: EngineSnapshot }) => void;
 
 async function fixture(worker: (ctx: ChildContext, f: any) => Promise<void>, mutation?: Mutation) {
-  const dir = await mkdtemp('/tmp/lm-art-production-boundary-');
+  const dir = await newVerificationRun('asset-production-boundary');
   const db = join(dir, 'local.sqlite'), owner = randomUUID(), session = randomUUID();
   let store = new Store(db), projects = new ProjectService(store, dir);
   let executor = new IsolatedExecutor(dir), groundTruth = new GroundTruthService(store, dir);

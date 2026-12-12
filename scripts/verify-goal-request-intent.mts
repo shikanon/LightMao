@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +17,7 @@ const module = (path: string) => pathToFileURL(join(workspace,
   runtime === 'source' ? path.replace(/\.js$/, '.ts') : 'dist/' + path.replace(/^apps\//, ''))).href;
 const { createApi } = await import(module('apps/api/server.js'));
 const { createLocalAgent } = await import(module('apps/agent/server.js'));
-const root = await realpath(await mkdtemp('/tmp/lm-goal-request-intent-'));
+const root = await realpath(await newVerificationRun('goal-request-intent'));
 const digest = (v: Uint8Array | string) => createHash('sha256').update(v).digest('hex');
 const http: unknown[] = [], provider: unknown[] = [], held = new Set<ServerResponse>();
 let childCount = 0, mainCount = 0, reached!: () => void;

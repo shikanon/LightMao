@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { authenticateReferenceRuntime } from './reference-game-runtime.mjs';
@@ -132,7 +132,7 @@ function independentSelections(frames: NativeFrame[], sr: number, receipt: any) 
     return selections;
   });
 }
-const directory = await mkdtemp(join(tmpdir(), 'lm-reference-audio-independent-'));
+const directory = await newVerificationRun('audit-reference-audio');
 const executor = new IsolatedExecutor(join(directory, 'sandbox'));
 assert.equal((await executor.ready()).available, true);
 const binary = await detectFfmpeg(); assert(binary);

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { parseEnv } from 'node:util';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Real, bounded provider calls on a fresh local project and account.
 const mode = process.argv.includes('--baseline') ? 'baseline' : 'verification';
@@ -184,9 +185,8 @@ try {
   await agent?.app.close();
   await api?.app.close();
   await rm(directory, { recursive: true, force: true });
-  const out = resolve('.lightmao/verification');
-  await mkdir(out, { recursive: true, mode: 0o700 });
-  const path = join(out, `model-cache-${mode}-${randomUUID()}.json`);
+  const out = await newVerificationRun('model-cache-' + mode);
+  const path = join(out, 'receipt.json');
   await writeFile(path, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
   console.log(JSON.stringify({ receiptPath: path, ...receipt }));
 }

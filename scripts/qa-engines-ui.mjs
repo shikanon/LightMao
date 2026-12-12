@@ -11,6 +11,7 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. The target flow is: Engine page -> sample ->
 // explicit project authorization -> actual Godot test -> logs/artifacts -> stop.
 // Native mode uses its own Electron profile; only the OS chooser result is substituted.
@@ -22,9 +23,7 @@ const godotPath = resolve(
 await access(godotPath);
 const root = await mkdtemp(join(tmpdir(), 'lightmao-engine-ui-')),
   dataDir = join(root, 'runtime');
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-engine-artifacts-${Date.now()}`),
-);
+const artifacts = await qaArtifactDirectory('qa-engines-ui');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });

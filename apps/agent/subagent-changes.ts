@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { expectedWorkspaceRoot, dispatchBaseline } from './subagent-workspace.ts';
 import { constants, lstatSync, realpathSync } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -459,6 +460,12 @@ export class SubagentChangesService {
       } : undefined;
       return { root, source: 'host-orchestration-baseline', ...(assertStable ? { assertStable } : {}) };
     }
+    if (task.workspace?.kind === 'git-worktree') {
+      const root = await this.privateRoot(dispatchBaseline(this.root, input.ownerId, task.id));
+      if ((await this.fingerprint(root, signal)).sha256 !== base.sha256)
+        fail('SUBAGENT_CHANGES_BASELINE_INVALID', 'Git 派发基线不一致');
+      return { root, source: 'host-owned-immutable-source' };
+    }
     if (this.o.resolveBaseline) {
       const found = await this.o.resolveBaseline(
         {
@@ -516,7 +523,9 @@ export class SubagentChangesService {
       (task.branchProjectId && task.branchProjectId !== task.id)
     )
       fail('SUBAGENT_CHANGES_SCOPE', '私有工程不属于该子任务。', 403);
-    const privateRoot = await this.privateRoot(
+    const privateRoot = task.workspace?.kind === 'git-worktree' && !branch.workspaceArchived
+      ? await expectedWorkspaceRoot(this.root, input.ownerId, task)
+      : await this.privateRoot(
       join(this.root, 'collaboration', input.ownerId, input.taskId, 'project'),
     );
     if (branch.root !== privateRoot)
@@ -526,6 +535,12 @@ export class SubagentChangesService {
       this.fingerprint(main.root, signal),
     ]);
     const files = changes(base, current, currentMain);
+    for (const file of files) {
+      if (file.kind === 'deleted') {
+        const meta = task.deletedFiles?.find((d) => d.path === file.path);
+        if (meta?.beforeLines != null) file.beforeLines = meta.beforeLines;
+      }
+    }
     if (files.some((file) => !allowedPath(task, file.path)))
       fail(
         'SUBAGENT_CHANGES_OUTSIDE_TASK',

@@ -1,14 +1,14 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 // Browser plugin is unavailable. Real isolated screenshots and exactly two backend vision intents.
 process.loadEnvFile();
 if (!process.env.ARK_API_KEY) throw Error('Server Ark credentials are not configured');
 const id = randomUUID(),
-  dir = resolve('.lightmao/verification/visual-calibration-' + id);
-await mkdir(dir, { recursive: true, mode: 0o700 });
+  dir = await newVerificationRun('visual-calibration');
 const env = { ...process.env };
 for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|LIGHTMAO_ENV_FILE)/.test(key)) delete env[key];

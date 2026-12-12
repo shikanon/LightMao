@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available in the current tool inventory. Isolated Playwright
 // validates only our own fixture service; it does not open a user's Chrome profile.
-const root = await mkdtemp(join(tmpdir(), 'lm-upgrade-ui-final-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || '.lightmao/verification/upgrade-ui-final',
-);
+const root = await newVerificationRun('qa-agent-upgrade-ui');
+const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 await mkdir(artifacts, { recursive: true, mode: 0o700 });
 const env = {
   ...process.env,

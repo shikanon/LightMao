@@ -1,6 +1,5 @@
-import { mkdtemp, mkdir, writeFile, readFile, rename } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadReferenceRuntime, authenticateReferenceRuntime } from './reference-game-runtime.mjs';
@@ -10,6 +9,7 @@ import { referenceResumeBackend } from './reference-game-backend.ts';
 import { stopReferenceGameHost } from './reference-game-host-stop.ts';
 import { createReferenceGameRelay } from './reference-game-relay.ts';
 import { readReferenceProviderProbeCharges } from './reference-provider-probes.ts';
+import { newVerificationRun } from './verification-output.mjs';
 import { seedAudioEndpoint } from '../apps/api/seed-audio.ts';
 import {
   benchmarkRoot, referenceBenchmarkOptions, referenceGamePromptForEngine, referenceGameRunPayload, referenceGameTeam,
@@ -36,7 +36,7 @@ if (previous) Object.assign(previous, await readReferenceProviderProbeCharges(op
 if (previous && (!previous.coldStartProtocol || !previous.firstRunId))
   throw Error('Resume requires an audited cold-start case with a confirmed original run');
 const id = previous?.id || randomUUID();
-const dir = options.resume || options.output || await mkdtemp(join(tmpdir(), 'lightmao-reference-'));
+const dir = options.resume || options.output || await newVerificationRun('reference-game');
 if (options.output) await mkdir(dir, { mode: 0o700 }); // Exclusive; never reuse state silently.
 const gallery = previous?.gallery || join(dir, 'captures');
 const apiDataDir = join(dir, 'api'), localDataDir = join(dir, 'agent');
@@ -169,7 +169,7 @@ for (const path of [
   'apps/agent/workflows.ts', 'apps/agent/goal-loop-child-transition.ts',
   'packages/shared/game-development-skills.ts',
   'packages/shared/agent-model-routing.ts', 'scripts/verify-reference-game-live.mjs',
-  'scripts/reference-game-benchmark.ts',
+  'scripts/reference-game-benchmark.ts', 'scripts/verification-output.mjs',
   'scripts/reference-game-backend.ts',
   'scripts/reference-game-relay.ts', 'apps/api/seed-audio.ts',
   'scripts/reference-provider-probes.ts',

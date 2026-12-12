@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
@@ -9,13 +8,11 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 // Browser plugin not available. Private Playwright profile, actual rendered UI.
 // Run/approve/supervision responses below are explicit interaction fixtures; no models run.
-const root = await mkdtemp(join(tmpdir(), 'lm-slash-ui-'));
-const gallery = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    '/Users/bytedance/.codex/visualizations/2026/11/03/lightmao-slash-ui',
-);
+const root = await newVerificationRun('qa-slash-composer');
+const gallery = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 const webRoot = resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web');
 await mkdir(gallery, { recursive: true });
 const receipt = {

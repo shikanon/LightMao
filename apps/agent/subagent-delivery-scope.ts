@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import { z } from 'zod';
 import {
   collaborationCapabilities,
   type SubAgentTask,
+  type SubagentFileChange,
 } from '../../packages/shared/collaboration.ts';
 import type { SubagentExecutionMethod } from './subagent-no-delivery.ts';
 
@@ -128,7 +130,7 @@ const hostSchema = z
   })
   .strict();
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const sourceWriters = new Set(['write_file', 'edit_file']);
+const sourceWriters = new Set(['write_file', 'edit_file', 'delete_file']);
 const sourceReaders = new Set([
   'list_files',
   'read_file',
@@ -139,6 +141,7 @@ const sourceReaders = new Set([
   'read_web_guidance',
   'read_game_version',
   'inspect_project',
+  'check_private_workspace',
   'asset_inventory',
   'read_skill_resource',
   'read_tool_result',
@@ -347,4 +350,118 @@ export function classifySubagentDeliveryScope(
       source: scope.source,
     },
   };
+}
+
+/**
+ * Normalize a project-relative path for scope matching. Backslashes and leading
+ * `./` are folded; absolute paths, NUL bytes and any `..` escape are rejected.
+ * Returns null when the path cannot safely stay inside the project root.
+ * Trailing slashes are preserved by the caller via the raw input when needed.
+ */
+export function normalizeSubagentScopePath(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw.length || raw.includes('\0')) return null;
+  const slash = raw.replaceAll('\\', '/');
+  const hadTrailingSlash = slash.endsWith('/');
+  const collapsed = posix.normalize(slash.replace(/\/+$/, '') || '.');
+  if (
+    collapsed === '.' ||
+    collapsed === '..' ||
+    collapsed.startsWith('../') ||
+    collapsed.startsWith('/')
+  )
+    return null;
+  return hadTrailingSlash ? `${collapsed}/` : collapsed;
+}
+
+/**
+ * Strict writePaths authorization shared by write_file/edit_file/delete_file.
+ * A scope entry matches the target when it is the exact file or a trailing-slash
+ * directory prefix. Both sides are normalized so `./src/a.ts` and `src/a.ts`,
+ * or `src\\a.ts` and `src/a.ts`, compare equal without allowing `..` escape.
+ */
+export function isPathAllowedByWritePaths(rawPath: unknown, writePaths: readonly string[]): boolean {
+  const target = normalizeSubagentScopePath(rawPath);
+  if (!target || target.endsWith('/') || target.split('/').some(part =>
+    ['node_modules', '.venv', '.git'].includes(part.toLowerCase()))) return false;
+  return writePaths.some((rawScope) => {
+    const scope = normalizeSubagentScopePath(rawScope);
+    if (!scope) return false;
+    if (target === scope) return true;
+    return scope.endsWith('/') && target.startsWith(scope);
+  });
+}
+
+/**
+ * Fold base-vs-final snapshot hashes into the authoritative net change set.
+ *
+ * This is the seal-time Net-Effect Folding boundary. Every path is classified
+ * solely by its presence/hash in the immutable base and the final private
+ * snapshot, so intermediate tool sequences cannot leak contradictory diffs:
+ *
+ *  - write(new) -> delete : absent in both base and final  => No-op (omitted).
+ *    It must not become a text diff nor a delete record (apply would otherwise
+ *    unlink a file that never existed in the main tree, or race a same-named
+ *    file created concurrently).
+ *  - edit(existing) -> delete : present in base, absent final => {after:null}.
+ *  - delete(existing) -> write same name : present in both with a new hash =>
+ *    a plain Modify/Replace; the path is removed from the delete list so apply
+ *    never writes then unlinks it.
+ */
+export function foldSubagentNetChanges(
+  base: ReadonlyMap<string, string>,
+  current: ReadonlyMap<string, string>,
+): SubagentFileChange[] {
+  const paths = new Set<string>([...base.keys(), ...current.keys()]);
+  return [...paths]
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap((path) => {
+      const before = base.get(path) ?? null;
+      const after = current.get(path) ?? null;
+      if (before === after) return [];
+      return [{ path, before, after }];
+    });
+}
+
+export type SubagentMutationEvent =
+  | { kind: 'write' | 'edit'; path: string; sha256: string }
+  | { kind: 'delete'; path: string };
+
+/**
+ * Operation-sequence view of {@link foldSubagentNetChanges}. Replays ordered
+ * write/edit/delete events onto the base snapshot, then folds the resulting
+ * final state. This makes the same net-effect guarantees testable directly
+ * against the high-frequency attempt/cleanup sequences without depending on
+ * snapshot plumbing.
+ */
+export function foldSubagentMutationEvents(
+  base: ReadonlyMap<string, string>,
+  events: readonly SubagentMutationEvent[],
+): SubagentFileChange[] {
+  const current = new Map(base);
+  for (const event of events) {
+    if (event.kind === 'delete') current.delete(event.path);
+    else if (typeof event.sha256 === 'string') current.set(event.path, event.sha256);
+  }
+  return foldSubagentNetChanges(base, current);
+}
+
+/** Net changes that delete a pre-existing base file. */
+export function selectDeletedSubagentChanges(
+  changes: readonly SubagentFileChange[],
+): Array<{ path: string; expectedBaseSha256: string }> {
+  return changes.flatMap((change) =>
+    change.after === null && typeof change.before === 'string'
+      ? [{ path: change.path, expectedBaseSha256: change.before }]
+      : [],
+  );
+}
+
+/**
+ * Physical line count for a deleted file's recovered text. Counts a trailing
+ * newline as terminating the last line (so `"a\n"` is 1 line, `""` is 0).
+ */
+export function countSubagentFileLines(content: string): number {
+  if (!content) return 0;
+  const newlines = (content.match(/\n/g) ?? []).length;
+  return newlines + (content.endsWith('\n') ? 0 : 1);
 }

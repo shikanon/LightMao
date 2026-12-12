@@ -12,6 +12,7 @@ import { _electron, chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { seedConversation } from '../tests/fixtures/conversation.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Only the actual mounted test app's PID and CDP
 // ports are inspected; user's Chrome and development LightMao are untouched.
@@ -19,9 +20,7 @@ const run = promisify(execFile),
   pkg = JSON.parse(await readFile('release/latest-desktop.json', 'utf8'));
 const id = randomUUID(),
   root = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-installed-')));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), 'lightmao-installed-artifacts-' + id),
-);
+const artifacts = await qaArtifactDirectory('qa-installed-desktop');
 await mkdir(artifacts, { recursive: true });
 const mount = join(root, 'Read Only Distribution'),
   profile = join(root, 'Installed Profile'),

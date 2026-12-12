@@ -8,13 +8,14 @@ import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Use isolated Playwright; no user Chrome profile or paid model.
 const root = resolve(
     process.env.LIGHTMAO_MEDIA_QA_ROOT ||
       '/var/folders/7c/q9tcww7s35g_gbhmm016nvgh0000gn/T/lm-reference-ui-GGzYEh',
   ),
   source = JSON.parse(await readFile(join(root, 'receipt.json'), 'utf8')),
-  gallery = resolve('/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-perception/ui');
+  gallery = await qaArtifactDirectory('qa-perception-ui');
 await mkdir(gallery, { recursive: true });
 const checks = [],
   errors = [],

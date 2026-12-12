@@ -140,7 +140,7 @@ maxTurns 是旧客户端检查点频率别名；每 3–4 轮检查真实文件/
 }
 
 const tools: Record<CollaborationCapability, string[]> = {
-  project: ['write_file', 'edit_file', 'prepare_frontend_engine'],
+  project: ['write_file', 'edit_file', 'delete_file', 'prepare_frontend_engine', 'check_private_workspace'],
   // Binary import/prepare remains with the main project: collaboration merge is text-only.
   image: [
     'generate_image',
