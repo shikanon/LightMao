@@ -13,7 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { Store } from '../packages/shared/store.ts';
 import type { SubAgentTask } from '../packages/shared/collaboration.ts';
@@ -30,6 +30,7 @@ import {
 } from '../apps/agent/subagent-memory.ts';
 import { snapshotEngineProject } from '../apps/agent/engine-snapshot.ts';
 import { orderedChildRepair } from '../apps/agent/project-memory-receipts.ts';
+import { sourceMutationDigest, workerFileMutationEffect } from '../apps/agent/source-mutation.ts';
 import { TraceService } from '../apps/agent/trace.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
@@ -128,7 +129,7 @@ const write = (overrides: Partial<SubagentMemoryWrite> = {}): SubagentMemoryWrit
   ...overrides,
 });
 async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'lightmao-subagent-memory-'));
+  const root = await mkdtemp(join(memoryTempDir(), 'lightmao-subagent-memory-'));
   const dataDir = join(root, 'local');
   const db = join(root, 'test.sqlite');
   let store = new Store(db);
@@ -160,6 +161,7 @@ test('unrelated child tools never become a project candidate, including after id
   const worker = task();
   const projectRoot = join(f.root, 'project');
   await mkdir(projectRoot);
+  await grantMemoryProject(f.store, ownerId, worker.projectId, projectRoot);
   const projectMemory = new ProjectMemoryFiles(f.store, projectRoot);
   const intake = new ProjectMemoryIntake(f.store, async () => projectRoot);
   const reported = state();
@@ -236,9 +238,27 @@ test('automatic repair evidence requires the same playtest assertions and target
   const bad = makeCall('bad'); start(bad);
   assert.equal(pair(finish(bad, 'passed', false)), undefined);
   const good = makeCall('good'); start(good);
-  const gref = finish(good, 'passed', true), expected = { attemptId: 'score', failedRef: fref.id, checkedRef: gref.id };
-  assert.deepEqual(pair(gref), expected);
+  const gref = finish(good, 'passed', true);
+  const diagnostic = pair(gref);
+  assert.equal(diagnostic?.attemptId, 'score');
+  assert.equal(diagnostic?.strength, 'diagnostic');
+  assert.equal(diagnostic?.failedRef, fref.id);
+  assert.equal(diagnostic?.checkedRef, gref.id);
   assert.equal(pair({...gref, sha256: h('corrupt')}), undefined);
+  const edit = { id: 'edit', name: 'edit_file', arguments: { path: 'score.js', oldText: 'x', newText: 'y' } };
+  const detail = archive.begin(scope, edit, new Date().toISOString());
+  traces.event(ownerId, worker.id, 'tool.started', {toolCallId: edit.id, name: edit.name, detail});
+  const modified = archive.save(scope, edit, { content: [{type: 'text', text: 'ok'}], details: { sourceMutation: {
+    protocol: 'project-source-mutation-v1', ...scope, toolName: edit.name, toolCallId: edit.id,
+    toolArgumentsSha256: sourceMutationDigest(edit.arguments),
+    effects: [workerFileMutationEffect(edit.name, edit.arguments, [edit.arguments.path], { ok: true })],
+  } } }, false, new Date().toISOString());
+  traces.event(ownerId, worker.id, 'tool.finished', {toolCallId: edit.id, name: edit.name, detail: modified});
+  const revised = makeCall('after-edit'); start(revised);
+  const retest = pair(finish(revised, 'passed', true));
+  assert.equal(retest?.strength, 'retested');
+  assert.equal(retest?.causal, false);
+  assert.deepEqual(retest?.changes, [{ ref: modified.id, sha256: modified.sha256, path: 'score.js' }]);
 });
 
 test('offline review extracts finished child observations without copying its private transcript or host state', async (t) => {

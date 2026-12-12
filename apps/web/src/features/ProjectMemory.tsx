@@ -1,6 +1,6 @@
 import { ProjectMemoryTrialsPanel } from './ProjectMemoryTrialsPanel';
 import { MemoryLearningSettings } from './MemoryLearningSettings';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, post } from '../api';
 import { ProjectMemoryTopics } from './ProjectMemoryTopics';
 import type {
@@ -17,7 +17,8 @@ const labels: Record<string, string> = {
 };
 type Entry = MemoryReviewView;
 function draftDifferences(entry: Entry) {
-  const { effective, workingDraft } = entry;
+  const { workingDraft } = entry;
+  const effective = entry.effective ?? entry.suspendedBaseline;
   if (!effective || !workingDraft) return [];
   const fields = [
     ['title', '标题'], ['category', '分类'], ['text', '正文'], ['tags', '标签'],
@@ -146,14 +147,57 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
     [cands, C] = useState<DreamCandidate[]>([]),
     [dreamSummary, DS] = useState<DreamSummary>();
   const source = loaded && loaded.id === entry?.id ? loaded.page : undefined;
+  const sourceRequest = useRef<AbortController | null>(null);
+  const [sourceError, setSourceError] = useState('');
   const changes = entry ? draftDifferences(entry) : [];
   const showSource = (version: 'display' | 'working') => {
     if (!entry) return;
+    // A file edit can introduce an entirely different citation. A failure
+    // applies only to versions that use the citation the user just checked.
+    const unavailable = () => {
+      const checked = version === 'working' ? entry.workingDraft?.source : entry.source;
+      if (!checked) return;
+      const matches = (source: Entry['source']) => JSON.stringify(source) === JSON.stringify(checked);
+      const display = matches(entry.source);
+      const draft = matches(entry.workingDraft?.source);
+      E(current => {
+        if (current?.id !== entry.id || current.revision !== entry.revision) return current;
+        return {
+          ...current,
+          ...(draft && current.workingDraft && {
+            workingDraft: { ...current.workingDraft, evidenceValid: false },
+          }),
+          ...(display && {
+            evidenceValid: false,
+            effective: null,
+            suspendedBaseline: current.effective ?? current.suspendedBaseline,
+            provisionalState: current.provisionalState === 'active' ? 'unavailable' as const : current.provisionalState,
+          }),
+        };
+      });
+      if (display) L(items => items.map(item => item.id === entry.id && matches(item.source)
+        ? { ...item, evidenceValid: false, provisionalState: item.provisionalState === 'active' ? 'unavailable' : item.provisionalState }
+        : item));
+    };
     const next = loaded?.id === entry.id && loaded.version === version ? loaded.page.nextOffset : null;
+    sourceRequest.current?.abort();
+    const controller = new AbortController();
+    sourceRequest.current = controller;
+    setSourceError('');
+    P(undefined);
     void api<SourcePage>(base + '/' + entry.id + '/source?' +
-      new URLSearchParams({ version, ...(next == null ? {} : { offset: String(next) }) }))
-      .then((page) => P({ id: entry.id, version, page }))
-      .catch((e) => F(e.message));
+      new URLSearchParams({ version, ...(next == null ? {} : { offset: String(next) }) }), { signal: controller.signal })
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        if (page.originalStillMatches === false) unavailable();
+        P({ id: entry.id, version, page });
+      })
+      .catch((e) => {
+        if (controller.signal.aborted) return;
+        if (e.status === 409 && (!e.code || e.code === 'MEMORY_SOURCE_UNAVAILABLE' || e.code === 'MEMORY_NO_SOURCE'))
+          unavailable();
+        setSourceError(e.message);
+      });
   };
   useEffect(() => {
     const c = new AbortController();
@@ -173,6 +217,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   useEffect(() => {
     const c = new AbortController();
     E(undefined);
+    setSourceError('');
+    A('');
     setReplaceIds([]);
     setIndependent(false);
     P(undefined);
@@ -190,7 +236,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
         .catch((e) => {
           if (!c.signal.aborted) F(e.message);
         });
-    return () => c.abort();
+    return () => {
+      c.abort();
+      sourceRequest.current?.abort();
+    };
   }, [base, open, rev]);
   useEffect(() => {
     const c = new AbortController();
@@ -260,8 +309,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       <details>
         <summary>如何添加经验</summary>
         <p>
-          在对话中发送 <code>更正：引擎版本从 4.1 改为 4.2</code>，或用 <code>请记住：名称 = 内容</code> 提交新记忆，审核后生效。
-          明确的规则会用于后续会话；带来源的经验可先试用，你可以在这里查看依据、暂停召回或撤销替换。
+          在可写项目中发送 <code>请记住：名称 = 内容</code> 添加规则，也可以发送 <code>更正：引擎版本从 4.1 改为 4.2</code>。
+          明确且没有冲突的规则会用于后续会话。遇到锁定项或适用范围不明确时，需要你确认。带来源的经验可以先试用，你可以在这里查看依据、暂停召回或撤销替换。
         </p>
       </details>
       {writable && (queue.corrections.length > 0 || queue.attention.length > 0) && (
@@ -330,7 +379,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           {n.locked && <span> · 已锁定</span>}
           {n.missing && <span> · 文件已删除（可恢复）</span>}
           {n.unreadable && <span> · 工作稿无法读取</span>}
-          {n.auditStatus === 'pending' && <span> · 修改待审计</span>}
+          {n.evidenceValid === false && <span> · 来源需重新核对，已暂停召回</span>}
+          {n.auditStatus === 'pending' && <span> · 工作稿待确认</span>}
           {n.auditStatus === 'confirmed' && n.correctedBy === 'agent' && <span> · 模型纠错已确认</span>}
         </div>
       ))}
@@ -346,14 +396,15 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           <h3>{entry.topic}</h3>
           {entry.path && (
             <small>
-              {entry.hostDraft ? '本机收件箱 · ' : '项目文件 · '}
-              <code>{entry.hostDraft ? entry.path.split('/').at(-1) : 'memory/' + entry.path}</code>
+              {entry.hostDraft ? '本机收件箱 · ' : entry.hostStored ? '本机记忆 · ' : '项目文件 · '}
+              <code>{entry.hostStored ? entry.path.split('/').at(-1) : 'memory/' + entry.path}</code>
               {entry.evidenceValid === false ? ' · 来源校验未通过' : ''}
             </small>
           )}
           <p><small>
             {entry.effective ? `已生效版本 · 修订 ${entry.effective.revision}`
-              : entry.provisionalState === 'active' ? '暂定经验 · 已开放召回'
+              : entry.suspendedBaseline ? `已暂停召回的批准版本 · 修订 ${entry.suspendedBaseline.revision}`
+              : entry.status === 'candidate' && entry.provisionalState === 'active' ? '暂定经验 · 已开放召回'
               : entry.workingDraft ? '已保存工作稿'
                 : entry.unreadable ? '工作稿无法读取 · 最近保存的版本' : '文件缺失 · 最近保存的版本'}
           </small></p>
@@ -364,6 +415,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               <summary>磁盘工作稿 · 修订 {entry.workingDraft.revision} · 变更 {changes.join('、')}</summary>
               <p>{entry.workingDraft.title} · {entry.workingDraft.category}</p>
               <p>{entry.workingDraft.text}</p>
+              {entry.workingDraft.evidenceValid === false && <p>工作稿的引文无法核对，请先修订来源。</p>}
               {entry.workingDraft.tags.length > 0 && <p>标签 {entry.workingDraft.tags.join('、')}</p>}
               {entry.workingDraft.links.length > 0 && <p>链接 {entry.workingDraft.links.join('、')}</p>}
               {entry.workingDraft.counterTo && <p>异议关联 {entry.workingDraft.counterTo}</p>}
@@ -385,7 +437,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
             {entry.correctedBy === 'unknown' ? ' · 文件修改来源未确认' : ''}
             {entry.correctedBy === 'agent'
               ? entry.auditStatus === 'pending'
-                ? ' · 模型即时纠错，待审计'
+                ? ' · 模型修改待确认'
                 : entry.auditStatus === 'confirmed'
                   ? ' · 模型纠错，已确认'
                   : ' · 模型纠错已回滚'
@@ -408,8 +460,9 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               </div>
             </>
           ) : (
-            <p><small>该笔记没有结构化来源引文；可直接在 memory/ 对应 Markdown 中补充 source。</small></p>
+            <p><small>该笔记没有结构化来源引文。{!entry.hostStored && '可在 memory/ 对应 Markdown 中补充 source。'}</small></p>
           )}
+          {sourceError && <p role="alert">{sourceError}</p>}
           {source && (
             <aside>
               <p>
@@ -462,7 +515,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   {entry.provisionalState === 'active' ? '暂停召回' : entry.provisionalState === 'unavailable' ? '核对来源并恢复' : '恢复召回'}</button>}
             </div>
           )}
-          {entry.approvalOrigin === 'verified-trial' && <p><small>来自其他会话的独立核验已确认这条经验</small></p>}
+          {entry.approvalOrigin === 'verified-trial' && <p><small>独立会话核对过文件原文，文件变更后需复查</small></p>}
           {entry.supersededBy && <p>已由 <button onClick={() => S(entry.supersededBy!)}>后续规则</button> 替换</p>}
           {entry.supersedesIds?.length ? <p>已替换的规则 {entry.supersedesIds.map(id =>
             <button key={id} onClick={() => S(id)}>{id.slice(0, 10)}</button>)}{' '}
@@ -475,8 +528,9 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               file.state === 'read' ? file.sha256.slice(0, 12) : file.state === 'missing' ? '文件缺失' : '超出预算或无法读取'
             }</li>)}</ul>
           </details>}
-          {entry.usage && (entry.usage.recallCount > 0 || !!entry.usage.citationCount) && <small>
-            本条被检索或阅读的运行数 {entry.usage.recallCount}，其中明确读取 {entry.usage.readCount}，答案引用 {entry.usage.citationCount ?? 0}。
+          {entry.usage && (entry.usage.recallCount > 0 || !!entry.usage.deliveryCount || !!entry.usage.citationCount) && <small>
+            按运行计数，工具命中 {entry.usage.recallCount} 次，进入模型请求 {entry.usage.deliveryCount == null ? '未记录' : entry.usage.deliveryCount + ' 次'}，
+            完整回读 {entry.usage.readCount} 次，答案引用 {entry.usage.citationCount ?? 0} 次。
           </small>}
           {entry.reason && <p>审阅记录：{entry.reason}</p>}
           <MemoryReviewEvidence
@@ -535,8 +589,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                     审计/回滚说明
                     <input maxLength={400} value={auditReason} onChange={(e) => A(e.target.value)} />
                   </label>
-                  <button disabled={busy} onClick={() => audit('confirm')}>
-                    确认该纠正
+                  <button disabled={busy || entry.workingDraft.evidenceValid === false} onClick={() => audit('confirm')}>
+                    确认并启用工作稿
                   </button>{' '}
                   <button disabled={busy || !entry.restorable} onClick={() => audit('revert')}>
                     回滚到纠错前版本
@@ -545,7 +599,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               )}
               {entry.missing && entry.restorable && (
                 <div>
-                  <p>该 Markdown 文件已从 memory/ 目录删除；仍保留人工批准基线，可恢复到原路径。</p>
+                  <p>该 Markdown 文件已删除。仍保留人工批准基线，可恢复到原路径。</p>
                   <button disabled={busy} onClick={() => audit('revert')}>
                     从批准基线恢复文件
                   </button>
@@ -553,7 +607,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               )}
               <div>
                 <button disabled={busy || !entry.workingDraft} onClick={toggleLock}>
-                  {entry.locked ? '解除人工锁定（允许模型纠正）' : '人工锁定（模型只能异议）'}
+                  {entry.locked ? '解除人工锁定（允许修改工作稿）' : '人工锁定（模型只能异议）'}
                 </button>
               </div>
               <label>
@@ -569,12 +623,13 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   <summary>选择批准后要替换的旧规则</summary>
                   {entry.needsReplacementChoice && !entry.replacementOptions?.some(n => n.suggested) && <p>建议替换的旧规则已失效，请重新核对当前规则。</p>}
                   {(entry.replacementOptions ?? []).map(n => <label key={n.id}>
-                    <input type="checkbox" checked={replaceIds.includes(n.id)} disabled={n.locked}
+                    <input type="checkbox" checked={replaceIds.includes(n.id)} disabled={n.locked || n.pending}
                       onChange={e => {
                         setIndependent(false);
                         setReplaceIds(ids => e.target.checked ? [...ids, n.id] : ids.filter(id => id !== n.id));
                       }}/>
                     {n.title} · 修订 {n.revision}{n.suggested ? ' · 可能相关' : ''}{n.locked ? ' · 已锁定' : ''}
+                    {n.pending ? ' · 请先处理待确认工作稿' : ''}
                     <small>{n.text}</small>
                   </label>)}
                   <label><input type="checkbox" checked={independent} onChange={e => {
@@ -588,6 +643,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   disabled={
                     busy ||
                     !entry.workingDraft ||
+                    (status === 'approved' && entry.workingDraft.evidenceValid === false) ||
                     (status === 'approved' && entry.needsReplacementChoice &&
                       !replaceIds.length && !independent) ||
                     !replacement.trim() ||
@@ -678,8 +734,15 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                     {c.observation?.kind === 'user-correction' && <small>后续更正消息 {c.observation.source.ref}</small>}
                     {c.observation?.kind === 'code-drift' && <small>当前源码 <code>{c.observation.current.path}</code></small>}
                     <blockquote>来源逐字引文：{c.evidenceQuote}</blockquote>
-                    <p>建议正文：</p>
-                    <pre style={{ whiteSpace: 'pre-wrap' }}>{c.proposedText}</pre>
+                    {c.patch ? <>
+                      <p>仅修改以下片段</p>
+                      <pre style={{ whiteSpace: 'pre-wrap' }}><del>{c.patch.before}</del></pre>
+                      <pre style={{ whiteSpace: 'pre-wrap' }}><ins>{c.patch.after}</ins></pre>
+                      <details>
+                        <summary>查看修改后的完整正文</summary>
+                        <pre style={{ whiteSpace: 'pre-wrap' }}>{c.proposedText}</pre>
+                      </details>
+                    </> : <pre style={{ whiteSpace: 'pre-wrap' }}>{c.proposedText}</pre>}
                     <small>理由：{c.reason}</small>
                     <div>
                       <button disabled={busy} onClick={() => void decideCandidate(c.id, 'approved')}>

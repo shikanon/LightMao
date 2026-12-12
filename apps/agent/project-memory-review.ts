@@ -51,7 +51,8 @@ type ReviewRecord = {
   observedVersion?: string;
   observations?: MemoryReviewObservation[];
   codeBaseline?: { noteSha256: string; files: CodeVersion[] };
-  attempt?: { fingerprint: string; at: number; leaseUntil: number };
+  attempt?: { fingerprint: string; at: number; leaseUntil: number; failed?: boolean };
+  progress?: { fingerprint: string; next: number; proposals: number };
   checked?: { fingerprint: string; proposals: number };
 };
 
@@ -93,19 +94,34 @@ export function reviewStatus(store: Store, note: ReviewNote, fingerprint: string
   const rec = records(store, note);
   return {
     checked: rec.checked?.fingerprint === fingerprint ? rec.checked : undefined,
+    windowStart: rec.progress?.fingerprint === fingerprint ? rec.progress.next : 0,
+    retry: rec.attempt?.fingerprint === fingerprint && !!rec.attempt.failed,
     busy: (rec.attempt?.leaseUntil ?? 0) > now,
     lastAttemptAt: rec.attempt?.at ?? 0,
   };
 }
 
-export function claimMemoryReview(store: Store, note: ReviewNote, fingerprint: string) {
+/** The scheduler needs only cached observations and incomplete windows.
+ * No file reads, checkpoint decoding or conversation scans happen here. */
+export function pendingReviewHints(store: Store, owner: string, projectId: string) {
+  const rows = store.db.prepare(
+    `SELECT data FROM records WHERE kind=? AND owner=? AND json_extract(data,'$.projectId')=?
+       AND (json_array_length(data,'$.observations')>0 OR json_extract(data,'$.progress.next')>0)`,
+  ).all(REVIEW_KIND, owner, projectId);
+  return new Map(rows.map(row => {
+    const hint: ReviewRecord = JSON.parse(String(row.data));
+    return [hint.noteId, hint];
+  }));
+}
+
+export function claimMemoryReview(store: Store, note: ReviewNote, fingerprint: string, windowStart = 0) {
   // This check and put are synchronous in a single transaction. A concurrent
   // UI request, idle review, or second service must not submit the same work.
   const now = Date.now();
   store.db.exec('BEGIN IMMEDIATE');
   try {
-    const { checked, busy } = reviewStatus(store, note, fingerprint, now);
-    if (checked || busy) {
+    const status = reviewStatus(store, note, fingerprint, now);
+    if (status.checked || status.busy || status.windowStart !== windowStart) {
       store.db.exec('COMMIT');
       return undefined;
     }
@@ -124,15 +140,21 @@ export function finishMemoryReview(
   note: ReviewNote,
   attempt: NonNullable<ReviewRecord['attempt']>,
   proposals?: number,
+  next?: number,
 ) {
   const rec = records(store, note);
   if (rec.attempt?.at !== attempt.at || rec.attempt.fingerprint !== attempt.fingerprint) return;
+  // A failed page remains retryable. Only the final successful window marks
+  // this version checked. Other revisions or new observations start at zero.
+  if (proposals !== undefined) {
+    const { fingerprint } = attempt;
+    const total = proposals + (rec.progress?.fingerprint === fingerprint ? rec.progress.proposals : 0);
+    rec.progress = next === undefined ? undefined : { fingerprint, next, proposals: total };
+    rec.checked = next === undefined ? { fingerprint, proposals: total } : undefined;
+  }
   store.put(REVIEW_KIND, note.owner, {
     ...rec,
-    attempt: { ...attempt, leaseUntil: 0 },
-    ...(proposals !== undefined
-      ? { checked: { fingerprint: attempt.fingerprint, proposals } }
-      : {}),
+    attempt: { ...attempt, leaseUntil: 0, failed: proposals === undefined },
   });
 }
 

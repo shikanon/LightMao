@@ -12,9 +12,15 @@ export function expertTeamHistory(runs: Run[], visibleRuns: ReadonlySet<string>)
     if (message.role === 'system') {
       const sections = message.sections;
       if (!sections) return [];
-      const { sampleConversation, interruptedRun, runOutcome } = sections;
-      return sampleConversation || interruptedRun || runOutcome
-        ? [{ ...message, sections: { sampleConversation, interruptedRun, runOutcome } }]
+      // Missing sections must stay absent. The SDK treats an explicit undefined
+      // as a section update and tries to render it as text at preflight.
+      const visibleSections: Record<string, string> = {};
+      for (const key of ['sampleConversation', 'interruptedRun', 'runOutcome']) {
+        const value = sections[key];
+        if (typeof value === 'string' && value) visibleSections[key] = value;
+      }
+      return Object.keys(visibleSections).length
+        ? [{ role: 'system', content: '', timestamp: message.timestamp, sections: visibleSections }]
         : [];
     }
     if (message.role === 'assistant' && message.provider === 'lightmao-context') return [];

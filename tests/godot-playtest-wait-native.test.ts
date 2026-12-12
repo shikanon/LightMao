@@ -141,6 +141,7 @@ test('real Godot WAIT traverses an actionless timed transition without another k
     assert.equal(job.status, 'passed', job.error);
     assert.equal(job.completionReason, 'stop-when');
     assert.equal(job.inputActions, 2);
+    assert.equal(new Set(job.inputProfile?.actions).size, 2, 'WAIT and elapsed frames do not count as new inputs');
     assert.equal(job.lastObservedState?.driver_inputs, 2);
     assert.equal(job.lastObservedState?.driver_waits, 3);
     assert.equal(job.lastObservedState?.driver_steps, 5);

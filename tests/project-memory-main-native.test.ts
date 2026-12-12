@@ -53,7 +53,7 @@ test(
         if (ref && quote) {
           submitted.push({ ref, quote });
           tool = { name: 'propose_project_memory', id: 'propose-ssr-once', args: {
-            title: 'SSR 水合错位', category: 'pitfalls', claim: quote, aliases,
+            title: 'SSR 水合错位', category: 'pitfalls', claim: quote, aliases, codePaths: ['ssr-notes.txt'],
             source: { kind: 'tool', ref, quote },
           } };
         }
@@ -160,6 +160,9 @@ test(
     });
     await turn('请记住：打包脚本 = npm run lm-build-v1');
     const before = await turn('请检查这个项目该怎样打包。', '打包 排查');
+    const lookup = local.store.get<{delivered: string[]; recalled: string[]}>('project-memory-usage', latestRun!.id, login.user.id);
+    assert.equal(lookup?.recalled.length, 1);
+    assert.deepEqual(lookup?.delivered, lookup?.recalled);
     assert.match(before[0], /WIRE_PERSONAL_DEFAULT/);
     assert.match(before[0], /dataOnly/);
     assert.doesNotMatch(before[0], /WIRE_PERSONAL_DEFAULT <\/reference_data>/);
@@ -176,8 +179,9 @@ test(
     assert.doesNotMatch(after.at(-1)!, /lm-build-v1/);
     const citation = latestRun?.text?.match(/lm-build-v2.*?\[memory:([^\]]+)\]/u);
     assert(citation, latestRun?.text);
-    const usage = local.store.get<{cited: string[]}>('project-memory-usage', latestRun!.id, login.user.id);
+    const usage = local.store.get<{cited: string[]; delivered: string[]}>('project-memory-usage', latestRun!.id, login.user.id);
     assert.deepEqual(usage?.cited, [citation[1]]);
+    assert.deepEqual(usage?.delivered, [citation[1]]);
     await writeFile(join(project.root, 'ssr-notes.txt'), rule + '\n');
     const sourceRun = await turn(sourcePrompt);
     assert.equal(sourceRun.length, 3, 'one source read, one proposal, then the final response');

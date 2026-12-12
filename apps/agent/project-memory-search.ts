@@ -13,17 +13,20 @@ export const PROJECT_MEMORY_RECALL_LIMIT = 8;
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().trim();
 const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 
-function containsWholeTerm(text: string, term: string): boolean {
-  if (!/^[a-z0-9_./:-]+$/u.test(term)) return text.includes(term);
+function wholeTermIndex(text: string, term: string): number {
+  if (!/^[a-z0-9_./:-]+$/u.test(term)) return text.indexOf(term);
   let index = text.indexOf(term);
   while (index >= 0) {
     const before = text[index - 1] ?? '';
     const after = text[index + term.length] ?? '';
-    if (!/[a-z0-9_./:-]/u.test(before) && !/[a-z0-9_./:-]/u.test(after)) return true;
+    if (!/[a-z0-9_./:-]/u.test(before) && !/[a-z0-9_./:-]/u.test(after)) return index;
     index = text.indexOf(term, index + term.length);
   }
-  return false;
+  return -1;
 }
+
+const containsWholeTerm = (text: string, term: string) => wholeTermIndex(text, term) >= 0;
+const isIdentifier = (term: string) => /(?:[a-z_]+[0-9]{2,}|[a-z0-9_]+[./:][a-z0-9_]+)/u.test(term);
 
 function noteFields(note: ProjectMemorySearchNote) {
   return {
@@ -50,7 +53,8 @@ function queryTerms(phrase: string): string[] {
     }
   }
   if (!terms.size && phrase) terms.add(phrase);
-  return [...terms].filter(term => !stopWords.has(term)).slice(0, 64);
+  return [...terms].filter(term => !stopWords.has(term))
+    .sort((a, b) => Number(isIdentifier(b)) - Number(isIdentifier(a))).slice(0, 64);
 }
 
 function termScore(fields: ReturnType<typeof noteFields>, term: string): number {
@@ -85,8 +89,10 @@ function scoreNotes<T extends ProjectMemorySearchNote>(notes: T[], query: string
   return rows.map(({ note, phraseScore, titleHit, aliasHit, scores }) => {
     const matched = scores.filter(value => value > 0).length;
     const specific = terms.some((term, i) => scores[i] && !genericTerms.has(term));
+    // An exact requested version/path/error is stronger than a title sharing generic words.
+    const identifier = terms.some((term, i) => scores[i] && isIdentifier(term));
     const score = phrase && (specific || phraseScore || titleHit || aliasHit) ?
-      phraseScore * 2 + (titleHit ? 24 : 0) + (aliasHit ? 8 : 0) +
+      (identifier ? 160 : 0) + phraseScore * 2 + (titleHit ? 24 : 0) + (aliasHit ? 8 : 0) +
       scores.reduce((sum, value, i) => sum + value * weights[i], 0) + matched : 0;
     return { note, score: downranked?.has(note.id) ? score * 0.2 : score };
   }).sort((a, b) => b.score - a.score || recentFirst(a.note, b.note));
@@ -123,4 +129,18 @@ export function projectMemoryStartup<T extends ProjectMemorySearchNote>(notes: T
 
 export function projectMemoryStartupOrder<T extends ProjectMemorySearchNote>(notes: T[], intent: string): T[] {
   return projectMemoryStartup(notes, intent).ordered;
+}
+
+/** Return an original-text window near the most specific literal hit. */
+export function memoryMatchWindow(body: string, query: string, limit: number) {
+  const terms = queryTerms(normalize(query)).sort((a, b) =>
+    Number(isIdentifier(b)) - Number(isIdentifier(a)) || b.length - a.length);
+  const lower = body.toLowerCase();
+  const hits = terms.map(term => wholeTermIndex(lower, term)).filter(index => index >= 0);
+  const start = Math.max(0, (hits[0] ?? 0) - Math.floor(limit / 3));
+  const from = start && /[\uDC00-\uDFFF]/u.test(body[start]) ? start - 1 : start;
+  let end = Math.min(body.length, from + limit);
+  if (end < body.length && /[\uD800-\uDBFF]/u.test(body[end - 1])) end--;
+  return { text: body.slice(from, end), partial: from > 0 || end < body.length,
+    ...(terms.length && hits.length < terms.length ? { partialMatch: true } : {}) };
 }

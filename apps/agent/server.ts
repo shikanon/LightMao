@@ -160,7 +160,7 @@ import {
 import { readCurrentGodotMotionEntry } from './game-godot-motion-assembly.ts';
 import { readGoalAssetReviews } from './goal-asset-reviews.ts';
 import { observeGameAssetFidelity } from './game-asset-fidelity.ts';
-import { goalDigest } from './long-horizon.ts';
+import { goalDigest, normalizedFailure } from './long-horizon.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
@@ -332,7 +332,9 @@ import {
 } from './generation-prompt-review-inbox.ts';
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
 import { capabilityLoader } from './capability-loader.ts';
-import { capabilityIntent } from './capability-context.ts';
+import { memoryStrategy } from './project-memory-policy.ts';
+import { MemoryDelivery } from './project-memory-delivery.ts';
+import { capabilityIntent, projectMemoryIntent } from './capability-context.ts';
 import { gameReferenceRequired, initialGoalReviewInterval } from './game-reference-policy.ts';
 import {
   gameContractBlocksWholeTool,
@@ -529,26 +531,16 @@ export async function createLocalAgent(options: AgentOptions) {
       (error) => app.log.warn(error, '项目记忆候选可在后台重试'),
     );
     const settleProjectMemory = async (owner: string, projectId: string, finishedRunId?: string) => {
+      const project = await projects.requireAccess(projectId, owner, true).catch(() => undefined);
+      if (!project) return;
       await memoryIntake.drain(owner, projectId);
-      const project = projects.get(projectId, owner);
-      if (project.access === 'write' && ![...running.values()].some(control =>
+      await projects.requireAccess(projectId, owner, true, project.root);
+      const memory = new ProjectMemoryFiles(store, project.root);
+      if (![...running.values()].some(control =>
         control.run.projectId === projectId && control.run.id !== finishedRunId)) {
-        await new ProjectMemoryTrials(store, new ProjectMemoryFiles(store, project.root)).publishPending(owner, projectId);
+        await new ProjectMemoryTrials(store, memory).publishPending(owner, projectId);
       }
-      await reconcileProjectMemory(owner, projectId);
-    };
-    const reconcileProjectMemory = (owner: string, projectId: string) => {
-      try {
-        const project = projects.get(projectId, owner);
-        return new ProjectMemoryFiles(store, project.root)
-          .sync(owner, projectId)
-          .catch(() => {
-            // File reconciliation is best-effort in background hooks; the next
-            // session/index build reconciles again.
-          });
-      } catch {
-        return Promise.resolve();
-      }
+      await memory.sync(owner, projectId);
     };
     const collaboration = new CollaborationService({
       store,
@@ -709,15 +701,14 @@ export async function createLocalAgent(options: AgentOptions) {
       report: (run, owner, type, data) => {
         if (type === 'subagent.finished' && data && typeof data === 'object' && 'id' in data) {
           const task = store.get<SubAgentTask>('subagent-task', String(data.id), owner);
-          if (task) try {
-            memoryIntake.captureChild(owner, task);
-            // A child can finish while Main is verifying a frozen worktree.
-            // Keep the receipt durable and publish it at settlement or idle.
-            if (![...running.values()].some((control) => control.run.projectId === task.projectId))
-              void settleProjectMemory(owner, task.projectId).catch((error) => app.log.warn(error));
-          } catch (error) {
-            app.log.warn(error, '子任务记忆候选尚未写入');
-          }
+          if (task) void projects.requireAccess(task.projectId, owner, true)
+            .then(() => {
+              memoryIntake.captureChild(owner, task);
+              // A child can finish while Main is verifying a frozen worktree.
+              // Keep the receipt durable and publish it at settlement or idle.
+              if (![...running.values()].some((control) => control.run.projectId === task.projectId))
+                return settleProjectMemory(owner, task.projectId);
+            }).catch((error) => app.log.warn(error, '子任务记忆候选尚未写入'));
         }
         emit(
           run,
@@ -3329,6 +3320,10 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const mainMemory = new ProjectMemoryFiles(store, project.root);
           const memoryTrials = new ProjectMemoryTrials(store, mainMemory);
+          const memoryDelivery = new MemoryDelivery((ids, access, phase) => {
+            try { memoryIntake.recordRecall(userId, project.id, run.id, ids, access, phase); }
+            catch (error) { app.log.warn(error); }
+          });
           if (goal) {
             goalObserver = new GoalObserver({
               owner: userId,
@@ -3626,16 +3621,18 @@ export async function createLocalAgent(options: AgentOptions) {
             if (!goalObserver || observedTools.has(callId)) return;
             observedTools.add(callId);
             let value: any = {};
+            let failureDetailSha256: string | undefined;
             try {
               const content =
                 (result as { content?: { type: string; text?: string }[] })?.content || [];
-              value = JSON.parse(
-                content
-                  .filter((c) => c.type === 'text')
-                  .map((c) => c.text || '')
-                  .join('\n'),
-              );
-              value = value.job || value;
+              const raw = content.filter(c => c.type === 'text').map(c => c.text || '').join('\n');
+              if (isError && raw) failureDetailSha256 = goalDigest(normalizedFailure(raw));
+              const parsed = JSON.parse(raw);
+              value = parsed?.job || parsed || {};
+              if (isError && (value.error || value.reason || value.code || value.message)) {
+                const cause = [value.code, value.error, value.reason, value.message];
+                failureDetailSha256 = goalDigest(normalizedFailure(JSON.stringify(cause)));
+              }
             } catch {
               /* Non-JSON errors remain in their original archived tool result. */
             }
@@ -3643,7 +3640,7 @@ export async function createLocalAgent(options: AgentOptions) {
             const verified: import('../../packages/shared/long-horizon.ts').GoalVerifiedObservation[] =
               [];
             const observation: import('../../packages/shared/long-horizon.ts').GoalToolObservation =
-              {};
+              { failureDetailSha256 };
             const details = (result as { details?: Record<string, any> })?.details;
             const ruleGoal = workflows.goal(userId, s.id);
             if (!isError && ruleGoal?.contractHash && displayedSummary !== undefined)
@@ -3871,7 +3868,8 @@ export async function createLocalAgent(options: AgentOptions) {
               if (event) emit(run.id, userId, event.type, event.data);
             },
             onDispute: (dispute) => {
-              memoryIntake.captureDispute(userId, project.id, s.id, dispute);
+              if (project.access === 'write' && workMode !== 'plan')
+                memoryIntake.captureDispute(userId, project.id, s.id, dispute);
             },
           });
           const archiveInstruction =
@@ -4602,7 +4600,7 @@ export async function createLocalAgent(options: AgentOptions) {
             toolArchive.archiveSearcher(scope, contextRunIds),
             ...(workMode!=='plan' && project.access==='write' ? [history.disputeTool()] : []),
             ...mainMemory.tools(userId, project.id, s.id,
-              (ids, access) => memoryIntake.recordRecall(userId, project.id, run.id, ids, access)),
+              (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId)),
             ...(workMode !== 'plan' && project.access === 'write'
               ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds,
                 request => memoryTrials.manage(userId, project.id, s.id, run.id, request))]
@@ -4614,7 +4612,9 @@ export async function createLocalAgent(options: AgentOptions) {
               service: collaboration,
               ground: groundTruth,
               changes: subagentChanges,
-              selectLesson: (id, checkpoint) => memoryTrials.select(userId, project.id, s.id, id, checkpoint),
+              selectLesson: project.access === 'write' && workMode !== 'plan'
+                ? (id, checkpoint) => memoryTrials.select(userId, project.id, s.id, id, checkpoint)
+                : undefined,
               owner: userId,
               project: project.id,
               session: s.id,
@@ -6440,7 +6440,9 @@ export async function createLocalAgent(options: AgentOptions) {
                     verification: verified,
                     recentMain,
                     committedMemory: memory,
-                    reviewedItems: items=>history.reviewedItems(items as Parameters<typeof history.reviewedItems>[0]),
+                    reviewedItems: items => history.recoveryItems(
+                      memory!.id, items as Parameters<typeof history.recoveryItems>[1],
+                    ),
                     runtimeDirective: workflows.nextDirective(userId, s.id),
                     workingSet: recoveryWorkingSet,
                     normalizeCurrent: normalizeMainContext,
@@ -6593,6 +6595,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     skills.filter((s) => input.skillIds?.includes(s.id)).map((skill) => skill.id),
                   )
                 : arkStream(agentToken, {
+                    onFinalRequest: payload => memoryDelivery.observe(payload),
                     outputLimitScope: () => {
                       if (progressReport || run.workMode !== 'goal') return;
                       const current = goal && workflows.goal(userId, s.id);
@@ -7311,6 +7314,10 @@ export async function createLocalAgent(options: AgentOptions) {
                   ['read_file', 'run_browser_playtest', 'run_godot_playtest'].includes(toolCall.name)) {
                 try { memoryTrials.observeRecalled(userId, project.id, s.id, run.id, detail.id); }
                 catch (error) { app.log.warn(error, '记忆复验未记录'); }
+                if (!isError && toolCall.name !== 'read_file') {
+                  try { memoryIntake.captureMainRepair(userId, project.id, s.id, run.id, detail.id); }
+                  catch (error) { app.log.warn(error, '试玩复验记录未保存'); }
+                }
               }
               if (
                 toolCall.name === 'record_subagent_disposition' &&
@@ -8526,9 +8533,23 @@ export async function createLocalAgent(options: AgentOptions) {
           if (project.access === 'write' && workMode !== 'plan')
             await memoryIntake.drainThrough(userId, project.id, declarationId).catch((error) => app.log.warn(error));
           const declarationStatus = await memoryIntake.declarationNotice(userId, project.id, declarationId).catch(() => '');
-          const projectMemoryIndex = await mainMemory.index(userId, project.id, input.prompt,
-            ids => memoryIntake.recordRecall(userId, project.id, run.id, ids, 'shown'))
-            .catch(() => '');
+          let shown: string[] = [];
+          const intent = projectMemoryIntent({ prompt: input.prompt, goal, plan: workflows.view(userId, s.id).plan });
+          const strategy = memoryStrategy(project.id, requestModelConfig.modelId);
+          const startupIntent = strategy === 'current' || strategy === 'shadow' ? input.prompt : intent;
+          const projectMemoryIndex = await mainMemory.index(userId, project.id, startupIntent, ids => { shown = ids; }, {
+            guided: strategy === 'guided',
+            compare: strategy === 'shadow' && intent !== input.prompt ? {
+              intent, record: (current, alternative) => {
+                try { store.put('project-memory-shadow', userId, { id: run.id, projectId: project.id, current, alternative }); }
+                catch (error) { app.log.warn(error); }
+              },
+            } : undefined,
+          }).catch(error => { app.log.warn(error); return ''; });
+          const projectReferences = memoryReferenceData(
+            projectMemoryIndex, declarationStatus, userMemoryContext(store, userId, mainMemory.effectivePreferenceKeys(userId, project.id)),
+          );
+          memoryDelivery.prepare(shown, 'shown', projectReferences.trim());
           try {
             await agent.prompt([
               {
@@ -8536,9 +8557,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 content: '',
                 sections: {
                   agentPolicy,
-                  selectedContext: (gameTeamActive ? gameEngineContext(project.engine) + '\n' : '') + context + memoryReferenceData(
-                    projectMemoryIndex, declarationStatus, userMemoryContext(store, userId, mainMemory.effectivePreferenceKeys(userId, project.id)),
-                  ),
+                  selectedContext: (gameTeamActive ? gameEngineContext(project.engine) + '\n' : '') + context + projectReferences,
                   toolContextPolicy: archiveInstruction,
                   collaborationPolicy: gameTeamActive ? collaborationInstructions({
                     objective: goal?.objective || input.prompt,
@@ -10791,6 +10810,7 @@ export async function createLocalAgent(options: AgentOptions) {
       Querystring: {
         messageId?: string;
         runId?: string;
+        beforeMessageId?: string;
         query?: string;
         offset?: string;
         limit?: string;
@@ -10801,6 +10821,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .object({
           messageId: z.string().max(128).optional(),
           runId: z.string().max(128).optional(),
+          beforeMessageId: z.string().min(1).max(128).optional(),
           query: z.string().max(200).optional(),
           offset: z.coerce.number().int().min(0).optional(),
           limit: z.coerce.number().int().min(1).max(4000).optional(),

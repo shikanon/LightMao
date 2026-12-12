@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import type { ChatMessage } from '../../packages/shared/types.ts';
+import { type ChatMessage, isHistoricalUser as trueUser } from '../../packages/shared/types.ts';
 export {
   goalSummaryVisibleLimit,
   maxGoalSummaryVisibleChars,
@@ -12,7 +12,7 @@ import {
   type ConversationCitationUnit,
 } from './conversation-citation-graph.ts';
 
-type SummarySource = Pick<ChatMessage, 'id' | 'role' | 'origin'>;
+type SummarySource = Pick<ChatMessage, 'id' | 'role' | 'origin' | 'sample'>;
 type Authority = 'user' | 'data';
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -107,7 +107,6 @@ const wireSchema = (maximum: number, maximumRefs: number) =>
     .strict();
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const textDigest = (value: string) => createHash('sha256').update(value).digest('hex');
-const trueUser = (source: SummarySource) => source.role === 'user' && !source.origin;
 const sourceAuthority = (source: SummarySource): Authority => (trueUser(source) ? 'user' : 'data');
 function invalid(
   message: string,

@@ -108,6 +108,24 @@ test('a known preview resource wait creates no fake runtime error or progress, w
     assert.equal(failed.completion, undefined);
   }));
 
+test('generic errors distinguish tool, target and underlying cause, with a retry ledger independent of limits', () =>
+  fixture(async ({ observer, workflows }) => {
+    const fail = async (name: string, path: string, cause: string, offset: number) => {
+      await observer.after(name, { path, offset }, false, '工具执行失败', [], false,
+        sha('envelope-' + offset), undefined, { failureDetailSha256: sha(cause) });
+      return workflows.goal(owner, session)!.runtime!;
+    };
+    const initial = await fail('read_file', 'a', 'denied', 1);
+    assert.equal((await fail('read_file', 'b', 'denied', 2)).repeatedFailure, 1);
+    assert.equal((await fail('read_file', 'a', 'missing', 3)).repeatedFailure, 1);
+    assert.equal((await fail('search_project', 'a', 'denied', 4)).repeatedFailure, 1);
+    const retry = await fail('read_file', 'a', 'denied', 5);
+    assert.equal(retry.failureSignature, initial.failureSignature);
+    assert.equal(retry.repeatedFailure, 2);
+    assert.equal(retry.failureCounts?.length, 4);
+    assert.equal(retry.action, 'continue');
+  }));
+
 test('documentation writes update actual source identity without clearing playtest stagnation or failures', () =>
   fixture(async ({ observer, workflows, source, cloud }) => {
     await observer.after('run_browser_playtest', {}, true, undefined, [
@@ -723,7 +741,8 @@ for (const nextOperation of [
       // runtime regression; the following saved plan must not erase it.
       await resumed.after('update_plan', {}, false, '工具执行失败');
       const beforePlan = structuredClone(workflows.goal(owner, session)!.runtime!);
-      assert.equal(beforePlan.repeatedFailure, preserved.repeatedFailure + 1);
+      assert.equal(beforePlan.repeatedFailure, 1, 'a failed plan is not a playtest failure');
+      assert(beforePlan.failureCounts?.some(f => f.signature === preserved.failureSignature && f.count === 5));
       const args = {
         contractHash: initial.contractHash,
         steps: [
@@ -1027,7 +1046,7 @@ for (const nextOperation of [
       assert.equal((await resumed.before('run_browser_playtest', retry, cloud)).allowed, true);
       const failed = await resumed.after('run_browser_playtest', retry, false, '工具执行失败');
       assert.equal(failed.goal.status, 'blocked');
-      assert.equal(failed.goal.runtime?.repeatedFailure, beforePlan.repeatedFailure + 1);
+      assert.equal(failed.goal.runtime?.repeatedFailure, preserved.repeatedFailure + 1);
       assert(failed.goal.runtime?.findings.some((f) => f.code === 'loop_stopped'));
       assert.equal(stops.length, stopsBeforePlan + 1);
       const event = traces

@@ -5,6 +5,7 @@ import type { AgentGoal, AgentPlan, ChatMessage } from '../../packages/shared/ty
 import type { WorkflowService } from './workflows.ts';
 import type { GoalRecoveryContextVerification } from './goal-recovery-context.ts';
 import { durableGoalSection } from './request-context.ts';
+import { historySource } from './sessions.ts';
 import type { GoalWorkingSet } from './goal-working-set.ts';
 
 const digest = (value: unknown) =>
@@ -171,9 +172,7 @@ export function goalFailureReplanContext(input: {
     .map((message) => {
       const text = clip(message.text, 1400);
       return {
-        id: message.id,
-        role: message.role,
-        runId: message.runId,
+        ...historySource(message),
         text,
         originalSha256: digest(message.text),
         originalBytes: Buffer.byteLength(message.text),

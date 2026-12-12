@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import type { ChatMessage } from '../packages/shared/types.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
@@ -30,7 +30,7 @@ test('capture uses exact original ranges and ignores fenced and quoted instructi
 });
 
 test('intake retries after restart and an interrupted receipt creates no second note after approval moved it', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'lightmao-memory-intake-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-memory-intake-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'db.sqlite');
   const root = join(dir, 'project');
@@ -40,6 +40,7 @@ test('intake retries after restart and an interrupted receipt creates no second 
   const owner = 'owner-intake',
     project = 'project-intake',
     session = 'session-intake';
+  await grantMemoryProject(store, owner, project, root);
   const message: ChatMessage = {
     id: 'message-intake',
     role: 'user',
@@ -100,12 +101,13 @@ test('intake retries after restart and an interrupted receipt creates no second 
 });
 
 test('one proposal binds a unique verbatim quote to its visible source and disambiguates duplicates with UTF-16 offsets', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'lightmao-quote-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-quote-'));
   const root = join(dir, 'project');
   await mkdir(root);
   const store = new Store(join(dir, 'notes.db'));
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const owner = 'owner', project = 'project', session = 'session';
+  await grantMemoryProject(store, owner, project, root);
   const quote = '先生成共享包再编译主程序';
   const text = '🔎 检查结果：' + quote + '。';
   const m = { id: 'm', role: 'user', text };
@@ -154,4 +156,15 @@ test('one proposal binds a unique verbatim quote to its visible source and disam
   const stale = (await propose({ kind: 'message', ref: pending.id, quote })).content[0] as { text: string };
   assert.equal(JSON.parse(stale.text).state, 'unavailable');
   assert.equal(JSON.parse(stale.text).noteId, undefined);
+});
+
+test('direct version statements use their original quote and reject hypotheticals, quotations and questions', () => {
+  const text = '请记住：引擎版本用 4.2。';
+  const rule = parseProjectMemoryCorrection(text);
+  assert.equal(rule?.subject, '引擎版本');
+  assert.equal(rule?.current, '4.2');
+  assert.equal(text.slice(rule?.start, rule?.end), text);
+  for (const ambiguous of ['请记住：引擎版本用 4.2？', '请记住：引擎版本不要用 4.2', '请记住：禁止使用 4.2', '如果请记住：引擎版本用 4.2', '请记住：例如引擎版本用 4.2',
+    '请记住：引擎版本用 4.2\n照抄自文档', '“请记住：引擎版本用 4.2”', '> 请记住：引擎版本用 4.2'])
+    assert.equal(parseProjectMemoryCorrection(ambiguous), undefined);
 });

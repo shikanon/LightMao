@@ -329,9 +329,13 @@ export class GoalCoordinator {
         }))
         .sort((a, b) => `${a.path}:${a.fileSha256}`.localeCompare(`${b.path}:${b.fileSha256}`)),
       execution: [...new Set(current.runtime?.executionResults || [])].sort(),
-      verified: [...(current.runtime?.verifiedEvidence || [])].sort((a, b) =>
-        `${a.kind}:${a.ref}:${a.sha256}`.localeCompare(`${b.kind}:${b.ref}:${b.sha256}`),
-      ),
+      // A new receipt remains valid for acceptance. Only a newly verified
+      // outcome can wake Main, even after the rolling receipt window rotates.
+      ...(current.runtime?.verifiedExecutionResults?.length
+        ? { verifiedExecutions: [...current.runtime.verifiedExecutionResults].sort() } : {}),
+      verified: (current.runtime?.verifiedEvidence || [])
+        .filter(item => !item.executionKey)
+        .sort((a, b) => `${a.kind}:${a.ref}:${a.sha256}`.localeCompare(`${b.kind}:${b.ref}:${b.sha256}`)),
     };
     ticket.sourceSha256 = await this.source(
       owner,

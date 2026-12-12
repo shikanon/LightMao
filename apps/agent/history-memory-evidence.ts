@@ -33,6 +33,7 @@ type HistoryBinding = {
   projectId: string;
   sources: MemoryEvidenceSource[];
   batches: string[];
+  toolDigests?: Record<string, string | undefined>;
 };
 
 function binding(store: Store, owner: string, project: string, file: string) {
@@ -48,12 +49,34 @@ export function bindHistorySources(
   batchId: string,
 ) {
   const id = idFor(owner, project, file);
-  const initial: HistoryBinding = { id, projectId: project, sources, batches: [batchId] };
+  const toolDigests = Object.fromEntries(sources.filter(s => s.kind === 'tool').map(s =>
+    [s.ref, store.get<{sha256:string}>('tool-detail', s.ref, owner)?.sha256]));
+  const initial: HistoryBinding = { id, projectId: project, sources, batches: [batchId], toolDigests };
   store.db.prepare(`INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
     ON CONFLICT(kind,id) DO UPDATE SET data=json_insert(records.data,'$.batches[#]',?)
     WHERE records.owner=excluded.owner AND NOT EXISTS (
       SELECT 1 FROM json_each(records.data,'$.batches') WHERE value=?
     )`).run(kind, id, owner, JSON.stringify(initial), batchId, batchId);
+}
+
+// Check the *whole* supporting set at recall, even if the first source still exists.
+// Tool archives are verified in full at publication and review, never deserialized here.
+export function historyEvidencePresent(store: Store, owner: string, project: string, file?: string) {
+  if (!file?.startsWith('history-')) return true;
+  const record = binding(store, owner, project, file);
+  if (record?.projectId !== project || !record.sources.length) return false;
+  return record.sources.every(source => {
+    if (source.kind === 'message') return historySourceMatches(store, owner, project, source);
+    if (source.kind === 'child') return !!store.db.prepare(`
+      SELECT 1 FROM records t JOIN records c ON c.owner=t.owner AND c.kind='subagent-memory-checkpoint' AND c.id=?
+      WHERE t.kind='subagent-task' AND t.owner=? AND t.id=? AND json_extract(t.data,'$.projectId')=?
+      AND json_extract(t.data,'$.sessionId')=?`).get(source.ref, owner, source.taskId ?? '', project, source.sessionId);
+    const detail = store.get<{projectId:string;sessionId:string;sha256:string}>('tool-detail', source.ref, owner);
+    const digest = record.toolDigests?.[source.ref];
+    return detail?.projectId === project && detail.sessionId === source.sessionId &&
+      (!digest || digest === detail.sha256) &&
+      !!store.db.prepare("SELECT 1 FROM records WHERE kind='tool-payload' AND owner=? AND id=?").get(owner, source.ref);
+  });
 }
 
 export function historyDraftVisible(store: Store, owner: string, project: string, file?: string) {

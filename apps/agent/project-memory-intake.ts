@@ -11,7 +11,8 @@ import {
 import { ProjectMemoryFiles } from './project-memory-files.ts';
 import { parseProjectMemoryCorrection, parseProjectMemoryObservation, transientMemoryFact } from './project-memory-correction.ts';
 import { bindSubagentMemory, SubagentMemoryService } from './subagent-memory.ts';
-import { orderedChildRepair } from './project-memory-receipts.ts';
+import { memoryCodePaths } from './project-memory-review.ts';
+import { MAIN_REPAIR_KIND, lessonObservation, memoryToolReceipt, orderedChildRepair, orderedMainRepair } from './project-memory-receipts.ts';
 import { trialRequestSchema, type TrialRequest } from './project-memory-trials.ts';
 
 import { observeCitedCorrection } from './project-memory-feedback.ts';
@@ -21,6 +22,10 @@ const INTAKE_KIND = 'project-memory-intake';
 const USAGE_KIND = 'project-memory-usage';
 const CHILD_CHECK_KIND = 'project-memory-child-check';
 const BATCH = 12;
+const PAUSED_PROJECT_ERRORS = new Set([
+  'PROJECT_NOT_FOUND', 'PROJECT_ARCHIVED', 'PROJECT_AUTH_REQUIRED', 'PROJECT_READ_ONLY',
+  'PROJECT_DIRECTORY_UNAVAILABLE', 'PROJECT_DIRECTORY_CHANGED', 'PROJECT_AUTH_CHANGED',
+]);
 
 const trialParameters = { type: 'object', ...z.toJSONSchema(trialRequestSchema, { target: 'openapi-3.0' }) };
 
@@ -54,6 +59,8 @@ const proposalSchema = z
     claim: z.string().trim().min(1).max(2400),
     tags: z.array(z.string().trim().min(1).max(60)).max(8).optional(),
     aliases: z.array(z.string().trim().min(1).max(60)).max(5).optional(),
+    codePaths: z.array(z.string().min(1).max(240)).min(1).max(8)
+      .refine(paths => memoryCodePaths(paths).length === paths.length, '代码路径无效或重复').optional(),
     replacesNoteId: z.string().min(1).max(128).optional(),
     source: locatorSchema,
   })
@@ -70,8 +77,9 @@ type IntakeEvent = Proposal & {
   attempts: number;
   retryAt: string;
   noteId?: string;
+  codeVersions?: { path: string; sha256: string }[];
 };
-type Usage = { id: string; projectId: string; recalled: string[]; cited: string[]; read?: string[]; shown?: string[]; citationDay?: number; versions?: Record<string,string | null> };
+type Usage = { id: string; projectId: string; recalled: string[]; cited: string[]; delivered?: string[]; read?: string[]; shown?: string[]; citationDay?: number; versions?: Record<string,string | null>; revisions?: Record<string,number | null> };
 
 const key = (fields: unknown[]) => memoryContentSha(JSON.stringify(fields));
 const isUser = (message: ChatMessage) =>
@@ -108,6 +116,8 @@ function bindSource(store: Store, owner: string, projectId: string, request: Sou
 
 export class ProjectMemoryIntake {
   private readonly draining = new Map<string, Promise<void>>();
+  private idleProjectCursor = 0;
+  private idleChildCursor = 0;
 
   constructor(
     private readonly store: Store,
@@ -115,7 +125,7 @@ export class ProjectMemoryIntake {
     private readonly reportError?: (error: unknown) => void,
   ) {}
 
-  private record(owner: string, projectId: string, trigger: IntakeTrigger, proposal: Proposal) {
+  private record(owner: string, projectId: string, trigger: IntakeTrigger, proposal: Proposal, codeVersions?: IntakeEvent['codeVersions']) {
     const checked = proposalSchema.parse(proposal);
     const source = checked.source;
     const id = key([
@@ -126,6 +136,7 @@ export class ProjectMemoryIntake {
       source.taskId,
       source.ref,
       checked.claim,
+      ...(codeVersions?.length ? [codeVersions] : []),
     ]);
     const existing = this.store.get<IntakeEvent>(INTAKE_KIND, id, owner);
     const now = new Date().toISOString();
@@ -141,7 +152,7 @@ export class ProjectMemoryIntake {
           })
         : existing;
     return this.store.put<IntakeEvent>(INTAKE_KIND, owner, {
-      ...checked,
+      ...checked, codeVersions,
       id,
       projectId,
       trigger,
@@ -236,6 +247,15 @@ export class ProjectMemoryIntake {
     return result;
   }
 
+  /** Keep the diagnostic local to this run until Main supplies its hypothesis
+   * and explicitly selects a repeatable observation for a project trial. */
+  captureMainRepair(owner: string, projectId: string, sessionId: string, runId: string, checkedRef: string) {
+    const repair = orderedMainRepair(this.store, owner, projectId, sessionId, runId, checkedRef);
+    if (!repair) return;
+    this.store.put(MAIN_REPAIR_KIND, owner, { id: checkedRef, projectId, sessionId, runId, repair });
+    return repair;
+  }
+
   private captureChildCheck(owner: string, task: SubAgentTask, checkpointId: string) {
     const checkpoint = SubagentMemoryService.authenticateCheckpoint(
       this.store,
@@ -260,7 +280,8 @@ export class ProjectMemoryIntake {
       executionMode: 'sequential',
       description:
         '普通提议需要 title、category、claim 和 source。提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
-        (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验；select 用 taskId 和 checkpointId 选择已验收的经验；verify 用 trialId 和当前运行的 receiptRef 核验。' : ''),
+        (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验，select 用 taskId 和 checkpointId 选择已验收的经验，verify 用 trialId 和当前运行的 receiptRef 核验。' +
+          'inspect-repair 查看本次运行内失败后重新通过的试玩。仅 retested 可用 select-repair 提交 failedRef、hypothesis、repairLesson（evidenceRef 为 checkedRef）。复验不证明因果关系。' : ''),
       parameters: {
         type: 'object',
         properties: {
@@ -274,6 +295,8 @@ export class ProjectMemoryIntake {
           tags: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 60 } },
           aliases: { type: 'array', description: '优先给出 3～5 个用户可能用来提问的症状词、同义说法或中英文术语。明确相关才添加。', maxItems: 5,
             items: { type: 'string', maxLength: 60 } },
+          codePaths: { type: 'array', maxItems: 8, minItems: 1, items: { type: 'string', maxLength: 240 },
+            description: '影响结论的项目相对路径，仅限本会话已用 read_file 核对的文件。变更后自动复查。' },
           replacesNoteId: { type: 'string', description: '建议审阅人核对并替换的旧项目规则 ID', maxLength: 128 },
           source: {
             type: 'object',
@@ -307,7 +330,7 @@ export class ProjectMemoryIntake {
           const result = await manageTrial(trial);
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
         }
-        const { title, category, claim, source, tags, aliases, replacesNoteId } = proposalSchema
+        const { title, category, claim, source, tags, aliases, replacesNoteId, codePaths } = proposalSchema
           .extend({
             source: z
               .object({
@@ -334,12 +357,13 @@ export class ProjectMemoryIntake {
         if (!bound)
           throw new Error('原始证据在当前会话中不可用，或给出的范围、引文与原文不匹配。');
         const locator = { kind: source.kind, ref: source.ref, sessionId, range: bound.range, expectedSha256: bound.sha256 };
+        const codeVersions = codePaths && this.bindCodePaths(owner, projectId, sessionId, visibleRunIds, codePaths);
         const event = this.record(owner, projectId, 'agent-proposal', {
           title,
           category,
           claim,
-          source: locator, tags, aliases, replacesNoteId,
-        });
+          source: locator, tags, aliases, replacesNoteId, codePaths,
+        }, codeVersions);
         await this.drainThrough(owner, projectId, event.id);
         const result = this.store.get<IntakeEvent>(INTAKE_KIND, event.id, owner)!;
         const state = result.noteId
@@ -364,6 +388,24 @@ export class ProjectMemoryIntake {
     };
   }
 
+  private bindCodePaths(owner: string, projectId: string, sessionId: string, runs: ReadonlySet<string>, paths: string[]) {
+    const rows = this.store.db.prepare(`SELECT id FROM records WHERE kind='tool-detail' AND owner=?
+      AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
+      AND json_extract(data,'$.name')='read_file' AND json_extract(data,'$.state')='completed'
+      ORDER BY rowid DESC LIMIT 64`).all(owner, projectId, sessionId) as {id: string}[];
+    const verified = new Map<string, string>();
+    for (const { id } of rows) {
+      const receipt = memoryToolReceipt(this.store, owner, projectId, sessionId, runs, id);
+      const path = receipt?.args.path;
+      if (!receipt || typeof path !== 'string' || !paths.includes(path) || verified.has(path) || !lessonObservation(receipt)) continue;
+      const inspection = receipt.resultDetails?.inspection as { fileSha256: string };
+      verified.set(path, inspection.fileSha256);
+      if (verified.size === paths.length) break;
+    }
+    if (verified.size !== paths.length) throw new Error('依赖路径必须来自当前会话可见的 read_file 读取回执，请重新读取。');
+    return memoryCodePaths(paths).map(path => ({ path, sha256: verified.get(path)! }));
+  }
+
   drain(owner: string, projectId: string): Promise<void> {
     const drainKey = key([owner, projectId]);
     const active = this.draining.get(drainKey);
@@ -376,34 +418,41 @@ export class ProjectMemoryIntake {
   /** Drain FIFO until this turn's declaration/proposal has been attempted.
    * A backed-off receipt remains pending for idle maintenance. */
   async drainThrough(owner: string, projectId: string, eventId?: string) {
-    await this.drain(owner, projectId);
-    if (!eventId) return;
+    if (!eventId) return this.drain(owner, projectId);
+    // A batch started before this declaration may not include it. Wait for
+    // that batch before comparing queue heads to detect a stalled drain.
+    await this.draining.get(key([owner, projectId]));
+    let previousHead: string | undefined;
     for (;;) {
       const event = this.store.get<IntakeEvent>(INTAKE_KIND, eventId, owner);
       if (event?.projectId !== projectId || event.state !== 'pending' || event.retryAt > new Date().toISOString()) return;
+      const head = this.due(owner, projectId, 1)[0]?.id;
+      if (!head || previousHead === head) return;
+      previousHead = head;
       await this.drain(owner, projectId);
     }
   }
 
-  private async drainBatch(owner: string, projectId: string) {
-    const due = this.store.db
+  private due(owner: string, projectId: string, limit: number) {
+    return this.store.db
       .prepare(
-        `SELECT data FROM records WHERE kind=? AND owner=?
+        `SELECT id,data FROM records WHERE kind=? AND owner=?
       AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.state')='pending'
       AND json_extract(data,'$.retryAt')<=? ORDER BY rowid LIMIT ?`,
       )
-      .all(INTAKE_KIND, owner, projectId, new Date().toISOString(), BATCH) as { data: string }[];
-    if (!due.length) return;
-    let memory: ProjectMemoryFiles | undefined;
-    for (const { data } of due) {
+      .all(INTAKE_KIND, owner, projectId, new Date().toISOString(), limit) as { id: string; data: string }[];
+  }
+
+  private async drainBatch(owner: string, projectId: string) {
+    for (const { data } of this.due(owner, projectId, BATCH)) {
       const event = JSON.parse(data) as IntakeEvent;
       try {
+        const memory = new ProjectMemoryFiles(this.store, await this.writableRoot(owner, projectId));
         const source = bindSource(this.store, owner, projectId, event.source);
         if (!source) {
           this.store.put(INTAKE_KIND, owner, { ...event, state: 'unavailable' });
           continue;
         }
-        memory ??= new ProjectMemoryFiles(this.store, await this.writableRoot(owner, projectId));
         if (event.trigger === 'user-correction')
           await memory.observeUserCorrection(owner, projectId, source.sessionId, source.ref);
         const noteId = await memory.createIntakeDraft(
@@ -415,7 +464,7 @@ export class ProjectMemoryIntake {
             category: event.category,
             body: event.claim,
             tags: [...new Set([...(event.tags ?? []), ...(event.aliases ?? [])])],
-            proposedReplacementId: event.replacesNoteId,
+            proposedReplacementId: event.replacesNoteId, codeVersions: event.codeVersions,
             optimistic: !transientMemoryFact(event.title, event.claim),
             source,
           },
@@ -423,6 +472,12 @@ export class ProjectMemoryIntake {
         if (event.trigger === 'user-correction') await memory.applyUserDeclaration(owner, projectId, noteId);
         this.store.put(INTAKE_KIND, owner, { ...event, state: 'written', noteId });
       } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code && PAUSED_PROJECT_ERRORS.has(code)) return;
+        if (code === 'MEMORY_CODE_CHANGED') {
+          this.store.put(INTAKE_KIND, owner, { ...event, state: 'unavailable' });
+          continue;
+        }
         this.reportError?.(error);
         const attempts = event.attempts + 1;
         const retryAt = new Date(
@@ -438,17 +493,19 @@ export class ProjectMemoryIntake {
     // completion callback could enqueue the candidate.
     const children = this.store.db
       .prepare(
-        `SELECT t.owner,t.data FROM records t
+        `SELECT t.rowid,t.owner,t.data FROM records t
       WHERE t.kind='subagent-task'
         AND json_extract(t.data,'$.status') IN ('reported','verified','merged')
         AND json_extract(t.data,'$.memory.checkpointId') IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM records c WHERE c.kind=? AND c.owner=t.owner
           AND c.id=t.id || ':' || json_extract(t.data,'$.memory.checkpointId'))
-      ORDER BY t.rowid LIMIT ?`,
+      ORDER BY (t.rowid<=?),t.rowid LIMIT ?`,
       )
-      .all(CHILD_CHECK_KIND, BATCH) as { owner: string; data: string }[];
-    for (const { owner, data } of children) {
+      .all(CHILD_CHECK_KIND, this.idleChildCursor, BATCH) as { rowid: number; owner: string; data: string }[];
+    for (const { rowid, owner, data } of children) {
+      this.idleChildCursor = rowid;
       const task = JSON.parse(data) as SubAgentTask;
+      if (!await this.writableRoot(owner, task.projectId).catch(() => undefined)) continue;
       try {
         this.captureChild(owner, task);
       } catch (error) {
@@ -464,21 +521,29 @@ export class ProjectMemoryIntake {
         this.reportError?.(error);
       }
     }
+    // Rotate the bounded idle window. Unavailable projects keep their pending
+    // receipts for reauthorization without displacing later writable projects.
     const projects = this.store.db
       .prepare(
-        `SELECT DISTINCT owner,json_extract(data,'$.projectId') AS projectId
+        `SELECT MIN(rowid) AS firstId,owner,json_extract(data,'$.projectId') AS projectId
       FROM records WHERE kind=? AND json_extract(data,'$.state')='pending'
-      AND json_extract(data,'$.retryAt')<=? LIMIT ?`,
+      AND json_extract(data,'$.retryAt')<=? GROUP BY owner,projectId
+      ORDER BY (MIN(rowid)<=?),MIN(rowid) LIMIT ?`,
       )
-      .all(INTAKE_KIND, new Date().toISOString(), BATCH) as { owner: string; projectId: string }[];
-    for (const { owner, projectId } of projects) await this.drain(owner, projectId);
+      .all(INTAKE_KIND, new Date().toISOString(), this.idleProjectCursor, BATCH) as {
+        firstId: number; owner: string; projectId: string;
+      }[];
+    for (const { firstId, owner, projectId } of projects) {
+      this.idleProjectCursor = firstId;
+      await this.drain(owner, projectId);
+    }
   }
 
   async close() {
     await Promise.allSettled(this.draining.values());
   }
 
-  recordRecall(owner: string, projectId: string, runId: string, noteIds: string[], access: MemoryAccess = 'search') {
+  recordRecall(owner: string, projectId: string, runId: string, noteIds: string[], access: MemoryAccess = 'search', phase?: 'prepared' | 'delivered') {
     if (!noteIds.length) return;
     this.store.db.exec('SAVEPOINT memory_usage');
     try {
@@ -488,25 +553,34 @@ export class ProjectMemoryIntake {
       if (usage.projectId === projectId) {
         const recalled = new Set(usage.recalled);
         const read = new Set(usage.read ?? []);
+        const delivered = new Set(usage.delivered ?? []);
         const shown = new Set(usage.shown ?? []);
         const versions = { ...usage.versions };
+        const revisions = { ...usage.revisions };
         const now = Date.now();
         for (const id of new Set(noteIds)) {
-          const version = this.store.get<{ projectId: string; liveSha: string }>('project-memory-file-v2', id, owner);
+          const version = this.store.get<{ projectId: string; liveSha: string; revision: number; baselineRevision?: number; status: string }>('project-memory-file-v2', id, owner);
           if (version?.projectId === projectId) {
+            const revision = version.status === 'approved' ? version.baselineRevision ?? version.revision : version.revision;
+            if (!(id in revisions)) revisions[id] = revision;
+            else if (revision !== revisions[id]) revisions[id] = null;
             if (!(id in versions)) versions[id] = version.liveSha;
             else if (version.liveSha !== versions[id]) versions[id] = null;
           }
-          if (access === 'shown') { shown.add(id); continue; }
-          const firstRecall = !recalled.has(id);
-          const firstRead = access === 'read' && !read.has(id);
-          if (!firstRecall && !firstRead) continue;
+          const firstDelivery = phase === 'delivered' && !delivered.has(id);
+          if (firstDelivery) delivered.add(id);
+          if (access === 'shown') shown.add(id);
+          const firstRecall = access !== 'shown' && !recalled.has(id);
+          const firstRead = phase !== 'prepared' && access === 'read' && !read.has(id);
+          if (!firstRecall && !firstRead && !firstDelivery) continue;
           const counts = noteUsage(this.store, owner, projectId, id);
+          if (firstDelivery) counts.deliveryCount = (counts.deliveryCount ?? 0) + 1;
           if (firstRecall) { counts.recallCount++; counts.lastRecalledAt = now; recalled.add(id); }
           if (firstRead) { recordNoteRead(counts, now); read.add(id); }
           this.store.put(NOTE_USAGE_KIND, owner, counts);
         }
-        this.store.put(USAGE_KIND, owner, { ...usage, recalled: [...recalled], read: [...read], shown: [...shown], versions });
+        this.store.put(USAGE_KIND, owner, { ...usage, recalled: [...recalled], read: [...read], shown: [...shown], versions, revisions,
+          ...(phase ? { delivered: [...delivered] } : {}) });
       }
       this.store.db.exec('RELEASE memory_usage');
     } catch (error) {
@@ -521,7 +595,7 @@ export class ProjectMemoryIntake {
       const usage = this.store.get<Usage>(USAGE_KIND, runId, owner);
       if (usage?.projectId === projectId) {
         const mentioned = new Set([...answer.matchAll(/\[memory:([a-zA-Z0-9_-]{1,128})\]/g)].map(match => match[1]));
-        const cited = [...new Set([...usage.recalled, ...(usage.shown ?? [])])].filter(id => mentioned.has(id));
+        const cited = [...new Set(usage.delivered ?? [...usage.recalled, ...(usage.shown ?? [])])].filter(id => mentioned.has(id));
         const now = Date.now();
         const day = usage.citationDay ?? Math.floor(now / 86_400_000);
         for (const id of new Set([...usage.cited, ...cited])) {
@@ -555,6 +629,9 @@ export class ProjectMemoryIntake {
     const usage = this.store.db
       .prepare(
         `SELECT coalesce(sum(json_array_length(data,'$.recalled')),0) AS recalled,
+      coalesce(sum(json_array_length(data,'$.verified')),0) AS verified,
+      coalesce(sum(json_array_length(data,'$.contradicted')),0) AS contradicted,
+      coalesce(sum(json_array_length(data,'$.delivered')),0) AS delivered,
       coalesce(sum(json_array_length(data,'$.cited')),0) AS cited,
       coalesce(sum(json_array_length(data,'$.read')),0) AS read,
       coalesce(sum(json_array_length(data,'$.shown')),0) AS shown

@@ -91,17 +91,26 @@ function scanSessions(store: Store, owner: string, projectId: string, limit: num
         `SELECT json_extract(m.value,'$.id') AS id
       FROM records r, json_each(r.data,'$.messages') m WHERE r.kind='session' AND r.owner=? AND r.id=?
       AND json_extract(m.value,'$.role') IN ('user','assistant') AND json_extract(m.value,'$.origin') IS NULL
-      AND coalesce(json_extract(m.value,'$.sample'),0)=0 ORDER BY CAST(m.key AS INTEGER) DESC LIMIT 4`,
+      AND coalesce(json_extract(m.value,'$.sample'),0)=0
+      ORDER BY CASE WHEN json_extract(m.value,'$.role')='user'
+        AND substr(trim(json_extract(m.value,'$.text')),1,2) IN ('更正','纠正','请记','以后','今后','不对')
+        THEN 0 ELSE 1 END, CAST(m.key AS INTEGER) DESC LIMIT 4`,
       )
       .all(owner, row.id) as { id: string }[];
     for (const m of messages)
       add(readSample(store, owner, projectId, { kind: 'message', sessionId: row.id, ref: m.id }));
     const tools = store.db
       .prepare(
-        `SELECT id,json_extract(data,'$.isError') AS failed FROM records
-      WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
-      AND json_extract(data,'$.state') IN ('failed','completed') AND json_extract(data,'$.payloadChars')<=128000
-      ORDER BY failed DESC,rowid DESC LIMIT 6`,
+        `WITH candidates AS (
+        SELECT id,rowid AS seq,
+          CASE WHEN json_extract(data,'$.isError') OR json_extract(data,'$.state')='failed' THEN 1 ELSE 0 END AS failed
+        FROM records
+        WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
+        AND json_extract(data,'$.state') IN ('failed','completed') AND json_extract(data,'$.payloadChars')<=128000
+        AND coalesce(json_extract(data,'$.name'),'') NOT IN
+          ('project_memory','propose_project_memory','search_archive','read_tool_result','search_tool_result','read_session_history')
+      ) SELECT id,failed FROM candidates
+      ORDER BY row_number() OVER (PARTITION BY failed ORDER BY seq DESC),failed DESC LIMIT 6`,
       )
       .all(owner, projectId, row.id) as { id: string; failed: number }[];
     for (const tool of tools)

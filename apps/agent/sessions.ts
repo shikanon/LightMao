@@ -4,6 +4,7 @@ import { persistRuntimeSession, runtimeSession } from './session-runtime.ts';
 import { Store, RECORD_CONTEXT_JSON, SESSION_CONTEXT_INDEX } from '../../packages/shared/store.ts';
 import {
   now,
+  isHistoricalUser,
   type ChatMessage,
   type Run,
   type Session,
@@ -11,12 +12,22 @@ import {
   type SessionView,
   type SessionSummary,
   type SessionHistoryPage,
+  type SessionHistorySource,
 } from '../../packages/shared/types.ts';
 
 const fail = (statusCode: number, message: string, code = 'SESSION_INVALID'): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+export function historySource(message: ChatMessage): SessionHistorySource {
+  const { id, role, runId, origin, sample } = message;
+  return {
+    id, role, runId,
+    ...(origin ? { origin } : {}),
+    ...(sample ? { sample } : {}),
+    authority: isHistoricalUser(message) ? 'user' : 'data',
+  };
+}
 const idsHash = (messages: ChatMessage[]) =>
   hash(JSON.stringify(messages.map((message) => message.id)));
 type Scope = { ownerId: string; projectId: string; sessionId: string; runId: string };
@@ -111,6 +122,7 @@ export class SessionService {
     input: {
       messageId?: string;
       runId?: string;
+      beforeMessageId?: string;
       query?: string;
       offset?: number;
       limit?: number;
@@ -120,11 +132,15 @@ export class SessionService {
     const session = this.contextSources(sessionId, owner);
     let data: unknown;
     let source: SessionHistoryPage['source'];
+    let nextBeforeMessageId: string | null | undefined;
+    let indexFound = true;
+    if (input.beforeMessageId !== undefined && (input.messageId || input.runId))
+      return fail(400, '仅历史索引支持按消息翻页。');
     if (input.messageId) {
       const message = session.messages.find((m) => m.id === input.messageId);
       if (!message) return fail(404, '历史消息不属于当前会话', 'SESSION_HISTORY_NOT_FOUND');
-      data = message!.text;
-      source = { id: message!.id, role: message!.role, at: message!.at, runId: message!.runId };
+      data = message.text;
+      source = { ...historySource(message), at: message.at };
     } else if (input.runId) {
       const point = session.messages.findLastIndex(
         (m) => m.runId === input.runId && m.role === 'assistant',
@@ -139,7 +155,10 @@ export class SessionService {
       );
       if (!checkpoint)
         return fail(409, '该历史轮次没有可验证的原始上下文', 'SESSION_CHECKPOINT_UNAVAILABLE');
-      const messages = this.load(owner, checkpoint, session.messages.slice(0, point + 1));
+      const prefix = session.messages.slice(0, point + 1);
+      const messages = this.load(owner, checkpoint, prefix);
+      const request = prefix.findLast(m => m.runId === input.runId && m.role === 'user');
+      if (request) source = { ...historySource(request), at: request.at };
       data = {
         type: 'historical_checkpoint',
         referenceOnly: true,
@@ -148,33 +167,39 @@ export class SessionService {
         messages: projectCheckpoint ? projectCheckpoint(messages) : messages,
       };
     } else {
-      const matching = session.messages.filter(
-        (m) => !input.query || m.text.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()),
-      );
+      const query = input.query?.toLocaleLowerCase();
+      const matching = session.messages.filter((m) => !query || m.text.toLocaleLowerCase().includes(query));
+      const end = input.beforeMessageId === undefined
+        ? matching.length
+        : matching.findIndex(m => m.id === input.beforeMessageId);
+      if (end < 0) return fail(404, '历史游标不属于本会话的匹配记录。', 'SESSION_HISTORY_NOT_FOUND');
+      const page = matching.slice(Math.max(0, end - 8), end).reverse();
+      indexFound = !query || page.length > 0;
+      nextBeforeMessageId = end > page.length ? page.at(-1)!.id : null;
       data = {
         type: 'historical_index',
         referenceOnly: true,
         count: matching.length,
-        messages: matching
-          .slice(-8)
-          .reverse()
-          .map((m) => ({
-            id: m.id,
-            runId: m.runId,
-            role: m.role,
-            at: m.at,
-            preview: m.text.slice(0, 180),
-          })),
+        nextBeforeMessageId,
+        messages: page.map(m => {
+          const match = query ? m.text.toLocaleLowerCase().indexOf(query) : 0;
+          const previewOffset = Math.max(0, match - 60);
+          return {
+            ...historySource(m), at: m.at, previewOffset,
+            preview: m.text.slice(previewOffset, previewOffset + 180),
+          };
+        }),
       };
     }
-    const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2),
-      limit = Math.max(1, Math.min(4000, input.limit ?? 2000));
+    const index = nextBeforeMessageId !== undefined;
+    const text = typeof data === 'string' ? data : JSON.stringify(data, null, index ? 0 : 2),
+      limit = Math.max(1, Math.min(4000, input.limit ?? (index ? 4000 : 2000)));
     let offset = Math.min(text.length, Math.max(0, input.offset ?? 0)),
       found = true;
     if (input.query && (input.messageId || input.runId)) {
       const index = text.toLocaleLowerCase().indexOf(input.query.toLocaleLowerCase(), offset);
       found = index >= 0;
-      if (found) offset = Math.max(0, index - 120);
+      if (found) offset = Math.max(offset, index - Math.min(120, limit - 1));
     }
     const end = Math.min(text.length, offset + limit);
     return {
@@ -182,9 +207,10 @@ export class SessionService {
       offset,
       nextOffset: found && end < text.length ? end : null,
       totalChars: text.length,
-      found,
+      found: found && indexFound,
       sha256: hash(text),
       source,
+      ...(nextBeforeMessageId !== undefined ? { nextBeforeMessageId } : {}),
     };
   }
   summary(session: Session, query = ''): SessionSummary {

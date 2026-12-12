@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import { ZodError } from 'zod';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { projectMemoryRoutes } from '../apps/agent/project-memory-routes.ts';
 import { archiveMaintenanceRoutes } from '../apps/agent/archive-maintenance-routes.ts';
@@ -15,10 +15,11 @@ const PROJECT = 'proj-route';
 const SESSION = 'sess-route';
 
 async function setup() {
-  const dir = await mkdtemp(join(tmpdir(), 'lm-routes-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lm-routes-'));
   const db = new Store(join(dir, 'local.sqlite'));
   const root = join(dir, 'project');
   await mkdir(root, { recursive: true });
+  await grantMemoryProject(db, OWNER, PROJECT, root);
   const mem = new ProjectMemoryFiles(db, root);
   db.put('session', OWNER, {
     id: SESSION,
@@ -228,7 +229,7 @@ test('fts status endpoint reports support and counts', async () => {
 });
 
 test('archive maintenance exposes scoped cursors before and after idle catch-up', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'lm-archive-idle-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lm-archive-idle-'));
   const db = new Store(join(dir, 'local.sqlite'));
   const app = Fastify();
   const maintenance = archiveMaintenanceRoutes(app, db, () => OWNER);

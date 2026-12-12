@@ -64,8 +64,11 @@ export interface GoalExecutionObservation {
   outcome: 'passed' | 'failed' | 'interrupted';
   /** Host digest of actual method/result facts, excluding job IDs/timestamps and incidental timeout/viewport parameters. */
   signature: string;
+  /** Independent, host-observed successful assertion keys. A+B cannot renew A or B. */
+  coverage?: string[];
 }
 export interface GoalToolObservation {
+  failureDetailSha256?: string;
   inspection?: GoalFileInspection;
   execution?: GoalExecutionObservation;
   referenceObservation?: GoalReferenceObservation;
@@ -115,6 +118,8 @@ export interface GoalCheckpointInput {
     name: string;
     argsSha256: string;
     resultSha256?: string;
+    failureTargetSha256?: string;
+    failureDetailSha256?: string;
     succeeded: boolean;
     error?: string;
   };
@@ -138,10 +143,12 @@ export interface GoalRuntimeState {
   operationSignature?: string;
   repeatedOperation: number;
   failureSignature?: string;
+  /** Bounded counts by cause since the last fresh validation. */
+  failureCounts?: { signature: string; count: number }[];
   repeatedFailure: number;
   noProgressCheckpoints: number;
   validationDebt: number;
-  verifiedEvidence: GoalVerifiedObservation[];
+  verifiedEvidence: (GoalVerifiedObservation & { executionKey?: string })[];
   activeErrors: string[];
   unresolvedChildren: number;
   conflictedLeases: number;
@@ -154,12 +161,14 @@ export interface GoalRuntimeState {
   investigationProgress?: number;
   staleInvestigationCheckpoints?: number;
   executionResults?: string[];
+  verifiedExecutionResults?: string[];
   /** Engineering activity never certifies a playable milestone. Counters are
    * cumulative across source rebases; immutable checkpoints retain originals. */
   activity?: {
     sourceChanges: number;
     investigations: number;
     executionAttempts: number;
+    repeatedPlaytestPasses?: number;
     checkpointsWithoutPlaytestValidation: number;
     lastPlaytestValidationCheckpointId?: string;
     lastPlaytestValidationSourceVersion?: string;

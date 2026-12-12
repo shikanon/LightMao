@@ -25,6 +25,14 @@ import type { IsolatedExecutor } from './isolation.ts';
 import type { WorkflowService } from './workflows.ts';
 import type { TraceService } from './trace.ts';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+/** Distinguish different failing targets without fragmenting retries by timeouts or pagination. */
+function failureTarget(args: unknown) {
+  if (!args || typeof args !== 'object') return;
+  const values = args as Record<string, unknown>;
+  const keys = ['action', 'path', 'entry', 'script', 'assetId', 'referenceId', 'taskId', 'messageId'];
+  const target = keys.filter(key => typeof values[key] === 'string').map(key => [key, values[key]]);
+  return target.length ? digest(target) : undefined;
+}
 const writes = new Set([
   'write_file',
   'edit_file',
@@ -600,7 +608,13 @@ export class GoalObserver {
       restored ||
       (name === 'update_plan' && succeeded && !error)
         ? {}
-        : { operation: { name, argsSha256: digest(args), resultSha256, succeeded, error } }),
+        : { operation: {
+            name, argsSha256: digest(args), resultSha256, succeeded, error,
+            ...(!succeeded ? {
+              failureTargetSha256: failureTarget(args),
+              failureDetailSha256: hostObservation?.failureDetailSha256,
+            } : {}),
+          } }),
       ...(inspection ? { inspection } : {}),
       ...(execution ? { execution } : {}),
       ...(reference?.success ? { referenceObservation: reference.data } : {}),

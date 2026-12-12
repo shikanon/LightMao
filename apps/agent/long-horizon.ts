@@ -63,7 +63,8 @@ export function normalizedFailure(value: string) {
   return value
     .replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<id>')
     .replace(/\b[0-9a-f]{32,}\b/gi, '<hash>')
-    .replace(/:\d+(?::\d+)?/g, ':<line>')
+    // A source location may move during repair. Keep error/status numbers.
+    .replace(/(\.[a-z][a-z0-9]{0,9}):\d+(?::\d+)?\b/gi, '$1:<line>')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 400);
@@ -100,7 +101,8 @@ export function requiresExecution(runtime: GoalRuntimeState | undefined) {
     runtime.action !== 'rebase' &&
     (playableInvestigationPlateau(runtime) ||
       (runtime.staleInvestigationCheckpoints || 0) >= 8 ||
-      (runtime.repeatedFailure >= 3 && (runtime.staleInvestigationCheckpoints || 0) >= 3))
+      ((runtime.repeatedFailure >= 3 || runtime.failureCounts?.some(f => f.count >= 3) === true) &&
+        (runtime.staleInvestigationCheckpoints || 0) >= 3))
   );
 }
 export function projectRecoveryTools<T extends { name: string }>(
@@ -164,6 +166,29 @@ export function reviewCheckpoint(
     input.externalChange === true || environmentChanged || (sourceChanged && !expectedWrite);
   const retained = sourceChanged || environmentChanged ? [] : previous?.verifiedEvidence || [];
   const verifiedEvidence = [...retained];
+  const executionResults = [...(previous?.executionResults || [])];
+  const executionIdentity = (signature: string) =>
+    goalDigest({ source, environment, kind: input.execution?.kind, signature });
+  const executionKey =
+    input.execution &&
+    input.execution.outcome !== 'interrupted' &&
+    input.operation &&
+    runtimeProbes.has(input.operation.name) &&
+    input.execution.sourceVersion === source
+      ? executionIdentity(input.execution.signature)
+      : undefined;
+  const coverage = !executionKey ? [] :
+    input.execution?.outcome === 'passed' && input.execution.coverage?.length
+      ? [...new Set(input.execution.coverage.map(executionIdentity))]
+      : [executionKey];
+  const newCoverage = coverage.filter(key => !executionResults.includes(key));
+  const freshExecution = newCoverage.length > 0;
+  executionResults.push(...newCoverage);
+  // Validation can arrive after a diagnostic observation with the same result.
+  // A distinct receipt is still auditable even when the tested facts repeat.
+  const verifiedExecutionResults = [...(previous?.verifiedExecutionResults || [])];
+  let repeatedPlaytestPasses = previous?.activity?.repeatedPlaytestPasses || 0;
+  let validatedPlaytest = false;
   let fresh = 0;
   let freshValidation = 0;
   for (const evidence of isPrivateReferenceTool(input.operation?.name || '')
@@ -186,8 +211,21 @@ export function reviewCheckpoint(
         (v) => v.kind === evidence.kind && v.ref === evidence.ref && v.sha256 === evidence.sha256,
       )
     ) {
-      verifiedEvidence.push(evidence);
+      if (
+        executionKey && input.execution?.outcome === 'passed' &&
+        input.execution.kind === evidence.kind && input.execution.ref === evidence.ref
+      ) {
+        verifiedEvidence.push({ ...evidence, executionKey });
+        const newlyVerified = coverage.filter(key => !verifiedExecutionResults.includes(key));
+        if (!newlyVerified.length) {
+          if (evidence.kind === 'playtest') repeatedPlaytestPasses++;
+          continue;
+        }
+        verifiedExecutionResults.push(...newlyVerified);
+      } else verifiedEvidence.push(evidence);
       fresh++;
+      if (evidence.kind === 'playtest' && evidence.sourceVersion === source &&
+          evidence.environmentVersion === environment) validatedPlaytest = true;
       if (
         options.evidencePolicy === 'artifact' ||
         evidence.kind === 'playtest' ||
@@ -209,15 +247,30 @@ export function reviewCheckpoint(
       ? input.operation.error || input.activeErrors?.[0] || 'tool_failed'
       : undefined;
   const failureSignature = rawFailure
-    ? goalDigest(normalizedFailure(rawFailure))
+    ? goalDigest({
+        tool: input.operation!.name,
+        target: input.operation!.failureTargetSha256,
+        reason: normalizedFailure(rawFailure),
+        detail: /^(?:工具执行失败|tool_failed|\[object Object\])$/.test(rawFailure.trim())
+          ? input.operation!.failureDetailSha256 ?? input.operation!.resultSha256
+          : undefined,
+      })
     : previous?.failureSignature;
-  const repeatedFailure = rawFailure
-    ? failureSignature === previous?.failureSignature
-      ? (previous?.repeatedFailure || 0) + 1
-      : 1
-    : freshValidation
-      ? 0
-      : previous?.repeatedFailure || 0;
+  // Interleaving different failures neither merges their causes nor erases a
+  // previous retry count. New validated evidence clears the bounded ledger.
+  let failureCounts = previous?.failureCounts ?? (previous?.failureSignature && previous.repeatedFailure
+    ? [{ signature: previous.failureSignature, count: previous.repeatedFailure }] : []);
+  let repeatedFailure = previous?.repeatedFailure || 0;
+  if (rawFailure && failureSignature) {
+    repeatedFailure = (failureCounts.find(f => f.signature === failureSignature)?.count || 0) + 1;
+    failureCounts = [
+      ...failureCounts.filter(f => f.signature !== failureSignature).slice(-15),
+      { signature: failureSignature, count: repeatedFailure },
+    ];
+  } else if (freshValidation) {
+    repeatedFailure = 0;
+    failureCounts = [];
+  }
   const observedResults = [...(previous?.observedResults || [])];
   let readCoverage = previous?.readCoverage || [];
   let newReadChars = 0;
@@ -286,22 +339,6 @@ export function reviewCheckpoint(
     newReadChars > 0 || newVideoFrames > 0 || newRequiredRuleChars > 0 || freshReference ||
     (!!inspected && !observedResults.includes(inspected));
   if (inspected && !observedResults.includes(inspected)) observedResults.push(inspected);
-  const executionResults = [...(previous?.executionResults || [])];
-  const executionKey =
-    input.execution &&
-    input.execution.outcome !== 'interrupted' &&
-    input.operation &&
-    runtimeProbes.has(input.operation.name) &&
-    input.execution.sourceVersion === source
-      ? goalDigest({
-          source,
-          environment,
-          kind: input.execution.kind,
-          signature: input.execution.signature,
-        })
-      : undefined;
-  const freshExecution = !!executionKey && !executionResults.includes(executionKey);
-  if (freshExecution) executionResults.push(executionKey!);
   // Novel investigation helps the next decision, but never erases core task stagnation.
   // A new job ID or a changed offset alone cannot become progress.
   const progressed = sourceProgress || fresh > 0 || freshExecution;
@@ -315,13 +352,11 @@ export function reviewCheckpoint(
   const validationDebt = freshValidation
     ? 0
     : (previous?.validationDebt || 0) + (expectedWrite ? 1 : 0);
-  const validatedPlaytest = freshValidation > 0 && verifiedEvidence.some(e =>
-    e.kind === 'playtest' && e.sourceVersion === source && e.environmentVersion === environment &&
-    input.verifiedEvidence?.some(v => v.kind === e.kind && v.ref === e.ref && v.sha256 === e.sha256));
   const activity = {
     sourceChanges: (previous?.activity?.sourceChanges || 0) + Number(sourceChanged),
     investigations: (previous?.activity?.investigations || 0) + Number(freshInspection),
     executionAttempts: (previous?.activity?.executionAttempts || 0) + Number(!!input.execution),
+    ...(repeatedPlaytestPasses ? { repeatedPlaytestPasses } : {}),
     // Legacy records do not manufacture historical validation. Carry existing
     // debt as the conservative baseline, then use actual new checkpoints.
     checkpointsWithoutPlaytestValidation: validatedPlaytest ? 0
@@ -445,6 +480,7 @@ export function reviewCheckpoint(
     operationSignature,
     repeatedOperation,
     failureSignature,
+    ...(failureCounts.length ? { failureCounts } : {}),
     repeatedFailure,
     noProgressCheckpoints,
     validationDebt,
@@ -461,6 +497,7 @@ export function reviewCheckpoint(
     investigationProgress: (previous?.investigationProgress || 0) + Number(freshInspection),
     staleInvestigationCheckpoints,
     executionResults,
+    ...(verifiedExecutionResults.length ? { verifiedExecutionResults } : {}),
     activity,
     strategyAttempt: previous?.strategyAttempt
       ? {

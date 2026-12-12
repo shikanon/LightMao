@@ -4,6 +4,7 @@ import type { SubagentMemoryData } from '../../packages/shared/subagent-memory.t
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
 import { memoryContentSha } from './memory-evidence.ts';
 import { subagentExecutionRuns } from './subagent-recovery.ts';
+import { sourceMutationDigest, sourceMutationReceipt } from './source-mutation.ts';
 
 type JsonMap = Record<string, unknown>;
 const object = (value: unknown): JsonMap | undefined =>
@@ -152,29 +153,156 @@ function playtestAssertions(receipt: MemoryToolReceipt) {
   const definition = (a: JsonMap) => [a.field, a.op, a.value, a.timing ?? 'final'];
   if (
     assertions.some((a) => typeof a.field !== 'string' || typeof a.op !== 'string') ||
+    (args.expectedSourceSha256 !== undefined && value.sourceSha256 !== args.expectedSourceSha256) ||
+    (typeof args.goal === 'string' && typeof value.goal === 'string' && args.goal.trim() !== value.goal.trim()) ||
+    (typeof args.entry === 'string' && typeof value.entry === 'string' && args.entry !== value.entry) ||
     JSON.stringify(canonical(assertions.map(definition))) !==
       JSON.stringify(canonical(args.assertions.map((v) => definition(object(v) ?? {}))))
   )
     return;
+  // Preserve the original target encoding for existing recipes while binding
+  // any additional playback conditions (e.g. probes or explicit replays).
+  const { expectedSourceSha256: _version, assertions: _assertions, entry, goal, actionRules, stopWhen,
+    viewport, visible, maxSteps, maxDurationSeconds, waitForInitialRule, waitForStageRule, ...extra } = args;
   return {
     target: JSON.stringify([
       detail.name,
-      args.entry ?? '',
-      args.goal ?? '',
+      entry ?? value.entry ?? '',
+      goal ?? value.goal ?? '',
       canonical(assertions.map(definition)),
-      canonical([
-        args.actionRules,
-        args.stopWhen,
-        args.viewport,
-        args.visible,
-        args.maxSteps,
-        args.maxDurationSeconds,
-        args.waitForInitialRule,
-        args.waitForStageRule,
-      ]),
+      canonical([actionRules, stopWhen, viewport, visible, maxSteps, maxDurationSeconds, waitForInitialRule, waitForStageRule]),
+      ...(Object.keys(extra).length ? [canonical(extra)] : []),
     ]),
     assertions,
   };
+}
+
+export const MAIN_REPAIR_KIND = 'project-memory-main-check';
+export type RepairEvidence = {
+  strength: 'diagnostic' | 'retested';
+  causal: false;
+  runId: string;
+  failedRef: string;
+  checkedRef: string;
+  failedSha256: string;
+  checkedSha256: string;
+  fromSource?: string;
+  toSource?: string;
+  changes: { ref: string; sha256: string; path: string }[];
+  failedChecks: number[];
+  scope: { tool: string; entry?: string; goal?: string; conditionsSha256: string };
+};
+
+function tracedTools(store: Store, owner: string, trace: string, names: string[], start: number, end: number) {
+  return store.db.prepare(
+    `SELECT json_extract(data,'$.toolDetailRef') AS ref FROM records
+       WHERE kind='trace-event' AND owner=? AND json_extract(data,'$.traceId')=?
+       AND json_extract(data,'$.kind')='tool.finished'
+       AND json_extract(data,'$.name') IN (SELECT value FROM json_each(?))
+       AND json_extract(data,'$.sequence')>? AND json_extract(data,'$.sequence')<?
+       ORDER BY json_extract(data,'$.sequence') DESC LIMIT 16`,
+  ).all(owner, trace, JSON.stringify(names), start, end) as { ref: string }[];
+}
+
+function changePath(receipt: MemoryToolReceipt) {
+  const { detail, args, resultDetails } = receipt;
+  const mutation = sourceMutationReceipt(detail.sourceMutation);
+  if (receipt.failed || !mutation || !['write_file', 'edit_file'].includes(detail.name) ||
+      JSON.stringify(mutation) !== JSON.stringify(resultDetails?.sourceMutation) ||
+      mutation.toolCallId !== detail.toolCallId || mutation.toolName !== detail.name ||
+      mutation.ownerId !== detail.ownerId || mutation.projectId !== detail.projectId ||
+      mutation.sessionId !== detail.sessionId || mutation.runId !== detail.runId ||
+      mutation.toolArgumentsSha256 !== sourceMutationDigest(args) ||
+      typeof args.path !== 'string' || /(^|[\\/])memory([\\/]|$)/iu.test(args.path)) return;
+  const path = args.path;
+  if (mutation.effects.some(effect => effect.protocol === 'project-file-effects-v1' &&
+      effect.outcome === 'completed' && effect.operation === detail.name && effect.paths.includes(path))) return path;
+}
+
+const sourceDigest = (value: unknown) =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value) ? value : undefined;
+
+/** Match conventions on the recorded project-relative path only. A game
+ * named "Playtest" or a runtime file called "contest.js" is ordinary code. */
+function testSupportPath(path: string) {
+  const parts = path.split(/[\\/]/u);
+  const name = parts.pop()!;
+  return parts.some(part => /^(?:tests?|specs?|fixtures?|mocks?|__(?:tests|mocks|fixtures|snapshots)__)$/iu.test(part)) ||
+    /(?:^|[._-])(?:test|spec|mock|fixture)s?\.(?:[cm]?[jt]sx?|gd|cs|lua|py|json|tscn)$/iu.test(name) ||
+    /^test_.+\.(?:gd|py)$/iu.test(name);
+}
+
+/** Record observations in execution order. A changed build and a committed
+ * write between two checks are still insufficient to prove causality. */
+function repairEvidence(
+  store: Store, owner: string, trace: string,
+  failure: MemoryToolReceipt, pass: MemoryToolReceipt,
+): RepairEvidence | undefined {
+  const a = lessonObservation(failure), b = lessonObservation(pass);
+  const { runId, projectId, sessionId } = pass.detail;
+  if (!a || a.passed || !b?.passed || a.target !== b.target || failure.detail.runId !== runId) return;
+  // Require the same submitted assertions too, including any extra parameters
+  // not represented by the normalized assertion result.
+  if (JSON.stringify(canonical(failure.args.assertions)) !== JSON.stringify(canonical(pass.args.assertions))) return;
+  const ended = traceSequence(store, owner, trace, 'tool.finished', failure.detail);
+  const started = traceSequence(store, owner, trace, 'tool.started', pass.detail);
+  if (ended === undefined || started === undefined || started <= ended) return;
+  const changes: RepairEvidence['changes'] = [];
+  for (const { ref } of tracedTools(store, owner, trace, ['write_file', 'edit_file'], ended, started)) {
+    const receipt = memoryToolReceipt(store, owner, projectId, sessionId, new Set([runId]), ref);
+    if (!receipt) continue;
+    const path = changePath(receipt);
+    const begin = traceSequence(store, owner, trace, 'tool.started', receipt.detail);
+    const finish = traceSequence(store, owner, trace, 'tool.finished', receipt.detail);
+    if (!path || begin === undefined || finish === undefined || begin <= ended || finish <= begin || finish >= started) continue;
+    changes.push({ ref, path, sha256: receipt.detail.sha256 });
+  }
+  const fromSource = sourceDigest(failure.value?.sourceSha256);
+  const toSource = sourceDigest(pass.value?.sourceSha256);
+  const entry = pass.args.entry ?? pass.value?.entry;
+  const goal = pass.args.goal ?? pass.value?.goal;
+  const stable = [failure, pass].every(receipt => object(receipt.value?.executionBoundary)?.status !== 'unknown');
+  const hasProjectChange = changes.some(change => !testSupportPath(change.path));
+  const failedChecks = playtestAssertions(failure)!.assertions.flatMap((item, i) => item.passed === false ? [i] : []);
+  return {
+    strength: stable && hasProjectChange && fromSource && toSource && fromSource !== toSource ? 'retested' : 'diagnostic',
+    causal: false, runId, failedRef: failure.detail.id, checkedRef: pass.detail.id,
+    failedSha256: failure.detail.sha256, checkedSha256: pass.detail.sha256,
+    fromSource, toSource, changes: changes.reverse(), failedChecks,
+    scope: { tool: pass.detail.name, conditionsSha256: memoryContentSha(b.target),
+      entry: typeof entry === 'string' ? entry.slice(0, 256) : undefined,
+      goal: typeof goal === 'string' ? goal.slice(0, 300) : undefined },
+  };
+}
+
+export function orderedMainRepair(
+  store: Store, owner: string, projectId: string, sessionId: string, runId: string, checkedRef: string,
+) {
+  const runs = new Set([runId]);
+  const pass = memoryToolReceipt(store, owner, projectId, sessionId, runs, checkedRef);
+  if (!pass || !playtestAssertions(pass) || !lessonObservation(pass)?.passed) return;
+  const started = traceSequence(store, owner, runId, 'tool.started', pass.detail);
+  if (started === undefined) return;
+  for (const { ref } of tracedTools(store, owner, runId, [pass.detail.name], 0, started)) {
+    const prior = memoryToolReceipt(store, owner, projectId, sessionId, runs, ref);
+    if (!prior) continue;
+    const match = repairEvidence(store, owner, runId, prior, pass);
+    if (match) return match;
+  }
+}
+
+export function sameRepairEvidence(
+  store: Store, owner: string, projectId: string, sessionId: string, trace: string, original: RepairEvidence,
+) {
+  const runs = new Set([original.runId]);
+  const failure = memoryToolReceipt(store, owner, projectId, sessionId, runs, original.failedRef);
+  const pass = memoryToolReceipt(store, owner, projectId, sessionId, runs, original.checkedRef);
+  if (!failure || !pass) return false;
+  const current = repairEvidence(store, owner, trace, failure, pass);
+  return current?.strength === 'retested' && current.failedSha256 === original.failedSha256 &&
+    current.checkedSha256 === original.checkedSha256 &&
+    current.scope.conditionsSha256 === original.scope.conditionsSha256 &&
+    JSON.stringify(current.changes) === JSON.stringify(original.changes);
 }
 
 function traceSequence(
@@ -233,22 +361,20 @@ export function orderedChildRepair(
       receipt.value?.status === 'passed' &&
       check.assertions.every((a) => a.passed === true),
   );
+  let diagnostic;
   for (const failed of failures) {
-    const ended = traceSequence(store, owner, task.id, 'tool.finished', failed.receipt.detail);
-    if (ended === undefined) continue;
     for (const pass of checks) {
       if (
         pass.receipt.detail.runId !== failed.receipt.detail.runId ||
         pass.check.target !== failed.check.target
       )
         continue;
-      const started = traceSequence(store, owner, task.id, 'tool.started', pass.receipt.detail);
-      if (started !== undefined && started > ended)
-        return {
-          attemptId: failed.item.id,
-          failedRef: failed.receipt.detail.id,
-          checkedRef: pass.receipt.detail.id,
-        };
+      const evidence = repairEvidence(store, owner, task.id, failed.receipt, pass.receipt);
+      if (!evidence) continue;
+      const result = { attemptId: failed.item.id, ...evidence };
+      if (evidence.strength === 'retested') return result;
+      diagnostic ??= result;
     }
   }
+  return diagnostic;
 }

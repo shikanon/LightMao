@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ProjectMemoryTrials, listProjectMemoryTrials, pauseProjectMemoryTrial, resumeProjectMemoryTrial } from '../apps/agent/project-memory-trials.ts';
 import { createCollaborationTools } from '../apps/agent/collaboration-tools.ts';
@@ -17,7 +17,7 @@ import {
   readVerifiedPrerequisite, readConsumedDependencies, verifiedPrerequisiteKind,
 } from '../apps/agent/subagent-dependency-delivery.ts';
 
-async function fixture(reportLesson = false) {
+async function fixture(reportLesson = false, claim = 'rule = "original"') {
   const dir = await mkdtemp('/tmp/lm-verified-prerequisite-');
   const store = new Store(join(dir, 'local.sqlite'));
   const executor = new IsolatedExecutor(dir), projects = new ProjectService(store, dir),
@@ -36,7 +36,7 @@ async function fixture(reportLesson = false) {
           {id: 'check-rules', name: 'read_file', arguments: {path: 'rules.js'}}, result, false, new Date().toISOString());
         const { revision } = await ctx.readMemory(0, ctx.signal) as {revision: number};
         await ctx.updateMemory(revision, {facts: [], unknowns: [], attempts: [], next: [], assetHandoffs: [], externalTasks: [],
-          learnedLesson: {title: '构建顺序', claim: '读取 rules 脚本可以确定构建顺序', appliesWhen: '需要核对当前构建规则',
+          learnedLesson: {title: '构建顺序', claim, appliesWhen: '需要核对当前构建规则',
             verifyWith: '读取 rules.js，核对导出值', withdrawWhen: '脚本改为另一个规则', evidenceRef: receipt.id,
             expectedText: 'rule = "original"', contraryText: 'rule = "replaced"'}}, ctx.signal);
       } else if (ctx.task.role.kind !== 'implementer') await executor.file(ctx.project.root, false, 'read_file', { path: 'rules.js' }, ctx.signal);
@@ -129,10 +129,10 @@ test('changing a verified report cannot reuse its receipt and immutable review r
     } finally { await f.close(); }
   });
 
-for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
+for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof', 'opposite-claim']) test(
   `verified zero-file discovery is selected during acceptance and independently checked by ${outcome}`,
   { skip: process.platform !== 'darwin', timeout: 30000 }, async () => {
-    const f = await fixture(true);
+    const f = await fixture(true, outcome === 'opposite-claim' ? '当前必须使用 replaced，禁止使用 original' : undefined);
     try {
       const task = await f.delegate('reviewer'), owner = 'owner', project = f.project.id;
       const files = new ProjectMemoryFiles(f.store, f.project.root), trials = new ProjectMemoryTrials(f.store, files);
@@ -165,7 +165,10 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
           (ids, access) => intake.recordRecall(owner, project, session + '-run', ids, access))[0].execute('recall', {query: q});
         return JSON.parse((output.content[0] as {text: string}).text);
       };
-      assert.equal((await recall('构建顺序')).trials[0].id, trial.id);
+      const preview = (await recall('构建顺序')).trials[0];
+      assert.equal(preview.id, trial.id);
+      assert.equal(preview.claim, trial.lesson.claim);
+      assert.equal(preview.requiresReview, outcome === 'opposite-claim' ? true : undefined);
       assert.deepEqual((await recall('构建顺序')).memories, []);
       assert.equal((await recall('unrelated')).trials, undefined);
       assert.equal(listProjectMemoryTrials(f.store, 'foreign-owner', project).items.length, 0);
@@ -207,24 +210,73 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
         });
       }
       const result = listProjectMemoryTrials(f.store, owner, project).items[0];
-      assert.equal(result.status, 'validated'); assert.equal(result.publication, 'effective');
+      assert.equal(result.status, 'validated');
+      if (outcome === 'opposite-claim') {
+        assert.equal(result.publication, 'needs_review');
+        assert.equal((await files.entry(owner, project, result.candidateId!)).status, 'candidate');
+        assert.deepEqual((await recall('构建顺序')).memories, []);
+        assert.doesNotMatch(await files.index(owner, project, '构建顺序'), /必须使用 replaced/);
+        return;
+      }
+      assert.equal(result.publication, 'effective');
       assert.ok(result.candidateId);
       assert.equal(result.candidateId, (await trials.verify(owner, project, 'session-b', 'session-b-run', trial.id, supported.id)).candidateId);
       const note = await files.entry(owner, project, result.candidateId);
       assert.equal(note.status, 'approved'); assert.equal(note.approvalOrigin, 'verified-trial');
-      assert.equal((await recall('构建顺序')).memories[0].id, result.candidateId);
-      assert.equal((await recall('构建顺序')).trials, undefined);
-      const startup = await files.index(owner, project, '构建顺序',
+      assert.equal(note.source?.kind, 'tool');
+      assert.equal(note.source?.quote, 'rule = "original"');
+      assert.doesNotMatch(note.text, /需要核对当前构建规则|核对导出值/);
+      assert.equal((await recall('rules.js')).memories[0].id, result.candidateId);
+      assert.equal((await recall('rules.js')).trials, undefined);
+      const startup = await files.index(owner, project, 'rules.js',
         ids => intake.recordRecall(owner, project, 'session-c-run', ids, 'shown'));
-      assert.match(startup, /构建顺序/);
+      assert.match(startup, /rules\.js/);
+      // A checkout may keep the project directory and the quoted line but
+      // change the surrounding file. Do not wait for the next idle scan.
+      const dependency = join(f.project.root, 'rules.js');
+      const bytes = await readFile(dependency);
+      const grant = f.store.get<typeof f.project>('project', project, owner)!;
+      if (outcome === 'manual-check') {
+        f.store.put('project', owner, { ...grant, access: 'read', revision: (grant.revision ?? 0) + 1 });
+        assert.match(await files.index(owner, project, 'rules.js'), /rules\.js/);
+      }
+      await writeFile(dependency, 'export const rule = "original";\n// changed elsewhere\n');
+      const changes = () => f.store.db.prepare('SELECT total_changes() AS count').get()?.count;
+      const before = changes();
+      const nextSession = new ProjectMemoryFiles(f.store, f.project.root);
+      assert.doesNotMatch(await files.index(owner, project, 'rules.js'), /rules\.js/);
+      assert.deepEqual(await nextSession.recall(owner, project, undefined, note.id), []);
+      assert.deepEqual((await recall('rules.js')).memories, []);
+      assert.equal((await nextSession.entry(owner, project, note.id)).effective, null);
+      assert.equal((await nextSession.browseTopics(owner, project, 'workflows')).notes, 0);
+      if (outcome === 'manual-check') {
+        assert.equal(changes(), before);
+        f.store.put('project', owner, { ...grant, revision: (grant.revision ?? 0) + 2 });
+      } else {
+        const folder = join(f.project.root, 'memory', 'decisions');
+        await mkdir(folder, { recursive: true });
+        for (let i = 0; i < 3; i++)
+          await writeFile(join(folder, 'guide-' + i + '.md'), '# Guide ' + i + '\n\nFallback guideline ' + i);
+        const valid = new Set<string>();
+        for (const draft of await files.list(owner, project, 'Fallback')) {
+          await files.review(owner, project, draft.id, draft.revision, 'approved');
+          valid.add(draft.id);
+        }
+        assert.equal(valid.size, 3);
+        let shown: string[] = [];
+        await files.index(owner, project, 'rules.js Fallback', ids => { shown = ids; });
+        assert.deepEqual(new Set(shown), valid);
+      }
+      await writeFile(dependency, bytes);
+      assert.match(await files.index(owner, project, 'rules.js'), /rules\.js/);
       await writeFile(join(f.project.root, 'rules.js'), 'export const rule = "replaced";');
       const counter = await check('rules.js', 'counter', 'session-c');
       assert.equal(trials.observeRecalled(owner, project, 'session-c', 'session-c-run', counter.id), 1);
       assert.equal(listProjectMemoryTrials(f.store, owner, project).items[0].status, 'suspended');
-      const afterCounter = await recall('构建顺序');
+      const afterCounter = await recall('rules.js');
       assert.deepEqual(afterCounter.memories, []);
       assert.equal(afterCounter.trials, undefined); assert.equal(afterCounter.provisional, undefined);
-      assert.doesNotMatch(await files.index(owner, project, '构建顺序'), /构建顺序/);
+      assert.doesNotMatch(await files.index(owner, project, 'rules.js'), /rules\.js/);
       assert.throws(() => resumeProjectMemoryTrial(f.store, owner, project, trial.id));
       assert.equal(listProjectMemoryTrials(f.store, owner, project).items[0].counterexample?.ref, counter.id);
     } finally { await f.close(); }

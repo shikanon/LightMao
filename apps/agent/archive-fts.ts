@@ -236,6 +236,8 @@ export type ArchiveFtsQuery = {
   sessionId?: string;
   /** When provided, restrict to these visible runs. Empty set => no hits. */
   runIds?: ReadonlySet<string>;
+  /** An active search must not return its own pending or earlier searches. */
+  excludeSearchRunId?: string;
   query: string;
   limit?: number;
   offset?: number;
@@ -288,6 +290,10 @@ function scopeFilters(q: ArchiveFtsQuery, payloadAlias: 'p' | 'f') {
   if (q.runIds) {
     where.push("json_extract(d.data,'$.runId') IN (SELECT value FROM json_each(?))");
     params.push(JSON.stringify([...q.runIds]));
+  }
+  if (q.excludeSearchRunId) {
+    where.push("NOT (json_extract(d.data,'$.runId') IS ? AND json_extract(d.data,'$.name') IS 'search_archive')");
+    params.push(q.excludeSearchRunId);
   }
   if (q.cursor !== undefined) {
     where.push(`${payloadAlias}.rowid < ?`);

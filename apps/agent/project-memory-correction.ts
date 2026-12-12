@@ -18,7 +18,7 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
   const start = text.length - body.length;
   // A directive later in pasted prose is not a direct user declaration.
   const trimmed = body.split('\n', 1)[0].trimEnd();
-  if (trimmed.length < 8 || trimmed.length > 600) return undefined;
+  if (trimmed.length < 8 || trimmed.length > 600 || /[?？]|(?:假如|如果|例如|也许|举例|假设|比如|示例|仅供|是否|据说)/u.test(trimmed)) return undefined;
   const change = trimmed.match(/^(?:更正|纠正|Correction)\s*[:：]\s*(.+)$/iu)?.[1];
   const remember = trimmed.match(/^(?:请记住|项目记忆|Remember)\s*[:：]\s*(.+)$/iu)?.[1];
   const transition =
@@ -27,6 +27,9 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
   const assignment =
     (!body.trim().includes('\n') ? trimmed.match(futureRule) : null) ??
     remember?.match(/^(.{1,100}?)\s*[:：=]\s*(.+)$/u) ??
+    (!body.trim().includes('\n') && remember && !/(?:勿|禁|不|别|从未|无法|避免|能否|可以吗)/u.test(remember)
+      ? remember.match(/^([^，。；、:：=]{2,80}?)(?:统一|默认|一律)?(?:改用|使用|采用|用)\s*([a-z0-9@_./+~:$-]+(?: [a-z0-9@_./+~:$-]+){0,15})。?$/iu)
+      : null) ??
     change?.match(/^(.{1,100}?)\s*(?:应为|改为|改用|更正为|[:：=])\s*(.+)$/u);
   if (!transition && !assignment) return undefined;
   const subject = (transition?.[1] ?? assignment![1]).trim()

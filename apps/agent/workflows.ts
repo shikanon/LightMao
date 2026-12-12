@@ -3429,6 +3429,11 @@ export class WorkflowService {
       (!['playtest', 'engine-job'].includes(input.execution.kind) ||
         !input.execution.ref ||
         !['passed', 'failed', 'interrupted'].includes(input.execution.outcome) ||
+        (input.execution.coverage !== undefined &&
+          (input.execution.kind !== 'playtest' || input.execution.outcome !== 'passed' ||
+            !Array.isArray(input.execution.coverage) || !input.execution.coverage.length ||
+            input.execution.coverage.length > 12 ||
+            input.execution.coverage.some(key => !/^[a-f0-9]{64}$/.test(key)))) ||
         !/^[a-f0-9]{64}$/.test(input.execution.signature) ||
         !/^[a-f0-9]{64}$/.test(input.execution.sourceVersion))
     )
@@ -3438,6 +3443,8 @@ export class WorkflowService {
       input.environmentVersion,
       input.operation?.argsSha256,
       input.operation?.resultSha256,
+      input.operation?.failureTargetSha256,
+      input.operation?.failureDetailSha256,
     ])
       if (digest !== undefined && !/^[a-f0-9]{64}$/.test(digest))
         fail(400, '运行版本必须是实际SHA-256指纹');

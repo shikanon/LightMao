@@ -92,3 +92,16 @@ FreeHand [论文与附录](https://arxiv.org/html/2612.02442v1)公开了短系�
 LightMao 仓库已经有 `verify:reference-game`（参考视频到游戏的项目产物与试玩证据）、`verify:skills-live`（按需读取技能和资源）、`verify:context-live`（真实模型的上下文验证）。它们可作为产品专用回归的起点。v0.2 的八道游戏题测工程判断与数据交付，**还不测**引擎实际运行、画面、可玩性或长会话恢复。建议接下来把历史失败转成固定任务：真实游戏操控与过关、暂停后恢复不重做、专家团产物进入主工程。每类收集一批有可复查证据的题，另留不参与调提示词的保留集。长期基线可以先用同一可用模型跑三轮，再加一个能力更强的档位，按任务类型看退步和波动。
 
 CLI 参考：[Codex 非交互模式](https://developers.openai.com/codex/noninteractive)、[DSH Headless](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/bundle/headless)。
+
+## 跨会话记忆
+
+```bash
+pnpm eval:memory
+pnpm eval:memory --repeat 1 --guided
+```
+
+默认只运行本机固定读取器，输出位于独立的 `cross-session-memory-*` 验证目录。每次重复按五组、每组八道题运行。每组保留项目并逐题新开会话，组间重建 SQLite。组别、判分和局限详见[跨会话对照](../../apps/agent/project-memory-reliability.md#跨会话对照)。
+
+每题最多访问 9 条合成原件，构建 1 次启动索引并调用 1 次记忆检索工具。三个计数分别记录，原件计入被项目隔离拒绝的查询。每次成功的工具调用量仅统计 `project_memory`，按组内全部此类调用数除以通过题数。判分前还检查同名工程的合成标记有没有混入原件、索引或工具返回。离线断言覆盖各组现有的通过项，允许原先失败的题取得进步。固定读取器仅读取证据，`--guided` 主要用于对比在线模型收到不同启动提示后的表现。
+
+可选的 `--live` 会发送合成题面和本次创建的合成证据到指定的 Chat Completions 地址。它只评估读取给定材料后的回答，检索步骤仍由评测器固定。显式提供 `LIGHTMAO_MEMORY_EVAL_URL` 与 `LIGHTMAO_MEMORY_EVAL_MODEL`，服务需要认证时通过环境变量 `LIGHTMAO_MEMORY_EVAL_KEY` 传入。仅支持 HTTPS 或本机回环 HTTP，禁止重定向。默认三轮最多 120 次模型请求，可能产生费用。仅比较同一模型和预算的结果。若返回模型名与指定值不一致则停止。报告单列输入字节、提供方返回的 token、按任务判分、旧值采纳、重复提示遗漏、P95 延时、每次成功所用的检索次数和事件候选量。无用量、账单和人工验收记录时不推算。

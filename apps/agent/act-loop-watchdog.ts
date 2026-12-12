@@ -8,6 +8,9 @@ const repeatedReadTools = new Set([
   'inspect_godot_integration',
   'inspect_module_links',
   'read_tool_result',
+  'search_tool_result',
+  'search_archive',
+  'project_memory',
   'read_session_history',
   'read_skill_resource',
 ]);
@@ -82,6 +85,25 @@ export function actLoopObservation(
   }
   if (!result.content.length || result.content.some((part) => part.type !== 'text')) return;
   const texts = result.content.map((part) => part.text ?? '');
+  if (tool === 'search_archive' && !isError && texts.length === 1) {
+    try {
+      const page = JSON.parse(texts[0]);
+      if (Array.isArray(page.matches)) {
+        // Repeating a read creates a new archive ID for the same visible
+        // snippet. Distinct offsets/cursors and new snippets remain novel.
+        const matches = page.matches.map((m: Record<string, unknown>) =>
+          typeof m.name === 'string' && repeatedReadTools.has(m.name)
+            ? digest([m.runId, m.name, m.snippet])
+            : digest(m));
+        return {
+          tool,
+          sha256: digest([tool, args, page.hasMore, page.coverage?.complete, [...new Set(matches)].sort()]),
+        };
+      }
+    } catch {
+      // Unknown formats must retain their exact result identity.
+    }
+  }
   return { tool, sha256: digest([tool, args, isError, texts]) };
 }
 
@@ -100,6 +122,10 @@ export class ActLoopWatchdog {
 
   finishTurn(stamps: readonly (ActLoopStamp | undefined)[]): ActLoopCheckpoint | undefined {
     const turn = ++this.turn;
+    // A write, poll or unknown outcome may invalidate every observation.
+    // A mixed batch has no guaranteed ordering relative to the effect.
+    const uncertain = stamps.includes(undefined);
+    if (uncertain) this.seen.clear();
     const repeated =
       stamps.length > 0 &&
       stamps.every((stamp) => {
@@ -113,7 +139,7 @@ export class ActLoopWatchdog {
       this.streak = 0;
       this.repeated.clear();
     }
-    for (const stamp of stamps) {
+    for (const stamp of uncertain ? [] : stamps) {
       if (!stamp) continue;
       this.seen.delete(stamp.sha256);
       this.seen.set(stamp.sha256, turn);

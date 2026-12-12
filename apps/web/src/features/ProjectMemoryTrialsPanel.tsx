@@ -60,7 +60,7 @@ export function ProjectMemoryTrialsPanel({
   }
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>子任务试用经验</summary>
+      <summary>项目试用经验</summary>
       {open && (
         <>
           {!page && !error && <p role="status">正在加载试用经验…</p>}
@@ -84,9 +84,20 @@ export function ProjectMemoryTrialsPanel({
                 </dd>
                 <dt>试用截止</dt>
                 <dd>{new Date(t.expiresAt).toLocaleDateString()}</dd>
-                <dt>子任务证据</dt>
+                {t.repair && <>
+                  <dt>待核对假设</dt>
+                  <dd>{t.repair.hypothesis}</dd>
+                  <dt>失败回执</dt>
+                  <dd><code>{t.repair.failedRef}</code></dd>
+                  <dt>实际修改</dt>
+                  {t.repair.changes.map(c => <dd key={c.ref}>{c.path} · <code>{c.ref}</code></dd>)}
+                  <dt>同条件复验</dt>
+                  <dd>{t.repair.scope.tool} · {t.repair.scope.entry} · {t.repair.scope.goal}</dd>
+                  <dd>源码 {t.repair.fromSource?.slice(0, 12)} → {t.repair.toSource?.slice(0, 12)}。复验通过，因果关系仍需核对。</dd>
+                </>}
+                <dt>{t.source.taskId ? '子任务证据' : '主任务证据'}</dt>
                 <dd>
-                  {t.source.taskId} · <code>{t.lesson.evidenceRef}</code>
+                  {t.source.taskId ?? t.repair?.runId} · <code>{t.lesson.evidenceRef}</code>
                 </dd>
                 <dt>原文</dt>
                 <dd>{t.source.quote}</dd>

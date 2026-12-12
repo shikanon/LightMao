@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import test, { type TestContext } from 'node:test';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { parseMemoryMarkdown, ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
@@ -12,10 +12,11 @@ import { parseProjectMemoryObservation } from '../apps/agent/project-memory-corr
 const owner = 'owner1';
 const project = 'project1';
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'replacement-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'replacement-'));
   const root = join(dir, 'project');
   await mkdir(root);
   const db = new Store(join(dir, 'local.sqlite'));
+  await grantMemoryProject(db, owner, project, root);
   const intake = new ProjectMemoryIntake(db, async () => root);
   const files = new ProjectMemoryFiles(db, root);
   let seq = 0;
@@ -160,7 +161,9 @@ test('exact single-rule replacement retains approved trigger aliases in both Mar
   assert.deepEqual(await lookup(), [{ id: old.id, text: '打包脚本：npm run build' }]);
   const next = await declare('更正：现在构建一律改用 pnpm build');
   assert.deepEqual(await lookup(), [{ id: next.id, text: '构建：pnpm build' }]);
-  const raw = await readFile(join(root, 'memory', next.path), 'utf8');
+  assert.equal(next.hostStored, true);
+  const raw = await readFile(join(db.db.location() + '.memory', next.path.slice(1)), 'utf8');
+  await assert.rejects(readFile(join(root, 'memory', next.path)), { code: 'ENOENT' });
   assert.deepEqual(parseMemoryMarkdown(raw, 'ignored', 'ignored').tags, ['工具链', '启动脚本']);
   assert.deepEqual(db.get<{tags:string[]}>('project-memory-file-v2', next.id, owner)?.tags, ['工具链', '启动脚本']);
 });

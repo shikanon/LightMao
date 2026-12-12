@@ -6,7 +6,7 @@ import {
   MEMORY_CONTEXT_INDEX,
   RECORD_CONTEXT_JSON,
 } from '../../packages/shared/store.ts';
-import type { AgentGoal, ChatMessage, Run } from '../../packages/shared/types.ts';
+import { type AgentGoal, type ChatMessage, type Run, isHistoricalUser } from '../../packages/shared/types.ts';
 import { goalSummaryRecoveryVisibleLimit } from '../../packages/shared/model-budget.ts';
 import { SESSION_CONTEXT_SOURCES_SQL } from './sessions.ts';
 import {
@@ -580,7 +580,7 @@ export function verifyGoalRecoveryContext(input: {
             )
               reject('citation_source_invalid');
             limits.add(witness.byteLimit);
-            nodes.set(frame.ref, source!.role === 'user' && !source!.origin);
+            nodes.set(frame.ref, isHistoricalUser(source!));
           }
         }
         return nodes.get(root)!;
@@ -594,7 +594,7 @@ export function verifyGoalRecoveryContext(input: {
         } else {
           if (item.sourceIds.some((key) => !prefix.has(key))) reject('citation_source_invalid');
           user = item.sourceIds.some(
-            (key) => prefix.get(key)!.role === 'user' && !prefix.get(key)!.origin,
+            (key) => isHistoricalUser(prefix.get(key)!),
           );
         }
         if (['goal', 'constraint'].includes(item.kind) && !user)

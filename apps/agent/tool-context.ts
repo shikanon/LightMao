@@ -3021,6 +3021,7 @@ export class ToolContextArchive {
         const result = searchArchiveFts(this.store.db, {
           owner: scope.ownerId,
           projectId: scope.projectId,
+          excludeSearchRunId: scope.runId,
           ...(runIds ? { runIds } : {}),
           query: a.query,
           ...(a.limit ? { limit: a.limit } : {}),

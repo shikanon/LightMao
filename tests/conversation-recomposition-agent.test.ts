@@ -1171,7 +1171,20 @@ test('Goal projects verified Work and its complete raw tail when a smaller summa
   const work = f.store.get<Value>('conversation-work', source.sourceWorkId, f.scope.ownerId)!;
   const checkpoint = projection.find((message) => message.role === 'assistant' && message.provider === 'lightmao-conversation');
   assert(checkpoint);
-  assert(text(checkpoint).includes(JSON.stringify(modelVisibleSummaryItems(work.items))));
+  const expected = modelVisibleSummaryItems(work.items);
+  assert.equal(expected[0].kind, 'goal');
+  expected[0] = { ...expected[0], kind: 'reported', text: '回读原话核实目标' };
+  assert.equal(expected[1].kind, 'constraint');
+  expected[1] = { ...expected[1], kind: 'reported', text: '回读原话核实约束' };
+  assert(text(checkpoint).includes(JSON.stringify(expected)));
+  assert(text(checkpoint).includes(`summaryRef:"${work.id}"`));
+  assert.equal(JSON.parse(prepare.provenancePage(work.id, 0, { limit: 4000 }).text)
+    .messages[0].authority, 'user');
+  const provenance = JSON.parse(prepare.provenancePage(work.id, 1, { limit: 4000 }).text);
+  assert.equal(provenance.sourceCount, 1);
+  assert.equal(provenance.messages[0].authority, 'user');
+  assert.match(provenance.messages[0].preview, /^Synthetic source user 0/);
+  assert.throws(() => f.context().provenancePage(work.id, 1), /不属于当前会话/);
   assert.deepEqual(projection.slice(-5), messages.slice(-5));
   await prepare.prepare(messages, { ...model, contextWindowTokens: 65536 });
   assert.equal(f.requests.length, 0);

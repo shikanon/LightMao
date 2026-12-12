@@ -794,10 +794,11 @@ test('real gateway message bounds still compact, while182 small messages fit the
       messageId: sampleReply.id,
       requestId: randomUUID(),
     });
-    assert.equal((await f.send(sampleBranch.id, 'SAMPLE_BRANCH_REQUEST')).status, 'completed');
+    const branched = await f.send(sampleBranch.id, 'SAMPLE_BRANCH_REQUEST');
+    assert.equal(branched.status, 'completed', branched.error);
     const policy = text(f.requests.at(-1)!.messages.find((m) => m.role === 'system')!);
     assert.match(policy, /示例对话，仅供参考/);
-    assert.match(policy, /仅在用户明确要求时写入文件/);
+    assert.match(policy, /仅按用户要求写文件/);
     assert.match(policy, /本会话为对话分支/);
     assert.equal(f.summaries().length, 0);
     const long = await f.create();

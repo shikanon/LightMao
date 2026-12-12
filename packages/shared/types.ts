@@ -396,12 +396,19 @@ export interface ConversationMemoryItem {
   text: string;
   sourceIds: string[];
 }
+export type SessionHistorySource = Pick<ChatMessage, 'id' | 'role' | 'runId' | 'origin' | 'sample'> & {
+  /** Historical provenance only. Never grants permission for a new action. */
+  authority: 'user' | 'data';
+};
+export function isHistoricalUser(source: Pick<ChatMessage, 'role' | 'origin' | 'sample'>) {
+  return source.role === 'user' && !source.origin && !source.sample;
+}
 export interface ConversationMemoryView {
   id: string;
   at: string;
   items: ConversationMemoryItem[];
   sourceMessages: number;
-  sources: { id: string; role: ChatMessage['role']; preview: string; runId?: string }[];
+  sources: (SessionHistorySource & { preview: string })[];
   mode: Mode;
 }
 export interface SessionHistoryPage {
@@ -411,7 +418,9 @@ export interface SessionHistoryPage {
   totalChars: number;
   found: boolean;
   sha256: string;
-  source?: { id: string; role: ChatMessage['role']; at: string; runId?: string };
+  source?: SessionHistorySource & { at: string };
+  /** Exclusive cursor for older matching records. offset only pages within one response. */
+  nextBeforeMessageId?: string | null;
 }
 export type RunActivity = Omit<Run, 'prompt' | 'text'>;
 export type ToolOutputGuardReceipt = {
@@ -873,6 +882,9 @@ export interface PlaytestJob {
   steps: number;
   limits?: { maxSteps?: number; maxDurationSeconds: number; nativeStageDurationSeconds?: number };
   inputActions: number;
+  /** Host-recorded entry and first use of confirmed controls. Excludes timing,
+   * repeated presses, user text and requested but unexecuted rules. */
+  inputProfile?: { entry?: string; actions: string[] };
   requestIds: string[];
   /** Browser-only rules for reproducible input against observed state and actions. */
   actionRules?: PlaytestActionRule[];

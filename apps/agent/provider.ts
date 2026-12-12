@@ -118,7 +118,7 @@ export function gatewayRecompositionModel(
   };
 }
 export const arkStream =
-  (token: string, hooks?: GatewayTransportHooks): StreamFunction =>
+  (token: string, hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void }): StreamFunction =>
   (model, context, options) => {
     const simple = options as SimpleStreamOptions | undefined;
     return streamSimple(model as Model<'openai-completions'>, context, {
@@ -162,7 +162,7 @@ export const arkStream =
             baselinePayload: payload,
           },
         );
-        return modelProtocolPayload(
+        const wire = modelProtocolPayload(
           currentModel.provider.startsWith('lightmao:')
             ? currentModel.provider.slice('lightmao:'.length)
             : currentModel.id,
@@ -171,6 +171,8 @@ export const arkStream =
             combinedOutputTokens: Number(bounded.max_completion_tokens ?? bounded.max_tokens),
           },
         );
+        hooks?.onFinalRequest?.(wire);
+        return wire;
       },
       reasoning: model.reasoning
         ? simple?.reasoning ||

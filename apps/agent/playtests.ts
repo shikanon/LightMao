@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { recordPlaytestInput } from './execution-observation.ts';
 import { audiovisualTimelinePage, readAudiovisualAudioParent } from './playtest-video-audio.ts';
 import {
   originalAudioSignalPage,
@@ -1236,6 +1237,7 @@ export class PlaytestService {
         if (wait) await engines.godotWait(owner, engine.id, old);
         else {
           await engines.godotInput(owner, engine.id, old, action!.id);
+          recordPlaytestInput(job, { operation: 'PRESS_KEY', actionId: action!.id, key: action!.key });
           job.inputActions++;
         }
         save();
@@ -2524,6 +2526,7 @@ export class PlaytestService {
         startedAt: now(),
         previewId: preview.id,
         sourceSha256: preview.sourceSha256,
+        inputProfile: { entry: preview.entry, actions: [] },
         sourceObservedAt,
         ...(comparison?.replay ? { replay: comparison.replay } : {}),
         ...(inputReplay ? { inputReplay: {
@@ -3058,7 +3061,10 @@ export class PlaytestService {
           audioObservation = observation;
           await audioSampler?.observe(observation);
           await videoSampler?.observe(observation);
-          if (!['WAIT', 'SCROLL_DOWN', 'SCROLL_UP'].includes(after.executed)) job.inputActions++;
+          if (!['WAIT', 'SCROLL_DOWN', 'SCROLL_UP'].includes(after.executed)) {
+            recordPlaytestInput(job, after.receipt.command);
+            job.inputActions++;
+          }
           if (ruleCycles) {
             const rule = ruleChoice?.decision;
             if (

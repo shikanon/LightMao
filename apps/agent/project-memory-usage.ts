@@ -6,6 +6,7 @@ export type MemoryUsage = {
   id: string;
   projectId: string;
   recallCount: number;
+  deliveryCount?: number;
   readCount: number;
   citationCount?: number;
   citationDays?: Record<string, number>;
