@@ -188,6 +188,52 @@ const personal = '[data-lightmao-artwork="personal"]';
 const button = (name) => window.getByRole('button', { name, exact: true });
 const paint = (element, property) =>
   element.evaluate((node, key) => getComputedStyle(node)[key], property);
+async function checkAudioSkin(id) {
+  // A one-second silent PCM fixture exercises Chromium's real audio controls without FFmpeg.
+  const wav = Buffer.alloc(44 + 16000);
+  wav.write('RIFF');
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  const refs = '**/local/projects/*/references';
+  const preview = '**/local/references/qa-audio/preview';
+  await window.route(refs, (route) => route.fulfill({ json: [{
+    id: 'qa-audio', name: 'sample.wav', bytes: wav.length, sha256: '0'.repeat(64),
+    status: 'ready', durationSeconds: 1, frames: [], hasAudio: true,
+  }] }));
+  await window.route(preview, (route) => route.fulfill({ contentType: 'audio/wav', body: wav }));
+  try {
+    await button('素材').click();
+    const audio = window.locator('.reference-panel audio[controls]');
+    await audio.waitFor();
+    await until(() => audio.evaluate((el) => el.duration === 1), 'Audio metadata unavailable');
+    const shot = await audio.screenshot({ path: join(artifacts, id + '-audio.png'), scale: 'css' });
+    const { width, data } = decodePng(shot);
+    const offset = (width * 8 + Math.floor(width / 2)) * 4;
+    const surface = await audio.evaluate((el) => getComputedStyle(el).getPropertyValue('--page-subtle').trim());
+    const expected = surface.slice(1).match(/../g).map((value) => parseInt(value, 16));
+    const actual = [...data.subarray(offset, offset + 3)];
+    assert(actual.every((v, i) => Math.abs(v - expected[i]) < 4), id + ' audio ' + actual + ' vs ' + surface);
+    await audio.evaluate(async (el) => {
+      await el.play();
+      el.pause();
+      el.currentTime = 0.5;
+    });
+    assert(await audio.evaluate((el) => el.paused && el.currentTime === 0.5));
+    record(id + ' audio surface, playback, pause and seek');
+  } finally {
+    await window.unroute(refs);
+    await window.unroute(preview);
+  }
+}
 async function checkWindowColors(palette, workspace) {
   if (process.platform !== 'win32') return;
   const { color, symbolColor } = require('../apps/desktop/window-colors.json')[palette];
@@ -205,8 +251,16 @@ async function checkWindowColors(palette, workspace) {
     assert.equal(await paint(panel, 'overflow'), 'clip');
     assert.equal(await paint(window.locator('.app-body'), 'backgroundColor'), rgb(color));
     assert.equal(await paint(header, 'backgroundColor'), await paint(window.locator('.messages'), 'backgroundColor'));
-    assert.equal(await paint(header, 'borderBottomWidth'), '0px');
-    const edge = await header.evaluate((node) => {
+  }
+  const settingsList = window.locator('.settings-sidebar > nav');
+  if (await settingsList.isVisible()) {
+    assert.match(await paint(settingsList, 'maskImage'), /linear-gradient/);
+    assert.equal(await paint(settingsList, 'overflowY'), 'auto');
+  }
+  for (const divider of [header, window.locator('.settings-return')]) {
+    if (!(await divider.isVisible())) continue;
+    assert.equal(await paint(divider, 'borderBottomWidth'), '0px');
+    const edge = await divider.evaluate((node) => {
       const style = getComputedStyle(node, '::after');
       return [style.backdropFilter, style.maskImage, style.pointerEvents];
     });
@@ -244,15 +298,21 @@ try {
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
     assert((await bar.boundingBox()).y < 10);
-    const trigger = await button('打开命令面板').boundingBox();
+    const searchButton = button('打开命令面板');
+    const trigger = await searchButton.boundingBox();
+    const logo = await window.locator('.sidebar-brand .logo').boundingBox();
     const rail = await button('收起侧边栏').boundingBox();
-    assert(trigger.y < 10 && rail.y < 10 && trigger.x > rail.x + rail.width);
+    assert(rail.y < 10 && trigger.x > logo.x + logo.width);
+    assert(Math.abs(trigger.y + trigger.height / 2 - logo.y - logo.height / 2) < 1);
+    assert.equal(await searchButton.innerText(), '');
+    await searchButton.locator('svg').waitFor();
+    assert.equal(await window.locator('.windows-caption').getByRole('button', { name: '打开命令面板' }).count(), 0);
     assert.equal(await window.locator('.traffic-lights, .titlebar').count(), 0);
     assert((await window.locator('.app-body').boundingBox()).y <= 34);
     assert(await window.evaluate(() => document.documentElement.scrollHeight === innerHeight));
     await window.screenshot({
       path: join(artifacts, 'window-menu.png'),
-      clip: { x: 0, y: 0, width: 870, height: 68 },
+      clip: { x: 0, y: 0, width: 870, height: 132 },
     });
     for (const label of labels) {
       await app.evaluate(({ Menu }, name) => {
@@ -291,6 +351,7 @@ try {
     await button('项目操作：星露秘境').click();
     await projectMenu.getByRole('menuitem', { name: '配置' }).click();
     await dialog.getByText('项目目录', { exact: true }).waitFor();
+    await dialog.getByLabel(/默认专家团/).waitFor();
     assert.equal(await dialog.locator('.project-settings-facts code').isVisible(), false);
     await dialog.screenshot({ path: join(artifacts, 'settings-compact.png'), scale: 'css', animations: 'disabled' });
     await dialog.locator('summary').first().click();
@@ -316,6 +377,10 @@ try {
     assert.equal(await button('项目配置').count(), 0);
     await filter.press('Escape');
     await button('收起侧边栏').click();
+    await button('打开命令面板').click();
+    await search.waitFor();
+    await search.press('Escape');
+    await search.waitFor({ state: 'hidden' });
     await button('项目配置').click();
     assert.equal(await dialog.getByLabel('项目名称').inputValue(), '星露秘境');
     await button('关闭对话框').click();
@@ -330,7 +395,7 @@ try {
   await window.locator('.command-palette').screenshot({ path: join(artifacts, 'commands.png'), scale: 'css' });
   await search.press('Escape');
   await search.waitFor({ state: 'hidden' });
-  record('Caption search switches sessions, sidebar filtering stays local and project actions share a menu');
+  record('Brand search switches sessions, remains available with sidebar collapsed and supports Ctrl+K');
   if (process.platform === 'win32') {
     const suggestions = window.getByRole('group', { name: '快捷任务' });
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
@@ -352,9 +417,10 @@ try {
     assert((await window.locator('.composer').boundingBox()).height > height);
     await editor.fill('');
     assert.equal((await window.locator('.composer').boundingBox()).height, height);
-    await window.getByRole('combobox', { name: '专家团', exact: true }).selectOption('none');
-    await window.getByRole('combobox', { name: '专家团', exact: true }).selectOption('project');
-    record('Quick tasks fill the compact composer; multiline input expands and team selection still works');
+    assert.equal(await window.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
+    await window.getByRole('combobox', { name: '模型模式', exact: true }).waitFor();
+    assert.equal(await window.locator('.current-model .lucide-box').count(), 0);
+    record('Quick tasks and multiline input work; team selection stays in project settings');
   }
   await button('历史会话').click();
   await button('收起侧边栏').click();
@@ -394,7 +460,17 @@ try {
   await back.click();
   await button('展开侧边栏').click();
   assert.equal(await button('历史会话').getAttribute('aria-current'), 'page');
-  await button('工作台').click();
+  const mainNav = window.getByRole('navigation', { name: '主导航' });
+  assert.deepEqual(await mainNav.getByRole('button').allTextContents(), ['工具', '资源', '历史会话']);
+  const sessionEntry = window.locator('.project-tree .session-item').filter({ hasText: '角色移动与交互' });
+  for (const label of ['历史会话', '工具', '资源']) {
+    if (label !== '历史会话') await mainNav.getByRole('button', { name: label, exact: true }).click();
+    await sessionEntry.click();
+    await window.locator('.breadcrumb strong').filter({ hasText: '角色移动与交互' }).waitFor();
+    assert.equal(await sessionEntry.getAttribute('aria-current'), 'true');
+    assert.equal(await mainNav.locator('[aria-current]').count(), 0);
+  }
+  record('Project sessions reopen directly from history, tools and resources without a workspace button');
   record('The settings sidebar opens independently and Back restores the last page and sidebar');
   await setting();
   const runtime = await window.evaluate(() => window.lightmaoDesktop.runtimeStatus());
@@ -437,6 +513,11 @@ try {
     assert.equal(await paint(window.locator('.page-scroll'), 'backgroundColor'), pageColor);
     await checkWindowColors(id, pageColor);
     await button('返回应用').click();
+    const newChat = window.locator('button.new-chat');
+    assert.equal(await newChat.locator('span').innerText(), '新会话');
+    for (const property of ['backgroundColor', 'backgroundImage', 'color', 'boxShadow']) {
+      assert.equal(await paint(newChat, property), await paint(button('工具'), property), id + ' ' + property);
+    }
     if (process.platform === 'win32') {
       for (const [name, selector] of [
         ['工具', '.tool-center'],
@@ -446,17 +527,142 @@ try {
         await button(name).click();
         await window.locator(selector).waitFor();
         await checkWindowColors(id, pageColor);
+        if (name === '工具' && id === 'snow-garden') {
+          for (const [tab, search, category] of [
+            ['插件', '搜索插件…', '素材制作'],
+            ['技能', '搜索技能…', '程序开发'],
+          ]) {
+            await window.getByRole('tab', { name: tab, exact: true }).click();
+            const groups = window.locator('.capability-group');
+            const heading = groups.locator('summary').filter({ hasText: category });
+            await heading.waitFor();
+            assert(await groups.count() > 1);
+            for (const group of await groups.all()) {
+              const count = await group.locator('.capability-card').count();
+              assert(count > 0);
+              assert.equal(await group.locator('summary span').innerText(), String(count));
+            }
+            await window.screenshot({ path: join(artifacts, tab + '-groups.png'), scale: 'css' });
+            await heading.click();
+            assert.equal(await groups.locator('summary').filter({ hasText: category }).evaluate((el) => el.parentElement.open), false);
+            const input = window.getByPlaceholder(search);
+            await input.fill(category);
+            await groups.filter({ has: window.locator('summary', { hasText: category }) }).locator('.capability-card').first().waitFor();
+            await input.clear();
+          }
+          record('Plugin and skill categories show counts, collapse and reopen on search');
+        }
       }
     }
     await session('角色移动与交互').click();
     await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
     if (process.platform === 'win32') {
-      if (await workbench.locator('.preview-panel').isVisible()) await button('切换预览面板').click();
+      if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
+      const model = workbench.getByRole('combobox', { name: '模型模式' });
+      const before = await model.inputValue();
+      await model.click();
+      await workbench.locator('.current-model select:open').waitFor();
+      assert.equal(await paint(model, 'appearance'), 'base-select');
+      const options = model.locator('option');
+      await options.first().waitFor();
+      const labels = await options.allTextContents();
+      assert.deepEqual(labels, ['DeepSeek V4.1 Flash', 'Kimi K3.1 Pro', 'Doubao Seed Evolving', 'GLM 5.4']);
+      assert.equal(await model.locator('optgroup').count(), 0);
+      const first = await options.first().boundingBox();
+      const last = await options.last().boundingBox();
+      const trigger = await model.boundingBox();
+      assert(first && last && first.y >= 0 && last.y + last.height <= trigger.y, id + ' picker must open above the input');
+      const selected = model.locator('option:checked');
+      assert.notEqual(await paint(selected, 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+      await window.screenshot({ path: join(artifacts, id + '-model.png'), scale: 'css',
+        clip: { x: Math.max(0, first.x - 25), y: first.y - 20, width: 315, height: trigger.y - first.y + 65 } });
+      await window.keyboard.press('ArrowDown');
+      await window.keyboard.press('Escape');
+      await workbench.locator('.current-model select:open').waitFor({ state: 'hidden' });
+      assert.equal(await model.inputValue(), before);
+      if (id === moonlitPreset) {
+        const second = await options.nth(1).getAttribute('value');
+        await model.click();
+        await window.keyboard.press('Home');
+        await window.keyboard.press('ArrowDown');
+        await window.keyboard.press('Enter');
+        await until(async () => (await model.inputValue()) === second && await model.isEnabled(), 'Keyboard model selection failed');
+        assert.equal(await workbench.locator('.current-model .selection-label').innerText(), labels[1]);
+        await model.click();
+        await options.first().waitFor();
+        await window.screenshot({ path: join(artifacts, 'selected-model.png'), scale: 'css',
+          clip: { x: Math.max(0, first.x - 34), y: first.y - 28, width: 320, height: trigger.y - first.y + 77 } });
+        await window.keyboard.press('Home');
+        await window.keyboard.press('Enter');
+        await until(async () => (await model.inputValue()) === before && await model.isEnabled(), 'Initial model did not restore');
+        record('Only model names appear in the picker and keyboard selection updates the checked model');
+      }
     }
     if (!(await workbench.locator('.preview-panel').isVisible()))
       await button('切换预览面板').click();
+    if (process.platform === 'win32') {
+      const start = workbench.locator('.workspace-start');
+      await start.waitFor();
+      assert.equal(await button('切换预览面板').count(), 0);
+      assert.equal(await button('关闭预览面板').count(), 1);
+      const lookup = start.getByRole('combobox');
+      const open = start.getByRole('button', { name: '打开', exact: true });
+      const choices = start.getByRole('group', { name: '打开方式' });
+      await open.waitFor();
+      assert.equal(await choices.count(), 0);
+      if (id === 'peach-light')
+        await start.screenshot({ path: join(artifacts, 'workspace-closed.png') });
+      await open.click();
+      await choices.waitFor();
+      const names = await choices.getByRole('button').allTextContents();
+      assert.equal(await choices.locator('svg').count(), 0);
+      for (const label of ['画布', '运行', '素材', '文件', '预览', '活动记录', '生成素材'])
+        assert(names.some((name) => name.includes(label)), label);
+      assert.equal(names.filter((name) => name.includes('活动记录')).length, 1);
+      if (id === 'peach-light')
+        await start.screenshot({ path: join(artifacts, 'workspace-open.png') });
+      await open.press('ArrowDown');
+      await choices.locator('button:focus').waitFor();
+      await window.keyboard.press('Escape');
+      assert.equal(await choices.count(), 0);
+      assert(await open.evaluate((button) => button === document.activeElement));
+      await open.click();
+      await lookup.click();
+      assert.equal(await choices.count(), 0);
+      await start.getByRole('listbox').waitFor();
+      await lookup.fill('画布');
+      await lookup.press('Enter');
+      const emptyCanvas = workbench.locator('.canvas-empty');
+      await emptyCanvas.getByRole('heading', { name: '拖入图片或视频' }).waitFor();
+      assert.equal(await emptyCanvas.locator('svg:not(button svg)').count(), 0);
+      await emptyCanvas.getByRole('button', { name: '导入素材' }).waitFor();
+      const canvasTab = workbench.getByRole('tab', { name: '画布', exact: true });
+      assert.equal(await canvasTab.locator('svg').count(), 0);
+      const canvasInk = await paint(canvasTab, 'color');
+      const activeTab = workbench.locator('.artifact-tab.active');
+      const selectedTool = workbench.locator('.canvas-icon[aria-pressed="true"]').first();
+      const accent = await workbench.evaluate((node) => {
+        const swatch = document.createElement('span');
+        swatch.style.color = 'var(--accent)';
+        node.append(swatch);
+        const ink = getComputedStyle(swatch).color;
+        swatch.remove();
+        return ink;
+      });
+      assert.equal(canvasInk, accent, id);
+      assert.equal(await paint(selectedTool, 'color'), accent, id);
+      assert.equal(await paint(workbench.locator('.canvas-primary'), 'backgroundColor'), canvasInk, id);
+      assert.equal(await paint(activeTab, 'backgroundColor'), await paint(selectedTool, 'backgroundColor'), id);
+      assert((await paint(activeTab, 'boxShadow')).includes(canvasInk), id);
+      await button('新标签页').click();
+      await button('展开新标签页').click();
+      await button('恢复分栏').click();
+      await button('关闭新标签页').click();
+      await workbench.locator('.canvas-empty').waitFor();
+      await checkAudioSkin(id);
+    }
     await workbench
       .locator('.preview-tabs')
       .getByRole('button', { name: '预览', exact: true })
@@ -489,14 +695,16 @@ try {
         await paint(workbench.locator('.preview-scroll'), 'backgroundImage'),
         /blue-pulse-qingmiao/,
       );
-      await button('切换预览面板').click();
+      await button('关闭预览面板').click();
       await window.locator('.workbench:not(.with-preview)').waitFor();
+      await button('切换预览面板').waitFor();
       assert.match(
         await paint(workbench, 'backgroundImage'),
         /blue-pulse-qingmiao.*blue-pulse-city/,
       );
       await button('切换预览面板').click();
       await window.locator('.workbench.with-preview').waitFor();
+      if (process.platform === 'win32') await button('关闭新标签页').click();
     }
     await window.screenshot({ path: join(artifacts, `${id}-home.png`) });
     if (id === moonlitPreset) {
@@ -522,6 +730,109 @@ try {
     assert(background !== chatBackground || welcomeColor !== chatColor, `${name} chat overlay`);
     await checkWindowColors(id, pageColor);
     await window.screenshot({ path: join(artifacts, `${id}-chat.png`) });
+    if (id === 'peach-light' && process.platform === 'win32') {
+      const panel = workbench.locator('.preview-panel');
+      if (!(await panel.isVisible())) await button('切换预览面板').click();
+      // A running desktop window can outlive a rebuild that removes its old canvas chunk.
+      const staleChunk = '**/MediaCanvas-*.js';
+      await window.route(staleChunk, (route) => route.fulfill({ status: 404, body: 'Not found' }));
+      await panel.getByRole('button', { name: '打开', exact: true }).click();
+      await panel.getByRole('group', { name: '打开方式' }).getByRole('button', { name: '画布' }).click();
+      const forest = panel.locator('[data-canvas-item="builtin:forest"] img');
+      await forest.waitFor();
+      await forest.evaluate((image) => image.decode());
+      assert.equal(await panel.getByRole('button', { name: /导入素材/ }).count(), 1);
+      assert.equal(await panel.getByRole('button', { name: '浏览项目文件' }).count(), 0);
+      assert(await conversation.isVisible());
+      await window.unroute(staleChunk);
+      await button('展开画布').click();
+      await button('关闭预览面板').waitFor();
+      await button('恢复分栏').click();
+      await button('素材').click();
+      const analysis = panel.locator('.reference-panel');
+      assert.equal(await button('参考分析').getAttribute('aria-pressed'), 'true');
+      await analysis.getByText('从输入框「＋」添加录屏或音频').waitFor();
+      assert.equal(await analysis.locator('input[type=file]').count(), 0);
+      const add = button('添加技能或资料');
+      const picker = window.getByRole('dialog', { name: '添加', exact: true });
+      const draft = window.getByRole('textbox', { name: '发送消息', exact: true });
+      await draft.fill('保留未发送的草稿');
+      await add.click();
+      await button('上传图片、文件、录屏或音频').waitFor();
+      const box = await picker.boundingBox();
+      const composer = await window.locator('.composer').boundingBox();
+      assert(box && composer && Math.abs(box.x - composer.x) < 1 && box.y > 0);
+      assert(box.width <= composer.width + 1 && box.y + box.height <= composer.y);
+      await window.screenshot({ path: join(artifacts, 'composer-add.png'), scale: 'css' });
+      await window.keyboard.press('ArrowDown');
+      await window.keyboard.press('Enter');
+      await button('移除Goal模式').waitFor();
+      assert.equal(await draft.inputValue(), '保留未发送的草稿');
+      assert.equal(await picker.count(), 0);
+      await add.click();
+      await picker.getByRole('button', { name: /计划模式/ }).click();
+      await button('移除Plan模式').click();
+      assert.equal(await draft.inputValue(), '保留未发送的草稿');
+      await draft.fill('');
+      await add.click();
+      const choices = picker.getByRole('checkbox');
+      const chips = workbench.locator('.context-chips button');
+      await choices.first().check();
+      await choices.last().check();
+      assert.equal(await chips.count(), 2);
+      await picker.screenshot({ path: join(artifacts, 'composer-selected.png'), scale: 'device' });
+      await draft.click();
+      assert.equal(await picker.count(), 0);
+      await add.click();
+      await choices.first().uncheck();
+      await choices.last().uncheck();
+      assert.equal(await chips.count(), 0);
+      const chooser = window.waitForEvent('filechooser');
+      await window.keyboard.press('Control+u');
+      await (await chooser).setFiles([]);
+      assert.equal(await picker.count(), 0);
+      await add.click();
+      await window.keyboard.press('Escape');
+      assert.equal(await picker.count(), 0);
+      record('Add menu preserves the draft across modes, toggles skill and asset, and opens the file picker');
+      record('Reference analysis points to the composer as the sole upload control');
+      await button('生成素材').click();
+      await panel.locator('.media-job-list').waitFor();
+      await button('运行').click();
+      await panel.locator('.activity-panel').waitFor();
+      await button('运行轨迹').click();
+      await panel.locator('.trace-panel').waitFor();
+      await button('协作任务').click();
+      await panel.locator('.subagents-panel').waitFor();
+      await button('预览').click();
+      await panel.getByText('森林入口', { exact: true }).waitFor();
+      await window.locator('.document-link').click();
+      const design = panel.getByRole('tabpanel', { name: '关卡设计.md' });
+      await design.getByRole('heading', { name: '验收清单' }).waitFor();
+      const cover = design.getByRole('button', { name: '在画布中打开森林入口概念图' });
+      await cover.locator('img').evaluate((image) => image.decode());
+      await cover.click();
+      await forest.waitFor();
+      assert.equal(await panel.locator('[data-canvas-item]').count(), 1);
+      await panel.getByRole('tab', { name: '关卡设计.md' }).click();
+      await design.getByRole('heading', { name: '验收清单' }).waitFor();
+      record('The design cover opens the original forest image in the canvas without duplicates');
+      await button('新标签页').click();
+      await panel.locator('.workspace-recent').click();
+      await design.getByRole('heading', { name: '森林入口' }).waitFor();
+      await button('关闭 关卡设计.md').click();
+      await button('新标签页').click();
+      const searchFile = panel.getByRole('combobox', { name: '搜索文件或输入 URL' });
+      await searchFile.fill('关卡设计');
+      await searchFile.press('Enter');
+      await design.getByRole('heading', { name: '验收清单' }).waitFor();
+      assert.equal(await panel.getByRole('tab', { name: '关卡设计.md' }).count(), 1);
+      await button('关闭 关卡设计.md').click();
+      record('Markdown opens from the conversation, recommended item and file search');
+      await button('关闭预览面板').click();
+      record('Canvas import, media and run sections share a single set of controls');
+      record('Opening the canvas after a desktop rebuild preserves chat and the sample preview');
+    }
     await setting();
     await appearance();
   }
@@ -574,7 +885,7 @@ try {
     '76%',
   );
   await button('返回应用').click();
-  await window.getByRole('button', { name: /^新建会话/ }).click();
+  await window.locator('button.new-chat').click();
   const customWorkbench = window.locator(`${activeSkin}${personal} .workbench`);
   await customWorkbench.waitFor();
   await checkWindowColors('snow-garden', 'rgb(247, 248, 245)');

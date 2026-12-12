@@ -231,10 +231,7 @@ try {
   const creation = page.waitForResponse(
     (r) => new URL(r.url()).pathname === '/local/sessions' && r.request().method() === 'POST',
   );
-  await page
-    .getByRole('button', { name: /^新建会话/ })
-    .first()
-    .click();
+  await page.locator('button.new-chat').click();
   const session = await (await creation).json();
   await page.waitForFunction(
     ({ sessionId, owner }) => sessionStorage.getItem(`lightmao.active.${owner}`) === sessionId,

@@ -85,7 +85,7 @@ try {
       response.request().method() === 'POST' &&
       response.ok(),
   );
-  await window.getByRole('button', { name: /^新建会话/ }).click();
+  await window.locator('button.new-chat').click();
   const session = await (await created).json();
   await window.waitForFunction(
     ({ userId, sessionId }) => sessionStorage.getItem(`lightmao.active.${userId}`) === sessionId,

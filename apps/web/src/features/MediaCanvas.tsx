@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import {
-  Aperture,
   Download,
-  FolderOpen,
   Hand,
   Maximize,
   Minus,
@@ -48,8 +46,10 @@ function fit(items: CanvasItem[], { w, h }: Size): Camera {
   const top = Math.min(...items.map(({ frame }) => frame.y));
   const right = Math.max(...items.map(({ frame }) => frame.x + frame.w));
   const bottom = Math.max(...items.map(({ frame }) => frame.y + frame.h));
-  const zoom = clamp(Math.min((w - 48) / (right - left), (h - 158) / (bottom - top)), 0.05, 1.35);
-  const insetY = Math.min(104, Math.max(22, (h - (bottom - top) * zoom - 42) / 2));
+  const singleConcept = items.length === 1 && items[0].source.type === 'builtin';
+  const zoom = clamp(Math.min((w - 48) / (right - left), (h - 158) / (bottom - top)), 0.05, singleConcept ? 4 : 1.35);
+  const insetY = singleConcept ? (h - (bottom - top) * zoom) / 2 :
+    Math.min(104, Math.max(22, (h - (bottom - top) * zoom - 42) / 2));
   return { zoom, x: (w - (right + left) * zoom) / 2, y: insetY - top * zoom };
 }
 type Gesture =
@@ -107,7 +107,6 @@ export function MediaCanvas({
   disabled,
   readOnly = false,
   change,
-  browse,
   openOriginal,
   reference,
 }: {
@@ -118,7 +117,6 @@ export function MediaCanvas({
   disabled?: boolean;
   readOnly?: boolean;
   change: (update: (previous: CanvasState) => CanvasState) => void;
-  browse?: () => void;
   openOriginal?: (item: CanvasInput) => void;
   reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
 }) {
@@ -656,6 +654,7 @@ export function MediaCanvas({
       );
     }
   };
+  const showEmpty = !state.items.length && tool !== 'pen' && !state.marks?.length;
   return (
     <section className="media-canvas" hidden={!active} aria-label={readOnly ? '画布文件预览' : '媒体画布'} onKeyDown={shortcuts}>
       <div
@@ -726,20 +725,11 @@ export function MediaCanvas({
           void importFiles(Array.from(event.dataTransfer.files));
         }}
       >
-        <small className="canvas-count">{state.items.length} 个素材</small>
-        {!state.items.length && tool !== 'pen' && !state.marks?.length && (
+        {state.items.length > 0 && <small className="canvas-count">{state.items.length} 个素材</small>}
+        {showEmpty && (
           <div className="canvas-empty">
-            <span className="canvas-empty-mark">
-              <Aperture size={28} strokeWidth={1.5} />
-            </span>
-            <h3>{readOnly ? '此画布没有可预览的素材' : '把图片和视频放到一起'}</h3>
-            {!readOnly && <>
-            <p>
-              添加素材后，拖动排版，选中即可编辑。
-              <br />
-              也可以直接拖入本机文件。
-            </p>
-            <div>
+            <h3>{readOnly ? '暂无素材' : '拖入图片或视频'}</h3>
+            {!readOnly && (
               <button
                 className="canvas-primary"
                 disabled={disabled || importing}
@@ -747,11 +737,7 @@ export function MediaCanvas({
               >
                 <Plus size={16} /> {importing ? '正在导入…' : '导入素材'}
               </button>
-              {browse && <button className="canvas-secondary" disabled={disabled} onClick={browse}>
-                浏览项目文件
-              </button>}
-            </div>
-            </>}
+            )}
           </div>
         )}
         {state.items.map((item) => {
@@ -849,24 +835,17 @@ export function MediaCanvas({
               <Hand size={16} />
             </button>
             {!readOnly && <><span className="canvas-divider" />
-            <button
-              className="canvas-icon"
-              aria-label="从本机导入素材"
-              title="从本机导入素材"
-              disabled={disabled || importing}
-              onClick={() => fileInput.current?.click()}
-            >
-              <Upload size={16} />
-            </button>
-            {browse && <button
-              className="canvas-icon"
-              aria-label="浏览项目文件"
-              title="浏览项目文件"
-              disabled={disabled}
-              onClick={browse}
-            >
-              <FolderOpen size={16} />
-            </button>}
+            {!showEmpty && (
+              <button
+                className="canvas-icon"
+                aria-label="从本机导入素材"
+                title="从本机导入素材"
+                disabled={disabled || importing}
+                onClick={() => fileInput.current?.click()}
+              >
+                <Upload size={16} />
+              </button>
+            )}
             <button className="canvas-icon" aria-label="画布批注" title="在画布上手绘批注"
               aria-pressed={tool === 'pen'} disabled={disabled} onClick={() => setTool(tool === 'pen' ? 'select' : 'pen')}>
               <Pencil size={16} />

@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect, type ReactElement } from 'react';
 import {
-  House,
+  type LucideIcon,
   Archive,
   Plus,
   Settings,
@@ -31,13 +31,16 @@ import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
 import './sidebar.css';
 
-const nav: { id: Page; label: string; icon: typeof House }[] = [
-  { id: 'workspace', label: '工作台', icon: House },
+const nav: { id: Page; label: string; icon: LucideIcon }[] = [
   { id: 'plugins', label: '工具', icon: Shapes },
   { id: 'assets', label: '资源', icon: Archive },
   { id: 'sessions', label: '历史会话', icon: History },
 ];
-export function Sidebar({ close, settings }: { close: () => void; settings?: ReactElement }) {
+export function Sidebar({ close, search, settings }: {
+  close: () => void;
+  search?: ReactElement;
+  settings?: ReactElement;
+}) {
   const w = useWorkspace(),
     [modal, setModal] = useState(false),
     [collapsed, setCollapsed] = useState<string[]>([]),
@@ -183,19 +186,20 @@ export function Sidebar({ close, settings }: { close: () => void; settings?: Rea
     >
       <div className="sidebar-brand">
         <Logo small />
+        {search}
         <button className="icon-button mobile-only" aria-label="收起导航" onClick={close}>
           <PanelLeftClose size={18} />
         </button>
       </div>
       <button
-        className="new-chat"
-        aria-label="新建会话"
+        className="nav-item new-chat"
+        aria-label="新会话"
         aria-busy={w.creatingSession}
         disabled={w.creatingSession}
         onClick={() => createSession()}
       >
         {w.creatingSession ? <Spinner /> : <SquarePen size={17} strokeWidth={1.8} />}
-        <span>{w.creatingSession ? '正在新建…' : '新建会话'}</span>
+        <span>{w.creatingSession ? '正在新建…' : '新会话'}</span>
         <kbd aria-hidden="true">{desktopShortcutLabels().newSession}</kbd>
       </button>
       <nav aria-label="主导航">

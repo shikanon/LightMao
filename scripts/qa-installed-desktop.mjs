@@ -480,7 +480,7 @@ async function writeNativeStateFixtures(project) {
 }
 
 async function prepareNativeState(project, sessionId) {
-  await page.getByRole('button', { name: '工作台', exact: true }).click();
+  await page.getByRole('button', { name: '返回应用', exact: true }).click();
   const names = await writeNativeStateFixtures(project);
   // Refresh the real file listing after writing fixtures into this owned test project.
   await page.reload();

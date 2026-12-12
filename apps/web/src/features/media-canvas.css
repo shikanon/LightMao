@@ -6,9 +6,6 @@
 .canvas-panel .preview-tabs {
   gap: 14px;
 }
-.canvas-panel .preview-tabs .close-preview {
-  margin-left: 0;
-}
 .canvas-panel-expand {
   margin-left: auto;
   align-self: center;
@@ -30,11 +27,11 @@
 }
 .media-canvas,
 .canvas-dialog {
-  --canvas-accent: #5548c9;
-  --canvas-tint: #efedfd;
-  --canvas-border: #e3e4eb;
-  --canvas-text: #262632;
-  --canvas-muted: #616477;
+  --canvas-accent: var(--accent);
+  --canvas-tint: var(--accent-soft);
+  --canvas-border: var(--page-border);
+  --canvas-text: var(--text);
+  --canvas-muted: var(--muted);
   --canvas-shadow: 0 5px 20px #28243f14, 0 1px 3px #28243f0d;
   color: var(--canvas-text);
 }
@@ -44,7 +41,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: white;
+  background: var(--page-surface);
   container-type: inline-size;
 }
 .media-canvas[hidden] {
@@ -64,7 +61,9 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: radial-gradient(circle at 10px 10px, #d9dbe5 1px, transparent 1.3px) #f6f6f9;
+  background:
+    radial-gradient(circle at 10px 10px, color-mix(in srgb, var(--text) 14%, transparent) 1px, transparent 1.3px)
+    color-mix(in srgb, var(--accent) 4%, var(--page-background, var(--page-surface)));
   background-size: 20px 20px;
   touch-action: none;
   user-select: none;
@@ -133,7 +132,7 @@
 }
 .canvas-annotations path {
   fill: none;
-  stroke: #4963e5;
+  stroke: var(--accent);
   stroke-width: 3px;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -147,7 +146,7 @@
   inset: auto 6px 6px auto;
   border-radius: 4px;
   padding: 2px 4px;
-  background: #191820b5;
+  background: color-mix(in srgb, var(--media-backdrop) 75%, transparent);
   color: white;
   font: 10px/1.25 system-ui;
   pointer-events: none;
@@ -162,15 +161,15 @@
   border-radius: 4px;
   overflow: hidden;
   cursor: move;
-  background: #e9eaf1;
+  background: var(--page-subtle);
   box-shadow: 0 2px 10px #25243919;
 }
 .canvas-object-media.is-video {
-  background: #262635;
+  background: var(--media-backdrop);
   color: white;
 }
 .canvas-object-media:hover {
-  outline: 1px solid #8276e1;
+  outline: 1px solid var(--accent);
 }
 .canvas-object.is-selected .canvas-object-media {
   outline: 2px solid var(--canvas-accent);
@@ -217,7 +216,7 @@
   height: 33px;
   border: 1px solid #ffffff58;
   border-radius: 50%;
-  background: #1d1c2cb0;
+  background: color-mix(in srgb, var(--media-backdrop) 70%, transparent);
   pointer-events: none;
 }
 .canvas-play-mark.can-play {
@@ -226,7 +225,7 @@
   color: #fff;
 }
 .canvas-play-mark.can-play:hover {
-  background: #242036e8;
+  background: var(--media-backdrop);
 }
 .canvas-handle {
   position: absolute;
@@ -242,7 +241,7 @@
   width: 9px;
   height: 9px;
   border: 1.5px solid var(--canvas-accent);
-  background: white;
+  background: var(--page-surface);
   pointer-events: none;
 }
 .canvas-handle.nw {
@@ -303,7 +302,7 @@
   padding: 4px;
   border: 1px solid var(--canvas-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--page-surface);
   box-shadow: var(--canvas-shadow);
   pointer-events: auto;
 }
@@ -313,7 +312,7 @@
 .canvas-selection-tools {
   left: 50%;
   transform: translateX(-50%);
-  top: clamp(8px, calc(var(--canvas-anchor-y) - 86px), calc(100% - 118px));
+  top: clamp(8px, calc(var(--canvas-anchor-y) - 106px), calc(100% - 118px));
   width: max-content;
   max-width: calc(100% - 16px);
   flex-wrap: wrap;
@@ -347,13 +346,13 @@
 .canvas-selection-tools > .canvas-inline-confirm,
 .canvas-inline-prompt-row > .canvas-inline-confirm {
   border-radius: 7px;
-  color: #fff;
-  background: #4357d2;
+  color: var(--page-on-accent);
+  background: var(--accent);
 }
 .canvas-selection-tools > .canvas-inline-confirm:hover,
 .canvas-inline-prompt-row > .canvas-inline-confirm:hover {
-  color: white;
-  background: #3346bf;
+  color: var(--page-on-accent);
+  background: var(--accent-hover);
 }
 .canvas-inline-surface,
 .canvas-expansion-frame {
@@ -363,12 +362,12 @@
 }
 .canvas-inline-surface {
   overflow: hidden;
-  outline: 2px solid #5172ef;
+  outline: 2px solid var(--accent);
   cursor: crosshair;
 }
 .canvas-inline-selection {
   position: absolute;
-  border: 1.5px solid #6388ff;
+  border: 1.5px solid var(--accent);
   pointer-events: none;
 }
 .canvas-inline-surface.is-crop .canvas-inline-selection {
@@ -378,7 +377,7 @@
   box-shadow: 0 0 0 3500px #18192779;
 }
 .canvas-inline-surface.is-edit .canvas-inline-selection {
-  background: #4f78ff4d;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .canvas-inline-surface svg {
   position: absolute;
@@ -389,13 +388,13 @@
 }
 .canvas-inline-surface polyline {
   fill: none;
-  stroke: #3971ffd1;
+  stroke: color-mix(in srgb, var(--accent) 82%, transparent);
   stroke-width: 65px;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 .canvas-expansion-frame {
-  border: 2px dashed #5172ef;
+  border: 2px dashed var(--accent);
   border-radius: 4px;
   pointer-events: none;
 }
@@ -405,9 +404,9 @@
   right: -8px;
   width: 16px;
   height: 16px;
-  border: 2px solid #5172ef;
+  border: 2px solid var(--accent);
   border-radius: 4px;
-  background: #fff;
+  background: var(--page-surface);
   pointer-events: auto;
   cursor: nwse-resize;
   touch-action: none;
@@ -420,10 +419,10 @@
   transform: translateX(-50%);
   width: min(430px, calc(100% - 18px));
   padding: 5px;
-  border: 1px solid #afbbfb;
+  border: 1px solid var(--page-border);
   border-radius: 10px;
   box-shadow: var(--canvas-shadow);
-  background: #fff;
+  background: var(--page-surface);
   color: var(--canvas-muted);
 }
 .canvas-inline-prompt-row,
@@ -474,9 +473,9 @@
   gap: 6px;
   padding: 8px;
   overflow: hidden;
-  color: #424e90;
-  background: #e8edfff2;
-  border: 1px dashed #a9b9f3;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 95%, transparent);
+  border: 1px dashed var(--page-border);
   border-radius: 5px;
   text-align: center;
   font-size: 11px;
@@ -517,7 +516,7 @@
   z-index: 3;
   pointer-events: none;
   border: 1px solid var(--canvas-accent);
-  background: #7770e728;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .canvas-icon,
 .canvas-selection-tools > button,
@@ -546,7 +545,7 @@
 .canvas-selection-tools > button:hover,
 .canvas-zoom-level:hover,
 .canvas-secondary:hover {
-  background: #f1f1f6;
+  background: var(--page-subtle);
 }
 .canvas-icon[aria-pressed='true'],
 .canvas-selection-tools > .canvas-edit-button,
@@ -577,34 +576,13 @@
   text-align: center;
   pointer-events: none;
 }
-.canvas-empty-mark {
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  background: var(--canvas-tint);
-  color: var(--canvas-accent);
-  border-radius: 17px;
-  box-shadow: 0 2px 8px #3a356314;
-}
 .canvas-empty h3 {
-  margin: 16px 0 0;
+  margin: 0;
   font-size: 16px;
   font-weight: 650;
 }
-.canvas-empty p {
-  margin: 7px 0 18px;
-  color: var(--canvas-muted);
-  font-size: 12px;
-  line-height: 1.7;
-}
-.canvas-empty > div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 7px;
-}
 .canvas-empty button {
+  margin-top: 16px;
   pointer-events: auto;
 }
 .canvas-primary,
@@ -622,15 +600,16 @@
 }
 .canvas-primary {
   background: var(--canvas-accent);
-  color: white;
+  color: var(--page-on-accent);
   font-weight: 600;
 }
 .canvas-primary:hover {
-  background: #473ab8;
+  background: var(--accent-hover);
+  color: var(--page-on-accent);
 }
 .canvas-secondary,
 .canvas-inspector button {
-  background: white;
+  background: var(--page-surface);
   border-color: var(--canvas-border);
 }
 .canvas-status {
@@ -645,8 +624,8 @@
 .canvas-status.has-message {
   padding: 8px 10px;
   border-radius: 8px;
-  background: #29263e;
-  color: white;
+  background: var(--text);
+  color: var(--page-surface);
   box-shadow: var(--canvas-shadow);
 }
 .canvas-progress {
@@ -668,7 +647,7 @@
   border: 1px solid var(--canvas-border);
   border-radius: 14px;
   padding: 0;
-  background: white;
+  background: var(--page-surface);
   box-shadow: 0 16px 64px #24203644;
 }
 .canvas-dialog::backdrop {
@@ -702,7 +681,7 @@
   display: grid;
   place-items: center;
   min-height: 102px;
-  background: #ececf3;
+  background: var(--page-subtle);
 }
 .canvas-dialog-media > img,
 .canvas-dialog-media > canvas,
@@ -765,10 +744,6 @@
   color: #9f3030;
   font-size: 12px;
 }
-.canvas-panel .preview-tabs > .canvas-panel-expand,
-.preview-tabs > .canvas-section-tab {
-  white-space: nowrap;
-}
 .canvas-attachment-action {
   display: inline-flex;
   align-items: center;
@@ -777,7 +752,7 @@
 }
 .preview-tabs > .artifact-tab-strip {
   flex: 1 1 auto;
-  min-width: 61px;
+  min-width: 44px;
   gap: 3px;
   min-height: 0;
   padding: 5px 0 0;
@@ -789,31 +764,36 @@
   overflow: visible;
   flex-wrap: nowrap;
 }
+.preview-tabs > .artifact-tab-strip:has(> .pinned-canvas-tab:only-child) {
+  flex: 0 0 auto;
+  padding-top: 0;
+}
 .preview-tabs .artifact-tab {
   max-width: 150px;
   min-width: 0;
   border: 0;
   border-radius: 7px 7px 0 0;
 }
-.preview-tabs .artifact-tab.active {
-  box-shadow: inset 0 -2px 0 #8a79e5;
-  color: var(--accent);
-  background: #f6f3ff;
-}
 .preview-tabs .pinned-canvas-tab {
   position: sticky;
   left: 0;
   z-index: 1;
-  background: #fff;
+  background: var(--page-background, var(--page-surface));
+}
+.preview-tabs .artifact-tab:not(.active):hover {
+  color: var(--accent);
+  background: var(--page-subtle);
+}
+.preview-tabs .artifact-tab.active {
+  box-shadow: inset 0 -2px var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 .preview-tabs .pinned-canvas-tab > button {
-  padding-inline: 8px 10px;
+  padding-inline: 10px;
   white-space: nowrap;
 }
-.preview-tabs > .close-preview {
-  margin-left: 0;
-}
-.preview-tabs > .canvas-panel-expand {
+.preview-tabs > .canvas-panel-expand + .close-preview {
   margin-left: 0;
 }
 .media-file-pane:not([hidden]) {
@@ -821,7 +801,7 @@
   flex-direction: column;
   align-items: center;
   gap: 14px;
-  background: #f6f6f9;
+  background: var(--page-subtle);
 }
 .media-file-pane > header {
   display: flex;
@@ -867,7 +847,7 @@
   font-size: 12px;
 }
 .conversation-media-group h3 span {
-  color: #697087;
+  color: var(--muted);
   font-size: 10px;
   font-weight: 400;
 }
@@ -883,21 +863,21 @@
   margin: 0;
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #e4e4ee;
+  border: 1px solid var(--line);
   border-radius: 9px;
-  background: #fff;
+  background: var(--page-surface);
 }
 .conversation-media-frame {
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: #efeff5;
+  background: var(--page-subtle);
   aspect-ratio: 4 / 3;
 }
 .conversation-media-grid.video .conversation-media-frame {
   aspect-ratio: auto;
   min-height: 122px;
-  background: #22222f;
+  background: var(--media-backdrop);
 }
 .conversation-media-frame > img,
 .conversation-image-preview > img {
@@ -944,10 +924,10 @@
   place-items: center;
   border-radius: 50%;
   color: #fff;
-  background: #191922a8;
+  background: color-mix(in srgb, var(--media-backdrop) 70%, transparent);
 }
 .conversation-video-play:hover {
-  background: #191922ef;
+  background: var(--media-backdrop);
 }
 .conversation-media-grid figcaption > button {
   width: 100%;
@@ -972,7 +952,7 @@
   display: inline-flex;
   gap: 5px;
   align-items: center;
-  color: #5145bc;
+  color: var(--accent);
   font-size: 11px;
 }
 .conversation-media-placeholder {
@@ -980,11 +960,11 @@
   justify-items: center;
   gap: 4px;
   padding: 14px 8px;
-  color: #73788c;
+  color: var(--muted);
   font-size: 11px;
 }
 .conversation-media-grid.video .conversation-media-placeholder {
-  color: #dfdeec;
+  color: white;
 }
 .inline-media-link {
   text-decoration: underline;
@@ -995,15 +975,12 @@
   place-items: center;
   padding: 8px;
   min-height: 120px;
-  background: #ececf3;
+  background: var(--page-subtle);
 }
 .canvas-effect-picture {
   display: grid;
   position: relative;
   max-width: 100%;
-  background-color: #fff;
-  background-image: conic-gradient(#dedee7 25%, #fff 0 50%, #dedee7 0 75%, #fff 0);
-  background-size: 14px 14px;
 }
 .canvas-effect-picture > canvas,
 .canvas-effect-picture > video {
@@ -1034,7 +1011,7 @@
 .canvas-region-box {
   position: absolute;
   box-shadow: 0 0 0 100vmax #18172866;
-  border: 2px solid #b1a8ff;
+  border: 2px solid var(--accent);
   pointer-events: none;
 }
 @media (max-width: 1020px) {

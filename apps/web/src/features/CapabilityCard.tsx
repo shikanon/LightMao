@@ -1,4 +1,4 @@
-import { SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import { ChevronRight, SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export const globalEnablementHint = '全局停用会影响所有已安装的范围；重新启用时，仍按原范围和项目设置生效。';
@@ -8,6 +8,35 @@ export function enabledFirst<T>(items: readonly T[], enabled: (item: T) => boole
   const other: T[] = [];
   for (const item of items) (enabled(item) ? active : other).push(item);
   return [...active, ...other];
+}
+
+export function CapabilityGroups<T>({ items, category, order, children }: {
+  items: T[];
+  category: (item: T) => string;
+  order: string[];
+  children: (item: T) => ReactNode;
+}) {
+  // Preserve enabled-first ordering within groups and keep new catalog categories visible.
+  const groups = new Map<string, T[]>(order.map((name) => [name, []]));
+  for (const item of items) {
+    const name = category(item) || '其他';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name)!.push(item);
+  }
+  return (
+    <div className="capability-groups">
+      {[...groups].map(([name, members]) => members.length > 0 && (
+        <details open key={name} className="capability-group">
+          <summary>
+            <ChevronRight size={14} aria-hidden />
+            {name}
+            <span>{members.length}</span>
+          </summary>
+          <div className="capability-grid">{members.map(children)}</div>
+        </details>
+      ))}
+    </div>
+  );
 }
 
 export function CapabilityCard({
@@ -34,10 +63,10 @@ export function CapabilityCard({
       </div>
       <div className="capability-card-copy">
         <div className="capability-card-title">
-          <h2 title={name}>{name}</h2>
+          <h2 title={description ? name + '\n' + description : name}>{name}</h2>
           <div className="capability-card-status">{status}</div>
         </div>
-        {(summary || description) && <p title={description}>{summary || description}</p>}
+        {summary && <p title={description}>{summary}</p>}
       </div>
       <button
         type="button"

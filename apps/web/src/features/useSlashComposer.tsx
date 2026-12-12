@@ -90,6 +90,12 @@ export function useSlashComposer(options: Options) {
     activeIndex,
     id,
     choose,
+    // The add menu changes the mode without consuming text as a slash command.
+    toggleMode: (next: CommandMode) => {
+      setMode(mode === next ? 'act' : next);
+      close();
+      focus();
+    },
     close,
     remove: () => {
       setMode('act');

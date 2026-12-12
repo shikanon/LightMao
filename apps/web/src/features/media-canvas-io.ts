@@ -17,6 +17,11 @@ import {
   type VideoEdit,
 } from './media-canvas-state';
 
+export const forestImageUrl = '/assets/forest.png';
+export const forestImage: CanvasInput = {
+  source: { type: 'builtin', id: 'forest' }, kind: 'image', name: '森林入口.png',
+};
+
 const localMediaPath = (session: string, id: string) =>
   `/local/sessions/${encodeURIComponent(session)}/canvas/media/${encodeURIComponent(id)}`;
 export async function saveCanvasFile(
@@ -48,6 +53,12 @@ export async function readMedia(
   signal: AbortSignal,
   original = false,
 ): Promise<Blob> {
+  if (source.type === 'builtin') {
+    const response = await fetch(forestImageUrl, { signal });
+    if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/'))
+      throw Error('无法加载森林入口概念图');
+    return response.blob();
+  }
   let path: string;
   if (source.type === 'project') {
     const snapshot = await api<ProjectArtifact>(

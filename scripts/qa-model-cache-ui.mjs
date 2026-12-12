@@ -68,10 +68,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(10000);
   await page.goto(`http://127.0.0.1:${proxy.address().port}/`);
-  await page
-    .getByRole('button', { name: /^新建会话/ })
-    .first()
-    .click();
+  await page.locator('button.new-chat').click();
   if (modelId) {
     const selection = page.getByRole('combobox', { name: '模型模式' });
     const value = `fixed:${modelId}`;

@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld(
     probeBackend: (url) => ipcRenderer.invoke('lightmao:probe-backend', url),
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
+    openWebUrl: (url) => ipcRenderer.invoke('lightmao:open-web-url', url),
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
     onFileMenuAction: (listener) => {
       if (typeof listener !== 'function') return () => {};
@@ -49,6 +50,9 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.invoke('lightmao:select-skill-directory', request),
     selectGodot: (request) => ipcRenderer.invoke('lightmao:select-godot', request),
     revealProjectPath: (request) => ipcRenderer.invoke('lightmao:reveal-project-path', request),
+    previewMarkdown: process.platform === 'win32'
+      ? (request) => ipcRenderer.invoke('lightmao:preview-markdown', request)
+      : undefined,
     openProjectDocument: (request) => ipcRenderer.invoke('lightmao:open-project-document', request),
   }),
 );

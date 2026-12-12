@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, memo, Component, type ReactNode } from 'react';
 import { isWindowsDesktop, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   Cat,
@@ -30,14 +30,14 @@ import {
   Aperture,
   Maximize2,
   Minimize2,
-  UsersRound,
   SlidersHorizontal,
 } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
-import { Modal, Spinner, formatTime } from '../components/UI';
+import { ComposerAddMenu } from './ComposerAddMenu';
+import { Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument } from '../../../../packages/shared/artifacts';
 import type {
   Run,
@@ -51,11 +51,13 @@ import type {
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
+// Keep the pinned canvas available when a desktop rebuild replaces the old assets.
+import { MediaCanvas } from './MediaCanvas';
 import { ArtifactTabs, ArtifactTabStrip, useArtifactTabs } from './ArtifactTabs';
 import { addCanvasItems, itemKey, MAX_CANVAS_ITEMS, projectMedia, type CanvasInput, type CanvasItem, type CanvasState } from './media-canvas-state';
 import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversationMedia } from './ConversationMedia';
 import { linkedProjectFile } from './project-preview-paths';
-import { canvasItemFile, hasImageEdit, hasVideoEdit } from './media-canvas-io';
+import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
 import { MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
 import { useDesktopComposer } from './useDesktopComposer';
@@ -65,6 +67,7 @@ import { desktopShortcutLabels } from './useDesktopShortcuts';
 import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
 import { useSlashComposer, SlashCommandMenu, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
+import { WorkspaceStart } from './WorkspaceStart';
 import { TracePanel } from './TracePanel';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
@@ -77,12 +80,29 @@ import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
-import {
-  expertTeamById, gameExpertTeam, gameProductionTeamForEngine, resolveExpertTeam, skillAvailable,
-  type ExpertTeamChoice,
-} from '../../../../packages/shared/expert-teams';
+import { resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
 const Markdown = memo(ReactMarkdown);
-const MediaCanvas = lazy(() => import('./MediaCanvas').then((module) => ({ default: module.MediaCanvas })));
+class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    if (!this.props.active) return null;
+    return (
+      <div className="preview-empty" role="alert">
+        <h3>画布打开失败</h3>
+        <button className="button secondary" onClick={() => this.setState({ failed: false })}>
+          重试
+        </button>
+      </div>
+    );
+  }
+}
+
 const isGoalSupervisorMessage = (message: { role: string; origin?: unknown }) =>
   message.role === 'user' && message.origin === 'goal-supervisor';
 
@@ -145,8 +165,6 @@ export function Workbench({
     [busy, setBusy] = useState(false),
     [runEvents, setRunEvents] = useState<RunEvent[]>([]),
     [streamText, setStreamText] = useState(''),
-    [morePanel, setMorePanel] = useState(false),
-    [picker, setPicker] = useState(false),
     [skillIds, setSkillIds] = useState<string[]>([]),
     [assetIds, setAssetIds] = useState<string[]>([]),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
@@ -179,8 +197,42 @@ export function Workbench({
   const preview = narrow
     ? overlaySession === artifactTabs.key
     : (openPreviews?.has(artifactTabs.key) ?? artifactTabs.value.panelOpen),
-    tab = artifactTabs.value.section;
-  const browsingFiles = preview && tab === 'files';
+    storedTab = artifactTabs.value.section;
+  const groups = ([
+    {
+      label: '素材',
+      items: [
+        { id: 'reference', label: '参考分析', enabled: !!project && w.local.runtime.referenceMedia },
+        { id: 'media', label: '生成素材', enabled: true },
+      ],
+    },
+    {
+      label: '运行',
+      items: [
+        { id: 'activity', label: '活动记录', enabled: true },
+        { id: 'trace', label: '运行轨迹', enabled: w.local.runtime.traces },
+        { id: 'collaboration', label: '协作任务', enabled: !!project && w.local.runtime.subAgents },
+      ],
+    },
+  ] as const).map(({ label, items }) => ({
+    label,
+    active: items.some((item) => item.id === storedTab),
+    items: items.filter((item) => item.enabled),
+  }));
+  const activeGroup = groups.find((group) => group.active);
+  // A restored section may be unavailable on the current runtime.
+  const tab = activeGroup && !activeGroup.items.some((item) => item.id === storedTab)
+    ? activeGroup.items[0].id
+    : storedTab;
+  const compact = isWindowsDesktop();
+  const [startKey, setStartKey] = useState('');
+  const [expandedStart, setExpandedStart] = useState(false);
+  const startOpen = compact && preview && startKey === artifactTabs.key;
+  const browsingFiles = preview && (startOpen ? w.local.runtime.isolation?.available !== false : tab === 'files');
+  const showStart = () => {
+    setExpandedStart(false);
+    setStartKey(artifactTabs.key);
+  };
   const [expandedCanvas, setExpandedCanvas] = useState('');
   const [visitedCanvas, setVisitedCanvas] = useState('');
   useEffect(() => {
@@ -189,7 +241,7 @@ export function Workbench({
   const showingCanvasFile = tab === 'preview' && isCanvasDocument(artifactTabs.value.active);
   const showingCanvas = tab === 'canvas' || showingCanvasFile;
   const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
-  const canvasExpanded = showingCanvas && preview && expandedCanvas === canvasViewKey;
+  const canvasExpanded = startOpen ? expandedStart : showingCanvas && preview && expandedCanvas === canvasViewKey;
   const updateCanvas = useCallback(
     (update: (board: CanvasState) => CanvasState) =>
       artifactTabs.update((value) => ({ ...value, canvas: update(value.canvas) })),
@@ -197,6 +249,7 @@ export function Workbench({
   );
   const setPreview = useCallback(
     (open: boolean, change?: (previous: ArtifactTabState) => ArtifactTabState) => {
+      setStartKey('');
       if (narrow) setOverlaySession(open ? artifactTabs.key : '');
       else if (openPreviews) onPreviewChange(artifactTabs.key, open);
       if (change || (!narrow && !openPreviews))
@@ -207,15 +260,21 @@ export function Workbench({
     },
     [artifactTabs.key, artifactTabs.update, narrow, openPreviews, onPreviewChange],
   );
+  const togglePreview = useCallback(() => {
+    setPreview(!preview);
+    if (compact && !preview) {
+      setExpandedStart(false);
+      setStartKey(artifactTabs.key);
+    }
+  }, [compact, preview, setPreview, artifactTabs.key]);
   const setTab = (value: WorkspaceSection) => {
+    setStartKey('');
     artifactTabs.update((previous) => ({ ...previous, section: value }));
-    setMorePanel(false);
   };
   useEffect(() => {
-    const onToggle = () => setPreview(!preview);
-    window.addEventListener('lightmao:toggle-preview', onToggle);
-    return () => window.removeEventListener('lightmao:toggle-preview', onToggle);
-  }, [preview, setPreview]);
+    window.addEventListener('lightmao:toggle-preview', togglePreview);
+    return () => window.removeEventListener('lightmao:toggle-preview', togglePreview);
+  }, [togglePreview]);
   const unavailable =
     project?.status === 'archived' ||
     project?.access === 'revoked' ||
@@ -238,7 +297,6 @@ export function Workbench({
       return { ...previous, expandedRuns: [...next].slice(-100) };
     });
   const composer = useRef<HTMLTextAreaElement>(null),
-    moreTools = useRef<HTMLDivElement>(null),
     escapeSlash = useRef<() => void>(() => {}),
     planHandoff = useRef<Promise<void> | undefined>(undefined);
   const typing = useRef({ first: 0, last: 0, signalled: 0 });
@@ -266,16 +324,16 @@ export function Workbench({
     scope: conversationScope,
     composerRef: composer,
     onNewSession: () => w.newSession(),
-    onEscape: () => {
-      escapeSlash.current();
-      setMorePanel(false);
-      setPicker(false);
-    },
+    onEscape: () => escapeSlash.current(),
     disabled: unavailable || w.creatingSession || !s,
     notify: w.notify,
     persistent: persistentUi,
   });
   const { prompt, setPrompt } = input;
+  const openFiles = () => {
+    composer.current?.focus({ preventScroll: true });
+    input.openFiles();
+  };
   const conversationMedia = useConversationMedia({
     projectId: project?.id || '', projectRoot: project?.root || '', sessionId: s?.id || '',
     active: !unavailable && !!project, runId: s?.activeRunId, messages: s?.messages,
@@ -291,7 +349,16 @@ export function Workbench({
       return { ...previous, canvas };
     });
   }, [artifactTabs.restoring, artifactTabs.update, conversationMedia]);
-  const compact = isWindowsDesktop();
+  const isSample = s?.messages.some((m) => m.sample);
+  const board = artifactTabs.value.canvas;
+  const showForest = isSample && !!project && !unavailable && preview && !startOpen &&
+    tab === 'canvas' && !artifactTabs.restoring && !board.items.length && !board.marks?.length &&
+    !board.hidden?.includes(itemKey(forestImage.source));
+  useEffect(() => {
+    if (!showForest) return;
+    updateCanvas((current) => current.items.length || current.marks?.length ? current :
+      { ...addCanvasItems(current, [forestImage], false, true), camera: undefined });
+  }, [showForest, updateCanvas]);
   const inputHint = compact
     ? `${desktopShortcutLabels().focus} 聚焦 · / 选模式 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
     : undefined;
@@ -312,14 +379,7 @@ export function Workbench({
   });
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
-  const [teamDraft, setTeamDraft] = useState<{ sessionId: string; choice: ExpertTeamChoice }>();
-  const teamChoice = teamDraft && teamDraft.sessionId === s?.id
-    ? teamDraft.choice : s?.expertTeamChoice ?? 'project';
-  const activeTeam = resolveExpertTeam(teamChoice, project?.expertTeamId);
-  const gameRoute = gameProductionTeamForEngine(project?.engine);
-  const defaultTeam = expertTeamById(project?.expertTeamId);
-  const showLegacyTeam = teamChoice === gameExpertTeam.id || s?.expertTeamChoice === gameExpertTeam.id ||
-    defaultTeam?.id === gameExpertTeam.id;
+  const activeTeam = resolveExpertTeam('project', project?.expertTeamId);
   const scopedSkills = w.skills.filter((skill) =>
     skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
   const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
@@ -335,15 +395,6 @@ export function Workbench({
     persistent: persistentUi,
     notify: w.notify,
   });
-  const closePicker = useCallback(() => setPicker(false), []);
-  useEffect(() => {
-    if (!morePanel) return;
-    const close = (event: PointerEvent) => {
-      if (!moreTools.current?.contains(event.target as Node)) setMorePanel(false);
-    };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
-  }, [morePanel]);
   useEffect(() => {
     const viewport = window.matchMedia('(max-width: 1020px)');
     const adapt = (event: MediaQueryListEvent) => {
@@ -357,7 +408,6 @@ export function Workbench({
   useEffect(() => {
     setRunEvents([]);
     setStreamText('');
-    setMorePanel(false);
     setSkillIds([]);
     setAssetIds([]);
     setActivities({});
@@ -448,10 +498,14 @@ export function Workbench({
   useEffect(() => {
     if (!s?.activeRunId && tab === 'activity') {
       const id = s?.messages.at(-1)?.runId;
-      if (id)
-        void api<RunEvent[]>(`/local/runs/${id}/events`)
-          .then(setRunEvents)
-          .catch(() => {});
+      if (!id) return;
+      const abort = new AbortController();
+      void api<RunEvent[]>(`/local/runs/${id}/events`, { signal: abort.signal })
+        .then((events) => {
+          if (!abort.signal.aborted) setRunEvents(events);
+        })
+        .catch(() => {});
+      return () => abort.abort();
     }
   }, [s?.id, s?.activeRunId, s?.messages.length, tab]);
   const sendPrompt = async (text: string, explicitMode?: WorkMode, clear = false) => {
@@ -486,7 +540,8 @@ export function Workbench({
           : w.local.runtime.automaticGameGoals
             ? {}
             : { workMode: selectedMode }),
-        expertTeamChoice: teamChoice,
+        // Explicitly follow the project even if an older session saved an override.
+        expertTeamChoice: 'project',
         skillIds: availableSkillIds,
         assetIds: selectedAssets,
         ...(input.referenceIds.length ? { referenceIds: input.referenceIds } : {}),
@@ -575,7 +630,7 @@ export function Workbench({
       section: 'preview',
     }));
   };
-  const openInCanvas = (media: CanvasInput | CanvasInput[] | undefined) => {
+  const openInCanvas = (media: CanvasInput | CanvasInput[] | undefined, previewOnly = false) => {
     if (!media || unavailable || !project) return;
     const items = Array.isArray(media) ? media : [media];
     if (artifactTabs.restoring) {
@@ -583,12 +638,17 @@ export function Workbench({
       return;
     }
     if (items.filter((entry) => !artifactTabs.value.canvas.items.some((item) => itemKey(item.source) === itemKey(entry.source))).length
-        + artifactTabs.value.canvas.items.length > MAX_CANVAS_ITEMS)
+        + artifactTabs.value.canvas.items.length > MAX_CANVAS_ITEMS) {
       w.notify(`画布最多可放 ${MAX_CANVAS_ITEMS} 个素材。`);
-    setPreview(true, (previous) => ({
-      ...previous, section: 'canvas',
-      canvas: { ...addCanvasItems(previous.canvas, items, items.length === 1), camera: undefined },
-    }));
+      if (previewOnly) return;
+    }
+    setPreview(true, (previous) => {
+      const canvas = addCanvasItems(previous.canvas, items, items.length === 1);
+      return {
+        ...previous, section: 'canvas',
+        canvas: { ...canvas, selected: previewOnly && canvas.items.length === 1 ? undefined : canvas.selected, camera: undefined },
+      };
+    });
   };
   const openMediaPreview = (media: CanvasInput) => {
     if (media.source.type === 'project') return openFile(media.source.path);
@@ -647,7 +707,13 @@ export function Workbench({
         </button>
       </div>
     );
-  const isSample = s.messages.some((m) => m.sample);
+  const conceptImage = isSample && project && !unavailable ? (
+    <button className="concept-image" aria-label="在画布中打开森林入口概念图"
+      onClick={() => openInCanvas(forestImage, true)}>
+      <img src={forestImageUrl} alt="森林关卡概念图：微光、林间小径和一位小旅人" />
+      <span><Aperture size={14} /> 在画布中打开</span>
+    </button>
+  ) : null;
   return (
     <div
       className={`workbench ${preview ? 'with-preview' : ''}${canvasExpanded ? ' canvas-expanded' : ''}`}
@@ -683,15 +749,17 @@ export function Workbench({
             >
               <MoreHorizontal size={18} />
             </button>
-            <button
-              className="icon-button"
-              title={preview ? '收起预览' : '展开预览'}
-              aria-expanded={preview}
-              aria-label="切换预览面板"
-              onClick={() => setPreview(!preview)}
-            >
-              <PanelRight size={18} />
-            </button>
+            {!preview && (
+              <button
+                className="icon-button"
+                title="展开预览"
+                aria-expanded={false}
+                aria-label="切换预览面板"
+                onClick={togglePreview}
+              >
+                <PanelRight size={18} />
+              </button>
+            )}
           </div>
         </header>
         <div className="messages" key={s.id} ref={viewport.scrollRef} onScroll={viewport.onScroll}>
@@ -1049,7 +1117,16 @@ export function Workbench({
               ))}
             </div>
           )}
-          <div className="composer">
+          <div
+            className="composer"
+            onKeyDown={(event) => {
+              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'u' &&
+                  !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                if (!event.repeat) openFiles();
+              }
+            }}
+          >
             <ConversationAttachments composer={input} />
             <div className="slash-composer-input">
               <SlashCommandMenu composer={slash} />
@@ -1080,6 +1157,7 @@ export function Workbench({
                 value={prompt}
                 onInput={(event) => noteTyping(event.nativeEvent)}
                 onBlur={() => {
+                  slash.textareaProps.onBlur();
                   typing.current = { first: 0, last: 0, signalled: 0 };
                   signalDesktopPet('typing-stop');
                 }}
@@ -1094,33 +1172,17 @@ export function Workbench({
               />
             </div>
             <div className="composer-toolbar">
-              <button
-                className={compact ? 'icon-button' : 'icon-button outlined'}
-                title="添加技能或资料"
-                aria-label="添加技能或资料"
-                onClick={() => setPicker(true)}
-              >
-                <Plus size={19} />
-              </button>
-              <label className={`model-select composer-expert-team${activeTeam ? ' is-active' : ''}`}>
-                <UsersRound size={14} aria-hidden="true" />
-                {compact && teamChoice === 'project' && !defaultTeam && (
-                  <span className="selection-label" aria-hidden="true">专家团</span>
-                )}
-                <select
-                  aria-label="专家团"
-                  title={expertTeamById(activeTeam)?.name ?? (teamChoice === 'project' ? '专家团 · 跟随项目' : '选择专家团')}
-                  value={teamChoice}
-                  disabled={busy || !!s.activeRunId || unavailable}
-                  onChange={(event) => setTeamDraft({ sessionId: s.id, choice: event.target.value as ExpertTeamChoice })}
-                >
-                  <option value="project">{defaultTeam ? `跟随项目 · ${defaultTeam.name}` : '专家团 · 跟随项目'}</option>
-                  <option value="none">不使用专家团</option>
-                  {gameRoute && <option value={gameRoute.id}>{gameRoute.name}</option>}
-                  {showLegacyTeam && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
-                </select>
-                <ChevronDown size={12} aria-hidden="true" />
-              </label>
+              <ComposerAddMenu
+                key={s.id}
+                slash={slash}
+                openFiles={openFiles}
+                skills={scopedSkills}
+                assets={w.cloud.assets}
+                skillIds={skillIds}
+                assetIds={assetIds}
+                onSkills={setSkillIds}
+                onAssets={setAssetIds}
+              />
               <SlashModePill composer={slash} />
               <AgentModelSelect mode={mode} setMode={setMode} running={!!s.activeRunId} />
               {s.activeRunId ? (
@@ -1162,81 +1224,66 @@ export function Workbench({
           )}
         </div>
       </section>
-      <aside className={`preview-panel${showingCanvas ? ' canvas-panel' : ''}${artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
+      <aside className={`preview-panel${startOpen ? ' start-panel' : showingCanvas ? ' canvas-panel' : ''}${!startOpen && artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
+        {startOpen ? (
+          <>
+            <header className="preview-tabs workspace-start-header">
+              <div className="workspace-start-tab">
+                <Plus size={16} />
+                <span>新标签页</span>
+                <button aria-label="关闭新标签页" title="返回工作区" onClick={() => setStartKey('')}><X size={13} /></button>
+              </div>
+              <button aria-label={expandedStart ? '恢复分栏' : '展开新标签页'}
+                title={expandedStart ? '恢复分栏' : '展开新标签页'} onClick={() => setExpandedStart(!expandedStart)}>
+                {expandedStart ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
+              <button aria-label="关闭预览面板" title="收起面板" onClick={() => setPreview(false)}><PanelRight size={15} /></button>
+            </header>
+            <WorkspaceStart
+              key={artifactTabs.key}
+              session={s}
+              project={unavailable ? undefined : project}
+              state={artifactTabs.value}
+              directory={directory}
+              files={browsingFiles ? files : []}
+              sections={groups.flatMap((group) => group.items)}
+              select={setTab}
+              openFile={openFile}
+              openFolder={(path) => {
+                if (project) setLocation({ projectId: project.id, path });
+                setTab('files');
+              }}
+              openTab={(path) => setPreview(true, (previous) => ({ ...previous, active: path, section: 'preview' }))}
+            />
+          </>
+        ) : (
         <header className="preview-tabs">
           <ArtifactTabStrip state={artifactTabs.value} update={artifactTabs.update} visible={preview} />
-          {(
-            [
-              { id: 'preview', label: '预览' },
-              { id: 'files', label: '文件' },
-              { id: 'reference', label: '参考录屏' },
-            ] as const
-          )
-            .filter((t) => (t.id !== 'reference' || w.local.runtime.referenceMedia) &&
-              (t.id !== 'preview' || !artifactTabs.value.tabs.length))
-            .map((t) => (
-              <button
-                className={tab === t.id ? 'active' : ''}
-                key={t.id}
-                onClick={() => setTab(t.id)}
-              >
-                {t.label}
-                {t.id === 'files' && browsingFiles && files.length > 0 && <small>{files.length}</small>}
-              </button>
-            ))}
-          <div
-            className="workspace-more-wrap"
-            ref={moreTools}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && morePanel) {
-                event.stopPropagation();
-                setMorePanel(false);
-                moreTools.current?.querySelector('button')?.focus();
-              }
-            }}
-          >
+          {!artifactTabs.value.tabs.length && (
+            <button className={tab === 'preview' ? 'active' : ''} aria-pressed={tab === 'preview'}
+              onClick={() => setTab('preview')}>预览</button>
+          )}
+          <button className={tab === 'files' ? 'active' : ''} aria-pressed={tab === 'files'}
+            onClick={() => setTab('files')}>
+            文件
+            {browsingFiles && files.length > 0 && <small>{files.length}</small>}
+          </button>
+          {groups.map((group) => (
             <button
-              className={
-                ['activity', 'media', 'trace', 'collaboration'].includes(tab)
-                  ? 'active workspace-more-button'
-                  : 'workspace-more-button'
-              }
-              aria-label="更多工作区工具"
-              aria-expanded={morePanel}
-              onClick={() => setMorePanel((value) => !value)}
+              key={group.label}
+              className={activeGroup === group ? 'active' : ''}
+              aria-pressed={activeGroup === group}
+              title={group.items.map((item) => item.label).join('、')}
+              onClick={() => setTab(activeGroup === group ? tab : group.items[0].id)}
             >
-              {{ activity: '活动', media: '生成素材', trace: 'Trace', collaboration: '协作' }[
-                tab as 'activity' | 'media' | 'trace' | 'collaboration'
-              ] || '更多'}
-              <ChevronDown size={12} />
+              {group.label}
             </button>
-            {morePanel && (
-              <div className="workspace-more-menu" role="group" aria-label="工作区工具">
-                {(
-                  [
-                    { id: 'media', label: '生成素材', enabled: true },
-                    {
-                      id: 'collaboration',
-                      label: '协作任务',
-                      enabled: w.local.runtime.subAgents,
-                    },
-                    { id: 'trace', label: 'Trace', enabled: w.local.runtime.traces },
-                    { id: 'activity', label: '活动记录', enabled: true },
-                  ] as const
-                )
-                  .filter((item) => item.enabled)
-                  .map((item) => (
-                    <button
-                      key={item.id}
-                      className={tab === item.id ? 'active' : ''}
-                      onClick={() => setTab(item.id)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-              </div>
-            )}
-          </div>
+          ))}
+          {compact && (
+            <button className="icon-button workspace-new-tab" aria-label="新标签页" title="新标签页" onClick={showStart}>
+              <Plus size={16} />
+            </button>
+          )}
           {showingCanvas && (
             <button className="icon-button canvas-panel-expand"
               aria-label={canvasExpanded ? '恢复分栏' : '展开画布'}
@@ -1248,11 +1295,22 @@ export function Workbench({
           <button
             className="icon-button close-preview"
             aria-label="关闭预览面板"
+            title="收起面板"
             onClick={() => setPreview(false)}
           >
-            <X size={16} />
+            <PanelRight size={15} />
           </button>
         </header>
+        )}
+        {!startOpen && activeGroup && activeGroup.items.length > 1 && (
+          <div className="workspace-sections" role="group" aria-label={activeGroup.label}>
+            {activeGroup.items.map((item) => (
+              <button key={item.id} aria-pressed={item.id === tab} onClick={() => setTab(item.id)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
         {artifactTabs.notice && (
           <div className="layout-sync-notice" role="status">
             <span>{artifactTabs.notice}</span>
@@ -1262,23 +1320,22 @@ export function Workbench({
           </div>
         )}
         <div
+          hidden={startOpen}
           className={`preview-scroll ${tab === 'preview' && artifactTabs.value.tabs.length ? 'artifact-host' : ''}${tab === 'canvas' ? ' canvas-host' : ''}`}
         >
           {!unavailable && project && ((preview && tab === 'canvas') || visitedCanvas === artifactTabs.key) && (
-            <Suspense fallback={tab === 'canvas' ? <p className="form-hint" role="status">正在打开画布…</p> : null}>
+            <CanvasBoundary key={artifactTabs.key} active={preview && tab === 'canvas'}>
               <MediaCanvas
-                key={artifactTabs.key}
                 state={artifactTabs.value.canvas}
                 projectId={project.id}
                 sessionId={s.id}
-                active={preview && tab === 'canvas'}
+                active={!startOpen && preview && tab === 'canvas'}
                 disabled={artifactTabs.restoring}
                 change={updateCanvas}
-                browse={() => setTab('files')}
                 openOriginal={openMediaPreview}
                 reference={referenceCanvasItems}
               />
-            </Suspense>
+            </CanvasBoundary>
           )}
           {!unavailable && project && artifactTabs.value.tabs.length > 0 && (
             <div className="artifact-keepalive" hidden={tab !== 'preview'}>
@@ -1289,9 +1346,10 @@ export function Workbench({
                 state={artifactTabs.value}
                 update={artifactTabs.update}
                 perform={w.perform}
-                visible={preview && tab === 'preview'}
+                visible={!startOpen && preview && tab === 'preview'}
                 openCanvas={(path) => openInCanvas(projectMedia(path))}
                 openMediaCanvas={openInCanvas}
+                cover={conceptImage ? { path: '关卡设计.md', content: conceptImage } : undefined}
                 openOriginal={openMediaPreview}
                 reference={referenceCanvasItems}
               />
@@ -1311,6 +1369,9 @@ export function Workbench({
               key={s.id}
               projectId={project.id}
               sessionId={s.id}
+              attachedIds={input.attachments.flatMap((item) =>
+                item.referenceId && item.status !== 'uploading' ? [item.referenceId] : [],
+              )}
               onAttach={(id) => input.attachReference(id)}
             />
           ) : tab === 'trace' ? (
@@ -1334,14 +1395,11 @@ export function Workbench({
                 <p>请恢复项目授权</p>
               </div>
             ) : artifactTabs.value.tabs.length && project ? null : isSample ? (
-              <ConceptPreview />
+              <ConceptPreview image={conceptImage} />
             ) : (
               <div className="preview-empty">
                 <FileText size={32} />
-                <h3>暂无预览</h3>
-                <button className="button secondary" onClick={() => setTab('files')}>
-                  浏览项目文件
-                </button>
+                <h3>在「文件」中选择预览内容</h3>
               </div>
             )
           ) : tab === 'files' ? (
@@ -1397,7 +1455,6 @@ export function Workbench({
             </div>
           ) : (
             <div className="activity-panel">
-              <h3>本次运行</h3>
               {runEvents.length ? (
                 <>
                   {runEvents
@@ -1427,7 +1484,7 @@ export function Workbench({
                     ))}
                 </>
               ) : (
-                <p className="muted">发送消息后，这里会记录真实的工具执行过程。</p>
+                <p className="muted">暂无运行记录</p>
               )}
             </div>
           )}
@@ -1438,74 +1495,10 @@ export function Workbench({
       {showProjectSettings && project && (
         <ProjectSettings project={project} onClose={closeProjectSettings} />
       )}
-      {picker && (
-        <Modal
-          title="添加上下文"
-          description="选中的技能与文本资料会用于下一轮对话。"
-          onClose={closePicker}
-        >
-          <div className="context-picker">
-            <button
-              className="button secondary"
-              onClick={() => {
-                closePicker();
-                input.openFiles();
-              }}
-            >
-              <Paperclip size={15} />
-              上传图片、文件或参考录屏
-            </button>
-            <h3>
-              <Lightbulb size={17} />
-              技能
-            </h3>
-            {scopedSkills.map((s) => (
-                <label key={s.id}>
-                  <input
-                    type="checkbox"
-                    checked={skillIds.includes(s.id)}
-                    onChange={(e) =>
-                      setSkillIds((old) =>
-                        e.target.checked ? [...old, s.id] : old.filter((id) => id !== s.id),
-                      )
-                    }
-                  />
-                  <span>
-                    <strong>{s.name}</strong>
-                    <small>{s.description}</small>
-                  </span>
-                </label>
-              ))}
-            <h3>
-              <Paperclip size={17} />
-              资料空间
-            </h3>
-            {w.cloud.assets.map((a) => (
-              <label key={a.id}>
-                <input
-                  type="checkbox"
-                  checked={assetIds.includes(a.id)}
-                  onChange={(e) =>
-                    setAssetIds((old) =>
-                      e.target.checked ? [...old, a.id] : old.filter((id) => id !== a.id),
-                    )
-                  }
-                />
-                <span>{a.name}</span>
-              </label>
-            ))}
-          </div>
-          <footer>
-            <button className="button primary" onClick={closePicker}>
-              完成选择
-            </button>
-          </footer>
-        </Modal>
-      )}
     </div>
   );
 }
-function ConceptPreview() {
+function ConceptPreview({ image }: { image: ReactNode }) {
   return (
     <article className="preview-document">
       <div className="preview-doc-heading">
@@ -1513,10 +1506,7 @@ function ConceptPreview() {
         <h1>森林入口</h1>
         <p>星露秘境 · 从微光开始的旅程</p>
       </div>
-      <div className="concept-image">
-        <img src="/assets/forest.png" alt="森林关卡概念图：微光、林间小径和一位小旅人" />
-        <span>关卡氛围参考</span>
-      </div>
+      {image}
       <section className="concept-description">
         <h2>一次不被打断的探索</h2>
         <p>

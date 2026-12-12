@@ -33,7 +33,7 @@ import {
   globalScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const icons: Record<string, LucideIcon> = {
@@ -56,6 +56,12 @@ const filters = [
   { id: 'all', label: '全部' },
   { id: 'installed', label: '已安装' },
 ] as const;
+
+function pluginGroup(category: string) {
+  if (category === '素材生成' || category === '素材工具') return '素材制作';
+  if (category === '质量检查') return '运行与验证';
+  return category;
+}
 
 function builtinEnabled(plugin: Plugin) {
   return plugin.available !== false && plugin.installed && plugin.enabled;
@@ -107,7 +113,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
     scoped.filter(
       ({ plugin: p, global, expertTeam }) =>
         (filter === 'all' || p.installed) &&
-        `${p.name} ${p.description} ${p.category} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
+        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -171,20 +177,24 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 </div>
               </div>
               {visible.length ? (
-                <div className="capability-grid">
-                  {visible.map(({ plugin }) => (
+                <CapabilityGroups
+                  key={needle}
+                  items={visible}
+                  order={['游戏引擎', '开发工具', '素材制作', '运行与验证']}
+                  category={({ plugin }) => pluginGroup(plugin.category)}
+                >
+                  {({ plugin }) => (
                     <CapabilityCard
                       key={plugin.id}
                       name={plugin.name}
-                      summary={plugin.category}
                       description={plugin.description}
                       icon={icons[plugin.icon] || Puzzle}
                       color={plugin.color}
                       status={<BuiltinStatus plugin={plugin} />}
                       onConfigure={() => setDetailId(plugin.id)}
                     />
-                  ))}
-                </div>
+                  )}
+                </CapabilityGroups>
               ) : (
                 <Empty
                   icon={needle ? <Search size={23} /> : <Puzzle size={23} />}

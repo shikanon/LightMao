@@ -117,21 +117,17 @@ export function SubagentsPanel({
       </button>
     );
   return (
-    <details className="subagents-panel" aria-label="Sub-Agent 协作">
+    <details className="subagents-panel" aria-label="Sub-Agent 协作" open={revealEmpty}>
       <summary>
         <Users size={15} />
-        <strong>Sub-Agent 协作</strong>
+        <strong>任务进度</strong>
         <span aria-live="polite">
           {tasks.length
             ? `${tasks.filter((t) => ['queued', 'running'].includes(t.status)).length} 进行中${waiting ? ` · ${waiting} 待核验` : ''}`
-            : '独立任务 · 实时核验'}
+            : '暂无任务'}
         </span>
       </summary>
       <div className="subagents-content">
-        <p className="muted">
-          主 Agent 按职责分派独立任务，每 3–4 轮检查实际进展；有进展就继续，每窗口最多 4
-          项。子任务在私有副本工作，汇报经当前文件与实时证据核对后合并。
-        </p>
         {error && (
           <p role="alert" className="workflow-error">
             {error}

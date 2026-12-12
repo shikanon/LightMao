@@ -15,7 +15,7 @@
   }
 
   & :is(.page-scroll, .tool-center, .modal) :is(.plugin-icon, .file-type-icon).blue {
-    --category-ink: #5486bd;
+    --category-ink: var(--accent);
   }
 
   & :is(.page-scroll, .tool-center, .modal) :is(.plugin-icon, .file-type-icon).green {
@@ -294,13 +294,6 @@
     }
   }
 
-  & .tool-center {
-    --tools-ink: var(--text);
-    --tools-muted: var(--muted);
-    --tools-accent: var(--accent);
-    --tools-line: var(--line);
-  }
-
   & :is(.tool-tabs-line > button[aria-selected='true'], .tool-tabs-segment) {
     border-color: var(--accent);
   }
@@ -352,19 +345,6 @@
   & :is(.page-scroll, .modal) .status.red {
     background-color: color-mix(in srgb, #c25e5e 18%, var(--page-surface));
     color: color-mix(in srgb, #b85454 61%, var(--text));
-  }
-
-  & .account-settings {
-    --account-ink: var(--text);
-    --account-copy: var(--muted);
-    --account-surface: var(--page-subtle);
-    --account-tint: var(--accent-soft);
-    --account-focus: var(--accent);
-    --account-chart-0: var(--page-subtle);
-    --account-chart-1: color-mix(in srgb, var(--accent) 22%, var(--page-surface));
-    --account-chart-2: color-mix(in srgb, var(--accent) 43%, var(--page-surface));
-    --account-chart-3: color-mix(in srgb, var(--accent) 67%, var(--page-surface));
-    --account-chart-4: var(--accent);
   }
 
   &

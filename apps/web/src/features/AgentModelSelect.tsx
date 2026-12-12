@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Box, ChevronDown } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import type { Mode } from '../../../../packages/shared/types';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
 import { isWindowsDesktop } from '../desktop';
+import './agent-model-select.css';
 
 export function AgentModelSelect({
   mode,
@@ -17,7 +18,11 @@ export function AgentModelSelect({
   const w = useWorkspace();
   const [saving, setSaving] = useState(false);
   const routing = w.cloud.agentModelRouting;
-  const value =
+  const modelsOnly = isWindowsDesktop();
+  const configured = routing?.configuredModel ?? w.cloud.model;
+  const models = routing?.availableModels ?? [];
+  const includeConfigured = !modelsOnly || !models.some((model) => model.modelId === configured.modelId);
+  const modeValue =
     mode === 'demo'
       ? 'demo'
       : routing?.mode === 'smart'
@@ -25,6 +30,11 @@ export function AgentModelSelect({
         : routing?.mode === 'fixed'
           ? 'fixed:' + routing.modelId
           : 'ark';
+  const main = routing?.roles.main ?? w.cloud.model;
+  const current = models.find((model) => model.modelId === main.modelId);
+  const modelValue = current ? 'fixed:' + current.modelId : 'ark';
+  const value = modelsOnly ? modelValue : modeValue;
+  const suffix = w.cloud.model.enabled ? '' : ' · 已停用';
   const title =
     mode === 'demo'
       ? '静态演示，不调用真实模型'
@@ -60,7 +70,7 @@ export function AgentModelSelect({
           throw error;
         }
         await w.refresh();
-        setMode('ark');
+        if (!modelsOnly || w.cloud.arkConfigured) setMode('ark');
       });
     } finally {
       setSaving(false);
@@ -68,9 +78,10 @@ export function AgentModelSelect({
   }
   return (
     <label className="model-select current-model" title={title}>
-      <Box size={14} />
-      {isWindowsDesktop() && value === 'ark' && routing && w.cloud.model.enabled && (
-        <span className="selection-label" aria-hidden="true">{routing.configuredModel.label}</span>
+      {modelsOnly && (
+        <span className="selection-label" aria-hidden="true">
+          {current?.label || main.label || main.modelId}{suffix}
+        </span>
       )}
       <select
         aria-label="模型模式"
@@ -78,26 +89,20 @@ export function AgentModelSelect({
         onChange={(e) => void choose(e.target.value)}
         disabled={running || saving}
       >
-        <option value="demo">演示模式</option>
-        <option value="ark">
-          {routing
-            ? `默认 · ${routing.configuredModel.label}`
-            : w.cloud.model.label || w.cloud.model.modelId}
-          {w.cloud.model.enabled ? '' : ' · 已停用'}
-        </option>
-        {routing ? (
-          <>
-            <option value="smart">智能选择{w.cloud.model.enabled ? '' : ' · 已停用'}</option>
-            {routing.availableModels.map((model) => (
-              <option key={model.modelId} value={'fixed:' + model.modelId}>
-                {model.label}
-                {w.cloud.model.enabled ? '' : ' · 已停用'}
-              </option>
-            ))}
-          </>
-        ) : null}
+        {!modelsOnly && <option value="demo">演示模式</option>}
+        {includeConfigured && (
+          <option value="ark">
+            {!modelsOnly && routing ? '默认 · ' : ''}{configured.label || configured.modelId}{suffix}
+          </option>
+        )}
+        {!modelsOnly && routing && <option value="smart">智能选择{suffix}</option>}
+        {models.map((model) => (
+          <option key={model.modelId} value={'fixed:' + model.modelId}>
+            {model.label}{suffix}
+          </option>
+        ))}
       </select>
-      <ChevronDown size={12} />
+      <ChevronDown size={12} aria-hidden="true" />
     </label>
   );
 }

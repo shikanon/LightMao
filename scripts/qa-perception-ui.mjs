@@ -195,7 +195,8 @@ try {
     { token: login.token, owner, session: session.id },
   );
   await page.goto(base);
-  await page.getByRole('button', { name: '参考录屏', exact: true }).click();
+  await page.locator('.preview-tabs').getByRole('button', { name: '素材', exact: true }).click();
+  await page.getByRole('button', { name: '参考分析', exact: true }).click();
   assert.equal(await page.title(), 'LightMao · Agent 工作台');
   await page.locator('video').waitFor();
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
@@ -215,7 +216,7 @@ try {
   );
   record('Native player click starts actual decoded playback and seek reaches 36 seconds');
   await page.screenshot({ path: join(gallery, 'reference-player.png') });
-  await page.getByRole('button', { name: '理解实际画面', exact: true }).click();
+  await page.getByRole('button', { name: '分析画面', exact: true }).click();
   await page
     .getByText('UI协议样例，非真实模型判断；真实理解另有独立实测。', { exact: true })
     .waitFor();
@@ -278,7 +279,8 @@ try {
     await new Promise((r) => setTimeout(r, 50));
   }
   await page.reload();
-  await page.getByRole('button', { name: 'Trace', exact: true }).click();
+  await page.locator('.preview-tabs').getByRole('button', { name: '运行', exact: true }).click();
+  await page.getByRole('button', { name: '运行轨迹', exact: true }).click();
   await page.getByText('事件链校验通过', { exact: false }).waitFor();
   await page.getByLabel('轨迹类型', { exact: true }).selectOption('model');
   await page
@@ -294,7 +296,8 @@ try {
   );
   await page.setViewportSize({ width: 900, height: 900 });
   await page.getByRole('button', { name: '切换预览面板', exact: true }).click();
-  await page.getByRole('button', { name: '参考录屏', exact: true }).click();
+  await page.locator('.preview-tabs').getByRole('button', { name: '素材', exact: true }).click();
+  await page.getByRole('button', { name: '参考分析', exact: true }).click();
   await page.screenshot({ path: join(gallery, 'compact-workspace.png') });
   record('Compact desktop workspace can reopen preview and navigate media tabs');
   assert.equal(errors.length, 0, errors.join('\n'));

@@ -359,8 +359,6 @@ function TraceSession({ sessionId, active }: { sessionId: string; active: boolea
     setSelection({ id: trace, target: event && sequence ? { event, sequence } : undefined });
   return (
     <div className="trace-panel">
-      <h3>运行轨迹</h3>
-      <p className="form-hint">请求、工具、子任务和实际观测按因果关系记录。原始详情按需展开。</p>
       {error && (
         <p className="inline-error" role="alert">
           {error}
@@ -397,7 +395,7 @@ function TraceSession({ sessionId, active }: { sessionId: string; active: boolea
         <p className="empty-note">
           {loading
             ? '正在读取运行轨迹…'
-            : '发送一次对话后，这里会显示可追溯的运行记录。旧运行不补造模型输入。'}
+            : '暂无运行轨迹'}
         </p>
       )}
     </div>

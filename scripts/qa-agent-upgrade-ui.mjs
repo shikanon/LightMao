@@ -97,7 +97,7 @@ try {
   await page.getByText('Agent 权限已保存', { exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, 'permissions-full.png'), animations: 'disabled' });
   record('fresh launch defaults to full; custom persists after reload; full can be restored');
-  await page.getByRole('button', { name: /新建会话/ }).click();
+  await page.locator('button.new-chat').click();
   assert.equal(await page.getByRole('combobox', { name: '工作模式', exact: true }).count(), 0);
   const prompt = '进行 Sub-Agent 界面协作验证，创建一个说明文件，由主 Agent 核对并合并。';
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill(prompt);

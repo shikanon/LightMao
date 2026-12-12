@@ -62,7 +62,7 @@ export function ProjectDefaultTeamField({
         {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
       <small>{team || legacy
-        ? '会话可单独切换'
+        ? '本项目的会话统一使用此设置'
         : '暂无适配的专家团'}</small>
     </label>
   );

@@ -15,8 +15,8 @@
   --rail-muted: #686e83;
   --rail-line: #e3e5ed;
   --rail-hover: #eceef4;
-  --rail-accent: #5244b5;
-  --rail-selection: #eae6fa;
+  --rail-accent: var(--accent);
+  --rail-selection: var(--accent-soft);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -39,27 +39,12 @@
   font-weight: 700;
 }
 .sidebar .new-chat {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 38px;
-  padding-inline: 10px;
   margin-bottom: 12px;
-  border-radius: var(--rail-radius);
-  background: #5d50bf;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 650;
-  box-shadow: 0 1px 2px #34256924;
-  text-align: left;
-}
-.sidebar .new-chat:hover:not(:disabled) {
-  background: #5043ae;
-  color: #fff;
 }
 .new-chat kbd {
   margin-left: auto;
-  border: 1px solid #ffffff42;
+  border: 1px solid var(--rail-line);
+  color: var(--rail-muted);
   border-radius: 5px;
   padding: 2px 4px;
   font: inherit;
@@ -115,22 +100,19 @@
 }
 .sidebar .nav-item.active,
 .sidebar .account.active {
-  background: #e8eaf1;
-  color: #303549;
+  background: var(--line);
+  color: var(--rail-ink);
   font-weight: 650;
 }
 .sidebar :where(.icon-button) {
   color: var(--rail-muted);
 }
 .sidebar .icon-button:hover:not(:disabled) {
-  background: #e1e4ee;
+  background: var(--rail-hover);
   color: var(--rail-ink);
 }
 .sidebar button:focus-visible {
   outline-offset: -2px;
-}
-.sidebar button.new-chat:focus-visible {
-  outline-offset: 2px;
 }
 .projects-caption {
   display: flex;
@@ -178,14 +160,14 @@
   min-height: 32px;
   margin-bottom: 6px;
   padding-inline: 8px 3px;
-  border: 1px solid #dee1eb;
+  border: 1px solid var(--page-border);
   border-radius: var(--rail-radius);
-  background: #fff;
+  background: var(--page-surface);
   color: var(--rail-muted);
 }
 .sidebar-filter:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px #6b61d826;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
 }
 .sidebar-filter > svg {
   flex-shrink: 0;
@@ -305,7 +287,7 @@
   flex-shrink: 0;
   border-radius: 4px;
   padding: 2px 4px;
-  background: #e8eaf1;
+  background: var(--line);
   color: var(--rail-secondary);
   font-size: 10px;
   font-style: normal;
@@ -395,7 +377,7 @@
 .sidebar .avatar {
   width: 30px;
   height: 30px;
-  background: #eae6f7;
+  background: var(--accent-soft);
   color: var(--rail-accent);
 }
 .sidebar-account-text {
@@ -432,7 +414,7 @@
   border: 1px solid var(--rail-line);
   border-radius: 10px;
   padding: 4px;
-  background: white;
+  background: var(--page-surface);
   box-shadow: 0 6px 22px #29274316;
 }
 .sidebar-popover[hidden] {
