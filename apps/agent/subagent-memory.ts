@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
+import { subagentLessonSchema } from '../../packages/shared/subagent-lesson.ts';
 import { subagentToolObservationText } from './subagent-tool-observations.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
@@ -88,6 +89,7 @@ const bindingSchema = z
   .strict();
 const stateSchema = z
   .object({
+    learnedLesson: subagentLessonSchema.optional(),
     facts: z.array(fact).max(64),
     unknowns: z.array(fact).max(64),
     attempts: z

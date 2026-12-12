@@ -10,11 +10,12 @@ import {
   type ProjectMemoryCorrection,
 } from './project-memory-correction.ts';
 import { fileDigest } from './engine-files.ts';
-import { projectPath, readProjectFile } from './sandbox.ts';
+import { projectPath } from './sandbox.ts';
 
 const REVIEW_KIND = 'project-memory-review-v1';
 const MAX_CODE_PATHS = 8;
-const MAX_CODE_BYTES = 128_000;
+const MAX_FINGERPRINT_BYTES = 4 * 1024 * 1024;
+const CODE_EXCERPT_CHARS = 4001;
 const CHECK_LEASE_MS = 120_000;
 
 export type CodeVersion =
@@ -375,7 +376,7 @@ export function memoryCodePaths(value: unknown): string[] {
 
 async function currentCodeVersion(root: string, path: string): Promise<CodeVersion> {
   try {
-    const current = await fileDigest(await projectPath(root, path), MAX_CODE_BYTES);
+    const current = await fileDigest(await projectPath(root, path), MAX_FINGERPRINT_BYTES);
     return { path, state: 'read', sha256: current.sha256 };
   } catch (error) {
     return {
@@ -385,8 +386,14 @@ async function currentCodeVersion(root: string, path: string): Promise<CodeVersi
   }
 }
 
-export async function captureMemoryCodeBaseline(root: string, paths: string[]) {
-  return Promise.all(paths.map((path) => currentCodeVersion(root, path)));
+export type CodeFingerprintCache = Map<string, Promise<CodeVersion>>;
+
+export async function captureMemoryCodeBaseline(root: string, paths: string[], cache?: CodeFingerprintCache) {
+  return Promise.all(paths.map(path => {
+    const current = cache?.get(path) ?? currentCodeVersion(root, path);
+    cache?.set(path, current);
+    return current;
+  }));
 }
 
 export function storeMemoryCodeBaseline(store: Store, note: ReviewNote, files: CodeVersion[]) {
@@ -398,34 +405,57 @@ export function storeMemoryCodeBaseline(store: Store, note: ReviewNote, files: C
   });
 }
 
+export function memoryCodeBaseline(store: Store, note: ReviewNote) {
+  return records(store, note).codeBaseline?.files ?? [];
+}
+
 export function hasMemoryCodeBaseline(store: Store, note: ReviewNote) {
   return !!records(store, note).codeBaseline?.files.length;
 }
 
-export async function observeMemoryCodeDrift(store: Store, root: string, note: ReviewNote) {
+export async function observeMemoryCodeDrift(store: Store, root: string, note: ReviewNote, cache?: CodeFingerprintCache) {
   const baseline = records(store, note).codeBaseline;
   if (!baseline?.files.length) return [];
-  const versions = await captureMemoryCodeBaseline(
-    root,
-    baseline.files.map((file) => file.path),
-  );
-  return baseline.files.flatMap(
-    (approved, index): Extract<MemoryReviewObservation, { kind: 'code-drift' }>[] => {
-      const current = versions[index];
-      return JSON.stringify(approved) === JSON.stringify(current)
-        ? []
-        : [{ kind: 'code-drift', approved, current }];
-    },
-  );
+  const versions = await captureMemoryCodeBaseline(root, baseline.files.map(file => file.path), cache);
+  const files = [...baseline.files];
+  const changed: Extract<MemoryReviewObservation, { kind: 'code-drift' }>[] = [];
+  for (const [index, approved] of baseline.files.entries()) {
+    const current = versions[index];
+    if (approved.state === 'unavailable' && current.state === 'read') {
+      // A first successful fingerprint establishes comparison data. No known old bytes changed.
+      files[index] = current;
+    } else if (JSON.stringify(approved) !== JSON.stringify(current)) {
+      changed.push({ kind: 'code-drift', approved, current });
+    }
+  }
+  if (files.some((file, i) => file !== baseline.files[i])) {
+    const existing = records(store, note);
+    if (baseline.noteSha256 === note.liveSha &&
+        JSON.stringify(existing.codeBaseline) === JSON.stringify(baseline))
+      store.put(REVIEW_KIND, note.owner, { ...existing, codeBaseline: { ...baseline, files } });
+  }
+  return changed;
 }
 
-export async function readObservedMemoryCode(root: string, version: CodeVersion) {
+export async function readObservedMemoryCode(root: string, version: CodeVersion, offset = 0) {
   if (version.state !== 'read') return;
   try {
-    const text = await readProjectFile(root, version.path, undefined, MAX_CODE_BYTES);
-    // Only disclose bytes matching the selected version. A non-UTF8/binary
-    // dependency can trigger review but cannot be sent as source text.
-    return !text.includes('\0') && memoryContentSha(text) === version.sha256 ? text : undefined;
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    let seen = 0;
+    let excerpt = '';
+    function collect(text: string) {
+      const start = Math.max(0, offset - seen);
+      const end = Math.min(text.length, offset + CODE_EXCERPT_CHARS - seen);
+      if (start < end) excerpt += text.slice(start, end);
+      seen += text.length;
+    }
+    // Validate the whole version while retaining just the requested text page.
+    const digest = await fileDigest(await projectPath(root, version.path), MAX_FINGERPRINT_BYTES, chunk => {
+      if (chunk.includes(0)) throw new Error('binary memory dependency');
+      collect(decoder.decode(chunk, { stream: true }));
+    });
+    collect(decoder.decode());
+    if (digest.sha256 === version.sha256) return excerpt;
   } catch {
     return;
   }

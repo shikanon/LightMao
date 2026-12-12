@@ -3,17 +3,18 @@ import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ChatMessage, ToolDetail } from '../../packages/shared/types.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
-import type { SubagentMemoryRef } from '../../packages/shared/subagent-memory.ts';
 import {
-  childMemoryEvidenceSegments,
   memoryContentSha,
   readMemoryEvidence,
   type MemoryEvidenceSource,
 } from './memory-evidence.ts';
 import { ProjectMemoryFiles } from './project-memory-files.ts';
-import { parseProjectMemoryCorrection } from './project-memory-correction.ts';
+import { parseProjectMemoryCorrection, parseProjectMemoryObservation, transientMemoryFact } from './project-memory-correction.ts';
 import { bindSubagentMemory, SubagentMemoryService } from './subagent-memory.ts';
-import { subagentExecutionRuns } from './subagent-recovery.ts';
+import { orderedChildRepair } from './project-memory-receipts.ts';
+
+import { observeCitedCorrection } from './project-memory-feedback.ts';
+import { NOTE_USAGE_KIND, adjustNoteCitations, noteUsage, recordNoteRead, type MemoryAccess } from './project-memory-usage.ts';
 
 const INTAKE_KIND = 'project-memory-intake';
 const USAGE_KIND = 'project-memory-usage';
@@ -26,6 +27,7 @@ const locatorSchema = z
     sessionId: z.string().min(1).max(256),
     ref: z.string().min(1).max(256),
     taskId: z.string().min(1).max(256).optional(),
+    expectedSha256: z.string().regex(/^[0-9a-f]{64}$/u).optional(),
     range: z
       .object({
         start: z.number().int().nonnegative().safe(),
@@ -47,12 +49,15 @@ const proposalSchema = z
       'general',
     ]),
     claim: z.string().trim().min(1).max(2400),
+    tags: z.array(z.string().trim().min(1).max(60)).max(8).optional(),
+    aliases: z.array(z.string().trim().min(1).max(60)).max(5).optional(),
+    replacesNoteId: z.string().min(1).max(128).optional(),
     source: locatorSchema,
   })
   .strict();
 type Proposal = z.infer<typeof proposalSchema>;
 type IntakeTrigger =
-  'user-correction' | 'summary-dispute' | 'child-verification' | 'agent-proposal';
+  'user-correction' | 'user-observation' | 'summary-dispute' | 'child-verification' | 'agent-proposal';
 type IntakeEvent = Proposal & {
   id: string;
   projectId: string;
@@ -63,25 +68,39 @@ type IntakeEvent = Proposal & {
   retryAt: string;
   noteId?: string;
 };
-type Usage = { id: string; projectId: string; recalled: string[]; cited: string[] };
+type Usage = { id: string; projectId: string; recalled: string[]; cited: string[]; read?: string[]; shown?: string[]; citationDay?: number; versions?: Record<string,string | null> };
 
 const key = (fields: unknown[]) => memoryContentSha(JSON.stringify(fields));
 const isUser = (message: ChatMessage) =>
   message.role === 'user' && !message.sample && !message.origin;
 
-function bindSource(store: Store, owner: string, projectId: string, locator: Proposal['source']) {
+type SourceRequest = Omit<Proposal['source'], 'range'> & {
+  range?: Proposal['source']['range']; quote?: string;
+};
+
+function bindSource(store: Store, owner: string, projectId: string, request: SourceRequest) {
+  const { quote: requestedQuote, range: requestedRange, expectedSha256, ...identity } = request;
+  let original: string | undefined;
   try {
-    const unbound = { ...locator, quote: '', sha256: '' };
-    const original = readMemoryEvidence(store, owner, projectId, unbound);
-    if (!original || locator.range.end > original.length) return undefined;
-    const quote = original.slice(locator.range.start, locator.range.end);
-    if (quote.trim().length < 8 || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u.test(quote))
-      return undefined;
-    return { ...unbound, quote, sha256: memoryContentSha(original) } satisfies MemoryEvidenceSource;
+    original = readMemoryEvidence(store, owner, projectId, { ...identity, quote: '', sha256: '' });
   } catch {
     // Invalid or retained-away checkpoints cannot substantiate a new note.
-    return undefined;
   }
+  if (!original) return;
+  let range = requestedRange;
+  if (requestedQuote !== undefined) {
+    const start = original.indexOf(requestedQuote);
+    if (start < 0) return;
+    if (original.indexOf(requestedQuote, start + 1) >= 0)
+      throw new Error('这段引文在来源中出现多次，请指定 UTF-16 range。');
+    range = { start, end: start + requestedQuote.length };
+  }
+  if (!range || range.end > original.length) return;
+  const quote = original.slice(range.start, range.end);
+  if (quote.trim().length < 8 || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u.test(quote)) return;
+  const sha256 = memoryContentSha(original);
+  if (expectedSha256 && expectedSha256 !== sha256) return;
+  return { ...identity, range, quote, sha256 } satisfies MemoryEvidenceSource;
 }
 
 export class ProjectMemoryIntake {
@@ -107,6 +126,9 @@ export class ProjectMemoryIntake {
     ]);
     const existing = this.store.get<IntakeEvent>(INTAKE_KIND, id, owner);
     const now = new Date().toISOString();
+    if (existing?.source.expectedSha256 && checked.source.expectedSha256 &&
+        existing.source.expectedSha256 !== checked.source.expectedSha256)
+      throw new Error('原始证据版本已变化，请核对新的来源记录。');
     if (existing)
       return existing.state === 'unavailable'
         ? this.store.put(INTAKE_KIND, owner, {
@@ -130,8 +152,17 @@ export class ProjectMemoryIntake {
   /** Call from the transaction persisting the original user message. */
   captureUserMessage(owner: string, projectId: string, sessionId: string, message: ChatMessage) {
     if (!isUser(message)) return;
+    observeCitedCorrection(this.store, owner, projectId, sessionId, message);
     const correction = parseProjectMemoryCorrection(message.text);
-    if (!correction) return;
+    if (!correction) {
+      const observation = parseProjectMemoryObservation(message.text);
+      if (!observation) return;
+      return this.record(owner, projectId, 'user-observation', {
+        title: observation.title, category: 'pitfalls', claim: observation.claim,
+        source: { kind: 'message', sessionId, ref: message.id,
+          range: { start: observation.start, end: observation.end } },
+      });
+    }
     return this.record(owner, projectId, 'user-correction', {
       title: correction.subject,
       category: correction.previous ? 'decisions' : 'general',
@@ -143,6 +174,23 @@ export class ProjectMemoryIntake {
         range: { start: correction.start, end: correction.end },
       },
     });
+  }
+
+  async declarationNotice(owner: string, projectId: string, eventId?: string) {
+    if (!eventId) return '';
+    const event = this.store.get<IntakeEvent>(INTAKE_KIND, eventId, owner);
+    if (event?.projectId !== projectId || !['user-correction', 'user-observation'].includes(event.trigger)) return '';
+    if (!event.noteId) return '\n项目记忆更新尚未完成，请勿声称已经生效。';
+    const files = new ProjectMemoryFiles(this.store, await this.writableRoot(owner, projectId));
+    const note = await files.entry(owner, projectId, event.noteId);
+    if (note.status === 'approved') return '\n本轮用户声明已生效。记忆 ID ' + note.id;
+    if (note.status !== 'candidate') return '';
+    const choices = (note.replacementOptions ?? []).filter(n => n.suggested).slice(0, 5)
+      .map(n => ({ id: n.id, title: n.title, locked: n.locked }));
+    if (note.provisionalState === 'active')
+      return '\n本轮经验已作为跨会话参考生效，不必再次确认。冲突时优先使用已确认规则。相关规则 ' +
+        JSON.stringify(choices);
+    return '\n本轮记录保存在项目记忆，尚未进入跨会话检索。';
   }
 
   captureDispute(
@@ -181,7 +229,7 @@ export class ProjectMemoryIntake {
     const id = task.id + ':' + task.memory.checkpointId;
     if (this.store.get(CHILD_CHECK_KIND, id, owner)) return;
     const result = this.captureChildCheck(owner, task, task.memory.checkpointId);
-    this.store.put(CHILD_CHECK_KIND, owner, { id, projectId: task.projectId, taskId: task.id });
+    this.store.put(CHILD_CHECK_KIND, owner, { id, projectId: task.projectId, taskId: task.id, repair: result });
     return result;
   }
 
@@ -191,68 +239,9 @@ export class ProjectMemoryIntake {
       bindSubagentMemory(owner, task, { actorId: task.agentId }),
       checkpointId,
     );
-    const { attempts, facts } = checkpoint.state;
-    const runIds = subagentExecutionRuns(this.store, owner, task);
-    // A worker's summary alone cannot trigger a project-wide draft. Require a
-    // bound raw failure and a separate completed verification tool receipt.
-    const receipts = (refs: SubagentMemoryRef[] | undefined) =>
-      (refs ?? []).flatMap((ref) => {
-        if (ref.kind !== 'tool') return [];
-        const detail = this.store.get<ToolDetail>('tool-detail', ref.id, owner);
-        if (
-          !detail ||
-          detail.ownerId !== owner ||
-          detail.sessionId !== task.id ||
-          detail.projectId !== task.id ||
-          !runIds.has(detail.runId) ||
-          (ref.sha256 && ref.sha256 !== detail.sha256)
-        )
-          return [];
-        const payload = this.store.get<{ text: string }>('tool-payload', detail.id, owner);
-        return payload && memoryContentSha(payload.text) === detail.sha256 ? [detail] : [];
-      });
-    const failed = attempts.flatMap((attempt) =>
-      attempt.outcome === 'reported_failure'
-        ? receipts(attempt.refs)
-            .filter((receipt) => receipt.state === 'failed' && receipt.isError)
-            .map((receipt) => ({ attempt, receipt }))
-        : [],
-    )[0];
-    const check = [
-      ...facts,
-      ...attempts.filter((attempt) => attempt.outcome === 'reported_success'),
-    ]
-      .flatMap((item) => receipts(item.refs))
-      .find(
-        (receipt) =>
-          !receipt.isError &&
-          receipt.state === 'completed' &&
-          /^(?:inspect_|verify_|run_(?:browser|godot)_playtest$)/.test(receipt.name),
-      );
-    if (!failed || !check) return;
-    const source = {
-      kind: 'child' as const,
-      sessionId: task.sessionId,
-      taskId: task.id,
-      ref: checkpoint.id,
-    };
-    const segment = childMemoryEvidenceSegments(checkpoint.state).find(
-      (part) => part.field === 'attempt' && part.id === failed.attempt.id,
-    );
-    if (!segment) return;
-    let length = Math.min(segment.text.length, 1200);
-    if (/[\uD800-\uDBFF]/u.test(segment.text[length - 1] ?? '')) length--;
-    return this.record(owner, task.projectId, 'child-verification', {
-      title: ('子任务复盘 · ' + task.objective).slice(0, 120),
-      category: 'pitfalls',
-      claim: [
-        '子 Agent 报告的失败假设：' + failed.attempt.hypothesis.slice(0, 1000),
-        '宿主保留的失败回执：' + failed.receipt.name + ' · ' + failed.receipt.id,
-        '宿主保留的核验工具回执：' + check.name + ' · ' + check.id,
-        '两份回执说明工具执行情况。具体失败原因与修复适用范围待人工复核。',
-      ].join('\n'),
-      source: { ...source, range: { start: segment.start, end: segment.start + length } },
-    });
+    // Keep worker observations private until Main explicitly chooses a lesson.
+    // The completion callback and idle recovery never publish into the inbox.
+    return orderedChildRepair(this.store, owner, task, checkpoint.state);
   }
 
   tool(
@@ -265,7 +254,7 @@ export class ProjectMemoryIntake {
       name: 'propose_project_memory',
       label: '提交项目记忆候选',
       description:
-        '提交一条可复用的项目主张到人工待审区。提供当前会话的原始消息 ID，或用 read_tool_result 的 result 视图核对工具归档 ref。填写原文片段的 UTF-16 起止位置，宿主回读并生成引文与原文 SHA。待审候选不进入默认召回。',
+        '提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。',
       parameters: {
         type: 'object',
         properties: {
@@ -275,11 +264,16 @@ export class ProjectMemoryIntake {
             enum: ['decisions', 'architecture', 'pitfalls', 'workflows', 'preferences', 'general'],
           },
           claim: { type: 'string', maxLength: 2400 },
+          tags: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 60 } },
+          aliases: { type: 'array', description: '优先给出 3～5 个用户可能用来提问的症状词、同义说法或中英文术语。明确相关才添加。', maxItems: 5,
+            items: { type: 'string', maxLength: 60 } },
+          replacesNoteId: { type: 'string', description: '建议审阅人核对并替换的旧项目规则 ID', maxLength: 128 },
           source: {
             type: 'object',
             properties: {
               kind: { type: 'string', enum: ['message', 'tool'] },
               ref: { type: 'string', maxLength: 256 },
+              quote: { type: 'string', minLength: 8, maxLength: 1200 },
               range: {
                 type: 'object',
                 properties: {
@@ -290,7 +284,8 @@ export class ProjectMemoryIntake {
                 additionalProperties: false,
               },
             },
-            required: ['kind', 'ref', 'range'],
+            required: ['kind', 'ref'],
+            oneOf: [{ required: ['quote'] }, { required: ['range'] }],
             additionalProperties: false,
           },
         },
@@ -299,16 +294,18 @@ export class ProjectMemoryIntake {
       },
       execute: async (_, raw, signal) => {
         signal?.throwIfAborted();
-        await this.writableRoot(owner, projectId);
-        const { title, category, claim, source } = proposalSchema
+        const root = await this.writableRoot(owner, projectId);
+        const { title, category, claim, source, tags, aliases, replacesNoteId } = proposalSchema
           .extend({
             source: z
               .object({
                 kind: z.enum(['message', 'tool']),
                 ref: z.string().min(1).max(256),
-                range: locatorSchema.shape.range,
+                range: locatorSchema.shape.range.optional(),
+                quote: z.string().min(8).max(1200).optional(),
               })
-              .strict(),
+              .strict()
+              .refine(s => (s.range === undefined) !== (s.quote === undefined), '必须提供 range 或 quote 中的一项'),
           })
           .parse(raw);
         if (source.kind === 'tool') {
@@ -316,17 +313,26 @@ export class ProjectMemoryIntake {
           if (!tool || !visibleRunIds.has(tool.runId))
             throw new Error('该工具归档不在当前请求的可见运行范围。');
         }
-        const locator = { ...source, sessionId };
-        if (!bindSource(this.store, owner, projectId, locator))
-          throw new Error('原始证据在该会话中不可用，或所选原文位置不匹配。');
+        if (replacesNoteId) {
+          const old = await new ProjectMemoryFiles(this.store, root).recall(owner, projectId, undefined, replacesNoteId);
+          if (Array.isArray(old) || old.id !== replacesNoteId)
+            throw new Error('建议替换的规则必须是当前项目中可检索的有效笔记。');
+        }
+        const bound = bindSource(this.store, owner, projectId, { ...source, sessionId });
+        if (!bound)
+          throw new Error('原始证据在当前会话中不可用，或给出的范围、引文与原文不匹配。');
+        const locator = { kind: source.kind, ref: source.ref, sessionId, range: bound.range, expectedSha256: bound.sha256 };
         const event = this.record(owner, projectId, 'agent-proposal', {
           title,
           category,
           claim,
-          source: locator,
+          source: locator, tags, aliases, replacesNoteId,
         });
-        await this.drain(owner, projectId);
+        await this.drainThrough(owner, projectId, event.id);
         const result = this.store.get<IntakeEvent>(INTAKE_KIND, event.id, owner)!;
+        const state = result.noteId
+          ? this.store.get<{ status: string; projectId: string; provisional?: {state:string} }>('project-memory-file-v2', result.noteId, owner)
+          : undefined;
         return {
           content: [
             {
@@ -335,7 +341,8 @@ export class ProjectMemoryIntake {
                 receipt: result.id,
                 state: result.state,
                 noteId: result.noteId,
-                requiresHumanApproval: true,
+                requiresHumanApproval: state?.projectId !== projectId || (state.status === 'candidate' && state.provisional?.state !== 'active'),
+                ...(state?.projectId === projectId ? { noteStatus: state.status } : {}),
               }),
             },
           ],
@@ -352,6 +359,18 @@ export class ProjectMemoryIntake {
     const drain = this.drainBatch(owner, projectId).finally(() => this.draining.delete(drainKey));
     this.draining.set(drainKey, drain);
     return drain;
+  }
+
+  /** Drain FIFO until this turn's declaration/proposal has been attempted.
+   * A backed-off receipt remains pending for idle maintenance. */
+  async drainThrough(owner: string, projectId: string, eventId?: string) {
+    await this.drain(owner, projectId);
+    if (!eventId) return;
+    for (;;) {
+      const event = this.store.get<IntakeEvent>(INTAKE_KIND, eventId, owner);
+      if (event?.projectId !== projectId || event.state !== 'pending' || event.retryAt > new Date().toISOString()) return;
+      await this.drain(owner, projectId);
+    }
   }
 
   private async drainBatch(owner: string, projectId: string) {
@@ -383,9 +402,13 @@ export class ProjectMemoryIntake {
             title: event.title,
             category: event.category,
             body: event.claim,
+            tags: [...new Set([...(event.tags ?? []), ...(event.aliases ?? [])])],
+            proposedReplacementId: event.replacesNoteId,
+            optimistic: !transientMemoryFact(event.title, event.claim),
             source,
           },
         );
+        if (event.trigger === 'user-correction') await memory.applyUserDeclaration(owner, projectId, noteId);
         this.store.put(INTAKE_KIND, owner, { ...event, state: 'written', noteId });
       } catch (error) {
         this.reportError?.(error);
@@ -443,27 +466,66 @@ export class ProjectMemoryIntake {
     await Promise.allSettled(this.draining.values());
   }
 
-  recordRecall(owner: string, projectId: string, runId: string, noteIds: string[]) {
+  recordRecall(owner: string, projectId: string, runId: string, noteIds: string[], access: MemoryAccess = 'search') {
     if (!noteIds.length) return;
-    const usage = this.store.get<Usage>(USAGE_KIND, runId, owner) ?? {
-      id: runId,
-      projectId,
-      recalled: [],
-      cited: [],
-    };
-    if (usage.projectId !== projectId) return;
-    usage.recalled = [...new Set([...usage.recalled, ...noteIds])];
-    this.store.put(USAGE_KIND, owner, usage);
+    this.store.db.exec('SAVEPOINT memory_usage');
+    try {
+      const usage = this.store.get<Usage>(USAGE_KIND, runId, owner) ?? {
+        id: runId, projectId, recalled: [], read: [], shown: [], cited: [],
+      };
+      if (usage.projectId === projectId) {
+        const recalled = new Set(usage.recalled);
+        const read = new Set(usage.read ?? []);
+        const shown = new Set(usage.shown ?? []);
+        const versions = { ...usage.versions };
+        const now = Date.now();
+        for (const id of new Set(noteIds)) {
+          const version = this.store.get<{ projectId: string; liveSha: string }>('project-memory-file-v2', id, owner);
+          if (version?.projectId === projectId) {
+            if (!(id in versions)) versions[id] = version.liveSha;
+            else if (version.liveSha !== versions[id]) versions[id] = null;
+          }
+          if (access === 'shown') { shown.add(id); continue; }
+          const firstRecall = !recalled.has(id);
+          const firstRead = access === 'read' && !read.has(id);
+          if (!firstRecall && !firstRead) continue;
+          const counts = noteUsage(this.store, owner, projectId, id);
+          if (firstRecall) { counts.recallCount++; counts.lastRecalledAt = now; recalled.add(id); }
+          if (firstRead) { recordNoteRead(counts, now); read.add(id); }
+          this.store.put(NOTE_USAGE_KIND, owner, counts);
+        }
+        this.store.put(USAGE_KIND, owner, { ...usage, recalled: [...recalled], read: [...read], shown: [...shown], versions });
+      }
+      this.store.db.exec('RELEASE memory_usage');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK TO memory_usage; RELEASE memory_usage');
+      throw error;
+    }
   }
 
   recordCitations(owner: string, projectId: string, runId: string, answer: string) {
-    const usage = this.store.get<Usage>(USAGE_KIND, runId, owner);
-    if (!usage || usage.projectId !== projectId) return;
-    const mentioned = new Set(
-      [...answer.matchAll(/\[memory:([a-zA-Z0-9_-]{1,128})\]/g)].map((match) => match[1]),
-    );
-    usage.cited = usage.recalled.filter((id) => mentioned.has(id));
-    this.store.put(USAGE_KIND, owner, usage);
+    this.store.db.exec('SAVEPOINT memory_citations');
+    try {
+      const usage = this.store.get<Usage>(USAGE_KIND, runId, owner);
+      if (usage?.projectId === projectId) {
+        const mentioned = new Set([...answer.matchAll(/\[memory:([a-zA-Z0-9_-]{1,128})\]/g)].map(match => match[1]));
+        const cited = [...new Set([...usage.recalled, ...(usage.shown ?? [])])].filter(id => mentioned.has(id));
+        const now = Date.now();
+        const day = usage.citationDay ?? Math.floor(now / 86_400_000);
+        for (const id of new Set([...usage.cited, ...cited])) {
+          const delta = Number(cited.includes(id)) - Number(usage.cited.includes(id));
+          if (!delta) continue;
+          const stats = noteUsage(this.store, owner, projectId, id);
+          adjustNoteCitations(stats, day, delta, now);
+          this.store.put(NOTE_USAGE_KIND, owner, stats);
+        }
+        this.store.put(USAGE_KIND, owner, { ...usage, cited, citationDay: day });
+      }
+      this.store.db.exec('RELEASE memory_citations');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK TO memory_citations; RELEASE memory_citations');
+      throw error;
+    }
   }
 
   metrics(owner: string, projectId: string) {
@@ -481,7 +543,9 @@ export class ProjectMemoryIntake {
     const usage = this.store.db
       .prepare(
         `SELECT coalesce(sum(json_array_length(data,'$.recalled')),0) AS recalled,
-      coalesce(sum(json_array_length(data,'$.cited')),0) AS cited
+      coalesce(sum(json_array_length(data,'$.cited')),0) AS cited,
+      coalesce(sum(json_array_length(data,'$.read')),0) AS read,
+      coalesce(sum(json_array_length(data,'$.shown')),0) AS shown
       FROM records WHERE kind=? AND owner=? AND json_extract(data,'$.projectId')=?`,
       )
       .get(USAGE_KIND, owner, projectId);

@@ -1,4 +1,7 @@
 import test, { type TestContext } from 'node:test';
+import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
+import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
+import { noteUsage, reviewPriority } from '../apps/agent/project-memory-usage.ts';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -402,4 +405,106 @@ test('cross-note integration keeps the referenced revisions and is a human ackno
     (await f.memory.decideDreamCandidate(owner, project, p.id, 'reopen')).status,
     'pending',
   );
+});
+
+test('large files have streamed fingerprints and bounded, version-checked UTF-8 pages', async (t) => {
+  const f = await fixture(t);
+  const path = join(f.root, 'big.ts');
+  const prefix = '构建配置 '.repeat(45000);
+  await writeFile(path, prefix + '41');
+  const n = await f.approve('engine', { body: '查看构建配置。', codePaths: ['big.ts'] });
+  await writeFile(path, prefix + '42');
+  const result = await f.memory.dream(owner, project);
+  assert.equal(result.reviewObservations, 1);
+  const first = await f.memory.inspectReviewCode(owner, project, n.id, 'big.ts');
+  assert.equal(first.text!.length, 4000);
+  assert.equal(first.nextOffset, 4000);
+  const end = await f.memory.inspectReviewCode(owner, project, n.id, 'big.ts', prefix.length);
+  assert.equal(end.text, '42');
+  assert.equal(end.nextOffset, null);
+});
+
+test('distinct runs promote recently read drift for model review; search exposure alone is insufficient', async (t) => {
+  const f = await fixture(t);
+  f.messages(original);
+  await writeFile(join(f.root, 'build.ts'), 'const mode = 1;');
+  const hot = await f.approve('hot', { body: '经常读取的构建规则', message: original, codePaths: ['build.ts'] });
+  const cold = await f.approve('cold', { body: '偶尔显示的构建规则', message: original, codePaths: ['build.ts'] });
+  const intake = new ProjectMemoryIntake(f.store, async () => f.root);
+  const tool = f.memory.tools(owner, project, session,
+    (ids, access) => intake.recordRecall(owner, project, 'one-run', ids, access))[0];
+  await tool.execute('search', { query: '构建规则' });
+  await tool.execute('read', { id: hot.id });
+  await tool.execute('reread', { id: hot.id });
+  const usage = noteUsage(f.store, owner, project, hot.id);
+  assert.equal(usage.recallCount, 1);
+  assert.equal(usage.readCount, 1);
+  assert.equal(noteUsage(f.store, owner, project, cold.id).readCount, 0);
+  assert.ok(reviewPriority(usage, true, false, false, Date.now()) >
+    reviewPriority(usage, true, false, false, Date.now() + 32 * 86400000));
+  await writeFile(join(f.root, 'build.ts'), 'const mode = 2;');
+  let prompt = '';
+  await f.memory.generateDreamCandidates(owner, project, async input => {
+    prompt = input.prompt; return { text: '{"candidates":[]}' };
+  }, { limit: 1 });
+  assert.match(prompt, /经常读取/);
+});
+
+test('first-turn excerpts support direct citations and a later explicit correction downranks the exact tool-sourced revision', async t => {
+  const f = await fixture(t);
+  const text = '本地构建仍使用 npm run build。';
+  const payload = JSON.stringify({ result: { content: [{ type: 'text', text }] } });
+  f.store.put('tool-detail', owner, { id: 'build-tool', projectId: project, sessionId: session, sha256: memoryContentSha(payload) });
+  f.store.put('tool-payload', owner, { id: 'build-tool', text: payload });
+  await writeFile(join(f.root, 'memory', 'decisions', 'build.md'), [
+    '---', 'title: 构建命令', 'category: decisions',
+    'source: ' + JSON.stringify({ kind: 'tool', sessionId: session, ref: 'build-tool', quote: text }),
+    '---', text,
+  ].join('\n'));
+  const target = (await f.memory.list(owner, project))[0];
+  const approved = await f.memory.review(owner, project, target.id, target.revision, 'approved');
+  assert.equal(approved.evidenceValid, true);
+  const competing = await f.approve('other', { title: '构建命令指南', body: '打开项目指南核对命令。' });
+  const intake = new ProjectMemoryIntake(f.store, async () => f.root);
+  const run = 'run-one';
+  const index = await f.memory.index(owner, project, '构建命令', ids => intake.recordRecall(owner, project, run, ids, 'shown'));
+  assert.match(index, /"dataOnly":true/);
+  assert.match(index, /本地构建仍使用 npm run build。/);
+  intake.recordCitations(owner, project, run, `按项目规则构建 [memory:${approved.id}] [memory:made-up]`);
+  const usage = f.store.get<{ cited: string[]; shown: string[]; recalled: string[] }>('project-memory-usage', run, owner)!;
+  assert.deepEqual(usage.cited, [approved.id]);
+  assert.equal(noteUsage(f.store, owner, project, approved.id).citationCount, 1);
+  assert.ok(usage.shown.includes(approved.id));
+  assert.deepEqual(usage.recalled, []);
+  const assistant = { id: 'last', role: 'assistant', text: `用 npm [memory:${approved.id}]`, runId: run };
+  const msg = { id: 'followup', role: 'user' as const, mode: 'ark' as const, at: new Date().toISOString(),
+    text: '更正：构建命令改用 pnpm build' };
+  f.store.put('session', owner, { id: session, projectId: project, messages: [assistant] });
+  intake.captureUserMessage(owner, project, session, msg);
+  f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, msg] });
+  const flagged = await f.memory.entry(owner, project, approved.id);
+  assert.equal(flagged.rankingFeedback?.kind, 'user-correction');
+  assert.equal((await f.memory.entry(owner, project, competing.id)).rankingFeedback, undefined);
+  const rows = await f.memory.recall(owner, project, '构建命令');
+  assert.ok(Array.isArray(rows));
+  assert.equal(rows[0].id, competing.id);
+  assert.match(await f.memory.index(owner, project, '构建命令'), /已有反例/);
+  await f.memory.setRankingFeedback(owner, project, approved.id, approved.revision, 'restore', '此规则仅用于旧版镜像');
+  assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback, undefined);
+  const natural = { ...msg, id: 'natural', text: '刚才那条经验不适用' };
+  intake.captureUserMessage(owner, project, session, natural);
+  f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, natural] });
+  assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback?.reason, natural.text);
+  await f.memory.setRankingFeedback(owner, project, approved.id, approved.revision, 'restore', '已核实');
+  intake.recordRecall(owner, project, run, [competing.id], 'shown');
+  intake.recordCitations(owner, project, run, `[memory:${approved.id}] [memory:${competing.id}]`);
+  const ambiguous = { ...msg, id: 'which', text: '你刚才引用的那条记忆用错了' };
+  intake.captureUserMessage(owner, project, session, ambiguous);
+  f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, ambiguous] });
+  assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback, undefined);
+  assert.equal((await f.memory.entry(owner, project, competing.id)).rankingFeedback, undefined);
+  await f.memory.setRankingFeedback(owner, project, approved.id, approved.revision, 'demote', '已报告当前命令失效');
+  assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback?.kind, 'user-feedback');
+  await f.memory.review(owner, project, approved.id, approved.revision, 'approved', '修正规则', '新规则，改用 pnpm build。');
+  assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback, undefined);
 });

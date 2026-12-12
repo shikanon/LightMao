@@ -29,6 +29,8 @@ import {
   SubagentMemoryService,
 } from '../apps/agent/subagent-memory.ts';
 import { snapshotEngineProject } from '../apps/agent/engine-snapshot.ts';
+import { orderedChildRepair } from '../apps/agent/project-memory-receipts.ts';
+import { TraceService } from '../apps/agent/trace.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
@@ -152,7 +154,7 @@ async function fixture(t: TestContext) {
   };
 }
 
-test('project intake requires bound child failure and validation receipts and recovers a finished checkpoint once', async (t) => {
+test('unrelated child tools never become a project candidate, including after idle recovery', async (t) => {
   const f = await fixture(t);
   const worker = task();
   const projectRoot = join(f.root, 'project');
@@ -193,13 +195,49 @@ test('project intake requires bound child failure and validation receipts and re
   await intake.drainIdle();
   await intake.drainIdle();
   const notes = await projectMemory.list(ownerId, worker.projectId);
-  assert.equal(notes.length, 1);
-  assert.equal(notes[0].status, 'candidate');
-  assert.equal(notes[0].source?.ref, settled.memory!.checkpointId);
-  assert.ok((notes[0].source?.range?.start ?? 0) > 0);
-  assert.match(notes[0].text, new RegExp(failure.id));
-  assert.match(notes[0].text, new RegExp(verified.id));
-  assert.match(notes[0].text, /待人工复核/);
+  assert.equal(notes.length, 0);
+  assert.equal(intake.captureChild(ownerId, settled), undefined);
+});
+
+test('automatic repair evidence requires the same playtest assertions and target after the original failure finished', async t => {
+  const f = await fixture(t), worker = task(), store = f.store;
+  const traces = new TraceService(store), archive = new ToolContextArchive(store);
+  traces.start({owner: ownerId, project: worker.projectId, session: worker.sessionId, run: worker.id}, {kind: 'subagent'});
+  const scope = {ownerId, projectId: worker.id, sessionId: worker.id, runId: worker.id};
+  const assertion = {field: 'score', op: 'gte', value: 1};
+  const makeCall = (id: string, entry = 'index.html') => ({id, name: 'run_browser_playtest',
+    arguments: {entry, goal: 'check score', assertions: [assertion]}});
+  const start = (call: ReturnType<typeof makeCall>) => {
+    const detail = archive.begin(scope, call, new Date().toISOString());
+    traces.event(ownerId, worker.id, 'tool.started', {toolCallId: call.id, name: call.name, detail});
+  };
+  const finish = (call: ReturnType<typeof makeCall>, status: 'failed' | 'passed', passed: boolean) => {
+    const detail = archive.save(scope, call, {content: [{type: 'text', text: JSON.stringify({
+      status, assertions: [{...assertion, passed}], sourceSha256: h(call.id)})}], details: {failed: status === 'failed'}},
+      status === 'failed', new Date().toISOString());
+    traces.event(ownerId, worker.id, 'tool.finished', {toolCallId: call.id, name: call.name, detail,
+      isError: status === 'failed'});
+    return { kind: 'tool' as const, id: detail.id, sha256: detail.sha256 };
+  };
+  const failure = makeCall('failure'), parallel = makeCall('parallel');
+  start(failure); start(parallel);
+  const fref = finish(failure, 'failed', false);
+  const late = finish(parallel, 'passed', true);
+  const reported = state();
+  reported.attempts = [{id: 'score', hypothesis: 'score never increments', outcome: 'reported_failure', refs: [fref]}];
+  const pair = (ref: typeof fref) => {
+    reported.facts = [{id: 'check', text: 'verified score', refs: [ref]}];
+    return orderedChildRepair(store, ownerId, worker, reported);
+  };
+  assert.equal(pair(late), undefined);
+  const unrelated = makeCall('unrelated', 'second.html'); start(unrelated);
+  assert.equal(pair(finish(unrelated, 'passed', true)), undefined);
+  const bad = makeCall('bad'); start(bad);
+  assert.equal(pair(finish(bad, 'passed', false)), undefined);
+  const good = makeCall('good'); start(good);
+  const gref = finish(good, 'passed', true), expected = { attemptId: 'score', failedRef: fref.id, checkedRef: gref.id };
+  assert.deepEqual(pair(gref), expected);
+  assert.equal(pair({...gref, sha256: h('corrupt')}), undefined);
 });
 
 test('host-archived media handles survive empty semantic memory, process restart and publication without becoming acceptance or leaking progress internals', async (t) => {

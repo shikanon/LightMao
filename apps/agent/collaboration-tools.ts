@@ -2,7 +2,7 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Mode } from '../../packages/shared/types.ts';
-import { collaborationCapabilities } from '../../packages/shared/collaboration.ts';
+import { collaborationCapabilities, type SubAgentTask } from '../../packages/shared/collaboration.ts';
 import type { CollaborationService } from './collaboration.ts';
 import type { GroundTruthService } from './ground-truth.ts';
 import {
@@ -32,6 +32,7 @@ export function createCollaborationTools(o: {
   service: CollaborationService;
   ground: GroundTruthService;
   changes?: Pick<SubagentChangesService, 'review'>;
+  selectLesson?: (taskId: string, checkpointId: string) => {id: string};
   owner: string;
   project: string;
   session: string;
@@ -83,6 +84,19 @@ export function createCollaborationTools(o: {
       }
     },
   });
+  function attachSelectedLesson<T extends SubAgentTask>(task: T, select: boolean | undefined) {
+    if (!select || !o.selectLesson) return task;
+    // The primary operation already committed. Do not report a failed verify
+    // or merge merely because its optional lesson could not be selected.
+    if (!task.memory?.learnedLesson || !(task.verifiedPrerequisite || task.integratedDelivery))
+      return { ...task, lessonSelection: { status: 'unavailable' } };
+    try {
+      const trial = o.selectLesson(task.id, task.memory.checkpointId);
+      return { ...task, lessonSelection: { status: 'trial', id: trial.id } };
+    } catch (error) {
+      return { ...task, lessonSelection: { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) } };
+    }
+  }
   const idInput = z.object({ taskId: z.uuid() }).strict();
   const logInput = idInput.extend({
     offset: z.number().int().min(0).max(10000000).default(0),
@@ -145,7 +159,7 @@ export function createCollaborationTools(o: {
     tool(
       'get_subagent_result',
       '读取子任务汇报',
-      '返回宿主新鲜observedAt、createdAt/updatedAt、parentRunId、当前Goal绑定和独立worker活动，再给待核验汇报/文件哈希。正常queued/running/pending或暂无交付不是遗留/失败；旧主计划同路径已由当前角色接管，主Agent继续入口/整合，不能为解锁取消健康协作。taskId省略列本会话任务；waitSeconds最多25，不重派。',
+      '返回宿主新鲜observedAt、createdAt/updatedAt、parentRunId、当前Goal绑定和独立worker活动，再给待核验汇报/文件哈希。正常queued/running/pending或暂无交付不是遗留/失败；旧主计划同路径已由当前角色接管，主Agent继续入口/整合，不能为解锁取消健康协作。memory.learnedLesson 给出子任务的经验摘要和适用范围。验收或合并时可传 selectLesson=true 直接选入；需要详细证据时可用 manage_memory_trial inspect。taskId省略列本会话任务；waitSeconds最多25，不重派。',
       Type.Object({
         taskId: Type.Optional(uuid),
         waitSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 25 })),
@@ -183,26 +197,26 @@ export function createCollaborationTools(o: {
     tool(
       'verify_subagent_result',
       '核对子任务证据',
-      '主Agent重新读取当前工程哈希，拒绝旧副本。真实旧merged任务若尚无集成交付凭据，可在原源码提交、执行尝试、完整私有版本及applied合并检查点都可认证时追加当前核验凭据；原任务/历史核验/检查点保留，不重启worker或再次应用文件。有monitorSourceId时还必须提交本轮新鲜、已交付主模型查看的实时截图evidenceId且健康检查通过。仅文件核验不代表运行、质量或上线验收。',
-      Type.Object({ taskId: uuid, evidenceId: Type.Optional(uuid) }),
-      (args) => {
-        const v = idInput.extend({ evidenceId: z.uuid().optional() }).parse(args);
+      '主Agent重新读取当前工程哈希，拒绝旧副本。真实旧merged任务若尚无集成交付凭据，可在原源码提交、执行尝试、完整私有版本及applied合并检查点都可认证时追加当前核验凭据；原任务/历史核验/检查点保留，不重启worker或再次应用文件。有monitorSourceId时还必须提交本轮新鲜、已交付主模型查看的实时截图evidenceId且健康检查通过。同时传 selectLesson=true 可选入本次验收的零文件发现供其他会话试用。仅文件核验不代表运行、质量或上线验收。',
+      Type.Object({ taskId: uuid, evidenceId: Type.Optional(uuid), selectLesson: Type.Optional(Type.Boolean()) }),
+      async (args) => {
+        const v = idInput.extend({ evidenceId: z.uuid().optional(), selectLesson: z.boolean().optional() }).parse(args);
         currentTask(v.taskId, true);
-        return o.service.verify(o.owner, o.project, o.run, v.taskId, v.evidenceId);
+        return attachSelectedLesson(await o.service.verify(o.owner, o.project, o.run, v.taskId, v.evidenceId), v.selectLesson);
       },
       true,
     ),
     tool(
       'apply_subagent_changes',
       '合并已核验变更',
-      '合并已经核验的子任务副本。若跨主Agent续跑边界，宿主重新核对当前源码、Goal、权限、租约和新鲜证据后再合并；reported任务仍须先verify。监控任务需要本轮evidenceId。持久保存回滚检查点，CAS写入，冲突不覆盖；合并不代表运行或质量通过。',
-      Type.Object({ taskId: uuid, evidenceId: Type.Optional(uuid) }),
-      (args, signal) => {
-        const { taskId, evidenceId } = idInput
-          .extend({ evidenceId: z.uuid().optional() })
+      '合并已经核验的子任务副本。若跨主Agent续跑边界，宿主重新核对当前源码、Goal、权限、租约和新鲜证据后再合并；reported任务仍须先verify。监控任务需要本轮evidenceId。持久保存回滚检查点，CAS写入，冲突不覆盖；合并不代表运行或质量通过。selectLesson=true 同时选入子任务上报的可复用发现。',
+      Type.Object({ taskId: uuid, evidenceId: Type.Optional(uuid), selectLesson: Type.Optional(Type.Boolean()) }),
+      async (args, signal) => {
+        const { taskId, evidenceId, selectLesson } = idInput
+          .extend({ evidenceId: z.uuid().optional(), selectLesson: z.boolean().optional() })
           .parse(args);
         currentTask(taskId, true);
-        return applySubagentChanges({ ...o, taskId, evidenceId, signal });
+        return attachSelectedLesson(await applySubagentChanges({ ...o, taskId, evidenceId, signal }), selectLesson);
       },
       true,
     ),

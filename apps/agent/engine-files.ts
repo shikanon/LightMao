@@ -61,7 +61,7 @@ export async function verifiedArtifactBytes(
     await file.close();
   }
 }
-export async function fileDigest(path: string, maximum: number) {
+export async function fileDigest(path: string, maximum: number, visit?: (chunk: Buffer) => void) {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const info = await file.stat();
@@ -75,7 +75,9 @@ export async function fileDigest(path: string, maximum: number) {
       if (!bytesRead) break;
       offset += bytesRead;
       if (offset > info.size) engineFail(409, '文件读取期间发生变化');
-      hash.update(buffer.subarray(0, bytesRead));
+      const chunk = buffer.subarray(0, bytesRead);
+      hash.update(chunk);
+      visit?.(chunk);
     }
     const after = await file.stat();
     if (

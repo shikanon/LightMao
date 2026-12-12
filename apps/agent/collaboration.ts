@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
+import { subagentLessonPreview } from '../../packages/shared/subagent-lesson.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
 import type { Project, Mode, Run, AgentGoal, ToolDetail } from '../../packages/shared/types.ts';
@@ -2747,6 +2748,7 @@ export class CollaborationService {
           recoveryPreparation!, attemptRecord, checkpoint, runningTask);
         task = this.save(owner, { ...runningTask, memory: {
           revision: checkpoint.revision, checkpointId: checkpoint.id,
+          learnedLesson: subagentLessonPreview(checkpoint.state.learnedLesson),
           sourceSha256: initial.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
         } });
         this.memories.saveLogMirror(checkpoint,lastMessages);
@@ -2818,6 +2820,7 @@ export class CollaborationService {
               task = this.save(owner, {
                 ...liveTask, turns: nextTurns, memory: {
                   revision: checkpoint.revision, checkpointId: checkpoint.id,
+                  learnedLesson: subagentLessonPreview(checkpoint.state.learnedLesson),
                   sourceSha256: actual.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
                 },
               });

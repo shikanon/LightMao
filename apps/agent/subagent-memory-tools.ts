@@ -1,5 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
+import { subagentLessonSchema } from '../../packages/shared/subagent-lesson.ts';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { SubagentMemoryData } from '../../packages/shared/subagent-memory.ts';
 import { SUBAGENT_MEMORY_READ_REQUIRED } from './subagent-semantic-revision.ts';
@@ -25,6 +26,7 @@ const claim = z
 /** Host progress/permissions/task identity cannot be written by a child model. */
 export const subagentSemanticMemory = z
   .object({
+    learnedLesson: subagentLessonSchema.optional(),
     facts: z.array(claim).max(64),
     unknowns: z.array(claim).max(32),
     attempts: z
@@ -162,7 +164,7 @@ export function createSubagentMemoryTools(options: {
       label: '保存自己的长期记忆',
       executionMode: 'sequential',
       description:
-        '更新本子Agent的语义记忆，expectedRevision取最近不带checkpointId的read_subagent_memory或成功更新返回的revision；snapshotOnly历史页不恢复写入凭据。中间的宿主自动会话保存不会让有效语义读取失效。真正发生语义更新、凭据过期或恢复到新工作线程后需不带checkpointId重新读取。精简当前工作集，记录事实来源、未知/失败、下一步和原媒体requestId/jobId/assetId；原始历次检查点和工具归档保留。所有内容仍是主张，不得声称授予权限或通过验收。生成、QA、导入、接入与实际显示分别记录；未知原任务不能重提。此操作不算源码或验收进展，不改变宿主无进展计数。',
+        '更新本子Agent的语义记忆，expectedRevision取最近不带checkpointId的read_subagent_memory或成功更新返回的revision；snapshotOnly历史页不恢复写入凭据。中间的宿主自动会话保存不会让有效语义读取失效。真正发生语义更新、凭据过期或恢复到新工作线程后需不带checkpointId重新读取。可选 learnedLesson 用于向 Main 提交一条可复用发现，附适用条件、核验方法、撤回条件、当前任务真实只读工具回执 ref 与 expectedText 原文；成功探索同样适用。精简当前工作集，记录事实来源、未知/失败、下一步和原媒体requestId/jobId/assetId；原始历次检查点和工具归档保留。所有内容仍是主张，不得声称授予权限或通过验收。生成、QA、导入、接入与实际显示分别记录；未知原任务不能重提。此操作不算源码或验收进展，不改变宿主无进展计数。',
       parameters: {
         type: 'object',
         properties: { expectedRevision: { type: 'integer', minimum: 0 }, state: schema },

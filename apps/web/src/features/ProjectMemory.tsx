@@ -1,5 +1,8 @@
+import { ProjectMemoryTrialsPanel } from './ProjectMemoryTrialsPanel';
+import { MemoryLearningSettings } from './MemoryLearningSettings';
 import { useEffect, useState } from 'react';
 import { api, post } from '../api';
+import { ProjectMemoryTopics } from './ProjectMemoryTopics';
 import type {
   Experience, CorrectionAudit, MemoryAttention, MemoryReviewView,
 } from '../../../agent/project-memory-files';
@@ -10,6 +13,7 @@ const labels: Record<string, string> = {
   candidate: '待审阅',
   disputed: '有争议',
   retired: '已停用',
+  superseded: '已被替换',
 };
 type Entry = MemoryReviewView;
 function draftDifferences(entry: Entry) {
@@ -120,7 +124,7 @@ type GcReport = {
 export function ProjectMemory({ projectId, writable }: { projectId: string; writable: boolean }) {
   const base = `/local/projects/${encodeURIComponent(projectId)}/memory`;
   const [query, Q] = useState(''),
-    [scope, setScope] = useState<'effective' | 'review' | 'all'>('all'),
+    [scope, setScope] = useState<'effective' | 'provisional' | 'review' | 'all'>('all'),
     [offset, O] = useState(0),
     [rev, R] = useState(0),
     [items, L] = useState<Experience[]>([]),
@@ -128,10 +132,14 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
     [entry, E] = useState<Entry>(),
     [reason, T] = useState(''),
     [auditReason, A] = useState(''),
+    [pinText, setPinText] = useState(''),
+    [rankingReason, setRankingReason] = useState(''),
     [busy, B] = useState(false),
     [error, F] = useState(''),
     [review, D] = useState<Review>(),
     [replacement, U] = useState(''),
+    [replaceIds, setReplaceIds] = useState<string[]>([]),
+    [independent, setIndependent] = useState(false),
     [queue, Qq] = useState<Queue>({ corrections: [], attention: [] }),
     [history, H] = useState<HistoryItem[]>([]),
     [loaded, P] = useState<{ id: string; version: 'display' | 'working'; page: SourcePage }>(),
@@ -165,13 +173,17 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   useEffect(() => {
     const c = new AbortController();
     E(undefined);
+    setReplaceIds([]);
+    setIndependent(false);
     P(undefined);
     T('');
+    setRankingReason('');
     if (open)
       void api<Entry>(base + '/' + open, { signal: c.signal })
         .then((v) => {
           if (!c.signal.aborted) {
             E(v);
+            setPinText(v.pinnedRule ?? (v.effective && v.effective.text.length <= 240 ? v.effective.text : ''));
             U(v.workingDraft?.text ?? v.text);
           }
         })
@@ -238,15 +250,16 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       const summary = await post<DreamSummary>(base + '/dream-llm', {});
       DS(summary);
     });
-  const decideCandidate = (id: string, decision: 'approved' | 'rejected' | 'reopen') =>
+  const decideCandidate = (id: string, decision: 'approved' | 'rejected' | 'reopen' | 'stage-merge') =>
     act(() =>
       post(base + '/dream-candidates/' + encodeURIComponent(id) + '/decide', { decision }),
     );
   return (
     <section aria-label="项目经验">
+      <ProjectMemoryTopics key={base} base={base} revision={rev} select={S} />
       <p>
         在对话中发送 <code>更正：引擎版本从 4.1 改为 4.2</code>，或用 <code>请记住：名称 = 内容</code> 提交新记忆。
-        这两种声明会生成带原文的待审 Markdown。批准后可在新会话检索，待审稿可在下方切换检索范围查看。
+        明确的规则会用于后续会话。带来源的经验可先试用，你可以在这里查看依据、暂停召回或撤销替换。
       </p>
       {writable && (queue.corrections.length > 0 || queue.attention.length > 0) && (
         <div aria-label="待审计与待处理" style={{ border: '1px solid currentColor', padding: 8 }}>
@@ -294,7 +307,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           O(0);
         }}>
           <option value="all">全部笔记</option>
-          <option value="effective">已生效（Agent 检索范围）</option>
+          <option value="effective">已确认规则</option>
+          <option value="provisional">已启用的参考经验</option>
           <option value="review">待审和待复核</option>
         </select>
       </label>
@@ -305,6 +319,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
             {n.topic}
           </button>{' '}
           · {labels[n.status] ?? n.status}
+          {n.provisionalState === 'active' && n.status === 'candidate' && <span> · 已作为参考经验生效</span>}
+          {(n.provisionalState === 'paused' || n.provisionalState === 'contradicted') && <span> · 已暂停召回</span>}
           {n.locked && <span> · 已锁定</span>}
           {n.missing && <span> · 文件已删除（可恢复）</span>}
           {n.unreadable && <span> · 工作稿无法读取</span>}
@@ -324,13 +340,15 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           <h3>{entry.topic}</h3>
           {entry.path && (
             <small>
-              文件：<code>memory/{entry.path.replace(/^memory\//, '')}</code>
+              {entry.hostDraft ? '本机收件箱 · ' : '项目文件 · '}
+              <code>{entry.hostDraft ? entry.path.split('/').at(-1) : 'memory/' + entry.path}</code>
               {entry.evidenceValid === false ? ' · 来源校验未通过' : ''}
             </small>
           )}
           <p><small>
             {entry.effective ? `已生效版本 · 修订 ${entry.effective.revision}`
-              : entry.workingDraft ? '工作稿 · 待生效'
+              : entry.provisionalState === 'active' ? '暂定经验 · 已开放召回'
+              : entry.workingDraft ? '已保存工作稿'
                 : entry.unreadable ? '工作稿无法读取 · 最近保存的版本' : '文件缺失 · 最近保存的版本'}
           </small></p>
           <p>{entry.text}</p>
@@ -399,6 +417,61 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               ))}
             </aside>
           )}
+          {writable && (entry.effective || entry.provisionalState === 'active') && <details>
+            <summary>{entry.rankingFeedback ? '已降权 · 查看或恢复' : '反馈不适用的记忆'}</summary>
+            {entry.rankingFeedback && <p>{entry.rankingFeedback.reason}</p>}
+            <label>补充说明（可选）
+              <input value={rankingReason} maxLength={400} onChange={e => setRankingReason(e.target.value)} />
+            </label>
+            <button disabled={busy} onClick={() =>
+              act(() => post(base + '/' + entry.id + '/feedback', { revision: entry.revision,
+                action: entry.rankingFeedback ? 'restore' : 'demote', reason: rankingReason.trim() }))}>
+              {entry.rankingFeedback ? '恢复该版本的默认排序' : '降低该版本的召回权重'}
+            </button>
+          </details>}
+          {writable && entry.effective && entry.status === 'approved' && (
+            <div>
+              <label>常驻规则摘录
+                <textarea value={pinText} maxLength={240} onChange={e => setPinText(e.target.value)}
+                  placeholder="选择生效正文中的一句规则，每次运行带入上下文" />
+              </label>
+              <button disabled={busy || !pinText.trim() || pinText.trim() === entry.pinnedRule}
+                onClick={() => act(() => post(base + '/' + entry.id + '/pin', { revision: entry.revision, text: pinText.trim() }))}>
+                {entry.pinnedRule ? '更新常驻规则' : '置顶规则'}
+              </button>
+              {entry.pinnedRule && <button disabled={busy} onClick={() =>
+                act(() => post(base + '/' + entry.id + '/pin', { revision: entry.revision, text: null }))}>
+                取消置顶
+              </button>}
+            </div>
+          )}
+          {entry.provisionalState && !entry.supersededBy && (
+            <div><small>{entry.provisionalState === 'active'
+              ? entry.approvalOrigin === 'user-declaration' ? '用户声明已生效' : '已作为低权参考生效，可选确认'
+              : entry.provisionalState === 'contradicted' ? '后续用户反证已暂停该经验'
+              : entry.provisionalState === 'paused' ? '已暂停召回' : '来源或草稿已变化，已暂停召回'}</small>{' '}
+              {writable && !entry.supersedesIds?.length &&
+                <button disabled={busy || entry.locked} onClick={() => act(() => post(base + '/' + entry.id + '/availability',
+                  { revision: entry.revision, active: entry.provisionalState !== 'active' }))}>
+                  {entry.provisionalState === 'active' ? '暂停召回' : entry.provisionalState === 'unavailable' ? '核对来源并恢复' : '恢复召回'}</button>}
+            </div>
+          )}
+          {entry.approvalOrigin === 'verified-trial' && <p><small>来自其他会话的独立核验已确认这条经验</small></p>}
+          {entry.supersededBy && <p>已由 <button onClick={() => S(entry.supersededBy!)}>后续规则</button> 替换</p>}
+          {entry.supersedesIds?.length ? <p>已替换的规则 {entry.supersedesIds.map(id =>
+            <button key={id} onClick={() => S(id)}>{id.slice(0, 10)}</button>)}{' '}
+            {writable && entry.status === 'approved' && entry.replacementRevision === entry.revision &&
+              <button disabled={busy || entry.locked} onClick={() => act(() => post(base + '/' + entry.id + '/undo-replacement',
+                { revision: entry.revision }))}>撤销这次替换</button>}</p> : null}
+          {Boolean(entry.trackedCode?.length) && <details>
+            <summary>源码指纹基线（{entry.trackedCode!.length}）</summary>
+            <ul>{entry.trackedCode!.map(file => <li key={file.path}><code>{file.path}</code> · {
+              file.state === 'read' ? file.sha256.slice(0, 12) : file.state === 'missing' ? '文件缺失' : '超出预算或无法读取'
+            }</li>)}</ul>
+          </details>}
+          {entry.usage && (entry.usage.recallCount > 0 || !!entry.usage.citationCount) && <small>
+            本条被检索或阅读的运行数 {entry.usage.recallCount}，其中明确读取 {entry.usage.readCount}，答案引用 {entry.usage.citationCount ?? 0}。
+          </small>}
           {entry.reason && <p>审阅记录：{entry.reason}</p>}
           <MemoryReviewEvidence
             key={entry.id + ':' + entry.revision}
@@ -448,7 +521,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               ))}
             </p>
           )}
-          {writable && (
+          {writable && !entry.supersededBy && (
             <>
               {entry.auditStatus === 'pending' && entry.workingDraft && (
                 <div>
@@ -482,16 +555,35 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                 <textarea maxLength={20000} value={replacement} onChange={(e) => U(e.target.value)} />
               </label>
               <label>
-                审阅依据
+                审阅依据（可选）
                 <input maxLength={400} value={reason} onChange={(e) => T(e.target.value)} />
               </label>
+              {entry.status === 'candidate' && (entry.needsReplacementChoice || !!entry.replacementOptions?.length) && (
+                <details open={entry.needsReplacementChoice}>
+                  <summary>选择批准后要替换的旧规则</summary>
+                  {entry.needsReplacementChoice && !entry.replacementOptions?.some(n => n.suggested) && <p>建议替换的旧规则已失效，请重新核对当前规则。</p>}
+                  {(entry.replacementOptions ?? []).map(n => <label key={n.id}>
+                    <input type="checkbox" checked={replaceIds.includes(n.id)} disabled={n.locked}
+                      onChange={e => {
+                        setIndependent(false);
+                        setReplaceIds(ids => e.target.checked ? [...ids, n.id] : ids.filter(id => id !== n.id));
+                      }}/>
+                    {n.title} · 修订 {n.revision}{n.suggested ? ' · 可能相关' : ''}{n.locked ? ' · 已锁定' : ''}
+                    <small>{n.text}</small>
+                  </label>)}
+                  <label><input type="checkbox" checked={independent} onChange={e => {
+                    setIndependent(e.target.checked); setReplaceIds([]);
+                  }}/>作为范围不同的独立规则保留</label>
+                </details>
+              )}
               {(['approved', 'disputed', 'retired'] as const).map((status) => (
                 <button
                   key={status}
                   disabled={
                     busy ||
                     !entry.workingDraft ||
-                    !reason.trim() ||
+                    (status === 'approved' && entry.needsReplacementChoice &&
+                      !replaceIds.length && !independent) ||
                     !replacement.trim() ||
                     (entry.status === status && entry.auditStatus !== 'pending' && replacement === entry.workingDraft.text)
                   }
@@ -500,14 +592,17 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                       post(base + '/' + entry.id + '/review', {
                         revision: entry.revision,
                         status,
-                        reason,
+                        reason: reason.trim() || undefined,
                         replacement,
+                        ...(entry.status === 'candidate' && status === 'approved' && (replaceIds.length || independent)
+                          ? { supersedes: (entry.replacementOptions ?? []).filter(n => replaceIds.includes(n.id))
+                            .map(n => ({ id: n.id, revision: n.revision })) } : {}),
                       }),
                     )
                   }
                 >
                   {
-                    { approved: '确认并加入索引候选', disputed: '标记争议', retired: '停用' }[
+                    { approved: '确认为项目规则', disputed: '标记争议', retired: '停用' }[
                       status
                     ]
                   }
@@ -585,6 +680,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                       <button disabled={busy} onClick={() => void decideCandidate(c.id, 'approved')}>
                         {c.relatedNote ? '确认关联' : '采纳并写入'}
                       </button>{' '}
+                      {c.relatedNote && <button disabled={busy} onClick={() => void decideCandidate(c.id, 'stage-merge')}>生成整合草稿</button>}{' '}
                       <button disabled={busy} onClick={() => void decideCandidate(c.id, 'rejected')}>
                         拒绝
                       </button>
@@ -602,6 +698,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
                   .map((c) => (
                     <li key={c.id}>
                       {c.noteTitle} · {c.status === 'approved' ? (c.relatedNote ? '已确认关联' : '已采纳') : '已拒绝'}
+                      {c.mergeDraftId && <button onClick={() => S(c.mergeDraftId!)}>审阅整合草稿</button>}
                       {c.resultingRevision ? ` · 新修订 ${c.resultingRevision}` : ''}
                       {c.relatedNote && (
                         <button disabled={busy} onClick={() => void decideCandidate(c.id, 'reopen')}>
@@ -615,6 +712,8 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           )}
         </div>
       )}
+      <ProjectMemoryTrialsPanel key={base + "/trials"} base={base} writable={writable} revision={rev} select={S} />
+      <MemoryLearningSettings key={base} base={base} writable={writable} onChange={() => R(value => value + 1)} />
       <ArchiveMaintenance defaultProjectId={projectId} writable={writable} />
     </section>
   );

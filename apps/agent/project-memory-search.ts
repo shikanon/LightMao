@@ -34,15 +34,32 @@ function noteFields(note: ProjectMemorySearchNote) {
   };
 }
 
+const stopWords = new Set(['帮我', '看看', '一下', '我们', '怎么', '为何', '为什么', '请问', 'the', 'for', 'how', 'why', 'to', 'a']);
+const genericTerms = new Set(['问题', '错误', '异常', '排查', '报错', 'error', 'issue', 'debug']);
+
+function queryTerms(phrase: string): string[] {
+  // Keep identifiers, dotted versions and paths intact. The full phrase is also
+  // scored so a single-character search and a literal title remain useful.
+  const terms = new Set(phrase.match(/[a-z0-9_]+(?:[./:-][a-z0-9_]+)*/gu) ?? []);
+  for (const part of phrase.split(' ')) {
+    if (/^\p{Script=Han}{1,12}$/u.test(part)) terms.add(part);
+  }
+  for (const word of wordSegmenter.segment(phrase)) {
+    if (word.isWordLike && word.segment.length > 1 && /\p{Script=Han}/u.test(word.segment)) {
+      terms.add(word.segment);
+    }
+  }
+  if (!terms.size && phrase) terms.add(phrase);
+  return [...terms].filter(term => !stopWords.has(term)).slice(0, 64);
+}
+
 function termScore(fields: ReturnType<typeof noteFields>, term: string): number {
   if (fields.title === term) return 30;
   if (fields.keywords.includes(term)) return 24;
   if (containsWholeTerm(fields.title, term)) return 16;
-  if (fields.title.includes(term)) return 10;
-  if (fields.keywords.some((keyword) => keyword.includes(term))) return 9;
+  if (fields.keywords.some(keyword => containsWholeTerm(keyword, term))) return 9;
   if (containsWholeTerm(fields.body, term)) return 5;
-  if (containsWholeTerm(fields.links, term)) return 4;
-  if (fields.body.includes(term) || fields.links.includes(term)) return 2;
+  if (containsWholeTerm(fields.links, term)) return 3;
   return 0;
 }
 
@@ -50,64 +67,60 @@ function recentFirst(a: ProjectMemorySearchNote, b: ProjectMemorySearchNote) {
   return b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path);
 }
 
-export function rankProjectMemory<T extends ProjectMemorySearchNote>(
-  notes: T[],
-  query: string,
-): T[] {
-  const phrase = normalize(query).replace(/\s+/gu, ' ');
-  if (!phrase) return [...notes].sort(recentFirst);
-  const terms = [...new Set(phrase.split(' '))];
-  return notes
-    .flatMap((note) => {
-      const fields = noteFields(note);
-      const scores = terms.map((term) => termScore(fields, term));
-      if (scores.includes(0)) return [];
-      const exact = fields.title === phrase ? 60 : 0;
-      return [{ note, score: exact + scores.reduce((total, score) => total + score, 0) }];
-    })
-    .sort((a, b) => b.score - a.score || recentFirst(a.note, b.note))
-    .map(({ note }) => note);
+function scoreNotes<T extends ProjectMemorySearchNote>(notes: T[], query: string, downranked?: ReadonlySet<string>) {
+  const phrase = normalize(query).replace(/\s+/gu, ' ').slice(0, 2000);
+  const terms = queryTerms(phrase);
+  const rows = notes.map(note => {
+    const fields = noteFields(note);
+    const titleHit = fields.title.length >= 2 && containsWholeTerm(phrase, fields.title);
+    const aliasHit = fields.keywords.some(word => word.length > 1 && containsWholeTerm(phrase, word));
+    const phraseScore = phrase ? termScore(fields, phrase) : 0;
+    return { note, phraseScore, titleHit, aliasHit, scores: terms.map(term => termScore(fields, term)) };
+  });
+  // Rare terms disambiguate symptoms shared by many unrelated notes.
+  const weights = terms.map((term, index) => {
+    const count = rows.reduce((n, row) => n + Number(row.scores[index] > 0), 0);
+    return (1 + Math.log((rows.length + 1) / (count + 1))) * (genericTerms.has(term) ? 0.12 : 1);
+  });
+  return rows.map(({ note, phraseScore, titleHit, aliasHit, scores }) => {
+    const matched = scores.filter(value => value > 0).length;
+    const specific = terms.some((term, i) => scores[i] && !genericTerms.has(term));
+    const score = phrase && (specific || phraseScore || titleHit || aliasHit) ?
+      phraseScore * 2 + (titleHit ? 24 : 0) + (aliasHit ? 8 : 0) +
+      scores.reduce((sum, value, i) => sum + value * weights[i], 0) + matched : 0;
+    return { note, score: downranked?.has(note.id) ? score * 0.2 : score };
+  }).sort((a, b) => b.score - a.score || recentFirst(a.note, b.note));
 }
 
-/** Use metadata in the current request and diversify the bounded startup directory. */
-export function projectMemoryStartupOrder<T extends ProjectMemorySearchNote>(
-  notes: T[],
-  intent: string,
-): T[] {
-  const request = normalize(intent).slice(0, 2000);
-  // Keep dotted versions and identifiers intact alongside segmented Chinese words.
-  const terms = new Set((request.match(/[a-z0-9_][a-z0-9_.:-]+/gu) ?? []).slice(0, 40));
-  for (const word of wordSegmenter.segment(request)) {
-    if (terms.size >= 60) break;
-    if (word.isWordLike && /\p{Script=Han}/u.test(word.segment) && word.segment.length >= 2)
-      terms.add(word.segment);
+export function rankProjectMemory<T extends ProjectMemorySearchNote>(notes: T[], query: string, downranked?: ReadonlySet<string>): T[] {
+  if (!query.trim()) return [...notes].sort((a,b) =>
+    Number(!!downranked?.has(a.id)) - Number(!!downranked?.has(b.id)) || recentFirst(a,b));
+  return scoreNotes(notes, query, downranked).filter(row => row.score > 0).map(row => row.note);
+}
+
+/** Diversify within each relevance band; an unrelated category never displaces a stronger match. */
+export function projectMemoryStartup<T extends ProjectMemorySearchNote>(notes: T[], intent: string, downranked?: ReadonlySet<string>) {
+  const matches = new Set<string>();
+  const bands = new Map<number, T[]>();
+  for (const { note, score } of scoreNotes(notes, intent, downranked)) {
+    if (score > 0) matches.add(note.id);
+    const band = bands.get(score) ?? [];
+    band.push(note);
+    bands.set(score, band);
   }
-  const ranked = notes
-    .map((note) => {
-      const names = [note.title, ...note.tags].map(normalize);
-      const exact = names.some(
-        (name) =>
-          name.length >= 2 &&
-          (containsWholeTerm(request, name) ||
-            [...name.matchAll(/\p{Script=Han}{2,}/gu)].some(([phrase]) =>
-              request.includes(phrase),
-            )),
-      );
-      const matchingTerms = [...terms].filter((term) =>
-        names.some((name) => containsWholeTerm(name, term)),
-      );
-      return { note, score: (exact ? 12 : 0) + Math.min(4, matchingTerms.length) };
-    })
-    .sort((a, b) => b.score - a.score || recentFirst(a.note, b.note));
-  const firstByCategory = new Set<string>();
-  const prioritised: T[] = [];
-  const remaining: T[] = [];
-  for (const { note } of ranked) {
-    if (firstByCategory.has(note.category)) remaining.push(note);
-    else {
-      firstByCategory.add(note.category);
-      prioritised.push(note);
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const band of bands.values()) {
+    const rest: T[] = [];
+    for (const note of band) {
+      if (seen.has(note.category)) rest.push(note);
+      else { result.push(note); seen.add(note.category); }
     }
+    result.push(...rest);
   }
-  return [...prioritised, ...remaining];
+  return { ordered: result, matches };
+}
+
+export function projectMemoryStartupOrder<T extends ProjectMemorySearchNote>(notes: T[], intent: string): T[] {
+  return projectMemoryStartup(notes, intent).ordered;
 }
