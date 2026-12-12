@@ -284,6 +284,13 @@ function canonical(value: unknown, depth = 0): string {
   fail('SUBAGENT_MEMORY_INVALID', '记忆只允许有限 JSON 数据。');
 }
 const digest = (value: unknown) => hash(canonical(value));
+export function semanticCapacity(state: SubagentMemoryData) {
+  const {hostProgress: _, ...fields}=state;
+  const text=canonical(fields), bytes=Buffer.byteLength(text);
+  return {bytes, chars:text.length, maxBytes:SUBAGENT_MEMORY_LIMITS.stateBytes,
+    maxViewChars:SUBAGENT_MEMORY_LIMITS.workingSetChars,
+    advisory:bytes>=SUBAGENT_MEMORY_LIMITS.stateBytes*0.8 || text.length>=SUBAGENT_MEMORY_LIMITS.workingSetChars*0.8};
+}
 function assertStateBudgets(state: SubagentMemoryData, integrity = false) {
   const { hostProgress, ...semantic } = state;
   const code = integrity ? 'SUBAGENT_MEMORY_INTEGRITY' : 'SUBAGENT_MEMORY_TOO_LARGE';
@@ -1103,6 +1110,7 @@ export class SubagentMemoryService {
       nextOffset: offset + page.length,
       totalChars: text.length,
       complete: offset + page.length === text.length,
+      capacity: semanticCapacity(c.state),
       sha256: hash(text),
       checkpointId: c.id,
       revision: c.revision,

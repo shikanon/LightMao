@@ -7,11 +7,10 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 const require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lm-native-runtime-'));
-const artifacts =
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-  join(tmpdir(), `lm-native-runtime-artifacts-${Date.now()}`);
+const artifacts = await qaArtifactDirectory('qa-native-runtime');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });

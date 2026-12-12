@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Folder, SlidersHorizontal } from 'lucide-react';
-import { patch } from '../api';
+import { api, patch } from '../api';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
@@ -75,6 +75,16 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
   const [busy, setBusy] = useState(false);
   const archived = project.status === 'archived';
   const disconnected = project.access === 'revoked';
+  const [worktree, setWorktree] = useState<{ enabled: boolean; reason: string }>();
+  useEffect(() => {
+    setWorktree(undefined);
+    if (archived || disconnected) return;
+    const ctl = new AbortController();
+    void api<{ enabled: boolean; reason: string }>(`/local/projects/${encodeURIComponent(project.id)}/worktree`, { signal: ctl.signal })
+      .then(v => { if (!ctl.signal.aborted) setWorktree(v); })
+      .catch(() => { if (!ctl.signal.aborted) setWorktree({ enabled: false, reason: '无法确认检出状态' }); });
+    return () => ctl.abort();
+  }, [project.id, project.revision, archived, disconnected]);
   return (
     <Modal
       title={`${project.name} · 项目配置`}
@@ -131,6 +141,13 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                     </Status>
                   </summary>
                   <code>{project.root}</code>
+                  <p
+                    className={`project-settings-worktree${worktree?.enabled ? '' : ' muted'}`}
+                    aria-disabled={!worktree?.enabled}
+                  >
+                    Git worktree：
+                    {worktree?.reason ?? (archived || disconnected ? '项目不可用' : '正在检查…')}
+                  </p>
                 </details>
                 <ProjectIdentityFields project={project} />
                 <ProjectDefaultTeamField project={project} />

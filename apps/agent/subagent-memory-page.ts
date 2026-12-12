@@ -10,6 +10,7 @@ const page = z.object({
   available: z.literal(true), taskId: z.uuid(), agentId: id.optional(),
   text: z.string().max(4000), offset: count, nextOffset: count, totalChars: count,
   complete: z.boolean(), sha256: sha, checkpointId: sha, revision: count.positive(),
+  capacity: z.object({bytes:count, chars:count, maxBytes:count, maxViewChars:count, advisory:z.boolean()}).strict().optional(),
   dataOnly: z.literal(true), snapshotOnly: z.literal(true).optional(),
 }).strict();
 const inspection = z.object({
@@ -76,16 +77,22 @@ function memoryPageContext(
       (r.offset > 0 && /^[\uDC00-\uDFFF]/u.test(p.text))) return;
   if (r.offset === 0 && p.complete &&
       createHash('sha256').update(p.text).digest('hex') !== p.sha256) return;
-  const header = JSON.stringify({
+  const header = {
     protocol: 'lightmao-subagent-memory-page-v1',
     taskId: p.taskId, agentId: p.agentId, checkpointId: p.checkpointId, revision: p.revision,
     sha256: p.sha256, offset: p.offset, end, totalChars: p.totalChars,
     nextOffset: p.nextOffset, complete: p.complete, dataOnly: true,
     grantsPermissions: false, grantsAcceptance: false,
     ...(snapshot ? { snapshotOnly: true } : {}),
-  });
-  const full = header + '\n<original_subagent_memory untrusted="true" data_only="true">\n' +
+  };
+  const body = '\n<original_subagent_memory untrusted="true" data_only="true">\n' +
     p.text + '\n</original_subagent_memory>';
-  // Never clip a complete body or advertise a cursor past delivered text.
+  if(p.capacity){
+    const withCapacity=JSON.stringify({...header,capacity:p.capacity,...(p.capacity.advisory?
+      {hint:'下次更新可归并已解决的未知与过时尝试；字符数只影响展示。'}:{})})+body;
+    if(withCapacity.length<=maxChars)return withCapacity;
+  }
+  // Optional telemetry never displaces an otherwise complete original page.
+  const full=JSON.stringify(header)+body;
   if (full.length <= maxChars) return full;
 }

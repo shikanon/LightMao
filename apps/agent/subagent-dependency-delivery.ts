@@ -13,6 +13,7 @@ import { readGameContractMigration, readHistoricalGameContractMigration,
   type GameContractMigration } from './game-contract-migration.ts';
 import { readGoalTaskApplicability, readHistoricalGoalTaskConstraintBoundary } from './goal-task-constraint-boundary.ts';
 import { authenticateSubagentRecoveryAssignment } from './subagent-recovery-lineage.ts';
+import { countSubagentFileLines } from './subagent-delivery-scope.ts';
 
 export const integratedDeliveryKind = 'subagent-integrated-delivery-v1';
 export const verifiedPrerequisiteKind = 'subagent-verified-prerequisite-v1';
@@ -48,6 +49,8 @@ export interface IntegratedDelivery {
   checkpointId: string;
   verifier: { runId: string; at: string; sourceSha256: string };
   files: Array<{ path: string; beforeSha256: string | null; sha256: string; bytes: number }>;
+  /** Deleted pre-existing files, kept separate because they have no post-merge bytes. */
+  deletedFiles?: Array<{ path: string; beforeSha256: string; beforeLines: number | null }>;
   interfaces: {
     versionSha256: string;
     declarations: Record<string, unknown>;
@@ -217,13 +220,30 @@ export function buildIntegratedDelivery(owner: string, task: SubAgentTask, point
     point.taskId === task.id && point.projectId === task.projectId &&
     point.files.length === task.changes.length && point.files.length > 0,
     '集成交付缺少实际Main核验和原合并检查点');
-  const files = task.changes.map((change, index) => {
+  const files: IntegratedDelivery['files'] = [];
+  const deletedFiles: NonNullable<IntegratedDelivery['deletedFiles']> = [];
+  task.changes.forEach((change, index) => {
     const file = snapshot.files.find(f => f.path === change.path), original = point.files[index];
-    must(file && file.sha256 === change.after && original.path === change.path &&
+    must(original.path === change.path &&
       original.beforeSha256 === change.before && original.afterSha256 === change.after &&
-      (original.before === null ? null : digestText(original.before)) === change.before,
+      // A null `before` marks an idempotent already-missing delete; its sha
+      // binding was already checked above, so no byte digest is available.
+      (original.before === null || digestText(original.before) === change.before),
+      'Main合并检查点与原交付不一致');
+    if (change.after === null) {
+      // Delete: the integrated tree must no longer contain the path.
+      must(!file, '删除项在Main合并后仍存在，交付字节与检查点不符');
+      must(change.before !== null, '删除项缺少基准哈希');
+      deletedFiles.push({
+        path: change.path,
+        beforeSha256: change.before,
+        beforeLines: original.before === null ? null : countSubagentFileLines(original.before),
+      });
+      return;
+    }
+    must(file && file.sha256 === change.after,
       'Main合并后的实际字节或检查点与原交付不一致');
-    return { path: file.path, bytes: file.bytes, sha256: file.sha256, beforeSha256: change.before };
+    files.push({ path: file.path, bytes: file.bytes, sha256: file.sha256, beforeSha256: change.before });
   });
   if (migration) must(migration.taskId === task.id && migration.ownerId === owner &&
     migration.originalContract.sha256 === task.sourceBinding?.contractSha256 &&
@@ -239,7 +259,9 @@ export function buildIntegratedDelivery(owner: string, task: SubAgentTask, point
     baseSha256: task.baseSha256, branchSha256: task.branchSha256,
     integratedSourceSha256: snapshot.sha256, checkpointId: point.id,
     verifier: { runId: task.verifiedRunId, at: task.verifiedAt, sourceSha256: task.verifiedProjectSha256 },
-    files, interfaces: interfaces(task, migration?.baseline ?? snapshot, migration?.originalContract.text ?? contractText),
+    files,
+    ...(deletedFiles.length ? { deletedFiles } : {}),
+    interfaces: interfaces(task, migration?.baseline ?? snapshot, migration?.originalContract.text ?? contractText),
     ...(migration ? { contractMigration: { ref: migration.id, sha256: migration.sha256,
       currentContractSha256: migration.currentContract.sha256 } } : {}),
     ...(task.sourceSubmission ? { sourceSubmission: task.sourceSubmission } : {}),
@@ -282,14 +304,27 @@ export function buildRevalidatedIntegratedDelivery(store: ReadStore, owner: stri
   must(point.taskId === task.id && point.projectId === task.projectId &&
     point.files.length > 0 && point.files.length === task.changes.length,
     '旧集成缺少原合并文件检查点');
-  const files = task.changes.map((change, index) => {
+  const files: IntegratedDelivery['files'] = [];
+  const deletedFiles: NonNullable<IntegratedDelivery['deletedFiles']> = [];
+  task.changes.forEach((change, index) => {
     const file = snapshot.files.find(f => f.path === change.path), original = point.files[index];
-    must(file && file.sha256 === change.after && file.bytes === after.get(change.path)?.bytes &&
-      original.path === change.path && original.beforeSha256 === change.before &&
+    must(original.path === change.path && original.beforeSha256 === change.before &&
       original.afterSha256 === change.after &&
-      (original.before === null ? null : digestText(original.before)) === change.before,
+      (original.before === null || digestText(original.before) === change.before),
+      `当前Main检查点与原集成不符：${change.path}`);
+    if (change.after === null) {
+      must(!file && !after.get(change.path), `删除项仍存在于Main或私有副本：${change.path}`);
+      must(change.before !== null, '删除项缺少基准哈希');
+      deletedFiles.push({
+        path: change.path,
+        beforeSha256: change.before,
+        beforeLines: original.before === null ? null : countSubagentFileLines(original.before),
+      });
+      return;
+    }
+    must(file && file.sha256 === change.after && file.bytes === after.get(change.path)?.bytes,
       `当前Main字节与原集成或检查点不符：${change.path}`);
-    return { path: file.path, bytes: file.bytes, sha256: file.sha256, beforeSha256: change.before };
+    files.push({ path: file.path, bytes: file.bytes, sha256: file.sha256, beforeSha256: change.before });
   });
   must(verifier.sourceSha256 === snapshot.sha256 && verifier.runId && verifier.at,
     '旧集成重新核验缺少当前Main和实际工程版本');
@@ -303,7 +338,9 @@ export function buildRevalidatedIntegratedDelivery(store: ReadStore, owner: stri
     baseSha256: task.baseSha256, branchSha256: task.branchSha256,
     integratedSourceSha256: snapshot.sha256, checkpointId: point.id,
     verifier: { runId: task.verifiedRunId, at: task.verifiedAt, sourceSha256: task.verifiedProjectSha256 },
-    files, interfaces: interfaces(task, snapshot, contractText), sourceSubmission: task.sourceSubmission,
+    files,
+    ...(deletedFiles.length ? { deletedFiles } : {}),
+    interfaces: interfaces(task, snapshot, contractText), sourceSubmission: task.sourceSubmission,
     ...(task.assetProduction ? { assetProduction: task.assetProduction } : {}),
     revalidation: { protocol: 'subagent-integrated-revalidation-v1' as const,
       originalTask, originalTaskSha256: digest(originalTask), originalCheckpointSha256: digest(point),

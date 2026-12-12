@@ -159,7 +159,19 @@ export function SubagentsPanel({
               <span>{labels[task.status]}</span>
               <small>
                 {task.turns} 轮 · 每 {task.checkpointEveryTurns || task.maxTurns || 4} 轮检查
+                {task.workspace?.kind === 'git-worktree' && ` · Git ${task.workspace.baseCommit.slice(0, 8)}`}
               </small>
+              {task.workspace?.kind === 'git-worktree' && view?.worktreeStates?.[task.id] !== 'archived' &&
+                ['reported', 'verified', 'interrupted'].includes(task.status) &&
+                (view?.worktreeStates?.[task.id] === 'kept' ? <small>已保留：lightmao/{task.id}</small> :
+                  <button type="button" disabled={busy} onClick={() => void act(async () => {
+                    await post(`/local/projects/${projectId}/subagents/${task.id}/keep-worktree`, {});
+                  })}>保留为分支</button>)}
+              {task.workspace?.kind === 'git-worktree' && !view?.worktreeStates?.[task.id] &&
+                (['merged', 'cancelled'].includes(task.status) || (task.status === 'verified' && !task.changes.length)) &&
+                <button type="button" disabled={busy} onClick={() => void act(async () => {
+                  await post(`/local/projects/${projectId}/subagents/${task.id}/archive-worktree`, {});
+                })}>归档并释放检出</button>}
               {[
                 'queued',
                 'running',
@@ -184,6 +196,8 @@ export function SubagentsPanel({
               )}
             </div>
             <p>{task.objective}</p>
+            {task.memory?.capacity && <small>语义记忆：{task.memory.capacity.bytes.toLocaleString()} / {task.memory.capacity.maxBytes.toLocaleString()} 字节 · {task.memory.capacity.chars.toLocaleString()} 字符（工作摘要最多 {task.memory.capacity.maxViewChars.toLocaleString()} 字符）。
+              {task.memory.capacity.advisory && ' 接近展示或存储预算，下次更新可归并已解决事项。'}</small>}
             <details>
               <summary>查看汇报与变更 · {task.changes.length} 文件</summary>
               <blockquote>{task.summary}</blockquote>
@@ -191,11 +205,25 @@ export function SubagentsPanel({
               {!!task.writePaths.length && (
                 <p className="muted">写入范围：{task.writePaths.join('、')}</p>
               )}
-              {task.changes.map((c) => (
-                <code key={c.path}>
-                  {c.path} · {c.before?.slice(0, 8) || '新文件'} → {c.after.slice(0, 8)}
-                </code>
-              ))}
+              {task.changes.map((c) => {
+                const deleted = c.after === null;
+                const deletedMeta = task.deletedFiles?.find((d) => d.path === c.path);
+                return (
+                  <code key={c.path} className={deleted ? 'subagent-change-deleted' : undefined}>
+                    {deleted ? '已删除 ' : ''}
+                    {c.path} · {c.before?.slice(0, 8) || '新文件'} →{' '}
+                    {c.after ? c.after.slice(0, 8) : '无'}
+                    {deleted && deletedMeta?.beforeLines != null
+                      ? `（原 ${deletedMeta.beforeLines} 行）`
+                      : ''}
+                  </code>
+                );
+              })}
+              {!!task.deletedFiles?.length && (
+                <p className="muted">
+                  删除清单：{task.deletedFiles.map((d) => `${d.path}${d.beforeLines != null ? `(${d.beforeLines}行)` : ''}`).join('、')}
+                </p>
+              )}
               <button
                 className="text-button"
                 disabled={busy}

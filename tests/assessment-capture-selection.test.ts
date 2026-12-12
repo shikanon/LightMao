@@ -175,10 +175,11 @@ async function assessmentFixture(
   const projects = {
     requireAccess: async () => ({ root: join(dir, 'project') }),
   } as unknown as ProjectService;
+  const snapshotFiles = [{ path: 'index.html', bytes: 4, sha256: source }];
   const snapshot = {
-    files: [{ path: 'index.html', bytes: 4, sha256: source }],
+    files: snapshotFiles,
     totalBytes: 4,
-    sha256: source,
+    sha256: digest(JSON.stringify(snapshotFiles)),
     excluded: [],
     excludedCount: 0,
   };

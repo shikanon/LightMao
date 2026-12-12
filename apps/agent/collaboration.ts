@@ -1,6 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
@@ -16,20 +17,24 @@ import {
   type SubagentHandoff,
   type SubagentCancellation,
   type SubagentCancellationActor,
+  type SubagentDeletedFile,
+  type SubagentFileChange,
 } from '../../packages/shared/collaboration.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import type { ProjectService } from './projects.ts';
 import type { GroundTruthService } from './ground-truth.ts';
 import { captureEngineSnapshot } from './engine-files.ts';
+import { hasCheckout, workspaceGit } from './worktree-git.ts';
+import { CowDirectoryProvider, GitWorktreeProvider, dispatchBaseline, expectedWorkspaceRoot, legacyWorkspace } from './subagent-workspace.ts';
 import { ResourceLeases, resourcePath, overlaps } from './resource-leases.ts';
-import type { FileChange } from './shared-file-changes.ts';
+import { isModifyDeleteConflict, modifyDeleteConflictError, type FileChange } from './shared-file-changes.ts';
 import {
   SubagentProgressTracker,
   completedSubagentWrite,
   type SubagentProgressSnapshot,
 } from './collaboration-policy.ts';
-import { SubagentMemoryService, bindSubagentMemory } from './subagent-memory.ts';
+import { SubagentMemoryService, bindSubagentMemory, semanticCapacity } from './subagent-memory.ts';
 import { SubagentTaskContexts, type SubagentTaskContextRead } from './subagent-task-context.ts';
 import {
   installDependencyDeliveryRecords, commitDependencyRecord, buildIntegratedDelivery,
@@ -76,7 +81,13 @@ import {
   assertFreshSubagentSourceExternalScope,
   type SubagentSourceExternalConfirmation,
 } from './subagent-external-scope.ts';
-import { classifySubagentDeliveryScope } from './subagent-delivery-scope.ts';
+import {
+  classifySubagentDeliveryScope,
+  foldSubagentNetChanges,
+  isPathAllowedByWritePaths,
+  countSubagentFileLines,
+  selectDeletedSubagentChanges,
+} from './subagent-delivery-scope.ts';
 import { SubagentDispositionService } from './subagent-disposition.ts';
 import { SubagentVerificationDispositions } from './subagent-verification-disposition.ts';
 import { buildSubagentDispositionWitness } from './subagent-disposition-host.ts';
@@ -191,10 +202,18 @@ const cancellationSchema = cancellationActor.extend({ at: z.iso.datetime() }).st
 const fail = (message: string): never => {
   throw Object.assign(Error(message), { statusCode: 409 });
 };
+/** Recognize ENOENT whether the fs error or a serialized worker message reaches us. */
+function isMissingProjectFileError(error: unknown): boolean {
+  if (!error) return false;
+  const candidate = error as { code?: unknown; message?: unknown };
+  if (candidate.code === 'ENOENT') return true;
+  return typeof candidate.message === 'string' && /ENOENT|no such file|不存在|not found/i.test(candidate.message);
+}
 const settled = (task: SubAgentTask) =>
   task.status === 'cancelled' ||
   task.status === 'merged' ||
   (task.status === 'verified' && !task.changes.length);
+const cowWorkspace = new CowDirectoryProvider(), gitWorkspace = new GitWorktreeProvider();
 type StoredTask = SubAgentTask & {
   ownerId: string;
   branchProjectId?: string;
@@ -325,6 +344,8 @@ export class CollaborationService {
     }
   >();
   private merging = new Map<string, AbortController>();
+  private preparing = new Set<{ owner: string; session: string; parent: string;
+    controller: AbortController; done: Promise<unknown> }>();
   private recovering = new Set<string>();
   private recoverySourcePreparations = new WeakMap<SubagentRecoveryPreparation,
     Array<{ root: string; activity: ReturnType<IsolatedExecutor['fileSourceBoundary']> }>>();
@@ -1042,9 +1063,7 @@ export class CollaborationService {
     const branch = this.options.projects.get(original.branchProjectId || id, owner) as Project & {
       internalTaskId?: string;
     };
-    const expectedRoot = await realpath(
-      join(this.options.dataDir, 'collaboration', owner, id, 'project'),
-    );
+    const expectedRoot = await expectedWorkspaceRoot(this.options.dataDir, owner, original, branch.workspaceArchived);
     if (branch.internalTaskId !== id || (await realpath(branch.root)) !== expectedRoot || !fence())
       return;
     await this.options.projects.requireAccess(branch.id, owner, false, expectedRoot);
@@ -1504,11 +1523,16 @@ export class CollaborationService {
     });
   }
   view(owner: string, session: string, project: string): CollaborationView {
+    const tasks = this.tasks(owner, session).slice(-24).map(t => this.publicTask(t));
+    const worktreeStates: NonNullable<CollaborationView['worktreeStates']> = {};
+    for (const t of tasks) if (t.workspace?.kind === 'git-worktree') {
+      const saved = this.options.store.get<{ state: 'kept' | 'archived' }>('subagent-worktree-state', t.id, owner);
+      if (saved) worktreeStates[t.id] = saved.state;
+    }
     return {
       plan: this.plan(owner, session),
-      tasks: this.tasks(owner, session)
-        .slice(-24)
-        .map((t) => this.publicTask(t)),
+      tasks,
+      ...(Object.keys(worktreeStates).length ? { worktreeStates } : {}),
       leases: this.leases.list(owner, project),
       sources: this.options.groundTruth.sources(owner, project),
       evidence: this.options.groundTruth.list(owner, project),
@@ -1888,9 +1912,7 @@ export class CollaborationService {
         owner,
         !!original.writePaths.length,
       );
-      const expectedRoot = await realpath(
-        join(this.options.dataDir, 'collaboration', owner, id, 'project'),
-      );
+      const expectedRoot = await expectedWorkspaceRoot(this.options.dataDir, owner, original, branch.workspaceArchived);
       if (
         (branch as Project & { internalTaskId?: string }).internalTaskId !== id ||
         (await realpath(branch.root)) !== expectedRoot
@@ -2139,6 +2161,17 @@ export class CollaborationService {
     }
   }
   async delegate(
+    owner: string, token: string, session: string, projectId: string, parentRunId: string,
+    mode: Mode, raw: unknown, parentToolCallId?: string, hostSource?: HostSubagentSource,
+  ) {
+    const controller = new AbortController();
+    const done = this.dispatch(owner, token, session, projectId, parentRunId, mode,
+      raw, controller.signal, parentToolCallId, hostSource);
+    const entry = { owner, session, parent: parentRunId, controller, done };
+    this.preparing.add(entry);
+    try { return await done; } finally { this.preparing.delete(entry); }
+  }
+  private async dispatch(
     owner: string,
     token: string,
     session: string,
@@ -2146,6 +2179,7 @@ export class CollaborationService {
     parentRunId: string,
     mode: Mode,
     raw: unknown,
+    signal: AbortSignal,
     parentToolCallId?: string,
     hostSource?: HostSubagentSource,
   ) {
@@ -2282,33 +2316,51 @@ export class CollaborationService {
       };
     if (task.dependsOn.length)
       task.upstreamDeliveries = selectUpstreamDeliveries(this.options.store, owner, task, dependencyMain);
-    if (preparation) {
-      assertPreparedGameTask(this.options.store, owner, task);
-      if (preparation.wait.planRevision !== plan.revision ||
-          preparation.preparation.preparedByRunId !== parentRunId ||
-          this.options.store.get('subagent-task', id))
-        fail('下游准备的规划、当前主运行或首次创建身份已变化，未重复启动');
-      // No await between this identity check and the durable task save/launch.
-      // Competing hosts can only create this reserved task once.
-    }
-    const publish = preparation ? (leases: Array<{ id: string; token: number }>) => {
-      if (this.options.store.get('subagent-task', id) ||
+    // Freeze the overlaid Git checkout at delegation, including for queued
+    // tasks. A delayed worker never picks up a different Main HEAD or index.
+    const prepared = project.access === 'write' && await hasCheckout(project.root)
+      ? await this.options.executor.exclusive(baselineRoot || project.root, () => gitWorkspace.prepare({
+          dataDir: this.options.dataDir, owner, task, main: project.root, frozen: baselineRoot,
+          executor: this.options.executor, writePaths: task.writePaths, signal,
+        })) : undefined;
+    if (prepared) task.workspace = prepared.workspace;
+    try {
+      const identity = prepared && await this.options.projects.identity(prepared.root);
+      if (prepared) {
+        await this.options.projects.requireAccess(projectId, owner, true, project.root);
+        if (task.sourceBinding && prepared.snapshot.sha256 !== task.sourceBinding.sourceSha256)
+          fail('私有检出与宿主冻结基线不一致');
+      }
+      this.leases.acquire(owner, projectId, id, input.writePaths, 90000, leases => {
+        signal.throwIfAborted();
+        if (this.closing || this.stoppedParents.has(parentRunId) || this.options.store.get('subagent-task', id) ||
           this.plan(owner, session)?.revision !== plan.revision ||
-          this.tasks(owner, session).filter(t => t.window === plan.window).length >= collaborationWindowLimit)
-        fail('下游首次创建身份或窗口已被其他宿主使用，未重复启动');
-      if (JSON.stringify(this.captureGoalBinding(owner, session, projectId, parentRunId)) !== JSON.stringify(goalBinding))
-        fail('下游首次创建时当前Goal已变化');
-      if (this.currentGoal(owner, session)?.currentRunId !== parentRunId)
-        fail('下游首次创建必须由当前Main负责');
-      task.upstreamDeliveries = selectUpstreamDeliveries(this.options.store, owner, task, dependencyMain);
-      assertPreparedGameTask(this.options.store, owner, task);
-      task.leases = leases.map(({ id, token }) => ({ id, token }));
-      this.save(owner, task);
-    } : undefined;
-    task.leases = this.leases
-      .acquire(owner, projectId, id, input.writePaths, 90000, publish)
-      .map(({ id, token }) => ({ id, token }));
-    if (!publish) this.save(owner, task);
+          this.tasks(owner, session).filter(t => t.window === plan.window).length >= collaborationWindowLimit ||
+          JSON.stringify(this.captureGoalBinding(owner, session, projectId, parentRunId)) !== JSON.stringify(goalBinding))
+          fail('派发状态已变化');
+        if (preparation) {
+          if (preparation.wait.planRevision !== plan.revision ||
+            preparation.preparation.preparedByRunId !== parentRunId ||
+            this.currentGoal(owner, session)?.currentRunId !== parentRunId)
+            fail('下游首次创建必须由当前规划的 Main 负责');
+          task.upstreamDeliveries = selectUpstreamDeliveries(this.options.store, owner, task, dependencyMain);
+          assertPreparedGameTask(this.options.store, owner, task);
+        }
+        // A queued input is not an execution attempt or a published private
+        // project. Keep the old never-started recovery boundary intact.
+        if (prepared) this.options.store.put('subagent-workspace-input', owner, {
+          id, snapshot: prepared.snapshot, identity,
+        });
+        task.leases = leases.map(({ id, token }) => ({ id, token }));
+        this.save(owner, task);
+      });
+    } catch (e) {
+      if (prepared) {
+        await gitWorkspace.cleanup({ dataDir: this.options.dataDir, owner, task, main: project.root });
+        if (!baselineRoot) await rm(dirname(dispatchBaseline(this.options.dataDir, owner, id)), { recursive: true, force: true });
+      }
+      throw e;
+    }
     this.launch(task, project, token, mode);
     return this.publicTask(task);
   }
@@ -2517,14 +2569,21 @@ export class CollaborationService {
       assertInitializing();
       await mkdir(directory, { recursive: true, mode: 0o700 });
       assertInitializing();
-      const root = join(directory, 'project');
       const sourceRoot = task.baselineRoot || project.root;
-      const snapshot = restored
-        ? this.options.store.get<{ snapshot: EngineSnapshot }>('subagent-base', id, owner)
-            ?.snapshot || fail('原子任务基线缺失')
-        : await this.options.executor.exclusive(sourceRoot, () =>
-            captureEngineSnapshot(this.options.executor, sourceRoot, root, 20000, signal, 'web'),
-          );
+      const existing = restored || task.workspace?.kind === 'git-worktree';
+      const prepared = existing ? undefined : await this.options.executor.exclusive(sourceRoot, () =>
+        cowWorkspace.prepare({ main: project.root, frozen: task.baselineRoot, task, owner,
+          dataDir: this.options.dataDir, executor: this.options.executor, signal, writePaths: task.writePaths }));
+      const root = prepared?.root ?? await expectedWorkspaceRoot(this.options.dataDir, owner, task);
+      const queuedInput = !restored && existing ? this.options.store.get<{
+        snapshot: EngineSnapshot; identity: Pick<Project, 'root' | 'rootIdentity'>;
+      }>('subagent-workspace-input', id, owner) : undefined;
+      const snapshot = prepared?.snapshot ?? (restored ? this.options.store.get<{ snapshot: EngineSnapshot }>(
+        'subagent-base', id, owner)?.snapshot : queuedInput?.snapshot) ?? fail('原子任务基线缺失');
+      if (prepared) task = { ...task, workspace: prepared.workspace };
+      if (!restored && existing && (await this.options.executor.file<EngineSnapshot>(
+        root, false, 'fingerprint_project', {}, signal)).sha256 !== snapshot.sha256)
+        fail('已排队的私有检出被修改，未启动子模型');
       assertInitializing();
       if (task.sourceBinding && snapshot.sha256 !== task.sourceBinding.sourceSha256)
         this.rejectStale(
@@ -2535,6 +2594,9 @@ export class CollaborationService {
       if (!restored) await this.assertFrozenContract(owner, task, project.root, signal, true);
       assertInitializing();
       const identity = await this.options.projects.identity(root);
+      if (queuedInput && (recoveryDigest(identity) !== recoveryDigest(queuedInput.identity) ||
+        task.workspace?.kind !== 'git-worktree' || !await gitWorkspace.detached(project.root, root, task.workspace.baseCommit)))
+        fail('排队检出目录或 Git 身份已变化，未启动子模型');
       assertInitializing();
       if (!restored) this.options.store.put('subagent-base', owner, { id, snapshot });
       const branch = restored
@@ -2748,6 +2810,7 @@ export class CollaborationService {
         task = this.save(owner, { ...runningTask, memory: {
           revision: checkpoint.revision, checkpointId: checkpoint.id,
           sourceSha256: initial.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
+          capacity: semanticCapacity(checkpoint.state),
         } });
         this.memories.saveLogMirror(checkpoint,lastMessages);
       });
@@ -2819,6 +2882,7 @@ export class CollaborationService {
                 ...liveTask, turns: nextTurns, memory: {
                   revision: checkpoint.revision, checkpointId: checkpoint.id,
                   sourceSha256: actual.sha256, savedAt: checkpoint.createdAt, projection: 'needs_publish',
+                  capacity: semanticCapacity(checkpoint.state),
                 },
               });
               this.memories.saveLogMirror(checkpoint,nextMessages);
@@ -2843,6 +2907,7 @@ export class CollaborationService {
             revision: saved.revision,
             checkpointId: saved.checkpoint.id,
             projection: saved.projection.status,
+            capacity: semanticCapacity(nextState),
             dataOnly: true,
             grantsAcceptance: false,
           };
@@ -2885,16 +2950,25 @@ export class CollaborationService {
               fail('源码提交归档已变化，未覆盖');
             if (!previous) this.options.store.put(subagentSourceSubmissionKind, owner, record);
             readSubagentSourceSubmission(this.options.store, owner, liveTask, receipt);
-            if (recoveryDigest(current.files) !== current.sha256 ||
-              snapshot.files.some(f => !current.files.some(v => v.path === f.path)))
-              fail('源码提交缺少完整私有快照或删除了原文件');
+            if (recoveryDigest(current.files) !== current.sha256)
+              fail('源码提交归档摘要不完整');
             const base = new Map(snapshot.files.map(f => [f.path, f.sha256]));
-            const changes = current.files.filter(f => base.get(f.path) !== f.sha256)
-              .map(f => ({ path: f.path, before: base.get(f.path) ?? null, after: f.sha256 }));
+            const changes = foldSubagentNetChanges(
+              base,
+              new Map(current.files.map(f => [f.path, f.sha256])),
+            );
             if (!changes.length || changes.length > 16 ||
-              changes.some(c => !liveTask.writePaths.some(p => overlaps(p, c.path))))
-              fail('源码提交超出角色变更范围');
-            const next = { ...liveTask, branchSha256: current.sha256, changes, sourceSubmission: receipt };
+              changes.some(c => !isPathAllowedByWritePaths(c.path, liveTask.writePaths)))
+              fail('源码提交超出角色变更范围或预算');
+            // The tool-certified delete manifest must equal the folded deletes.
+            const recordDeletes = record.deletedFiles ?? [];
+            const foldedDeletes = selectDeletedSubagentChanges(changes);
+            if (hash(JSON.stringify(recordDeletes.map(f => f.path).sort())) !==
+              hash(JSON.stringify(foldedDeletes.map(f => f.path).sort())))
+              fail('源码提交删除清单与封存净变更不一致');
+            const deletedFiles = this.buildDeletedFilesFromBaselineSync(liveTask.baselineRoot ??
+              (liveTask.workspace?.kind === 'git-worktree' ? dispatchBaseline(this.options.dataDir, owner, id) : undefined), recordDeletes);
+            const next = { ...liveTask, branchSha256: current.sha256, changes, deletedFiles, sourceSubmission: receipt };
             assertSubagentSubmittedSource(this.options.store, owner, next, current);
             const saved = this.save(owner, next);
             this.options.store.db.exec('COMMIT');
@@ -3084,8 +3158,7 @@ export class CollaborationService {
           'fingerprint_project',
           {},
           signal,
-        ),
-        base = new Map(snapshot.files.map((f) => [f.path, f.sha256]));
+        );
       await assertLive();
       if (task.assetProduction) assertGameAssetProduction(this.options.store, owner, task, after);
       if (result.sourceSubmission) {
@@ -3102,16 +3175,21 @@ export class CollaborationService {
             task.handoff.fileSha256)
       )
         fail('局部交接之后私有源码又变化；保留副本与原始记录，不能沿用旧交接证据。');
-      if (snapshot.files.some((f) => !after.files.some((a) => a.path === f.path)))
-        fail('子任务删除了文件；当前版本不自动合并删除');
-      const changes = after.files
-        .filter((f) => base.get(f.path) !== f.sha256)
-        .map((f) => ({ path: f.path, before: base.get(f.path) || null, after: f.sha256 }));
+      const changes = (task.workspace?.kind === 'git-worktree' ? gitWorkspace : cowWorkspace).collectDiff(snapshot, after);
       if (
-        changes.some((c) => !task.writePaths.some((p) => overlaps(p, c.path))) ||
+        changes.some((c) => !isPathAllowedByWritePaths(c.path, task.writePaths)) ||
         changes.length > 16
       )
         fail('副本变更超出角色范围或16文件合并预算');
+      // Explicit delete manifest for the parent agent / trajectory. Line counts
+      // are best-effort from the immutable baseline root; merge re-derives them
+      // from the live main pre-image when it actually applies the delete.
+      const deletedFiles = await this.buildSealedDeletedFiles(
+        task.baselineRoot ?? (task.workspace?.kind === 'git-worktree' ? dispatchBaseline(this.options.dataDir, owner, id) : undefined),
+        changes,
+        snapshot.files,
+        project.root,
+      );
       if (result.stopReason === 'length') {
         // Preserve actual private work and its checkpoint, but never publish a
         // truncated model reply as an ordinary, verifiable child handoff.
@@ -3131,6 +3209,7 @@ export class CollaborationService {
               result.summary.slice(0, 1000),
             branchSha256: after.sha256,
             changes,
+            deletedFiles,
           },
         );
         return;
@@ -3147,6 +3226,7 @@ export class CollaborationService {
           : result.summary.slice(0, 1200) || '子任务已交接现有进度，需主 Agent 核对实际证据。',
         branchSha256: after.sha256,
         changes,
+        deletedFiles,
         ...(result.sourceSubmission ? { sourceSubmission: result.sourceSubmission } : {}),
       });
     } catch (e) {
@@ -3533,6 +3613,80 @@ export class CollaborationService {
         verification: '当前Main重新核对原源码提交、私有工程及原集成字节；原任务和合并检查点保留，未重新应用文件，玩法质量仍待验收' };
     });
   }
+
+  /**
+   * Synchronous variant for the source-submission DB transaction. The baseline
+   * root is an immutable host-owned directory and paths are already folded and
+   * writePaths-checked; read failures (binary/missing) degrade to null lines.
+   */
+  private buildDeletedFilesFromBaselineSync(
+    baselineRoot: string | undefined,
+    deletes: readonly { path: string; beforeSha256: string; bytes: number }[],
+  ): SubagentDeletedFile[] {
+    return deletes.map((deleted) => {
+      let beforeLines: number | null = null;
+      if (baselineRoot) {
+        try {
+          const absolute = resolve(baselineRoot, deleted.path);
+          if (absolute === baselineRoot || !absolute.startsWith(baselineRoot + sep))
+            throw new Error('baseline path escape');
+          beforeLines = countSubagentFileLines(readFileSync(absolute, 'utf8'));
+        } catch {
+          beforeLines = null;
+        }
+      }
+      return {
+        path: deleted.path,
+        expectedBaseSha256: deleted.beforeSha256,
+        beforeLines,
+        beforeBytes: deleted.bytes ?? null,
+      };
+    });
+  }
+
+  /**
+   * Build the explicit delete manifest at seal time. Hashes come from the folded
+   * net changes; line counts are best-effort from the immutable baseline root.
+   * A missing/unreadable baseline yields `beforeLines: null` rather than failing
+   * the seal (merge re-derives lines from the live pre-image when applying).
+   */
+  private async buildSealedDeletedFiles(
+    baselineRoot: string | undefined,
+    changes: readonly SubagentFileChange[],
+    baseFiles: readonly { path: string; sha256: string; bytes: number }[],
+    fallbackRoot?: string,
+  ): Promise<SubagentDeletedFile[]> {
+    return Promise.all(
+      selectDeletedSubagentChanges(changes).map(async (deleted) => {
+        const meta = baseFiles.find((file) => file.path === deleted.path);
+        let beforeLines: number | null = null;
+        // Prefer the immutable baseline copy. Direct delegates without a
+        // host baseline fall back to the live Main tree for an advisory line
+        // count; merge recomputes authoritative lines from the pre-image.
+        const lineRoot = baselineRoot ?? fallbackRoot;
+        if (lineRoot) {
+          try {
+            const text = await this.options.executor.file<string>(
+              lineRoot,
+              false,
+              'read_file',
+              { path: deleted.path },
+            );
+            beforeLines = countSubagentFileLines(text);
+          } catch {
+            beforeLines = null;
+          }
+        }
+        return {
+          path: deleted.path,
+          expectedBaseSha256: deleted.expectedBaseSha256,
+          beforeLines,
+          beforeBytes: meta?.bytes ?? null,
+        };
+      }),
+    );
+  }
+
   async merge(owner: string, projectId: string, run: string, id: string, signal: AbortSignal) {
     let task = this.get(owner, projectId, id);
     if (task.status !== 'verified' || task.verifiedRunId !== run || !task.changes.length)
@@ -3608,10 +3762,52 @@ export class CollaborationService {
       combined = AbortSignal.any([signal, controller.signal]);
     this.merging.set(id, controller);
     const files: SharedCheckpoint['files'] = [],
-      changes: FileChange[] = [];
+      changes: FileChange[] = [],
+      mergedDeletedFiles: SubagentDeletedFile[] = [];
     let point: SharedCheckpoint | undefined;
     try {
       for (const change of task.changes) {
+        if (change.after === null) {
+          // ---- Delete branch: no branch content to read; verify the live main
+          // pre-image against the sealed base hash before allowing unlink. ----
+          let before: string | null = null;
+          let alreadyMissing = false;
+          if (change.before !== null) {
+            try {
+              before = await this.options.executor.file<string>(
+                project.root,
+                false,
+                'read_file',
+                { path: change.path },
+                combined,
+              );
+            } catch (error) {
+              if (isMissingProjectFileError(error)) {
+                // Idempotent: another actor already removed it. apply_changes
+                // resolves this as an already-deleted no-op.
+                alreadyMissing = true;
+                before = null;
+              } else throw error;
+            }
+            assertMergeLive(combined);
+            if (!alreadyMissing && hash(before as string) !== change.before)
+              throw modifyDeleteConflictError(change.path);
+          }
+          files.push({
+            path: change.path,
+            before,
+            beforeSha256: change.before,
+            afterSha256: null,
+          });
+          changes.push({ path: change.path, content: null, expected: change.before });
+          mergedDeletedFiles.push({
+            path: change.path,
+            expectedBaseSha256: change.before ?? '',
+            beforeLines: before === null ? null : countSubagentFileLines(before),
+            ...(alreadyMissing ? { beforeBytes: null } : {}),
+          });
+          continue;
+        }
         const content = await this.options.executor.file<string>(
           branch.root,
           false,
@@ -3716,7 +3912,11 @@ export class CollaborationService {
           ...task,
           status: 'merged',
           integratedDelivery: { ref: delivery.id, sha256: delivery.sha256 },
-          summary: '变更已按当前文件哈希合并；主目标仍需在主工程实际运行和验收。',
+          deletedFiles: mergedDeletedFiles.length ? mergedDeletedFiles : task.deletedFiles,
+          summary:
+            mergedDeletedFiles.length
+              ? `变更已按当前文件哈希合并，含删除 ${mergedDeletedFiles.length} 个存量文件；主目标仍需在主工程实际运行和验收。`
+              : '变更已按当前文件哈希合并；主目标仍需在主工程实际运行和验收。',
         });
         if (task.status !== 'merged') fail('任务在交付提交期间已变化');
         this.options.store.db.exec('COMMIT');
@@ -3727,8 +3927,16 @@ export class CollaborationService {
       this.options.report?.(run, owner, 'subagent.integrated_delivery', {
         taskId: task.id, receiptRef: delivery.id, receiptSha256: delivery.sha256,
         integratedSourceSha256: delivery.integratedSourceSha256,
-        files: delivery.files, grantsAcceptance: false,
+        files: delivery.files, deletedFiles: mergedDeletedFiles, grantsAcceptance: false,
       });
+      // The merge receipt is durable. Releasing a checkout must neither
+      // revoke it nor destroy bytes needed by later parent review.
+      if (task.workspace?.kind === 'git-worktree') {
+        try { await this.archiveWorkspace(owner, projectId, id); }
+        catch (e) { this.options.report?.(run, owner, 'subagent.worktree_retained', {
+          taskId: id, reason: safeDiagnosticText(e instanceof Error ? e.message : '工作区保留', 200),
+        }); }
+      }
       return this.publicTask(task);
     } catch (e) {
       if (point)
@@ -3743,6 +3951,70 @@ export class CollaborationService {
       this.merging.delete(id);
       this.leases.release(owner, id, leaseRefs);
     }
+  }
+  async keepWorkspace(owner: string, projectId: string, id: string) {
+    const project = await this.options.projects.requireAccess(projectId, owner, true);
+    const task = this.get(owner, projectId, id);
+    if (task.workspace?.kind !== 'git-worktree' || !['reported', 'verified', 'interrupted'].includes(task.status))
+      fail('只能保留已停止工作的 Git 子任务检出');
+    const baseCommit = task.workspace?.kind === 'git-worktree' ? task.workspace.baseCommit : fail('不是 Git 检出');
+    const root = await expectedWorkspaceRoot(this.options.dataDir, owner, task);
+    return this.options.executor.exclusive(root, async () => {
+      await this.options.projects.requireAccess(id, owner, false, root);
+      if (this.merging.has(id) || this.recovering.has(id) || this.get(owner, projectId, id).status !== task.status)
+        fail('检出已保留或状态已变化');
+      const branch = 'lightmao/' + id;
+      if ((await workspaceGit(root, ['branch', '--show-current'])).trim() !== branch) {
+        if (!await gitWorkspace.detached(project.root, root, baseCommit)) fail('检出已保留或状态已变化');
+        // Keep the exact private index/working bytes. This avoids running a
+        // checkout (and repository-supplied clean/smudge filters) on the host.
+        await workspaceGit(root, ['branch', '--no-track', branch, baseCommit]);
+        await workspaceGit(root, ['symbolic-ref', 'HEAD', 'refs/heads/' + branch]);
+      }
+      this.options.store.put('subagent-worktree-state', owner, { id, state: 'kept' });
+      return { branch, root };
+    });
+  }
+  async archiveWorkspace(owner: string, projectId: string, id: string) {
+    const task = this.get(owner, projectId, id);
+    if (this.active.has(id) || this.recovering.has(id) || task.workspace?.kind !== 'git-worktree' ||
+        !(task.status === 'merged' || task.status === 'cancelled' || (task.status === 'verified' && !task.changes.length)))
+      fail('仅在合入或撤销后释放 Git 检出');
+    const main = await this.options.projects.requireAccess(projectId, owner, true);
+    const previous = this.options.store.get<{ state: string }>('subagent-worktree-state', id, owner);
+    if (previous?.state === 'archived' || previous?.state === 'kept') return { retained: previous.state === 'kept' };
+    const root = await expectedWorkspaceRoot(this.options.dataDir, owner, task);
+    return this.options.executor.exclusive(root, async () => {
+      const sha = task.workspace?.kind === 'git-worktree' && task.workspace.baseCommit;
+      if (!sha || !await gitWorkspace.detached(main.root, root, sha)) return { retained: true };
+      const input = this.options.store.get<{ identity: Pick<Project, 'root' | 'rootIdentity'>; snapshot: EngineSnapshot }>(
+        'subagent-workspace-input', id, owner);
+      if (!input || recoveryDigest(input.identity) !== recoveryDigest(await this.options.projects.identity(root)))
+        fail('工作区目录不是派发时创建的检出，未清理');
+      const branch = this.options.store.get<Project & { internalTaskId: string }>('project', id, owner);
+      if (branch && !branch.workspaceArchived) {
+        await this.options.projects.requireAccess(id, owner, false, root);
+        const archive = legacyWorkspace(this.options.dataDir, owner, id);
+        await mkdir(dirname(archive), { recursive: true, mode: 0o700 });
+        if (await lstat(archive).catch(e => { if (e.code !== 'ENOENT') throw e; })) fail('私有归档目录已存在');
+        const snapshot = await captureEngineSnapshot(this.options.executor, root, archive, 20_000, new AbortController().signal, 'web');
+        const identity = await this.options.projects.identity(archive);
+        if ((task.status === 'merged' && snapshot.sha256 !== task.branchSha256) ||
+          snapshot.sha256 !== (await this.options.executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {})).sha256) {
+          await rm(archive, { recursive: true, force: true });
+          fail('检出包含未封存的修改，保留原目录');
+        }
+        this.options.store.put('project', owner, { ...branch, ...identity, workspaceArchived: true });
+      } else {
+        const saved = branch ? await this.options.executor.file<EngineSnapshot>(branch.root, false, 'fingerprint_project', {})
+          : input!.snapshot;
+        if (saved.sha256 !== (await this.options.executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {})).sha256)
+          fail('检出已变化，未清理');
+      }
+      await gitWorkspace.cleanup({ dataDir: this.options.dataDir, owner, task, main: main.root });
+      this.options.store.put('subagent-worktree-state', owner, { id, state: 'archived' });
+      return { retained: false };
+    });
   }
   async rollback(
     owner: string,
@@ -3774,19 +4046,23 @@ export class CollaborationService {
     );
     try {
       this.leases.assert(owner, holder, leases);
-      await this.options.executor.file(
-        project.root,
-        true,
-        'apply_changes',
-        {
-          changes: point!.files.map((f) => ({
-            path: f.path,
-            expected: f.afterSha256,
-            content: f.before,
-          })),
-        },
-        signal,
-      );
+      // A delete whose pre-image was already missing is an idempotent no-op with
+      // nothing to restore; feeding {expected:null, content:null} would be rejected.
+      const rollbackFiles = point!.files.filter((f) => f.before !== null || f.afterSha256 !== null);
+      if (rollbackFiles.length)
+        await this.options.executor.file(
+          project.root,
+          true,
+          'apply_changes',
+          {
+            changes: rollbackFiles.map((f) => ({
+              path: f.path,
+              expected: f.afterSha256,
+              content: f.before,
+            })),
+          },
+          signal,
+        );
       this.options.store.put('shared-checkpoint', owner, {
         ...point!,
         status: 'rolled_back',
@@ -3884,6 +4160,9 @@ export class CollaborationService {
       this.assertCancellationActor(control.owner, task, actor);
     }
     this.stoppedParents.add(parent);
+    const pending = [...this.preparing].filter(p => p.parent === parent);
+    for (const p of pending) p.controller.abort();
+    await Promise.allSettled(pending.map(p => p.done));
     await Promise.all(
       [...this.active.entries()]
         .filter(([, c]) => c.parent === parent)
@@ -3911,6 +4190,9 @@ export class CollaborationService {
       .map((id) => this.options.store.get<StoredTask>('subagent-task', id, owner))
       .filter((task): task is StoredTask => !!task && task.sessionId === session);
     for (const task of tasks) this.assertCancellationActor(owner, task, actor);
+    const pending = [...this.preparing].filter(p => p.owner === owner && p.session === session);
+    for (const p of pending) p.controller.abort();
+    await Promise.allSettled(pending.map(p => p.done));
     for (const task of tasks) {
       this.stoppedParents.add(task.parentRunId);
       if (task.activeParentRunId) this.stoppedParents.add(task.activeParentRunId);
@@ -3919,6 +4201,8 @@ export class CollaborationService {
   }
   async close() {
     this.closing = true;
+    for (const p of this.preparing) p.controller.abort();
+    await Promise.allSettled([...this.preparing].map(p => p.done));
     for (const [id, c] of [...this.active.entries()]) {
       const task = this.options.store.get<StoredTask>('subagent-task', id, c.owner)!;
       if (['queued', 'running'].includes(task.status))

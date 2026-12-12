@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, writeFile, realpath, mkdir, cp, unlink } from 'node:fs/promises';
+import { readFile, writeFile, realpath, mkdir, cp, unlink } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +19,7 @@ assert(['full', 'framework', 'child-observation', 'repeat', 'foreign', 'corrupt'
   'contract-drift', 'original-corrupt', 'history-corrupt'].includes(scenario));
 const workspace = resolve(import.meta.dirname, '..'), sha = (v: string | Uint8Array) =>
   createHash('sha256').update(v).digest('hex');
-const root = await realpath(await mkdtemp('/tmp/lm-task-context-native-'));
+const root = await realpath(await newVerificationRun('subagent-task-context'));
 const fullRead = ['full', 'framework', 'child-observation'].includes(scenario);
 const load = (path: string) => import(pathToFileURL(join(workspace, runtime === 'source'
   ? path.replace(/\.js$/, '.ts') : 'dist/' + path.replace(/^apps\//, ''))).href);

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { expectedWorkspaceRoot } from './subagent-workspace.ts';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -329,8 +330,8 @@ export class GoalAmendmentService {
       const branch = await this.options.projects.requireAccess(task.id, owner, false);
       const privateProjectRecord = this.options.store.get<Project>('project', task.id, owner)!;
       must((branch as Project & { internalTaskId?: string }).internalTaskId === task.id &&
-        await realpath(branch.root) === await realpath(join(this.options.dataDir,
-          'collaboration', owner, task.id, 'project')), 'private-directory-not-owned-by-original-task');
+        await realpath(branch.root) === await expectedWorkspaceRoot(this.options.dataDir,
+          owner, task, branch.workspaceArchived), 'private-directory-not-owned-by-original-task');
       const privateSource = await this.options.executor.file<EngineSnapshot>(branch.root, false, 'fingerprint_project', {});
       const sources: GameContractSources = {
         baseline: await collectContractSourcePacket(this.options.executor, task.baselineRoot, baseline),
@@ -455,8 +456,8 @@ export class GoalAmendmentService {
       must(same(branch, task.privateProject) && same(this.options.store.get('project',
         original.id, draft.ownerId), task.privateProjectRecord) &&
         (branch as Project & { internalTaskId?: string }).internalTaskId === original.id &&
-        await realpath(branch.root) === await realpath(join(this.options.dataDir,
-          'collaboration', draft.ownerId, original.id, 'project')) &&
+        await realpath(branch.root) === await expectedWorkspaceRoot(this.options.dataDir,
+          draft.ownerId, original, branch.workspaceArchived) &&
         await realpath(original.baselineRoot!) === await realpath(join(this.options.dataDir,
           'collaboration-baselines', draft.ownerId, original.orchestrationId!, 'project')),
       '用户修订提交前原基线或私有目录身份已变化');

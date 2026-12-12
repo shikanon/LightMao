@@ -45,7 +45,7 @@ requestAnimationFrame(draw)}requestAnimationFrame(draw);</script>`;
 
 // Public Main/API/Pi/SSE, real BrowserDriver sound and sealed FFmpeg reference.
 // Main choices and two-clip judgments are explicit unpaid protocol fixtures.
-for (const runtime of ['source', 'built']) {
+for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['source', 'built'] : ['source']) {
   test(`ordinary ${runtime} Main calibrates full native audio and releases a structured dependency`,
     { skip: process.platform !== 'darwin', timeout: 180000 }, async () => {
       const createApi: typeof sourceApi = runtime === 'built'

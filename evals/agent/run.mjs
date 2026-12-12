@@ -9,6 +9,7 @@ import { arkTrial, dockerVersion, images } from './adapters.mjs';
 import { cases, edition } from './cases.mjs';
 import { digest, grade, prepare, text } from './grade.mjs';
 import { combine, compare, markdown } from './report.mjs';
+import { verificationRoot } from '../../scripts/verification-output.mjs';
 
 const repo = resolve(import.meta.dirname, '../..');
 const profiles = ['lightmao-default', 'lightmao-legacy', 'lightmao-short', ...Object.keys(images)];
@@ -17,7 +18,7 @@ const help = `Usage:
   node evals/agent/run.mjs self-check
   node --import tsx evals/agent/run.mjs run [--variants ${profiles.join(',')}]
     [--task TASK (repeatable)] [--repeat 1] [--timeout 120] [--requests 24]
-    [--output-tokens 8192] [--effort high] [--config .env] [--model MODEL] [--out .lightmao/agent-eval]
+    [--output-tokens 8192] [--effort high] [--config .env] [--model MODEL] [--out DIR]
   node evals/agent/run.mjs compare BASE/receipt.json CANDIDATE/receipt.json [BASE_VARIANT] [CANDIDATE_VARIANT]
   node evals/agent/run.mjs combine REPORT.md RUN1/receipt.json RUN2/receipt.json [...]`;
 
@@ -75,7 +76,7 @@ async function main() {
       effort: { type: 'string', default: 'high' },
       config: { type: 'string', default: join(repo, '.env') },
       model: { type: 'string' },
-      out: { type: 'string', default: join(repo, '.lightmao/agent-eval') },
+      out: { type: 'string' },
     },
   });
   const requested = flags.task ?? cases.map(({ id }) => id);
@@ -103,7 +104,10 @@ async function main() {
       : `${source}${diff ? `+tracked-diff:${digest(diff)}` : ''}; adapter:${adapterHash}`,
   ])));
   const createdAt = new Date().toISOString();
-  const root = resolve(flags.out, `${createdAt.replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`);
+  const root = resolve(
+    flags.out ?? join(verificationRoot(), 'agent-eval'),
+    `${createdAt.replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`,
+  );
   await mkdir(root, { recursive: true, mode: 0o700 });
   const receipt = {
     schema: 1, createdAt, cohort: 'ark-live', variants, versions,
@@ -119,7 +123,7 @@ async function main() {
     await writeFile(join(root, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
     await writeFile(join(root, 'report.md'), markdown(receipt), { mode: 0o600 });
   };
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-agent-eval-')));
+  const scratch = await realpath(await mkdtemp(join(root, '.workspaces-')));
   try {
     for (let round = 1; round <= repeat; round++) {
       for (const [index, task] of selected.entries()) {

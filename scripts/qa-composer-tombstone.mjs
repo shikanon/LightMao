@@ -1,20 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 // Browser plugin not available: private Playwright, real input/upload/UI-state services.
 // Only run POST responses are protocol fixtures. No model or user Chrome is used.
-const root = await mkdtemp(join(tmpdir(), 'lm-composer-tombstone-'));
-const gallery = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    '/Users/bytedance/.codex/visualizations/2026/11/03/lightmao-composer-tombstone',
-);
+const root = await newVerificationRun('qa-composer-tombstone');
+const gallery = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 const webRoot = resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web');
 await mkdir(gallery, { recursive: true });
 const receipt = {

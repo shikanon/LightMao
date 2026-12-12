@@ -11,6 +11,7 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Both modes use isolated profiles; native mode
 // owns the real Electron utilityProcess Agent. Only the OS picker result is mocked.
 const native = process.argv.includes('--electron'),
@@ -18,9 +19,7 @@ const native = process.argv.includes('--electron'),
 const root = await mkdtemp(join(tmpdir(), 'lightmao-skills-ui-')),
   dataDir = join(root, 'runtime'),
   folder = join(root, 'game-review');
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lightmao-skills-artifacts-${Date.now()}`),
-);
+const artifacts = await qaArtifactDirectory('qa-skills-ui');
 await mkdir(artifacts, { recursive: true });
 await mkdir(folder);
 const source = `---\nname: game-review\ndescription: Review game files using the bundled checklist.\n---\n# SKILL_UI_CANARY\n先读取 references/checklist.md，再检查项目，区分静态检查与引擎执行。\n`;
