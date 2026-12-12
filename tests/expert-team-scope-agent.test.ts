@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { mcpToolPrefix } from '../apps/agent/mcp.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import {
   gameExpertTeam, isGameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
 } from '../packages/shared/expert-teams.ts';
@@ -24,8 +25,10 @@ async function readBody(req: IncomingMessage) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-test('Main discovers global, project and team capabilities only in the configured scope', { timeout: 45_000 }, async () => {
+test('Main discovers global, project and team capabilities only in the configured scope', { timeout: 45_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'lm-expert-team-'));
+  // Goal fingerprints its project before sending the first request.
+  await useProjectFiles(t, dir);
   const requests: { messages: unknown[]; tools?: { function: { name: string } }[] }[] = [];
   const calls: { name: string; args: unknown }[] = [];
   const mcpCalls: string[] = [];
