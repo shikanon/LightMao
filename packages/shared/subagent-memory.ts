@@ -22,6 +22,7 @@ export interface SubagentMemoryRef {
 }
 /** All semantic fields are claims/data. Neither a fact nor a handoff grants authority. */
 export interface SubagentMemoryData {
+  learnedLesson?: import('./subagent-lesson.ts').SubagentLesson;
   facts: { id: string; text: string; refs?: SubagentMemoryRef[] }[];
   unknowns: { id: string; text: string; refs?: SubagentMemoryRef[] }[];
   attempts: {

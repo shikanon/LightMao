@@ -462,33 +462,49 @@ test('Main writes a sourced draft; review controls the next real session request
   }finally{await f.close();}
 });
 
-test('an explicit project correction becomes one sourced draft and is recalled and cited in a second session after approval', async () => {
+test('a user declaration and correction reach the next session without review, and undo restores the earlier citation', async () => {
   const f = await fixture();
   try {
     const original = await f.create();
     const base = `/local/projects/${original.projectId}/memory`;
-    const correction = '更正：首帧缓存 从 RenderCacheV1 改为 RenderCacheV2';
-    const first = await f.send(original.id, correction);
+    const declaration = '请记住：首帧缓存 = RenderCacheV1';
+    const first = await f.send(original.id, declaration);
     assert.equal(first.status, 'completed', first.error);
-    const [note] = await f.good(base + '?scope=review');
-    assert.equal(note.status, 'candidate');
+    const [prior] = await f.good(base + '?scope=effective');
+    assert.equal(prior.status, 'approved');
+    assert.equal(prior.source.quote, declaration);
+
+    const correction = '更正：首帧缓存 从 RenderCacheV1 改为 RenderCacheV2';
+    const corrected = await f.send(original.id, correction);
+    assert.equal(corrected.status, 'completed', corrected.error);
+    const effective = await f.good(base + '?scope=effective');
+    assert.equal(effective.length, 1);
+    const [note] = effective;
     assert.equal(note.title, '首帧缓存');
     assert.equal(note.source.quote, correction);
     assert.equal(note.source.sha256, createHash('sha256').update(correction).digest('hex'));
-    assert.deepEqual(await f.good(base + '?scope=effective'), []);
-    const second = await f.create();
-    const before = await f.send(second.id, 'RECALL_PROJECT_MEMORY RenderCacheV2 首帧');
-    assert.equal(before.text, 'No approved project memory');
-    await f.good(base + '/' + note.id + '/review', { status: 'approved', revision: note.revision });
-    const after = await f.send(second.id, 'RECALL_PROJECT_MEMORY RenderCacheV2 首帧');
-    assert.equal(after.status, 'completed', after.error);
-    assert.equal(after.text, 'Recovered and cited [memory:' + note.id + ']');
-    const effective = await f.good(base + '?scope=effective&query=' + encodeURIComponent('RenderCacheV2 首帧'));
-    assert.deepEqual(effective.map((item: { id: string }) => item.id), [note.id]);
-    assert.deepEqual(await f.good(base + '/metrics'), {
-      intake: [{ trigger: 'user-correction', triggered: 1, written: 1, unavailable: 0, approved: 1 }],
-      usage: { recalled: 1, cited: 1 },
-    });
+    assert.deepEqual(note.supersedesIds, [prior.id]);
+    assert.equal((await f.good(`${base}/${prior.id}`)).status, 'superseded');
+
+    async function checkFreshSession(id: string, value: string, supersededId: string) {
+      const session = await f.create();
+      const response = await f.send(session.id, 'RECALL_PROJECT_MEMORY 首帧缓存');
+      assert.equal(response.status, 'completed', response.error);
+      assert.equal(response.text, 'Recovered and cited [memory:' + id + ']');
+      const tool = f.requests.at(-1)!.messages.findLast(message => message.role === 'tool');
+      assert.ok(tool);
+      const receipt = text(tool);
+      assert.deepEqual(Array.from(receipt.matchAll(/"id":"([^"]+)"/g), m => m[1]), [id]);
+      assert.ok(receipt.includes('"text":"首帧缓存：' + value + '"'));
+      assert.ok(!receipt.includes(supersededId));
+    }
+    await checkFreshSession(note.id, 'RenderCacheV2', prior.id);
+    await f.good(`${base}/${note.id}/undo-replacement`, { revision: note.revision });
+    await checkFreshSession(prior.id, 'RenderCacheV1', note.id);
+    const metrics = await f.good(base + '/metrics');
+    assert.deepEqual(metrics.intake, [{ trigger: 'user-correction', triggered: 2, written: 2, unavailable: 0, approved: 2 }]);
+    assert.equal(metrics.usage.recalled, 2);
+    assert.equal(metrics.usage.cited, 2);
   } finally {
     await f.close();
   }

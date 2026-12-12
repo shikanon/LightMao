@@ -90,3 +90,19 @@ test('relevance benchmark preserves exact terms and finds old decisions after ni
   );
   assert.ok(bytes(startup, true) <= 640);
 });
+
+test('search tolerates filler, uses multilingual symptom tags, and ranks causes above broad shared symptoms', () => {
+  const note = (id: string, title: string, tags: string[], category = '构建') =>
+    ({ id, path: id + '.md', title, tags, category, body: title, links: [], updatedAt: '2026-12-12' });
+  const hydration = note('ssr', 'SSR 水合报错', ['首屏渲染', 'hydration', '白屏']);
+  const auth = note('auth', '登录鉴权失败', ['登录', '鉴权', '白屏']);
+  const build = note('build', 'SSR 构建命令', ['SSR']);
+  const notes = [hydration, auth, build, note('other', '音效回退', [], '声音')];
+  assert.equal(rankProjectMemory(notes, '首屏渲染异常')[0], hydration);
+  assert.ok(rankProjectMemory(notes, 'SSR 排查').includes(hydration));
+  assert.equal(rankProjectMemory(notes, '登录白屏，鉴权失败')[0], auth);
+  assert.ok(rankProjectMemory(notes, 'SSR 排查').includes(build));
+  assert.deepEqual(new Set(projectMemoryStartupOrder(notes, 'SSR 排查').slice(0, 2)), new Set([build, hydration]));
+  assert.deepEqual(rankProjectMemory(notes, '未注册的镍钛合金'), []);
+  assert.deepEqual(rankProjectMemory([note('v', '4.20', [])], '4.2'), []);
+});

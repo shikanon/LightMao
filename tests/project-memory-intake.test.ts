@@ -78,7 +78,7 @@ test('intake retries after restart and an interrupted receipt creates no second 
   assert.equal(approved.id, draft.id);
   assert.equal(approved.status, 'approved');
   assert.equal(extra, undefined);
-  assert.deepEqual(await readdir(join(root, 'memory', '_inbox')), []);
+  await assert.rejects(readdir(join(root, 'memory', '_inbox')), { code: 'ENOENT' });
   assert.equal(store.get<typeof event>('project-memory-intake', event.id, owner)?.noteId, draft.id);
 
   const tool = intake.tool(owner, project, session, new Set());
@@ -97,4 +97,61 @@ test('intake retries after restart and an interrupted receipt creates no second 
     }),
     /原始证据/,
   );
+});
+
+test('one proposal binds a unique verbatim quote to its visible source and disambiguates duplicates with UTF-16 offsets', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-quote-'));
+  const root = join(dir, 'project');
+  await mkdir(root);
+  const store = new Store(join(dir, 'notes.db'));
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  const owner = 'owner', project = 'project', session = 'session';
+  const quote = '先生成共享包再编译主程序';
+  const text = '🔎 检查结果：' + quote + '。';
+  const m = { id: 'm', role: 'user', text };
+  const repeated = { id: 'repeated', role: 'user', text: quote + '\n' + quote };
+  const overlap = { id: 'overlap', role: 'user', text: 'aaaaaaaaa' };
+  store.put('session', owner, { id: session, projectId: project, messages: [m, repeated, overlap] });
+  store.put('session', owner, { id: 'elsewhere', projectId: project, messages: [{ ...m, id: 'foreign' }] });
+  const content = JSON.stringify({ result: { content: [{ type: 'text', text }] } });
+  for (const runId of ['visible', 'hidden']) {
+    store.put('tool-detail', owner, { id: runId, projectId: project, sessionId: session, runId, sha256: memoryContentSha(content) });
+    store.put('tool-payload', owner, { id: runId, text: content });
+  }
+  const intake = new ProjectMemoryIntake(store, async () => root);
+  const tool = intake.tool(owner, project, session, new Set(['visible']));
+  const files = new ProjectMemoryFiles(store, root);
+  const propose = (source: object) => tool.execute('proposal', { title: '构建顺序', claim: quote, category: 'workflows', source });
+  const range = { start: text.indexOf(quote), end: text.indexOf(quote) + quote.length };
+  for (const source of [{ kind: 'message', ref: 'm' }, { kind: 'tool', ref: 'visible' }]) {
+    const result = (await propose({ ...source, quote })).content[0] as { text: string };
+    const { noteId } = JSON.parse(result.text);
+    const saved = await files.entry(owner, project, noteId);
+    assert.deepEqual(saved.source?.range, range);
+    assert.equal(saved.source?.quote, quote);
+    assert.equal(saved.source?.sha256, memoryContentSha(text));
+  }
+  await assert.rejects(propose({ kind: 'message', ref: 'repeated', quote }), /出现多次.*range/);
+  await assert.rejects(propose({ kind: 'message', ref: 'overlap', quote: 'aaaaaaaa' }), /出现多次.*range/);
+  await assert.rejects(propose({ kind: 'message', ref: 'm', quote, range }), /range 或 quote/);
+  await assert.rejects(propose({ kind: 'message', ref: 'm' }), /range 或 quote/);
+  await assert.rejects(propose({ kind: 'tool', ref: 'hidden', quote }), /可见运行/);
+  await assert.rejects(propose({ kind: 'message', ref: 'foreign', quote }), /当前会话/);
+  await assert.rejects(propose({ kind: 'message', ref: 'm', quote: '这是没有出现过的引文' }), /原文不匹配/);
+  const explicit = (await propose({ kind: 'message', ref: 'repeated',
+    range: { start: quote.length + 1, end: repeated.text.length } })).content[0] as { text: string };
+  assert.equal((await files.entry(owner, project, JSON.parse(explicit.text).noteId)).source?.range?.start, quote.length + 1);
+
+  // A queued proposal must not bind the same text range to a newer source.
+  const pending = { ...m, id: 'changes-before-drain' };
+  store.put('session', owner, { id: session, projectId: project, messages: [pending] });
+  const drain = intake.drainThrough.bind(intake);
+  intake.drainThrough = async (ownerId, projectId, eventId) => {
+    store.put('session', owner, { id: session, projectId: project,
+      messages: [{ ...pending, text: text + ' 此后补充了不同的适用范围。' }] });
+    await drain(ownerId, projectId, eventId);
+  };
+  const stale = (await propose({ kind: 'message', ref: pending.id, quote })).content[0] as { text: string };
+  assert.equal(JSON.parse(stale.text).state, 'unavailable');
+  assert.equal(JSON.parse(stale.text).noteId, undefined);
 });

@@ -383,10 +383,10 @@ test('the mutation gate resolves equivalent paths and protects locked notes and 
   assert.equal(await mem.withAgentMutation(OWNER, PROJECT, ['src/main.ts'], async () => 'allowed'), 'allowed');
 });
 
-test('index enforces at most four titles and the byte budget', async (t) => {
+test('startup shows complete small directories and pages larger ones under a byte budget', async (t) => {
   const { root, mem } = await fixture(t);
   const longTitle = '很'.repeat(48);
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 19; i++) {
     await putNote(
       root,
       `decisions/note-${i}.md`,
@@ -401,8 +401,15 @@ test('index enforces at most four titles and the byte budget', async (t) => {
     .filter((l) => l.startsWith('- '))
     .join('\n');
   const count = index.split('\n').filter((l) => l.startsWith('- ')).length;
-  assert.ok(count <= 4);
-  assert.ok(Buffer.byteLength(titleLines, 'utf8') <= 640);
+  assert.ok(count > 4 && count < 19);
+  assert.ok(Buffer.byteLength(titleLines, 'utf8') <= 2400);
+  assert.match(index, /memory\/README\.md/);
+  const directory = await mem.browseTopics(OWNER, PROJECT);
+  assert.deepEqual(directory.topics, [{ name: 'decisions', notes: 19 }]);
+  const first = await mem.browseTopics(OWNER, PROJECT, 'decisions');
+  const next = await mem.browseTopics(OWNER, PROJECT, 'decisions', first.nextOffset!);
+  assert.equal(first.entries!.length + next.entries!.length, 19);
+  assert.equal(next.nextOffset, null);
 });
 
 test('recall tool serves effective memories with one-character Chinese queries', async (t) => {
@@ -795,4 +802,27 @@ test('dream pure helpers: extract fenced JSON and enforce verbatim grounding', (
     { currentBody: 'old body', evidence },
   );
   assert.equal(same.length, 0);
+});
+
+test('a user pins an exact approved excerpt shared with effective topic sources, independent of first intent', async (t) => {
+  const { root, db, mem } = await fixture(t);
+  const text = '发布前执行 pnpm build。';
+  for (const file of ['main', 'duplicate']) {
+    await putNote(root, 'guide/' + file + '.md', noteMarkdown({ title: file, body: text })
+      .replace('status: draft', 'status: draft\ntopic: 构建和发布\npinned: true'));
+  }
+  const notes = await mem.list(OWNER, PROJECT);
+  for (const n of notes) await mem.review(OWNER, PROJECT, n.id, n.revision, 'approved');
+  const approved = await mem.entry(OWNER, PROJECT, notes[0].id);
+  assert.doesNotMatch(await mem.index(OWNER, PROJECT), /项目常驻规则/);
+  await assert.rejects(mem.setPin(OWNER, PROJECT, approved.id, approved.revision, '未经确认'), { code: 'MEMORY_PIN_INVALID' });
+  await mem.setPin(OWNER, PROJECT, approved.id, approved.revision, text);
+  const reopened = new ProjectMemoryFiles(db, root);
+  assert.match(await reopened.index(OWNER, PROJECT, '鉴权白屏'), /项目常驻规则\n- 发布前执行 pnpm build/);
+  const topics = await reopened.browseTopics(OWNER, PROJECT, '构建和发布');
+  assert.equal(topics.entries!.length, 1);
+  assert.deepEqual(topics.entries![0].sources.map(s => s.id).sort(), notes.map(n => n.id).sort());
+  await reopened.review(OWNER, PROJECT, approved.id, approved.revision, 'retired');
+  assert.doesNotMatch(await reopened.index(OWNER, PROJECT), /项目常驻规则/);
+  assert.equal((await reopened.browseTopics(OWNER, PROJECT, '构建和发布')).entries![0].sources.length, 1);
 });

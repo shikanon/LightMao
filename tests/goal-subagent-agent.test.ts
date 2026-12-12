@@ -216,6 +216,8 @@ test(
         const turn = ++mainCalls;
         if (turn === 1) {
           firstMainTools = body.tools!.map((tool) => tool.function.name);
+          assert(firstMainTools.length <= 64, 'the initial expert Goal must fit the gateway tool limit');
+          assert(!firstMainTools.includes('manage_memory_trial'));
           assert(firstMainTools.includes('plan_subagents'));
           assert(firstMainTools.includes('delegate_subagent'));
           assert.match(system, /素材.*玩法.*框架/s);

@@ -35,6 +35,7 @@ export type DreamCandidate = {
   originalSource?: MemorySource;
   reviewFingerprint?: string;
   observation?: MemoryReviewObservation;
+  mergeDraftId?: string;
   relatedNote?: { id: string; title: string; revision: number; sha256: string };
   confidence?: number;
   model?: string;

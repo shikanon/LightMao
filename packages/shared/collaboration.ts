@@ -105,6 +105,7 @@ export interface SubAgentTask {
   memory?: {
     revision: number;
     checkpointId: string;
+    learnedLesson?: { title: string; claim: string; appliesWhen: string; dataOnly: true };
     sourceSha256: string;
     savedAt: string;
     projection: 'published' | 'needs_publish';

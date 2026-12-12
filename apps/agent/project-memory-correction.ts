@@ -6,6 +6,12 @@ export type ProjectMemoryCorrection = {
   end: number;
 };
 
+const futureRule = /^(?:以后|今后|从现在起|从现在开始)[，,\s]*(?:本项目(?:的)?|这个项目(?:的)?)?(.{1,100}?)(?:请)?(?:一律|统一|都|固定|默认)(?:改用|采用|使用|用)\s*(.+)$/u;
+
+export function isProjectMemoryDeclaration(text: string): boolean {
+  return /^(?:请记住|项目记忆|Remember)\s*[:：]/iu.test(text.trim()) || futureRule.test(text.trim());
+}
+
 /** Only explicit, standalone declarations in a real user's message enter the intake. */
 export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrection | undefined {
   const body = text.trimStart();
@@ -19,13 +25,49 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
     change?.match(/^(.{1,100}?)\s*从\s*(.+?)\s*(?:改为|改成|更正为)\s*(.+)$/u) ??
     change?.match(/^(.{1,100}?)\s+from\s+(.+?)\s+to\s+(.+)$/iu);
   const assignment =
+    (!body.trim().includes('\n') ? trimmed.match(futureRule) : null) ??
     remember?.match(/^(.{1,100}?)\s*[:：=]\s*(.+)$/u) ??
     change?.match(/^(.{1,100}?)\s*(?:应为|改为|改用|更正为|[:：=])\s*(.+)$/u);
   if (!transition && !assignment) return undefined;
-  const subject = (transition?.[1] ?? assignment![1]).trim();
+  const subject = (transition?.[1] ?? assignment![1]).trim()
+    .replace(/^(?:现在|以后|今后|从现在起)\s*/u, '')
+    .replace(/(?:一律|统一|都)\s*$/u, '').trim();
   const previous = transition?.[2].trim();
   const current = (transition?.[3] ?? assignment![2]).trim().replace(/[。；;]$/u, '');
   if (!subject || !current || !/[\p{L}\p{N}]/u.test(subject) || current === previous)
     return undefined;
   return { subject, previous, current, start, end: start + trimmed.length };
+}
+
+/** Inline, first-person development observations can suggest a note. Only the
+ * standalone declaration path can publish or retire an existing rule. */
+export function parseProjectMemoryObservation(text: string) {
+  if (text.length > 12_000 || /(?:以下|下面|这是|引用|转述).{0,30}(?:材料|文档|示例|反馈|原话|建议|日志|代码)|(?:文档|日志|示例|原文|对方|另一个\s*Agent).{0,12}(?:写道|提到|指出|如下|[：:])/iu.test(text))
+    return;
+  let offset = 0;
+  let fence = '';
+  for (const line of text.split('\n')) {
+    const start = offset + line.length - line.trimStart().length;
+    offset += line.length + 1;
+    const trimmed = line.trim();
+    const delimiter = trimmed.match(/^(\x60{3,}|~{3,})/u)?.[1];
+    if (delimiter) {
+      if (!fence) fence = delimiter;
+      else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) fence = '';
+      continue;
+    }
+    if (fence || /^ {4}|^\t/u.test(line) || trimmed.length < 8 || trimmed.length > 600 ||
+        /^[>\-*“「"'\x60]/u.test(trimmed) || /[?？]|(?:举例|比如|也许|好像|据说)/u.test(trimmed))
+      continue;
+    const explicit = parseProjectMemoryCorrection(trimmed);
+    const avoid = trimmed.match(/^(?:不对[，,、 ]*|以后[，,、 ]*|今后[，,、 ]*)(?:别再?|不要再?)(?:调用?|使用|用|走|改|编辑)\s*(.+?)(?:[，,。！!]|$)/u);
+    if (explicit || avoid)
+      return { title: explicit?.subject ?? avoid![1].trim().slice(0, 100), claim: trimmed,
+        start, end: start + trimmed.length };
+  }
+}
+
+export function transientMemoryFact(subject: string, current: string) {
+  return /(?:当前|本次|这次|正在|此刻).{0,10}(?:运行\s*ID|进程号|PID|分支名|分支|日志末行|工作目录|端口占用)/iu.test(subject) ||
+    /(?:文件|模块).{0,48}(?:目前|当前|现在).{0,6}(?:导出|包含如下)/u.test(subject + current);
 }

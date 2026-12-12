@@ -39,6 +39,7 @@ export function childMemoryEvidenceSegments(state: SubagentMemoryData) {
     ...state.attempts.map((attempt) => ({
       field: 'attempt', id: attempt.id, text: `${attempt.outcome}: ${attempt.hypothesis}`,
     })),
+    ...(state.learnedLesson ? [{ field: 'lesson', id: 'learnedLesson', text: state.learnedLesson.claim }] : []),
   ].map(({ field, id, text }) => {
     const start = offset;
     offset += text.length + 1;
