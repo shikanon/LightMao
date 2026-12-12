@@ -7,6 +7,8 @@ export type ProjectMemoryCorrection = {
 };
 
 const futureRule = /^(?:以后|今后|从现在起|从现在开始)[，,\s]*(?:本项目(?:的)?|这个项目(?:的)?)?(.{1,100}?)(?:请)?(?:一律|统一|都|固定|默认)(?:改用|采用|使用|用)\s*(.+)$/u;
+const background = /^(?:[这此下]段(?:仅是|只是|是)?|补充)?(?:背景|附注|补充说明)/u;
+const ambiguousBackground = /[\r\n\u2028\u2029?？不别勿没否未禁撤]|\d+\.\d+|(?:更正|纠正|示例|举例|假设|如果|仅供|取消|作废|无效|无需|引用|转述|仍用|继续用|改用|改为|请记住|ignore|example|correction|cancel|don't|\bnot\b)/iu;
 
 export function isProjectMemoryDeclaration(text: string): boolean {
   return /^(?:请记住|项目记忆|Remember)\s*[:：]/iu.test(text.trim()) || futureRule.test(text.trim());
@@ -16,18 +18,22 @@ export function isProjectMemoryDeclaration(text: string): boolean {
 export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrection | undefined {
   const body = text.trimStart();
   const start = text.length - body.length;
-  // A directive later in pasted prose is not a direct user declaration.
-  const trimmed = body.split('\n', 1)[0].trimEnd();
+  // An apparent directive on the first line can be withdrawn or qualified below it.
+  const trimmed = body.split(/[\r\n\u2028\u2029]/u, 1)[0].trimEnd();
   if (trimmed.length < 8 || trimmed.length > 600 || /[?？]|(?:假如|如果|例如|也许|举例|假设|比如|示例|仅供|是否|据说)/u.test(trimmed)) return undefined;
   const change = trimmed.match(/^(?:更正|纠正|Correction)\s*[:：]\s*(.+)$/iu)?.[1];
+  const tail = body.slice(trimmed.length).trim();
+  // A labelled background note may accompany a correction for review. A
+  // second directive, quote or qualification is not unambiguous evidence.
+  if (tail && (!change || !background.test(tail) || ambiguousBackground.test(tail))) return;
   const remember = trimmed.match(/^(?:请记住|项目记忆|Remember)\s*[:：]\s*(.+)$/iu)?.[1];
   const transition =
     change?.match(/^(.{1,100}?)\s*从\s*(.+?)\s*(?:改为|改成|更正为)\s*(.+)$/u) ??
     change?.match(/^(.{1,100}?)\s+from\s+(.+?)\s+to\s+(.+)$/iu);
   const assignment =
-    (!body.trim().includes('\n') ? trimmed.match(futureRule) : null) ??
+    trimmed.match(futureRule) ??
     remember?.match(/^(.{1,100}?)\s*[:：=]\s*(.+)$/u) ??
-    (!body.trim().includes('\n') && remember && !/(?:勿|禁|不|别|从未|无法|避免|能否|可以吗)/u.test(remember)
+    (remember && !/(?:勿|禁|不|别|从未|无法|避免|能否|可以吗)/u.test(remember)
       ? remember.match(/^([^，。；、:：=]{2,80}?)(?:统一|默认|一律)?(?:改用|使用|采用|用)\s*([a-z0-9@_./+~:$-]+(?: [a-z0-9@_./+~:$-]+){0,15})。?$/iu)
       : null) ??
     change?.match(/^(.{1,100}?)\s*(?:应为|改为|改用|更正为|[:：=])\s*(.+)$/u);
@@ -45,7 +51,7 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
 /** Inline, first-person development observations can suggest a note. Only the
  * standalone declaration path can publish or retire an existing rule. */
 export function parseProjectMemoryObservation(text: string) {
-  if (text.length > 12_000 || /(?:以下|下面|这是|引用|转述).{0,30}(?:材料|文档|示例|反馈|原话|建议|日志|代码)|(?:文档|日志|示例|原文|对方|另一个\s*Agent).{0,12}(?:写道|提到|指出|如下|[：:])/iu.test(text))
+  if (text.length > 12_000 || /(?:以下|下面|这是|引用|转述).{0,30}(?:材料|文档|示例|反馈|原话|建议|日志|代码|粘贴的记录)|(?:文档|日志|示例|原文|对方|另一个\s*Agent).{0,12}(?:写道|提到|指出|如下|[：:])/iu.test(text))
     return;
   let offset = 0;
   let fence = '';
@@ -64,9 +70,13 @@ export function parseProjectMemoryObservation(text: string) {
       continue;
     const explicit = parseProjectMemoryCorrection(trimmed);
     const avoid = trimmed.match(/^(?:不对[，,、 ]*|以后[，,、 ]*|今后[，,、 ]*)(?:别再?|不要再?)(?:调用?|使用|用|走|改|编辑)\s*(.+?)(?:[，,。！!]|$)/u);
-    if (explicit || avoid)
+    // Never rescue a rejected first-line directive as an active observation.
+    // A concluding first-person observation may still follow genuine context.
+    if (explicit || avoid) {
+      if (text.slice(offset).trim()) return;
       return { title: explicit?.subject ?? avoid![1].trim().slice(0, 100), claim: trimmed,
         start, end: start + trimmed.length };
+    }
   }
 }
 

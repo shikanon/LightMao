@@ -89,7 +89,7 @@ type SourceRequest = Omit<Proposal['source'], 'range'> & {
   range?: Proposal['source']['range']; quote?: string;
 };
 
-function bindSource(store: Store, owner: string, projectId: string, request: SourceRequest) {
+function bindSource(store: Store, owner: string, projectId: string, request: SourceRequest, event?: IntakeEvent) {
   const { quote: requestedQuote, range: requestedRange, expectedSha256, ...identity } = request;
   let original: string | undefined;
   try {
@@ -111,6 +111,15 @@ function bindSource(store: Store, owner: string, projectId: string, request: Sou
   if (quote.trim().length < 8 || /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u.test(quote)) return;
   const sha256 = memoryContentSha(original);
   if (expectedSha256 && expectedSha256 !== sha256) return;
+  // Queued user events from older hosts may bind only a first-line range.
+  // Recheck the full message before allowing even a provisional publication.
+  if (event?.trigger === 'user-correction' || event?.trigger === 'user-observation') {
+    const parsed = event.trigger === 'user-correction'
+      ? parseProjectMemoryCorrection(original) : parseProjectMemoryObservation(original);
+    if (!parsed || parsed.start !== range.start || parsed.end !== range.end) return;
+    const claim = 'subject' in parsed ? parsed.subject + '：' + parsed.current : parsed.claim;
+    if (event.claim !== claim) return;
+  }
   return { ...identity, range, quote, sha256 } satisfies MemoryEvidenceSource;
 }
 
@@ -173,7 +182,7 @@ export class ProjectMemoryIntake {
       if (!observation) return;
       return this.record(owner, projectId, 'user-observation', {
         title: observation.title, category: 'pitfalls', claim: observation.claim,
-        source: { kind: 'message', sessionId, ref: message.id,
+        source: { kind: 'message', sessionId, ref: message.id, expectedSha256: memoryContentSha(message.text),
           range: { start: observation.start, end: observation.end } },
       });
     }
@@ -185,6 +194,7 @@ export class ProjectMemoryIntake {
         kind: 'message',
         sessionId,
         ref: message.id,
+        expectedSha256: memoryContentSha(message.text),
         range: { start: correction.start, end: correction.end },
       },
     });
@@ -448,7 +458,7 @@ export class ProjectMemoryIntake {
       const event = JSON.parse(data) as IntakeEvent;
       try {
         const memory = new ProjectMemoryFiles(this.store, await this.writableRoot(owner, projectId));
-        const source = bindSource(this.store, owner, projectId, event.source);
+        const source = bindSource(this.store, owner, projectId, event.source, event);
         if (!source) {
           this.store.put(INTAKE_KIND, owner, { ...event, state: 'unavailable' });
           continue;

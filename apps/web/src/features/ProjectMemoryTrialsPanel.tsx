@@ -4,6 +4,7 @@ import { api, post } from '../api';
 
 function trialLabel(item: TrialListPage['items'][number]) {
   if (item.status === 'suspended') return item.counterexample ? '遇到反例，已暂停' : '已手动暂停';
+  if (item.validationUnavailable) return item.expired ? '核验失效，试用到期' : '独立核验失效，需重新核验';
   if (item.candidateStatus === 'approved' && item.status === 'validated') return '已晋升为项目记忆';
   if (item.candidateStatus && !['candidate', 'approved'].includes(item.candidateStatus))
     return '候选已退出试用';
@@ -101,6 +102,12 @@ export function ProjectMemoryTrialsPanel({
                 </dd>
                 <dt>原文</dt>
                 <dd>{t.source.quote}</dd>
+                {t.validationUnavailable && <>
+                  <dt>试用经验 ID</dt>
+                  <dd><code>{t.id}</code></dd>
+                  <dt>失效的独立核验回执</dt>
+                  <dd><code>{t.previousValidationRef ?? '缺失'}</code></dd>
+                </>}
                 {t.validation && (
                   <>
                     <dt>独立核验回执</dt>

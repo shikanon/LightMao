@@ -53,7 +53,7 @@ export type TrialRequest = z.infer<typeof trialRequestSchema>;
 
 const kind = 'project-memory-trial';
 const trialDays = 30;
-const trialFilename = /^trial-([a-f0-9]{64})\.md$/u;
+const trialFilename = /^trial-([a-f0-9]{64})(?:-\d+)?\.md$/u;
 type Decision = { sessionId: string; runId: string; ref: string; sha256: string; at: string };
 type Trial = {
   id: string;
@@ -70,6 +70,7 @@ type Trial = {
   status: 'trial' | 'validated' | 'suspended';
   pausedByUserAt?: string;
   validation?: Decision;
+  generation?: number;
   counterexample?: Decision;
   candidateId?: string;
   publication?: 'effective' | 'needs_review';
@@ -89,12 +90,55 @@ function records(store: Store, owner: string, project: string): Trial[] {
       .all(kind, owner, project) as { data: string }[]
   ).map((row) => JSON.parse(row.data));
 }
-function transition(store: Store, owner: string, previous: Trial, next: Trial) {
-  const changed = store.db
+function updateIfCurrent(store: Store, owner: string, previous: Trial, next: Trial) {
+  return store.db
     .prepare('UPDATE records SET data=? WHERE owner=? AND kind=? AND id=? AND data=?')
     .run(JSON.stringify(next), owner, kind, previous.id, JSON.stringify(previous)).changes;
-  if (!changed) reject('试用记录已被其他操作更新，请重新读取。');
+}
+function transition(store: Store, owner: string, previous: Trial, next: Trial) {
+  if (!updateIfCurrent(store, owner, previous, next)) reject('试用记录已被其他操作更新，请重新读取。');
   return next;
+}
+
+// The original (unsuffixed) filename remains valid for existing trials. A
+// replacement proof gets its own note even if an earlier write was interrupted.
+function draftFilename(trial: Trial) {
+  return 'trial-' + trial.id + (trial.generation ? '-' + trial.generation : '') + '.md';
+}
+
+function nextGeneration(trial: Trial) {
+  return { generation: (trial.generation ?? 0) + 1, candidateId: undefined, publication: undefined };
+}
+
+function currentValidation(store: Store, owner: string, trial: Trial) {
+  const proof = trial.validation;
+  if (!proof || trial.source.sessionId === proof.sessionId) return false;
+  try {
+    const evidence = memoryToolReceipt(store, owner, trial.projectId, proof.sessionId, new Set([proof.runId]), proof.ref);
+    const observation = evidence && lessonObservation(evidence);
+    return evidence?.detail.sha256 === proof.sha256 && !!observation?.passed &&
+      observation.target === trial.target && observation.text.includes(trial.lesson.expectedText) &&
+      !(trial.lesson.contraryText && observation.text.includes(trial.lesson.contraryText));
+  } catch {
+    return false;
+  }
+}
+
+function trialView(store: Store, owner: string, trial: Trial): Trial & {
+  validationUnavailable?: true; previousValidationRef?: string;
+} {
+  if (trial.status !== 'validated' || currentValidation(store, owner, trial)) return trial;
+  return { ...trial, status: 'trial' as const, validation: undefined, publication: 'needs_review' as const,
+    validationUnavailable: true, previousValidationRef: trial.validation?.ref };
+}
+
+function candidateStatus(store: Store, owner: string, trial: Trial) {
+  return trial.candidateId &&
+    store.get<{ status: string }>('project-memory-file-v2', trial.candidateId, owner)?.status;
+}
+
+function canRevalidate(store: Store, owner: string, trial: Trial) {
+  return !trial.candidateId || ['approved', 'candidate'].includes(candidateStatus(store, owner, trial) ?? '');
 }
 
 export function listProjectMemoryTrials(store: Store, owner: string, project: string, offset = 0) {
@@ -105,12 +149,9 @@ export function listProjectMemoryTrials(store: Store, owner: string, project: st
     .all(kind, owner, project, offset) as { data: string }[];
   const items = rows.slice(0, 25).map((row) => {
     const trial: Trial = JSON.parse(row.data);
-    const candidateStatus =
-      trial.candidateId &&
-      store.get<{ status: string }>('project-memory-file-v2', trial.candidateId, owner)?.status;
     return {
-      ...trial,
-      candidateStatus,
+      ...trialView(store, owner, trial),
+      candidateStatus: candidateStatus(store, owner, trial),
       usage: noteUsage(store, owner, project, trial.id),
       expired: Date.parse(trial.expiresAt) <= Date.now(),
     };
@@ -137,6 +178,7 @@ export function resumeProjectMemoryTrial(store: Store, owner: string, project: s
     trial.projectId !== project ||
     !trial.pausedByUserAt ||
     trial.counterexample ||
+    !canRevalidate(store, owner, trial) ||
     Date.parse(trial.expiresAt) <= Date.now() ||
     !currentSource(store, owner, trial)
   )
@@ -144,6 +186,7 @@ export function resumeProjectMemoryTrial(store: Store, owner: string, project: s
   return transition(store, owner, trial, {
     ...trial,
     status: 'trial',
+    ...(trial.validation || trial.candidateId ? nextGeneration(trial) : {}),
     validation: undefined,
     pausedByUserAt: undefined,
   });
@@ -219,7 +262,8 @@ export function searchProjectMemoryTrials(
       ).map((row) => row.trial);
   const available: Trial[] = [];
   for (const t of ranked) {
-    if (currentSource(store, owner, t)) available.push(t);
+    if (currentSource(store, owner, t) && (t.status !== 'validated' || currentValidation(store, owner, t)))
+      available.push(t);
     if (available.length >= limit) break;
   }
   return available.map((t) => ({
@@ -249,16 +293,17 @@ export function trialNoteIsEligible(
   const match = filename?.match(trialFilename);
   if (!match) return true;
   const t = store.get<Trial>(kind, match[1], owner);
-  if (t?.projectId !== project || t.status !== 'validated' || !t.validation) return false;
-  // Check retention at read time without rehydrating archived playtests.
+  if (t?.projectId !== project || t.status !== 'validated' || !t.validation || filename !== draftFilename(t)) return false;
+  // Re-read the independent proof. Check retention of the original chain
+  // without rehydrating every archived playtest and edit.
   const present = store.db.prepare(
     `SELECT 1 FROM records d WHERE d.kind='tool-detail' AND d.owner=? AND d.id=?
        AND json_extract(d.data,'$.sha256')=? AND EXISTS (
        SELECT 1 FROM records p WHERE p.kind='tool-payload' AND p.owner=d.owner AND p.id=d.id)`,
   );
-  const proofs = [t.validation, { ref: t.lesson.evidenceRef, sha256: t.receiptSha },
+  const proofs = [{ ref: t.lesson.evidenceRef, sha256: t.receiptSha },
     ...(t.repair ? [{ ref: t.repair.failedRef, sha256: t.repair.failedSha256 }, ...t.repair.changes] : [])];
-  return proofs.every(p => !!present.get(owner, p.ref, p.sha256));
+  return proofs.every(p => !!present.get(owner, p.ref, p.sha256)) && currentValidation(store, owner, t);
 }
 
 /** The immutable intake filename identifies the originating trial even if an
@@ -277,22 +322,13 @@ export function assertTrialDraftApprovable(
   const match = note?.intakeFilename?.match(trialFilename);
   if (!match || note?.projectId !== project) return;
   const trial = store.get<Trial>(kind, match[1], owner);
-  const proof = trial?.validation;
-  const evidence =
-    proof &&
-    memoryToolReceipt(store, owner, project, proof.sessionId, new Set([proof.runId]), proof.ref);
-  const observation = evidence && lessonObservation(evidence);
   if (
     !trial ||
     trial.projectId !== project ||
     trial.status !== 'validated' ||
+    note.intakeFilename !== draftFilename(trial) ||
     !currentSource(store, owner, trial) ||
-    !proof ||
-    !evidence ||
-    evidence.detail.sha256 !== proof.sha256 ||
-    !observation?.passed ||
-    observation.target !== trial.target ||
-    !observation.text.includes(trial.lesson.expectedText)
+    !currentValidation(store, owner, trial)
   )
     reject(
       '试用经验缺少当前可核验的独立验证，或已有反例，不能采纳。',
@@ -459,7 +495,7 @@ export class ProjectMemoryTrials {
       ]),
     );
     const existing = this.store.get<Trial>(kind, id, owner);
-    if (existing) return existing;
+    if (existing) return trialView(this.store, owner, existing);
     const next: Trial = {
       id,
       projectId: project,
@@ -524,9 +560,11 @@ export class ProjectMemoryTrials {
         counterexample: decision,
       });
     if (!currentSource(this.store, owner, trial)) return;
-    if (trial.status === 'validated') return trial;
+    if (trial.status === 'validated' && currentValidation(this.store, owner, trial)) return trial;
+    if (Date.parse(trial.expiresAt) <= Date.now() || !canRevalidate(this.store, owner, trial)) return;
     return transition(this.store, owner, trial, {
       ...trial,
+      ...(trial.status === 'validated' || trial.candidateId ? nextGeneration(trial) : {}),
       status: 'validated',
       validation: decision,
       publication: undefined,
@@ -571,6 +609,7 @@ export class ProjectMemoryTrials {
         const sourceId =
           note?.projectId === project && note.intakeFilename?.match(trialFilename)?.[1];
         if (sourceId) trial = this.store.get<Trial>(kind, sourceId, owner);
+        if (trial && note?.intakeFilename !== draftFilename(trial)) continue;
       }
       if (trial?.projectId !== project || checked.has(trial.id)) continue;
       checked.add(trial.id);
@@ -601,7 +640,7 @@ export class ProjectMemoryTrials {
     if (!trial) return reject('需要另一会话当前运行对同一目标的新回执，且能区分预期和反例。');
     if (trial.status === 'validated' && !trial.publication)
       await this.publish(owner, project, trial);
-    return this.store.get<Trial>(kind, id, owner)!;
+    return trialView(this.store, owner, this.store.get<Trial>(kind, id, owner)!);
   }
 
   async publishPending(owner: string, project: string) {
@@ -643,7 +682,7 @@ export class ProjectMemoryTrials {
         const fact = this.fileObservation(owner, project, trial);
         const candidateId =
           trial.candidateId ??
-          (await this.drafts.createIntakeDraft(owner, project, 'trial-' + trial.id + '.md', fact ?? {
+          (await this.drafts.createIntakeDraft(owner, project, draftFilename(trial), fact ?? {
             title: trial.lesson.title,
             category: 'workflows',
             body: [
@@ -661,15 +700,14 @@ export class ProjectMemoryTrials {
             ].join('\n\n'),
             source: trial.source,
           }));
-        this.store.db
-          .prepare(
-            "UPDATE records SET data=json_set(data,'$.candidateId',?) WHERE kind=? AND owner=? AND id=?",
-          )
-          .run(candidateId, kind, owner, trial.id);
+        // A concurrent pause or new validation may have superseded this write.
+        const staged = { ...trial, candidateId };
+        if (!updateIfCurrent(this.store, owner, trial, staged)) return;
+        trial = staged;
         const note = await this.drafts.entry(owner, project, candidateId);
         if (note.status === 'approved') publication = 'effective';
         // Re-check staged contents after restart, including pre-upgrade drafts.
-        else if (fact && note.title === fact.title && note.text === fact.body &&
+        else if (!trial.generation && fact && note.title === fact.title && note.text === fact.body &&
             note.source?.ref === fact.source.ref && note.source.sha256 === fact.source.sha256 &&
             note.status === 'candidate' && note.revision === 1 && !note.locked) {
           await this.drafts.review(
@@ -697,11 +735,7 @@ export class ProjectMemoryTrials {
       ];
       if (!deferred.includes((error as { code?: string }).code ?? '')) throw error;
     }
-    this.store.db
-      .prepare(
-        "UPDATE records SET data=json_set(data,'$.publication',?) WHERE kind=? AND owner=? AND id=? AND json_extract(data,'$.status')='validated'",
-      )
-      .run(publication, kind, owner, trial.id);
+    updateIfCurrent(this.store, owner, trial, { ...trial, publication });
   }
   async manage(owner: string, project: string, session: string, runId: string, request: TrialRequest) {
     switch (request.action) {

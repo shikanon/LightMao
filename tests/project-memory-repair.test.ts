@@ -6,7 +6,10 @@ import { Store } from '../packages/shared/store.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
-import { listProjectMemoryTrials, ProjectMemoryTrials, searchProjectMemoryTrials } from '../apps/agent/project-memory-trials.ts';
+import {
+  listProjectMemoryTrials, pauseProjectMemoryTrial, ProjectMemoryTrials, resumeProjectMemoryTrial,
+  searchProjectMemoryTrials,
+} from '../apps/agent/project-memory-trials.ts';
 import { sourceMutationDigest, workerFileMutationEffect } from '../apps/agent/source-mutation.ts';
 import { TraceService } from '../apps/agent/trace.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
@@ -190,6 +193,104 @@ test('withdrawing the middle write removes trial evidence and prevents approval'
   await assert.rejects(f.files.review(owner, project, draft.id, draft.revision, 'approved'),
     { code: 'MEMORY_TRIAL_EVIDENCE_UNAVAILABLE' });
   assert.doesNotMatch(await f.files.index(owner, project, 'Score counter'), /Score counter/);
+});
+
+async function repairWithProof(t: TestContext) {
+  const f = await fixture(t);
+  const failure = f.check('failed', false, 'v1');
+  f.edit('edit');
+  const pass = f.check('ok', true, 'v2');
+  const trial = await f.select(failure.id, pass.id);
+  const proof = f.check('verified', true, 'v2', {}, 'next');
+  const verify = (sessionId: string) => {
+    const receipt = f.check('verified', true, 'v2', {}, sessionId);
+    return f.trials.verify(owner, project, sessionId, sessionId + '-run', trial.id, receipt.id);
+  };
+  return { ...f, trial, proof, verify };
+}
+
+test('a withdrawn validation disappears from delivery and fresh proof binds only a new review draft', async t => {
+  const f = await repairWithProof(t);
+  const checked = await f.trials.verify(owner, project, 'next', 'next-run', f.trial.id, f.proof.id);
+  const draft = await f.files.entry(owner, project, checked.candidateId!);
+  const payload = f.db.get<{id: string; text: string}>('tool-payload', f.proof.id, owner)!;
+  assert.equal(searchProjectMemoryTrials(f.db, owner, project, 'Score counter')[0].status, 'validated');
+  f.db.remove('tool-payload', f.proof.id, owner);
+  const [lost] = listProjectMemoryTrials(f.db, owner, project).items;
+  assert.equal(lost.status, 'trial');
+  assert.equal(lost.validationUnavailable, true);
+  assert.equal(lost.validation, undefined);
+  assert.equal(lost.previousValidationRef, f.proof.id);
+  assert.deepEqual(searchProjectMemoryTrials(f.db, owner, project, undefined, f.trial.id), []);
+  assert.doesNotMatch(await f.files.index(owner, project, 'Score counter'), /Score counter/);
+  const blocked = () => assert.rejects(f.files.review(owner, project, draft.id, draft.revision, 'approved'),
+    { code: 'MEMORY_TRIAL_EVIDENCE_UNAVAILABLE' });
+  await blocked();
+  const fresh = await f.verify('third');
+  assert.notEqual(fresh.candidateId, draft.id);
+  assert.equal(fresh.publication, 'needs_review');
+  assert.notEqual(fresh.validation?.ref, f.proof.id);
+  const replacement = await f.files.entry(owner, project, fresh.candidateId!);
+  assert.equal(replacement.status, 'candidate');
+  assert.ok(replacement.text.includes(fresh.validation!.ref));
+  assert.ok(!replacement.text.includes(f.proof.id));
+  assert.equal((await f.files.entry(owner, project, draft.id)).text, draft.text);
+  f.db.put('tool-payload', owner, payload);
+  await blocked();
+  assert.equal((await f.verify('fourth')).candidateId, fresh.candidateId);
+  await f.files.review(owner, project, replacement.id, replacement.revision, 'approved');
+  const recalled = await f.files.recall(owner, project, 'Score counter');
+  assert.ok(Array.isArray(recalled));
+  assert.deepEqual(recalled.map(n => n.id), [replacement.id]);
+});
+
+test('a replacement proof never revives an approved note or attributes its past deliveries to a new draft', async t => {
+  const f = await repairWithProof(t);
+  const checked = await f.trials.verify(owner, project, 'next', 'next-run', f.trial.id, f.proof.id);
+  const draft = await f.files.entry(owner, project, checked.candidateId!);
+  const original = await f.files.review(owner, project, draft.id, draft.revision, 'approved');
+  f.intake.recordRecall(owner, project, 'later-run', [original.id], 'read', 'delivered');
+  f.db.put('tool-payload', owner, {id: f.proof.id, text: '{}'});
+  assert.equal((await f.files.entry(owner, project, draft.id)).effective, null);
+  const fresh = await f.verify('third');
+  const archived = await f.files.entry(owner, project, draft.id);
+  assert.equal(archived.revision, original.revision);
+  assert.equal(archived.text, original.text);
+  assert.equal(archived.status, 'approved');
+  assert.equal(archived.effective, null);
+  assert.deepEqual(await f.files.recall(owner, project, undefined, draft.id), []);
+  const replacement = await f.files.entry(owner, project, fresh.candidateId!);
+  assert.equal(replacement.status, 'candidate');
+  const counter = f.check('counter', false, 'v3', {}, 'later');
+  assert.equal(f.trials.observeRecalled(owner, project, 'later', 'later-run', counter.id), 0);
+  await f.files.review(owner, project, replacement.id, replacement.revision, 'approved');
+  const recalled = await f.files.recall(owner, project, 'Score counter');
+  assert.ok(Array.isArray(recalled));
+  assert.deepEqual(recalled.map(n => n.id), [replacement.id]);
+});
+
+test('a delayed publisher cannot reconnect an old draft after pause, resume and revalidation', async t => {
+  const f = await repairWithProof(t);
+  let staleId = '';
+  const delayed = new ProjectMemoryTrials(f.db, {
+    createIntakeDraft: async (...args) => {
+      staleId = await f.files.createIntakeDraft(...args);
+      pauseProjectMemoryTrial(f.db, owner, project, f.trial.id);
+      resumeProjectMemoryTrial(f.db, owner, project, f.trial.id);
+      await f.verify('third');
+      return staleId;
+    },
+    entry: f.files.entry.bind(f.files),
+    review: f.files.review.bind(f.files),
+  });
+  const fresh = await delayed.verify(owner, project, 'next', 'next-run', f.trial.id, f.proof.id);
+  assert.notEqual(fresh.candidateId, staleId);
+  const stale = await f.files.entry(owner, project, staleId);
+  await assert.rejects(f.files.review(owner, project, stale.id, stale.revision, 'approved'),
+    { code: 'MEMORY_TRIAL_EVIDENCE_UNAVAILABLE' });
+  assert.equal(fresh.validation?.sessionId, 'third');
+  const current = await f.files.entry(owner, project, fresh.candidateId!);
+  assert.ok(current.text.includes(fresh.validation!.ref));
 });
 
 test('trial previews remain bounded while a tool query can page through every matching trial', async t => {

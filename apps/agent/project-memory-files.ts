@@ -1605,6 +1605,17 @@ export class ProjectMemoryFiles {
     return output;
   }
 
+  // Pausing removes a declaration from automatic replacement matching. A
+  // different rule may have become authoritative while it was out of sight.
+  private checkDeclarationResume(previous: FileRegistry, next = previous) {
+    if (previous.approvalOrigin !== 'user-declaration' || previous.provisional?.state !== 'paused' ||
+        !singleMemoryRuleValue(next)) return;
+    const key = memoryRuleKey(next.title);
+    if (this.effectiveRegs(previous.owner, previous.projectId).some(other =>
+      other.id !== previous.id && memoryRuleKey(other.title) === key && singleMemoryRuleValue(other)))
+      throw fail(409, '同一项规则已有生效版本，请先核对并停用该版本再恢复旧规则', 'MEMORY_REPLACEMENT_CHOICE');
+  }
+
   async setProvisionalActive(owner: string, projectId: string, id: string, revision: number, active: boolean) {
     return this.serialized(async () => {
       const reg = await this.requireDecision(owner, projectId, id, revision);
@@ -1618,9 +1629,11 @@ export class ProjectMemoryFiles {
         if (this.verifiedReviewEvidence(reg) === undefined)
           throw fail(409, '原始证据已变化，无法恢复该经验', 'MEMORY_SOURCE_UNAVAILABLE');
       }
-      return this.transaction(() => {
+      await this.access(owner, projectId);
+      const view = this.transaction(() => {
         const current = this.requireReg(id, owner, projectId);
         if (current.revision !== revision || !current.provisional) this.revisionConflict();
+        if (active && ownDeclaration) this.checkDeclarationResume(current);
         current.provisional.state = active ? 'active' : 'paused';
         if (active) current.evidenceValid = true;
         current.revision++;
@@ -1628,6 +1641,8 @@ export class ProjectMemoryFiles {
         this.recordHistory(current, active ? 'provisional-resumed' : 'provisional-paused');
         return this.toView(current, []);
       });
+      if (ownDeclaration) await this.rebuildReadmeIfNeeded(owner, projectId);
+      return view;
     });
   }
 
@@ -1856,7 +1871,10 @@ export class ProjectMemoryFiles {
           this.revisionConflict();
       }
       this.replacementTargets(write, next.owner);
-      if (action === 'approved') assertTrialDraftApprovable(this.store, next.owner, next.projectId, next.id);
+      if (action === 'approved') {
+        this.checkDeclarationResume(previous, next);
+        assertTrialDraftApprovable(this.store, next.owner, next.projectId, next.id);
+      }
       const creating = action === 'intake-created' || action === 'legacy-imported';
       if (creating ? current !== undefined :
         (!current || current.projectId !== previous.projectId || current.revision !== previous.revision ||
