@@ -8,7 +8,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
-import { gatewayAgentModel } from '../apps/agent/provider.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
+import { gatewayAgentModel, goalReviewRequest } from '../apps/agent/provider.ts';
+import { buildGoalReviewPrompt } from '../apps/agent/goal-supervisor-protocol.ts';
+import type { TraceEvent } from '../packages/shared/trace.ts';
 import { goalEnvironment } from '../apps/agent/goal-observer.ts';
 import {
   agentModelRouting,
@@ -247,8 +250,9 @@ test('account-scoped model choice CAS rejects stale or arbitrary routes before b
 test(
   'actual Main and private Pi workers use their selected roles without sharing role memory or merging private output',
   { timeout: 40000 },
-  async () => {
+  async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'lm-smart-private-pi-'));
+    await useProjectFiles(t, root);
     const requests: { role: string; model: string }[] = [],
       errors: string[] = [];
     const counts = new Map<string, number>();
@@ -461,7 +465,7 @@ test(
       assert.equal(current.status, 'completed', current.error);
       const tasks = local.collaboration.tasks(owner, session.id);
       assert.equal(tasks.length, 3);
-      assert(tasks.every((t) => t.status === 'reported'));
+      for (const task of tasks) assert.equal(task.status, 'reported', task.summary);
       assert(requests.some((r) => r.role === 'auditor' && r.model === DEFAULT_VISION_MODEL));
       for (const role of ['framework', 'assets']) {
         const task = tasks.find((t) => t.role.id === role)!;
@@ -491,10 +495,13 @@ test(
 );
 
 test(
-  'the independent Goal watchdog uses the selected review model while Main keeps its own model',
+  process.platform === 'darwin'
+    ? 'the independent Goal watchdog uses the selected review model while Main keeps its own model'
+    : 'Goal blocks unsandboxed review and its archived prompt routes independently of Main at the test gateway',
   { timeout: 30000 },
-  async () => {
+  async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'lm-smart-watchdog-'));
+    await useProjectFiles(t, root);
     const errors: string[] = [];
     let api: Awaited<ReturnType<typeof createApi>>,
       local: Awaited<ReturnType<typeof createLocalAgent>>,
@@ -634,9 +641,49 @@ test(
         prompt: '准备可核验的说明文档；当前测试仅核对模型路由，仍保留实际交付验收。',
       });
       const deadline = Date.now() + 15000;
-      while (!reviewed && !errors.length && Date.now() < deadline) await delay(25);
+      const lastReview = () => local.workflows.goal(owner, session.id)?.supervision?.lastReview;
+      while (!lastReview() && !errors.length && Date.now() < deadline) await delay(25);
       assert.deepEqual(errors, []);
-      assert(reviewed, 'the native independent supervisor must call its separate role');
+      const attempt = lastReview();
+      assert(attempt, 'Goal did not finish a review attempt');
+      if (process.platform === 'darwin') {
+        assert.equal(attempt.outcome, 'completed', attempt.summary);
+      } else {
+        assert.equal(attempt.outcome, 'failed');
+        assert.match(attempt.summary, /隔离执行尚未开放/);
+        assert.equal(reviewed, false);
+        const failure = local.store.list<TraceEvent>('trace-event', owner)
+          .find(e => e.spanId === attempt.id && e.kind === 'goal.review.failed');
+        assert(failure?.payloadRef);
+        const detail = local.traces.payloadValue(owner, failure.traceId, failure.payloadRef) as {
+          audit: { invokeStatus: string };
+        };
+        assert.equal(detail.audit.invokeStatus, 'not_started');
+        assert.equal(local.store.get('goal-review-submission', attempt.id, owner), undefined);
+
+        // Exercise the same request builder against the local fixture only.
+        // Never feed the response back to Goal as a verified review.
+        const archive = local.store.get<{ text: string }>('goal-review-input', attempt.id, owner);
+        assert(archive);
+        const bootstrap = await api.app.inject({ method: 'GET', url: '/api/bootstrap', headers });
+        assert.equal(bootstrap.statusCode, 200);
+        const review = goalReviewRequest(
+          api.app.listeningOrigin,
+          bootstrap.json<CloudBootstrap>(),
+          buildGoalReviewPrompt(JSON.parse(archive.text)),
+          2048,
+        );
+        const response = await api.app.inject({
+          method: 'POST',
+          url: '/api/v1/chat/completions',
+          headers: { ...headers, ...review.headers },
+          payload: review.payload,
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        assert.equal(lastReview()?.outcome, 'failed');
+      }
+      assert.deepEqual(errors, []);
+      assert(reviewed, 'the gateway must route review separately from Main');
       assert(mainRequests >= 2);
       const uses = api.store.list<any>('usage', 'system').filter((u) => u.userId === owner);
       assert(uses.some((u) => u.agentModelRole === 'review' && u.model === DEFAULT_VISION_MODEL));

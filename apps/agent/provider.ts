@@ -77,6 +77,34 @@ export function gatewayAgentModel(
   const model = gatewayModel(apiUrl, cfg.contextWindowTokens, cfg.maxOutputTokens, cfg.modelId, cfg.revision || 0);
   return { ...model, headers: { ...model.headers, ...agentModelRoleHeaders(backend, role) } };
 }
+
+export function goalReviewRequest(
+  apiUrl: string,
+  backend: Pick<CloudBootstrap, 'model' | 'agentModelRouting'>,
+  prompt: string,
+  maxOutputTokens: number,
+) {
+  const config = modelForAgentRole(backend, 'review');
+  const model = gatewayAgentModel(apiUrl, backend, 'review');
+  const payload = finalModelRequestPayload(
+    {
+      model: 'doubao',
+      stream: false,
+      max_tokens: Math.min(2048, maxOutputTokens),
+      reasoning_effort: 'none',
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content: prompt }],
+    },
+    model,
+  );
+  const headers = {
+    'x-lightmao-expected-model': encodeURIComponent(config.modelId),
+    'x-lightmao-expected-model-revision': String(config.revision || 0),
+    ...agentModelRoleHeaders(backend, 'review'),
+  };
+  return { model, payload, headers };
+}
+
 /** This server-owned role cannot select an arbitrary physical model. The main
  * Agent keeps its own provider identity and reasoning replay unchanged. */
 export function gatewayRecompositionModel(

@@ -161,7 +161,7 @@ import { goalDigest } from './long-horizon.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
-import { demoStream, arkStream, gatewayAgentModel } from './provider.ts';
+import { demoStream, arkStream, gatewayAgentModel, goalReviewRequest } from './provider.ts';
 import {
   agentModelRoleHeaders,
   modelForAgentRole,
@@ -9134,17 +9134,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
                 ...(snapshot.candidate ? { candidateId: snapshot.candidate.id } : {}),
               });
-            const reviewModel = gatewayAgentModel(options.apiUrl, backend, 'review');
-            const reviewPayload = finalModelRequestPayload(
-              {
-                model: 'doubao',
-                stream: false,
-                max_tokens: Math.min(2048, started!.maxOutputTokens),
-                reasoning_effort: 'none',
-                response_format: { type: 'json_object' },
-                messages: [{ role: 'user', content: prompt }],
-              },
-              reviewModel,
+            const review = goalReviewRequest(
+              options.apiUrl,
+              backend,
+              prompt,
+              started!.maxOutputTokens,
             );
             traces.append(owner, intent.sourceRunId, {
               kind: 'context.budget',
@@ -9152,7 +9146,7 @@ export async function createLocalAgent(options: AgentOptions) {
               spanId: intent.id,
               parentSpanId: intent.sourceRunId,
               status: 'estimated',
-              payload: finalModelRequestBudget(reviewPayload, reviewModel),
+              payload: finalModelRequestBudget(review.payload, review.model),
             });
             store.put('goal-review-submission', owner, {
               id: intent.id,
@@ -9178,11 +9172,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 'content-type': 'application/json',
                 'x-lightmao-trace-id': intent.sourceRunId,
                 'x-lightmao-span-id': intent.id,
-                'x-lightmao-expected-model': encodeURIComponent(reviewConfig.modelId),
-                'x-lightmao-expected-model-revision': String(reviewConfig.revision || 0),
-                ...agentModelRoleHeaders(backend, 'review'),
+                ...review.headers,
               },
-              body: JSON.stringify(reviewPayload),
+              body: JSON.stringify(review.payload),
               signal: requestSignal,
               redirect: 'error',
             });
