@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available in the current tool inventory. Isolated Playwright
 // validates only our own fixture service; it does not open a user's Chrome profile.
-const root = await mkdtemp(join(tmpdir(), 'lm-upgrade-ui-final-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || '.lightmao/verification/upgrade-ui-final',
-);
+const root = await newVerificationRun('qa-agent-upgrade-ui');
+const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 await mkdir(artifacts, { recursive: true, mode: 0o700 });
 const env = {
   ...process.env,
@@ -82,6 +80,7 @@ try {
   assert.ok((await page.locator('body').innerText()).length > 100);
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   record('page identity, meaningful content and no framework overlay');
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const permissions = page.getByLabel('Agent 权限模式', { exact: true });
   assert.equal(await permissions.inputValue(), 'full');
@@ -89,13 +88,14 @@ try {
   await page.getByText('Agent 权限已保存', { exact: true }).waitFor();
   await page.reload();
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   assert.equal(await permissions.inputValue(), 'custom');
   await permissions.selectOption('full');
   await page.getByText('Agent 权限已保存', { exact: true }).waitFor();
   await page.screenshot({ path: join(artifacts, 'permissions-full.png'), animations: 'disabled' });
   record('fresh launch defaults to full; custom persists after reload; full can be restored');
-  await page.getByRole('button', { name: /新建会话/ }).click();
+  await page.locator('button.new-chat').click();
   assert.equal(await page.getByRole('combobox', { name: '工作模式', exact: true }).count(), 0);
   const prompt = '进行 Sub-Agent 界面协作验证，创建一个说明文件，由主 Agent 核对并合并。';
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill(prompt);

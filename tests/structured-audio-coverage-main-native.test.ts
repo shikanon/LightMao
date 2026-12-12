@@ -35,7 +35,7 @@ function jsonLine(value: string) {
 // Ordinary source and built Main/API/Pi/SSE, real supplied recording and its
 // native PCM timeline. Main decisions are explicit free protocol fixtures.
 // No semantic model, media generation or evaluated case is created or resumed.
-for (const runtime of ['source', 'built']) {
+for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['source', 'built'] : ['source']) {
   test(`ordinary ${runtime} Main schedules audio coverage and rejects status-page phase completion`,
     { skip: process.platform !== 'darwin', timeout: 120000 }, async () => {
       const createApi: typeof sourceApi = runtime === 'built'

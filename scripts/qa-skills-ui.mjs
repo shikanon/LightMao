@@ -11,6 +11,7 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Both modes use isolated profiles; native mode
 // owns the real Electron utilityProcess Agent. Only the OS picker result is mocked.
 const native = process.argv.includes('--electron'),
@@ -18,9 +19,7 @@ const native = process.argv.includes('--electron'),
 const root = await mkdtemp(join(tmpdir(), 'lightmao-skills-ui-')),
   dataDir = join(root, 'runtime'),
   folder = join(root, 'game-review');
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lightmao-skills-artifacts-${Date.now()}`),
-);
+const artifacts = await qaArtifactDirectory('qa-skills-ui');
 await mkdir(artifacts, { recursive: true });
 await mkdir(folder);
 const source = `---\nname: game-review\ndescription: Review game files using the bundled checklist.\n---\n# SKILL_UI_CANARY\n先读取 references/checklist.md，再检查项目，区分静态检查与引擎执行。\n`;
@@ -71,13 +70,11 @@ const configDialog = () => page.getByRole('dialog', { name: /^配置 · / });
 async function assertEnabledFirst() {
   const states = await page.locator('.capability-card-status').allTextContents();
   assert(states.includes('已启用') && states.some((state) => state !== '已启用'));
-  assert.deepEqual(
-    states.map((state) => state === '已启用'),
-    [
-      ...states.filter((state) => state === '已启用').map(() => true),
-      ...states.filter((state) => state !== '已启用').map(() => false),
-    ],
-  );
+  for (const grid of await page.locator('.capability-grid').all()) {
+    const rows = await grid.locator('.capability-card-status').allTextContents();
+    const firstInactive = rows.findIndex((state) => state !== '已启用');
+    if (firstInactive >= 0) assert(!rows.slice(firstInactive).includes('已启用'));
+  }
 }
 async function until(check, message) {
   for (let i = 0; i < 200; i++) {
@@ -210,27 +207,28 @@ try {
   }
   await projectDialog.getByLabel('项目名称', { exact: true }).fill('专家团界面验证');
   await projectDialog.getByRole('button', { name: '创建并开始', exact: true }).click();
-  const teamChooser = page.getByRole('combobox', { name: '专家团', exact: true });
-  await teamChooser.waitFor();
-  assert.equal(await teamChooser.inputValue(), 'project');
-  assert((await teamChooser.locator('option:checked').innerText()).includes(threeTeam));
-  assert.deepEqual(
-    await teamChooser.locator('option').allTextContents(),
-    [`跟随项目 · ${threeTeam}`, '不使用专家团', threeTeam],
-  );
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
+  await contextPicker.waitFor();
+  assert.equal(await page.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
   await contextPicker.click();
   await page.getByRole('dialog').getByText('关卡设计', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '完成选择', exact: true }).click();
-  await teamChooser.selectOption('none');
+  await page.keyboard.press('Escape');
+  const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
+  const projectCapabilities = page.getByRole('dialog', { name: '专家团界面验证 · 项目配置' });
+  async function setProjectTeam(value) {
+    await openProjectSettings();
+    await projectCapabilities.getByLabel(/默认专家团/).selectOption(value);
+    await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
+    await projectCapabilities.waitFor({ state: 'hidden' });
+  }
+  await setProjectTeam('');
   await contextPicker.click();
   assert.equal(await page.getByRole('dialog').getByText('关卡设计', { exact: true }).count(), 0);
-  await page.getByRole('button', { name: '完成选择', exact: true }).click();
+  await page.keyboard.press('Escape');
   record('General projects have no default team, while each game engine maps to its own team');
-  await teamChooser.selectOption('project');
-  const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
+  await setProjectTeam('game-threejs-3d');
   const starDewRow = sidebar.getByRole('button', { name: '星露秘境', exact: true });
-  const starDewConfigure = sidebar.getByRole('button', { name: '配置项目：星露秘境', exact: true });
+  const starDewMore = sidebar.getByRole('button', { name: '项目操作：星露秘境', exact: true });
   const starDewMenu = page.getByRole('menu', { name: '星露秘境的项目操作' });
   const starDew = page.getByRole('dialog', { name: '星露秘境 · 项目配置' });
   await page.locator('.toast').waitFor({ state: 'hidden' });
@@ -257,28 +255,33 @@ try {
   assert.equal(await starDew.getByLabel('项目简介', { exact: true }).inputValue(), '切换标签时保留尚未保存的修改');
   await page.keyboard.press('Escape');
   assert(await starDewRow.evaluate((el) => el === document.activeElement));
-  await starDewConfigure.click();
+  await starDewMore.click();
+  await starDewMenu.getByRole('menuitem', { name: '配置' }).click();
   await starDew.getByLabel('项目名称', { exact: true }).waitFor();
   assert.notEqual(await starDew.getByLabel('项目简介', { exact: true }).inputValue(), '切换标签时保留尚未保存的修改');
-  await starDew.getByRole('button', { name: '取消', exact: true }).click();
+  await starDew.getByRole('button', { name: '关闭对话框', exact: true }).click();
   if (!native) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole('button', { name: '展开导航', exact: true }).click();
-    await starDewConfigure.click();
+    await starDewMore.click();
+    await starDewMenu.getByRole('menuitem', { name: '配置' }).click();
     await starDew.getByLabel('项目名称', { exact: true }).waitFor();
     await shot('star-dew-project-settings-mobile');
-    await starDew.getByRole('button', { name: '取消', exact: true }).click();
+    await starDew.getByRole('button', { name: '关闭对话框', exact: true }).click();
     await page.getByRole('button', { name: '收起导航', exact: true }).click();
     await page.setViewportSize({ width: 1280, height: 900 });
   }
-  record('Sidebar opens the named project in place by right-click, keyboard or the visible Configure button');
-  const projectControl = page.locator('.conversation-header').getByRole('button', { name: '项目配置', exact: true });
-  await projectControl.click();
-  const projectCapabilities = page.getByRole('dialog', { name: '专家团界面验证 · 项目配置' });
+  record('Sidebar opens the named project in place by right-click, keyboard or the project menu');
+  async function openProjectSettings() {
+    await sidebar.getByRole('button', { name: '项目操作：专家团界面验证', exact: true }).click();
+    await page.getByRole('menuitem', { name: '配置', exact: true }).click();
+  }
+  await openProjectSettings();
+  assert.equal(await projectCapabilities.getByLabel(/默认专家团/).inputValue(), 'game-threejs-3d');
   await projectCapabilities.getByLabel('项目简介', { exact: true }).fill('项目配置保存验证');
   await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
   await projectCapabilities.waitFor({ state: 'hidden' });
-  await projectControl.click();
+  await openProjectSettings();
   assert.equal(await projectCapabilities.getByLabel('项目简介', { exact: true }).inputValue(), '项目配置保存验证');
   const projectCapabilityTab = projectCapabilities.getByRole('tab', { name: '技能与工具', exact: true });
   await projectCapabilityTab.click();
@@ -296,20 +299,20 @@ try {
     await shot('project-capabilities-mobile');
     await page.setViewportSize({ width: 1280, height: 900 });
   }
-  await projectCapabilities.getByRole('button', { name: '完成', exact: true }).click();
+  await projectCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await contextPicker.click();
   assert.equal(await page.getByRole('dialog').getByText('关卡设计', { exact: true }).count(), 0);
-  await page.getByRole('button', { name: '完成选择', exact: true }).click();
-  await projectControl.click();
+  await page.keyboard.press('Escape');
+  await openProjectSettings();
   await projectCapabilityTab.click();
   await restoreLevelSkill.click();
   await pauseLevelSkill.waitFor();
-  await projectCapabilities.getByRole('button', { name: '完成', exact: true }).click();
+  await projectCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await contextPicker.click();
   await page.getByRole('dialog').getByText('关卡设计', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '完成选择', exact: true }).click();
-  await teamChooser.selectOption('none');
-  await page.getByRole('button', { name: '管理当前项目', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await setProjectTeam('');
+  await page.getByRole('button', { name: '管理项目', exact: true }).click();
   await page.getByRole('button', { name: '项目配置：星露秘境', exact: true }).click();
   const sampleCapabilities = page.getByRole('dialog', { name: '星露秘境 · 项目配置' });
   await sampleCapabilities.getByRole('tab', { name: '技能与工具', exact: true }).click();
@@ -318,7 +321,7 @@ try {
   await shot('star-dew-project-capabilities');
   await sampleCapabilities.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
   await sampleCapabilities.getByText('暂无 MCP 连接', { exact: true }).waitFor();
-  await sampleCapabilities.getByRole('button', { name: '完成', exact: true }).click();
+  await sampleCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   record('Project and Workbench open capability settings; pauses update skill choices and leave other projects alone');
   await navigate('工具');
   await page.getByRole('tab', { name: '插件', exact: true }).click();
@@ -416,7 +419,7 @@ try {
     const otherRoster = page.getByRole('article', { name, exact: true })
       .locator('details.expert-team-members').filter({ hasText: '管理团内 MCP' });
     await otherRoster.locator(':scope > summary').click();
-    await otherRoster.getByText(/尚无团内连接/).waitFor();
+    await otherRoster.getByText('暂无 MCP 连接', { exact: true }).waitFor();
   }
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('expert-team-roster');
@@ -640,12 +643,12 @@ try {
   record(
     'Package replacement retains its ID; SKILL.md editing creates a new version and preserves companion resources',
   );
-  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await page.locator('button.new-chat').click();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
   await page.getByRole('button', { name: '添加技能或资料', exact: true }).click();
   modal = page.getByRole('dialog');
   await modal.getByRole('checkbox', { name: /项目检查手册/ }).check();
-  await modal.getByRole('button', { name: '完成选择', exact: true }).click();
+  await page.keyboard.press('Escape');
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('按所选手册检查项目结构');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
   await until(
@@ -656,7 +659,10 @@ try {
     'Selected skill run did not finish',
   );
   const run = db.list('run', owner).find((run) => run.prompt === '按所选手册检查项目结构');
-  assert.equal(run.toolErrorCount, 0);
+  const failedTools = db.list('tool-detail', owner)
+    .filter((item) => item.runId === run.id && item.isError)
+    .map((item) => [item.name, item.summary.slice(0, 160)]);
+  assert.equal(run.toolErrorCount, 0, JSON.stringify(failedTools));
   const detail = db
     .list('tool-detail', owner)
     .find((detail) => detail.runId === run.id && detail.name === 'read_skill_resource');

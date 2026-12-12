@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile, mkdtemp } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -141,7 +142,7 @@ for (const path of values.case!) {
     assert(ref.equals(await original(e.original.path))); assert.equal(sha(ref), e.original.sha256);
     const sealed = wave(await original(join(referenceFolder, 'audio-container-v2/audio.wav')));
     const nativeFrames = JSON.parse((await original(join(referenceFolder, 'audio-container-v2/native-frames.json'))).toString());
-    const temp = await mkdtemp('/tmp/lm-playtest-audio-audit-');
+    const temp = await newVerificationRun('audit-main-playtest-audio');
     const decode = async (input: string, output: string, reference: boolean) => {
       const args = ['-v', 'error', ...(reference ? ['-copyts'] : []), '-i', input, '-map', '0:a:0', '-vn',
         ...(reference ? ['-af', 'asettb=1/sr,asetpts=N,aresample=24000:async=0,aformat=sample_fmts=s16:channel_layouts=mono']

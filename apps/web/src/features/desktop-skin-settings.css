@@ -281,8 +281,8 @@
   gap: 6px;
   padding: 7px 10px;
   border-bottom: 1px solid var(--page-border);
-  background: var(--sidebar);
-  color: var(--accent);
+  background: var(--window-frame);
+  color: var(--window-ink);
   font-size: 10px;
   font-weight: 650;
 }
@@ -312,7 +312,21 @@
   padding: 6px 8px;
   border: 1px solid var(--page-border);
   border-radius: 7px;
-  background: var(--page-surface);
+  background: var(--page-background);
+}
+
+.windows-caption + .app-shell .skin-sample {
+  grid-template-columns: 18% 1fr;
+  background: var(--window-frame);
+}
+.windows-caption + .app-shell .skin-sample-bar {
+  grid-column: 1 / -1;
+  border-bottom: 0;
+}
+.windows-caption + .app-shell .skin-sample-stage {
+  grid-column: 2;
+  border-top-left-radius: 5px;
+  justify-content: flex-end;
 }
 
 .skin-editor-footer {

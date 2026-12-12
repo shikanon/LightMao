@@ -9,13 +9,13 @@ import { chromium, _electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Use installed Playwright and isolated profiles.
 const native = process.argv.includes('--electron'),
   require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lm-session-ui-'));
-const artifacts =
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-session-ui-artifacts-${Date.now()}`);
+const artifacts = await qaArtifactDirectory('qa-sessions-ui');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -49,7 +49,7 @@ async function history() {
   if (await page.getByRole('button', { name: '展开导航', exact: true }).isVisible())
     await page.getByRole('button', { name: '展开导航', exact: true }).click();
   await page.getByRole('button', { name: '历史会话', exact: true }).click();
-  await page.getByRole('heading', { name: '会话历史', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '历史会话', exact: true }).waitFor();
 }
 async function send(sessionId, prompt) {
   const before = local.store.list('run').length;
@@ -123,10 +123,7 @@ try {
       new URL(response.url()).pathname === '/local/sessions' &&
       response.request().method() === 'POST',
   );
-  await page
-    .getByRole('button', { name: /^新建会话/ })
-    .first()
-    .click();
+  await page.locator('button.new-chat').click();
   const source = await (await created).json();
   await page.waitForFunction(
     ({ id, owner }) => sessionStorage.getItem(`lightmao.active.${owner}`) === id,
@@ -191,7 +188,7 @@ try {
   await page.getByText('会话名称已保存', { exact: true }).waitFor();
   await modal.getByRole('button', { name: /置顶会话/ }).click();
   await page.getByText('会话已置顶', { exact: true }).waitFor();
-  await modal.getByRole('button', { name: '关闭', exact: true }).click();
+  await modal.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await page
     .getByRole('button', { name: '管理会话移动系统 · 方案B（已编辑）', exact: true })
     .waitFor();
@@ -296,7 +293,7 @@ try {
     await page.waitForFunction(
       () => document.querySelector('.sidebar-holder').getBoundingClientRect().right <= 0,
     );
-    await page.getByRole('heading', { name: '会话历史', exact: true }).scrollIntoViewIfNeeded();
+    await page.getByRole('heading', { name: '历史会话', exact: true }).scrollIntoViewIfNeeded();
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
@@ -312,6 +309,7 @@ try {
     await page
       .getByRole('button', { name: '打开会话移动系统 · 方案B（已编辑）', exact: true })
       .click();
+    await page.getByRole('button', { name: '会话操作', exact: true }).click();
     await page.getByRole('button', { name: '分叉会话', exact: true }).click();
     await page.getByRole('dialog').getByLabel('分叉位置', { exact: true }).waitFor();
     assert.equal(

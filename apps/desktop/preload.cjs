@@ -3,6 +3,9 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    showWindowMenu: process.platform === 'win32'
+      ? (label, left, bottom) => ipcRenderer.invoke('lightmao:show-window-menu', label, left, bottom)
+      : undefined,
     onDesktopShortcut: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_, action) => {
@@ -15,7 +18,20 @@ contextBridge.exposeInMainWorld(
     probeBackend: (url) => ipcRenderer.invoke('lightmao:probe-backend', url),
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
+    openWebUrl: (url) => ipcRenderer.invoke('lightmao:open-web-url', url),
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
+    onFileMenuAction: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_, action) => {
+        if (action === 'settings' || action === 'logout') listener(action);
+      };
+      ipcRenderer.on('lightmao:file-menu-action', handler);
+      ipcRenderer.send('lightmao:workspace-menu-ready', true);
+      return () => {
+        ipcRenderer.removeListener('lightmao:file-menu-action', handler);
+        ipcRenderer.send('lightmao:workspace-menu-ready', false);
+      };
+    },
     appearance: () => ipcRenderer.invoke('lightmao:appearance'),
     setAppearance: (value) => ipcRenderer.invoke('lightmao:set-appearance', value),
     desktopPetStatus: () => ipcRenderer.invoke('lightmao:desktop-pet-status'),
@@ -34,6 +50,9 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.invoke('lightmao:select-skill-directory', request),
     selectGodot: (request) => ipcRenderer.invoke('lightmao:select-godot', request),
     revealProjectPath: (request) => ipcRenderer.invoke('lightmao:reveal-project-path', request),
+    previewMarkdown: process.platform === 'win32'
+      ? (request) => ipcRenderer.invoke('lightmao:preview-markdown', request)
+      : undefined,
     openProjectDocument: (request) => ipcRenderer.invoke('lightmao:open-project-document', request),
   }),
 );

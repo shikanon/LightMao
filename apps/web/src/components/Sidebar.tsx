@@ -1,11 +1,12 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, type ReactElement } from 'react';
 import {
-  House,
+  type LucideIcon,
   Archive,
   Plus,
   Settings,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Folder,
   FolderOpen,
   PanelLeftClose,
@@ -14,7 +15,7 @@ import {
   History,
   Pin,
   Shapes,
-  Search,
+  ListFilter,
   X,
   MoreHorizontal,
   SquarePen,
@@ -30,26 +31,42 @@ import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
 import './sidebar.css';
 
-const nav: { id: Page; label: string; icon: typeof House }[] = [
-  { id: 'workspace', label: '工作台', icon: House },
+const nav: { id: Page; label: string; icon: LucideIcon }[] = [
   { id: 'plugins', label: '工具', icon: Shapes },
   { id: 'assets', label: '资源', icon: Archive },
   { id: 'sessions', label: '历史会话', icon: History },
 ];
-export function Sidebar({ close }: { close: () => void }) {
+export function Sidebar({ close, search, settings }: {
+  close: () => void;
+  search?: ReactElement;
+  settings?: ReactElement;
+}) {
   const w = useWorkspace(),
     [modal, setModal] = useState(false),
     [collapsed, setCollapsed] = useState<string[]>([]),
     [collapsedMatches, setCollapsedMatches] = useState<string[]>([]),
     [accountOpen, setAccountOpen] = useState(false),
+    [filterOpen, setFilterOpen] = useState(false),
     [filter, setFilter] = useState(''),
     [configuredProjectId, setConfiguredProjectId] = useState<string>(),
     [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLButtonElement }>(),
     [managedSession, setManagedSession] = useState<SessionSummary>();
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null),
-    filterInput = useRef<HTMLInputElement>(null);
+    filterTrigger = useRef<HTMLButtonElement>(null);
   const toolsActive = isToolPage(w.page);
+  const nativeFileMenu = !!window.lightmaoDesktop?.onFileMenuAction;
+  const identity = (
+    <>
+      <span className="avatar" aria-hidden="true">
+        {w.cloud.user.name.slice(0, 1)}
+      </span>
+      <span className="sidebar-account-text">
+        <strong>{w.cloud.user.name}</strong>
+        <small>{w.cloud.demoAllowed ? '本地原型工作空间' : '个人工作空间'}</small>
+      </span>
+    </>
+  );
   const needle = filter.trim().toLowerCase();
   const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
   const menuProject = w.local.projects.find((project) => project.id === projectMenu?.id);
@@ -84,6 +101,7 @@ export function Sidebar({ close }: { close: () => void }) {
   }, [accountOpen]);
 
   const closeModal = useCallback(() => setModal(false), []);
+  const closeSession = useCallback(() => setManagedSession(undefined), []);
   const closeSettings = useCallback(() => setConfiguredProjectId(undefined), []);
   const dismissProjectMenu = useCallback((restoreFocus: boolean) => {
     if (restoreFocus) projectMenu?.trigger.focus({ preventScroll: true });
@@ -98,14 +116,22 @@ export function Sidebar({ close }: { close: () => void }) {
     setFilter(value);
     setCollapsedMatches([]);
   };
+  const closeFilter = () => {
+    updateFilter('');
+    setFilterOpen(false);
+    filterTrigger.current?.focus({ preventScroll: true });
+  };
   const navigate = (page: Page) => {
+    if (accountOpen) accountButton.current?.focus({ preventScroll: true });
     setAccountOpen(false);
     w.setPage(page);
     close();
   };
   const createSession = (projectId?: string) => {
     updateFilter('');
-    if (projectId) setCollapsed((old) => old.filter((id) => id !== projectId));
+    setFilterOpen(false);
+    const target = projectId ?? w.local.sessions.find((item) => item.id === w.activeSessionId)?.projectId;
+    if (target) setCollapsed((old) => old.filter((id) => id !== target));
     close();
     void w.newSession(projectId);
   };
@@ -121,6 +147,23 @@ export function Sidebar({ close }: { close: () => void }) {
     onNewSession: () => createSession(),
     disabled: w.creatingSession,
   });
+
+  if (settings) {
+    return (
+      <aside
+        className="sidebar settings-sidebar"
+        aria-label="设置侧边栏"
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing) close();
+        }}
+      >
+        {settings}
+        <button className="icon-button mobile-only" aria-label="收起导航" onClick={close}>
+          <PanelLeftClose size={18} />
+        </button>
+      </aside>
+    );
+  }
 
   return (
     <aside
@@ -143,19 +186,20 @@ export function Sidebar({ close }: { close: () => void }) {
     >
       <div className="sidebar-brand">
         <Logo small />
+        {search}
         <button className="icon-button mobile-only" aria-label="收起导航" onClick={close}>
           <PanelLeftClose size={18} />
         </button>
       </div>
       <button
-        className="new-chat"
-        aria-label="新建会话"
+        className="nav-item new-chat"
+        aria-label="新会话"
         aria-busy={w.creatingSession}
         disabled={w.creatingSession}
         onClick={() => createSession()}
       >
         {w.creatingSession ? <Spinner /> : <SquarePen size={17} strokeWidth={1.8} />}
-        <span>{w.creatingSession ? '正在新建…' : '新建会话'}</span>
+        <span>{w.creatingSession ? '正在新建…' : '新会话'}</span>
         <kbd aria-hidden="true">{desktopShortcutLabels().newSession}</kbd>
       </button>
       <nav aria-label="主导航">
@@ -183,51 +227,60 @@ export function Sidebar({ close }: { close: () => void }) {
           title="管理项目"
           onClick={() => navigate('projects')}
         >
-          项目与会话
+          项目管理
           <ChevronRight size={12} />
         </button>
         <button
+          ref={filterTrigger}
+          className="icon-button"
+          aria-label="筛选侧边栏"
+          title="筛选项目与会话"
+          aria-expanded={filterOpen}
+          aria-controls="sidebar-filter"
+          onClick={() => filterOpen ? closeFilter() : setFilterOpen(true)}
+        >
+          <ListFilter size={15} />
+        </button>
+        {w.page !== 'projects' && <button
           className="icon-button"
           aria-label="新建项目"
           title="新建项目"
           onClick={() => setModal(true)}
         >
           <Plus size={16} />
-        </button>
+        </button>}
       </div>
-      <div className="sidebar-filter">
-        <Search size={14} aria-hidden="true" />
+      <div id="sidebar-filter" className="sidebar-filter" hidden={!filterOpen}>
+        <ListFilter size={14} aria-hidden="true" />
+        {filterOpen && (
         <input
-          ref={filterInput}
+          autoFocus
           aria-label="筛选项目与会话"
-          placeholder="筛选项目与会话"
+          placeholder="筛选当前列表"
           value={filter}
           onChange={(event) => updateFilter(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' && filter && !event.nativeEvent.isComposing) {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
               event.stopPropagation();
-              updateFilter('');
+              closeFilter();
             }
           }}
         />
-        {filter && (
+        )}
           <button
             type="button"
             className="icon-button"
-            aria-label="清空侧边栏筛选"
-            onClick={() => {
-              updateFilter('');
-              filterInput.current?.focus();
-            }}
+            aria-label="清除并关闭筛选"
+            title="清除并关闭筛选 (Esc)"
+            onClick={closeFilter}
           >
             <X size={13} />
           </button>
-        )}
       </div>
       <div className="project-tree" role="region" aria-label="项目与会话">
         {!projects.length && (
           <p className="sidebar-empty" role="status">
-            {needle ? '未找到匹配的项目或会话' : '暂无项目，可点击上方「＋」新建。'}
+            {needle ? '未找到匹配项' : '暂无项目'}
           </p>
         )}
         {projects.map(({ project: p, sessions }) => {
@@ -236,7 +289,7 @@ export function Sidebar({ close }: { close: () => void }) {
           const canCreate = p.access !== 'revoked';
           const sessionListId = `sidebar-project-${p.id}`;
           return (
-            <div key={p.id} className="project-group">
+            <div key={p.id} className="project-group" data-current={p.id === w.session?.projectId || undefined}>
               <div
                 className="project-name-row"
                 data-menu-open={projectMenu?.id === p.id || undefined}
@@ -270,30 +323,17 @@ export function Sidebar({ close }: { close: () => void }) {
                   {p.access === 'read' && <em className="project-badge">只读</em>}
                   {!canCreate && <em className="project-badge warn">已断开</em>}
                 </button>
-                {canCreate && (
-                  <button
-                    type="button"
-                    className="project-quick-add icon-button"
-                    title={`在「${p.name}」新建会话`}
-                    aria-label={`在${p.name}新建会话`}
-                    disabled={w.creatingSession}
-                    onClick={() => createSession(p.id)}
-                  >
-                    <Plus size={15} />
-                  </button>
-                )}
                 <button
                   type="button"
-                  className="project-row-configure"
-                  title={`配置「${p.name}」`}
-                  aria-label={`配置项目：${p.name}`}
-                  aria-haspopup="dialog"
-                  onClick={(event) => {
-                    event.currentTarget.focus({ preventScroll: true });
-                    setConfiguredProjectId(p.id);
-                  }}
+                  className="project-row-more icon-button"
+                  data-empty={!sessions.length || undefined}
+                  title="项目配置与新建会话"
+                  aria-label={`项目操作：${p.name}`}
+                  aria-haspopup="menu"
+                  aria-expanded={projectMenu?.id === p.id}
+                  onClick={(event) => openProjectMenu(p.id, event.currentTarget)}
                 >
-                  配置
+                  <MoreHorizontal size={16} />
                 </button>
               </div>
               <div id={sessionListId} className="session-tree" hidden={isClosed}>
@@ -323,7 +363,8 @@ export function Sidebar({ close }: { close: () => void }) {
                           type="button"
                           className="session-row-more icon-button"
                           aria-label={`快速管理会话 ${s.title}`}
-                          title="重命名、置顶或归档"
+                          aria-haspopup="dialog"
+                          title="管理会话"
                           onClick={() => setManagedSession(s)}
                         >
                           <MoreHorizontal size={16} />
@@ -331,69 +372,79 @@ export function Sidebar({ close }: { close: () => void }) {
                       </div>
                     );
                   })}
-                {!isClosed && !sessions.length && canCreate && (
-                  <button
-                    className="add-session"
-                    disabled={w.creatingSession}
-                    onClick={() => createSession(p.id)}
-                  >
-                    <Plus size={13} />
-                    新会话
-                  </button>
-                )}
               </div>
             </div>
           );
         })}
       </div>
       <footer className="sidebar-bottom">
-        <div className="sidebar-utilities">
-          <button
-            className={`icon-button sidebar-settings ${w.page === 'settings' ? 'active' : ''}`}
-            aria-label="设置"
-            aria-current={w.page === 'settings' ? 'page' : undefined}
-            title="设置"
-            onClick={() => navigate('settings')}
-          >
-            <Settings size={17} strokeWidth={1.75} />
-          </button>
-        </div>
         <div className="account-wrap" ref={accountRoot}>
-          <button
-            ref={accountButton}
-            className="account"
-            aria-expanded={accountOpen}
-            aria-controls="sidebar-account-menu"
-            title={w.cloud.user.name}
-            onClick={() => setAccountOpen(!accountOpen)}
-          >
-            <span className="avatar" aria-hidden="true">
-              {w.cloud.user.name.slice(0, 1)}
-            </span>
-            <span className="sidebar-account-text">
-              <strong>{w.cloud.user.name}</strong>
-              <small>{w.cloud.demoAllowed ? '本地原型工作空间' : '个人工作空间'}</small>
-            </span>
-            <ChevronDown size={13} />
-          </button>
-          <div
-            id="sidebar-account-menu"
-            className="sidebar-popover account-menu"
-            hidden={!accountOpen}
-            role="group"
-            aria-label="账户操作"
-          >
-            {w.cloud.user.role === 'admin' && (
-              <button className="nav-item" onClick={() => navigate('admin')}>
-                <ShieldCheck size={16} />
-                管理后台
+          {nativeFileMenu ? (
+            <div className="account" title={w.cloud.user.name}>
+              {identity}
+              {w.cloud.user.role === 'admin' && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="管理后台"
+                  title="管理后台"
+                  aria-current={w.page === 'admin' ? 'page' : undefined}
+                  onClick={() => navigate('admin')}
+                >
+                  <ShieldCheck size={16} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                ref={accountButton}
+                className={`account${w.page === 'settings' || w.page === 'admin' ? ' active' : ''}`}
+                aria-label={`${w.cloud.user.name}，账户菜单`}
+                aria-expanded={accountOpen}
+                aria-controls="sidebar-account-menu"
+                title="账户菜单"
+                onClick={() => setAccountOpen((open) => !open)}
+              >
+                {identity}
+                <ChevronUp className="account-chevron" size={13} aria-hidden="true" />
               </button>
-            )}
-            <button className="nav-item" onClick={w.logout}>
-              <LogOut size={16} />
-              退出登录
-            </button>
-          </div>
+              <div
+                id="sidebar-account-menu"
+                className="sidebar-popover account-menu"
+                hidden={!accountOpen}
+                role="group"
+                aria-label="账户操作"
+              >
+                <button
+                  type="button"
+                  className={`nav-item${w.page === 'settings' ? ' active' : ''}`}
+                  aria-current={w.page === 'settings' ? 'page' : undefined}
+                  onClick={() => navigate('settings')}
+                >
+                  <Settings size={16} aria-hidden="true" />
+                  设置
+                </button>
+                {w.cloud.user.role === 'admin' && (
+                  <button
+                    type="button"
+                    className={`nav-item${w.page === 'admin' ? ' active' : ''}`}
+                    aria-current={w.page === 'admin' ? 'page' : undefined}
+                    onClick={() => navigate('admin')}
+                  >
+                    <ShieldCheck size={16} aria-hidden="true" />
+                    管理后台
+                  </button>
+                )}
+                <div className="account-menu-divider" role="separator" />
+                <button type="button" className="nav-item" onClick={w.logout}>
+                  <LogOut size={16} aria-hidden="true" />
+                  退出登录
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </footer>
       {projectMenu && menuProject && (
@@ -417,7 +468,7 @@ export function Sidebar({ close }: { close: () => void }) {
       {managedSession && (
         <ManageSessionDialog
           session={managedSession}
-          onClose={() => setManagedSession(undefined)}
+          onClose={closeSession}
         />
       )}
     </aside>

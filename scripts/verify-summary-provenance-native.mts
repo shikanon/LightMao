@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +14,7 @@ import { SessionService } from '../apps/agent/sessions.ts';
 import { modelDefaults, DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
 
 const [runtime = 'source'] = process.argv.slice(2); assert(['source', 'dist'].includes(runtime));
-const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await mkdtemp('/tmp/lm-summary-source-'));
+const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await newVerificationRun('summary-provenance'));
 const load = (file: string) => import(pathToFileURL(join(workspace,
   runtime === 'source' ? file.replace(/\.js$/, '.ts') : 'dist/' + file.replace(/^apps\//, ''))).href);
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');

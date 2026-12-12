@@ -10,9 +10,17 @@
   --page-subtle: var(--pulse-raised);
   --page-border: var(--pulse-edge);
   --page-on-accent: #041523;
+  --accent: #6ddcff;
+  --accent-hover: #a2eaff;
+  --accent-soft: #122f49;
+  --text: #e3f0fc;
+  --muted: #9aaec6;
+  --line: #1c3249;
 
   &
     :is(
+      .windows-caption,
+      .project-context-menu,
       .titlebar,
       .mobile-toolbar,
       .sidebar-holder,
@@ -27,12 +35,6 @@
       .backend-setup,
       .admin-topbar
     ) {
-    --accent: #6ddcff;
-    --accent-hover: #a2eaff;
-    --accent-soft: #122f49;
-    --text: #e3f0fc;
-    --muted: #9aaec6;
-    --line: #1c3249;
     --sidebar: #0b1423;
     --green: #60d6bc;
     color: var(--text);
@@ -53,17 +55,8 @@
     color: var(--text);
   }
 
-  &
-    :is(
-      .skin-settings .page-heading p,
-      .page-scroll:has(.skin-settings) .desktop-settings-nav button
-    ) {
+  & .skin-settings .page-heading p {
     color: var(--muted);
-  }
-
-  & .page-scroll:has(.skin-settings) .desktop-settings-nav button[aria-current] {
-    color: var(--accent);
-    border-color: var(--accent);
   }
 
   &
@@ -71,21 +64,9 @@
       .titlebar-right,
       .titlebar-brand,
       .titlebar-icon-btn,
-      .titlebar-command-trigger,
       .workbench .icon-button
     ) {
     color: var(--muted);
-  }
-
-  & .titlebar-command-trigger {
-    background: #101e2e;
-    border-color: var(--line);
-  }
-
-  & .titlebar-command-trigger kbd {
-    color: var(--muted);
-    background-color: #172a40;
-    border-color: var(--pulse-edge);
   }
 
   & .sidebar {
@@ -125,7 +106,7 @@
     background-color: #11283e;
   }
 
-  & .sidebar .sidebar-settings.active {
+  & .sidebar .account.active {
     color: var(--accent);
     background: #142d45;
     box-shadow: inset 0 0 0 1px #285273;
@@ -137,7 +118,7 @@
     box-shadow: inset 0 0 0 1px #315875;
   }
 
-  & :is(.sidebar .new-chat, .workbench .button.primary) {
+  & .workbench .button.primary {
     color: #041523;
     background: linear-gradient(110deg, #8ae1ff 0%, #4dc7fb 100%);
     border-color: #89dfff;
@@ -146,12 +127,12 @@
       0 0 20px #1aa8ff30;
   }
 
-  & :is(.sidebar .new-chat, .workbench .button.primary):hover:not(:disabled) {
+  & .workbench .button.primary:hover:not(:disabled) {
     color: #041523;
     background: #a2e8ff;
   }
 
-  & :is(.sidebar-filter, .sidebar-popover, .workspace-more-menu) {
+  & :is(.sidebar-filter, .sidebar-popover) {
     border-color: var(--line);
     background-color: var(--pulse-surface);
     color: var(--text);
@@ -231,10 +212,9 @@
 
   &
     :is(
-      .breadcrumb > span,
+      .breadcrumb-project,
       .breadcrumb > svg,
-      .preview-tabs > button:not(.icon-button),
-      .workspace-more-button
+      .preview-tabs > button:not(.icon-button)
     ) {
     color: var(--muted);
   }
@@ -243,25 +223,11 @@
     color: var(--text);
   }
 
-  &
-    :is(
-      .preview-tabs > button.active,
-      .workspace-more-button.active,
-      .preview-tabs .canvas-section-tab
-    ) {
+  & .preview-tabs > button.active {
     color: var(--accent);
   }
 
-  & :is(.preview-tabs .pinned-canvas-tab, .preview-tabs .artifact-tab.active) {
-    background: #132b40;
-    border-color: var(--pulse-edge);
-  }
-
-  & .preview-tabs .artifact-tab.active {
-    box-shadow: inset 0 -2px var(--accent);
-  }
-
-  & :is(.preview-tabs > button.active, .workspace-more-button.active)::after {
+  & .preview-tabs > button.active::after {
     background: var(--accent);
     box-shadow: 0 0 10px var(--pulse-beam);
   }
@@ -347,9 +313,7 @@
 
   &
     :is(
-      .welcome > p,
       .composer-caption,
-      .suggestions > button > svg:last-child,
       .document-link small,
       .numbered-ideas p,
       .preview-empty p
@@ -407,7 +371,7 @@
     color: var(--text);
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     color: var(--muted);
     background: #0c192a;
     border-color: var(--pulse-edge);

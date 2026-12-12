@@ -48,6 +48,7 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      showWindowMenu?: (label: string, left: number, bottom: number) => Promise<void>;
       onDesktopShortcut?: (
         listener: (action: 'focus-composer' | 'new-session') => void,
       ) => () => void;
@@ -66,7 +67,9 @@ declare global {
         replaceId?: string;
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
+      openWebUrl?: (url: string) => Promise<void>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
+      onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;
       appearance?: () => Promise<DesktopAppearance>;
       setAppearance?: (value: DesktopAppearance) => Promise<DesktopAppearance>;
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
@@ -87,6 +90,11 @@ declare global {
         projectId: string;
         path?: string;
       }) => Promise<Result<null>>;
+      previewMarkdown?: (input: {
+        token: string;
+        projectId: string;
+        path: string;
+      }) => Promise<Result<string>>;
       openProjectDocument: (input: {
         token: string;
         projectId: string;
@@ -96,6 +104,7 @@ declare global {
   }
 }
 export const hasDesktopActions = () => window.lightmaoDesktop?.version === 1;
+export const isWindowsDesktop = () => typeof window.lightmaoDesktop?.showWindowMenu === 'function';
 export const hasDesktopBackground = () =>
   typeof window.lightmaoDesktop?.runtimeStatus === 'function';
 export const desktopRuntimeStatus = () => window.lightmaoDesktop!.runtimeStatus!();
@@ -158,6 +167,9 @@ export function selectProjectDirectory(access: 'read' | 'write', projectId?: str
 }
 export function revealProjectPath(projectId: string, path?: string) {
   return invoke((token) => window.lightmaoDesktop!.revealProjectPath({ token, projectId, path }));
+}
+export function previewMarkdown(projectId: string, path: string) {
+  return invoke((token) => window.lightmaoDesktop!.previewMarkdown!({ token, projectId, path }));
 }
 export function openProjectDocument(projectId: string, path: string) {
   return invoke((token) => window.lightmaoDesktop!.openProjectDocument({ token, projectId, path }));

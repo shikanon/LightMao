@@ -64,6 +64,6 @@ export function useDesktopShortcuts(options: Target) {
 export function desktopShortcutLabels() {
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
   return window.lightmaoDesktop?.onDesktopShortcut
-    ? { focus: modifier + 'L', newSession: modifier + '⇧N' }
-    : { focus: modifier + '⇧L', newSession: modifier + 'Alt+N' };
+    ? { focus: modifier + 'L', newSession: modifier + '⇧N', upload: modifier + 'U' }
+    : { focus: modifier + '⇧L', newSession: modifier + 'Alt+N', upload: modifier + 'U' };
 }

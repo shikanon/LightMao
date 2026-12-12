@@ -66,7 +66,28 @@ export interface SharedLease {
   expiresAt: string;
   releasedAt?: string;
 }
+/**
+ * A sealed net file change for a sub-task. `after === null` means the file was
+ * deleted in the private branch. `before` is the base sha256 when present and
+ * doubles as the pre-image hash for the apply-time modify/delete check.
+ */
+export interface SubagentFileChange {
+  path: string;
+  before: string | null;
+  after: string | null;
+}
+/** Explicit delete receipt surfaced to the parent agent and trajectory UI. */
+export interface SubagentDeletedFile {
+  path: string;
+  /** Base sha256 used for the apply-time pre-image CAS. */
+  expectedBaseSha256: string;
+  /** Physical line count of the deleted base file; null when unreadable/binary. */
+  beforeLines: number | null;
+  beforeBytes?: number | null;
+}
 export interface SubAgentTask {
+  /** Git object ID and the overlaid file snapshot (baseSha256) are distinct. */
+  workspace?: { kind: 'git-worktree'; baseCommit: string } | { kind: 'cow-directory' };
   id: string;
   /** Stable private Agent identity. Attempts do not replace the delegated goal. */
   agentId?: string;
@@ -88,6 +109,7 @@ export interface SubAgentTask {
     sourceSha256: string;
     savedAt: string;
     projection: 'published' | 'needs_publish';
+    capacity?: {bytes:number; chars:number; maxBytes:number; maxViewChars:number; advisory:boolean};
   };
   /** Immutable host specification, separate from model-written semantic memory. */
   contextPackage?: { ref: string; sha256: string };
@@ -179,7 +201,9 @@ export interface SubAgentTask {
   summary: string;
   baseSha256?: string;
   branchSha256?: string;
-  changes: { path: string; before: string | null; after: string }[];
+  changes: SubagentFileChange[];
+  /** Explicit manifest of files deleted by the private branch (net effect). */
+  deletedFiles?: SubagentDeletedFile[];
   leases: { id: string; token: number }[];
   evidenceId?: string;
   monitorSourceId?: string;
@@ -199,7 +223,8 @@ export interface SharedCheckpoint {
     path: string;
     before: string | null;
     beforeSha256: string | null;
-    afterSha256: string;
+    /** Null when the applied change deletes the file. */
+    afterSha256: string | null;
   }[];
   createdAt: string;
   updatedAt: string;
@@ -231,6 +256,7 @@ export interface GroundTruthEvidence {
   deliveredAt?: string;
 }
 export interface CollaborationView {
+  worktreeStates?: Record<string, 'kept' | 'archived'>;
   plan?: CollaborationPlan;
   tasks: SubAgentTask[];
   leases: SharedLease[];

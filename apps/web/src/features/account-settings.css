@@ -7,12 +7,23 @@
   padding: 9px 11px;
   border-radius: 8px;
   background: var(--account-tint);
-  color: #5146ae;
+  color: var(--accent);
   font-size: 12px;
   font-weight: 550;
 }
-.billing-offer-group {
+.billing-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  column-gap: 28px;
+  row-gap: 18px;
   margin-top: 15px;
+}
+.billing-offer-group {
+  min-width: 0;
+}
+.billing-offer-group:only-child,
+.billing-offer-group:nth-child(3) {
+  grid-column: 1 / -1;
 }
 .billing-offer-group h4 {
   margin: 0 0 6px;
@@ -64,31 +75,31 @@
   min-width: 0;
   min-height: 36px;
   padding: 6px 9px;
-  border: 1px solid #dce0ea;
+  border: 1px solid var(--page-border);
   border-radius: 7px;
-  background: #fff;
-  color: #292d3b;
+  background: var(--page-surface);
+  color: var(--text);
   font: inherit;
   font-weight: 450;
 }
 .campaign-form .input:focus-visible {
-  outline: 2px solid #6458c9;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .campaign-form > button {
   justify-self: start;
 }
 .account-settings {
-  --account-ink: #2a2b37;
-  --account-copy: #626779;
-  --account-surface: #f8f8fc;
-  --account-tint: #efedfc;
-  --account-focus: #6458c9;
-  --account-chart-0: #eeedf3;
-  --account-chart-1: #ddd7fd;
-  --account-chart-2: #bdb1f5;
-  --account-chart-3: #9281e5;
-  --account-chart-4: #6650c9;
+  --account-ink: var(--text);
+  --account-copy: var(--muted);
+  --account-surface: var(--page-subtle);
+  --account-tint: var(--accent-soft);
+  --account-focus: var(--accent);
+  --account-chart-0: var(--page-subtle);
+  --account-chart-1: color-mix(in srgb, var(--accent) 22%, var(--page-surface));
+  --account-chart-2: color-mix(in srgb, var(--accent) 43%, var(--page-surface));
+  --account-chart-3: color-mix(in srgb, var(--accent) 67%, var(--page-surface));
+  --account-chart-4: var(--accent);
   min-width: 0;
   color: var(--account-ink);
 }
@@ -96,7 +107,6 @@
 .account-nav,
 .account-segments,
 .account-profile,
-.account-kicker,
 .account-card h3,
 .account-card-heading,
 .billing-method,
@@ -139,15 +149,15 @@
 }
 .account-nav button[aria-pressed='true'],
 .account-segments button[aria-pressed='true'] {
-  background: #fff;
+  background: var(--page-surface);
   border-color: var(--line);
-  color: #5146ae;
+  color: var(--accent);
   font-weight: 650;
 }
 .account-nav button:hover,
 .account-segments button:hover {
-  color: #5146ae;
-  background: #fff;
+  color: var(--accent);
+  background: var(--page-surface);
 }
 .account-content,
 .account-space {
@@ -161,7 +171,7 @@
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fff;
+  background: var(--page-surface);
   padding: 17px;
 }
 .account-profile {
@@ -178,16 +188,11 @@
 .account-profile > :last-child {
   margin-left: auto;
 }
-.account-quota {
-  text-align: right;
-}
-.account-quota span,
 .billing-balances span {
   display: block;
   font-size: 12px;
   color: var(--account-copy);
 }
-.account-quota strong,
 .billing-balances strong {
   display: block;
   margin-top: 3px;
@@ -199,8 +204,7 @@
   font-size: 14px;
   font-weight: 660;
 }
-.account-card h3 svg,
-.account-kicker svg {
+.account-card h3 svg {
   flex: none;
   color: var(--account-focus);
 }
@@ -222,25 +226,30 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
 }
-.account-kicker {
-  gap: 7px;
-  font-weight: 650;
-  font-size: 12px;
-  color: #544aa9;
-  margin-bottom: 9px;
+.account-space .account-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.account-space .account-card .text-button {
+  margin-top: auto;
+  padding-top: 10px;
 }
 .billing-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
   gap: 18px;
-  background: linear-gradient(110deg, #f1effd 0%, #f9f8ff 72%);
-  border-color: #e8e4fa;
+  background: linear-gradient(110deg, var(--accent-soft) 0%, var(--page-subtle) 72%);
+  border-color: var(--line);
 }
 .billing-balances {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
   align-content: center;
   gap: 11px;
-  border-left: 1px solid #e3def7;
+  border-left: 1px solid var(--line);
   padding-left: 17px;
   overflow-wrap: anywhere;
 }
@@ -269,11 +278,11 @@
   accent-color: var(--account-focus);
 }
 .account-card progress::-webkit-progress-bar {
-  background: #e5e0f5;
+  background: var(--accent-soft);
   border-radius: 9px;
 }
 .account-card progress::-webkit-progress-value {
-  background: #7969db;
+  background: var(--accent);
   border-radius: 9px;
 }
 .account-card .text-button {
@@ -298,9 +307,7 @@
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.billing-product {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-}
+.billing-product,
 .billing-history-row,
 .account-list li {
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -314,15 +321,26 @@
 .billing-history-row p {
   margin-top: 2px;
 }
-.account-icon,
+.billing-product {
+  font-size: 13px;
+}
+.account-card .orders-empty {
+  margin: 24px 0;
+  text-align: center;
+  font-size: 14px;
+}
+.account-card:has(.billing-history-row) h3 {
+  margin-bottom: 10px;
+}
 .account-rank {
   display: grid;
   place-items: center;
   background: var(--account-tint);
   color: var(--account-focus);
   border-radius: 8px;
-  width: 32px;
-  height: 32px;
+  width: 22px;
+  height: 22px;
+  flex: none;
 }
 .account-list,
 .account-plugin-list {
@@ -368,7 +386,7 @@
 }
 .billing-checkout small {
   font-size: 12px;
-  color: #626779;
+  color: var(--muted);
 }
 .billing-price {
   font-variant-numeric: tabular-nums;
@@ -379,7 +397,7 @@
   width: min(220px, 100%);
   height: auto;
   image-rendering: pixelated;
-  border: 1px solid #ececf0;
+  border: 1px solid var(--line);
   border-radius: 9px;
 }
 .billing-payment-state {
@@ -402,12 +420,12 @@
 }
 .account-stats {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin: 0;
 }
 .account-stats > div {
-  padding: 12px 10px;
+  padding: 16px;
 }
 .account-stats dt {
   display: flex;
@@ -415,10 +433,6 @@
   gap: 5px;
   color: var(--account-copy);
   font-size: 12px;
-}
-.account-stats svg {
-  color: var(--account-focus);
-  flex: none;
 }
 .account-stats dd {
   margin: 7px 0 0;
@@ -503,10 +517,10 @@
   background: var(--account-chart-4);
 }
 .account-settings [data-tone='unknown'] {
-  background: repeating-linear-gradient(135deg, #eeedf3 0 3px, #bbb7cf 3px 4px);
+  background: repeating-linear-gradient(135deg, var(--page-subtle) 0 3px, var(--page-border) 3px 4px);
 }
 .account-heatmap button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1px #534c83;
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .account-settings button:focus-visible {
   outline: 2px solid var(--account-focus);
@@ -532,7 +546,7 @@
   height: 127px;
   padding: 6px 4px 0;
   border-bottom: 1px solid var(--line);
-  background: repeating-linear-gradient(to top, transparent 0 30px, #f2f1f6 30px 31px);
+  background: repeating-linear-gradient(to top, transparent 0 30px, var(--line) 30px 31px);
 }
 .account-bars button {
   display: flex;
@@ -567,12 +581,6 @@
   overflow-wrap: anywhere;
   color: var(--account-ink);
 }
-.account-rank {
-  width: 22px;
-  height: 22px;
-  flex: none;
-  border-radius: 5px;
-}
 .account-insights {
   margin: 0;
 }
@@ -581,25 +589,17 @@
   color: var(--account-ink);
   font-weight: 650;
 }
-.account-footnote {
-  margin: 0;
-  color: var(--account-copy);
-  font-size: 12px;
-  line-height: 1.55;
-}
-@media (max-width: 780px) {
-  .account-stats {
-    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  }
-}
 @media (max-width: 540px) {
+  .account-stats > div {
+    padding: 10px 8px;
+  }
   .account-pair,
   .billing-hero {
     grid-template-columns: minmax(0, 1fr);
   }
   .billing-balances {
     border: 0;
-    border-top: 1px solid #e3def7;
+    border-top: 1px solid var(--line);
     padding: 10px 0 0;
   }
   .account-card,
@@ -612,12 +612,6 @@
   }
   .account-nav button svg {
     display: none;
-  }
-  .billing-product .account-icon {
-    display: none;
-  }
-  .billing-product {
-    grid-template-columns: minmax(0, 1fr) auto auto;
   }
   .account-profile {
     flex-wrap: wrap;

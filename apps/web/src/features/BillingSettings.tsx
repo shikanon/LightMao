@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CircleHelp, CreditCard, PackagePlus, ScanLine, Wallet } from 'lucide-react';
+import { CheckCircle2, CircleHelp, ScanLine } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import {
   catFoodUnitPriceFen,
@@ -224,6 +224,9 @@ export function BillingSettings({ version, view }: { version: number; view: 'pla
   const close = useCallback(() => setCheckout(undefined), []);
   const result = useAccountResource<BillingOverview>('/api/account/billing', version + revision);
   const data = result?.data;
+  const firstDiscount = data?.products.every((p) => p.discount?.kind === 'first')
+    ? data.products[0]?.discount
+    : undefined;
 
   async function openOrder(key: string, offer?: BillingOffer) {
     setBusy(key);
@@ -269,39 +272,38 @@ export function BillingSettings({ version, view }: { version: number; view: 'pla
         <AccountLoad error={result?.error} />
       ) : (
         <div className="account-content">
-          <div className="account-card billing-hero">
-            <div>
-              <div className="account-kicker">
-                <Wallet size={16} /> 当前套餐
-              </div>
-              <h3>{data.current.name}</h3>
-              <PlanBalance
-                remaining={data.current.remaining}
-                total={data.current.tokens}
-                end={data.current.endsAt}
-              />
-            </div>
-            <div className="billing-balances">
+          {view === 'plan' && (
+            <div className="account-card billing-hero">
               <div>
-                <span>当前可用总额度</span>
-                <strong>
-                  {data.remainingTokens === null
-                    ? '不限量'
-                    : `${number(data.remainingTokens)} 猫粮`}
-                </strong>
+                <h3>{data.current.name}</h3>
+                <PlanBalance
+                  remaining={data.current.remaining}
+                  total={data.current.tokens}
+                  end={data.current.endsAt}
+                />
               </div>
-              <div>
-                <span>充值余额</span>
-                <strong>{number(data.rechargeTokens)} 猫粮</strong>
-              </div>
-              {data.testTokens > 0 && (
+              <div className="billing-balances">
                 <div>
-                  <span>测试赠送余额</span>
-                  <strong>{number(data.testTokens)} 猫粮</strong>
+                  <span>可用额度</span>
+                  <strong>
+                    {data.remainingTokens === null
+                      ? '不限量'
+                      : `${number(data.remainingTokens)} 猫粮`}
+                  </strong>
                 </div>
-              )}
+                <div>
+                  <span>充值余额</span>
+                  <strong>{number(data.rechargeTokens)} 猫粮</strong>
+                </div>
+                {data.testTokens > 0 && (
+                  <div>
+                    <span>赠送余额</span>
+                    <strong>{number(data.testTokens)} 猫粮</strong>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
           {view === 'plan' && data.next.length > 0 && (
             <article className="account-card">
               <h3>待生效套餐</h3>
@@ -322,90 +324,82 @@ export function BillingSettings({ version, view }: { version: number; view: 'pla
               <div className="account-card-heading">
                 <div>
                   <h3>购买猫粮</h3>
-                  <p>1 猫粮 = {money(catFoodUnitPriceFen)}。优惠取最低价，实付金额按分四舍五入。</p>
+                  <p>
+                    1 猫粮 = {money(catFoodUnitPriceFen)}
+                    {firstDiscount && ` · 首充 ${discountRate(firstDiscount.payPercent)}`}
+                  </p>
                 </div>
-                <span className="billing-method">
-                  <ScanLine size={15} /> 微信支付
-                </span>
-              </div>
-              {!data.wechatEnabled && <p className="account-hint">当前服务未开通微信支付。</p>}
-              {data.wechatEnabled && data.firstPurchaseAvailable && (
-                <div className="billing-first-note">
-                  <span>
-                    {data.firstOrder
-                      ? '有一笔首充订单待确认。可以继续支付，或取消后换购。'
-                      : '首次充值 5 折 · 遇到更低的活动价时自动应用。'}
+                {data.wechatEnabled && (
+                  <span className="billing-method">
+                    <ScanLine size={15} /> 微信支付
                   </span>
-                  {data.firstOrder && (
-                    <button
-                      className="button secondary small-button"
-                      onClick={() => void openOrder(data.firstOrder!.id)}
-                      disabled={!!busy}
-                    >
-                      打开首充订单
-                    </button>
-                  )}
+                )}
+              </div>
+              {!data.wechatEnabled && <p className="account-hint">微信支付暂不可用</p>}
+              {data.wechatEnabled && data.firstOrder && (
+                <div className="billing-first-note">
+                  <span>首充订单待确认</span>
+                  <button
+                    className="button secondary small-button"
+                    onClick={() => void openOrder(data.firstOrder!.id)}
+                    disabled={!!busy}
+                  >
+                    查看订单
+                  </button>
                 </div>
               )}
-              {groups.map(({ label, detail, includes }) => {
-                const offers = data.products.filter(includes);
-                if (!offers.length) return null;
-                return (
-                  <section className="billing-offer-group" key={label} aria-label={label}>
-                    <h4>
-                      {label} {detail && <small>{detail}</small>}
-                    </h4>
-                    {offers.map((product) => (
-                      <div className="billing-product" key={product.id}>
-                        <div className="account-icon">
-                          {product.kind === 'plan' ? (
-                            <CreditCard size={18} />
-                          ) : (
-                            <PackagePlus size={18} />
-                          )}
+              <div className="billing-groups">
+                {groups.map(({ label, detail, includes }) => {
+                  const offers = data.products.filter(includes);
+                  if (!offers.length) return null;
+                  return (
+                    <section className="billing-offer-group" key={label} aria-label={label}>
+                      <h4>
+                        {label} {detail && <small>{detail}</small>}
+                      </h4>
+                      {offers.map((product) => (
+                        <div className="billing-product" key={product.id}>
+                          <div>
+                            <strong>
+                              {detail ? `${number(product.tokens)} 猫粮` : product.name}
+                            </strong>
+                            {!detail && (
+                              <p>
+                                {number(product.tokens)} 猫粮 ·{' '}
+                                {product.kind === 'plan' ? `${product.days} 天有效` : '长期有效'}
+                              </p>
+                            )}
+                            {product.discount && !firstDiscount && (
+                              <p>
+                                {product.discount.name} {discountRate(product.discount.payPercent)}
+                              </p>
+                            )}
+                          </div>
+                          <div className="billing-offer-price">
+                            <strong>{money(product.payableFen ?? product.priceFen)}</strong>
+                            {product.discount && product.payableFen < product.priceFen && (
+                              <del>{money(product.priceFen)}</del>
+                            )}
+                          </div>
+                          <button
+                            className="button secondary small-button"
+                            aria-label={`购买${product.name}`}
+                            disabled={!data.wechatEnabled || !!busy || !!data.firstOrder}
+                            onClick={() => void openOrder(product.id, product)}
+                          >
+                            {busy === product.id ? <Spinner /> : '购买'}
+                          </button>
                         </div>
-                        <div>
-                          <strong>
-                            {detail ? `${number(product.tokens)} 猫粮` : product.name}
-                          </strong>
-                          <p>
-                            {product.discount
-                              ? `${product.discount.name} ${discountRate(product.discount.payPercent)}`
-                              : detail
-                                ? '标准价'
-                                : `${number(product.tokens)} 猫粮 · ${product.kind === 'plan' ? `${product.days} 天有效` : '可长期使用'}`}
-                          </p>
-                        </div>
-                        <div className="billing-offer-price">
-                          <strong>{money(product.payableFen ?? product.priceFen)}</strong>
-                          {product.discount && product.payableFen < product.priceFen && (
-                            <del>{money(product.priceFen)}</del>
-                          )}
-                        </div>
-                        <button
-                          className="button secondary small-button"
-                          aria-label={`购买${product.name}`}
-                          disabled={!data.wechatEnabled || !!busy || !!data.firstOrder}
-                          onClick={() => void openOrder(product.id, product)}
-                        >
-                          {busy === product.id ? <Spinner /> : '购买'}
-                        </button>
-                      </div>
-                    ))}
-                  </section>
-                );
-              })}
+                      ))}
+                    </section>
+                  );
+                })}
+              </div>
             </article>
           )}
           {view === 'orders' && (
             <article className="account-card">
-              <div className="account-card-heading">
-                <div>
-                  <h3>我的订单</h3>
-                  <p>查看最近 12 笔购买及退款记录。</p>
-                </div>
-              </div>
-              {!data.orders.length && <p className="account-hint">还没有购买或充值记录。</p>}
+              {data.orders.length ? <h3>最近 12 笔</h3> : <p className="orders-empty">暂无订单</p>}
               {data.orders.map((order) => (
                 <div className="billing-history-row" key={order.id}>
                   <div>
@@ -439,7 +433,7 @@ export function BillingSettings({ version, view }: { version: number; view: 'pla
                     disabled={!!busy}
                     onClick={() => void openOrder(order.id)}
                   >
-                    {order.status === 'pending' ? '查看支付' : '订单详情'}
+                    {order.status === 'pending' ? '查看支付' : '详情'}
                   </button>
                 </div>
               ))}

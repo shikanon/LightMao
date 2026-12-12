@@ -87,6 +87,23 @@ test('workspace metadata never shares a key across a backend, account, project o
     assert.notEqual(artifactStorageKey({ ...scope, ...changed }), key);
 });
 
+test('forest artwork restores once, respects removal and only accepts the bundled image', () => {
+  const state = emptyArtifactTabs();
+  const forest = { source: { type: 'builtin', id: 'forest' }, kind: 'image', name: '森林入口.png' } as const;
+  state.canvas = addCanvasItems(state.canvas, [forest, forest], false, true);
+  const image = state.canvas.items[0];
+  assert.equal(state.canvas.items.length, 1);
+  const restored = readArtifactTabs(JSON.stringify({
+    ...state, canvas: { items: [
+      image, { ...image, source: { type: 'builtin', id: 'another' } },
+    ] },
+  }));
+  assert.deepEqual(restored.canvas.items, [image]);
+  const removed = { items: [], hidden: ['builtin:forest'] };
+  assert.equal(addCanvasItems(removed, [forest], false, true), removed);
+  assert.equal(addCanvasItems(removed, [forest]).items.length, 1);
+});
+
 test('canvas layout preserves separate media edits and ignores invalid or duplicate source references', () => {
   const image = projectMedia('shots/keyframe.png')!;
   const video = projectMedia('shots/scene.mp4')!;

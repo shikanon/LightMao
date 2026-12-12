@@ -15,7 +15,7 @@ import {
 import { useWorkspace } from '../context';
 import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
-import { PageHeading, SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
+import { SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
 import { SkillResources, skillSize } from './SkillResources';
 import { SkillMarket } from './SkillMarket';
 import {
@@ -33,7 +33,7 @@ import {
   expertScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import type {
   Skill,
   SkillSummary,
@@ -41,6 +41,12 @@ import type {
   SkillMarketEntry,
   SkillMarketPackage,
 } from '../../../../packages/shared/types';
+function skillGroup(category: string) {
+  if (category === '程序' || category === '开发工具') return '程序开发';
+  if (['验证', '测试', '质量检查', '运行与验证'].includes(category)) return '测试与验证';
+  return category;
+}
+
 const endpoint = (skill: SkillSummary) =>
   `${skill.origin === 'local' ? '/local' : '/api'}/skills/${encodeURIComponent(skill.id)}`;
 const skillLocation = (skill: SkillSummary) =>
@@ -234,7 +240,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
     scoped.filter(
       (skill) =>
         (source === 'all' || (skill.origin || 'cloud') === source) &&
-        `${skill.name} ${skill.description} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
+        `${skill.name} ${skill.description} ${skill.category} ${skillGroup(skill.category)} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -335,11 +341,20 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   return (
     <div className="page-scroll">
       <div className="page-content skills-page">
-        <PageHeading
-          title="把经验，变成技能。"
-          description="保留你的工作方法，指定主 Agent 在哪些项目或专家团中发现它。"
-          action={
-            view === 'library' ? (
+        <div className="skills-toolbar">
+          <nav className="skill-view-nav" aria-label="技能页面">
+            <button
+              aria-pressed={view === 'library'}
+              disabled={!!downloadId}
+              onClick={() => setView('library')}
+            >
+              我的技能
+            </button>
+            <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
+              技能市场
+            </button>
+          </nav>
+          {view === 'library' && (
               <div className="skill-page-actions">
                 <button
                   className="button secondary"
@@ -362,21 +377,8 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   创建技能
                 </button>
               </div>
-            ) : undefined
-          }
-        />
-        <nav className="skill-view-nav" aria-label="技能页面">
-          <button
-            aria-pressed={view === 'library'}
-            disabled={!!downloadId}
-            onClick={() => setView('library')}
-          >
-            我的技能
-          </button>
-          <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
-            技能市场
-          </button>
-        </nav>
+          )}
+        </div>
         {view === 'market' ? (
           <SkillMarket
             key={w.cloud.user.id}
@@ -466,8 +468,13 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 正在检查技能包…
               </p>
             )}
-            <div className="capability-grid">
-              {list.map((skill) => {
+            <CapabilityGroups
+              key={needle}
+              items={list}
+              order={['策划', '程序开发', '美术', '测试与验证', '综合', '自定义']}
+              category={(skill) => skillGroup(skill.category)}
+            >
+              {(skill) => {
                 const Icon =
                   skill.category === '策划'
                     ? BookOpen
@@ -480,6 +487,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   <CapabilityCard
                     key={`${skill.origin}-${skill.id}`}
                     name={skill.name}
+                    summary={skill.origin === 'local' ? '本机' : '云端'}
                     description={skill.description}
                     icon={Icon}
                     color={
@@ -496,17 +504,12 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                     }}
                   />
                 );
-              })}
-            </div>
+              }}
+            </CapabilityGroups>
             {!list.length && (
               <Empty
                 icon={<Search size={28} />}
-                title="还没有匹配的技能"
-                description={
-                  needle || scopeFilter !== 'all'
-                    ? '试试其他关键词，或清除范围筛选。'
-                    : '创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。'
-                }
+                title={needle || scopeFilter !== 'all' || source !== 'all' ? '未找到技能' : '暂无技能'}
                 action={
                   needle || scopeFilter !== 'all' || source !== 'all' ? (
                     <button
@@ -523,16 +526,6 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 }
               />
             )}
-            <div className="skill-tip">
-              <Lightbulb size={20} />
-              <div>
-                <strong>技能，是你给 Agent 的工作手册</strong>
-                <p>
-                  主 Agent 按安装范围发现已启用的技能，也可以在会话中点击「＋」手动选择。
-                  本机技能包保存在此设备，云端 Markdown 保存到当前账号。
-                </p>
-              </div>
-            </div>
           </>
         )}
       </div>

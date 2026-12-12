@@ -33,7 +33,7 @@ import {
   globalScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const icons: Record<string, LucideIcon> = {
@@ -56,6 +56,12 @@ const filters = [
   { id: 'all', label: '全部' },
   { id: 'installed', label: '已安装' },
 ] as const;
+
+function pluginGroup(category: string) {
+  if (category === '素材生成' || category === '素材工具') return '素材制作';
+  if (category === '质量检查') return '运行与验证';
+  return category;
+}
 
 function builtinEnabled(plugin: Plugin) {
   return plugin.available !== false && plugin.installed && plugin.enabled;
@@ -107,7 +113,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
     scoped.filter(
       ({ plugin: p, global, expertTeam }) =>
         (filter === 'all' || p.installed) &&
-        `${p.name} ${p.description} ${p.category} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
+        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -140,10 +146,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <header className="tools-heading">
-          <h1>插件</h1>
-          <p>查看内置插件在哪些场景可用，也可安装全局、项目或专家团专用的 MCP 连接。</p>
-        </header>
         <ToolTabs
           label="插件来源"
           items={sources}
@@ -175,8 +177,13 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 </div>
               </div>
               {visible.length ? (
-                <div className="capability-grid">
-                  {visible.map(({ plugin }) => (
+                <CapabilityGroups
+                  key={needle}
+                  items={visible}
+                  order={['游戏引擎', '开发工具', '素材制作', '运行与验证']}
+                  category={({ plugin }) => pluginGroup(plugin.category)}
+                >
+                  {({ plugin }) => (
                     <CapabilityCard
                       key={plugin.id}
                       name={plugin.name}
@@ -186,8 +193,8 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                       status={<BuiltinStatus plugin={plugin} />}
                       onConfigure={() => setDetailId(plugin.id)}
                     />
-                  ))}
-                </div>
+                  )}
+                </CapabilityGroups>
               ) : (
                 <Empty
                   icon={needle ? <Search size={23} /> : <Puzzle size={23} />}
@@ -197,13 +204,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                       : filter === 'installed'
                         ? '还没有安装插件'
                         : '暂无内置插件'
-                  }
-                  description={
-                    needle || scopeFilter !== 'all'
-                      ? '试试其他关键词，或清除范围筛选。'
-                      : filter === 'installed'
-                        ? '在全部插件中选择需要的工具。'
-                        : '稍后再回来查看。'
                   }
                   action={
                     needle || filter === 'installed' || scopeFilter !== 'all' ? (

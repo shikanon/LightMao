@@ -12,7 +12,7 @@ import {
   type SkinPalette,
   type SkinProfile,
 } from '../appearance';
-import { saveDesktopAppearance } from '../desktop';
+import { isWindowsDesktop, saveDesktopAppearance } from '../desktop';
 import './desktop-skin-settings.css';
 
 const presetIds = Object.keys(skinPresets) as SkinPalette[];
@@ -299,11 +299,13 @@ export function DesktopSkinSettings() {
                   <Cat size={13} aria-hidden="true" /> LightMao
                 </div>
                 <div className="skin-artwork skin-sample-stage" data-artwork={draft.artwork}>
-                  <div className="skin-sample-welcome">
-                    <strong>从一个想法，开始创造。</strong>
-                    <p>今天想做些什么？</p>
-                  </div>
-                  <div className="skin-sample-composer">输入消息…</div>
+                  {!isWindowsDesktop() && (
+                    <div className="skin-sample-welcome">
+                      <strong>从一个想法，开始创造。</strong>
+                      <p>今天想做些什么？</p>
+                    </div>
+                  )}
+                  <div className="skin-sample-composer">输入任务…</div>
                 </div>
               </div>
             </div>

@@ -12,12 +12,13 @@ import { EngineService } from '../apps/agent/engines.ts';
 import { BrowserDriver } from '../apps/agent/browser-driver.ts';
 import { createFrontendEngineTools } from '../apps/agent/frontend-engine-tools.ts';
 import { detectProjectEngine } from '../apps/agent/project-engine-detection.ts';
+import { newVerificationRun } from './verification-output.mjs';
 import { decodePng } from '../apps/agent/game-asset-pixels.ts';
 
 // An authored diagnostic fixture, never supplied to an Agent's recording task.
 // This verifies engine capabilities, not autonomous generation or visual fidelity.
 const { values } = parseArgs({ options: { output: { type: 'string' }, godot: { type: 'string' } } });
-const output = values.output ? resolve(values.output) : await mkdtemp(join(tmpdir(), 'lm-engine-comparison-'));
+const output = values.output ? resolve(values.output) : await newVerificationRun('game-engines');
 if (values.output) await mkdir(output, { mode: 0o700 });
 const working = await mkdtemp(join(tmpdir(), 'lm-engine-comparison-state-'));
 const owner = 'engine-diagnostic', store = new Store(join(working, 'local.sqlite'));

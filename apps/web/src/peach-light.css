@@ -11,6 +11,7 @@
   --skin-border: #e4c4b2;
   --skin-on-accent: #fffaf5;
   --skin-hover: #813b32;
+  --accent-hover: var(--skin-hover);
   --skin-shadow: #7846301a;
   --page-background: var(--skin-paper);
   --page-surface: #fffdf9;
@@ -30,17 +31,8 @@
     color: var(--muted);
   }
 
-  & :is(.titlebar-icon-btn, .titlebar-brand, .titlebar-right, .titlebar-command-trigger) {
+  & :is(.titlebar-icon-btn, .titlebar-brand, .titlebar-right) {
     color: var(--muted);
-  }
-
-  & .titlebar-command-trigger {
-    background-color: var(--skin-surface);
-    border-color: var(--line);
-  }
-
-  & .titlebar-command-trigger kbd {
-    background-color: var(--skin-peach);
   }
 
   & .sidebar {
@@ -67,7 +59,6 @@
       .sidebar .nav-item.active,
       .project-name,
       .session-item,
-      .add-session,
       .project-manage-link
     ) {
     color: var(--text);
@@ -76,7 +67,7 @@
   &
     :is(
       .sidebar .nav-item.active,
-      .sidebar .sidebar-settings.active,
+      .sidebar .account.active,
       .session-row.selected,
       .avatar,
       .mode-label
@@ -88,30 +79,29 @@
   &
     :is(
       .sidebar .nav-item,
-      .sidebar .account,
+      .sidebar button.account,
       .session-row,
       .icon-button,
-      .titlebar-icon-btn,
-      .titlebar-command-trigger
+      .titlebar-icon-btn
     ):hover {
     background-color: var(--skin-peach);
     color: var(--accent-hover);
   }
 
-  & :is(.sidebar-filter, .searchbox, .sidebar-popover, .workspace-more-menu) {
+  & :is(.sidebar-filter, .searchbox, .sidebar-popover) {
     background-color: var(--skin-paper);
     border-color: var(--skin-border);
     color: var(--text);
   }
 
-  & :is(.sidebar .new-chat, .button.primary) {
+  & .button.primary {
     background-color: var(--accent);
     border-color: var(--accent);
     box-shadow: 0 2px 4px var(--skin-shadow);
     color: var(--skin-on-accent);
   }
 
-  & :is(.sidebar .new-chat, .button.primary):hover:not(:disabled) {
+  & .button.primary:hover:not(:disabled) {
     background-color: var(--skin-hover);
     border-color: var(--skin-hover);
     color: var(--skin-on-accent);
@@ -122,7 +112,7 @@
       .sidebar-filter input,
       .sidebar-account-text small,
       .projects-caption,
-      .breadcrumb > span,
+      .breadcrumb-project,
       .breadcrumb > svg,
       .composer-caption,
       .preview-empty p,
@@ -141,14 +131,6 @@
       .preview-empty h3
     ) {
     color: var(--text);
-  }
-
-  & :is(.desktop-settings-nav button[aria-current], .desktop-settings-nav button:hover) {
-    color: var(--accent);
-  }
-
-  & .desktop-settings-nav button[aria-current] {
-    border-color: var(--accent);
   }
 
   & :is(.workbench, .conversation) {
@@ -200,15 +182,15 @@
     background-color: #fff7ed20;
   }
 
-  & :is(.preview-tabs > button:not(.icon-button), .workspace-more-button, .icon-button) {
+  & :is(.preview-tabs > button:not(.icon-button), .icon-button) {
     color: var(--muted);
   }
 
-  & :is(.preview-tabs > button.active, .workspace-more-button.active) {
+  & .preview-tabs > button.active {
     color: var(--accent);
   }
 
-  & :is(.preview-tabs > button.active, .workspace-more-button.active)::after {
+  & .preview-tabs > button.active::after {
     background-color: var(--accent);
   }
 
@@ -230,8 +212,6 @@
 
   &
     :is(
-      .welcome > p,
-      .suggestions > button > svg:last-child,
       .document-link small,
       .numbered-ideas p
     ) {
@@ -301,7 +281,7 @@
     box-shadow: 0 0 0 3px #95483e19;
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     background-color: var(--skin-surface);
     color: var(--muted);
     border-color: var(--line);
@@ -325,9 +305,5 @@
 
   & :is(button, a):focus-visible {
     outline-color: var(--accent);
-  }
-
-  & .sidebar button.new-chat:focus-visible {
-    outline-color: var(--accent-hover);
   }
 }

@@ -2,6 +2,8 @@ import { memoryReferenceData } from './memory-reference-data.ts';
 import { ProjectMemoryTrials } from './project-memory-trials.ts';
 import { memoryPreferenceRoutes, userMemoryContext } from './memory-preferences.ts';
 import Fastify from 'fastify';
+import { worktreeCapability } from './worktree-git.ts';
+import { workspaceCheckTool } from './subagent-workspace-check.ts';
 import { ProjectMemoryFiles, reconcileAllProjectMemory, migrateLegacyProjectExperience } from './project-memory-files.ts';
 import { ProjectMemoryIntake } from './project-memory-intake.ts';
 import { projectMemoryRoutes } from './project-memory-routes.ts';
@@ -162,7 +164,7 @@ import { goalDigest } from './long-horizon.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
-import { demoStream, arkStream, gatewayAgentModel } from './provider.ts';
+import { demoStream, arkStream, gatewayAgentModel, goalReviewRequest } from './provider.ts';
 import {
   agentModelRoleHeaders,
   modelForAgentRole,
@@ -346,6 +348,7 @@ import {
   collaborationOptOut,
   subagentToolNames,
 } from './collaboration-policy.ts';
+import { isPathAllowedByWritePaths } from './subagent-delivery-scope.ts';
 import { TraceService } from './trace.ts';
 import { TraceReviewService } from './trace-review.ts';
 import { registerDesktopUiState } from './desktop-ui-state.ts';
@@ -2152,6 +2155,11 @@ export async function createLocalAgent(options: AgentOptions) {
           { path: 'docs/game-contract.json' }, signal),
       }) : undefined;
       const pool = [
+        ...(allowed.includes('check_private_workspace') ? [workspaceCheckTool(executor, project.root, async () => {
+          await authorize('check_private_workspace');
+          await projects.requireAccess(project.id, owner, false, project.root);
+          return (await projects.requireAccess(task.projectId, owner)).root;
+        })] : []),
         ...createWebGuidanceTools({ executor, allowed, authorize }),
         ...createFrontendEngineTools({
           root: project.root, allowed, writePaths: task.writePaths, executor,
@@ -2750,13 +2758,10 @@ export async function createLocalAgent(options: AgentOptions) {
             if (!executeSubagentCreationFocus(store, owner, activeCreationFocus, state, toolCall.name, checkedArgs))
               return { block: true, reason: '本次仅创建绑定的缺失模块；原任务、当前源码或路径状态已变化，未执行写入' };
           }
-          if (['write_file', 'edit_file'].includes(toolCall.name)) {
+          if (['write_file', 'edit_file', 'delete_file'].includes(toolCall.name)) {
             const path = (checkedArgs as { path?: unknown }).path;
-            if (
-              typeof path !== 'string' ||
-              !task.writePaths.some((p) => p === path || (p.endsWith('/') && path.startsWith(p)))
-            )
-              return { block: true, reason: '写入超出角色或子任务路径范围' };
+            if (!isPathAllowedByWritePaths(path, task.writePaths))
+              return { block: true, reason: '写入或删除超出角色或子任务路径范围' };
           }
           if (!['read_tool_result', 'search_tool_result', 'search_archive', 'read_skill_resource'].includes(toolCall.name))
             await authorize(toolCall.name);
@@ -9151,17 +9156,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
                 ...(snapshot.candidate ? { candidateId: snapshot.candidate.id } : {}),
               });
-            const reviewModel = gatewayAgentModel(options.apiUrl, backend, 'review');
-            const reviewPayload = finalModelRequestPayload(
-              {
-                model: 'doubao',
-                stream: false,
-                max_tokens: Math.min(2048, started!.maxOutputTokens),
-                reasoning_effort: 'none',
-                response_format: { type: 'json_object' },
-                messages: [{ role: 'user', content: prompt }],
-              },
-              reviewModel,
+            const review = goalReviewRequest(
+              options.apiUrl,
+              backend,
+              prompt,
+              started!.maxOutputTokens,
             );
             traces.append(owner, intent.sourceRunId, {
               kind: 'context.budget',
@@ -9169,7 +9168,7 @@ export async function createLocalAgent(options: AgentOptions) {
               spanId: intent.id,
               parentSpanId: intent.sourceRunId,
               status: 'estimated',
-              payload: finalModelRequestBudget(reviewPayload, reviewModel),
+              payload: finalModelRequestBudget(review.payload, review.model),
             });
             store.put('goal-review-submission', owner, {
               id: intent.id,
@@ -9195,11 +9194,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 'content-type': 'application/json',
                 'x-lightmao-trace-id': intent.sourceRunId,
                 'x-lightmao-span-id': intent.id,
-                'x-lightmao-expected-model': encodeURIComponent(reviewConfig.modelId),
-                'x-lightmao-expected-model-revision': String(reviewConfig.revision || 0),
-                ...agentModelRoleHeaders(backend, 'review'),
+                ...review.headers,
               },
-              body: JSON.stringify(reviewPayload),
+              body: JSON.stringify(review.payload),
               signal: requestSignal,
               redirect: 'error',
             });
@@ -10364,6 +10361,14 @@ export async function createLocalAgent(options: AgentOptions) {
         },
       };
     });
+    app.get<{ Params: { id: string } }>('/local/projects/:id/worktree', async (req) => {
+      const project = await projects.requireAccess(req.params.id, actor(req).id);
+      return worktreeCapability(project.root, project.access === 'write');
+    });
+    app.post<{ Params: { id: string; task: string } }>('/local/projects/:id/subagents/:task/keep-worktree',
+      req => collaboration.keepWorkspace(actor(req).id, req.params.id, req.params.task));
+    app.post<{ Params: { id: string; task: string } }>('/local/projects/:id/subagents/:task/archive-worktree',
+      req => collaboration.archiveWorkspace(actor(req).id, req.params.id, req.params.task));
     app.get<{ Params: { id: string } }>('/local/sessions/:id/collaboration', async (req) => {
       const session = getSession(req.params.id, actor(req).id);
       return collaboration.view(actor(req).id, session.id, session.projectId);

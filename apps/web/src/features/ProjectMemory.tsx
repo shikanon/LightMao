@@ -257,10 +257,13 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   return (
     <section aria-label="项目经验">
       <ProjectMemoryTopics key={base} base={base} revision={rev} select={S} />
-      <p>
-        在对话中发送 <code>更正：引擎版本从 4.1 改为 4.2</code>，或用 <code>请记住：名称 = 内容</code> 提交新记忆。
-        明确的规则会用于后续会话。带来源的经验可先试用，你可以在这里查看依据、暂停召回或撤销替换。
-      </p>
+      <details>
+        <summary>如何添加经验</summary>
+        <p>
+          在对话中发送 <code>更正：引擎版本从 4.1 改为 4.2</code>，或用 <code>请记住：名称 = 内容</code> 提交新记忆，审核后生效。
+          明确的规则会用于后续会话；带来源的经验可先试用，你可以在这里查看依据、暂停召回或撤销替换。
+        </p>
+      </details>
       {writable && (queue.corrections.length > 0 || queue.attention.length > 0) && (
         <div aria-label="待审计与待处理" style={{ border: '1px solid currentColor', padding: 8 }}>
           <h3>修改审计（{queue.corrections.length}）</h3>
@@ -290,28 +293,31 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           ))}
         </div>
       )}
-      <label>
-        查找主题或正文
-        <input
-          value={query}
-          onChange={(e) => {
-            Q(e.target.value);
+      <div className="memory-filters">
+        <label>
+          搜索经验
+          <input
+            placeholder="主题或正文"
+            value={query}
+            onChange={(e) => {
+              Q(e.target.value);
+              O(0);
+            }}
+          />
+        </label>
+        <label>
+          检索范围
+          <select value={scope} onChange={(e) => {
+            setScope(e.target.value as typeof scope);
             O(0);
-          }}
-        />
-      </label>
-      <label>
-        检索范围
-        <select value={scope} onChange={(e) => {
-          setScope(e.target.value as typeof scope);
-          O(0);
-        }}>
-          <option value="all">全部笔记</option>
-          <option value="effective">已确认规则</option>
-          <option value="provisional">已启用的参考经验</option>
-          <option value="review">待审和待复核</option>
-        </select>
-      </label>
+          }}>
+            <option value="all">全部笔记</option>
+            <option value="effective">已确认规则</option>
+            <option value="provisional">已启用的参考经验</option>
+            <option value="review">待审和待复核</option>
+          </select>
+        </label>
+      </div>
       {error && <p role="alert">{error}</p>}
       {items.map((n) => (
         <div key={n.id}>
@@ -329,12 +335,12 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
         </div>
       ))}
       {!items.length && <p>没有匹配的经验。</p>}
-      <button disabled={!offset} onClick={() => O(Math.max(0, offset - 25))}>
-        上一页
-      </button>
-      <button disabled={items.length < 25} onClick={() => O(offset + 25)}>
-        下一页
-      </button>
+      {(offset > 0 || items.length >= 25) && (
+        <div>
+          <button disabled={!offset} onClick={() => O(Math.max(0, offset - 25))}>上一页</button>
+          <button disabled={items.length < 25} onClick={() => O(offset + 25)}>下一页</button>
+        </div>
+      )}
       {entry && (
         <article>
           <h3>{entry.topic}</h3>
@@ -614,6 +620,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       )}
       {writable && (
         <button
+          className="button secondary small-button"
           disabled={busy}
           onClick={() =>
             void act(async () =>
@@ -633,12 +640,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
         </p>
       )}
       {writable && (
-        <div aria-label="模型离线纠错整合" style={{ border: '1px solid currentColor', padding: 8, marginTop: 12 }}>
-          <h3>离线纠错整合（模型只提候选，人工确认才写入）</h3>
-          <p>
-            根据原出处、用户后续更正和关联源码提出待审阅修改。采纳时再次核对笔记修订及证据。
-          </p>
-          <button disabled={busy} onClick={runDreamLlm}>
+        <details aria-label="模型离线纠错整合">
+          <summary>离线纠错{cands.some((c) => c.status === 'pending') && ' · 待确认'}</summary>
+          <p>模型提出建议，确认后写入。</p>
+          <button className="button secondary small-button" disabled={busy} onClick={runDreamLlm}>
             模型离线整合纠错
           </button>
           {dreamSummary && (
@@ -710,7 +715,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
               </ul>
             </details>
           )}
-        </div>
+        </details>
       )}
       <ProjectMemoryTrialsPanel key={base + "/trials"} base={base} writable={writable} revision={rev} select={S} />
       <MemoryLearningSettings key={base} base={base} writable={writable} onChange={() => R(value => value + 1)} />
@@ -895,7 +900,7 @@ function ArchiveMaintenance({
 
   return (
     <details style={{ marginTop: 16 }}>
-      <summary>归档全文索引与自动清理维护（FTS5 / 保留期 / GC）</summary>
+      <summary>归档与清理</summary>
       <p>
         归档原文是本地库中最大的部分。FTS5 trigram 索引是纯派生数据，可随时重建；删除/清理遵循“先预览、显式确认、最小保护窗”，默认不自动删除，且永不触碰记忆笔记。
       </p>

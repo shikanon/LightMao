@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, cp } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, cp } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
@@ -14,13 +13,11 @@ import { Store } from '../packages/shared/store.ts';
 import { seedConversation } from '../tests/fixtures/conversation.ts';
 import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 // Browser plugin not available. Isolated Playwright and real source Electron main/preload.
 // Protocol responses are explicit fixtures; no user Chrome, paid model, or existing data is used.
-const root = await mkdtemp(join(tmpdir(), 'lm-desktop-input-'));
-const gallery = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    '/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-desktop-long-horizon/input',
-);
+const root = await newVerificationRun('qa-desktop-input');
+const gallery = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 const webRoot = resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web');
 await mkdir(gallery, { recursive: true });
 const completed = [],
@@ -384,7 +381,7 @@ try {
     } else await route.continue();
   });
   await page.getByRole('button', { name: '添加技能或资料', exact: true }).click();
-  await page.getByRole('button', { name: '上传图片、文件或参考录屏', exact: true }).click();
+  await page.getByRole('button', { name: '上传图片、文件、录屏或音频', exact: true }).click();
   await page.getByLabel('添加对话附件', { exact: true }).setInputFiles({
     name: 'retry-proof.txt',
     mimeType: 'text/plain',

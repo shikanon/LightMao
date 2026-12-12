@@ -68,6 +68,7 @@ export const catalog: Plugin[] = [
       'get_subagent_result',
       'verify_subagent_result',
       'apply_subagent_changes',
+      'check_private_workspace',
       'cancel_subagent',
       'advance_subagent_window',
       'read_subagent_log',

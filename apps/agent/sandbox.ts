@@ -55,11 +55,11 @@ export function inspectModuleLinks(root: string, args: unknown, signal?: AbortSi
   return inspectProjectModuleLinks(args,
     { path: (path) => projectPath(root, path), packagedSurfaces }, signal);
 }
-export function inspectGodotIntegration(root: string, args: unknown, signal?: AbortSignal) {
+export function inspectGodotIntegration(root: string, args: unknown, signal?: AbortSignal, sourcePaths?: string[]) {
   return inspectGodotIntegrationProject(root, args, {
     path: path => projectPath(root, path),
     read: path => readProjectFile(root, path, signal),
-    snapshot: () => snapshotEngineProject(root, false, false),
+    snapshot: () => snapshotEngineProject(root, false, false, sourcePaths),
   }, signal);
 }
 export async function projectPath(root: string, path: string, create = false) {

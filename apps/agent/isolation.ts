@@ -9,6 +9,7 @@ import type { SourceMutationEffect } from '../../packages/shared/source-mutation
 import { fileMutationEffect, directoryMutationEffect, sourceMutationDigest, dispatchedFileMutationTargets,
   retainThrownFileMutationEffects } from './source-mutation.ts';
 import { publishRuntimeFile } from './runtime-file.ts';
+import { gitSourcePaths } from './worktree-git.ts';
 import { nativeGraphicsSandboxProfile } from './native-graphics-policy.ts';
 import { readPackagedFrontendSurfaces } from './frontend-engine-runtime.ts';
 import { PROJECT_DIRECTORY_MISSING, missingDirectoryObservation } from './missing-directory-observation.ts';
@@ -596,7 +597,9 @@ export class IsolatedExecutor {
       );
       const folder = join(this.dataDir, 'sandbox', 'runtime');
       await publishRuntimeFile(folder, source);
-      const workerArgs = operation === 'inspect_module_links'
+      const workerArgs = ['snapshot_project', 'snapshot_web', 'fingerprint_project', 'read_contract_source_packet', 'inspect_godot_integration'].includes(operation)
+        ? { ...args, sourcePaths: await gitSourcePaths(root, signal) }
+        : operation === 'inspect_module_links'
         ? { path: args.path, ...(args.sourceObservationFocus===undefined?{}:{sourceObservationFocus:args.sourceObservationFocus}),
           packagedSurfaces: await readPackagedFrontendSurfaces().catch(() => []) } : args;
       let response: {

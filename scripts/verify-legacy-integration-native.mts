@@ -2,7 +2,8 @@
 // pre-receipt SDK merge. Never edits or resumes the original capture.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store } from '../packages/shared/store.ts';
@@ -14,7 +15,7 @@ assert(['source', 'dist'].includes(runtime));
 assert(['valid', 'main-change', 'branch-change', 'rollback', 'missing-attempt',
   'missing-submission', 'checkpoint-race', 'task-race', 'goal-change'].includes(scenario));
 const workspace = resolve(import.meta.dirname, '..');
-const root = await realpath(await mkdtemp('/tmp/lm-legacy-integration-'));
+const root = await realpath(await newVerificationRun('legacy-integration'));
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
 const hash = (v: unknown) => sha(JSON.stringify(v));
 const capturePath = '/private/tmp/lm-source-integration-native-mL0st4/native-evidence.private.json';

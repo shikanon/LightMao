@@ -1,4 +1,4 @@
-const { readFile, lstat } = require('node:fs/promises');
+const { readFile, lstat, open } = require('node:fs/promises');
 const { join, extname } = require('node:path');
 
 function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase, dataDir }) {
@@ -174,6 +174,52 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase
       return { ok: true, value: null };
     } catch {
       return { ok: false, status: 400, error: '无法定位文件，请确认项目目录可用' };
+    }
+  });
+  // Native, read-only preview for root Markdown files on Windows. The agent
+  // resolves the authorized path. Never accept an absolute path from the page.
+  if (process.platform === 'win32') ipcMain.handle('lightmao:preview-markdown', async (event, input) => {
+    trusted(event);
+    try {
+      validate(input, ['token', 'projectId', 'path']);
+      if (typeof input.projectId !== 'string' || !uuid.test(input.projectId) || typeof input.path !== 'string' ||
+          !/^[^./\\:\x00-\x1f][^/\\:\x00-\x1f]*\.(md|markdown)$/i.test(input.path) ||
+          /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(input.path))
+        return { ok: false, status: 400, error: '请选择项目根目录的 Markdown 文件' };
+      const resolveTarget = () => request(
+        `/local/projects/${input.projectId}/native-target`, input.token, { path: input.path },
+      );
+      const target = await resolveTarget();
+      if (!target.ok) return target;
+      const path = target.value.path;
+      const before = await lstat(path, { bigint: true });
+      if (!before.isFile() || before.nlink !== 1n)
+        return { ok: false, status: 403, error: '仅支持普通文档' };
+      if (before.size > 2097152n)
+        return { ok: false, status: 413, error: 'Markdown 预览最大 2 MiB' };
+      const file = await open(path, 'r');
+      try {
+        const unchanged = (stat) => stat.isFile() && stat.nlink === 1n &&
+          stat.dev === before.dev && stat.ino === before.ino && stat.size === before.size &&
+          stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
+        if (!unchanged(await file.stat({ bigint: true }))) throw Error('File changed');
+        const bytes = Buffer.alloc(Number(before.size));
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) throw Error('Short read');
+          offset += bytesRead;
+        }
+        const current = await resolveTarget();
+        if (!current.ok) return current;
+        if (current.value.path !== path || !unchanged(await lstat(path, { bigint: true })))
+          throw Error('Document changed');
+        return { ok: true, value: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+      } finally {
+        await file.close();
+      }
+    } catch {
+      return { ok: false, status: 400, error: '无法读取文档，请确认文件为 UTF-8 格式并重试' };
     }
   });
   ipcMain.handle('lightmao:open-project-document', async (event, input) => {

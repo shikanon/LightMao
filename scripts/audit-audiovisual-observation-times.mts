@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile, mkdtemp, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { authenticateReferenceRuntime } from './reference-game-runtime.mjs';
@@ -43,7 +43,7 @@ function data(bytes: Buffer) {
   }
   throw Error('No PCM data');
 }
-const directory = await mkdtemp(join(tmpdir(), 'lm-audio-observation-independent-audit-'));
+const directory = await newVerificationRun('audit-audiovisual-times');
 const executor = new IsolatedExecutor(join(directory, 'sandbox'));
 assert.equal((await executor.ready()).available, true);
 const binary = (await detectFfmpeg())!; assert(binary);

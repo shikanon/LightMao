@@ -34,6 +34,7 @@ import { TraceService } from '../apps/agent/trace.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
+import { compactMemoryMirrors } from '../apps/agent/compact-memory-mirrors.ts';
 import {
   SubagentToolObservations,
   restoreSubagentToolObservations,
@@ -238,6 +239,40 @@ test('automatic repair evidence requires the same playtest assertions and target
   const gref = finish(good, 'passed', true), expected = { attemptId: 'score', failedRef: fref.id, checkedRef: gref.id };
   assert.deepEqual(pair(gref), expected);
   assert.equal(pair({...gref, sha256: h('corrupt')}), undefined);
+});
+
+test('offline review extracts finished child observations without copying its private transcript or host state', async (t) => {
+  const f = await fixture(t);
+  const log = messages('PRIVATE_MESSAGE_'.repeat(3800));
+  const result = await f.memory.write(f.binding, write({ transcript: log }));
+  const checkpoint = result.checkpoint;
+  f.memory.saveLogMirror(checkpoint, log);
+  const mirror = f.store.get<object>('subagent-transcript', f.binding.taskId, ownerId)!;
+  assert.ok(JSON.stringify(mirror).length < 256);
+  assert.deepEqual(
+    f.memory.readLogMirror(ownerId, checkpoint.binding.taskId, () => f.binding),
+    { id: checkpoint.binding.taskId, messages: log },
+  );
+  const child = {
+    ...task(),
+    status: 'reported' as const,
+    memory: {
+      revision: checkpoint.revision,
+      checkpointId: checkpoint.id,
+      sourceSha256: source.branchSha256,
+      savedAt: checkpoint.createdAt,
+      projection: 'published' as const,
+    },
+  };
+  f.store.put('subagent-task', ownerId, child);
+  f.store.put('subagent-transcript', ownerId, { id: child.id, messages: log });
+  assert.ok(compactMemoryMirrors(f.store.db).logicalBytes > 32768);
+  assert.equal(compactMemoryMirrors(f.store.db, true).eligible, 1);
+  assert.equal(compactMemoryMirrors(f.store.db, true).eligible, 0);
+  assert.deepEqual(
+    f.memory.readLogMirror(ownerId, checkpoint.binding.taskId, () => f.binding),
+    { id: checkpoint.binding.taskId, messages: log },
+  );
 });
 
 test('host-archived media handles survive empty semantic memory, process restart and publication without becoming acceptance or leaking progress internals', async (t) => {

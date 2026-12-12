@@ -6,7 +6,6 @@ import {
   Pause,
   MoreHorizontal,
   ArrowUpRight,
-  CalendarClock,
   FileCode2,
   FolderSearch,
   FileText,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
-import { PageHeading, Toggle, Modal, Status, formatTime, Empty } from '../components/UI';
+import { Toggle, Modal, Status, formatTime, Empty } from '../components/UI';
 import type { Schedule, Run, SessionView, TaskOccurrence } from '../../../../packages/shared/types';
 const statusNames: Record<string, string> = {
   queued: '等待执行',
@@ -131,31 +130,31 @@ export function Schedules() {
     }, '任务已启动');
   return (
     <div className="page-scroll">
-      <div className="page-content">
-        <PageHeading
-          title="给创作，留一点自动驾驶。"
-          description="把例行检查交给 Agent，把专注留给真正有趣的事。"
-          action={
-            <button className="button primary" onClick={() => edit({})}>
-              <Plus size={17} />
-              创建任务
-            </button>
-          }
-        />
-        <div className="scheduler-status">
-          <span className="online-dot" />
-          <strong>{loadError ? '任务状态暂时无法更新' : '本地调度已就绪'}</strong>
-          <span>关闭桌面窗口可收起到托盘；休眠后合并补跑一次</span>
-          <small>按任务时区执行</small>
-        </div>
+      <div className="page-content schedules-page">
         <div className="collection-toolbar">
           <div className="tabs">
             {['定时任务', '运行记录'].map((t) => (
-              <button className={tab === t ? 'selected' : ''} key={t} onClick={() => setTab(t)}>
+              <button
+                className={tab === t ? 'selected' : ''}
+                aria-pressed={tab === t}
+                key={t}
+                onClick={() => setTab(t)}
+              >
                 {t}
                 <span>{t === '定时任务' ? tasks.length : historyRows.length}</span>
               </button>
             ))}
+          </div>
+          <div className="schedule-actions">
+            <span title="按任务时区执行，休眠后合并补跑一次">
+              <Status tone={loadError ? 'orange' : 'green'}>
+                {loadError ? '状态更新失败' : '调度就绪'}
+              </Status>
+            </span>
+            <button className="button primary" onClick={() => edit({})}>
+              <Plus size={16} />
+              创建任务
+            </button>
           </div>
         </div>
         {tab === '定时任务' ? (
@@ -224,48 +223,30 @@ export function Schedules() {
                 ))}
               </div>
             ) : (
-              <div className="schedule-empty">
-                <div className="clock-orbit">
-                  <CalendarClock size={40} strokeWidth={1.1} />
-                </div>
-                <h2>有些工作，可以提前安排好。</h2>
-                <p>
-                  创建你的第一个定时任务，
-                  <br />
-                  让项目检查和资料整理按时开始。
-                </p>
-                <button className="button secondary" onClick={() => edit({})}>
-                  <Plus size={16} />
-                  创建定时任务
-                </button>
-              </div>
+              <Empty icon={<Clock3 size={24} />} title="暂无定时任务" />
             )}
-            <div className="templates-heading">从一个常用工作流开始</div>
+            <div className="templates-heading">任务模板</div>
             <div className="schedule-templates">
               {[
                 {
                   icon: FileCode2,
                   title: '每日项目检查',
-                  text: '检查项目结构，整理待验证的问题。',
                   prompt: '检查当前项目目录与引擎配置，给出今天可以处理的事项。',
                 },
                 {
                   icon: FolderSearch,
                   title: '素材清单整理',
-                  text: '把新素材整理成一份清晰的清单。',
                   prompt: '检查当前游戏项目的素材目录，整理可见文件和命名建议。',
                 },
                 {
                   icon: FileText,
                   title: '设计文档回顾',
-                  text: '回看项目目标，让创作保持方向。',
                   prompt: '读取项目说明和设计文档，梳理已知目标与需要进一步确认的内容。',
                 },
-              ].map(({ icon: Icon, title, text, prompt }) => (
-                <button key={title} onClick={() => edit({ name: title, prompt })}>
-                  <Icon size={22} strokeWidth={1.5} />
+              ].map(({ icon: Icon, title, prompt }) => (
+                <button key={title} title={prompt} onClick={() => edit({ name: title, prompt })}>
+                  <Icon size={17} strokeWidth={1.5} />
                   <strong>{title}</strong>
-                  <p>{text}</p>
                   <ArrowUpRight size={16} />
                 </button>
               ))}
@@ -355,11 +336,7 @@ export function Schedules() {
             )}
           </div>
         ) : (
-          <Empty
-            icon={<Clock3 size={30} />}
-            title="还没有运行记录"
-            description="立即运行一个任务，或等待下次计划时间。"
-          />
+          <Empty icon={<Clock3 size={30} />} title="暂无运行记录" />
         )}
       </div>
       {reauthorize && (

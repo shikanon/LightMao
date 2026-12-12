@@ -10,14 +10,13 @@ import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Each real Electron process has its own profile;
 // no user Chrome profile or active LightMao services are used by this check.
 const require = createRequire(import.meta.url);
 const root = await mkdtemp(join(tmpdir(), 'lm-desktop-signals-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-signal-artifacts-${Date.now()}`),
-);
+const artifacts = await qaArtifactDirectory('qa-desktop-signals');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir: join(root, 'cloud'), demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });

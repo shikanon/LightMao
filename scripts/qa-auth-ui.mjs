@@ -10,15 +10,13 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // The Browser plugin is unavailable in this workspace. Use the installed
 // Playwright Chromium with an isolated profile; never read a user's profile.
 const verificationId = randomUUID();
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-auth-ui-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    join(tmpdir(), `lightmao-auth-ui-artifacts-${verificationId}`),
-);
+const artifacts = await qaArtifactDirectory('qa-auth-ui');
 await mkdir(artifacts, { recursive: true });
 let time = Date.now();
 const api = await createApi({
@@ -109,6 +107,7 @@ const record = (name) => {
 async function settings(target = page) {
   if (await target.getByRole('button', { name: '展开导航', exact: true }).isVisible())
     await target.getByRole('button', { name: '展开导航', exact: true }).click();
+  await target.getByRole('button', { name: /账户菜单$/ }).click();
   await target.getByRole('button', { name: '设置', exact: true }).click();
   await target.getByRole('heading', { name: '账号与安全', exact: true }).waitFor();
 }
@@ -224,8 +223,9 @@ try {
   await dialog.getByRole('button', { name: '保存任务', exact: true }).click();
   await page.getByRole('heading', { name: '授权续期联调', exact: true }).waitFor();
   taskId = local.store.list('schedule', userId)[0].id;
-  await settings();
-  await page.getByRole('button', { name: '退出', exact: true }).click();
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
+  assert.equal(await page.getByRole('button', { name: '退出轻喵', exact: true }).count(), 0);
+  await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await page.getByRole('heading', { name: '欢迎回到 LightMao' }).waitFor();
   time += 1100;
   await runDue();
@@ -233,6 +233,7 @@ try {
 
   await login();
   await settings();
+  await page.getByText('设备与登录', { exact: true }).click();
   await page.getByRole('button', { name: /^撤销设备/ }).click();
   await page.getByRole('dialog').getByRole('button', { name: '撤销授权', exact: true }).click();
   await until(
@@ -285,7 +286,7 @@ try {
     .fill('验证项目生命周期的独立工程。');
   await page.getByRole('dialog').getByRole('button', { name: '创建并开始', exact: true }).click();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
-  await page.getByRole('button', { name: '管理当前项目', exact: true }).click();
+  await page.getByRole('button', { name: '管理项目', exact: true }).click();
   await manager.getByRole('button', { name: '项目配置：晨光山谷', exact: true }).click();
   await page.getByRole('dialog').getByLabel('项目名称', { exact: true }).fill('晨光山谷 · 编辑版');
   await page.getByRole('dialog').getByRole('button', { name: '保存修改', exact: true }).click();
@@ -305,7 +306,7 @@ try {
     .filter({ has: page.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }) });
   await disconnected.getByRole('button', { name: '查看会话', exact: true }).click();
   assert(await page.getByRole('textbox', { name: '发送消息', exact: true }).isDisabled());
-  await page.getByRole('button', { name: '管理当前项目', exact: true }).click();
+  await page.getByRole('button', { name: '管理项目', exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(
     () => document.querySelector('.sidebar-holder').getBoundingClientRect().right <= 0,

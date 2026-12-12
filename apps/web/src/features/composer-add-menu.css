@@ -1,0 +1,86 @@
+.composer-toolbar .composer-add {
+  border-radius: 50%;
+}
+.composer-toolbar .composer-add[aria-expanded='true'] {
+  background: var(--page-subtle);
+  color: var(--text);
+}
+.composer-add-menu {
+  position: absolute;
+  z-index: 36;
+  bottom: calc(100% + 5px);
+  left: -1px;
+  width: min(380px, 100% + 2px);
+  max-height: min(312px, 46dvh, max(96px, 100dvh - 100% - 120px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--page-surface);
+  color: var(--text);
+  box-shadow: 0 5px 22px color-mix(in srgb, var(--text) 9%, transparent);
+  font-size: 13px;
+  text-align: left;
+}
+.composer-add-heading {
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+.composer-add-menu [role='group'] {
+  margin-top: 5px;
+}
+.composer-add-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  font: inherit;
+  color: inherit;
+  border-radius: 11px;
+  text-align: left;
+}
+.composer-add-menu button:is(:hover, :focus-visible),
+.composer-add-menu:not(:hover) > button:focus {
+  background: var(--page-subtle);
+}
+.composer-add-menu button:is([aria-checked='true'], [aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.composer-add-menu button > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke-width: 1.8;
+}
+.composer-add-menu [role='group'] svg {
+  color: var(--accent);
+}
+.composer-add-menu :is(span, small) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.composer-add-menu small {
+  flex: 1 1 0;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--muted) 82%, var(--page-surface));
+}
+.composer-add-menu kbd,
+.composer-add-menu .add-check {
+  flex: none;
+  margin-left: auto;
+}
+.composer-add-menu kbd {
+  font: 11px/17px system-ui;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}

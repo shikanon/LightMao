@@ -62,17 +62,8 @@
     border-color: var(--line);
   }
 
-  &
-    :is(
-      .skin-settings .page-heading p,
-      .page-scroll:has(.skin-settings) .desktop-settings-nav button
-    ) {
+  & .skin-settings .page-heading p {
     color: var(--muted);
-  }
-
-  & .page-scroll:has(.skin-settings) .desktop-settings-nav button[aria-current] {
-    color: var(--accent);
-    border-color: var(--accent);
   }
 
   &
@@ -80,22 +71,15 @@
       .titlebar-brand,
       .titlebar-right,
       .titlebar-icon-btn,
-      .titlebar-command-trigger,
       .icon-button
     ) {
     color: var(--muted);
   }
 
-  & :is(.titlebar-command-trigger, .sidebar-filter) {
+  & .sidebar-filter {
     color: var(--text);
     border-color: var(--line);
     background-color: var(--cool-raised);
-  }
-
-  & .titlebar-command-trigger kbd {
-    color: var(--muted);
-    background: var(--cool-selected);
-    border-color: var(--line);
   }
 
   & .sidebar {
@@ -127,13 +111,13 @@
       .sidebar .nav-item.active,
       .sidebar .session-row.selected,
       .sidebar .avatar,
-      .sidebar .sidebar-settings.active
+      .sidebar .account.active
     ) {
     background: var(--cool-selected);
     color: var(--accent);
   }
 
-  & :is(.sidebar .new-chat, .button.primary, .send-button:not(.stop)) {
+  & :is(.button.primary, .send-button:not(.stop)) {
     color: var(--cool-on-accent);
     background: var(--accent);
     border-color: var(--accent);
@@ -221,10 +205,8 @@
   &
     :is(
       .preview-tabs > button:not(.icon-button),
-      .workspace-more-button,
       .breadcrumb :is(span, svg),
       .preview-empty p,
-      .welcome > p,
       .composer-caption,
       .execution-trace,
       .execution-toggle small,
@@ -235,8 +217,6 @@
 
   &
     :is(
-      .preview-tabs .pinned-canvas-tab,
-      .preview-tabs .artifact-tab.active,
       .mode-label,
       .agent-avatar,
       .document-link > span,
@@ -284,9 +264,6 @@
     color: var(--accent);
   }
 
-  & .suggestions > button > svg:last-child {
-    color: var(--muted);
-  }
 
   & :is(.composer textarea, .model-select select) {
     color: var(--text);
@@ -304,7 +281,7 @@
     border-color: var(--accent);
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     border-color: var(--line);
     background: var(--cool-paper);
     color: var(--muted);

@@ -3,6 +3,7 @@ export const MAX_CANVAS_MARKS = 28;
 export type MediaKind = 'image' | 'video';
 export type CanvasSource =
   { type: 'project'; path: string } | { type: 'asset' | 'reference'; id: string } |
+  { type: 'builtin'; id: 'forest' } |
   { type: 'local'; id: string; sessionId?: string };
 export type Frame = { x: number; y: number; w: number; h: number };
 export type Camera = { x: number; y: number; zoom: number };
@@ -83,12 +84,15 @@ export function normalizeCanvasInput(input: CanvasInput): CanvasInput | undefine
   if (!source || !['image', 'video'].includes(input.kind) || typeof input.name !== 'string') return;
   if (source.type === 'project') {
     if (!validProjectPath(source.path) || projectMediaKind(source.path) !== input.kind) return;
+  } else if (source.type === 'builtin') {
+    if (source.id !== 'forest' || input.kind !== 'image') return;
   } else if (
     !['asset', 'local', 'reference'].includes(source.type) ||
     typeof source.id !== 'string' || !/^[\w-]{1,128}$/.test(source.id)
   ) return;
   return {
     source: source.type === 'project' ? { type: 'project', path: source.path } :
+      source.type === 'builtin' ? { type: 'builtin', id: source.id } :
       source.type === 'local' ? { type: 'local', id: source.id,
         ...(typeof source.sessionId === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(source.sessionId)
           ? { sessionId: source.sessionId } : {}) } : { type: source.type, id: source.id },

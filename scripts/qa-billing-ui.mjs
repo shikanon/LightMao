@@ -11,8 +11,9 @@ import { wechatNotifyPath } from '../apps/api/wechat-pay.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { dayMs } from '../packages/shared/account.ts';
 import { wechatFixture } from '../tests/fixtures/wechat-pay.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
-const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || '.screenshots/catfood');
+const artifacts = await qaArtifactDirectory('qa-billing-ui');
 const dir = await mkdtemp(join(tmpdir(), 'lightmao-billing-ui-'));
 const wx = wechatFixture();
 const email = 'billing-ui@example.test';
@@ -85,6 +86,10 @@ try {
   page.setDefaultTimeout(9000);
   const button = (name) => page.getByRole('button', { name, exact: true });
   const title = (name) => page.getByRole('heading', { name, exact: true });
+  const settings = async () => {
+    await page.locator('.sidebar .account').click();
+    await button('设置').click();
+  };
   const admin = async () => {
     await page.locator('.sidebar .account').click();
     await button('管理后台').click();
@@ -97,7 +102,7 @@ try {
   await page.getByLabel('邮箱', { exact: true }).fill(email);
   await page.getByLabel('密码', { exact: true }).fill(password);
   await button('登录').click();
-  await button('设置').click();
+  await settings();
   await title('测试账号').waitFor();
   await page.locator('.billing-hero').getByText('100,000 猫粮', { exact: true }).first().waitFor();
   assert.equal(
@@ -109,6 +114,7 @@ try {
     3,
   );
   await page.getByText('¥2.50', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/首充 5 折/).count(), 1);
   await page.getByText('¥25,000.00', { exact: true }).waitFor();
   await screenshot('plans');
 
@@ -147,7 +153,7 @@ try {
   await page.getByText('100,100 猫粮', { exact: true }).waitFor();
   await page.getByText('¥5.00', { exact: true }).waitFor();
   await button('我的订单').click();
-  await title('我的订单').waitFor();
+  await title('最近 12 笔').waitFor();
   await page.getByText('已到账', { exact: true }).waitFor();
   await screenshot('settled');
 
@@ -163,7 +169,7 @@ try {
   await page.getByText('进行中', { exact: true }).waitFor();
   await screenshot('campaigns');
 
-  await button('设置').click();
+  await settings();
   await button('套餐管理').click();
   await page.getByText('¥10,000.00', { exact: true }).waitFor();
   await button('购买月套餐 · 500K 猫粮').click();
@@ -179,6 +185,7 @@ try {
 
   await button('使用额度').click();
   await title('Token 活跃度').waitFor();
+  await page.getByText('使用详情', { exact: true }).click();
   await page.getByText('14 分 10 秒', { exact: true }).waitFor();
   await page.getByText('4 个', { exact: true }).waitFor();
   const daily = page.locator('.account-heatmap button');
@@ -210,7 +217,7 @@ try {
 
   await page.setViewportSize({ width: 390, height: 844 });
   await button('展开导航').click();
-  await button('设置').click();
+  await settings();
   await button('套餐管理').click();
   await title('购买猫粮').waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);

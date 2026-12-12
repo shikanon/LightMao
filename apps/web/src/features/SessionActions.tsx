@@ -1,8 +1,8 @@
 import { useState, useRef, type FormEvent } from 'react';
-import { Archive, ArchiveRestore, Pin, PinOff, GitBranch, Info } from 'lucide-react';
+import { Archive, ArchiveRestore, Pin, PinOff, GitBranch } from 'lucide-react';
 import type { SessionView, SessionSummary } from '../../../../packages/shared/types';
 import { useWorkspace } from '../context';
-import { post, patch } from '../api';
+import { api, post, patch } from '../api';
 import { Modal, Spinner } from '../components/UI';
 
 export function ForkSessionDialog({
@@ -46,7 +46,6 @@ export function ForkSessionDialog({
   return (
     <Modal
       title="从选定轮次分叉"
-      description="只复制这轮及之前的对话，不重新执行历史工具。"
       onClose={onClose}
     >
       <form onSubmit={(event) => void submit(event)}>
@@ -76,12 +75,7 @@ export function ForkSessionDialog({
             disabled={busy}
           />
         </label>
-        <div className="setting-note">
-          <Info size={17} />
-          <p>
-            新分支共享当前项目文件，不恢复旧文件版本。对话和后续执行记录分别保存，旧工具结果继续按引用查看。
-          </p>
-        </div>
+        <p className="form-hint">复制至所选轮次，共享当前文件，不回滚或重跑。</p>
         <footer>
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
             取消
@@ -106,7 +100,31 @@ export function ManageSessionDialog({
 }) {
   const w = useWorkspace(),
     [value, setValue] = useState(session),
+    [name, setName] = useState(session.title),
+    [fork, setFork] = useState<SessionView>(),
     [busy, setBusy] = useState(false);
+  const current = w.session?.id === value.id ? w.session : undefined;
+  const view = current ?? ('messages' in value ? value : undefined);
+  const canFork = view
+    ? view.messages.some((message) => message.role === 'assistant')
+    : 'messageCount' in value && value.messageCount > 0;
+  const running = !!(current ?? value).activeRunId;
+  async function startFork() {
+    setBusy(true);
+    try {
+      const source = view ?? await w.perform(() =>
+        api<SessionView>(`/local/sessions/${encodeURIComponent(value.id)}`),
+      );
+      if (!source) return;
+      if (!source.messages.some((message) => message.role === 'assistant')) {
+        w.notify('暂无可分叉的回答');
+        return;
+      }
+      setFork(source);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function update(
     input: { title?: string; pinned?: boolean; archived?: boolean },
     message: string,
@@ -127,45 +145,58 @@ export function ManageSessionDialog({
   }
   function rename(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void update(
-      { title: String(new FormData(event.currentTarget).get('title') || '').trim() },
-      '会话名称已保存',
-    );
+    if (busy || running || !name.trim() || name.trim() === value.title) return;
+    void update({ title: name.trim() }, '会话名称已保存');
   }
+  if (fork) return <ForkSessionDialog session={fork} onClose={onClose} />;
   return (
-    <Modal title="管理会话" description={value.title} onClose={onClose}>
-      <form onSubmit={rename}>
-        <label>
-          会话名称
-          <input
-            name="title"
-            defaultValue={value.title}
-            required
-            maxLength={100}
-            disabled={busy || !!value.activeRunId}
-          />
-        </label>
-        <button className="button secondary small-button" disabled={busy || !!value.activeRunId}>
-          保存名称
+    <Modal title="管理会话" onClose={onClose}>
+      <form className="session-rename" onSubmit={rename}>
+        <input
+          className="input"
+          aria-label="会话名称"
+          name="title"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          required
+          maxLength={100}
+          disabled={busy || running}
+        />
+        <button className="button primary small-button" aria-label="保存名称"
+          disabled={busy || running || !name.trim() || name.trim() === value.title}>
+          保存
         </button>
       </form>
       <div className="session-manage-actions">
+        {canFork && (
+          <button
+            type="button"
+            className="session-manage-action"
+            aria-label="分叉会话"
+            disabled={busy}
+            onClick={() => void startFork()}
+          >
+            <GitBranch size={16} />
+            分叉
+            <small>选择轮次</small>
+          </button>
+        )}
         <button
           className="session-manage-action"
-          disabled={busy || !!value.activeRunId}
+          aria-label={value.pinned ? '取消置顶' : '置顶会话'}
+          disabled={busy || running}
           onClick={() =>
             void update({ pinned: !value.pinned }, value.pinned ? '已取消置顶' : '会话已置顶')
           }
         >
-          {value.pinned ? <PinOff size={19} /> : <Pin size={19} />}
-          <span>
-            <strong>{value.pinned ? '取消置顶' : '置顶会话'}</strong>
-            <small>在历史与侧边栏中优先显示</small>
-          </span>
+          {value.pinned ? <PinOff size={16} /> : <Pin size={16} />}
+          {value.pinned ? '取消置顶' : '置顶'}
+          <small>{value.pinned ? '恢复排序' : '优先显示'}</small>
         </button>
         <button
           className="session-manage-action"
-          disabled={busy || !!value.activeRunId}
+          aria-label={value.archivedAt ? '恢复会话' : '归档会话'}
+          disabled={busy || running}
           onClick={() =>
             void update(
               { archived: !value.archivedAt },
@@ -174,25 +205,14 @@ export function ManageSessionDialog({
             )
           }
         >
-          {value.archivedAt ? <ArchiveRestore size={19} /> : <Archive size={19} />}
-          <span>
-            <strong>{value.archivedAt ? '恢复会话' : '归档会话'}</strong>
-            <small>
-              {value.archivedAt
-                ? '恢复后可继续对话，不会自动执行'
-                : '隐藏侧边栏记录，保留消息和执行详情'}
-            </small>
-          </span>
+          {value.archivedAt ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+          {value.archivedAt ? '恢复' : '归档'}
+          <small>{value.archivedAt ? '可继续对话' : '隐藏并保留记录'}</small>
         </button>
       </div>
-      {value.activeRunId && (
-        <p className="form-hint">当前正在执行，请先停止或等待结束后修改会话。</p>
+      {running && (
+        <p className="form-hint">运行结束后可修改</p>
       )}
-      <footer>
-        <button className="button secondary" onClick={onClose} disabled={busy}>
-          关闭
-        </button>
-      </footer>
     </Modal>
   );
 }

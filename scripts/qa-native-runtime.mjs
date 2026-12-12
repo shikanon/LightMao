@@ -7,11 +7,10 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 const require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lm-native-runtime-'));
-const artifacts =
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-  join(tmpdir(), `lm-native-runtime-artifacts-${Date.now()}`);
+const artifacts = await qaArtifactDirectory('qa-native-runtime');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -83,7 +82,8 @@ try {
   });
   const probe = await request(`/local/mcp-plugins/${plugin.id}/probe`, {});
   assert.equal(probe.tools[0].name, 'game_asset_inventory');
-  await window.getByRole('button', { name: '设置', exact: true }).click();
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
+  await window.getByText('高级设置', { exact: true }).click();
   await window.getByText('隔离自检通过', { exact: true }).waitFor();
   await window.getByText('隔离自检通过', { exact: true }).scrollIntoViewIfNeeded();
   await window.screenshot({

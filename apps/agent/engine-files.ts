@@ -18,6 +18,7 @@ import type { IsolatedExecutor } from './isolation.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import type { EngineArtifact } from '../../packages/shared/types.ts';
 import { resourceMime } from '../../packages/skills/format.ts';
+import { gitSourcePaths } from './worktree-git.ts';
 
 export const engineFail = (
   statusCode: number,
@@ -112,6 +113,7 @@ export async function captureEngineSnapshot(
   kind: 'godot' | 'web' = 'godot',
 ): Promise<EngineSnapshot> {
   signal.throwIfAborted();
+  const sourcePaths = await gitSourcePaths(root, signal);
   const source = await readFile(resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs'));
   const proc = await executor.spawn(
     executor.executable,
@@ -146,7 +148,7 @@ export async function captureEngineSnapshot(
     JSON.stringify({
       root,
       operation: kind === 'web' ? 'snapshot_web' : 'snapshot_project',
-      args: {},
+      args: { sourcePaths },
     }),
   );
   try {

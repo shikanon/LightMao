@@ -12,6 +12,7 @@ import { _electron, chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { seedConversation } from '../tests/fixtures/conversation.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Only the actual mounted test app's PID and CDP
 // ports are inspected; user's Chrome and development LightMao are untouched.
@@ -19,9 +20,7 @@ const run = promisify(execFile),
   pkg = JSON.parse(await readFile('release/latest-desktop.json', 'utf8'));
 const id = randomUUID(),
   root = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-installed-')));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), 'lightmao-installed-artifacts-' + id),
-);
+const artifacts = await qaArtifactDirectory('qa-installed-desktop');
 await mkdir(artifacts, { recursive: true });
 const mount = join(root, 'Read Only Distribution'),
   profile = join(root, 'Installed Profile'),
@@ -342,8 +341,10 @@ async function createProject(name) {
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
 }
 async function settings() {
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '打开命令面板', exact: true }).click();
+  await page.getByRole('option', { name: /设置.*账号与环境/ }).click();
   await page.getByRole('heading', { name: '账号与安全' }).waitFor();
+  await page.getByText('高级设置', { exact: true }).click();
   await page.getByLabel('后端服务地址', { exact: true }).waitFor();
 }
 async function shot(name) {
@@ -478,7 +479,7 @@ async function writeNativeStateFixtures(project) {
 }
 
 async function prepareNativeState(project, sessionId) {
-  await page.getByRole('button', { name: '工作台', exact: true }).click();
+  await page.getByRole('button', { name: '返回应用', exact: true }).click();
   const names = await writeNativeStateFixtures(project);
   // Refresh the real file listing after writing fixtures into this owned test project.
   await page.reload();

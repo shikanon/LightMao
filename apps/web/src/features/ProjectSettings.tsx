@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Folder, SlidersHorizontal } from 'lucide-react';
-import { patch } from '../api';
+import { api, patch } from '../api';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
@@ -52,6 +52,7 @@ export function ProjectDefaultTeamField({
 }: { project?: Project; engine?: string; preselect?: boolean }) {
   const team = gameProductionTeamForEngine(engine);
   const legacy = project?.expertTeamId === gameExpertTeam.id;
+  if (project && !project.expertTeamId && !team) return null;
   return (
     <label>
       默认专家团
@@ -61,8 +62,8 @@ export function ProjectDefaultTeamField({
         {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
       <small>{team || legacy
-        ? '会话默认跟随项目，可在输入框单独切换。'
-        : '该项目类型没有对应的内置游戏制作专家团。'}</small>
+        ? '本项目的会话统一使用此设置'
+        : '暂无适配的专家团'}</small>
     </label>
   );
 }
@@ -74,10 +75,19 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
   const [busy, setBusy] = useState(false);
   const archived = project.status === 'archived';
   const disconnected = project.access === 'revoked';
+  const [worktree, setWorktree] = useState<{ enabled: boolean; reason: string }>();
+  useEffect(() => {
+    setWorktree(undefined);
+    if (archived || disconnected) return;
+    const ctl = new AbortController();
+    void api<{ enabled: boolean; reason: string }>(`/local/projects/${encodeURIComponent(project.id)}/worktree`, { signal: ctl.signal })
+      .then(v => { if (!ctl.signal.aborted) setWorktree(v); })
+      .catch(() => { if (!ctl.signal.aborted) setWorktree({ enabled: false, reason: '无法确认检出状态' }); });
+    return () => ctl.abort();
+  }, [project.id, project.revision, archived, disconnected]);
   return (
     <Modal
       title={`${project.name} · 项目配置`}
-      description="管理项目属性、默认专家团和项目使用的技能与工具。"
       onClose={onClose}
       wide
     >
@@ -122,39 +132,35 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                     .finally(() => setBusy(false));
                 }}
               >
-                <dl className="project-settings-facts">
-                  <div>
-                    <dt>项目类型</dt>
-                    <dd>{projectEngineLabel(project.engine)}</dd>
-                  </div>
-                  <div>
-                    <dt>目录权限</dt>
-                    <dd>
-                      <Status tone={disconnected ? 'orange' : 'neutral'}>
-                        {disconnected ? '已断开' : project.access === 'read' ? '只读' : '可读写'}
-                      </Status>
-                    </dd>
-                  </div>
-                  <div className="project-settings-path">
-                    <dt>项目目录</dt>
-                    <dd>
-                      <code>{project.root}</code>
-                    </dd>
-                  </div>
-                </dl>
+                <details className="project-settings-facts">
+                  <summary>
+                    <span>项目目录</span>
+                    <span>{projectEngineLabel(project.engine)}</span>
+                    <Status tone={disconnected ? 'orange' : 'neutral'}>
+                      {disconnected ? '已断开' : project.access === 'read' ? '只读' : '可读写'}
+                    </Status>
+                  </summary>
+                  <code>{project.root}</code>
+                  <p
+                    className={`project-settings-worktree${worktree?.enabled ? '' : ' muted'}`}
+                    aria-disabled={!worktree?.enabled}
+                  >
+                    Git worktree：
+                    {worktree?.reason ?? (archived || disconnected ? '项目不可用' : '正在检查…')}
+                  </p>
+                </details>
                 <ProjectIdentityFields project={project} />
                 <ProjectDefaultTeamField project={project} />
                 <footer>
-                  <button type="button" className="button secondary" onClick={onClose}>
-                    取消
-                  </button>
                   <button className="button primary" disabled={busy}>
                     {busy && <Spinner />}保存修改
                   </button>
                 </footer>
               </form>
             ) : id==='memory' ? (
-              tab==='memory' && !disconnected && <ProjectMemory key={project.id} projectId={project.id} writable={!archived && project.access==='write'}/>
+              tab === 'memory' && (disconnected
+                ? <p className="form-hint">请先重新授权项目目录</p>
+                : <ProjectMemory key={project.id} projectId={project.id} writable={!archived && project.access === 'write'} />)
             ) : (
               openedCapabilities && (
                 <>
@@ -165,11 +171,6 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                   ) : (
                     <ProjectCapabilityControls project={project} />
                   )}
-                  <footer>
-                    <button type="button" className="button secondary" onClick={onClose}>
-                      完成
-                    </button>
-                  </footer>
                 </>
               )
             )

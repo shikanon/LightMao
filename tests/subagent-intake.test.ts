@@ -199,7 +199,7 @@ async function fixture(t: TestContext) {
         path,
         consecutiveWrites: 8,
         sourceSha256: branch.sha256,
-        fileSha256: task.changes[0].after,
+        fileSha256: task.changes[0].after!,
         archiveRefs: [hash('actual archive')],
         archiveIntegrity: 'verified',
       };

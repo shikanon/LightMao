@@ -48,7 +48,6 @@ export function SkillMarket({
       <div className="skill-market-toolbar">
         <div>
           <h2 id="skill-market-heading">技能市场</h2>
-          <p>发现 LightMao 发布的技能包，下载到当前设备。</p>
         </div>
         <SearchBox value={query} onChange={setQuery} placeholder="搜索市场技能…" />
       </div>
@@ -74,7 +73,6 @@ export function SkillMarket({
         <Empty
           icon={<Search size={24} />}
           title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'}
-          description={needle ? '试试技能名称、用途或分类。' : '新发布的技能会显示在这里。'}
         />
       ) : (
         <div className="skill-market-list">

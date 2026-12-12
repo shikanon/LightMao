@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, readFile, stat, rename, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, lstat, rename, rm, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import type {
   Project,
   ProjectDirectoryGrant,
@@ -64,10 +65,21 @@ test('native project actions reject another window, subframe, origin and arbitra
     { token: 'a'.repeat(32), projectId: '00000000-0000-4000-8000-000000000000', path: 'script.py' },
   );
   assert.equal(executable.status, 400);
+  if (process.platform === 'win32') {
+    const preview = handlers.get('lightmao:preview-markdown')!;
+    for (const path of ['../a.md', 'docs/a.md', 'C:\\a.md', 'a.txt:b.md', 'nul.md', 'script.js']) {
+      const response = await preview(
+        { sender: contents, senderFrame: frame },
+        { token: 'a'.repeat(32), projectId: '00000000-0000-4000-8000-000000000000', path },
+      );
+      assert.equal(response.status, 400, path);
+    }
+  }
 });
 
-test('native directory grants enforce owner, read-only tools, idempotent import, revocation, archive and durable reconnection', async () => {
+test('native directory grants enforce owner, read-only tools, idempotent import, revocation, archive and durable reconnection', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-projects-'));
+  await useProjectFiles(t, root);
   const dataDir = join(root, 'runtime'),
     folder = join(root, 'games', 'Forest');
   await mkdir(folder, { recursive: true });
@@ -133,7 +145,19 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
   };
   try {
     await call('/local/bootstrap');
-    assert.equal((await stat(join(dataDir, 'desktop-control.key'))).mode & 0o777, 0o600);
+    const keyFile = await lstat(join(dataDir, 'desktop-control.key'));
+    assert(keyFile.isFile());
+    assert.equal(keyFile.size, 32);
+    assert.equal(keyFile.nlink, 1);
+    // Windows reports writable files as 0666 regardless of their ACL.
+    if (process.platform !== 'win32') assert.equal(keyFile.mode & 0o777, 0o600);
+    const wrongKey = await local.app.inject({
+      method: 'POST',
+      url: '/local/project-grants',
+      headers: { authorization: 'Bearer ' + first.token, 'X-Lightmao-Desktop-Key': '0'.repeat(64) },
+      payload: { directory: folder, access: 'write' },
+    });
+    assert.equal(wrongKey.statusCode, 403);
     assert.equal(
       (await call('/local/project-grants', { directory: folder, access: 'write' })).statusCode,
       403,
@@ -211,11 +235,9 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
       (await call(`/local/projects/${project.id}/files`, undefined, 'GET', other.token)).statusCode,
       404,
     );
-    assert.equal(
-      (await call(`/local/projects/${project.id}/files?path=scripts`)).json<{ name: string }[]>()[0]
-        .name,
-      'player.gd',
-    );
+    const listing = await call(`/local/projects/${project.id}/files?path=scripts`);
+    assert.equal(listing.statusCode, 200, listing.body);
+    assert.equal(listing.json<{ name: string }[]>()[0].name, 'player.gd');
     assert.equal((await call(`/local/projects/${project.id}/native-target`, {})).statusCode, 403);
     const target = await call(
       `/local/projects/${project.id}/native-target`,

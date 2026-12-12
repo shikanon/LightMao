@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const args = process.argv.slice(2);
+
+const coreTests = new Set([
+  'tests/auth.test.ts',
+  'tests/account-billing.test.ts',
+  'tests/wechat-pay.test.ts',
+  'tests/backend-deployment.test.ts',
+  'tests/model-protocol.test.ts',
+  'tests/expert-team-scope-agent.test.ts',
+  'tests/reference-game-benchmark.test.ts',
+  'tests/model-http-observation.test.ts',
+]);
+
+const heavyPattern =
+  /(?:godot|audio|video|media|browser|playtest|render|three|electron|desktop|asset|reference|perception|capture|image|engine|graphic|pixel|frame|sound|movie|recorder|visual)/i;
+
+function option(name, fallback) {
+  const equals = args.find((arg) => arg.startsWith(`${name}=`));
+  if (equals) return equals.slice(name.length + 1);
+  const index = args.indexOf(name);
+  if (index === -1) return fallback;
+  return args[index + 1];
+}
+
+function hasFlag(name) {
+  return args.includes(name);
+}
+
+function listTestFiles() {
+  return readdirSync(join(root, 'tests'))
+    .filter((name) => name.endsWith('.test.ts'))
+    .sort()
+    .map((name) => `tests/${name}`);
+}
+
+function classify(file) {
+  const name = file.slice('tests/'.length);
+  if (coreTests.has(file)) return 'core';
+  if (name.endsWith('-native.test.ts')) return 'native';
+  if (heavyPattern.test(name)) return 'media';
+  return 'fast';
+}
+
+function selectTier(files, tier) {
+  if (tier === 'all') return files;
+  if (tier === 'core') return files.filter((file) => coreTests.has(file));
+  if (tier === 'fast') return files.filter((file) => classify(file) === 'fast');
+  if (tier === 'native') return files.filter((file) => classify(file) === 'native');
+  if (tier === 'media') return files.filter((file) => heavyPattern.test(file));
+  throw new Error(`Unknown test tier: ${tier}`);
+}
+
+function gitLines(...gitArgs) {
+  try {
+    const output = execFileSync('git', gitArgs, { cwd: root, encoding: 'utf8' });
+    return output.split('\n').map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function changedFiles() {
+  const files = new Set([
+    ...gitLines('diff', '--name-only', '--cached'),
+    ...gitLines('diff', '--name-only'),
+    ...gitLines('ls-files', '--others', '--exclude-standard'),
+  ]);
+  return [...files];
+}
+
+function relatedTests(paths, allTests) {
+  const selected = new Set();
+  const testSet = new Set(allTests);
+
+  for (const path of paths) {
+    if (path.startsWith('tests/') && path.endsWith('.test.ts') && testSet.has(path)) {
+      selected.add(path);
+      continue;
+    }
+
+    const base = path.split('/').pop()?.replace(/\.[^.]+$/, '');
+    if (!base) continue;
+
+    if (path.startsWith('apps/') || path.startsWith('packages/')) {
+      const exact = `tests/${base}.test.ts`;
+      if (testSet.has(exact)) selected.add(exact);
+      for (const test of allTests) {
+        const testName = test.slice('tests/'.length);
+        if (testName.startsWith(`${base}-`) && testName.endsWith('.test.ts')) selected.add(test);
+      }
+    } else if (path.startsWith('scripts/')) {
+      for (const test of allTests) {
+        const testName = test.slice('tests/'.length);
+        if (testName.includes(base)) selected.add(test);
+      }
+    }
+  }
+
+  return [...selected].sort();
+}
+
+function applyShard(files, shard) {
+  if (!shard) return files;
+  const match = /^(\d+)\/(\d+)$/.exec(shard);
+  if (!match) throw new Error(`Invalid --shard value "${shard}", expected index/total`);
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (index < 1 || index > total || total < 1) throw new Error(`Invalid shard "${shard}"`);
+  return files.filter((_, position) => position % total === index - 1);
+}
+
+const explicitFiles = args.filter((arg) => arg.startsWith('tests/') && arg.endsWith('.test.ts'));
+const tier = option('--tier', explicitFiles.length ? 'all' : 'fast');
+const concurrency = option('--concurrency', '4');
+const shard = option('--shard', process.env.SHARD || '');
+const namePattern = option('--test-name-pattern', '');
+const reporter = option('--test-reporter', '');
+
+let files = explicitFiles.length ? explicitFiles : selectTier(listTestFiles(), tier);
+
+if (hasFlag('--changed')) {
+  files = relatedTests(changedFiles(), listTestFiles());
+}
+
+files = applyShard(files, shard).filter((file) => existsSync(join(root, file)));
+
+if (hasFlag('--list')) {
+  console.log(files.join('\n'));
+  process.exit(0);
+}
+
+if (files.length === 0) {
+  console.log('No matching test files; nothing to run.');
+  process.exit(0);
+}
+
+const testArgs = [
+  '--import',
+  'tsx',
+  '--test',
+  `--test-concurrency=${concurrency}`,
+];
+if (namePattern) testArgs.push(`--test-name-pattern=${namePattern}`);
+if (reporter) testArgs.push(`--test-reporter=${reporter}`);
+testArgs.push(...files);
+
+console.log(`Running ${files.length} test files (tier=${tier}, concurrency=${concurrency}${shard ? `, shard=${shard}` : ''})`);
+execFileSync(process.execPath, testArgs, { cwd: root, stdio: 'inherit', env: process.env });

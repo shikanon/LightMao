@@ -65,7 +65,11 @@ async function filePins(folders: string[]) {
   return pins.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-for (const runtime of (process.env.LIGHTMAO_PAIRED_EVENT_RUNTIME ? [process.env.LIGHTMAO_PAIRED_EVENT_RUNTIME] : ['source', 'built'])) {
+for (const runtime of process.env.LIGHTMAO_PAIRED_EVENT_RUNTIME
+  ? [process.env.LIGHTMAO_PAIRED_EVENT_RUNTIME]
+  : process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1'
+    ? ['source', 'built']
+    : ['source']) {
 const structured = process.env.LIGHTMAO_STRUCTURED_EVENT_TEST === '1';
 test(`ordinary ${runtime} Main reads a four-side saved event snapshot; no decode or resubmission on calibration`, {
   skip: process.platform !== 'darwin', timeout: 240000,

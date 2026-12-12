@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { expectedWorkspaceRoot } from './subagent-workspace.ts';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Store } from '../../packages/shared/store.ts';
@@ -307,7 +308,7 @@ export class GoalTaskConstraintBoundaries {
     const main = await projects.requireAccess(task.projectId, owner, false);
     const branch = await projects.requireAccess(task.id, owner, false);
     must((branch as Project & { internalTaskId?: string }).internalTaskId === task.id &&
-      await realpath(branch.root) === await realpath(join(dataDir, 'collaboration', owner, task.id, 'project')) &&
+      await realpath(branch.root) === await expectedWorkspaceRoot(dataDir, owner, task, branch.workspaceArchived) &&
       await realpath(task.baselineRoot) === await realpath(join(dataDir,
         'collaboration-baselines', owner, task.orchestrationId, 'project')),
     '约束更新不能使用其他项目或私有基线');

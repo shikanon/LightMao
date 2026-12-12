@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {
-  mkdtemp,
   mkdir,
   readFile,
   writeFile,
@@ -11,7 +10,6 @@ import {
   rename,
 } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn, execFile, execFileSync } from 'node:child_process';
@@ -21,6 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron, chromium } from 'playwright';
 import OSS from 'ali-oss';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available. Only this run's readonly mounted app, profile,
 // API process and verified CDP endpoint are controlled; user Chrome is untouched.
@@ -29,13 +28,12 @@ const protocol = process.argv.includes('--protocol');
 if (!protocol) process.loadEnvFile();
 const id = randomUUID(),
   run = promisify(execFile);
-const root = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-installed-system-')));
+const root = await realpath(
+  await newVerificationRun(`installed-system-${protocol ? 'protocol' : 'live'}`),
+);
 const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
 await mkdir(artifacts, { recursive: true });
-await mkdir('.lightmao/verification', { recursive: true, mode: 0o700 });
-const receiptPath = resolve(
-  `.lightmao/verification/installed-system-${protocol ? 'protocol' : 'live'}-${id}.json`,
-);
+const receiptPath = join(root, 'receipt.json');
 const desktopPackage = JSON.parse(await readFile('release/latest-desktop.json', 'utf8'));
 const backendPackage = JSON.parse(await readFile('release/latest-backend.json', 'utf8'));
 const mount = join(root, 'Readonly Distribution'),
@@ -767,7 +765,7 @@ try {
   modal = page.getByRole('dialog');
   await modal.getByRole('checkbox', { name: new RegExp(skillName) }).check();
   await modal.getByRole('checkbox', { name: new RegExp(assetName) }).check();
-  await modal.getByRole('button', { name: '完成选择', exact: true }).click();
+  await page.keyboard.press('Escape');
   const mainPrompt = `MAIN_SYSTEM_LIVE：使用当前选中的技能和资料完成实际 Godot 工程检查。先 read_skill_resource 读取所选 SKILL.md 取得技能校验短语；资料中的资料校验短语已附加，不能猜测。并发检查目录/引擎配置并读取 state.gd。只新增 ${targetFile}，extends SceneTree；依据真实 state.gd 检查初始 5 颗星且 collected=0，再把 player 放到第一颗星、调用 move(Vector2.ZERO,0)，检查 collected=1 且剩 4 颗星。任一检查不通过要 push_error 并 quit(1)；通过后 print 一行 PACKAGED_GAME_CHECK_OK 和上述两个原样短语，再 quit(0)。不要修改其他文件或伪造测试报告。read_file 回读新文件后，用 run_godot action=script、script=${targetFile}、timeoutSeconds=45 实际运行；随后 read_engine_log 回读此次日志。最终简短汇报两个原样短语、实际检查状态与日志标记，说明尚未做玩家体验验收。不执行其他引擎作业；需要精确详情时可回读归档。`;
   await save();
   const main = await send(mainPrompt);

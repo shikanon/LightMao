@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   FileText,
   Film,
+  Music,
   Image,
   LoaderCircle,
   RefreshCw,
@@ -34,6 +35,7 @@ function Thumbnail({ item }: { item: ConversationAttachment }) {
     };
   }, [item.assetId, item.previewUrl, item.mime]);
   if (item.previewUrl || url) return <img src={item.previewUrl || url} alt={item.name} />;
+  if (item.kind === 'reference' && item.mime.startsWith('audio/')) return <Music size={20} />;
   return item.kind === 'reference' ? (
     <Film size={20} />
   ) : item.mime.startsWith('image/') ? (
@@ -115,7 +117,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
         <div className="conversation-drop-overlay" aria-live="polite">
           <CloudUpload size={32} />
           <strong>松开以添加到当前消息</strong>
-          <span>图片、文档或参考录屏 · Esc 取消</span>
+          <span>图片、文档、录屏或音频 · Esc 取消</span>
         </div>
       )}
     </>

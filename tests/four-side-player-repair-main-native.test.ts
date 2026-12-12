@@ -44,7 +44,11 @@ state:{inputs,ready:t-started>600,finished:!!inputs&&t-pressedAt>2000},
 actions:inputs?[]:[{id:'hit',label:'Hit',key:'SPACE',holdMs:20}]});requestAnimationFrame(draw)}requestAnimationFrame(draw);</script>`;
 type Call = { id: string; name: string; args: any };
 
-for (const runtime of (process.env.LIGHTMAO_FOUR_SIDE_REPAIR_RUNTIME ? [process.env.LIGHTMAO_FOUR_SIDE_REPAIR_RUNTIME] : ['source', 'built'])) {
+for (const runtime of process.env.LIGHTMAO_FOUR_SIDE_REPAIR_RUNTIME
+  ? [process.env.LIGHTMAO_FOUR_SIDE_REPAIR_RUNTIME]
+  : process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1'
+    ? ['source', 'built']
+    : ['source']) {
 test(`ordinary ${runtime} Main calibrates four originals, repairs source, pins original commands and rereads new observations`, {
   skip: process.platform !== 'darwin', timeout: 480000,
 }, async () => {

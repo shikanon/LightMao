@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState, useRef } from 'react';
 import { Play, X, Gamepad2 } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { api, downloadBrowserBuild, post, patch } from '../api';
-import { PageHeading, Spinner } from '../components/UI';
+import { Spinner } from '../components/UI';
 import { GameAssetSlotsPanel } from './GameAssetSlots';
 import { useBrowserPreview } from './useBrowserPreview';
 import { useMediaUrl } from './useMediaUrl';
@@ -76,7 +76,7 @@ function BrowserGameShelf({
           ) : !games ? (
             <p role="status">正在读取作品…</p>
           ) : games.length === 0 ? (
-            <p className="form-hint">完成浏览器自动试玩后，可以从这里回玩通过检查的构建。</p>
+            <p className="form-hint">暂无可回玩作品</p>
           ) : (
             games.map((game) => (
               <button
@@ -280,7 +280,7 @@ function VersionHistory({
           ) : !versions ? (
             <p role="status">正在读取历史构建…</p>
           ) : !versions.length ? (
-            <p className="form-hint">通过浏览器自动试玩后，构建会出现在这里。</p>
+            <p className="form-hint">暂无构建记录</p>
           ) : (
             versions.map((version, index) => (
               <article key={version.playtestId} className="studio-version">
@@ -520,10 +520,6 @@ export default function GameStudio() {
     });
   return (
     <div className="game-studio">
-      <PageHeading
-        title="运行与验证"
-        description="预览可玩作品、查看自动试玩证据，或管理本机引擎。"
-      />
       <div className="studio-tabs tabs" role="tablist" aria-label="作品运行方式">
         {(
           [
@@ -553,7 +549,7 @@ export default function GameStudio() {
         </Suspense>
       ) : !supported ? (
         <p role="status" className="form-hint">
-          当前本地 Agent 需升级后才能预览和自动试玩；Godot 诊断仍可使用。
+          请升级本地 Agent 以启用预览和试玩
         </p>
       ) : (
         <div className="studio-body">
@@ -580,7 +576,7 @@ export default function GameStudio() {
               disabled={busy || !project || !w.cloud.arkConfigured}
               onClick={() => void startGoal()}
             >
-              <Gamepad2 size={16} />让 Agent 自动试玩并修复
+              <Gamepad2 size={16} />自动试玩并修复
             </button>
             <span className="form-hint">使用已配置模型</span>
           </div>
@@ -639,10 +635,6 @@ export default function GameStudio() {
                   </button>
                 )}
               </div>
-              <p className="form-hint">
-                浏览器预览在独立来源运行，不调用模型。Godot
-                原生作品使用自动试玩与引擎诊断；自动检查通过不代表玩家体验已验收。
-              </p>
               {enabled && supportsLibrary && (
                 <BrowserGameShelf
                   busy={busy}
@@ -669,8 +661,8 @@ export default function GameStudio() {
                 ) : (
                   <div className="studio-empty">
                     <Gamepad2 size={36} />
-                    <h2>让作品真正跑起来</h2>
-                    <p>在工作台用一句话创建游戏，再在这里运行和查看验证结果。</p>
+                    <h2>暂无预览</h2>
+                    <p>浏览器预览不调用模型</p>
                   </div>
                 )}
                 {project && enabled && (
@@ -724,7 +716,7 @@ export default function GameStudio() {
           ) : (
             <div className="playtest-results">
               {!jobs.length && (
-                <p className="form-hint">此项目尚无自动试玩记录。可让 Agent 实际试玩并保留证据。</p>
+                <p className="form-hint">暂无试玩记录</p>
               )}
               {jobs.map((job) => (
                 <article key={job.id} className="media-job-card">
