@@ -70,10 +70,8 @@ function readAppearance({ appearance, skin, workspaceBackground }) {
   return { selected: palettes.has(skin) ? skin : 'default' };
 }
 
-function activePalette(appearance) {
-  return appearance.selected === 'custom'
-    ? appearance.custom.palette
-    : presets[appearance.selected].palette;
+function activeProfile({ selected, custom }) {
+  return selected === 'custom' ? custom : presets[selected];
 }
 
-module.exports = { activePalette, readAppearance, validateAppearance };
+module.exports = { activeProfile, readAppearance, validateAppearance };

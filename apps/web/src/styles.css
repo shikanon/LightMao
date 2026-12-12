@@ -584,7 +584,7 @@ body {
   & .sidebar :is(.nav-item.active, .session-row.selected, .account.active) {
     background: var(--rail-selection);
   }
-  & .sidebar-brand .logo > svg {
+  & .sidebar-brand .logo-mark {
     display: none;
   }
   & .sidebar .project-tree {
@@ -708,9 +708,7 @@ body {
   user-select: none;
   -webkit-app-region: drag;
 }
-.windows-caption img {
-  width: 16px;
-  height: 16px;
+.windows-caption > .logo-mark {
   margin-right: 4px;
 }
 .windows-caption [role='menubar'] {
@@ -916,6 +914,10 @@ button:hover {
 }
 .text-button:hover {
   text-decoration: underline;
+}
+.logo-mark {
+  display: block;
+  flex-shrink: 0;
 }
 .logo {
   display: inline-flex;
@@ -1718,7 +1720,7 @@ button:hover {
   color: var(--text);
 }
 .agent-avatar {
-  background: var(--accent);
+  background: var(--accent-soft);
   border-radius: 50%;
   height: 32px;
   width: 32px;
@@ -3517,7 +3519,7 @@ td strong {
   margin-top: 20px;
   line-height: 2;
 }
-.login-intro img {
+.login-intro > img {
   width: 120%;
   margin-left: -10%;
   height: auto;

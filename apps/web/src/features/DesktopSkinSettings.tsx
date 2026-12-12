@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react';
-import { Cat, ImageUp, Paintbrush } from 'lucide-react';
+import { ImageUp, Paintbrush } from 'lucide-react';
+import { LogoMark } from '../components/UI';
 import {
   bluePulsePortrait,
   currentAppearance,
@@ -124,7 +125,7 @@ export function DesktopSkinSettings() {
       <header className="page-heading">
         <div>
           <h1 id="desktop-skin-heading">界面皮肤</h1>
-          <p>切换工作台的配色和背景。对话时背景会淡化，方便阅读。</p>
+          <p>配色、背景和应用图标会随皮肤切换。对话时背景会淡化，方便阅读。</p>
         </div>
       </header>
       <div className="skin-options">
@@ -296,7 +297,7 @@ export function DesktopSkinSettings() {
                 style={skinArtStyles(draft) as CSSProperties}
               >
                 <div className="skin-sample-bar">
-                  <Cat size={13} aria-hidden="true" /> LightMao
+                  <LogoMark size={16} profile={draft} /> LightMao
                 </div>
                 <div className="skin-artwork skin-sample-stage" data-artwork={draft.artwork}>
                   {!isWindowsDesktop() && (

@@ -1,3 +1,4 @@
+import { skinLogo } from '../../desktop/skin-logo.mjs';
 import presets from '../../desktop/skin-presets.json';
 import windowColors from '../../desktop/window-colors.json';
 import peachLight from './assets/themes/peach-light.png';
@@ -56,6 +57,16 @@ export function skinArtStyles(profile: SkinProfile) {
 let appearance: DesktopAppearance = { selected: 'default' };
 let activeImageUrl: string | undefined;
 export const currentAppearance = () => appearance;
+export const skinLogoUrl = (profile: SkinProfile) => `/assets/${skinLogo(profile)}.png`;
+export const currentLogoUrl = () => skinLogoUrl(selectedProfile(appearance));
+const logoListeners = new Set<() => void>();
+
+export function subscribeLogo(listener: () => void) {
+  logoListeners.add(listener);
+  return () => {
+    logoListeners.delete(listener);
+  };
+}
 
 function imageObjectUrl(dataUrl: string) {
   const comma = dataUrl.indexOf(',');
@@ -86,4 +97,9 @@ export function applyAppearance(value: DesktopAppearance) {
     root.style.setProperty(key, style);
   }
   if (previousUrl) URL.revokeObjectURL(previousUrl);
+
+  const logoUrl = skinLogoUrl(profile);
+  const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (favicon && favicon.getAttribute('href') !== logoUrl) favicon.href = logoUrl;
+  for (const listener of logoListeners) listener();
 }

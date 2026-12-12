@@ -70,6 +70,26 @@ const record = (name) => {
   completed.push(name);
   console.log(JSON.stringify({ passed: name }));
 };
+const blueLogo = '/assets/lightmao.png';
+const coralLogo = '/assets/lightmao-coral.png';
+const brandMark =
+  process.platform === 'win32' ? '.windows-caption > .logo-mark' : '.sidebar-brand .logo-mark';
+async function checkMark(selector, path) {
+  const marks = window.locator(selector);
+  await marks.first().waitFor();
+  for (const mark of await marks.all()) {
+    const url = await mark.evaluate(async (image) => {
+      await image.decode();
+      return image.currentSrc;
+    });
+    assert.equal(url, new URL(path, window.url()).href, selector);
+  }
+}
+async function checkLogo(path, ...selectors) {
+  const favicon = await window.locator('link[rel="icon"]').evaluate((link) => link.href);
+  assert.equal(favicon, new URL(path, window.url()).href, 'favicon');
+  for (const selector of selectors) await checkMark(selector, path);
+}
 async function launch() {
   app = await electron.launch({
     executablePath: require('electron'),
@@ -126,6 +146,7 @@ async function launch() {
   assert.equal(await window.title(), 'LightMao · Agent 工作台');
   assert.equal(await window.locator('vite-error-overlay').count(), 0);
   assert((await window.locator('body').innerText()).length > 100);
+  await checkLogo(blueLogo, brandMark);
   if (process.platform === 'win32') {
     const { bounds, area, maximized } = await app.evaluate(({ BrowserWindow, screen }) => {
       const main = BrowserWindow.getAllWindows().find((w) => w.getTitle().includes('工作台'));
@@ -142,7 +163,7 @@ async function launch() {
     await button('切换预览面板').waitFor();
     const brand = window.locator('.sidebar-brand .logo');
     assert.equal(await brand.innerText(), 'LightMao');
-    assert.equal(await brand.locator('svg').isVisible(), false);
+    assert.equal(await brand.locator('.logo-mark').isVisible(), false);
     assert.equal(await button('切换预览面板').getAttribute('aria-expanded'), 'false');
     assert.equal(await window.locator('.preview-panel').isVisible(), false);
     await window.screenshot({ path: join(artifacts, 'startup.png'), scale: 'css' });
@@ -500,13 +521,14 @@ try {
   await window.screenshot({ path: join(artifacts, 'skin-settings.png') });
   const workbench = window.locator('.workbench');
   const session = (title) => window.locator('.session-item').filter({ hasText: title });
+  const startTime = await window.evaluate(() => performance.timeOrigin);
   const themes = [
-    ['peach-light', '蜜桃微光', 'peach-light', 'rgb(255, 250, 245)'],
-    ['blue-pulse', '蓝脉冲', 'blue-pulse-city', 'rgb(9, 15, 28)'],
-    ['snow-garden', '雪庭', 'snow-garden', 'rgb(247, 248, 245)'],
-    [moonlitPreset, '月下剑影', moonlitPreset, 'rgb(239, 247, 255)'],
+    ['peach-light', '蜜桃微光', 'peach-light', 'rgb(255, 250, 245)', coralLogo],
+    ['blue-pulse', '蓝脉冲', 'blue-pulse-city', 'rgb(9, 15, 28)', coralLogo],
+    ['snow-garden', '雪庭', 'snow-garden', 'rgb(247, 248, 245)', blueLogo],
+    [moonlitPreset, '月下剑影', moonlitPreset, 'rgb(239, 247, 255)', blueLogo],
   ];
-  for (const [id, name, artworkId, pageColor] of themes) {
+  for (const [id, name, artworkId, pageColor, logo] of themes) {
     await selectPreset(id, name);
     await button('常规').click();
     assert.equal(await paint(window.locator('.page-scroll'), 'backgroundColor'), pageColor);
@@ -555,6 +577,8 @@ try {
     }
     await session('角色移动与交互').click();
     await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
+    await checkLogo(logo, brandMark);
+    if (process.platform !== 'win32') await checkMark('.welcome-mark .logo-mark', logo);
     if (process.platform === 'win32') {
       if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
       await checkWindowColors(id, pageColor);
@@ -725,6 +749,7 @@ try {
       .waitFor();
     const chatBackground = await paint(workbench, 'backgroundImage');
     const chatColor = await paint(conversation, 'backgroundColor');
+    await checkMark('.agent-avatar .logo-mark', logo);
     assert.match(chatBackground, new RegExp(artworkId));
     assert(background !== chatBackground || welcomeColor !== chatColor, `${name} chat overlay`);
     await checkWindowColors(id, pageColor);
@@ -835,6 +860,8 @@ try {
     await setting();
     await appearance();
   }
+  assert.equal(await window.evaluate(() => performance.timeOrigin), startTime);
+  record('Skin changes update the workspace logos and favicon without reloading');
   record(
     'The legacy wallpaper becomes one Moonlit preset; all four presets have distinct welcome and conversation art',
   );
@@ -843,8 +870,19 @@ try {
   const draftBeforeSave = await window.evaluate(() => window.lightmaoDesktop.appearance());
   assert.deepEqual(draftBeforeSave, { selected: 'snow-garden' });
   const sample = window.locator('.skin-sample-stage');
-  await window.getByLabel('背景素材', { exact: true }).selectOption(moonlitPreset);
-  await window.getByLabel('界面配色', { exact: true }).selectOption(moonlitPreset);
+  const material = window.getByLabel('背景素材', { exact: true });
+  const palette = window.getByLabel('界面配色', { exact: true });
+  const previewMark = '.skin-sample-bar .logo-mark';
+  await material.selectOption('peach-light');
+  await checkMark(previewMark, coralLogo);
+  await checkLogo(blueLogo);
+  await palette.selectOption('blue-pulse');
+  await material.selectOption(moonlitPreset);
+  await checkMark(previewMark, blueLogo);
+  await material.selectOption('none');
+  await checkMark(previewMark, coralLogo);
+  await material.selectOption(moonlitPreset);
+  await palette.selectOption(moonlitPreset);
   const homePreview = await paint(sample, 'backgroundImage');
   assert.match(homePreview, /moonlit-swordswoman/);
   const editor = window.getByRole('form', { name: '专属皮肤', exact: true });
@@ -856,11 +894,17 @@ try {
   await strength.fill('76');
   assert.equal(await paint(sample, 'backgroundImage'), homePreview);
   await editor.screenshot({ path: join(artifacts, 'personal-skin-editor.png') });
-  await window.getByLabel('界面配色', { exact: true }).selectOption('snow-garden');
+  await palette.selectOption('snow-garden');
   await window.getByLabel('皮肤名称', { exact: true }).fill('我的雪夜');
   await window
     .getByLabel('选择本地图片', { exact: true })
     .setInputFiles('apps/web/src/assets/themes/moonlit-swordswoman.png');
+  await window.locator('.skin-sample-stage[data-artwork="personal"]').waitFor();
+  await palette.selectOption('peach-light');
+  await checkMark(previewMark, coralLogo);
+  await palette.selectOption('snow-garden');
+  await checkMark(previewMark, blueLogo);
+  record('Draft logos follow built-in artwork, or the palette for solid and personal backgrounds');
   await window.getByRole('slider', { name: /首页背景强度/ }).fill('76');
   await window.getByRole('button', { name: '保存专属皮肤', exact: true }).click();
   await window.getByText('专属皮肤已保存并应用。', { exact: true }).waitFor();
@@ -887,6 +931,7 @@ try {
   await window.locator('button.new-chat').click();
   const customWorkbench = window.locator(`${activeSkin}${personal} .workbench`);
   await customWorkbench.waitFor();
+  await checkLogo(blueLogo, brandMark);
   await checkWindowColors('snow-garden', 'rgb(247, 248, 245)');
   const renderedImage = await customWorkbench.evaluate(async (node) => {
     const background = getComputedStyle(node).backgroundImage;
@@ -1039,6 +1084,7 @@ try {
   await setting();
   await appearance();
   await window.locator(activeSkin + personal).waitFor();
+  await checkMark(previewMark, blueLogo);
   assert.equal(
     await window.getByRole('button', { name: /我的雪夜/ }).getAttribute('data-active'),
     'true',
@@ -1048,8 +1094,11 @@ try {
     await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
     'large',
   );
+  await selectPreset('peach-light', '蜜桃微光');
+  await checkLogo(coralLogo);
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
+  await checkLogo(blueLogo);
   await checkWindowColors('default', 'rgb(255, 255, 255)');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
@@ -1075,7 +1124,11 @@ try {
   const closed = app.waitForEvent('close');
   await app.evaluate(({ Menu }) => {
     const file = Menu.getApplicationMenu().items.find((item) => item.label === '文件');
-    file.submenu.items.find((item) => item.role === 'quit').click();
+    const quit = file.submenu.items.find((item) => item.role === 'quit');
+    if (!quit?.enabled) throw Error('Quit command unavailable');
+    // macOS dispatches native menu roles through the responder chain.
+    if (process.platform === 'darwin') Menu.sendActionToFirstResponder('terminate:');
+    else quit.click();
   });
   await closed;
   app = undefined;

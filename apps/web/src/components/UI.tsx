@@ -1,11 +1,26 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Search, LoaderCircle, Cat, Check } from 'lucide-react';
+import { X, Search, LoaderCircle, Check } from 'lucide-react';
+import { currentLogoUrl, skinLogoUrl, subscribeLogo, type SkinProfile } from '../appearance';
+
+export function LogoMark({ size, profile }: { size: number; profile?: SkinProfile }) {
+  const activeLogo = useSyncExternalStore(subscribeLogo, currentLogoUrl, currentLogoUrl);
+  return (
+    <img
+      className="logo-mark"
+      src={profile ? skinLogoUrl(profile) : activeLogo}
+      alt=""
+      width={size}
+      height={size}
+      draggable={false}
+    />
+  );
+}
 
 export function Logo({ small = false }: { small?: boolean }) {
   return (
     <span className={`logo ${small ? 'small' : ''}`}>
-      <Cat size={small ? 21 : 29} strokeWidth={1.6} />
+      <LogoMark size={small ? 26 : 34} />
       <span>LightMao</span>
     </span>
   );

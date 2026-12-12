@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo, Component, type ReactNode } from 'react';
 import { isWindowsDesktop, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
-  Cat,
   GitBranch,
   PanelRight,
   ChevronRight,
@@ -37,7 +36,7 @@ import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
 import { ComposerAddMenu } from './ComposerAddMenu';
-import { Spinner, formatTime } from '../components/UI';
+import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument } from '../../../../packages/shared/artifacts';
 import type {
   Run,
@@ -815,7 +814,7 @@ export function Workbench({
               {!compact && (
                 <>
                   <div className="welcome-mark">
-                    <Cat size={38} strokeWidth={1.2} />
+                    <LogoMark size={56} />
                   </div>
                   <h1>想做点什么？</h1>
                 </>
@@ -892,7 +891,7 @@ export function Workbench({
                   <>
                     <div className="agent-heading">
                       <span className="agent-avatar">
-                        <Cat size={20} strokeWidth={1.5} />
+                        <LogoMark size={28} />
                       </span>
                       <strong>LightMao</strong>
                       <span className="mode-label">
@@ -1000,7 +999,7 @@ export function Workbench({
             <div className="message assistant">
               <div className="agent-heading">
                 <span className="agent-avatar">
-                  <Cat size={20} />
+                  <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
                 <span className="mode-label">{mode === 'demo' ? '演示' : '执行中'}</span>

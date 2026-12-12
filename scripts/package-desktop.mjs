@@ -18,10 +18,6 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
 import { auditPackage, normalizePackageLinks } from './audit-package.mjs';
-import { chromium } from 'playwright';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { Cat } from 'lucide-react';
 import { tmpdir } from 'node:os';
 const run = promisify(execFile),
   require = createRequire(import.meta.url);
@@ -134,26 +130,7 @@ try {
   log('package-native-application');
   const iconset = join(work, 'LightMao.iconset');
   await mkdir(iconset);
-  const master = join(work, 'icon.png'),
-    browser = await chromium.launch({ headless: true });
-  try {
-    const page = await browser.newPage({ viewport: { width: 1024, height: 1024 } });
-    const cat = renderToStaticMarkup(
-      createElement(Cat, {
-        color: 'white',
-        strokeWidth: 1.5,
-        width: 600,
-        height: 600,
-        style: { position: 'absolute', left: 212, top: 212 },
-      }),
-    );
-    await page.setContent(
-      `<body style="margin:0;background:transparent"><div style="width:1024px;height:1024px;background:#6b61d8;border-radius:224px;position:relative">${cat}</div></body>`,
-    );
-    await page.screenshot({ path: master, omitBackground: true });
-  } finally {
-    await browser.close();
-  }
+  const master = join(projectRoot, 'apps/web/src/assets/lightmao-logo-45.png');
   for (const size of [16, 32, 128, 256, 512])
     for (const scale of [1, 2])
       await run('/usr/bin/sips', [
@@ -179,6 +156,7 @@ try {
     electronVersion,
     electronZipDir: zipDirectory,
     icon,
+    extraResource: [master, join(projectRoot, 'apps/web/src/assets/lightmao-logo-coral.png')],
     asar: false,
     prune: false,
     derefSymlinks: false,

@@ -89,7 +89,6 @@
     color: #eef8ff;
   }
 
-  & .logo svg,
   & .sidebar .nav-item.active,
   & .sidebar .session-row.selected .session-item {
     color: var(--accent);
