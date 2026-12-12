@@ -1,8 +1,8 @@
 # LightMao
 
-LightMao 是通用桌面 Agent 工作台，包含 Electron 桌面端、本地 Pi Agent、React 管理页面和 Fastify 后端。
+LightMao 是通用桌面 Agent 工作台。你可以在同一个项目里整理资料、分析问题、撰写文档、编写程序，也可以把需要重复的工作设为定时任务。
 
-支持项目与会话、恢复与分叉、Plan / Goal、Sub-Agent、插件与技能、资料空间、定时任务和 Trace。需要制作游戏时，可按项目引擎选用专家团，调用游戏素材和试玩能力。
+工作台支持恢复和分叉会话、Plan / Goal、插件与技能、资料空间和执行记录。游戏开发由可选专家团提供专用技能、Sub-Agent 协作、素材制作和试玩工具。工作台包含 Electron 桌面端、本地 Pi Agent、React 管理页面和 Fastify 后端。
 
 参与开发请参阅 [贡献指南](CONTRIBUTING.md)；改动通过 PR 合并到 `main`。
 
@@ -33,11 +33,19 @@ pnpm desktop
 
 技能和 MCP 连接可安装到「全局」「项目」或「专家团」。主 Agent 会自动发现已启用的全局能力和当前项目的能力；只有本轮选用专家团时，才会发现团内能力。MCP 仍需探测并授权具体工具。
 
-新建项目默认是通用项目。游戏制作在「工具 → 专家团」按三条路线组织：**Canvas 2D**（HTML/Canvas，浏览器试玩）、**Three.js 3D**（本地 3D 库，浏览器 WebGL 试玩）和 **Godot**（授权本机引擎，原生运行和试玩）。选择游戏项目类型时可设匹配的默认专家团；会话可以跟随项目、单独选团或不使用专家团。普通会话不会因为用户提到游戏而自动加载游戏工作流。Unity、Unreal 可以作为项目类型，目前没有内置的自动试玩专家团。
+新账号从「我的工作区」的通用会话开始。只有演示账号会额外生成游戏样例。工作台发送消息时跟随项目配置的默认专家团，本地 API 也支持单独覆盖会话选择。未选团时，提到游戏或识别出游戏引擎都不会自动启用游戏工作流。
+
+「工具 → 专家团」提供 **Canvas 2D**（HTML/Canvas，浏览器试玩）、**Three.js 3D**（本地 3D 库，浏览器 WebGL 试玩）和 **Godot**（授权本机引擎，原生运行和试玩）三条路线。选择游戏项目类型时可设匹配的默认专家团。Unity、Unreal 可以作为项目类型，目前没有内置的自动试玩专家团。
 
 已有专家团选择仍可通过旧版兼容团运行；旧项目未设置专家团时仍保持不选团。自装技能和 MCP 可分路线安装。历史兼容团里的连接保留原范围，可在工具管理中选新路线并按提示重新授权。
 
 技能和 MCP 支持全局、项目、专家团三种安装范围。主 Agent 会发现全局能力、当前项目专用能力，以及本次选用的专家团能力。工具中心的「全局启停」决定能力是否能在已安装的范围内使用。左侧项目名旁点「配置」（也支持右键），或在项目卡片、会话顶部点「项目配置」，可查看基本信息并在「技能与工具」中单独停用，下一次运行生效。恢复跟随全局会保留原安装范围和 MCP 授权要求。
+
+## 项目记忆
+
+在「项目经验 → 项目约定与近期失败」中可以独立保存项目默认值，清理会话后仍有效。在对话中单独发送 `本分支：导出格式 = CSV` 只修改当前会话，`仅本次：导出格式 = PDF` 只影响这一轮。发送 `本分支：导出格式 = 恢复默认` 可取消分支例外。聊天中的 `请记住：导出格式 = JSON` 依赖原始对话证据，不能覆盖独立设置。
+
+项目经验会区分用户意图、文件事实、历史经历和经验假设。可检查原文、来源版本、适用范围和失效条件，也可忽略近期失败线索。详见[记忆架构与行为](apps/agent/memory-architecture.md)及[验证结果](apps/agent/project-memory-reliability.md)。
 
 ## 模型与本地工具
 
@@ -58,14 +66,16 @@ case_dir="$(node scripts/verification-output.mjs manual-ui)" &&
 - 工作台可切换到 GLM 5.4（`glm-5-4-261123`）。请先在[火山方舟](https://ark.volcengine.com/region:cn-beijing/model/detail?name=glm-5-4)为服务端密钥所在的账号开启该模型服务。
 - 视觉理解使用 Seed-Evolving；System One、图片和视频分别路由到专用模型。
 - 首次启动由环境变量初始化路由，后续在管理页面修改；环境变量不会覆盖管理员已保存的配置。
-- 内置角色序列帧、透明大招和批量图标技能；输出 PNG 帧、图集、锚点清单及检查报告。生成成功不代表素材或游戏验收通过。
+- 游戏专家团内置角色序列帧、透明大招和批量图标技能；输出 PNG 帧、图集、锚点清单及检查报告。生成成功不代表素材或游戏验收通过。
 - 已保存的原片短时静帧可通过 `list_references` 的 `still_frames` 视图跨会话分页找回；保留窗口身份、请求/解码时间和原图片 SHA，回读不重新分析。[发现与验证说明](docs/reference-still-frame-discovery-20261115.md)
 - 静帧行的 `observationRead` 现在直接进入 `still_observations`，读全原观察、未知与归一化，并按原证据绑定准确帧地址。源码和打包 Main 重启链、1400 字归档回读、原案例 28 条观察及 22 条未知已核验。[完整回读说明](docs/saved-reference-still-observations-20261115.md)
 - 已保存的连续原片视频可从 `video_windows` 找回原任务，再用 `video_observations` 分页读取全部观测、时间和未知项。新会话回读核验保存字节，当前解码器缺失或升级后仍可读取。[发现说明](docs/reference-video-discovery-20261115.md) · [解码器独立回读验证](docs/saved-reference-video-decoder-20261115.md)
 
 运行默认使用全部内置权限；账号后续的明确选择会保留。执行仍校验项目范围、会话来源、共享租约和操作系统隔离。
 
-游戏验证需要另行提供工具路径：
+### 游戏专家团的本地环境
+
+游戏验证可按所选引擎和媒体处理需求配置工具路径。
 
 ```dotenv
 LIGHTMAO_GODOT_PATH=/absolute/path/Godot.app
@@ -74,7 +84,7 @@ LIGHTMAO_FFMPEG_PATH=/absolute/path/ffmpeg
 
 Godot 在项目副本中运行；媒体处理需要 FFmpeg。当前本地执行隔离主要验证 macOS Seatbelt，其他平台的隔离执行仍待完善。
 
-创建项目时可选择「纯前端 · HTML / Canvas 2D」、「纯前端 · Three.js 3D」或「Godot」。
+创建通用项目可保留默认类型。开发游戏时可选择「纯前端 · HTML / Canvas 2D」、「纯前端 · Three.js 3D」或「Godot」。
 Three.js 使用应用内打包的本地运行库，Agent 可通过 `prepare_frontend_engine`
 准备依赖后开发、预览、真实操作和导出游戏。已接入 GoogleChrome
 [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance) 的离线原版搜索与指南读取；
@@ -93,6 +103,8 @@ pnpm package:backend
 
 ## 验证
 
+通用任务可运行 `pnpm eval:memory-tasks`。它在独立工程中生成发布说明、汇总报表、处理公开目录，并核对分支例外和 Git 回滚后的实际文件。可按[评测说明](evals/agent/README.md)分发独立盲测题包。
+
 Agent 长任务建议中的进度追问、重复恢复和排队租约缺陷已修复。源码及实际打包宿主的 18 份隔离捕获与适用范围见 [F01–F03 证据记录](docs/goal-request-recovery-20261115.md)；这些检查不代表整款游戏的视听还原已通过。
 
 多参考源的后续修复现在按真实评估子集派工，并保留其余来源的待评估导航；显式角色归属适用于嵌套 index/boot 模块；长摘要后部来源可以经原生工具回读。[F04–F06 证据记录](docs/reference-scope-ownership-20261115.md)保留三个原反例和源码/打包28份实际边界捕获，未将局部修复视为整款游戏验收。
@@ -106,6 +118,8 @@ pnpm test:desktop
 ```
 
 普通测试使用独立临时数据和本地协议夹具，不调用收费模型。浏览器测试需要 Playwright Chromium；原生测试使用 Electron。`verify:*live` 等实测脚本会访问真实模型或存储，运行前应检查其范围与额度。
+
+### 游戏专家团专项验证
 
 录屏复刻的独立验证使用一句指令，默认读取 `examples/游戏录屏.mp4`，从新账号、新工程和空缓存开始，并按 `--engine` 设置匹配的专家团。回执记录实际运行使用的专家团。先运行不调用模型的预检，再运行真实模型验证：
 
@@ -121,6 +135,8 @@ pnpm verify:game-engines --output /path/to/new-engine-check
 
 Godot 游戏制作专家团另有一组[公开游戏回归样本](evals/games/README.md)：CEGame-Bench、GameDevBench、GameAnything-Bench 各两题。用 `pnpm verify:games-bench list` 查看；实测按题启动，官方判分与本地视觉诊断分开记录。
 
+### 长任务与协作
+
 普通主 Agent 没有固定的模型轮数上限。默认每 30 轮检查最近的工具证据，发现连续重复且结果没有变化时暂停，保留文件和会话供续跑。可在本地 Agent 进程设置 `LIGHTMAO_ACT_LOOP_CHECK_INTERVAL`（6–300）；该值是检查频率，Goal 仍使用自己的监督与验收。
 
 子 Agent 在独立目录工作。对授权读写且有提交的 Git 项目，宿主在 `$LIGHTMAO_HOME/worktrees/{projectId}/{taskId}` 创建 detached worktree；`LIGHTMAO_HOME` 默认是 `~/.lightmao`，可指定仓外的绝对路径。派发基线包含暂存、未暂存和未忽略的新源码；已有冻结契约的任务沿用其原始基线。项目设置显示 Git worktree 的可用状态。非 Git 项目仍可使用独立副本，文件系统支持时通过写时复制创建。
@@ -129,7 +145,10 @@ Godot 游戏制作专家团另有一组[公开游戏回归样本](evals/games/RE
 
 主 Agent 核验后，Handoff 只将已封存的文件增量应用到主检出，不修改主分支或暂存区。合入后归档可审阅的源码并释放临时检出；要继续在检出中开发，请在合入前点击子任务的「保留为分支」。这会保留工作目录及未提交内容，不会替用户提交。
 
-默认启用 smart 角色路由：主控/编程使用 DeepSeek，素材角色使用 Kimi，评审使用 Seed；视觉、音频、图片和视频能力沿用后端配置。默认回执、生成源码、素材、截图和诊断保存在新的验证目录，命令会输出路径；`--output /path/to/new-case` 可指定不存在的目录。`--resume /path/to/case` 明确表示续跑，不作为新的独立尝试。`--caps '{"image":4,"video":2}'` 可覆盖累计调用上限；视频轮询另计，`--min-score` 默认 90。技术通过和模型分数不代表已经达到 1:1。
+<details>
+<summary>过往专项验证记录与配置，包括游戏专家团、媒体、计划和工具回执</summary>
+
+游戏验证默认启用 smart 角色路由，主控/编程使用 DeepSeek，素材角色使用 Kimi，评审使用 Seed；视觉、音频、图片和视频能力沿用后端配置。默认回执、生成源码、素材、截图和诊断保存在新的验证目录，命令会输出路径；`--output /path/to/new-case` 可指定不存在的目录。`--resume /path/to/case` 明确表示续跑，不作为新的独立尝试。`--caps '{"image":4,"video":2}'` 可覆盖累计调用上限；视频轮询另计，`--min-score` 默认 90。技术通过和模型分数不代表已经达到 1:1。
 
 达到验证时长或请求上限时，验证器通过本地宿主关服入口停止调度和任务，保留真实中断、源码及原请求身份供后续核对。新案例默认允许 12 次音频理解，为原片时间窗与实玩音频对照保留容量；显式上限和旧案例累计上限保留。用户主动暂停或停止任务仍沿用用户取消规则；验证器不改写旧取消记录，也不自动重放未结算请求。
 
@@ -346,6 +365,8 @@ Godot 已保存视频页复用完整原生音画读取，保留 GET 前后核验
 [结构化原生回放阶段](docs/structured-native-replay-20261115.md)用 `target.replayOf/replayRecipeSha256/sourceVersion` 固定原 Godot 输入与当前版本。Main 候选、仲裁和执行沿用原工具，记录缺项及已领取原因；阶段完成前回读两侧封存命令和请求，拒绝普通试玩替代。源码/打包真实 Space 与60帧等待、HTTP/Trace和宿主回执均通过独立原件审计，回放不请求新输入模型。范围仅为同一原生命令，完整画面、动作、声音与同步仍需验证。
 
 [浏览器实际命令回放](docs/browser-input-replay-20261115.md)封存真实点击、填字、选择、按键、滚动和等待及其前后观察，按原顺序和次数复验当前源码。输入定义变化、提前停点、命令耗尽和未知结果均停止；真实测试也修正了 Electron 原滚轮方向。[结构化浏览器阶段校准](docs/structured-browser-replay-20261115.md)将原试玩/配方 SHA/当前源码固定到 Main 候选、仲裁和实际工具请求，完成前回读两侧原件，拒绝普通试玩和错误配方替代。源码/打包 HTTP、命令、观察及回执通过独立审计，复验没有新输入决策。墙钟轨迹和完整视听复刻尚未验证。
+
+</details>
 
 ## 代码目录
 

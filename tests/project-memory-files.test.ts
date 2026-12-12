@@ -1,9 +1,9 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, writeFile, mkdir, symlink, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import {
   ProjectMemoryFiles,
@@ -16,10 +16,11 @@ import {
 } from '../apps/agent/project-dream-candidates.ts';
 
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'lm-memory-files-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lm-memory-files-'));
   const db = new Store(join(dir, 'local.sqlite'));
   const root = join(dir, 'project');
   await mkdir(root, { recursive: true });
+  await grantMemoryProject(db, OWNER, PROJECT, root);
   const mem = new ProjectMemoryFiles(db, root);
   t.after(async () => {
     db.close();
@@ -90,7 +91,7 @@ test('a self-declared approved file without a host receipt stays a candidate and
   assert.equal(await mem.index(OWNER, PROJECT), '');
 });
 
-test('human approval files an inbox note into its category and projects a bounded index + README', async (t) => {
+test('human approval preserves inbox file bytes and projects a bounded local index', async (t) => {
   const { root, mem } = await fixture(t);
   await putNote(root, '_inbox/engine.md', noteMarkdown({ category: 'architecture' }));
   let views = await mem.list(OWNER, PROJECT);
@@ -98,18 +99,20 @@ test('human approval files an inbox note into its category and projects a bounde
   await mem.review(OWNER, PROJECT, id, 1, 'approved', 'verified by human');
   views = await mem.list(OWNER, PROJECT);
   assert.equal(views[0].status, 'approved');
-  assert.equal(views[0].path, 'architecture/engine.md');
+  assert.equal(views[0].path, '_inbox/engine.md');
+  assert.equal(await readFile(join(root, 'memory', views[0].path), 'utf8'), noteMarkdown({ category: 'architecture' }));
   const index = await mem.index(OWNER, PROJECT);
   assert.match(index, /Renderer decision/);
-  assert.match(index, /memory\/architecture\/engine\.md/);
-  const readme = await readFile(join(root, 'memory', 'README.md'), 'utf8');
-  assert.match(readme, /architecture\/engine\.md/);
+  assert.match(index, /memory\/_inbox\/engine\.md/);
+  const readme = await readFile(localMemoryIndex(root, OWNER, PROJECT), 'utf8');
+  assert.match(readme, /architecture[\s\S]*_inbox\/engine\.md/);
+  await assert.rejects(readFile(join(root, 'memory', 'README.md')), { code: 'ENOENT' });
   // The README is not treated as a note.
   const after = await mem.list(OWNER, PROJECT);
   assert.equal(after.length, 1);
 });
 
-test('agent correction to an approved note is live with valid evidence, audited, and rollback restores the file', async (t) => {
+test('a genuine new quote does not publish an unlocked rewrite or change the approved revision', async (t) => {
   const { root, db, mem } = await fixture(t);
   seedMessage(db, 'm1', 'old approach uses 441');
   seedMessage(db, 'm2', 'we switched to 472 after profiling');
@@ -143,18 +146,31 @@ test('agent correction to an approved note is live with valid evidence, audited,
       links: ['corrected-link'],
       tags: ['corrected-tag'],
       counterTo: 'different-decision',
+      reason: 'Untrusted draft rationale',
       source: { kind: 'message', sessionId: SESSION, ref: 'm2', quote: 'we switched to 472' },
       body: 'Use 472.',
     }),
   );
   await mem.sync(OWNER, PROJECT);
-  view = await mem.entry(OWNER, PROJECT, view.id);
-  assert.equal(view.status, 'approved');
-  assert.equal(view.auditStatus, 'pending');
-  assert.equal(view.revision, 3);
-  assert.equal(view.text, 'Use 472.');
-  // Valid new evidence keeps it injectable immediately.
-  assert.ok((await mem.index(OWNER, PROJECT)).includes('Corrected decision'));
+  const edited = await mem.entry(OWNER, PROJECT, view.id);
+  assert.equal(edited.status, 'approved');
+  assert.equal(edited.auditStatus, 'pending');
+  assert.equal(edited.revision, 3);
+  assert.equal(edited.text, 'Use 441.');
+  assert.equal(edited.effective?.revision, 2);
+  assert.equal(edited.workingDraft?.text, 'Use 472.');
+  assert.equal(edited.workingDraft?.evidenceValid, true);
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id)).source.ref, 'm1');
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id, 0, true)).source.ref, 'm2');
+  assert.match(await mem.index(OWNER, PROJECT), /Original decision/);
+  const live = await mem.recall(OWNER, PROJECT, undefined, view.id);
+  assert.ok(!Array.isArray(live));
+  assert.equal(live.revision, 2);
+  assert.equal(live.source?.ref, 'm1');
+  assert.equal(live.auditStatus, 'pending');
+  assert.doesNotMatch(JSON.stringify(live), /Corrected decision|corrected-tag|Use 472|Untrusted draft/);
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, 'corrected-tag'), []);
+  assert.equal((await mem.generateDreamCandidates(OWNER, PROJECT, validDreamComplete)).called, 0);
   const queue = await mem.queue(OWNER, PROJECT);
   assert.equal(queue.corrections.length, 1);
 
@@ -177,13 +193,13 @@ test('agent correction to an approved note is live with valid evidence, audited,
   assert.ok(!Array.isArray(byId) && byId.text === after.text && byId.source?.ref === 'm1');
   assert.ok(Array.isArray(byKeyword) && byKeyword[0]?.text === after.text && byKeyword[0]?.source?.ref === 'm1');
   assert.match(await mem.index(OWNER, PROJECT), /Original decision/);
-  const readme = await readFile(join(root, 'memory', 'README.md'), 'utf8');
+  const readme = await readFile(localMemoryIndex(root, OWNER, PROJECT), 'utf8');
   assert.match(readme, /architecture[\s\S]*Original decision[\s\S]*Use 441/);
   assert.doesNotMatch(readme, /Corrected decision|Use 472/);
   assert.equal((await mem.queue(OWNER, PROJECT)).corrections.length, 0);
 });
 
-test('correction with invalid evidence is held out of the index until confirmed', async (t) => {
+test('a draft with invalid evidence cannot displace an approved manual note', async (t) => {
   const { root, mem } = await fixture(t);
   await putNote(root, 'pitfalls/x.md', noteMarkdown({ body: 'baseline' }));
   let view = (await mem.list(OWNER, PROJECT))[0];
@@ -194,19 +210,19 @@ test('correction with invalid evidence is held out of the index until confirmed'
   } }));
   await mem.sync(OWNER, PROJECT);
   const pending = await mem.entry(OWNER, PROJECT, view.id);
-  assert.equal(pending.evidenceValid, false);
-  assert.equal(pending.effective, null);
+  assert.equal(pending.workingDraft?.evidenceValid, false);
+  assert.equal(pending.effective?.text, 'baseline');
   assert.equal(pending.workingDraft?.text, 'unsupported claim');
-  assert.equal(await mem.index(OWNER, PROJECT), '');
-  assert.deepEqual(await mem.recall(OWNER, PROJECT, undefined, view.id), []);
+  assert.match(await mem.index(OWNER, PROJECT), /Renderer decision/);
   assert.deepEqual(await mem.recall(OWNER, PROJECT, 'unsupported'), []);
-  await assert.rejects(readFile(join(root, 'memory', 'README.md'), 'utf8'), { code: 'ENOENT' });
-  // Human confirms the edit anyway -> trusted baseline.
-  await mem.confirmCorrection(OWNER, PROJECT, view.id, pending.revision);
-  assert.ok((await mem.index(OWNER, PROJECT)).includes('x'));
+  await assert.rejects(mem.confirmCorrection(OWNER, PROJECT, view.id, pending.revision),
+    { code: 'MEMORY_SOURCE_UNAVAILABLE' });
+  await assert.rejects(mem.review(OWNER, PROJECT, view.id, pending.revision, 'approved'),
+    { code: 'MEMORY_SOURCE_UNAVAILABLE' });
+  assert.equal((await mem.entry(OWNER, PROJECT, view.id)).effective?.text, 'baseline');
 });
 
-test('host frontmatter rewrites preserve tags and unknown custom fields', async (t) => {
+test('approval preserves tags and unknown custom fields verbatim', async (t) => {
   const { root, mem } = await fixture(t);
   const raw = [
     '---',
@@ -227,7 +243,8 @@ test('host frontmatter rewrites preserve tags and unknown custom fields', async 
   const view = (await mem.list(OWNER, PROJECT))[0];
   assert.deepEqual(view.tags, ['renderer', 'vulkan']);
   await mem.review(OWNER, PROJECT, view.id, 1, 'approved');
-  const rewritten = await readFile(join(root, 'memory', 'decisions', 'tagged.md'), 'utf8');
+  const rewritten = await readFile(join(root, 'memory', '_inbox', 'tagged.md'), 'utf8');
+  assert.equal(rewritten, raw);
   assert.match(rewritten, /^tags:/m);
   assert.match(rewritten, /renderer/);
   assert.match(rewritten, /vulkan/);
@@ -309,7 +326,7 @@ test('locked divergence preserves an entire effective version beside the working
   assert.equal((await mem.inspect(OWNER, PROJECT, view.id, 0, true)).source.ref, 'after-lock');
   assert.deepEqual(await mem.recall(OWNER, PROJECT, 'draft-tag'), []);
   assert.match(await mem.index(OWNER, PROJECT), /Stable constraint/);
-  const indexFile = await readFile(join(root, 'memory', 'README.md'), 'utf8');
+  const indexFile = await readFile(localMemoryIndex(root, OWNER, PROJECT), 'utf8');
   assert.match(indexFile, /Stable constraint/);
   assert.doesNotMatch(indexFile, /Changed constraint|external changed rule/);
   const queue = await mem.queue(OWNER, PROJECT);
@@ -403,7 +420,8 @@ test('startup shows complete small directories and pages larger ones under a byt
   const count = index.split('\n').filter((l) => l.startsWith('- ')).length;
   assert.ok(count > 4 && count < 19);
   assert.ok(Buffer.byteLength(titleLines, 'utf8') <= 2400);
-  assert.match(index, /memory\/README\.md/);
+  assert.match(index, /project_memory\(\{directory:true\}\)/);
+  assert.doesNotMatch(index, /memory\/README\.md/);
   const directory = await mem.browseTopics(OWNER, PROJECT);
   assert.deepEqual(directory.topics, [{ name: 'decisions', notes: 19 }]);
   const first = await mem.browseTopics(OWNER, PROJECT, 'decisions');
@@ -447,7 +465,6 @@ test('registry path traversal is rejected on host writes', async (t) => {
 
 test('legacy SQLite experiences retain their status and scoped aliases after idempotent migration', async (t) => {
   const { root, db } = await fixture(t);
-  db.put('project', OWNER, { id: PROJECT, root });
   db.put('project-experience-v1', OWNER, {
     id: 'legacy-note-1',
     projectId: PROJECT,
@@ -478,7 +495,8 @@ test('legacy SQLite experiences retain their status and scoped aliases after ide
   assert.notEqual(approved.id, 'legacy-note-1');
   assert.equal(approved.status, 'approved');
   assert.equal(approved.locked, true);
-  const md = await readFile(join(root, 'memory', 'migrated', 'legacy-note-1.md'), 'utf8');
+  assert.equal(approved.hostStored, true);
+  const md = await readFile(join(db.db.location() + '.memory', approved.path.slice(1)), 'utf8');
   assert.match(md, /Legacy rule/);
   assert.match(md, /locked: true/);
   // Approved migrated note is immediately indexed.
@@ -531,23 +549,26 @@ test('scope migration keeps notes and history isolated across owners and project
   for (const [folder, title] of [[otherRoot, 'Second decision'], [thirdRoot, 'Third decision']]) {
     await putNote(folder, path, noteMarkdown({ status: 'approved', title, body: title + ' body' }));
   }
+  await grantMemoryProject(db, OWNER, 'second', otherRoot);
+  await grantMemoryProject(db, 'other-owner', 'third', thirdRoot);
   const second = new ProjectMemoryFiles(db, otherRoot);
   const third = new ProjectMemoryFiles(db, thirdRoot);
   const secondCandidate = await second.entry(OWNER, 'second', oldId);
-  const thirdCandidate = (await third.list('other-owner', PROJECT))[0];
+  const thirdCandidate = (await third.list('other-owner', 'third'))[0];
+  await assert.rejects(third.list('other-owner', PROJECT), { code: 'PROJECT_NOT_FOUND' });
   assert.equal(secondCandidate.status, 'candidate');
   assert.equal(secondCandidate.effective, null);
   assert.equal(thirdCandidate.status, 'candidate');
   assert.equal(new Set([first.id, secondCandidate.id, thirdCandidate.id]).size, 3);
-  await assert.rejects(third.entry('other-owner', PROJECT, oldId), { code: 'MEMORY_NOT_FOUND' });
+  await assert.rejects(third.entry('other-owner', 'third', oldId), { code: 'MEMORY_NOT_FOUND' });
   await assert.rejects(mem.entry(OWNER, PROJECT, secondCandidate.id), { code: 'MEMORY_NOT_FOUND' });
   assert.ok(second.history(OWNER, 'second', secondCandidate.id)
     .some((record) => record.text === 'Historical note in second'));
   assert.ok((await second.queue(OWNER, 'second')).attention.some((item) => item.kind === 'baseline-unverified'));
   const secondApproved = await second.review(OWNER, 'second', secondCandidate.id, secondCandidate.revision, 'approved');
-  const thirdApproved = await third.review('other-owner', PROJECT, thirdCandidate.id, thirdCandidate.revision, 'approved');
+  const thirdApproved = await third.review('other-owner', 'third', thirdCandidate.id, thirdCandidate.revision, 'approved');
   await second.review(OWNER, 'second', secondApproved.id, secondApproved.revision, 'approved', undefined, 'Corrected second body.');
-  await third.review('other-owner', PROJECT, thirdApproved.id, thirdApproved.revision, 'approved', undefined, 'Corrected third body.');
+  await third.review('other-owner', 'third', thirdApproved.id, thirdApproved.revision, 'approved', undefined, 'Corrected third body.');
   for (const folder of [root, otherRoot, thirdRoot])
     await rename(join(folder, 'memory', path), join(folder, 'memory', 'decisions', 'renamed.md'));
   const restartedDb = new Store(join(dir, 'local.sqlite'));
@@ -555,7 +576,7 @@ test('scope migration keeps notes and history isolated across owners and project
   for (const [folder, owner, project, noteId, body] of [
     [root, OWNER, PROJECT, first.id, 'Approved in the first project.'],
     [otherRoot, OWNER, 'second', secondApproved.id, 'Corrected second body.'],
-    [thirdRoot, 'other-owner', PROJECT, thirdApproved.id, 'Corrected third body.'],
+    [thirdRoot, 'other-owner', 'third', thirdApproved.id, 'Corrected third body.'],
   ]) {
     const restarted = new ProjectMemoryFiles(restartedDb, folder);
     const notes = await restarted.list(owner, project);
@@ -722,6 +743,116 @@ test('dream LLM: only verbatim-grounded proposals become pending candidates, ded
   );
 });
 
+test('source removal inside a retained session quarantines the approved revision without promoting the draft', async t => {
+  const { db, root, mem, view } = await approvedSourcedNote(t);
+  const newer = 'A separately authenticated decision.';
+  db.put('session', OWNER, { id: SESSION, projectId: PROJECT, messages: [{ id: 'm2', text: newer }] });
+  await putNote(root, 'decisions/engine.md', noteMarkdown({
+    title: 'Working draft only', body: 'A different rule.',
+    source: { kind: 'message', sessionId: SESSION, ref: 'm2', quote: newer },
+  }));
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, undefined, view.id), []);
+  assert.equal(await mem.index(OWNER, PROJECT), '');
+  assert.equal((await mem.dream(OWNER, PROJECT)).unavailable, 1);
+  const pending = await mem.entry(OWNER, PROJECT, view.id);
+  assert.equal(pending.effective, null);
+  assert.equal(pending.workingDraft?.evidenceValid, true);
+  assert.equal((await mem.queue(OWNER, PROJECT)).attention.some(a => a.kind === 'evidence-drift'), true);
+  await mem.confirmCorrection(OWNER, PROJECT, view.id, pending.revision);
+  const confirmed = await mem.entry(OWNER, PROJECT, view.id);
+  assert.equal(confirmed.effective?.text, 'A different rule.');
+  assert.equal(confirmed.effective?.source?.sha256, memoryContentSha(newer));
+  assert.equal(confirmed.approvalOrigin, 'review');
+});
+
+test('changing text outside the quoted source invalidates both the candidate and approved projection', async t => {
+  const { db, mem, view } = await approvedSourcedNote(t);
+  await mem.generateDreamCandidates(OWNER, PROJECT, validDreamComplete);
+  const [candidate] = mem.listDreamCandidates(OWNER, PROJECT);
+  db.put('session', OWNER, { id: SESSION, projectId: PROJECT,
+    messages: [{ id: 'm1', role: 'user', text: DREAM_MESSAGE + ' (this example is obsolete)' }] });
+  assert.equal((await mem.inspect(OWNER, PROJECT, view.id)).originalStillMatches, false);
+  assert.equal((await mem.entry(OWNER, PROJECT, view.id)).effective, null);
+  assert.deepEqual(await mem.recall(OWNER, PROJECT, 'Renderer decision'), []);
+  await assert.rejects(mem.decideDreamCandidate(OWNER, PROJECT, candidate.id, 'approved'), { code: 'DREAM_SOURCE_DRIFT' });
+  await assert.rejects(mem.review(OWNER, PROJECT, view.id, view.revision, 'approved'), { code: 'MEMORY_SOURCE_UNAVAILABLE' });
+});
+
+test('approved tool citations are withheld on metadata drift without reloading the payload during recall', async t => {
+  const { db, mem, root } = await fixture(t);
+  const quote = 'The current build uses pnpm.';
+  const payload = JSON.stringify({ result: { content: [{type: 'text', text: quote}] } });
+  const detail = { id: 'build', sessionId: SESSION, projectId: PROJECT, sha256: memoryContentSha(payload) };
+  db.put('tool-detail', OWNER, detail);
+  db.put('tool-payload', OWNER, {id: detail.id, text: payload});
+  await putNote(root, 'decisions/build.md', noteMarkdown({
+    source: {kind: 'tool', ref: detail.id, sessionId: SESSION, quote}, body: quote,
+  }));
+  const [draft] = await mem.list(OWNER, PROJECT);
+  await mem.review(OWNER, PROJECT, draft.id, draft.revision, 'approved');
+  const get = db.get.bind(db);
+  db.get = <T>(kind: string, id: string, owner?: string) => {
+    assert.notEqual(kind, 'tool-payload');
+    return get<T>(kind, id, owner);
+  };
+  assert.match(await mem.index(OWNER, PROJECT), /Renderer decision/);
+  for (const drift of [{sessionId: 'other'}, {projectId: 'other'}, {sha256: memoryContentSha('different')}]) {
+    db.put('tool-detail', OWNER, {...detail, ...drift});
+    assert.deepEqual(await mem.recall(OWNER, PROJECT, undefined, draft.id), []);
+    assert.equal((await mem.entry(OWNER, PROJECT, draft.id)).evidenceValid, false);
+  }
+});
+
+test('long note Dreaming resumes on a Unicode boundary and preserves unseen text plus full prior history', async t => {
+  const prefix = '甲'.repeat(3999);
+  const suffix = '🪴'.repeat(3050) + '\nKeep the exception at the very end.';
+  const body = prefix + '📍Use 441.' + suffix;
+  const { db, root, mem, view } = await approvedSourcedNote(t, body);
+  const unsafe = await mem.generateDreamCandidates(OWNER, PROJECT, validDreamComplete);
+  assert.equal(unsafe.invalid, 1);
+  assert.equal(unsafe.candidates, 0);
+  const page = await mem.generateDreamCandidates(OWNER, PROJECT, async ({ prompt }) => {
+    assert.ok(prompt.includes(prefix));
+    assert.doesNotMatch(prompt, /📍|[\uD800-\uDFFF]/u);
+    return { text: '{"candidates":[]}' };
+  });
+  assert.equal(page.called, 1);
+  const reopened = new ProjectMemoryFiles(db, root);
+  const result = await reopened.generateDreamCandidates(OWNER, PROJECT, async ({ prompt }) => {
+    assert.match(prompt, /📍Use 441\./);
+    assert.doesNotMatch(prompt, /exception at the very end/);
+    return { text: JSON.stringify({ candidates: [{ replaceText: 'Use 441.', proposedText: 'Use 472.', evidenceQuote: DREAM_QUOTE }] }) };
+  });
+  assert.equal(result.candidates, 1);
+  const [candidate] = reopened.listDreamCandidates(OWNER, PROJECT);
+  assert.equal(candidate.patch?.offset, prefix.length + 2);
+  const expected = prefix + '📍Use 472.' + suffix;
+  assert.equal(candidate.proposedText, expected);
+  const kind = 'project-memory-dream-candidate-v1';
+  // A pre-upgrade whole-document candidate or a corrupted suffix cannot be applied.
+  for (const invalid of [{ ...candidate, patch: undefined }, { ...candidate, proposedText: 'Use 472.' }]) {
+    db.put(kind, OWNER, invalid);
+    await assert.rejects(reopened.decideDreamCandidate(OWNER, PROJECT, candidate.id, 'approved'),
+      { code: 'DREAM_EDIT_UNVERIFIED' });
+  }
+  db.put(kind, OWNER, candidate);
+  await reopened.decideDreamCandidate(OWNER, PROJECT, candidate.id, 'approved');
+  assert.equal((await reopened.entry(OWNER, PROJECT, view.id)).text, expected);
+  const [latest, previous] = reopened.history(OWNER, PROJECT, view.id);
+  assert.equal(latest.text, expected);
+  assert.equal(previous.text, body);
+});
+
+test('long note edits require an unambiguous, displayed fragment and cannot overflow the approved body', () => {
+  const currentBody = 'Same Same' + 'x'.repeat(19_977) + 'invisible';
+  for (const replaceText of ['Same', 'invisible', 'Same Same', '']) {
+    const edits = validateDreamProposals({
+      candidates: [{ replaceText, proposedText: 'a longer replacement fragment', evidenceQuote: DREAM_QUOTE }],
+    }, { currentBody, evidence: DREAM_MESSAGE });
+    assert.deepEqual(edits, []);
+  }
+});
+
 test('dream LLM: proposals without a verbatim source quote are discarded; model errors are recorded', async (t) => {
   const { mem } = await approvedSourcedNote(t);
   const hallucinated = async () => ({
@@ -818,7 +949,11 @@ test('a user pins an exact approved excerpt shared with effective topic sources,
   await assert.rejects(mem.setPin(OWNER, PROJECT, approved.id, approved.revision, '未经确认'), { code: 'MEMORY_PIN_INVALID' });
   await mem.setPin(OWNER, PROJECT, approved.id, approved.revision, text);
   const reopened = new ProjectMemoryFiles(db, root);
-  assert.match(await reopened.index(OWNER, PROJECT, '鉴权白屏'), /项目常驻规则\n- 发布前执行 pnpm build/);
+  const pinned = JSON.parse((await reopened.index(OWNER, PROJECT, '鉴权白屏')).split('项目常驻规则\n')[1].split('\n')[0]);
+  assert.equal(pinned.text, text);
+  assert.equal(pinned.id, approved.id);
+  assert.equal(pinned.dataOnly, true);
+  assert.equal(pinned.memoryKind, 'history');
   const topics = await reopened.browseTopics(OWNER, PROJECT, '构建和发布');
   assert.equal(topics.entries!.length, 1);
   assert.deepEqual(topics.entries![0].sources.map(s => s.id).sort(), notes.map(n => n.id).sort());

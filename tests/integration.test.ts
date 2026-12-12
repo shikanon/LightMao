@@ -9,12 +9,15 @@ import { Agent, type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { mcpToolPrefix } from '../apps/agent/mcp.ts';
 import { demoStream, gatewayModel } from '../apps/agent/provider.ts';
 import { readProjectFile, writeProjectFile, listFiles } from '../apps/agent/sandbox.ts';
 import { nextOccurrence } from '../apps/agent/scheduler.ts';
+import { skillAvailable } from '../packages/shared/expert-teams.ts';
 import type {
   CloudBootstrap,
   LocalBootstrap,
+  McpPlugin,
   Session,
   Run,
   Schedule,
@@ -121,12 +124,47 @@ test('scheduler uses explicit IANA timezone, interval and DST-aware daily times'
 test('full service flow: auth, owners, resources, sessions, stop, fork, scheduling, restart, Ark proxy', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-services-'));
   let nativeCalls = 0;
+  // read_file serves exact pages. Use a project-scoped, read-only MCP tool to
+  // exercise one genuinely large result through the normal Pi archive path.
+  const logText = `${'render log asset loaded\n'.repeat(1800)}ERROR: texture failed validation\nMIDDLE_ONLY_EVIDENCE_987\n${'render log asset loaded\n'.repeat(1800)}`;
+  let logToolPrefix = '';
+  let logCalls = 0;
   const longRequests: { messages: { role: string; content: unknown }[] }[] = [];
   const upstream = createServer(async (req, res) => {
-    assert.equal(req.headers.authorization, 'Bearer test-only-ark-key');
+    if (req.url === '/mcp' && req.method !== 'POST') return res.writeHead(405).end();
     let body = '';
     for await (const chunk of req) body += chunk;
     const data = JSON.parse(body);
+    if (req.url === '/mcp') {
+      assert.equal(req.headers.authorization, undefined);
+      if (data.id === undefined) return res.writeHead(202).end();
+      let result: unknown;
+      if (data.method === 'initialize') {
+        result = {
+          protocolVersion: data.params.protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'log fixture', version: '1' },
+        };
+      } else if (data.method === 'tools/list') {
+        result = {
+          tools: [
+            {
+              name: 'long_log',
+              description: 'Read the full render log',
+              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              annotations: { readOnlyHint: true },
+            },
+          ],
+        };
+      } else if (data.method === 'tools/call' && data.params.name === 'long_log') {
+        logCalls++;
+        result = { content: [{ type: 'text', text: logText }] };
+      } else return res.writeHead(400).end();
+      return res
+        .writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: data.id, result }));
+    }
+    assert.equal(req.headers.authorization, 'Bearer test-only-ark-key');
     assert.equal(data.model, 'test-endpoint');
     assert.equal(data.stream, true);
     nativeCalls++;
@@ -134,6 +172,9 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     if (JSON.stringify(data.messages).includes('长结果压缩验证')) {
       longRequests.push(data);
       const hasResult = data.messages.some((m: { role: string }) => m.role === 'tool');
+      const logTool = data.tools.find((tool: { function: { name: string } }) =>
+        tool.function.name.startsWith(logToolPrefix),
+      );
       const chunk = (delta: unknown, reason: string | null) =>
         `data: ${JSON.stringify({ id: 'test-large', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: 'test-endpoint', choices: [{ index: 0, delta, finish_reason: reason }] })}\n\n`;
       res.write(
@@ -149,8 +190,8 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
                     id: 'large-read',
                     type: 'function',
                     function: {
-                      name: 'read_file',
-                      arguments: JSON.stringify({ path: 'large-log.txt' }),
+                      name: logTool.function.name,
+                      arguments: '{}',
                     },
                   },
                 ],
@@ -184,6 +225,9 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     arkKey: 'test-only-ark-key',
     arkBase: `http://127.0.0.1:${upstreamPort}`,
     modelId: 'test-endpoint',
+    // Keep the 90 KB MCP response within the single-tool ceiling. This test
+    // exercises normal compression, not the oversized-output rejection path.
+    contextWindowTokens: 128_000,
   });
   await apiServer.app.listen({ port: 0, host: '127.0.0.1' });
   const apiBase = `http://127.0.0.1:${(apiServer.app.server.address() as { port: number }).port}`;
@@ -237,8 +281,18 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
       );
     });
     const bootstrap = await request<LocalBootstrap>('/local/bootstrap', admin.token);
-    const project = bootstrap.projects[0];
+    const project = bootstrap.projects.find((item) => item.id === bootstrap.sessions[0].projectId);
     const cloud = await request<CloudBootstrap>('/api/bootstrap', admin.token);
+    assert(project);
+    assert.equal(project.engine, '通用');
+    const registered = await request<LocalBootstrap>('/local/bootstrap', member.token);
+    assert.deepEqual(
+      registered.projects.map((item) => item.engine),
+      ['通用'],
+    );
+    assert.equal(registered.sessions[0].projectId, registered.projects[0].id);
+    const selectedSkill = cloud.skills.find((skill) => skillAvailable(skill, project.id, null));
+    assert(selectedSkill, 'the general workspace can use an enabled global skill');
     await t.test('assets round-trip and owner isolation', async () => {
       const form = new FormData();
       form.append(
@@ -274,11 +328,12 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
       const run = await request<Run>(`/local/sessions/${session.id}/runs`, admin.token, {
         prompt: '检查项目结构',
         mode: 'demo',
-        skillIds: [cloud.skills[0].id],
+        skillIds: [selectedSkill.id],
       });
       const r = await waitRun(run.id, admin.token);
       assert.equal(r.status, 'completed', r.error);
       assert(r.text.includes('项目上下文已就绪'));
+      assert.doesNotMatch(r.text, /游戏|引擎|试玩/);
       const stream = await fetch(`${localBase}/local/runs/${run.id}/stream`, {
         headers: { Authorization: `Bearer ${admin.token}` },
       });
@@ -289,8 +344,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
       assert(
         events.some(
           (e) =>
-            e.type === 'context.loaded' &&
-            (e.data.skills as string[]).includes(cloud.skills[0].name),
+            e.type === 'context.loaded' && (e.data.skills as string[]).includes(selectedSkill.name),
         ),
       );
       session = await request<Session>(`/local/sessions/${session.id}`, admin.token);
@@ -416,8 +470,20 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     await t.test(
       'large tools are reduced before real Pi gateway requests; trace, final answer and raw archive stay separate',
       async () => {
-        const text = `${'render log asset loaded\n'.repeat(1800)}ERROR: texture failed validation\nMIDDLE_ONLY_EVIDENCE_987\n${'render log asset loaded\n'.repeat(1800)}`;
-        await writeFile(join(project.root, 'large-log.txt'), text);
+        const plugin = await request<McpPlugin>('/local/mcp-plugins', admin.token, {
+          name: 'Render log',
+          projectId: project.id,
+          scope: { kind: 'project', projectId: project.id },
+          transport: 'http',
+          endpoint: `http://127.0.0.1:${upstreamPort}/mcp`,
+        });
+        const connection = `/local/mcp-plugins/${plugin.id}`;
+        const probe = await request<McpPlugin>(`${connection}/probe`, admin.token, {});
+        await request(`${connection}/approve`, admin.token, {
+          catalogHash: probe.catalogHash,
+          tools: ['long_log'],
+        });
+        logToolPrefix = mcpToolPrefix(plugin.id);
         const s = await request<Session>('/local/sessions', admin.token, { projectId: project.id });
         const run = await request<Run>(`/local/sessions/${s.id}/runs`, admin.token, {
           prompt: '长结果压缩验证',
@@ -425,6 +491,8 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
         });
         const finished = await waitRun(run.id, admin.token);
         assert.equal(finished.status, 'completed', finished.error);
+        assert.equal(logCalls, 1);
+        assert(finished.toolContext!.originalChars >= logText.length);
         assert.equal(longRequests.length, 2);
         const sent = JSON.stringify(longRequests[1].messages);
         assert(sent.length < 10000, `provider received ${sent.length} chars`);
@@ -476,6 +544,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
         });
         assert.equal((await waitRun(continuation.id, admin.token)).status, 'completed');
         assert.equal(longRequests.length, 3);
+        assert.equal(logCalls, 1, 'the fork reuses the receipt without repeating the tool call');
         assert(!JSON.stringify(longRequests[2].messages).includes('MIDDLE_ONLY_EVIDENCE_987'));
       },
     );

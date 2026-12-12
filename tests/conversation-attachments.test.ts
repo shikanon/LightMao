@@ -132,6 +132,7 @@ test('scoped generated WAV goes to audio perception with exact bytes and durable
     if (route.pathname === '/api/perception' && init.method === 'POST') {
       const payload = perceptionInput.parse(JSON.parse(String(init.body)));
       assert.equal(payload.purpose, 'audio');
+      assert.doesNotMatch(payload.question, /游戏|试玩/u);
       assert.equal(payload.sourceVersion, actual.asset.sha256);
       assert.equal(payload.referenceVersion, reference.asset.sha256);
       assert.deepEqual(payload.frames, []);

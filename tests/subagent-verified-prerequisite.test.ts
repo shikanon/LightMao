@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ProjectMemoryTrials, listProjectMemoryTrials, pauseProjectMemoryTrial, resumeProjectMemoryTrial } from '../apps/agent/project-memory-trials.ts';
 import { createCollaborationTools } from '../apps/agent/collaboration-tools.ts';
@@ -17,7 +17,7 @@ import {
   readVerifiedPrerequisite, readConsumedDependencies, verifiedPrerequisiteKind,
 } from '../apps/agent/subagent-dependency-delivery.ts';
 
-async function fixture(reportLesson = false) {
+async function fixture(reportLesson = false, claim = 'rule = "original"', lessonPaths: Record<string, string> = {}) {
   const dir = await mkdtemp('/tmp/lm-verified-prerequisite-');
   const store = new Store(join(dir, 'local.sqlite'));
   const executor = new IsolatedExecutor(dir), projects = new ProjectService(store, dir),
@@ -30,14 +30,15 @@ async function fixture(reportLesson = false) {
           { path: 'output.js', content: 'export const answer = 42;\n' }, ctx.signal);
       if (reportLesson) {
         const tool = createProjectTools(ctx.project.root, ['read_file'], executor).find(t => t.name === 'read_file')!;
-        const result = await tool.execute('check-rules', { path: 'rules.js' }, ctx.signal);
+        const path = lessonPaths[ctx.task.role.kind] ?? 'rules.js';
+        const result = await tool.execute('check-rules', { path }, ctx.signal);
         const receipt = new ToolContextArchive(store).save({ownerId: 'owner', projectId: ctx.task.id,
           sessionId: ctx.task.id, runId: ctx.task.runtimeAttempt!.id},
-          {id: 'check-rules', name: 'read_file', arguments: {path: 'rules.js'}}, result, false, new Date().toISOString());
+          {id: 'check-rules', name: 'read_file', arguments: {path}}, result, false, new Date().toISOString());
         const { revision } = await ctx.readMemory(0, ctx.signal) as {revision: number};
         await ctx.updateMemory(revision, {facts: [], unknowns: [], attempts: [], next: [], assetHandoffs: [], externalTasks: [],
-          learnedLesson: {title: '构建顺序', claim: '读取 rules 脚本可以确定构建顺序', appliesWhen: '需要核对当前构建规则',
-            verifyWith: '读取 rules.js，核对导出值', withdrawWhen: '脚本改为另一个规则', evidenceRef: receipt.id,
+          learnedLesson: {title: '构建顺序', claim, appliesWhen: '需要核对当前构建规则',
+            verifyWith: '读取 ' + path + '，核对导出值', withdrawWhen: '脚本改为另一个规则', evidenceRef: receipt.id,
             expectedText: 'rule = "original"', contraryText: 'rule = "replaced"'}}, ctx.signal);
       } else if (ctx.task.role.kind !== 'implementer') await executor.file(ctx.project.root, false, 'read_file', { path: 'rules.js' }, ctx.signal);
       return { turns: 1, summary: 'Explicit fixture result; no gameplay or quality acceptance.' };
@@ -129,10 +130,46 @@ test('changing a verified report cannot reuse its receipt and immutable review r
     } finally { await f.close(); }
   });
 
-for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
+test('verified file observations distinguish similar titles by actual path without bypassing same-file review',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async () => {
+    const paths = { reviewer: 'src/player.ts', tester: 'src/enemy.ts' };
+    const f = await fixture(true, undefined, paths);
+    try {
+      const owner = 'owner', project = f.project.id;
+      const files = new ProjectMemoryFiles(f.store, f.project.root);
+      const trials = new ProjectMemoryTrials(f.store, files);
+      await mkdir(join(f.project.root, 'src'), { recursive: true });
+      for (const path of Object.values(paths))
+        await writeFile(join(f.project.root, path), 'export const rule = "original";\n');
+      const verify = async (role: keyof typeof paths) => {
+        const path = paths[role], session = 'check-' + role;
+        const task = await f.delegate(role);
+        await f.service.verify(owner, project, 'main', task.id);
+        const trial = trials.select(owner, project, 'session', task.id, task.memory!.checkpointId);
+        const tool = createProjectTools(f.project.root, ['read_file'], f.executor).find(t => t.name === 'read_file')!;
+        const receipt = new ToolContextArchive(f.store).save({ ownerId: owner, projectId: project,
+          sessionId: session, runId: session + '-run' }, { id: 'proof', name: 'read_file', arguments: { path } },
+          await tool.execute('proof', { path }), false, new Date().toISOString());
+        return trials.verify(owner, project, session, session + '-run', trial.id, receipt.id);
+      };
+      const first = await verify('reviewer');
+      assert.equal(first.publication, 'effective');
+      const second = await verify('tester');
+      assert.equal(second.publication, 'effective');
+      const visible = await files.list(owner, project, '', 0, 20, 'effective');
+      assert.deepEqual(new Set(visible.map(n => n.id)), new Set([first.candidateId, second.candidateId]));
+      const again = await files.createIntakeDraft(owner, project, 'other-observation.md', {
+        title: '文件观察 · src/player.ts', category: 'workflows', body: '同名候选仍需要人工核对。',
+        source: (await files.entry(owner, project, first.candidateId!)).source!,
+      });
+      await assert.rejects(files.review(owner, project, again, 1, 'approved'), { code: 'MEMORY_REPLACEMENT_CHOICE' });
+    } finally { await f.close(); }
+  });
+
+for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof', 'opposite-claim']) test(
   `verified zero-file discovery is selected during acceptance and independently checked by ${outcome}`,
   { skip: process.platform !== 'darwin', timeout: 30000 }, async () => {
-    const f = await fixture(true);
+    const f = await fixture(true, outcome === 'opposite-claim' ? '当前必须使用 replaced，禁止使用 original' : undefined);
     try {
       const task = await f.delegate('reviewer'), owner = 'owner', project = f.project.id;
       const files = new ProjectMemoryFiles(f.store, f.project.root), trials = new ProjectMemoryTrials(f.store, files);
@@ -165,7 +202,10 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
           (ids, access) => intake.recordRecall(owner, project, session + '-run', ids, access))[0].execute('recall', {query: q});
         return JSON.parse((output.content[0] as {text: string}).text);
       };
-      assert.equal((await recall('构建顺序')).trials[0].id, trial.id);
+      const preview = (await recall('构建顺序')).trials[0];
+      assert.equal(preview.id, trial.id);
+      assert.equal(preview.claim, trial.lesson.claim);
+      assert.equal(preview.requiresReview, outcome === 'opposite-claim' ? true : undefined);
       assert.deepEqual((await recall('构建顺序')).memories, []);
       assert.equal((await recall('unrelated')).trials, undefined);
       assert.equal(listProjectMemoryTrials(f.store, 'foreign-owner', project).items.length, 0);
@@ -207,24 +247,75 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
         });
       }
       const result = listProjectMemoryTrials(f.store, owner, project).items[0];
-      assert.equal(result.status, 'validated'); assert.equal(result.publication, 'effective');
+      assert.equal(result.status, 'validated');
+      if (outcome === 'opposite-claim') {
+        assert.equal(result.publication, 'needs_review');
+        assert.equal((await files.entry(owner, project, result.candidateId!)).status, 'candidate');
+        assert.deepEqual((await recall('构建顺序')).memories, []);
+        assert.doesNotMatch(await files.index(owner, project, '构建顺序'), /必须使用 replaced/);
+        return;
+      }
+      assert.equal(result.publication, 'effective');
       assert.ok(result.candidateId);
       assert.equal(result.candidateId, (await trials.verify(owner, project, 'session-b', 'session-b-run', trial.id, supported.id)).candidateId);
       const note = await files.entry(owner, project, result.candidateId);
       assert.equal(note.status, 'approved'); assert.equal(note.approvalOrigin, 'verified-trial');
-      assert.equal((await recall('构建顺序')).memories[0].id, result.candidateId);
-      assert.equal((await recall('构建顺序')).trials, undefined);
-      const startup = await files.index(owner, project, '构建顺序',
+      assert.equal(note.memoryKind, 'fact');
+      assert.equal(note.use, 'reference');
+      assert.equal(note.source?.kind, 'tool');
+      assert.equal(note.source?.quote, 'rule = "original"');
+      assert.doesNotMatch(note.text, /需要核对当前构建规则|核对导出值/);
+      assert.equal((await recall('rules.js')).memories[0].id, result.candidateId);
+      assert.equal((await recall('rules.js')).trials, undefined);
+      const startup = await files.index(owner, project, 'rules.js',
         ids => intake.recordRecall(owner, project, 'session-c-run', ids, 'shown'));
-      assert.match(startup, /构建顺序/);
+      assert.match(startup, /rules\.js/);
+      // A checkout may keep the project directory and the quoted line but
+      // change the surrounding file. Do not wait for the next idle scan.
+      const dependency = join(f.project.root, 'rules.js');
+      const bytes = await readFile(dependency);
+      const grant = f.store.get<typeof f.project>('project', project, owner)!;
+      if (outcome === 'manual-check') {
+        f.store.put('project', owner, { ...grant, access: 'read', revision: (grant.revision ?? 0) + 1 });
+        assert.match(await files.index(owner, project, 'rules.js'), /rules\.js/);
+      }
+      await writeFile(dependency, 'export const rule = "original";\n// changed elsewhere\n');
+      const changes = () => f.store.db.prepare('SELECT total_changes() AS count').get()?.count;
+      const before = changes();
+      const nextSession = new ProjectMemoryFiles(f.store, f.project.root);
+      assert.doesNotMatch(await files.index(owner, project, 'rules.js'), /rules\.js/);
+      assert.deepEqual(await nextSession.recall(owner, project, undefined, note.id), []);
+      assert.deepEqual((await recall('rules.js')).memories, []);
+      assert.equal((await nextSession.entry(owner, project, note.id)).effective, null);
+      assert.equal((await nextSession.browseTopics(owner, project, 'workflows')).notes, 0);
+      if (outcome === 'manual-check') {
+        assert.equal(changes(), before);
+        f.store.put('project', owner, { ...grant, revision: (grant.revision ?? 0) + 2 });
+      } else {
+        const folder = join(f.project.root, 'memory', 'decisions');
+        await mkdir(folder, { recursive: true });
+        for (let i = 0; i < 3; i++)
+          await writeFile(join(folder, 'guide-' + i + '.md'), '# Guide ' + i + '\n\nFallback guideline ' + i);
+        const valid = new Set<string>();
+        for (const draft of await files.list(owner, project, 'Fallback')) {
+          await files.review(owner, project, draft.id, draft.revision, 'approved');
+          valid.add(draft.id);
+        }
+        assert.equal(valid.size, 3);
+        let shown: string[] = [];
+        await files.index(owner, project, 'rules.js Fallback', ids => { shown = ids; });
+        assert.deepEqual(new Set(shown), valid);
+      }
+      await writeFile(dependency, bytes);
+      assert.match(await files.index(owner, project, 'rules.js'), /rules\.js/);
       await writeFile(join(f.project.root, 'rules.js'), 'export const rule = "replaced";');
       const counter = await check('rules.js', 'counter', 'session-c');
       assert.equal(trials.observeRecalled(owner, project, 'session-c', 'session-c-run', counter.id), 1);
       assert.equal(listProjectMemoryTrials(f.store, owner, project).items[0].status, 'suspended');
-      const afterCounter = await recall('构建顺序');
+      const afterCounter = await recall('rules.js');
       assert.deepEqual(afterCounter.memories, []);
       assert.equal(afterCounter.trials, undefined); assert.equal(afterCounter.provisional, undefined);
-      assert.doesNotMatch(await files.index(owner, project, '构建顺序'), /构建顺序/);
+      assert.doesNotMatch(await files.index(owner, project, 'rules.js'), /rules\.js/);
       assert.throws(() => resumeProjectMemoryTrial(f.store, owner, project, trial.id));
       assert.equal(listProjectMemoryTrials(f.store, owner, project).items[0].counterexample?.ref, counter.id);
     } finally { await f.close(); }

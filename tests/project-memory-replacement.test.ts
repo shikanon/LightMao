@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import test, { type TestContext } from 'node:test';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { parseMemoryMarkdown, ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
@@ -12,10 +12,11 @@ import { parseProjectMemoryObservation } from '../apps/agent/project-memory-corr
 const owner = 'owner1';
 const project = 'project1';
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'replacement-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'replacement-'));
   const root = join(dir, 'project');
   await mkdir(root);
   const db = new Store(join(dir, 'local.sqlite'));
+  await grantMemoryProject(db, owner, project, root);
   const intake = new ProjectMemoryIntake(db, async () => root);
   const files = new ProjectMemoryFiles(db, root);
   let seq = 0;
@@ -160,7 +161,9 @@ test('exact single-rule replacement retains approved trigger aliases in both Mar
   assert.deepEqual(await lookup(), [{ id: old.id, text: '打包脚本：npm run build' }]);
   const next = await declare('更正：现在构建一律改用 pnpm build');
   assert.deepEqual(await lookup(), [{ id: next.id, text: '构建：pnpm build' }]);
-  const raw = await readFile(join(root, 'memory', next.path), 'utf8');
+  assert.equal(next.hostStored, true);
+  const raw = await readFile(join(db.db.location() + '.memory', next.path.slice(1)), 'utf8');
+  await assert.rejects(readFile(join(root, 'memory', next.path)), { code: 'ENOENT' });
   assert.deepEqual(parseMemoryMarkdown(raw, 'ignored', 'ignored').tags, ['工具链', '启动脚本']);
   assert.deepEqual(db.get<{tags:string[]}>('project-memory-file-v2', next.id, owner)?.tags, ['工具链', '启动脚本']);
 });
@@ -257,15 +260,51 @@ test('a single title with multiple applicable values cannot be auto-replaced', a
 });
 
 test('an automatically accepted user declaration can be paused and resumed without rewriting its evidence', async t => {
-  const { files, declare } = await fixture(t);
+  const { files, declare, root } = await fixture(t);
+  const index = localMemoryIndex(root, owner, project);
   const n = await declare('请记住：构建命令 = pnpm build');
   assert.equal(n.approvalOrigin, 'user-declaration');
   const paused = await files.setProvisionalActive(owner, project, n.id, n.revision, false);
+  await assert.rejects(readFile(index, 'utf8'), { code: 'ENOENT' });
   assert.deepEqual(await files.recall(owner, project, undefined, n.id), []);
   await files.setProvisionalActive(owner, project, n.id, paused.revision, true);
+  assert.match(await readFile(index, 'utf8'), /pnpm build/u);
   const restored = await files.entry(owner, project, n.id);
   assert.equal(restored.effective?.text, n.text);
   assert.equal(restored.source?.sha256, n.source?.sha256);
+});
+
+test('a scoped exception does not prevent resuming a project default', async t => {
+  const { files, declare, propose } = await fixture(t);
+  const old = await declare('请记住：构建命令 = npm run build');
+  const paused = await files.setProvisionalActive(owner, project, old.id, old.revision, false);
+  const docs = await propose('打包脚本', '打包脚本：pnpm docs，仅限文档目录');
+  await files.review(owner, project, docs.id, docs.revision, 'approved');
+  await files.setProvisionalActive(owner, project, old.id, paused.revision, true);
+  assert.deepEqual(new Set((await files.list(owner, project, '', 0, 20, 'effective')).map(n => n.id)),
+    new Set([old.id, docs.id]));
+});
+
+test('resuming or reapproving a paused declaration cannot conflict with a locked rule under another name', async t => {
+  const { files, declare } = await fixture(t);
+  const old = await declare('请记住：构建命令 = npm run build');
+  const paused = await files.setProvisionalActive(owner, project, old.id, old.revision, false);
+  const current = await declare('请记住：打包脚本 = pnpm build');
+  assert.equal(current.status, 'approved');
+  const locked = await files.setLocked(owner, project, current.id, current.revision, true);
+  await assert.rejects(files.setProvisionalActive(owner, project, old.id, paused.revision, true),
+    { code: 'MEMORY_REPLACEMENT_CHOICE' });
+  await assert.rejects(files.review(owner, project, old.id, paused.revision, 'approved'),
+    { code: 'MEMORY_REPLACEMENT_CHOICE' });
+  const unchanged = await files.entry(owner, project, old.id);
+  assert.equal(unchanged.revision, paused.revision);
+  assert.equal(unchanged.provisionalState, 'paused');
+  assert.deepEqual((await files.list(owner, project, '', 0, 20, 'effective')).map(n => n.id), [current.id]);
+  assert.doesNotMatch(await files.index(owner, project, '构建命令'), /npm run build/u);
+  const unlocked = await files.setLocked(owner, project, current.id, locked.revision, false);
+  await files.review(owner, project, current.id, unlocked.revision, 'retired');
+  await files.setProvisionalActive(owner, project, old.id, paused.revision, true);
+  assert.deepEqual((await files.list(owner, project, '', 0, 20, 'effective')).map(n => n.id), [old.id]);
 });
 
 test('ordinary provisional retrieval and startup use the retained quote without loading large archive payloads', async t => {

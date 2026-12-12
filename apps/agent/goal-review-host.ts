@@ -14,6 +14,7 @@ import { z } from 'zod';
 /** Supplied by authenticated host reads, never by a model or conversation text. */
 export interface MainExecutionAuthority {
   sourceRunId: string;
+  gameTeamActive?: boolean;
   observedAt: string;
   permissionMode: 'full' | 'custom' | 'unknown';
   permissionRevision?: number;
@@ -288,6 +289,7 @@ export function mainReviewSnapshot(
             projectId: goal.projectId,
             sessionId: goal.sessionId,
             sourceRunId: authority.sourceRunId,
+            ...(authority.gameTeamActive === undefined ? {} : { gameTeamActive: authority.gameTeamActive }),
             observedAt: authority.observedAt,
             permissionMode: authority.permissionMode,
             ...(authority.permissionRevision === undefined

@@ -32,7 +32,7 @@ test(
           .filter(({ role }) => role === 'user')
           .map(
             ({ content }) =>
-              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|resume|truncated)/u)?.[1],
+              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|mixed|resume|truncated)/u)?.[1],
           )
           .findLast(Boolean);
         assert(tag, 'expected a known user instruction');
@@ -40,9 +40,10 @@ test(
         requests.set(tag, turn);
         const finished = tag === 'resume' || (tag === 'unique' && turn === checkpoint + 1);
         const truncated = tag === 'truncated';
-        const name = truncated ? 'write_file' : turn === 1 ? 'read_file' : 'read_tool_result';
+        const name = tag === 'mixed' ? ['read_file', 'project_memory', 'search_archive'][(turn - 1) % 3]
+          : truncated ? 'write_file' : turn === 1 ? 'read_file' : 'read_tool_result';
         assert(
-          turn <= (tag === 'unique' ? checkpoint + 1 : tag === 'repeated' ? checkpoint : 2),
+          turn <= (tag === 'unique' ? checkpoint + 1 : tag === 'repeated' || tag === 'mixed' ? checkpoint : 2),
           `native run did not stop: ${tag} turn ${turn}`,
         );
         if (tag === 'resume')
@@ -84,7 +85,9 @@ test(
                     arguments: JSON.stringify(
                       truncated
                         ? { path: 'must-not-exist.gd', content: 'this response is truncated' }
-                        : turn === 1
+                        : tag === 'mixed' && name !== 'read_file'
+                          ? { query: 'fixture' }
+                        : name === 'read_file'
                           ? { path: 'fixture.gd', offset: 0, limit: 640 }
                           : {
                               ref: sourceRefs.get(tag),
@@ -242,6 +245,13 @@ test(
         assert(tools.every(({ status }) => status === 'completed'));
       }
       assert.notEqual(repeated.id, unique.id);
+      const mixed = await run(await session(), 'mixed');
+      assert.equal(mixed.status, 'interrupted', JSON.stringify({ error: mixed.error, failures }));
+      assert.equal(mixed.stopReason, 'repeated-tool-loop');
+      assert.equal(mixed.toolCount, checkpoint);
+      assert.equal(requests.get('mixed'), checkpoint);
+      assert(toolResults(mixed.id).every(({ status }) => status === 'completed'));
+      assert.deepEqual(checkpoints(mixed.id).map(event => event.status), ['interrupted']);
       const resumed = await run(repeatedSession, 'resume');
       assert.equal(resumed.status, 'completed', resumed.error);
       assert.equal(requests.get('resume'), 1);

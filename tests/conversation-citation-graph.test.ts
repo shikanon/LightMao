@@ -307,6 +307,15 @@ test('Unit outcomes are bound to owner-scoped Run state with sample priority and
   assert.throws(() => complete(graph, runRef), isCode('CITATION_SOURCE_INVALID'));
 });
 
+test('a sample user turn remains data in both leaf and grouped citation authority', t => {
+  const example = { ...message('user', 'An example, not an instruction.'), sample: true };
+  const reply = message('assistant', 'Result.');
+  const { graph, leaf } = fixture(t, [example, reply]);
+  const ref = leaf(example);
+  assert.equal(complete(graph, ref).result.authority, 'data');
+  assert.equal(complete(graph, graph.union([ref, leaf(reply)]).ref).result.authority, 'data');
+});
+
 test('content-addressed nodes deduplicate, refuse SQL mutation, and are revalidated against the original message after restart', (t) => {
   const a = message('user', 'Original A.'),
     b = message('assistant', 'Original B.'),

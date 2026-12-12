@@ -1,4 +1,5 @@
 import { listProjectMemoryTrials, pauseProjectMemoryTrial, resumeProjectMemoryTrial } from './project-memory-trials.ts';
+import { readProjectIntents, saveProjectIntents } from './memory-intent.ts';
 import { memoryHistoryRoutes } from './memory-history-routes.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -38,6 +39,16 @@ export function projectMemoryRoutes(
       })
       .parse(req.query);
     return service(auth).list(auth.owner, p, q.query, q.offset, 25, q.scope);
+  });
+
+  app.get<{ Params: { id: string } }>(path + '/settings', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { owner } = await authorize(req, req.params.id, false);
+    return readProjectIntents(store, owner, req.params.id);
+  });
+  app.post<{ Params: { id: string } }>(path + '/settings', async req => {
+    const { owner } = await authorize(req, req.params.id, true);
+    return saveProjectIntents(store, owner, req.params.id, req.body);
   });
 
   app.get<{ Params: { id: string } }>(path + '/topics', async (req, reply) => {

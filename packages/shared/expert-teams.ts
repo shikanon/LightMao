@@ -19,6 +19,10 @@ export const expertTeamIds = expertTeams.map(({ id }) => id);
 export type GameProductionTeamId = (typeof gameProductionTeams)[number]['id'];
 export type ExpertTeamId = (typeof expertTeams)[number]['id'];
 export type ExpertTeamChoice = ExpertTeamId | 'project' | 'none';
+/** A future specialist team must opt into its own domain capabilities. */
+export function isGameExpertTeam(id: unknown) {
+  return id === gameExpertTeam.id || gameProductionTeams.some(team => team.id === id);
+}
 export function expertTeamById(id: unknown) {
   return expertTeams.find((team) => team.id === id);
 }
@@ -147,7 +151,7 @@ export function capabilityInScope(
 }
 
 export function skillInScope(skill: ScopedSkill, projectId: string, team: ExpertTeamId | null) {
-  if (bundledGameSkill(skill) && team) {
+  if (bundledGameSkill(skill) && isGameExpertTeam(team)) {
     if (team === gameExpertTeam.id) return true;
     const route = bundledSkillRoute(skill);
     if (route) return team === route;
@@ -193,6 +197,7 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
   const specialized = (tool: string) => gamePlugins.has(plugin.id) || gameTools.has(tool);
   const belongsToTeam = (tool: string) => {
     if (!team || team === gameExpertTeam.id) return true;
+    if (!isGameExpertTeam(team)) return false;
     if (godotTools.has(tool)) return team === 'game-godot';
     if (browserTools.has(tool)) return team !== 'game-godot';
     if (tool === 'prepare_frontend_engine') return team === 'game-threejs-3d';
@@ -208,7 +213,7 @@ export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | nul
   if (team === gameExpertTeam.id) return plugins;
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);
-    const tools = team ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
+    const tools = isGameExpertTeam(team) ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
     if (!tools.length) return [];
     if (plugin.id === 'frontend-engine' && !tools.includes('prepare_frontend_engine'))
       return [
@@ -220,7 +225,7 @@ export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | nul
           tools,
         },
       ];
-    if (plugin.id === 'perception' && !team)
+    if (plugin.id === 'perception' && !isGameExpertTeam(team))
       return [
         {
           ...plugin,

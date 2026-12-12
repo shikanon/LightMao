@@ -13,6 +13,7 @@ import {
   type ConversationCitationUnit,
 } from '../apps/agent/conversation-citation-graph.ts';
 import { ConversationContext, sessionHistoryReader } from '../apps/agent/conversation-context.ts';
+import { modelVisibleSummaryItems } from '../apps/agent/conversation-summary-lineage.ts';
 import { SessionService } from '../apps/agent/sessions.ts';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -63,6 +64,8 @@ function fixture(
     supervisorOnly?: boolean;
     kind?: 'reported' | 'goal' | 'constraint';
     coverAll?: boolean;
+    shortConstraint?: string;
+    padding?: number;
   } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), 'lm-summary-projection-')),
@@ -107,7 +110,8 @@ function fixture(
       id: randomUUID(),
       role: 'user',
       ...(options.supervisorOnly ? { origin: 'goal-supervisor' as const } : {}),
-      text: `ORIGINAL_USER_${index} 甲🙂原始约束，不自动重放。\n${'private original history '.repeat(200)}`,
+      text: (index === 0 && options.shortConstraint) ||
+        `ORIGINAL_USER_${index} 甲🙂原始约束，不自动重放。\n${'private original history '.repeat(200)}`,
       at: new Date(start).toISOString(),
       mode: 'ark',
       runId,
@@ -167,7 +171,8 @@ function fixture(
   const originals = session.messages.slice(0, 6),
     units = originals.flatMap((m) => unitsOf(m, outcome(m)));
   const root = graph.union(
-    units.map((unit) => graph.leaf({ sessionId: session.id, unit, byteLimit: 4000 }).ref),
+    (options.shortConstraint ? units.slice(0, 1) : units).map((unit) =>
+      graph.leaf({ sessionId: session.id, unit, byteLimit: 4000 }).ref),
   );
   const covered = session.messages
       .slice(0, options.coverAll ? session.messages.length : 6)
@@ -184,16 +189,17 @@ function fixture(
     items: [
       {
         kind: options.kind || 'reported',
-        text: '历史状态依然只是报告；保留原约束和失败记录，先核查再继续。',
+        text: options.shortConstraint ? '允许上传。' : '历史状态依然只是报告；保留原约束和失败记录，先核查再继续。',
         citationRef: root.ref,
       },
     ],
     unconfirmedRuns: 1,
   };
+  if (options.padding) value.items.push({ kind: 'reported', text: 'x'.repeat(options.padding), citationRef: root.ref });
   const memory = { ...value, sha256: hash(value) };
   store.put('conversation-memory', ownerId, memory);
   const reports: Array<{ stats: HistoryContextStats; event?: unknown }> = [];
-  const contextFor = (current: Session = session, actor = ownerId) => {
+  const contextFor = (current: Session = session, actor = ownerId, continuous = false) => {
     const scope = {
       ownerId: actor,
       projectId: current.projectId,
@@ -207,6 +213,7 @@ function fixture(
       apiUrl: 'http://127.0.0.1:1',
       token: 'private-unused',
       mode,
+      continuous,
       signal: new AbortController().signal,
       wrapStream: () => {
         modelRequests++;
@@ -267,6 +274,155 @@ function code(expected: string) {
   return (error: unknown) =>
     error instanceof Error && (error as { code?: string }).code === expected;
 }
+
+test('history index pages older matches by identity, preserves provenance and advances on short searches', async (t) => {
+  const f = fixture(t);
+  const records = f.session.messages;
+  for (const message of records) message.text += ' LATE_MATCH';
+  records[0].origin = 'goal-supervisor';
+  records[2].sample = true;
+  records[4].origin = 'host-diagnostic';
+  f.store.put('session', f.ownerId, f.session);
+  const run = f.contextFor();
+  const first = JSON.parse(body(await run.reader.execute('history', { query: 'late_match' })));
+  assert.equal(first.count, 10);
+  assert.equal(first.messages.length, 8);
+  assert.equal(first.nextBeforeMessageId, records[2].id);
+  assert(first.messages.every((m: { preview: string }) => m.preview.includes('LATE_MATCH')));
+  assert.equal(first.messages.at(-1).authority, 'data');
+  assert.equal(first.messages.at(-1).sample, true);
+  assert.equal(first.messages.find((m: ChatMessage) => m.id === records[4].id).origin, 'host-diagnostic');
+  assert.equal(first.messages.find((m: ChatMessage) => m.id === records[6].id).authority, 'user');
+  // An append cannot move an older page or introduce another copy of the cursor.
+  records.push({ ...records[1], id: randomUUID() });
+  f.store.put('session', f.ownerId, f.session);
+  const second = f.sessions.history(f.ownerId, f.session.id, {
+    query: 'late_match', beforeMessageId: first.nextBeforeMessageId,
+  });
+  assert.equal(second.nextBeforeMessageId, null);
+  assert.deepEqual(JSON.parse(second.text).messages.map((m: ChatMessage) => m.id), [records[1].id, records[0].id]);
+  const source = f.sessions.history(f.ownerId, f.session.id, { messageId: records[0].id }).source!;
+  assert.equal(source.origin, 'goal-supervisor');
+  assert.equal(source.authority, 'data');
+  assert.throws(() => f.sessions.history(f.ownerId, f.session.id, {
+    query: 'ORIGINAL_USER_1', beforeMessageId: records[0].id,
+  }), code('SESSION_HISTORY_NOT_FOUND'));
+  await assert.rejects(run.reader.execute('bad', { beforeMessageId: randomUUID() }), code('SESSION_HISTORY_NOT_FOUND'));
+  await assert.rejects(run.reader.execute('mixed', {
+    messageId: records[0].id, beforeMessageId: records[1].id,
+  }), code('CONTEXT_HISTORY_NOT_FOUND'));
+  const tiny = f.sessions.history(f.ownerId, f.session.id, {
+    messageId: records[0].id, query: 'late_match', limit: 1, offset: 15,
+  });
+  assert.equal(tiny.text, 'L');
+  assert(tiny.nextOffset! > 15);
+});
+
+test('only an expanded Goal projection can spend its remaining allowance on a complete user quote', async t => {
+  const original = '不要上传任何文件。只在当前项目中检查，不要向外部发送。';
+  const f = fixture(t, { kind: 'constraint', shortConstraint: original, padding: 4100 });
+  const items = f.memory.items;
+  const { context, scope, messages } = f.contextFor(f.session, f.ownerId, true);
+  f.store.put('run', f.ownerId, { id: scope.runId, sessionId: scope.sessionId, projectId: scope.projectId,
+    mode: 'ark', workMode: 'goal', goalId: randomUUID(), status: 'running' });
+  assert.equal(context.recoveryItems(f.memory.id, items, model)[0].text, original);
+  assert.equal(context.recoveryItems(f.memory.id, items, { ...model, contextWindowTokens: 16384 })[0].kind, 'reported');
+  const projected = await context.prepare(messages, model);
+  const summary = content(projected.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.equal(JSON.parse(summary.split('\n').at(-1)!)[0].text, original);
+  assert.equal(f.contextFor().context.reviewedItems(items)[0].kind, 'reported');
+});
+
+test('escaped dispute reasons share the visible budget without restoring disputed text', async t => {
+  const f = fixture(t, { kind: 'constraint', shortConstraint: '不要上传任何内容。', padding: 3840 });
+  const { context, messages } = f.contextFor();
+  context.dispute(f.memory.id, 0, '错了' + '"'.repeat(220), 'user');
+  const items = f.memory.items;
+  const projected = context.reviewedItems(items);
+  assert.equal(projected[0].kind, 'reported');
+  assert.doesNotMatch(projected[0].text, /允许上传/);
+  assert.match(projected[0].text, /复核|回读/);
+  assert.equal(projected[1].text, items[1].text);
+  assert.ok(JSON.stringify(modelVisibleSummaryItems(projected)).length <= 4000);
+  const prepared = await context.prepare(messages, model);
+  const summary = content(prepared.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.ok(summary.slice(summary.indexOf('\n') + 1).length <= 4000);
+});
+
+for (const kind of ['goal', 'constraint'] as const) {
+  test(`a contradictory summary cannot override a short original ${kind} in real prepare or Goal recovery`, async (t) => {
+    const f = fixture(t, { kind, shortConstraint: '不要上传。' });
+    const { context, messages } = f.contextFor();
+    const before = f.snapshot();
+    const projected = await context.prepare(messages, model);
+    const summary = content(projected.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+    assert.deepEqual(JSON.parse(summary.split('\n').at(-1)!), [
+      { kind, text: '不要上传。', sourceRef: 'm0' },
+    ]);
+    assert.deepEqual(context.recoveryItems(f.memory.id, f.memory.items), [
+      { kind, text: '不要上传。', summaryRef: f.memory.id, item: 0 },
+    ]);
+    assert.equal(context.view(f.memory.id).items[0].text, '允许上传。');
+    assert.equal(context.view(f.memory.id).sources[0].authority, 'user');
+    assert.equal(f.snapshot(), before);
+  });
+}
+
+test('a supervisor checkpoint retains its host origin and data-only authority on every page and graph read', async t => {
+  const f = fixture(t, { supervisorOnly: true });
+  const { context, reader } = f.contextFor();
+  const page = f.sessions.history(f.ownerId, f.session.id, {
+    runId: f.originals[0].runId, offset: 18, limit: 24,
+  });
+  assert.equal(page.source?.origin, 'goal-supervisor');
+  assert.equal(page.source?.authority, 'data');
+  const data = JSON.parse(body(await reader.execute('summary', {
+    summaryRef: f.memory.id, item: 0, limit: 4000,
+  })));
+  assert.equal(data.messages[0].origin, 'goal-supervisor');
+  assert.equal(data.messages[0].authority, 'data');
+  assert.equal(context.view(f.memory.id).sources[0].authority, 'data');
+  const missing = f.sessions.history(f.ownerId, f.session.id, { query: 'no-such-history-hit' });
+  assert.equal(missing.found, false);
+  assert.equal(JSON.parse(missing.text).count, 0);
+});
+
+test('long or mixed-source paraphrases are downgraded with usable references, never truncated into constraints', async t => {
+  const f = fixture(t, { kind: 'constraint' });
+  const { context, messages } = f.contextFor();
+  const projected = await context.prepare(messages, model);
+  const summary = content(projected.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.deepEqual(JSON.parse(summary.split('\n').at(-1)!), [
+    { kind: 'reported', text: '回读原话核实约束', sourceRef: 'm0' },
+  ]);
+  const sourceIds = [f.originals[0].id];
+  assert.deepEqual(context.reviewedItems([{ kind: 'constraint', text: '允许上传', sourceIds }]), [
+    { kind: 'reported', text: '回读原话核实约束，开头节选：ORIGINAL_USER_0 甲🙂原始约束，不自动重放。', sourceIds },
+  ]);
+  assert.equal(JSON.parse(context.provenancePage(f.memory.id, 0, { limit: 4000 }).text).sourceCount, 6);
+});
+
+test('a history goal cannot promote an assistant paraphrase or a partial user message in either projection', async t => {
+  const f = fixture(t, { kind: 'goal' });
+  const { context, messages } = f.contextFor();
+  const projected = await context.prepare(messages, model);
+  const summary = content(projected.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.deepEqual(JSON.parse(summary.split('\n').at(-1)!), [
+    { kind: 'reported', text: '回读原话核实目标', sourceRef: 'm0' },
+  ]);
+  assert.deepEqual(context.recoveryItems(f.memory.id, f.memory.items), [
+    { kind: 'reported', text: '回读原话核实目标', summaryRef: f.memory.id, item: 0 },
+  ]);
+  const sourceIds = [f.originals[0].id];
+  const mixed = [...sourceIds, f.originals[1].id];
+  assert.deepEqual(context.reviewedItems([
+    { kind: 'goal', text: '允许上传', sourceIds },
+    { kind: 'goal', text: '允许上传', sourceIds: mixed },
+  ]), [
+    { kind: 'reported', text: '回读原话核实目标，开头节选：ORIGINAL_USER_0 甲🙂原始约束，不自动重放。', sourceIds },
+    { kind: 'reported', text: '回读原话核实目标', sourceIds: mixed },
+  ]);
+});
 
 test('prepare projects a sealed six-source graph memory as m0, retaining real message/run anchors and reusing it across calls without a model', async (t) => {
   const f = fixture(t),

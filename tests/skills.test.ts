@@ -516,17 +516,13 @@ test(
           selectedId = actualId;
           const after = requests.length;
           const fresh = await good<{ id: string }>('/local/sessions', { projectId });
-          const rejected = await good<Run>(`/local/sessions/${fresh.id}/runs`, {
+          const rejected = await call(`/local/sessions/${fresh.id}/runs`, {
             prompt: 'Unknown selection',
             mode: 'ark',
             skillIds: ['missing-skill'],
           });
-          for (let i = 0; i < 200; i++) {
-            if (local.store.get<Run>('run', rejected.id, owner.user.id)!.status !== 'running')
-              break;
-            await delay(15);
-          }
-          assert.equal(local.store.get<Run>('run', rejected.id, owner.user.id)!.status, 'failed');
+          assert.equal(rejected.statusCode, 400);
+          assert.match(rejected.json().error, /所选技能已停用、不存在或不适用于当前项目与专家团/);
           assert.equal(requests.length, after);
         },
       );

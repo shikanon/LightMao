@@ -1,14 +1,108 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import type { ChatMessage } from '../packages/shared/types.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
-import { parseProjectMemoryCorrection } from '../apps/agent/project-memory-correction.ts';
+import { parseProjectMemoryCorrection, parseProjectMemoryObservation } from '../apps/agent/project-memory-correction.ts';
+import { MemoryDelivery } from '../apps/agent/project-memory-delivery.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
+
+async function correctionFixture(t: TestContext) {
+  const dir = await mkdtemp(join(memoryTempDir(), 'memory-corrections-'));
+  const root = join(dir, 'project');
+  await mkdir(join(root, 'memory', 'decisions'), { recursive: true });
+  const store = new Store(join(dir, 'db.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const owner = 'owner', project = 'project', session = 'session';
+  await grantMemoryProject(store, owner, project, root);
+  const files = new ProjectMemoryFiles(store, root);
+  const intake = new ProjectMemoryIntake(store, async () => root);
+  const messages: ChatMessage[] = [];
+  function say(text: string, runId?: string) {
+    const message: ChatMessage = {
+      id: 'message-' + messages.length, mode: 'ark', at: new Date().toISOString(),
+      role: runId ? 'assistant' : 'user', runId, text,
+    };
+    messages.push(message);
+    store.put('session', owner, { id: session, projectId: project, messages });
+    return intake.captureUserMessage(owner, project, session, message);
+  }
+  return { owner, project, session, files, intake, store, root, say };
+}
+
+test('a rejected correction cannot reappear through observations, queued intake or later review', async t => {
+  const { owner, project, files, intake, store, say } = await correctionFixture(t);
+  const first = say('请记住：引擎版本用 4.1')!;
+  await intake.drainThrough(owner, project, first.id);
+  const [approved] = await files.list(owner, project);
+  const directive = '更正：引擎版本从 4.1 改为 4.2';
+  const withdrawn = directive + '\n上面只是示例，请不要更正，不要记忆，继续用 4.1。';
+  assert.equal(parseProjectMemoryCorrection(withdrawn), undefined);
+  assert.equal(parseProjectMemoryObservation(withdrawn), undefined);
+  assert.equal(say(withdrawn), undefined);
+  // Simulate a pre-upgrade queue item that captured only the first line.
+  const legacy = {
+    ...first, id: 'legacy', title: '引擎版本', claim: '引擎版本：4.2',
+    source: { kind: 'message', sessionId: 'session', ref: 'message-1', range: { start: 0, end: directive.length } },
+  };
+  store.put('project-memory-intake', owner, legacy);
+  await intake.drainThrough(owner, project, legacy.id);
+  assert.equal(store.get<typeof legacy>('project-memory-intake', legacy.id, owner)?.state, 'unavailable');
+  await files.dream(owner, project);
+  assert.equal((await files.entry(owner, project, approved.id)).rankingFeedback, undefined);
+  assert.doesNotMatch(await files.index(owner, project, '引擎版本'), /4\.2|已有反例/);
+  const real = say(directive)!;
+  await intake.drainThrough(owner, project, real.id);
+  assert.match(await files.index(owner, project, '引擎版本'), /引擎版本：4\.2/);
+  assert.equal((await files.entry(owner, project, approved.id)).status, 'superseded');
+});
+
+test('feedback follows the delivered revision, never a pending draft or an old revision with identical bytes', async t => {
+  const { owner, project, files, intake, root, say } = await correctionFixture(t);
+  const path = join(root, 'memory', 'decisions', 'build.md');
+  const initial = '---\ntitle: 构建命令\ncategory: decisions\n---\n构建命令：npm run build\n';
+  await writeFile(path, initial);
+  const [candidate] = await files.list(owner, project);
+  const note = await files.review(owner, project, candidate.id, candidate.revision, 'approved');
+  async function cite(run: string) {
+    const delivery = new MemoryDelivery((ids, access, phase) =>
+      intake.recordRecall(owner, project, run, ids, access, phase));
+    const [tool] = files.tools(owner, project, 'session', (...args) => delivery.prepare(...args));
+    const result = await tool.execute(run, { id: note.id });
+    const content = (result.content[0] as { text: string }).text;
+    assert.equal(JSON.parse(content).memories.text, '构建命令：npm run build');
+    delivery.observe({ messages: [{ role: 'tool', tool_call_id: run, content }] });
+    const answer = '用 npm run build [memory:' + note.id + ']';
+    intake.recordCitations(owner, project, run, answer);
+    say(answer, run);
+  }
+  await cite('before');
+  await writeFile(path, '---\ntitle: 音频采样率\ncategory: decisions\n---\n音频采样率：48000\n');
+  await files.sync(owner, project);
+  say('更正：音频采样率从 48000 改为 44100');
+  const pending = await files.entry(owner, project, note.id);
+  assert.equal(pending.effective?.text, '构建命令：npm run build');
+  assert.equal(pending.rankingFeedback, undefined);
+  for (const objection of ['[memory:' + note.id + '] 不适用', '刚才那条经验不适用']) {
+    say(objection);
+    assert.equal((await files.entry(owner, project, note.id)).rankingFeedback?.reason, objection);
+    await files.setRankingFeedback(owner, project, note.id, pending.revision, 'restore', '已核实原命令');
+  }
+  await writeFile(path, initial);
+  await files.sync(owner, project);
+  say('刚才那条经验不适用');
+  assert.equal((await files.entry(owner, project, note.id)).rankingFeedback, undefined);
+  await cite('after');
+  say('更正：构建命令改用 pnpm build');
+  assert.equal((await files.entry(owner, project, note.id)).rankingFeedback?.kind, 'user-correction');
+});
 
 test('capture uses exact original ranges and ignores fenced and quoted instructions', () => {
   assert.equal(parseProjectMemoryCorrection('> 更正：引擎版本从 4.1 改为 4.2'), undefined);
@@ -27,10 +121,26 @@ test('capture uses exact original ranges and ignores fenced and quoted instructi
   assert.equal(result.previous, '4.1');
   assert.equal(result.current, '4.2');
   assert.equal(text.slice(result.start, result.end), text.trim());
+  const statement = text.trim();
+  for (const ambiguous of [
+    statement + '\r\n这只是一个备选方案。',
+    statement + '\n背景说明：请撤回这次更正。',
+    statement + '\n背景：这条未获确认，先别采纳。',
+    statement + '\n附注：实际项目用 4.1。',
+    statement + '\n背景：刚刚核对配置。\n不要记住。',
+    '这是粘贴的记录。\n' + statement,
+    '请记住：引擎版本 = 4.2\n请别记住上面这条。',
+  ]) {
+    assert.equal(parseProjectMemoryCorrection(ambiguous), undefined);
+    assert.equal(parseProjectMemoryObservation(ambiguous), undefined);
+  }
+  const context = statement + '\n背景：已核对新版本的发布说明。';
+  assert.equal(parseProjectMemoryCorrection(context)?.end, statement.length);
+  assert.equal(parseProjectMemoryObservation('已核实工程配置。\n' + statement)?.claim, statement);
 });
 
 test('intake retries after restart and an interrupted receipt creates no second note after approval moved it', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'lightmao-memory-intake-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-memory-intake-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'db.sqlite');
   const root = join(dir, 'project');
@@ -40,6 +150,7 @@ test('intake retries after restart and an interrupted receipt creates no second 
   const owner = 'owner-intake',
     project = 'project-intake',
     session = 'session-intake';
+  await grantMemoryProject(store, owner, project, root);
   const message: ChatMessage = {
     id: 'message-intake',
     role: 'user',
@@ -100,12 +211,13 @@ test('intake retries after restart and an interrupted receipt creates no second 
 });
 
 test('one proposal binds a unique verbatim quote to its visible source and disambiguates duplicates with UTF-16 offsets', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'lightmao-quote-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-quote-'));
   const root = join(dir, 'project');
   await mkdir(root);
   const store = new Store(join(dir, 'notes.db'));
   t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const owner = 'owner', project = 'project', session = 'session';
+  await grantMemoryProject(store, owner, project, root);
   const quote = '先生成共享包再编译主程序';
   const text = '🔎 检查结果：' + quote + '。';
   const m = { id: 'm', role: 'user', text };
@@ -154,4 +266,15 @@ test('one proposal binds a unique verbatim quote to its visible source and disam
   const stale = (await propose({ kind: 'message', ref: pending.id, quote })).content[0] as { text: string };
   assert.equal(JSON.parse(stale.text).state, 'unavailable');
   assert.equal(JSON.parse(stale.text).noteId, undefined);
+});
+
+test('direct version statements use their original quote and reject hypotheticals, quotations and questions', () => {
+  const text = '请记住：引擎版本用 4.2。';
+  const rule = parseProjectMemoryCorrection(text);
+  assert.equal(rule?.subject, '引擎版本');
+  assert.equal(rule?.current, '4.2');
+  assert.equal(text.slice(rule?.start, rule?.end), text);
+  for (const ambiguous of ['请记住：引擎版本用 4.2？', '请记住：引擎版本不要用 4.2', '请记住：禁止使用 4.2', '如果请记住：引擎版本用 4.2', '请记住：例如引擎版本用 4.2',
+    '请记住：引擎版本用 4.2\n照抄自文档', '“请记住：引擎版本用 4.2”', '> 请记住：引擎版本用 4.2'])
+    assert.equal(parseProjectMemoryCorrection(ambiguous), undefined);
 });

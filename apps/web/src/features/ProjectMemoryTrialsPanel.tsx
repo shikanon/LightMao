@@ -4,6 +4,7 @@ import { api, post } from '../api';
 
 function trialLabel(item: TrialListPage['items'][number]) {
   if (item.status === 'suspended') return item.counterexample ? '遇到反例，已暂停' : '已手动暂停';
+  if (item.validationUnavailable) return item.expired ? '核验失效，试用到期' : '独立核验失效，需重新核验';
   if (item.candidateStatus === 'approved' && item.status === 'validated') return '已晋升为项目记忆';
   if (item.candidateStatus && !['candidate', 'approved'].includes(item.candidateStatus))
     return '候选已退出试用';
@@ -60,7 +61,7 @@ export function ProjectMemoryTrialsPanel({
   }
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>子任务试用经验</summary>
+      <summary>项目试用经验</summary>
       {open && (
         <>
           {!page && !error && <p role="status">正在加载试用经验…</p>}
@@ -84,12 +85,29 @@ export function ProjectMemoryTrialsPanel({
                 </dd>
                 <dt>试用截止</dt>
                 <dd>{new Date(t.expiresAt).toLocaleDateString()}</dd>
-                <dt>子任务证据</dt>
+                {t.repair && <>
+                  <dt>待核对假设</dt>
+                  <dd>{t.repair.hypothesis}</dd>
+                  <dt>失败回执</dt>
+                  <dd><code>{t.repair.failedRef}</code></dd>
+                  <dt>实际修改</dt>
+                  {t.repair.changes.map(c => <dd key={c.ref}>{c.path} · <code>{c.ref}</code></dd>)}
+                  <dt>同条件复验</dt>
+                  <dd>{t.repair.scope.tool} · {t.repair.scope.entry} · {t.repair.scope.goal}</dd>
+                  <dd>源码 {t.repair.fromSource?.slice(0, 12)} → {t.repair.toSource?.slice(0, 12)}。复验通过，因果关系仍需核对。</dd>
+                </>}
+                <dt>{t.source.taskId ? '子任务证据' : '主任务证据'}</dt>
                 <dd>
-                  {t.source.taskId} · <code>{t.lesson.evidenceRef}</code>
+                  {t.source.taskId ?? t.repair?.runId} · <code>{t.lesson.evidenceRef}</code>
                 </dd>
                 <dt>原文</dt>
                 <dd>{t.source.quote}</dd>
+                {t.validationUnavailable && <>
+                  <dt>试用经验 ID</dt>
+                  <dd><code>{t.id}</code></dd>
+                  <dt>失效的独立核验回执</dt>
+                  <dd><code>{t.previousValidationRef ?? '缺失'}</code></dd>
+                </>}
                 {t.validation && (
                   <>
                     <dt>独立核验回执</dt>

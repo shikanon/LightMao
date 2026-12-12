@@ -63,7 +63,9 @@ export async function verifiedArtifactBytes(
   }
 }
 export async function fileDigest(path: string, maximum: number, visit?: (chunk: Buffer) => void) {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // A tracked file can be replaced with a FIFO before open. Do not wait
+  // for a writer before validating the type of the actual descriptor.
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await file.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > maximum)

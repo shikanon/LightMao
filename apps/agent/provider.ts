@@ -118,7 +118,7 @@ export function gatewayRecompositionModel(
   };
 }
 export const arkStream =
-  (token: string, hooks?: GatewayTransportHooks): StreamFunction =>
+  (token: string, hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void }): StreamFunction =>
   (model, context, options) => {
     const simple = options as SimpleStreamOptions | undefined;
     return streamSimple(model as Model<'openai-completions'>, context, {
@@ -162,7 +162,7 @@ export const arkStream =
             baselinePayload: payload,
           },
         );
-        return modelProtocolPayload(
+        const wire = modelProtocolPayload(
           currentModel.provider.startsWith('lightmao:')
             ? currentModel.provider.slice('lightmao:'.length)
             : currentModel.id,
@@ -171,6 +171,8 @@ export const arkStream =
             combinedOutputTokens: Number(bounded.max_completion_tokens ?? bounded.max_tokens),
           },
         );
+        hooks?.onFinalRequest?.(wire);
+        return wire;
       },
       reasoning: model.reasoning
         ? simple?.reasoning ||
@@ -250,7 +252,7 @@ export function demoStream(
           ? context.messages.slice(lastUser + 1).filter((m) => m.role === 'toolResult')
           : [];
         const successful = toolResults.filter((m) => m.role === 'toolResult' && !m.isError);
-        const text = `### ${successful.length ? '项目上下文已就绪' : '开始你的下一步创作'}\n\n${names.length ? `已完成 ${successful.length} 项读取与检查。目录与引擎信息已保存在执行记录中，可展开查看。` : '当前未启用文件读取工具。可以到「插件」启用项目文件。'}\n\n${skillNames.length ? `已选择技能：${skillNames.join('、')}。\n\n` : ''}${assetNames.length ? `已引用资料：${assetNames.join('、')}。\n\n` : ''}本次为静态检查，尚未执行游戏引擎。\n\n这是演示模式；切换到「方舟模型」后，可继续进行具体的设计、编程与文件修改。`;
+        const text = `### ${successful.length ? '项目上下文已就绪' : '开始你的下一步创作'}\n\n${names.length ? `已完成 ${successful.length} 项读取与检查。详情保存在执行记录中，可展开查看。` : '当前未启用文件读取工具。可以到「插件」启用项目文件。'}\n\n${skillNames.length ? `已选择技能：${skillNames.join('、')}。\n\n` : ''}${assetNames.length ? `已引用资料：${assetNames.join('、')}。\n\n` : ''}本次仅做静态检查，未修改项目。\n\n这是演示模式。切换到「方舟模型」后，可继续分析资料、撰写文档或开发程序。`;
         message.content.push({ type: 'text', text: '' });
         stream.push({ type: 'text_start', contentIndex: 0, partial: message });
         for (let i = 0; i < text.length; i += 20) {

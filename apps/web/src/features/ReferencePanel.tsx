@@ -151,11 +151,13 @@ function PerceptionResult({
   );
 }
 export function ReferencePanel({
+  allowPlaytestScoring,
   projectId,
   sessionId,
   attachedIds,
   onAttach,
 }: {
+  allowPlaytestScoring: boolean;
   projectId: string;
   sessionId: string;
   attachedIds: string[];
@@ -333,7 +335,7 @@ export function ReferencePanel({
                     {purpose === 'vision' ? '分析画面' : '分析音频'}
                   </button>
                 ))}
-                {selectedRef.frames.length > 0 && <button
+                {allowPlaytestScoring && selectedRef.frames.length > 0 && <button
                   className="button secondary"
                   title="对比最近试玩并评分"
                   disabled={busy}

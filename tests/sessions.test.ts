@@ -323,6 +323,25 @@ test('selected-round forks preserve immutable model context, lineage and receipt
       'legacy round migration checks prompt boundaries and omits future archive entries',
       async () => {
         local.store.remove('session-checkpoint', first.id, login.user.id);
+        const original = local.store.get<Session>('session', source.id, login.user.id)!;
+        // Current expert-scope projection drops prior selectedContext sections.
+        // A missing checkpoint alone must not manufacture a legacy boundary.
+        assert.equal((await call(`/local/sessions/${source.id}/fork`, { messageId: point })).statusCode, 409);
+        const legacy: unknown[] = [];
+        for (const message of original.transcript) {
+          const m = message as { role: string; content: unknown; timestamp: number };
+          if (m.role !== 'user') {
+            legacy.push(message);
+            continue;
+          }
+          legacy.push(
+            { role: 'system', content: '', timestamp: m.timestamp, sections: {
+              selectedContext: m.content === first.prompt ? 'FIRST_CONTEXT' : 'FUTURE_CONTEXT',
+            } },
+            { role: m.role, content: m.content, timestamp: m.timestamp },
+          );
+        }
+        local.store.put('session', login.user.id, { ...original, transcript: legacy });
         const restored = await good<SessionView>(`/local/sessions/${source.id}/fork`, {
           messageId: point,
         });
@@ -333,10 +352,9 @@ test('selected-round forks preserve immutable model context, lineage and receipt
           ).includes('FUTURE_'),
         );
         local.store.remove('session-checkpoint', first.id, login.user.id);
-        const original = local.store.get<Session>('session', source.id, login.user.id)!;
         local.store.put('session', login.user.id, {
           ...original,
-          transcript: original.transcript.filter((m) => (m as { role: string }).role !== 'system'),
+          transcript: legacy.filter((m) => (m as { role: string }).role !== 'system'),
         });
         assert.equal(
           (await call(`/local/sessions/${source.id}/fork`, { messageId: point })).statusCode,
@@ -427,10 +445,14 @@ test('selected-round forks preserve immutable model context, lineage and receipt
       'failures before model initialization retain the prior request as reference context without executing it',
       async () => {
         const before = local.store.list('tool-detail', login.user.id).length;
+        const invalid = await call(`/local/sessions/${branch.id}/runs`, {
+          mode: 'demo', prompt: 'Unadmitted skill', skillIds: ['unavailable-skill'],
+        });
+        assert.equal(invalid.statusCode, 400, 'unavailable skills fail before admitting a run');
         const run = await good<Run>(`/local/sessions/${branch.id}/runs`, {
           mode: 'demo',
-          prompt: 'FAILED_EARLY_REQUEST 请创建另外一份方案，但必须使用所选技能。',
-          skillIds: ['unavailable-skill'],
+          prompt: 'FAILED_EARLY_REQUEST 请创建另外一份方案，但必须使用指定附件。',
+          assetIds: [randomUUID()],
         });
         assert.equal((await wait(run.id)).status, 'failed');
         assert.equal(local.store.list('tool-detail', login.user.id).length, before);

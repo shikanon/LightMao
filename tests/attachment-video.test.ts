@@ -203,6 +203,9 @@ test(
       assert.equal(result.sourceVersion, asset.sha256);
       assert.equal(result.inputManifest.length, 5);
       assert.equal(wire.model, 'doubao-seed-evolving');
+      assert.doesNotMatch(tool.description, /命中|收势|游戏/u);
+      assert.doesNotMatch(JSON.stringify(wire.messages), /角色动作|命中|游戏|战斗|试玩/u);
+      assert.match(JSON.stringify(wire.messages), /实际采样时间/u);
       assert.equal(wire.messages[1].content.filter((p: any) => p.type === 'image_url').length, 5);
       for (const [index, frame] of result.inputManifest.entries()) {
         assert.equal(frame.seconds, sample.frames[index].seconds);
@@ -260,6 +263,7 @@ test(
       const pairId = api.store.list<any>('perception-job', scope.ownerId).at(-1).id;
       const pair = await api.perception.wait(scope.ownerId, pairId, 5);
       assert.equal(pair.status, 'completed');
+      assert.match(JSON.stringify(wire.messages), /命中和收势/u);
       assert.equal(pair.referenceVersion, ref.sha256);
       assert.equal(pair.sourceVersion, asset.sha256);
       assert.notEqual(pair.sourceVersion, pair.referenceVersion);
@@ -297,6 +301,17 @@ test(
       await writeFile(join(root, 'reference-media', ownerHash, referenceId, 'motion-windows', windowIntentId, 'frame-5.jpg'), 'changed');
       assert((await pairedTool.execute('changed-reference', pairedInput)).details.failed);
       assert.equal(calls, 5, 'changed reference bytes did not submit a job');
+      const archive = await upload('archive.mp4', 'video/mp4', original);
+      assetId = archive.id;
+      const historical = await service.inspect(scope, {
+        assetId, question: '按实际采样时间检查角色动作相位、身份一致性、背景均匀性、特效与触边情况，区分观察和未知。',
+      });
+      assert(historical && typeof historical === 'object' && 'id' in historical && typeof historical.id === 'string');
+      assert.equal((await api.perception.wait(scope.ownerId, historical.id, 5)).status, 'completed');
+      const reused = await service.inspect(scope, { assetId });
+      assert(reused && typeof reused === 'object' && 'id' in reused);
+      assert.equal(reused.id, historical.id, 'the new default retains an existing default video receipt');
+      assert.equal(calls, 6, 'changing the default prompt does not bill for the same video twice');
     } finally {
       await service.close();
       await references.close();

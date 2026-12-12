@@ -85,6 +85,7 @@ async function scenario(mode: Mode) {
             /<review_snapshot untrusted="true">\s*([\s\S]*?)\s*<\/review_snapshot>/,
           )?.[1];
         assert(encoded, 'only the real independent Goal supervisor uses nonstream calls');
+        assert.doesNotMatch(prompt.split('<review_snapshot')[0], /游戏|试玩|GAME_CONTRACT|inspect_playtest_capture/);
         reviews.push(parseGoalReviewInput(JSON.parse(encoded)));
         const shouldContinue = recovers && reviews.length === 1;
         response.writeHead(200, { 'content-type': 'application/json' });
@@ -131,6 +132,7 @@ async function scenario(mode: Mode) {
       let delta: Record<string, unknown>, finish: string;
       if (isReport) {
         reports.push(body);
+        assert.doesNotMatch(JSON.stringify(body.messages), /GAME_CONTRACT|gameComparisons|游戏制作|inspect_playtest_capture/);
         assert.equal(reports.length, 1, 'no report model retry is permitted');
         assert(!body.tools?.length, 'the report request must have no tools');
         assert.deepEqual(body.response_format, { type: 'json_object' });

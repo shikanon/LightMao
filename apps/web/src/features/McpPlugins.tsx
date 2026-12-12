@@ -132,7 +132,7 @@ function McpEditor({
             defaultValue={plugin?.name}
             maxLength={60}
             required
-            placeholder="例如：游戏素材工具"
+            placeholder="例如：文档检索工具"
           />
         </label>
         {!plugin && (

@@ -8,6 +8,7 @@ import { Store } from '../packages/shared/store.ts';
 import type { AgentGoal, Run, RunEvent, Session } from '../packages/shared/types.ts';
 import type { SubAgentTask } from '../packages/shared/collaboration.ts';
 import { GoalCoordinator } from '../apps/agent/goal-coordinator.ts';
+import { reviewCheckpoint } from '../apps/agent/long-horizon.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { ProjectService } from '../apps/agent/projects.ts';
 import { WorkflowService } from '../apps/agent/workflows.ts';
@@ -912,6 +913,30 @@ test(
         await restarted.close();
       }
     }),
+);
+
+test(
+  'verified execution identity wakes Main once per actual coverage change, not once per successful job',
+  { skip: process.platform !== 'darwin', timeout: 20000 },
+  async () => fixture(async (f) => {
+    const observe = (signature: string) => {
+      const ref = randomUUID(), sourceVersion = 'a'.repeat(64), environmentVersion = 'b'.repeat(64);
+      f.updateGoal({ runtime: reviewCheckpoint(f.getGoal().runtime, {
+        phase: 'tool', sourceVersion, environmentVersion,
+        operation: { name: 'run_browser_playtest', argsSha256: 'c'.repeat(64), succeeded: true },
+        execution: { kind: 'playtest', ref, sourceVersion, signature, outcome: 'passed' },
+        verifiedEvidence: [{ kind: 'playtest', ref, sha256: sourceVersion, sourceVersion, environmentVersion }],
+      }, { checkpointId: ref, at: new Date().toISOString(), planRevision: 1, evidencePolicy: 'playtest' }) });
+      return ref;
+    };
+    observe('d'.repeat(64));
+    assert(f.coordinator.claim('owner', await f.inspect()));
+    const second = observe('d'.repeat(64));
+    assert.equal(f.getGoal().runtime!.verifiedEvidence.at(-1)!.ref, second);
+    assert.equal((await f.inspect()).canProceed, false);
+    observe('e'.repeat(64));
+    assert.equal((await f.inspect()).canProceed, true);
+  }),
 );
 
 test(

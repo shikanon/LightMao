@@ -4,9 +4,9 @@ import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { noteUsage, reviewPriority } from '../apps/agent/project-memory-usage.ts';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
 import {
   ProjectMemoryFiles,
   reconcileAllProjectMemory,
@@ -25,11 +25,12 @@ type Message = {
 };
 
 async function fixture(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'lightmao-review-'));
+  const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-review-'));
   const root = join(dir, 'repo');
   await mkdir(join(root, 'memory', 'decisions'), { recursive: true });
   const sqlite = join(dir, 'local.sqlite');
   const store = new Store(sqlite);
+  await grantMemoryProject(store, owner, project, root);
   t.after(async () => {
     store.close();
     await rm(dir, { recursive: true, force: true });
@@ -111,7 +112,7 @@ test('later scoped user correction is distinct evidence and follows the accepted
   const result = await f.memory.recall(owner, project, '引擎版本');
   assert.ok(Array.isArray(result));
   assert.equal(result[0]?.reviewObservations?.[0]?.kind, 'user-correction');
-  const readme = await readFile(join(f.root, 'memory', 'README.md'), 'utf8');
+  const readme = await readFile(localMemoryIndex(f.root, owner, project), 'utf8');
   assert.match(readme, /待复核.*后续更正/);
   assert.doesNotMatch(readme, /引擎版本采用 4\.1/);
   const inspected = await f.memory.inspect(owner, project, note.id);
@@ -254,6 +255,86 @@ test('bounded model review reaches the seventh note after reopening and skips co
   assert.equal((await memory.generateDreamCandidates(owner, project, complete)).called, 0);
 });
 
+test('Dreaming caps costly scans, prioritizes known changes and advances the cold cursor across failed runs', async t => {
+  const f = await fixture(t);
+  f.messages(original);
+  const path = 'versions.ts';
+  const code = 'export const version = 1;';
+  await writeFile(join(f.root, path), code);
+  const notes = [];
+  for (let i = 0; i < 41; i++) {
+    const title = '模块' + i + '版本';
+    const id = await f.memory.createIntakeDraft(owner, project, 'scan-' + i + '.md', {
+      title, category: 'decisions', body: title + '采用 4.1。',
+      source: { kind: 'message', sessionId: session, ref: original.id,
+        quote: original.text, sha256: memoryContentSha(original.text) },
+      codeVersions: [{path, sha256: memoryContentSha(code)}],
+    });
+    notes.push({id, title});
+  }
+  notes.sort((a, b) => a.id.localeCompare(b.id));
+  // Both high-priority records are outside the initial rotation.
+  const corrected = notes[40], drifted = notes[39];
+  await f.memory.review(owner, project, corrected.id, 1, 'approved');
+  f.messages(original, {...correction, text: '更正：' + corrected.title + '从 4.1 改为 4.2'});
+  assert.equal(await f.memory.observeUserCorrection(owner, project, session, correction.id), 1);
+  await writeFile(join(f.root, path), 'export const version = 2;');
+  await f.memory.inspect(owner, project, drifted.id);
+  const latest = 'export const version = 3;';
+  await writeFile(join(f.root, path), latest);
+  const first = await f.memory.generateDreamCandidates(owner, project, async () => {
+    throw new Error('model unavailable');
+  }, {limit: 1});
+  assert.equal(first.scanned, 32);
+  assert.equal(first.examined, 1);
+  assert.equal(first.errors[0]?.noteId, corrected.id);
+  const changed = async (memory: ProjectMemoryFiles) => (await memory.list(owner, project, '', 0, 100))
+    .filter(note => note.reviewObservations?.some(o => o.kind === 'code-drift' &&
+      o.current.state === 'read' && o.current.sha256 === memoryContentSha(latest))).map(n => n.id);
+  const scanned = await changed(f.memory);
+  assert.equal(scanned.length, 32);
+  assert.ok(scanned.includes(drifted.id));
+  assert.ok(!scanned.includes(notes[38].id));
+  const reopened = new Store(f.sqlite);
+  t.after(() => reopened.close());
+  const again = new ProjectMemoryFiles(reopened, f.root);
+  const second = await again.generateDreamCandidates(owner, project, async () => ({text:'{"candidates":[]}'}));
+  assert.equal(second.scanned, 32);
+  assert.equal(second.called, 6);
+  assert.equal((await changed(again)).length, notes.length);
+});
+
+test('vanished sources and repeated model errors cannot block later review work', async t => {
+  const f = await fixture(t);
+  const sources = Array.from({ length: 8 }, (_, i): Message => ({
+    id: 'item-' + i, role: 'user', text: '已确认的项目约定 ' + i,
+  }));
+  f.messages(...sources);
+  for (const item of sources) {
+    const note = await f.approve(item.id, { body: item.text, message: item });
+    if (item === sources[6]) await f.memory.setPin(owner, project, note.id, note.revision, item.text);
+  }
+  f.messages(...sources.slice(6));
+  let summary = await f.memory.generateDreamCandidates(owner, project, async ({ prompt }) => {
+    assert.match(prompt, /item-6/);
+    throw new Error('temporary timeout');
+  }, { limit: 1 });
+  assert.equal(summary.errors[0]?.message, 'temporary timeout');
+  summary = await f.memory.generateDreamCandidates(owner, project, async ({ prompt }) => {
+    assert.match(prompt, /item-7/);
+    return { text: '{"candidates":[]}' };
+  }, { limit: 1 });
+  assert.equal(summary.called, 1);
+  assert.equal(summary.errors.length, 0);
+  summary = await f.memory.generateDreamCandidates(owner, project, async ({ prompt }) => {
+    assert.match(prompt, /item-6/);
+    return { text: '{"candidates":[]}' };
+  });
+  assert.equal(summary.called, 1);
+  assert.equal((await f.memory.dream(owner, project)).unavailable, 6);
+  assert.equal((await f.memory.list(owner, project, '', 0, 30, 'effective')).length, 2);
+});
+
 test('one live model review owns an unchanged note across two service instances', async (t) => {
   const f = await fixture(t);
   f.messages(original);
@@ -300,7 +381,6 @@ test('working-tree code changes, renames and removals produce selective evidence
     codePaths: ['src/engine.ts', '../outside.ts', 'src/outside.ts'],
   });
   const preference = await f.approve('preference', { body: '默认输出中文。' });
-  f.store.put('project', owner, { id: project, status: 'active', root: f.root });
   await writeFile(join(f.root, 'src', 'unrelated.ts'), 'changed unrelated\n');
   assert.equal((await f.memory.dream(owner, project)).reviewObservations, 0);
   await writeFile(relevant, 'export const version = 41;\n\n');

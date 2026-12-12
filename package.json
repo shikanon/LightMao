@@ -60,6 +60,8 @@
     "typecheck": "tsc --noEmit",
     "build:runtime": "node scripts/build-runtime.mjs",
     "test": "node scripts/build-runtime.mjs && node scripts/test-suite.mjs --tier all --concurrency=8",
+    "eval:memory": "node --import tsx evals/agent/memory-sequence.mjs",
+    "eval:memory-tasks": "node --import tsx evals/agent/memory-tasks.mjs",
     "test:core": "node scripts/test-suite.mjs --tier core --concurrency=4",
     "test:fast": "node scripts/test-suite.mjs --tier fast --concurrency=8",
     "test:native": "node scripts/test-suite.mjs --tier native --concurrency=4",

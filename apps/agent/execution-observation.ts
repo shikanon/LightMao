@@ -5,7 +5,7 @@ import type { GoalExecutionObservation } from '../../packages/shared/long-horizo
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const volatile =
   /^(?:id|requestIds?|jobId|runId|captureId|observationId|observedAt|startedAt|endedAt|capturedAt|timestamp|time|elapsed|elapsedMs|elapsedSeconds|duration|durationMs|frames?|frameCount|fps|ticks?|steps?|viewport|width|height|seconds|secondsElapsed|battleTime|playTime)$/i;
-/** Incidental clocks, animation frames and receipt IDs cannot turn the same failed experiment into progress. */
+/** Incidental clocks, animation frames and receipt IDs cannot turn the same experiment into progress. */
 function stable(value: unknown, depth = 0): unknown {
   if (depth > 8) return '<deep>';
   if (Array.isArray(value)) return value.slice(0, 64).map((v) => stable(v, depth + 1));
@@ -26,37 +26,68 @@ const reason = (value?: string) =>
     .replace(/\s+/g, ' ')
     .slice(0, 500);
 
+/** Enemy health gives a concrete diagnosis for a blocked battle wave. The
+ * rest of the game-declared state is untrusted and can change every frame. */
+function blockedWaveHealth(job: PlaytestJob) {
+  const state = job.lastObservedState;
+  if (state?.phase !== 'battle' || !Array.isArray(state.enemies) ||
+    !job.assertions.some(a => a.field === 'wave' && a.passed === false)) return;
+  const health = state.enemies.slice(0, 64).flatMap(enemy =>
+    typeof enemy?.hp === 'number' && Number.isFinite(enemy.hp) ? [enemy.hp] : []);
+  return health.length ? health.sort((a, b) => a - b) : undefined;
+}
+
+/** Record only a confirmed physical input. A configured rule may never execute. */
+export function recordPlaytestInput(job: PlaytestJob, command: {
+  operation: string; actionId: string; key?: string;
+}) {
+  const profile = job.inputProfile ??= { actions: [] };
+  const action = digest([command.operation, command.actionId, command.key]);
+  if (profile.actions.length < 64 && !profile.actions.includes(action)) profile.actions.push(action);
+}
+
 /** Call only after project, session and actual source version have been checked by the host. */
 export function playtestExecution(job: PlaytestJob): GoalExecutionObservation {
+  const engine = job.engineJobId ? 'godot' : 'browser';
+  const entry = job.inputProfile?.entry?.split('/').filter(part => part && part !== '.').join('/');
+  // Passing values, counters, stop settings and arbitrary page state stay on
+  // the original receipt. Only an actual additional check extends coverage.
+  if (job.status === 'passed') {
+    const method = digest({ engine, entry, actions: job.inputProfile?.actions ?? [] });
+    const coverage = [...new Set(job.assertions.map(({ field, op, value, timing, passed }) =>
+      digest([method, field, op, value, timing ?? 'final', passed === true]),
+    ))].sort();
+    return {
+      kind: 'playtest', ref: job.id, sourceVersion: job.sourceSha256, outcome: 'passed',
+      signature: digest({ method, status: job.status, coverage }),
+      ...(coverage.length ? { coverage } : {}),
+    };
+  }
+  // Changed failed observations can diagnose an actual defect before a pass.
+  const assertions = job.assertions.filter(a => a.passed === false).map(
+    ({ field, op, value, timing, passed, observed, observedMissing }) => digest({
+      field, op, value,
+      ...(timing === 'ever' ? { timing } : {}),
+      passed, observed: stable(observed), observedMissing,
+    }),
+  );
+  const findings = (job.runtimeDiagnostics?.findings ?? []).map(
+    ({ code, severity, provenance, node }) => digest([code, severity, provenance, node]),
+  );
   return {
     kind: 'playtest',
     ref: job.id,
     sourceVersion: job.sourceSha256,
-    outcome:
-      job.status === 'passed' ? 'passed' : job.status === 'interrupted' ? 'interrupted' : 'failed',
+    outcome: job.status === 'interrupted' ? 'interrupted' : 'failed',
     signature: digest({
+      engine, entry,
       status: job.status,
       error: reason(job.error),
-      assertions: job.assertions.map(
-        ({ field, op, value, timing, passed, observed, observedMissing }) => ({
-          field,
-          op,
-          value,
-          ...(timing === 'ever' ? { timing } : {}),
-          passed,
-          observed: stable(observed),
-          observedMissing,
-        }),
-      ),
-      ...(job.stopWhen
-        ? {
-            stopWhen: job.stopWhen,
-            stopSatisfied: job.stopEvidence?.satisfied,
-            completionReason: job.completionReason,
-          }
-        : {}),
-      state: stable(job.lastObservedState),
-      findings: stable(job.runtimeDiagnostics?.findings),
+      assertions: [...new Set(assertions)].sort(),
+      stopSatisfied: job.stopEvidence?.satisfied,
+      completionReason: job.completionReason,
+      blockedWaveHealth: blockedWaveHealth(job),
+      findings: [...new Set(findings)].sort(),
     }),
   };
 }

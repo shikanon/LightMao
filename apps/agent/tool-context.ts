@@ -1361,6 +1361,8 @@ type ArchivedCall = { id: string; name: string; arguments: unknown };
 /** Host policy only; never populate this from model arguments or tool output. */
 export interface ToolContextNormalizationOptions {
   purpose: 'main' | 'subagent';
+  /** Scope previous memory lookups for a model request, never for checkpoint storage. */
+  requestProjection?: boolean;
   contextWindowTokens?: number;
   maxOutputTokens?: number;
   /** Optional fresh host observations. Missing entries do not attest freshness. */
@@ -3021,6 +3023,7 @@ export class ToolContextArchive {
         const result = searchArchiveFts(this.store.db, {
           owner: scope.ownerId,
           projectId: scope.projectId,
+          excludeSearchRunId: scope.runId,
           ...(runIds ? { runIds } : {}),
           query: a.query,
           ...(a.limit ? { limit: a.limit } : {}),
@@ -3197,6 +3200,7 @@ export class ToolContextArchive {
     options?: ToolContextNormalizationOptions,
   ): AgentMessage[] {
     const child = options?.purpose === 'subagent';
+    const scopeMemory = options?.purpose === 'main' && options.requestProjection;
     const sourceAware = child || (options?.purpose === 'main' && !!options.fileVersions?.size);
     const visibleRuns = runIds || (child ? new Set([scope.runId]) : undefined);
     // Skip native freshness decoding entirely when this scope has no such
@@ -3401,8 +3405,17 @@ export class ToolContextArchive {
         group.exact &&= exactResult;
         group.retainedReceipts += receipt === undefined ? 0 : 1;
         // Retain the original complete receipt without rewriting archived bytes.
-        const projectedDetail = receipt === undefined ? detail : { ...detail, summary: receipt };
+        // project_memory is a live projection, not a durable statement about
+        // the next turn or fork. Keep the tool pair and original archive while
+        // withholding stale values from both the result text and its metadata.
+        const priorMemory = scopeMemory && detail.name === 'project_memory' &&
+          (detail.runId !== scope.runId || detail.sessionId !== scope.sessionId);
+        const summary = priorMemory
+          ? '历史 project_memory 查询结果已失效。需要时请按本轮范围重新调用 project_memory。'
+          : receipt;
+        const projectedDetail = summary === undefined ? detail : { ...detail, summary };
         const projected = this.result(projectedDetail);
+        if (priorMemory) projected.content = [{ type: 'text', text: projectedDetail.summary }];
         if (projected.content.some((entry) => entry.type === 'image')) {
           const archived = this.payload(detail, scope.ownerId);
           if (detail.toolCallId !== call.id || detail.name !== call.name ||
@@ -3629,9 +3642,11 @@ export class ToolContextArchive {
         ${TOOL_CONTEXT_JSON.state} AS state, ${TOOL_CONTEXT_JSON.at} AS at
         FROM records INDEXED BY ${TOOL_CONTEXT_INDEX} WHERE ${query.where} ${failed ? `AND ${TOOL_CONTEXT_JSON.isError}` : ''}
         AND NOT (${TOOL_CONTEXT_JSON.name}='read_tool_result' AND ${TOOL_CONTEXT_JSON.state}='completed')
+        ${scopeMemory ? `AND NOT (${TOOL_CONTEXT_JSON.name}='project_memory' AND
+          (${TOOL_CONTEXT_JSON.runId} IS NOT ? OR ${TOOL_CONTEXT_JSON.sessionId} IS NOT ?))` : ''}
         ORDER BY rowid DESC LIMIT ?`,
           )
-          .all(...query.args, limit)
+          .all(...query.args, ...(scopeMemory ? [scope.runId, scope.sessionId] : []), limit)
           .reverse() as Pick<ToolDetail, 'id' | 'name' | 'summary' | 'state' | 'at'>[];
       const selected = [
         ...new Map([...rows(true, 2), ...rows(false, 5)].map((d) => [d.id, d])).values(),

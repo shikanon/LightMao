@@ -20,11 +20,67 @@ import { gameContractDocumentationPath } from './game-contract-gate.ts';
 import { referenceObservationSchema } from './reference-investigation.ts';
 import { videoFrameReadSchema } from './video-frame-coverage.ts';
 import { requiredRuleReadCurrent } from './game-required-rule-read.ts';
+import { subagentMemoryPageContext } from './subagent-memory-page.ts';
+import { archiveSearchInput } from './search-archive.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import type { WorkflowService } from './workflows.ts';
 import type { TraceService } from './trace.ts';
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+/** Bind the builtin result to what Main actually received. Never hash the
+ * wrapper, query, cursor, checkpoint or task ID as evidence of new reading. */
+export function goalReferencePage(
+  name: string, args: unknown, value: unknown, details: unknown, displayed: string | undefined,
+  scope: { ownerId: string; projectId: string; sessionId: string; runIds: ReadonlySet<string> },
+): GoalToolObservation['referencePage'] {
+  if (!displayed || !value || typeof value !== 'object') return;
+  const page = value as Record<string, unknown>;
+  const keys = new Set<string>();
+  const add = (body: unknown) => {
+    if (typeof body === 'string' && body.trim()) keys.add(digest(['reference-text', body]));
+  };
+  if (name === 'read_subagent_memory') {
+    if (subagentMemoryPageContext(args, JSON.stringify(page), details, false, displayed.length, scope) !== displayed)
+      return;
+    add(page.text);
+  } else if (name === 'project_memory') {
+    if (page.dataOnly !== true || page.grantsPermissions !== false || page.restart ||
+        JSON.stringify(page) !== displayed) return;
+    for (const group of ['memories', 'provisional', 'trials', 'entries', 'topics']) {
+      const rows = page[group];
+      for (const row of Array.isArray(rows) ? rows : [rows]) {
+        if (row && typeof row === 'object') add(group === 'topics' ? row.name : row.text ?? row.claim);
+      }
+    }
+  } else if ((name === 'search_archive' || name === 'search_tool_result') && Array.isArray(page.matches)) {
+    if (name === 'search_tool_result') {
+      // The builtin has already authenticated this exact archive and its visible run.
+      const request = archiveSearchInput.safeParse(args);
+      if (!request.success || request.data.ref !== page.ref || request.data.view !== page.view ||
+          JSON.stringify(page) !== displayed) return;
+    }
+    for (const hit of page.matches) {
+      if (typeof hit?.snippet !== 'string') continue;
+      if (name === 'search_archive' && (hit.owner !== scope.ownerId || hit.projectId !== scope.projectId ||
+          !scope.runIds.has(hit.runId))) continue;
+      const encoded = JSON.stringify(hit.snippet);
+      if (!displayed.includes('"snippet":' + encoded) && !displayed.includes('"snippet": ' + encoded)) continue;
+      // SQLite highlights and a new receipt inside the same excerpt are not new facts.
+      add(hit.snippet.replace(/[〔〕]/gu, '')
+        .replace(/"(?:id|ref|jobId|taskId|runId|callId|requestId|checkpointId)"\s*:\s*"[^"]*"/gu, ''));
+    }
+  }
+  if (keys.size) return { tool: name, keys: [...keys] };
+}
+/** Distinguish different failing targets without fragmenting retries by timeouts or pagination. */
+function failureTarget(args: unknown) {
+  if (!args || typeof args !== 'object') return;
+  const values = args as Record<string, unknown>;
+  const keys = ['action', 'path', 'entry', 'script', 'assetId', 'referenceId', 'taskId', 'messageId'];
+  const target = keys.filter(key => typeof values[key] === 'string').map(key => [key, values[key]]);
+  return target.length ? digest(target) : undefined;
+}
 const writes = new Set([
   'write_file',
   'edit_file',
@@ -564,7 +620,9 @@ export class GoalObserver {
             }),
         );
     }
-    const acceptedVerified = isPrivateReferenceTool(name) ? [] : verified;
+    const acceptedVerified = isPrivateReferenceTool(name) ||
+      ['project_memory', 'search_archive', 'search_tool_result'].includes(name)
+      ? [] : verified;
     if (acceptedVerified.some((v) => v.kind === 'engine-job' || v.kind === 'playtest'))
       this.activeErrors = this.activeErrors.filter((e) => e.startsWith('素材检查未通过：'));
     const observation = acceptedVerified.map((v) => ({
@@ -600,8 +658,16 @@ export class GoalObserver {
       restored ||
       (name === 'update_plan' && succeeded && !error)
         ? {}
-        : { operation: { name, argsSha256: digest(args), resultSha256, succeeded, error } }),
+        : { operation: {
+            name, argsSha256: digest(args), resultSha256, succeeded, error,
+            ...(!succeeded ? {
+              failureTargetSha256: failureTarget(args),
+              failureDetailSha256: hostObservation?.failureDetailSha256,
+            } : {}),
+          } }),
       ...(inspection ? { inspection } : {}),
+      ...(succeeded && !error && hostObservation?.referencePage?.tool === name
+        ? { referencePage: hostObservation.referencePage } : {}),
       ...(execution ? { execution } : {}),
       ...(reference?.success ? { referenceObservation: reference.data } : {}),
       ...(videoRead?.success ? { videoObservationRead: videoRead.data } : {}),

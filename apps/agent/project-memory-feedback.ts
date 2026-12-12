@@ -11,6 +11,10 @@ type Signal = {
   at: string; source?: MemoryEvidenceSource; acknowledged?: string;
 };
 type RankedNote = { id: string; owner: string; projectId: string; liveSha: string; title: string; body: string };
+type CitedNote = RankedNote & {
+  status: string; revision: number; diskSha: string; baselineRevision?: number; baselineSha?: string;
+  pendingCorrection?: boolean; pendingLockedEdit?: boolean;
+};
 
 export function writeRankingSignal(store: Store, owner: string, signal: Omit<Signal, 'at'>) {
   store.put<Signal>(kind, owner, { ...signal, at: new Date().toISOString() });
@@ -45,14 +49,21 @@ export function observeCitedCorrection(store: Store, owner: string, projectId: s
       AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0
     ORDER BY cast(m.key AS INTEGER) DESC LIMIT 1`).get(sessionId, owner, projectId) as { runId?: string } | undefined;
   if (!prev?.runId) return;
-  const usage = store.get<{ projectId: string; cited: string[]; versions?: Record<string, string | null> }>(
+  const usage = store.get<{ projectId: string; cited: string[]; versions?: Record<string, string | null>;
+    revisions?: Record<string, number | null> }>(
     'project-memory-usage', prev.runId, owner);
   if (usage?.projectId !== projectId || (lastCitation && usage.cited.length !== 1)) return;
   const candidates = usage.cited.flatMap(id => {
-    const note = store.get<RankedNote>('project-memory-file-v2', id, owner);
+    const note = store.get<CitedNote>('project-memory-file-v2', id, owner);
     if (note?.projectId !== projectId || !note.liveSha || usage.versions?.[id] !== note.liveSha) return [];
+    if (note.status === 'approved' ? note.baselineSha !== note.liveSha : note.diskSha !== note.liveSha) return [];
+    const revision = note.status === 'approved' ? note.baselineRevision : note.revision;
+    if (revision === undefined || usage.revisions?.[id] !== revision) return [];
     if (explicit) return explicit[1] === id ? [note] : [];
     if (lastCitation) return [note];
+    // Only inferred feedback needs the title and body. While a draft is
+    // pending, those fields are not the approved text that reached the user.
+    if (note.diskSha !== note.liveSha || note.pendingCorrection || note.pendingLockedEdit) return [];
     return correction && memoryRuleKey(note.title) === memoryRuleKey(correction.subject) &&
       !note.body.includes(correction.current) && (!correction.previous || note.body.includes(correction.previous)) ? [note] : [];
   });

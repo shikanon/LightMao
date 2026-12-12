@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, access } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Fastify from 'fastify';
 import { Store } from '../packages/shared/store.ts';
+import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import {
@@ -21,7 +21,7 @@ import {
 import { projectMemoryRoutes } from '../apps/agent/project-memory-routes.ts';
 
 async function setup(t: TestContext) {
-  const path = await mkdtemp(join(tmpdir(), 'memory-learning-'));
+  const path = await mkdtemp(join(memoryTempDir(), 'memory-learning-'));
   const root = join(path, 'repo');
   await mkdir(root);
   const store = new Store(join(path, 'local.sqlite'));
@@ -31,6 +31,7 @@ async function setup(t: TestContext) {
   });
   const owner = 'A',
     project = 'P';
+  await grantMemoryProject(store, owner, project, root);
   function session(id: string, scope = project, user = owner, parentId?: string) {
     store.put('session', user, {
       id,
@@ -95,7 +96,11 @@ test('idle mining discovers recurrent host errors across isolated sessions and s
   const [draft] = await files.list(owner, project, '', 0, 10, 'review');
   assert.equal(draft.status, 'candidate');
   assert.deepEqual(await files.recall(owner, project, 'TS7016'), []);
-  store.remove('tool-payload', 'ref-two', owner);
+  assert.equal(files.provisionalSearch(owner, project, 'TS7016').length, 1);
+  const supporting = batch.findings[0].sources.find(s => s.ref !== draft.source?.ref)!;
+  store.remove('tool-payload', supporting.ref, owner);
+  assert.equal(files.provisionalSearch(owner, project, 'TS7016').length, 0);
+  assert.doesNotMatch(await files.index(owner, project, 'TS7016'), /不同会话/u);
   await assert.rejects(files.review(owner, project, draft.id, draft.revision, 'approved'), /来源/);
   await decideHistorySnapshot(store, owner, project, root, batch.id, 'discard');
   session('four');
@@ -196,6 +201,9 @@ test('withdrawing a published history batch preserves a separately confirmed rul
   assert(Array.isArray(matches));
   assert.deepEqual(matches.map(note => note.id), [rule.id]);
   assert.equal((await files.inspect(owner, project, rule.id)).originalStillMatches, true);
+  const reviewed = await files.review(owner, project, rule.id, rule.revision, 'approved', '独立规则复核');
+  assert.equal(reviewed.status, 'approved');
+  assert.equal(reviewed.hostStored, true);
 });
 
 test('explicit personal preferences are scoped, replaceable and overridden by project keys', async (t) => {
@@ -291,4 +299,37 @@ test('interrupted batch staging stays private and can be discarded or resumed wi
   assert.deepEqual(await files.list(owner, project, '', 0, 50, 'review'), []);
   await decideHistorySnapshot(store, owner, project, root, snapshotId!, 'discard');
   assert.deepEqual(await files.list(owner, project, '', 0, 50, 'review'), []);
+});
+
+test('manual review keeps early user corrections and successful checks despite long tails and repeated failures', async t => {
+  const { store, owner, project, session } = await setup(t);
+  for (const id of ['early-a', 'early-b']) {
+    session(id);
+    store.put('session', owner, {
+      id, status: 'completed', projectId: project, updatedAt: '2026-12-12',
+      messages: [
+        { id: id + '-fix', role: 'user', text: '更正：引擎版本从 4.1 改为 4.2' },
+        ...Array.from({ length: 12 }, (_, i) => ({ id: id + i, role: 'assistant', text: '本轮完成了代码验证 ' + i })),
+      ],
+    });
+    for (let i = 0; i < 10; i++) {
+      const ref = id + '-' + i;
+      const text = JSON.stringify({result: {content: [{ type: 'text', text: i ? 'TS7016 recurring failure' : 'successful runtime verification' }]}});
+      store.put('tool-detail', owner, { id: ref, projectId: project, sessionId: id, name: 'run_browser_playtest',
+        state: i ? 'failed' : 'completed', isError: !!i, payloadChars: text.length, sha256: memoryContentSha(text) });
+      store.put('tool-payload', owner, { id: ref, text });
+    }
+  }
+  let calls = 0;
+  const model = { notes: [], complete: async ({ prompt }: {prompt: string}) => {
+    calls++;
+    const seen = JSON.parse(prompt).samples;
+    assert.equal(seen.filter((s:{text:string}) => s.text.includes('更正：')).length, 2);
+    assert.equal(seen.filter((s:{text:string}) => s.text.includes('successful runtime')).length, 2);
+    assert.ok(seen.length <= 24);
+    return { text: '{"findings":[]}' };
+  }};
+  await mineMemoryHistory(store, owner, project, 8, model);
+  await mineMemoryHistory(store, owner, project, 8, model);
+  assert.equal(calls, 1);
 });

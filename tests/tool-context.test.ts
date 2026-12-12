@@ -420,6 +420,39 @@ function result(call: ToolCall, text: string, timestamp = stamp): ToolResultMess
   };
 }
 
+test('old memory lookups lose their value on the wire and in the archive index, preserving pairs, peer results and original receipts', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lightmao-memory-history-'));
+  const store = new Store(join(root, 'local.sqlite'));
+  try {
+    const archive = new ToolContextArchive(store);
+    const memory: ToolCall = { type: 'toolCall', id: 'memory', name: 'project_memory', arguments: { query: '导出格式' } };
+    const peer: ToolCall = { type: 'toolCall', id: 'peer', name: 'list_files', arguments: {} };
+    const pair = { ...assistant(memory), content: [memory, peer] };
+    const messages = [pair, ...[memory, peer].map((call, i) => {
+      const content = result(call, i ? 'kept-peer.txt' : '{"text":"STALE_LOOKUP","use":"apply"}', stamp + i);
+      const detail = archive.save(scope, call, { content: content.content, details: {} }, false, new Date(stamp+i).toISOString());
+      return { ...content, ...archive.result(detail) };
+    })];
+    // An unrelated pending call forces the auto-generated archive index.
+    archive.begin(scope, { ...peer, id: 'pending' }, new Date(stamp + 3).toISOString());
+    const options = { purpose: 'main' as const, requestProjection: true };
+    const runs = new Set([scope.runId, 'run-2']);
+    const next = { ...scope, runId: 'run-2' };
+    const wire = archive.normalize(messages, next, runs, options);
+    assert(wire.some(m => m.role === 'assistant' && m.provider === 'lightmao-context'));
+    assert.doesNotMatch(JSON.stringify(wire), /STALE_LOOKUP/);
+    assert.match(JSON.stringify(wire), /重新调用 project_memory/);
+    assert.match(JSON.stringify(wire), /kept-peer.txt/);
+    assert.deepEqual(wire.flatMap(m => m.role === 'toolResult' ? [m.toolCallId] : []), ['memory', 'peer']);
+    assert.deepEqual(archive.normalize(wire, next, runs, options), wire);
+    assert.match(JSON.stringify(archive.normalize(wire, scope, runs, options)), /STALE_LOOKUP/);
+    assert.match(JSON.stringify(archive.normalize(wire, next, runs, { purpose: 'main' })), /STALE_LOOKUP/);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('source-aware replay preserves a host-expanded call without accepting unrelated wire arguments', async () => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-bound-call-'));
   const store = new Store(join(root, 'local.sqlite'));

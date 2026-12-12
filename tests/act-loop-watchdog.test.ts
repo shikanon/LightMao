@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Store } from '../packages/shared/store.ts';
+import { ToolContextArchive } from '../apps/agent/tool-context.ts';
+import { ensureArchiveFts, searchArchiveFts } from '../apps/agent/archive-fts.ts';
 import {
   actLoopCheckInterval,
   actLoopObservation,
@@ -70,6 +76,19 @@ test('changed source, unclassified effects, and a natural final reply break the 
   }
 });
 
+test('a write and rollback cannot turn the first new verification into a repeated observation', () => {
+  const watchdog = new ActLoopWatchdog(6);
+  const write = actLoopObservation('edit_file', {}, { content: [{ type: 'text', text: 'ok' }] }, false);
+  watchdog.finishTurn([filePage()]);
+  watchdog.finishTurn([write]);
+  watchdog.finishTurn([write, filePage()]);
+  watchdog.finishTurn([filePage()]);
+  watchdog.finishTurn([filePage()]);
+  const result = watchdog.finishTurn([filePage()]);
+  assert.equal(result?.decision, 'continue');
+  assert.equal(result.consecutiveRepeatedTurns, 2);
+});
+
 test('the configurable interval measures completed turns, not calls within a batch', () => {
   const interval = actLoopCheckInterval('6');
   assert.equal(interval, 6);
@@ -118,5 +137,64 @@ test('read failures repeat on identical evidence while arbitrary tool failures a
       true,
     ),
     undefined,
+  );
+});
+
+test('memory and archive reads cannot hide a repeated read cycle and real page changes break it', () => {
+  for (const name of ['project_memory', 'search_archive', 'search_tool_result']) {
+    const read = (offset = 0, revision = 1) => actLoopObservation(
+      name,
+      { query: 'cache', offset },
+      { content: [{ type: 'text', text: JSON.stringify({ id: 'rule', revision }) }] },
+      false,
+    );
+    for (const mixed of [true, false]) {
+      const wd = new ActLoopWatchdog(6);
+      const fixed = mixed ? [filePage()] : [];
+      for (let i = 1; i < 6; i++) wd.finishTurn([...fixed, read()]);
+      assert.equal(wd.finishTurn([...fixed, read()])?.decision, 'stop');
+      for (let i = 1; i < 6; i++) wd.finishTurn([...fixed, read(i)]);
+      assert.equal(wd.finishTurn([...fixed, read(0, 2)])?.consecutiveRepeatedTurns, 0);
+    }
+  }
+});
+
+test('live archive searches cannot recursively match their own receipts or mask mixed reads', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-watchdog-'));
+  const store = new Store(join(dir, 'archive.sqlite'));
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+  ensureArchiveFts(store.db);
+  const archive = new ToolContextArchive(store);
+  const scope = { ownerId: 'owner', projectId: 'project', sessionId: 'session', runId: 'run' };
+  const tool = archive.archiveSearcher(scope, new Set([scope.runId]));
+  const wd = new ActLoopWatchdog(6);
+  const args = { query: 'cache' };
+  const result = { content: [{ type: 'text' as const, text: 'cache version 1' }], details: {} };
+  for (let turn = 1; turn <= 6; turn++) {
+    const memory = { id: 'memory-' + turn, name: 'project_memory', arguments: args };
+    const search = { id: 'query-' + turn, name: 'search_archive', arguments: args };
+    const at = new Date().toISOString();
+    archive.save(scope, memory, result, false, at);
+    archive.begin(scope, search, at);
+    const page = await tool.execute(search.id, args);
+    const hits = JSON.parse((page.content[0] as { text: string }).text).matches;
+    assert.equal(hits.length, turn);
+    assert(hits.every((hit: { name: string }) => hit.name === 'project_memory'));
+    archive.save(scope, search, page, false, at);
+    const checkpoint = wd.finishTurn([
+      actLoopObservation(memory.name, args, result, false),
+      actLoopObservation(search.name, args, page, false),
+    ]);
+    if (turn === 6) assert.equal(checkpoint?.decision, 'stop');
+  }
+  assert(searchArchiveFts(store.db, { owner: scope.ownerId, query: 'cache' })
+    .matches.some(match => match.name === 'search_archive'), 'original receipts remain auditable');
+  const page = await tool.execute('first', { ...args, limit: 1 });
+  const cursor = JSON.parse((page.content[0] as { text: string }).text).nextCursor;
+  assert(cursor);
+  const next = await tool.execute('next', { ...args, limit: 1, cursor });
+  assert.notDeepEqual(
+    actLoopObservation('search_archive', { ...args, limit: 1 }, page, false),
+    actLoopObservation('search_archive', { ...args, limit: 1, cursor }, next, false),
   );
 });

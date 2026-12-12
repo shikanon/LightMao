@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import {
   PROJECT_MEMORY_RECALL_LIMIT,
+  memoryMatchWindow,
   projectMemoryStartupOrder,
   rankProjectMemory,
   type ProjectMemorySearchNote,
@@ -105,4 +106,17 @@ test('search tolerates filler, uses multilingual symptom tags, and ranks causes 
   assert.deepEqual(new Set(projectMemoryStartupOrder(notes, 'SSR 排查').slice(0, 2)), new Set([build, hydration]));
   assert.deepEqual(rankProjectMemory(notes, '未注册的镍钛合金'), []);
   assert.deepEqual(rankProjectMemory([note('v', '4.20', [])], '4.2'), []);
+});
+
+test('literal error and version affinity beats generic titles', () => {
+  const make = (id: string, title: string, body: string) =>
+    ({ id, path: id + '.md', title, tags: [], category: 'decisions', body, links: [], updatedAt: '2026-12-12' });
+  const wrong = make('a', '缓存版本', '缓存版本 4.20');
+  const exact = make('b', '渲染', '修复后适配 4.2');
+  assert.equal(rankProjectMemory([wrong, exact], '缓存版本 4.2')[0], exact);
+  const longGoal = Array.from({ length: 80 }, (_, i) => 'word' + String.fromCharCode(97 + i % 26) + Math.floor(i / 26)).join(' ');
+  assert.equal(rankProjectMemory([wrong, exact], longGoal + ' 4.2')[0], exact);
+  const excerpt = memoryMatchWindow('缓存版本 4.20 ' + '背景信息'.repeat(80) + '真实版本 4.2', '缓存版本 4.2', 60);
+  assert.match(excerpt.text, /真实版本 4\.2/u);
+  assert.doesNotMatch(excerpt.text, /4\.20/u);
 });

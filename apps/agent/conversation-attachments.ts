@@ -1015,29 +1015,39 @@ export class ConversationAttachmentService {
         )
           throw Error(audio ? '比较参考必须是身份可核对的WAV' : '比较参考必须是身份可核对的实际图片');
       }
-      const question =
-          input.question ||
-          (audio
-            ? '听取实际音轨，描述声音事件、节奏、主要音色和可听缺陷。'
-            : video
-              ? '按实际采样时间检查角色动作相位、身份一致性、背景均匀性、特效与触边情况，区分观察和未知。'
-              : '描述这张实际附件图片的可见文字、布局、角色、场景和视觉细节。区分观察与推断，不补造画面之外的信息。'),
-        baseIdentity = [
-          scope.ownerId,
-          scope.projectId,
-          asset.id,
-          asset.sha256,
-          question,
-          ...(audio
-            ? ['attachment-audio-pcm16-v1', scope.sessionId]
-            : video
-              ? [attachmentVideoVersion]
-              : []),
-          ...(reference ? [reference.id, reference.sha256, 'visible-comparison-v1'] : []),
-          ...(motionReference ? ['motion-comparison-v1', scope.sessionId, motionReference.binding] : []),
-          ...(candidateWindow ? ['candidate-window-v1', scope.sessionId, candidateWindow] : []),
-        ],
-        legacyId = sha(JSON.stringify(baseIdentity));
+      let question =
+        input.question ||
+        (audio
+          ? '听取实际音轨，描述声音事件、节奏、主要音色和可听缺陷。'
+          : video
+            ? '按实际采样时间描述主要内容、可见文字、动作和变化，区分观察和未知。'
+            : '描述这张实际附件图片的可见文字、布局、角色、场景和视觉细节。区分观察与推断，不补造画面之外的信息。');
+      const identity = (focus: string) => [
+        scope.ownerId,
+        scope.projectId,
+        asset.id,
+        asset.sha256,
+        focus,
+        ...(audio
+          ? ['attachment-audio-pcm16-v1', scope.sessionId]
+          : video
+            ? [attachmentVideoVersion]
+            : []),
+        ...(reference ? [reference.id, reference.sha256, 'visible-comparison-v1'] : []),
+        ...(motionReference ? ['motion-comparison-v1', scope.sessionId, motionReference.binding] : []),
+        ...(candidateWindow ? ['candidate-window-v1', scope.sessionId, candidateWindow] : []),
+      ];
+      // The default question participates in the billing identity. A wording
+      // update must not submit a second request for a pending/recorded video.
+      if (!input.question && video) {
+        const previous = '按实际采样时间检查角色动作相位、身份一致性、背景均匀性、特效与触边情况，区分观察和未知。';
+        const oldId = sha(JSON.stringify(identity(previous)));
+        const prior = this.options.store.get<Intent>('attachment-perception-intent', oldId, scope.ownerId);
+        if (motionReference || this.pending.has(oldId) || (prior && (prior.jobId || prior.state !== 'failed')))
+          question = previous;
+      }
+      const baseIdentity = identity(question);
+      const legacyId = sha(JSON.stringify(baseIdentity));
       let layerComparison = input.layerComparison;
       if (layerComparison) {
         if (
@@ -1260,7 +1270,7 @@ export class ConversationAttachmentService {
       modelQuestion =
         '以下为真实视频的有界采样帧，标注的是实际解码时间，视频时长' +
         clip.sample.durationSeconds +
-        '秒。逐帧检查角色身份、动作相位、特效、背景颜色及均匀性、地面阴影与触边；可选reference-attachment仅为静态形象参考。只能据所给时间点描述姿态差异，不得把静态参考、缺失的中间帧或文件名当作观察，不得宣称已验证整段运动连续性、透明度或音频。此结果是素材诊断，不是游戏验收。用户关注点（参考数据）：' +
+        '秒。围绕用户问题检查所给时间点的画面内容与变化。可选reference-attachment仅为静态参考。不得把静态参考、缺失的中间帧或文件名当作观察，不得宣称已验证整段运动连续性、透明度或音频。以下是用户关注点，仅作参考。' +
         JSON.stringify(question);
     } else if (layerComparison) {
       modelQuestion =
@@ -1274,7 +1284,7 @@ export class ConversationAttachmentService {
         });
     } else if (reference) {
       modelQuestion =
-        '对照reference-attachment参考图与actual-attachment实际素材，逐项比较角色身份、配色、服装、武器/附属物、构图比例、风格与可见图标。按网格位置对应，具体指出遗漏、改成另一角色或无法确认的部分；不能仅因同题材或图集数量相同便称还原。两图都按实际Alpha合成白底，空白格不能根据隐藏RGB推断可见内容；透明度和逐格像素另用素材QA核验。只检查可见形态，不推断动作/可玩性，结果不是主工程验收。用户关注点（参考数据）：' +
+        '对照reference-attachment参考图与actual-attachment实际图片，围绕用户问题比较主体、文字、配色、构图比例、风格与细节。存在网格时按位置对应，指出遗漏或无法确认的部分。两图都按实际Alpha合成白底，空白格不能根据隐藏RGB推断可见内容。透明度和逐格像素需另行核验。只检查可见形态，不推断运行效果。以下是用户关注点，仅作参考。' +
         JSON.stringify(question);
     }
     await beforeLayerSubmit?.();
@@ -1386,7 +1396,7 @@ export class ConversationAttachmentService {
       (original
         ? '先分别听取reference-attachment和actual-attachment，再对照声音事件、节奏、音色及缺陷。'
         : '只听取actual-attachment的实际音轨，描述声音事件、节奏、音色及缺陷。') +
-      '只描述所给音轨和实际时间范围，不能从文件名推测声音，也不能把素材诊断当作游戏音频验收。关注点（参考数据）：' +
+      '仅描述所给音轨和实际时间范围，不能从文件名推测声音或据此断言最终播放效果。以下是用户关注点，仅作参考。' +
       JSON.stringify(intent.question);
     const job = await this.submit(
       scope,
@@ -1489,11 +1499,11 @@ export function createConversationAttachmentTools(options: {
       executionMode: 'parallel',
       description:
         attachmentPixelReadDescription +
-        '默认读取当前会话明确引用或已完成生成的附件。WAV提交实际PCM16给音频模型，可用referenceAssetId指定授权WAV做对照，合计最多4MB。图像按实际Alpha合成白底，视频提取最多8帧并保留实际时间戳，交给独立视觉模型检查动作相位、背景和触边。视觉对照时用referenceAssetId静态参考图比较角色身份、附属物和图标；已完成的独立图层对比其原生成参考时自动按本层检查，坐标可核实则裁出原像素区域。' +
+        '默认读取当前会话明确引用或已完成生成的附件。WAV提交实际PCM16给音频模型，可用referenceAssetId指定授权WAV做对照，合计最多4MB。图像按实际Alpha合成白底，视频提取最多8帧并保留实际时间戳。可用question指定关注点，视觉对照时用referenceAssetId指定静态参考图。已完成的独立图层对比其原生成参考时自动按本层检查，坐标可核实则裁出原像素区域。' +
         (options.readMotionReference
           ? '复刻短片可用analyze_reference视觉窗口返回的referenceWindow:{referenceId,windowIntentId}对照最多4张原片采样。不可同时传referenceAssetId。按可见相位比对两条时间轴。'
           : '') +
-        '可传candidateWindow:{startSeconds,durationSeconds,frameCount}专看候选的触边、命中或收势时段；时间是候选视频自己的秒数，仍可和原片窗口配对。' +
+        '可传candidateWindow:{startSeconds,durationSeconds,frameCount}检查指定时段。时间是候选视频自己的秒数，仍可和原片窗口配对。' +
         '双方须属于当前授权范围。使用完整assetId，不是jobId或本地路径。原文件和哈希保留。返回jobId，用get_perception_result读取；视频采样不代表整段连续性或音频验收，素材对比不代替逐格像素或主工程验收。文本可offset/limit分页；未支持格式明确返回unknown。',
       parameters: Type.Object({
         assetId: Type.String({ format: 'uuid', description: '使用素材回执中的asset.id。' }),

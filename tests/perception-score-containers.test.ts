@@ -255,6 +255,7 @@ test('container depth, total nodes and array length have independent small bound
 test('future scoring instructions require evidence and bands before scores, without an answer-shaped numeric placeholder', () => {
   const prompt = perceptionSystemPrompt('score', job().inputManifest),
     encoded = prompt.match(/<json_structure>\n([\s\S]+?)\n<\/json_structure>/)?.[1];
+  assert.match(prompt, /游戏制作的证据评审员/u);
   assert(encoded);
   const template = JSON.parse(encoded);
   assert.equal(
@@ -284,6 +285,8 @@ test('future scoring instructions require evidence and bands before scores, with
   );
   for (const purpose of ['audio', 'vision'] as const) {
     const other = perceptionSystemPrompt(purpose, job().inputManifest);
+    assert.doesNotMatch(other, /游戏|试玩|命中|战斗/u);
+    assert.match(other, /围绕用户的问题/u);
     assert(!JSON.parse(other.match(/<json_structure>\n([\s\S]+?)\n<\/json_structure>/)![1]).scores);
     assert(other.includes('不输出scores'));
   }

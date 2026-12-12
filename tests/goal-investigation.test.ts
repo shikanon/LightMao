@@ -705,17 +705,16 @@ test('built-in file tools add host paging metadata without changing original unt
       _write: boolean,
       operation: string,
       args: { path: string; offset?: number; limit?: number },
-    ) =>
-      operation === 'read_file'
-        ? content
-        : {
-            path: args.path,
-            offset: 4,
-            totalChars: content.length,
-            nextOffset: 12,
-            sha256: goalDigest(content),
-            text: content.slice(4, 12),
-          },
+    ) => {
+      assert.equal(operation, 'read_file_page');
+      const offset = args.offset ?? 0;
+      const text = content.slice(offset, offset + args.limit!);
+      return {
+        path: args.path, offset, totalChars: content.length,
+        nextOffset: offset + text.length < content.length ? offset + text.length : null,
+        sha256: goalDigest(content), text,
+      };
+    },
   } as unknown as IsolatedExecutor;
   const reader = createProjectTools('/unused-fixture', ['read_file'], executor)[0];
   const whole = await reader.execute('full', { path: 'module.ts' });
@@ -726,7 +725,8 @@ test('built-in file tools add host paging metadata without changing original unt
     end: content.length,
     totalChars: content.length,
   });
-  assert.equal(JSON.parse((whole.content[0] as { text: string }).text), content);
+  assert((whole.content[0] as { text: string }).text.endsWith(
+    '\n<file_contents untrusted="true">\n' + content + '\n</file_contents>'));
   const exact = await reader.execute('page', { path: 'module.ts', offset: 4, limit: 8 });
   assert.deepEqual((exact.details as { inspection: unknown }).inspection, {
     path: 'module.ts',

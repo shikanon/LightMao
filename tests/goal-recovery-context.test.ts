@@ -13,10 +13,11 @@ import { TraceService } from '../apps/agent/trace.ts';
 import { ConversationCitationGraph } from '../apps/agent/conversation-citation-graph.ts';
 import { normalizeConversationSummaryLineage } from '../apps/agent/conversation-summary-lineage.ts';
 import { verifyGoalRecoveryContext } from '../apps/agent/goal-recovery-context.ts';
+import { SessionService } from '../apps/agent/sessions.ts';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 type Value = { id: string; [key: string]: any };
-function fixture(t: TestContext, summary = false, initialGoal = false) {
+function fixture(t: TestContext, summary = false, initialGoal = false, fork: boolean | 'sibling' = false) {
   const root = mkdtempSync(join(tmpdir(), 'lm-recovery-context-'));
   const path = join(root, 'fixture.sqlite'),
     store = new Store(path);
@@ -77,6 +78,10 @@ function fixture(t: TestContext, summary = false, initialGoal = false) {
     createdAt: at,
     updatedAt: at,
   };
+  const parentId = fork ? randomUUID() : undefined;
+  if (parentId) {
+    Object.assign(session, { parentId, forkPoint: messages[1].id, forkRunId: historyRunId, forkContext: 'recorded' });
+  }
   store.put('session', ownerId, session);
   const workflows = new WorkflowService(store),
     goal = workflows.create(ownerId, sessionId, projectId, messages[0].text, 'ark', {
@@ -102,6 +107,7 @@ function fixture(t: TestContext, summary = false, initialGoal = false) {
   };
   const history: Run = {
     ...run,
+    sessionId: parentId ?? sessionId,
     ...(initialGoal ? { goalId: randomUUID() } : {}),
     id: historyRunId,
     status: 'completed',
@@ -109,6 +115,11 @@ function fixture(t: TestContext, summary = false, initialGoal = false) {
     text: messages[1].text,
   };
   store.put('run', ownerId, history);
+  if (parentId) {
+    const service = new SessionService({ store, key: Buffer.alloc(32), normalize: m => m, checkRef: () => {} });
+    service.finish(ownerId, { ...session, id: parentId, parentId: undefined, forkPoint: undefined,
+      forkRunId: undefined, forkContext: undefined, status: 'completed', transcript: [], messages: messages.slice(0, 2) }, history);
+  }
   if (!initialGoal) store.put('run', ownerId, run);
   const traces = new TraceService(store);
   if (!initialGoal)
@@ -139,7 +150,9 @@ function fixture(t: TestContext, summary = false, initialGoal = false) {
       };
       return { ...body, hash: hash(body) };
     });
-    const roots = units.map((unit) => graph.leaf({ sessionId, unit, byteLimit: 4000 }).ref);
+    const leafSessionId = fork === 'sibling' ? randomUUID() : parentId ?? sessionId;
+    if (fork === 'sibling') store.put('session', ownerId, { ...session, id: leafSessionId });
+    const roots = units.map((unit) => graph.leaf({ sessionId: leafSessionId, unit, byteLimit: 4000 }).ref);
     rootRef = graph.union(roots).ref;
     const items = [
       { kind: 'goal', text: messages[0].text, citationRef: roots[0] },
@@ -251,6 +264,49 @@ function change(
     .prepare('UPDATE records SET data=? WHERE kind=? AND id=? AND owner=?')
     .run(JSON.stringify(value), kind, key, f.scope.ownerId);
 }
+
+test('forked Goal recovery admits inherited runs and leaves only inside the actual shared prefix', t => {
+  const f = fixture(t, true, false, true);
+  const parent = f.session.parentId!;
+  const before = f.snapshot();
+  const verified = f.verify();
+  assert.equal(verified.status, 'verified', verified.errorClass);
+  assert.equal(verified.citationsVerified, true);
+  assert.equal(verified.memory?.citationNodes, 3);
+  assert.equal(f.snapshot(), before);
+  const original = f.store.get<Session>('session', parent, f.scope.ownerId)!;
+  const middle = randomUUID();
+  f.store.put('session', f.scope.ownerId, { ...original, id: middle, parentId: parent,
+    forkPoint: f.session.forkPoint, forkRunId: f.history.id });
+  change(f, 'session', f.session.id, row => { row.parentId = middle; });
+  assert.equal(f.verify().status, 'verified');
+  change(f, 'session', parent, row => { row.messages[0].text = 'unrelated'; });
+  assert.equal(f.verify().status, 'invalid');
+  f.store.put('session', f.scope.ownerId, original);
+  change(f, 'session', middle, row => { row.parentId = f.session.id; });
+  assert.equal(f.verify().status, 'invalid');
+  change(f, 'session', middle, row => { row.parentId = parent; row.projectId = randomUUID(); });
+  assert.equal(f.verify().status, 'invalid');
+  change(f, 'session', f.session.id, row => { row.parentId = parent; row.forkPoint = row.messages[0].id; });
+  assert.equal(f.verify().status, 'invalid');
+});
+
+test('a shared project and identical messages do not prove a citation leaf belongs to a fork', t => {
+  const f = fixture(t, true, false, 'sibling');
+  assert.equal(f.verify().errorClass, 'citation_source_invalid');
+});
+
+test('a stale checkpoint, a nonterminal run or a post-fork use of an ancestor run cannot enter recovery', t => {
+  const f = fixture(t, true, false, true);
+  change(f, 'run', f.history.id, row => { row.status = 'running'; delete row.endedAt; });
+  assert.equal(f.verify().status, 'invalid');
+  f.store.put('run', f.scope.ownerId, f.history);
+  change(f, 'session', f.session.id, row => { row.messages.push({ ...row.messages[0], id: randomUUID() }); });
+  assert.equal(f.verify().errorClass, 'source_run_scope_invalid');
+  f.store.put('session', f.scope.ownerId, f.session);
+  change(f, 'session-checkpoint', f.history.id, row => { row.messageHash = hash([]); });
+  assert.equal(f.verify().status, 'invalid');
+});
 
 test('read-only Goal recovery accepts expanded sealed memory from a verified Goal window, including after a model switch', (t) => {
   const f = fixture(t, true);

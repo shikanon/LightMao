@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
-import type { ChatMessage, Run, Session } from '../../packages/shared/types.ts';
+import { type ChatMessage, type Run, type Session, isHistoricalUser } from '../../packages/shared/types.ts';
 
 export const CONVERSATION_CITATION_NODE_KIND = 'conversation-citation-node';
 export const CONVERSATION_CITATION_FANOUT = 4;
@@ -502,7 +502,7 @@ export class ConversationCitationGraph {
         role: message.role,
         ...(message.origin ? { origin: message.origin } : {}),
         messageSha256: s.messageSha256,
-        authority: message.role === 'user' && !message.origin ? 'user' : 'data',
+        authority: isHistoricalUser(message) ? 'user' : 'data',
         parts: [],
       };
       source.parts.push({
