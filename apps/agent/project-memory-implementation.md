@@ -71,3 +71,10 @@ pnpm build
 node --import tsx --test --test-concurrency=3 tests/project-memory-*.test.ts tests/memory-history-*.test.ts tests/subagent-memory.test.ts tests/subagent-verified-prerequisite.test.ts
 node --import tsx --test --test-name-pattern='a user declaration and correction' tests/conversation-context.test.ts
 ```
+
+### 本轮验收结果
+
+- 本机协议端点捕获了两个独立会话的完整请求。Main 从真实文件读取 SSR 水合排障规则，单次提议并附症状别名。下一会话仅问“首屏渲染异常”，第一个模型请求就带有暂定正文及其 ID，回答引用成功，额外检索调用为 0。
+- 用户更正唯一旧规则后，新会话只检索并引用新版本；撤销后独立会话重新引用原件。明确的负反馈按引用版本降权。试用经验遇到同目标反例后退出普通召回。
+- 构建、记忆专项 132 项、CI 核心 47 项、评测器自检 16 个场景及 Chrome 设置页交互通过。专家团与 Goal 同时运行时，首轮实际请求包含 64 个工具，可以正常委派。
+- 修复期间首次运行全库测试，共 4,755 项，4,323 通过、289 失败、3 取消、140 跳过。失败和取消中有 290 项在开发基线 `8497632` 上也出现。另两项分别对应旧的审批测试契约和新增工具导致的 64 项上限，两项都已修复并定向复验通过。最终版本重跑了构建和专项，未重新运行全部 4,755 项。
