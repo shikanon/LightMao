@@ -13,6 +13,7 @@ import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { decodePng } from '../packages/shared/rgba-png.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Native Electron uses its isolated QA profile;
 // no installed Chrome profile, OS sleep, or login startup setting is changed.
 const require = createRequire(import.meta.url);
@@ -33,9 +34,7 @@ assert.deepEqual(readAppearance({ appearance: { selected: 'peach-light', custom:
 const edited = { selected: 'custom', custom: { ...duplicate, opacity: 21 } };
 assert.deepEqual(readAppearance({ appearance: edited }), edited);
 const dir = await mkdtemp(join(tmpdir(), 'lm-background-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-background-artifacts-${Date.now()}`),
-);
+const artifacts = await qaArtifactDirectory('qa-background-runtime');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir: dir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });

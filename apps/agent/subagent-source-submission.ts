@@ -50,6 +50,8 @@ export interface SubagentSourceSubmissionRecord {
   sourceSha256: string;
   writePaths: string[];
   files: EngineSnapshot['files'];
+  /** Net deletions within writePaths, certified at submission time. */
+  deletedFiles?: { path: string; beforeSha256: string; bytes: number }[];
   checks: { path: string; report: ModuleLinkReport }[];
   nativeChecks?: SubagentGodotSourceCheck[];
   summary: string;
@@ -129,8 +131,13 @@ export function assertSubagentSubmittedSource(
     digest(base.snapshot.files) === base.snapshot.sha256 &&
     record.sourceSha256 === task.branchSha256, '源码提交与原始基线或封存工程不一致');
   const before = new Map(base.snapshot.files.map(f => [f.path, f.sha256]));
-  const changes = record.files.filter(f => before.get(f.path) !== f.sha256)
-    .map(f => ({ path: f.path, before: before.get(f.path) ?? null, after: f.sha256 }));
+  const deletedFiles = record.deletedFiles ?? [];
+  const changes = [
+    ...record.files
+      .filter(f => before.get(f.path) !== f.sha256)
+      .map(f => ({ path: f.path, before: before.get(f.path) ?? null, after: f.sha256 as string | null })),
+    ...deletedFiles.map(f => ({ path: f.path, before: f.beforeSha256, after: null as string | null })),
+  ].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   must(digest(changes) === digest(task.changes), '源码提交与实际交付变更清单不一致');
   if (current)
     must(digest(current.files) === current.sha256 && current.sha256 === record.sourceSha256 &&
@@ -176,13 +183,19 @@ export function createSubagentSourceSubmissionTool(options: {
         const base = new Map(baseline.files.map(f => [f.path, f.sha256]));
         must(current.files.find(f => f.path === task.sourceBinding?.contractPath)?.sha256 ===
           task.sourceBinding?.contractSha256, '私有冻结契约已变化');
-        must(baseline.files.every(f => current.files.some(v => v.path === f.path)), '源码提交不能自动删除文件');
+        // Net deletions are allowed only inside the frozen writePaths; deleting a
+        // base file outside the scope is rejected (the contract above is protected).
+        const deletedFiles = baseline.files
+          .filter(f => !current.files.some(v => v.path === f.path))
+          .map(f => ({ path: f.path, beforeSha256: f.sha256, bytes: f.bytes }));
+        must(deletedFiles.every(f => task.writePaths.some(p => covers(p, f.path))),
+          '源码提交包含超出本角色范围的删除');
         const changed = current.files.filter(f => base.get(f.path) !== f.sha256);
-        must(changed.length > 0 && changed.length <= 16 &&
+        must(changed.length + deletedFiles.length > 0 && changed.length + deletedFiles.length <= 16 &&
           changed.every(f => task.writePaths.some(p => covers(p, f.path))),
-          '没有实际源码交付或变更超出本角色范围');
+          '没有实际源码交付/删除或变更超出本角色范围');
         const files = current.files.filter(f => task.writePaths.some(p => covers(p, f.path)));
-        must(files.length <= 16 && files.length > 0, '源码交付超过16文件预算');
+        must(files.length <= 16 && (files.length > 0 || deletedFiles.length > 0), '源码交付超过16文件预算');
         const missing = task.writePaths.filter(p => !p.endsWith('/') && !files.some(f => f.path === p));
         const defects: string[] = missing.map(p => '尚缺分派文件：' + p);
         const checks: SubagentSourceSubmissionRecord['checks'] = [];
@@ -227,7 +240,9 @@ export function createSubagentSourceSubmissionTool(options: {
           baseSha256: task.baseSha256!, contractSha256: task.sourceBinding!.contractSha256,
           acceptanceSha256: hash(task.acceptance), sourceSha256: current.sha256,
           taskBindingSha256: taskBinding(task),
-          writePaths: task.writePaths, files, checks,
+          writePaths: task.writePaths, files,
+          ...(deletedFiles.length ? { deletedFiles } : {}),
+          checks,
           ...(nativeChecks.length ? { nativeChecks } : {}),
           summary: declared.summary, remaining,
           status: remaining.length ? 'needs_parent' as const : 'for_review' as const,
@@ -246,7 +261,9 @@ export function createSubagentSourceSubmissionTool(options: {
         }
         readSubagentSourceSubmission(options.store, options.owner, task, receipt);
         return { content: [{ type: 'text', text: JSON.stringify({
-          submitted: true, ...receipt, files, requiredMainWork, readyToYield: true,
+          submitted: true, ...receipt, files,
+          ...(deletedFiles.length ? { deletedFiles } : {}),
+          requiredMainWork, readyToYield: true,
           ...(nativeChecks.length ? { nativeChecks } : {}),
         }) }], details: { sourceSubmission: receipt } };
       } catch (error) {

@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store } from '../packages/shared/store.ts';
@@ -163,7 +164,7 @@ if (command === 'worker') {
 } else {
   assert(['source', 'dist'].includes(command));
   assert(['attempt-boundary', 'checkpoint-commit'].includes(scenario));
-  const runtime = command, root = await realpath(await mkdtemp('/tmp/lm-recovery-boundary-'));
+  const runtime = command, root = await realpath(await newVerificationRun('subagent-recovery'));
   const captures: any[] = [], processLogs: any[] = [];
   let failure: string | undefined;
   const run = (phase: string, kill: boolean) => new Promise<any>((done, reject) => {

@@ -9,13 +9,13 @@ import { chromium, _electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Use installed Playwright and isolated profiles.
 const native = process.argv.includes('--electron'),
   require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lm-session-ui-'));
-const artifacts =
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lm-session-ui-artifacts-${Date.now()}`);
+const artifacts = await qaArtifactDirectory('qa-sessions-ui');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });

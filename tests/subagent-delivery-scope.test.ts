@@ -8,6 +8,12 @@ import {
 } from '../apps/agent/collaboration-policy.ts';
 import {
   classifySubagentDeliveryScope,
+  foldSubagentNetChanges,
+  foldSubagentMutationEvents,
+  isPathAllowedByWritePaths,
+  normalizeSubagentScopePath,
+  selectDeletedSubagentChanges,
+  countSubagentFileLines,
   type HostSubagentDeliveryScope,
   type SubagentDeliveryScopeClassification,
 } from '../apps/agent/subagent-delivery-scope.ts';
@@ -312,4 +318,116 @@ test('classification/proof is pure and order-independent; names, prose, empty re
   narrow(second);
   const hostPolicy = { ...scope, source: 'host-authorization' as const };
   assert.equal(classifySubagentDeliveryScope(t, hostPolicy).eligible, true);
+});
+
+test('delete_file is an authorized source writer and a delete-only method stays source-scoped', () => {
+  const t = task();
+  const names = subagentToolNames(t.role);
+  assert.ok(names.includes('delete_file'));
+  const scope = host(t);
+  // A method whose only mutating tool is delete_file must not be rejected as an
+  // unknown/non-source delivery scope.
+  scope.executionMethod = {
+    ...scope.executionMethod,
+    tools: ['delete_file', 'read_file', 'list_files'],
+  };
+  const result = classifySubagentDeliveryScope(t, scope);
+  assert.equal(result.eligible, true, result.reasonCode);
+  assert.equal(result.reasonCode, 'source_implementation_only');
+});
+
+test('net-effect folding: write(new) -> delete is a no-op in diff and delete lists', () => {
+  const base = new Map<string, string>(); // path absent at base (brand-new file)
+  const events = [
+    { kind: 'write' as const, path: 'src/scratch.ts', sha256: sha('new content') },
+    { kind: 'delete' as const, path: 'src/scratch.ts' },
+  ];
+  const folded = foldSubagentMutationEvents(base, events);
+  assert.deepEqual(folded, []);
+  assert.deepEqual(selectDeletedSubagentChanges(folded), []);
+
+  // Snapshot view agrees: absent in base and absent in final.
+  const final = new Map<string, string>();
+  assert.deepEqual(foldSubagentNetChanges(base, final), []);
+});
+
+test('net-effect folding: edit(existing) -> delete is a delete-only net change', () => {
+  const baseSha = sha('original');
+  const base = new Map([['src/old.ts', baseSha]]);
+  const folded = foldSubagentMutationEvents(base, [
+    { kind: 'edit', path: 'src/old.ts', sha256: sha('edited') },
+    { kind: 'delete', path: 'src/old.ts' },
+  ]);
+  assert.deepEqual(folded, [{ path: 'src/old.ts', before: baseSha, after: null }]);
+  assert.deepEqual(selectDeletedSubagentChanges(folded), [
+    { path: 'src/old.ts', expectedBaseSha256: baseSha },
+  ]);
+});
+
+test('net-effect folding: delete(existing) -> write same name collapses to modify', () => {
+  const baseSha = sha('original');
+  const rebuiltSha = sha('rebuilt');
+  const base = new Map([['src/entry.js', baseSha]]);
+  const folded = foldSubagentMutationEvents(base, [
+    { kind: 'delete', path: 'src/entry.js' },
+    { kind: 'write', path: 'src/entry.js', sha256: rebuiltSha },
+  ]);
+  // Must not be in the delete list; must be a based-on-original Modify/Replace.
+  assert.deepEqual(folded, [{ path: 'src/entry.js', before: baseSha, after: rebuiltSha }]);
+  assert.deepEqual(selectDeletedSubagentChanges(folded), []);
+
+  // If the rebuild restores identical bytes, net effect is no-op.
+  const identical = foldSubagentMutationEvents(base, [
+    { kind: 'delete', path: 'src/entry.js' },
+    { kind: 'write', path: 'src/entry.js', sha256: baseSha },
+  ]);
+  assert.deepEqual(identical, []);
+});
+
+test('net-effect folding sorts and covers mixed sequences without duplicates', () => {
+  const a = sha('a0'), b = sha('b0');
+  const base = new Map([
+    ['z.js', a],
+    ['a.js', b],
+    ['keep.js', sha('k')],
+  ]);
+  const current = new Map(base);
+  current.delete('z.js');
+  current.set('a.js', sha('b1'));
+  current.set('new.js', sha('n'));
+  const folded = foldSubagentNetChanges(base, current);
+  assert.deepEqual(folded.map((c) => c.path), ['a.js', 'new.js', 'z.js']);
+  assert.equal(folded[2].after, null);
+  assert.equal(folded[0].before, b);
+});
+
+test('writePaths matcher is strict, normalized and rejects traversal/escape', () => {
+  const scopes = ['src/game/', 'docs/contract.json'];
+  assert.equal(isPathAllowedByWritePaths('src/game/a.ts', scopes), true);
+  assert.equal(isPathAllowedByWritePaths('./src/game/a.ts', scopes), true);
+  assert.equal(isPathAllowedByWritePaths('src\\game\\a.ts', scopes), true);
+  assert.equal(isPathAllowedByWritePaths('docs/contract.json', scopes), true);
+  assert.equal(isPathAllowedByWritePaths('docs/other.json', scopes), false);
+  assert.equal(isPathAllowedByWritePaths('src/outside.ts', ['src/other/']), false);
+  assert.equal(isPathAllowedByWritePaths('../etc/passwd', scopes), false);
+  assert.equal(isPathAllowedByWritePaths('/etc/passwd', scopes), false);
+  assert.equal(isPathAllowedByWritePaths('src/game/../../etc/passwd', scopes), false);
+  assert.equal(isPathAllowedByWritePaths('', scopes), false);
+  assert.equal(isPathAllowedByWritePaths(null, scopes), false);
+
+  // A file scope must not authorize sibling-prefix paths.
+  assert.equal(isPathAllowedByWritePaths('src/game', ['src/game']), true);
+  assert.equal(isPathAllowedByWritePaths('src/game2', ['src/game']), false);
+
+  assert.equal(normalizeSubagentScopePath('./src//a.ts'), 'src/a.ts');
+  assert.equal(normalizeSubagentScopePath('src/dir/'), 'src/dir/');
+  assert.equal(normalizeSubagentScopePath('../x'), null);
+});
+
+test('deleted file line counting handles trailing newline and empty files', () => {
+  assert.equal(countSubagentFileLines(''), 0);
+  assert.equal(countSubagentFileLines('a'), 1);
+  assert.equal(countSubagentFileLines('a\n'), 1);
+  assert.equal(countSubagentFileLines('a\nb'), 2);
+  assert.equal(countSubagentFileLines('a\n\n'), 2);
 });

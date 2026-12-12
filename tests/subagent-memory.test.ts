@@ -30,6 +30,8 @@ import {
 } from '../apps/agent/subagent-memory.ts';
 import { snapshotEngineProject } from '../apps/agent/engine-snapshot.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
+import { ProjectExperience } from '../apps/agent/project-experience.ts';
+import { compactMemoryMirrors } from '../apps/agent/compact-memory-mirrors.ts';
 import {
   SubagentToolObservations,
   restoreSubagentToolObservations,
@@ -149,6 +151,30 @@ async function fixture(t: TestContext) {
     binding: bindSubagentMemory(ownerId, task()),
   };
 }
+
+test('offline review extracts finished child observations without copying its private transcript or host state',async t=>{
+  const f=await fixture(t),log=messages('PRIVATE_MESSAGE_'.repeat(3800));
+  const result=await f.memory.write(f.binding,write({transcript:log}));
+  const c=result.checkpoint;
+  f.memory.saveLogMirror(c,log);
+  const mirror=f.store.get<object>('subagent-transcript',f.binding.taskId,ownerId)!;
+  assert.ok(JSON.stringify(mirror).length<256);assert.deepEqual(f.memory.readLogMirror(ownerId,c.binding.taskId,()=>f.binding),{id:c.binding.taskId,messages:log});
+  const tsk={...task(),status:'reported' as const,memory:{revision:c.revision,checkpointId:c.id,sourceSha256:source.branchSha256,savedAt:c.createdAt,projection:'published' as const}};
+  f.store.put('subagent-task',ownerId,tsk);
+  f.store.put('subagent-transcript',ownerId,{id:tsk.id,messages:log});
+  assert.ok(compactMemoryMirrors(f.store.db).logicalBytes>32768);
+  assert.equal(compactMemoryMirrors(f.store.db,true).eligible,1);
+  assert.equal(compactMemoryMirrors(f.store.db,true).eligible,0);
+  assert.deepEqual(f.memory.readLogMirror(ownerId,c.binding.taskId,()=>f.binding),{id:c.binding.taskId,messages:log});
+  const memory=new ProjectExperience(f.store);
+  memory.schedule(ownerId,tsk.projectId);await memory.runIdle(async()=>{});
+  const items=memory.list(ownerId,tsk.projectId);
+  assert.ok(items.some(n=>n.text.includes('先复用既有图片')));assert.ok(items.some(n=>n.text.includes('原图')||n.text.includes('角色图')));
+  assert.ok(items.every(n=>n.status==='candidate'&&n.source.ref===c.id));
+  assert.doesNotMatch(JSON.stringify(items),/HOST_ONLY_COUNTER|PRIVATE_MESSAGE_/);
+  assert.equal(memory.index(ownerId,tsk.projectId),'');memory.dream(ownerId,tsk.projectId);
+  assert.equal(memory.list(ownerId,tsk.projectId).length,items.length);
+});
 
 test('host-archived media handles survive empty semantic memory, process restart and publication without becoming acceptance or leaking progress internals', async (t) => {
   const f = await fixture(t);

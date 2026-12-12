@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 process.loadEnvFile();
 const dir = resolve(
     process.env.LIGHTMAO_GENERATED_CASE ||
@@ -12,7 +13,7 @@ const dir = resolve(
   ),
   original = JSON.parse(await readFile(join(dir, 'receipt.json'), 'utf8')),
   id = randomUUID(),
-  out = join(dir, 'agent-repair-' + id);
+  out = await newVerificationRun('agent-repair');
 await mkdir(out, { recursive: true });
 const receipt = {
   id,

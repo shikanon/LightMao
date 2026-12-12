@@ -2,18 +2,18 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { DEFAULT_AGENT_MODEL, DEFAULT_VISION_MODEL } from '../packages/shared/model-budget.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 process.loadEnvFile();
 assert(process.env.ARK_API_KEY, 'Configure the backend key first');
 const id = randomUUID(),
-  root = resolve('.lightmao/verification/model-routing-live-' + id);
-await mkdir(root, { recursive: true, mode: 0o700 });
+  root = await newVerificationRun('model-routing-live');
 const receipt = {
   id,
   at: new Date().toISOString(),

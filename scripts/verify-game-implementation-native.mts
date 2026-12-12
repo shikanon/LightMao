@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, realpath, writeFile, unlink } from 'node:fs/promises';
+import { readFile, realpath, writeFile, unlink } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,7 +17,7 @@ const [runtime = 'source', scenario = 'missing'] = process.argv.slice(2);
 assert(['source', 'dist'].includes(runtime));
 assert(['missing', 'paraphrase', 'blocked-dependency', 'source-race', 'plan-race',
   'reference-race', 'user-cancel'].includes(scenario));
-const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await mkdtemp('/tmp/lm-game-implementation-'));
+const workspace = resolve(import.meta.dirname, '..'), root = await realpath(await newVerificationRun('game-implementation'));
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
 const load = (path: string) => import(pathToFileURL(join(workspace, runtime === 'source'
   ? path.replace(/\.js$/u, '.ts') : 'dist/' + path.replace(/^apps\//u, ''))).href);

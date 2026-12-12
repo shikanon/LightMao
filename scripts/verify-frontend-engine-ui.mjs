@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Isolated Chromium and new local demo data, never the user's browser/profile.
 // Exercise the rendered creation flow; no game or provider requests are made.
 const { values } = parseArgs({ options: { output: { type: 'string' } } });
-const root = await mkdtemp(join(tmpdir(), 'lightmao-frontend-ui-'));
+const root = await newVerificationRun('frontend-engine-ui');
 const output = values.output ? resolve(values.output) : join(root, 'evidence');
 await mkdir(output, { recursive: true, mode: 0o700 });
 const receipt = { protocol: 'lightmao-frontend-engine-ui-v1', root,

@@ -31,11 +31,12 @@ test('actual native mkdir survives file failure and rollback without a file comm
       { path: 'never/created.js', expected: null, content: null },
     ] }), /不能删除不存在/);
   });
-  assert.deepEqual(partial.effects.map(e => [e.protocol, e.outcome, e.paths]), [
-    ['project-file-effects-v1', 'unknown', ['rolled/back/unit.js']],
-    ['project-directory-effects-v1', 'unknown', ['rolled/back']],
-  ]);
-  assert.deepEqual(await readdir(join(project, 'rolled/back')), []);
+  // The whole batch is validated in preflight before any mutation, so the
+  // invalid delete aborts atomically: no file/directory touch receipt and no
+  // parent directory is created for the rolled-back first change.
+  assert.deepEqual(partial.effects, []);
+  await assert.rejects(readFile(join(project, 'rolled/back/unit.js')), { code: 'ENOENT' });
+  await assert.rejects(readdir(join(project, 'rolled')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(project, 'never/created.js')), { code: 'ENOENT' });
   const cleanFailure = await executor.captureFileMutations(project, async () => {
     for (const path of ['protected/.env', '../outside/a.js', 'private/password.md'])
@@ -46,7 +47,7 @@ test('actual native mkdir survives file failure and rollback without a file comm
     }, controller.signal));
   });
   assert.deepEqual(cleanFailure.effects, []);
-  assert.deepEqual((await readdir(project)).sort(), ['created', 'rolled']);
+  assert.deepEqual((await readdir(project)).sort(), ['created']);
 });
 
 test('deep parent creation and a maximum 270-file bundle retain complete bounded directory and file identities', native, async t => {

@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 process.loadEnvFile();
 const dir = resolve(
     process.env.LIGHTMAO_GENERATED_CASE ||
@@ -10,11 +11,8 @@ const dir = resolve(
   ),
   original = JSON.parse(await readFile(join(dir, 'receipt.json'), 'utf8')),
   id = randomUUID(),
-  out = join(dir, 'component-playtest-' + id),
-  gallery = resolve(
-    '/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-perception/generated-playtest-' +
-      id,
-  );
+  out = await newVerificationRun('generated-playtest'),
+  gallery = join(out, 'captures');
 await mkdir(out, { recursive: true });
 await mkdir(gallery, { recursive: true });
 const receipt = {

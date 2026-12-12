@@ -7,18 +7,17 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 const require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-native-'));
-const imported = await mkdtemp(join(tmpdir(), 'lightmao-imported-game-'));
+const artifacts = await qaArtifactDirectory('qa-desktop');
+await mkdir(artifacts, { recursive: true });
+const imported = await mkdtemp(join(artifacts, 'imported-game-'));
 await mkdir(join(imported, 'scripts'));
 await writeFile(join(imported, 'project.godot'), 'config_version=5\n');
 await writeFile(join(imported, 'README.md'), '# Existing game\n');
 await writeFile(join(imported, 'scripts', 'player.gd'), 'extends Node\n# Native import fixture\n');
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lightmao-native-artifacts-${Date.now()}`),
-);
-await mkdir(artifacts, { recursive: true });
 let time = Date.now();
 const api = await createApi({
   dataDir,

@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, opendir, mkdir, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, mkdir, realpath, copyFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
@@ -33,6 +33,7 @@ export async function snapshotEngineProject(
   root: string,
   requireGodot = true,
   copyFiles = true,
+  sourcePaths?: readonly string[],
 ): Promise<EngineSnapshot> {
   root = await realpath(root);
   const scratch = process.env.TMPDIR;
@@ -42,6 +43,16 @@ export async function snapshotEngineProject(
   const files: EngineSnapshot['files'] = [],
     excluded: string[] = [];
   const checks: { path: string; fingerprint: string }[] = [];
+  const selected = sourcePaths && new Set<string>();
+  if (selected && sourcePaths) for (const path of sourcePaths) {
+    if (path.length > 400 || path.endsWith('/')) fail('Git 工作区包含过长路径或嵌套仓库');
+    let prefix = '';
+    for (const part of path.split('/')) {
+      prefix = prefix ? prefix + '/' + part : part;
+      selected.add(prefix);
+      if (selected.size > engineSnapshotLimits.entries) fail('Git 工程目录项超过采集上限');
+    }
+  }
   let totalBytes = 0,
     entries = 0,
     excludedCount = 0;
@@ -55,7 +66,7 @@ export async function snapshotEngineProject(
       if (++entries > engineSnapshotLimits.entries) fail('工程目录项超过采集上限');
       const name = entry.name;
       const resource = relative ? `${relative}/${name}` : name;
-      if (blocked(name) && name !== '.gdignore') {
+      if ((selected && !selected.has(resource)) || (blocked(name) && name !== '.gdignore')) {
         excludedCount++;
         if (excluded.length < 100) excluded.push(resource);
         continue;
@@ -84,19 +95,24 @@ export async function snapshotEngineProject(
         const before = await input.stat();
         if (fingerprint(before) !== fingerprint(info) || before.nlink !== 1)
           fail('工程文件在采集前发生变化');
-        if (copyFiles) outputFile = await open(output, 'wx', 0o600);
+        // COPYFILE_FICLONE uses APFS clonefile / Linux reflink where available,
+        // otherwise a real byte copy. Never share writable hard links.
+        if (copyFiles) {
+          await copyFile(source, output, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+          await chmod(output, before.mode & 0o111 ? 0o700 : 0o600);
+          outputFile = await open(output, constants.O_RDONLY | constants.O_NOFOLLOW);
+        }
         const hash = createHash('sha256');
         const buffer = Buffer.alloc(128 * 1024);
         let offset = 0;
         while (true) {
-          const { bytesRead } = await input.read(buffer, 0, buffer.length, offset);
+          const { bytesRead } = await (outputFile ?? input).read(buffer, 0, buffer.length, offset);
           if (!bytesRead) break;
           offset += bytesRead;
           if (offset > info.size || totalBytes + offset > engineSnapshotLimits.bytes)
             fail('工程文件在采集时增长');
           const chunk = buffer.subarray(0, bytesRead);
           hash.update(chunk);
-          if (outputFile) await outputFile.writeFile(chunk);
         }
         if (offset !== info.size || fingerprint(await input.stat()) !== fingerprint(info))
           fail('工程文件在采集时发生变化，请重试');

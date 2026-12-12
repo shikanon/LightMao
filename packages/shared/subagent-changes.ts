@@ -21,6 +21,8 @@ export interface SubagentChangeFile {
   afterSha256: string | null;
   beforeBytes: number | null;
   afterBytes: number | null;
+  /** Physical line count of the pre-image for deleted files; null otherwise/unavailable. */
+  beforeLines?: number | null;
   mainSha256: string | null;
   mainRelation: 'matches_before' | 'matches_after' | 'conflict';
 }

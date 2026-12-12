@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createApi } from '../apps/api/server.ts';
 import { chromium } from 'playwright';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Browser plugin not available. This isolated fault test performs no cloud I/O.
-const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-account-ui-'));
+const dataDir = await newVerificationRun('qa-account-ui');
 const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(dataDir, 'artifacts'));
 await mkdir(artifacts, { recursive: true });
 let reads = 0,

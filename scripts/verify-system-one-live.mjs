@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, chmod } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { jevQuestions, jevDecision } from '../packages/shared/system-one.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 process.loadEnvFile();
 const id = randomUUID();
-const dir = await mkdtemp(join(tmpdir(), 'lm-ark-system-one-'));
-await chmod(dir, 0o700);
-await mkdir('.lightmao/verification', { recursive: true, mode: 0o700 });
-const path = resolve(`.lightmao/verification/system-one-live-${id}.json`);
+const dir = await newVerificationRun('system-one-live');
+const path = join(dir, 'receipt.json');
 const receipt = {
   id,
   at: new Date().toISOString(),

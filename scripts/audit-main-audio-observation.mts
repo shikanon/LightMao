@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -120,7 +121,7 @@ for (const path of values.case!) {
       const frameCount = Number(m[4]); frames.push({ ptsSamples: Number(m[2]), firstSample, frameCount }); firstSample += frameCount;
     }
     assert.deepEqual(frames, saved.frames); assert.equal(digest(frames), receipt.timeline.decodedFramesSha256);
-    const decodeRoot = await mkdtemp('/tmp/lm-audio-observation-audit-');
+    const decodeRoot = await newVerificationRun('audit-main-audio-observation');
     const decodedPath = join(decodeRoot, 'independent.wav');
     const converted = spawnSync(e.decoder.path, ['-v', 'error', '-copyts', '-i', e.originalPath, '-map', '0:a:0', '-vn',
       '-af', 'asettb=1/sr,asetpts=N,aresample=24000:async=0,aformat=sample_fmts=s16:channel_layouts=mono',

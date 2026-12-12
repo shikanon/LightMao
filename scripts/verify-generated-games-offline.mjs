@@ -6,13 +6,12 @@ import { randomUUID, createHash } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { BrowserDriver } from '../apps/agent/browser-driver.ts';
+import { newVerificationRun } from './verification-output.mjs';
 // Deterministic input checks of the already generated artifacts. No model credentials.
 // This does not mark the interrupted live Agent goals complete.
 const id = randomUUID(),
-  dir = resolve('.lightmao/verification/generated-offline-' + id),
-  gallery = resolve(
-    '/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-upgrade/generated-offline-' + id,
-  );
+  dir = await newVerificationRun('generated-games-offline'),
+  gallery = join(dir, 'captures');
 await mkdir(dir, { recursive: true, mode: 0o700 });
 await mkdir(gallery, { recursive: true, mode: 0o700 });
 const receipt = {

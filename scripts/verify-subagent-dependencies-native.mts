@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdtemp, realpath, readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
+import { realpath, readFile, writeFile, mkdir, unlink } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,7 +23,7 @@ const transitive = scenario.startsWith('transitive-');
 const reviewScenario = scenario.startsWith('review') || scenario.startsWith('transitive-review');
 const executes = ['valid', 'review', 'baseline-rehashed', 'pointer-swap', 'verify-change', 'merge-change'];
 const workspace = resolve(import.meta.dirname, '..');
-const root = await realpath(await mkdtemp('/tmp/lm-dependencies-native-'));
+const root = await realpath(await newVerificationRun('subagent-dependencies'));
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const load = (path: string) => import(pathToFileURL(join(workspace, runtime === 'source'
   ? path.replace(/\.js$/u, '.ts') : 'dist/' + path.replace(/^apps\//u, ''))).href);
