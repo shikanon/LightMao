@@ -15,7 +15,7 @@ import {
 import { useWorkspace } from '../context';
 import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
-import { PageHeading, SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
+import { SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../components/UI';
 import { SkillResources, skillSize } from './SkillResources';
 import { SkillMarket } from './SkillMarket';
 import {
@@ -335,11 +335,20 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   return (
     <div className="page-scroll">
       <div className="page-content skills-page">
-        <PageHeading
-          title="把经验，变成技能。"
-          description="保留你的工作方法，指定主 Agent 在哪些项目或专家团中发现它。"
-          action={
-            view === 'library' ? (
+        <div className="skills-toolbar">
+          <nav className="skill-view-nav" aria-label="技能页面">
+            <button
+              aria-pressed={view === 'library'}
+              disabled={!!downloadId}
+              onClick={() => setView('library')}
+            >
+              我的技能
+            </button>
+            <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
+              技能市场
+            </button>
+          </nav>
+          {view === 'library' && (
               <div className="skill-page-actions">
                 <button
                   className="button secondary"
@@ -362,21 +371,8 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   创建技能
                 </button>
               </div>
-            ) : undefined
-          }
-        />
-        <nav className="skill-view-nav" aria-label="技能页面">
-          <button
-            aria-pressed={view === 'library'}
-            disabled={!!downloadId}
-            onClick={() => setView('library')}
-          >
-            我的技能
-          </button>
-          <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
-            技能市场
-          </button>
-        </nav>
+          )}
+        </div>
         {view === 'market' ? (
           <SkillMarket
             key={w.cloud.user.id}
@@ -480,6 +476,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   <CapabilityCard
                     key={`${skill.origin}-${skill.id}`}
                     name={skill.name}
+                    summary={`${skill.category} · ${skill.origin === 'local' ? '本机' : '云端'}`}
                     description={skill.description}
                     icon={Icon}
                     color={
@@ -501,12 +498,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
             {!list.length && (
               <Empty
                 icon={<Search size={28} />}
-                title="还没有匹配的技能"
-                description={
-                  needle || scopeFilter !== 'all'
-                    ? '试试其他关键词，或清除范围筛选。'
-                    : '创建 Markdown 技能，或导入含 SKILL.md 的技能文件夹。'
-                }
+                title={needle || scopeFilter !== 'all' || source !== 'all' ? '未找到技能' : '暂无技能'}
                 action={
                   needle || scopeFilter !== 'all' || source !== 'all' ? (
                     <button
@@ -523,16 +515,6 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 }
               />
             )}
-            <div className="skill-tip">
-              <Lightbulb size={20} />
-              <div>
-                <strong>技能，是你给 Agent 的工作手册</strong>
-                <p>
-                  主 Agent 按安装范围发现已启用的技能，也可以在会话中点击「＋」手动选择。
-                  本机技能包保存在此设备，云端 Markdown 保存到当前账号。
-                </p>
-              </div>
-            </div>
           </>
         )}
       </div>

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace, type Page } from '../context';
 import { formatTime } from './UI';
+import './command-palette.css';
 
 interface PaletteItem {
   id: string;
@@ -50,13 +51,18 @@ export function CommandPalette({
 
   useEffect(() => {
     if (open) {
+      const previous = document.activeElement;
       setQuery('');
       setSelected(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      inputRef.current?.focus();
+      return () => {
+        if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+      };
     }
   }, [open]);
 
   const items = useMemo<PaletteItem[]>(() => {
+    if (!open) return [];
     const result: PaletteItem[] = [
       {
         id: 'action:new-session',
@@ -70,7 +76,7 @@ export function CommandPalette({
       {
         id: 'action:toggle-sidebar',
         group: '快捷操作',
-        label: '切换左侧边栏',
+        label: '切换侧边栏',
         hint: navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B',
         keywords: 'sidebar toggle 侧边栏 折叠 展开',
         icon: <PanelLeft size={15} />,
@@ -81,7 +87,7 @@ export function CommandPalette({
       result.push({
         id: 'action:toggle-preview',
         group: '快捷操作',
-        label: '切换右侧预览工作区',
+        label: '切换预览',
         hint: '工作台分栏',
         keywords: 'preview panel split 预览 分栏 文件',
         icon: <PanelRight size={15} />,
@@ -143,8 +149,7 @@ export function CommandPalette({
       .toSorted(
         (a, b) =>
           Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt.localeCompare(a.updatedAt),
-      )
-      .slice(0, 24);
+      );
     for (const s of activeSessions) {
       const project = projectsById.get(s.projectId);
       result.push({
@@ -158,7 +163,7 @@ export function CommandPalette({
       });
     }
 
-    for (const p of w.local.projects.filter((item) => item.status !== 'archived')) {
+    for (const p of w.local.projects.filter((item) => item.status !== 'archived' && item.access !== 'revoked')) {
       result.push({
         id: `project:${p.id}`,
         group: '新建项目会话',
@@ -170,11 +175,14 @@ export function CommandPalette({
       });
     }
     return result;
-  }, [w, onToggleSidebar, onTogglePreview]);
+  }, [open, w, onToggleSidebar, onTogglePreview]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return items.slice(0, 18);
+    if (!needle) {
+      const recent = items.filter((item) => item.id.startsWith('session:')).slice(0, 5);
+      return [...recent, ...items.filter((item) => item.id.startsWith('action:') || item.id.startsWith('page:'))];
+    }
     return items.filter(
       (item) =>
         item.label.toLowerCase().includes(needle) ||
@@ -188,7 +196,7 @@ export function CommandPalette({
   useEffect(() => {
     const activeEl = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
     activeEl?.scrollIntoView({ block: 'nearest' });
-  }, [safeIndex]);
+  }, [safeIndex, query, open]);
 
   if (!open) return null;
 
@@ -220,6 +228,12 @@ export function CommandPalette({
         aria-modal="true"
         aria-label="快速命令面板"
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === 'Tab') {
+            e.preventDefault();
+            inputRef.current?.focus();
+            return;
+          }
           if (e.key === 'Escape') {
             e.preventDefault();
             onClose();
@@ -240,7 +254,11 @@ export function CommandPalette({
           <input
             ref={inputRef}
             aria-label="搜索命令、会话或页面"
-            placeholder="搜索会话、页面或快捷命令…"
+            placeholder="搜索会话、项目或命令…"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="command-results"
+            aria-activedescendant={filtered.length ? `command-option-${safeIndex}` : undefined}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -249,7 +267,7 @@ export function CommandPalette({
           />
           <kbd>ESC</kbd>
         </div>
-        <div className="command-palette-list" ref={listRef} role="listbox" aria-label="命令结果">
+        <div id="command-results" className="command-palette-list" ref={listRef} role="listbox" aria-label="命令结果">
           {filtered.length === 0 ? (
             <div className="command-palette-empty">没有匹配「{query}」的结果</div>
           ) : (
@@ -259,12 +277,15 @@ export function CommandPalette({
                 {g.items.map(({ item, index }) => (
                   <button
                     key={item.id}
+                    id={`command-option-${index}`}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={index === safeIndex}
                     data-active={index === safeIndex}
                     className={`command-palette-item ${index === safeIndex ? 'active' : ''}`}
-                    onMouseEnter={() => setSelected(index)}
+                    onMouseMove={() => setSelected(index)}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={() => execute(item)}
                   >
                     <span className="command-palette-icon">{item.icon}</span>

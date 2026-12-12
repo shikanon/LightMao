@@ -48,6 +48,7 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      showWindowMenu?: (label: string, left: number, bottom: number) => Promise<void>;
       onDesktopShortcut?: (
         listener: (action: 'focus-composer' | 'new-session') => void,
       ) => () => void;
@@ -67,6 +68,7 @@ declare global {
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
+      onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;
       appearance?: () => Promise<DesktopAppearance>;
       setAppearance?: (value: DesktopAppearance) => Promise<DesktopAppearance>;
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
@@ -96,6 +98,7 @@ declare global {
   }
 }
 export const hasDesktopActions = () => window.lightmaoDesktop?.version === 1;
+export const isWindowsDesktop = () => typeof window.lightmaoDesktop?.showWindowMenu === 'function';
 export const hasDesktopBackground = () =>
   typeof window.lightmaoDesktop?.runtimeStatus === 'function';
 export const desktopRuntimeStatus = () => window.lightmaoDesktop!.runtimeStatus!();

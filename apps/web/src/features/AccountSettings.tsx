@@ -49,9 +49,9 @@ function SpaceSettings({ version }: { version: number }) {
               max={storage.quotaBytes}
             />
           )}
-          <p>单个文件上限 {formatSize(storage.fileLimitBytes)}</p>
+          <p>单文件上限 {formatSize(storage.fileLimitBytes)}</p>
           <button className="text-button" onClick={() => w.setPage('assets')}>
-            查看素材库
+            打开素材库
           </button>
         </article>
         <article className="account-card">
@@ -61,9 +61,8 @@ function SpaceSettings({ version }: { version: number }) {
           <p className="account-balance">
             {number(w.local.projects.length)} <small>个项目</small>
           </p>
-          <p>项目文件和会话保存在当前设备。</p>
           <button className="text-button" onClick={() => w.setPage('projects')}>
-            查看项目
+            管理项目
           </button>
         </article>
       </div>
@@ -71,31 +70,40 @@ function SpaceSettings({ version }: { version: number }) {
   );
 }
 
-const sections = [
-  { id: 'plan', name: '套餐管理', icon: Wallet },
-  { id: 'orders', name: '我的订单', icon: ReceiptText },
-  { id: 'usage', name: '使用额度', icon: Activity },
-  { id: 'space', name: '个人空间', icon: UserRound },
+export const accountSections = [
+  { id: 'plan', label: '套餐管理', icon: Wallet },
+  { id: 'orders', label: '我的订单', icon: ReceiptText },
+  { id: 'usage', label: '使用额度', icon: Activity },
+  { id: 'space', label: '个人空间', icon: UserRound },
 ] as const;
+type AccountSection = (typeof accountSections)[number];
 
-export function AccountSettings() {
-  const [section, setSection] = useState<(typeof sections)[number]['id']>('plan');
+export function AccountSettings({ page }: { page?: AccountSection }) {
+  const [tab, setTab] = useState<AccountSection['id']>('plan');
+  const section = page?.id ?? tab;
   const [version, setVersion] = useState(0);
   return (
-    <section className="account-settings settings-section" aria-label="套餐、订单、额度和个人空间">
-      <div className="account-toolbar">
-        <div className="account-nav" role="group" aria-label="个人账号设置">
-          {sections.map(({ id, name, icon: Icon }) => (
-            <button
-              type="button"
-              key={id}
-              aria-pressed={section === id}
-              onClick={() => setSection(id)}
-            >
-              <Icon size={16} /> {name}
-            </button>
-          ))}
-        </div>
+    <section
+      className={page ? 'account-settings' : 'account-settings settings-section'}
+      aria-label={page?.label ?? '套餐、订单、额度和个人空间'}
+    >
+      <div className={page ? 'page-heading' : 'account-toolbar'}>
+        {page ? (
+          <h1>{page.label}</h1>
+        ) : (
+          <div className="account-nav" role="group" aria-label="个人账号设置">
+            {accountSections.map(({ id, label, icon: Icon }) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={section === id}
+                onClick={() => setTab(id)}
+              >
+                <Icon size={16} /> {label}
+              </button>
+            ))}
+          </div>
+        )}
         <button
           type="button"
           className="icon-button"

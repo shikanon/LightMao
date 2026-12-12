@@ -62,7 +62,7 @@ export function PlanBalance({
   total: number | null;
   end?: string;
 }) {
-  if (total === 0 && !end) return <p>当前没有生效的周期套餐，可使用赠送或充值余额。</p>;
+  if (total === 0 && !end) return <p>暂无生效套餐</p>;
   return (
     <>
       <p className="account-balance">
@@ -72,7 +72,7 @@ export function PlanBalance({
       {total !== null && total > 0 && remaining !== null && (
         <progress aria-label="套餐剩余额度" value={remaining} max={total} />
       )}
-      <p>{end ? `本期截止 ${formatTime(end)}（北京时间）` : '当前服务未设置套餐上限'}</p>
+      {end && <p>到期 {formatTime(end)}（北京时间）</p>}
     </>
   );
 }

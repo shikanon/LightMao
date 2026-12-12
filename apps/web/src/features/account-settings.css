@@ -11,8 +11,19 @@
   font-size: 12px;
   font-weight: 550;
 }
-.billing-offer-group {
+.billing-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  column-gap: 28px;
+  row-gap: 18px;
   margin-top: 15px;
+}
+.billing-offer-group {
+  min-width: 0;
+}
+.billing-offer-group:only-child,
+.billing-offer-group:nth-child(3) {
+  grid-column: 1 / -1;
 }
 .billing-offer-group h4 {
   margin: 0 0 6px;
@@ -96,7 +107,6 @@
 .account-nav,
 .account-segments,
 .account-profile,
-.account-kicker,
 .account-card h3,
 .account-card-heading,
 .billing-method,
@@ -178,16 +188,11 @@
 .account-profile > :last-child {
   margin-left: auto;
 }
-.account-quota {
-  text-align: right;
-}
-.account-quota span,
 .billing-balances span {
   display: block;
   font-size: 12px;
   color: var(--account-copy);
 }
-.account-quota strong,
 .billing-balances strong {
   display: block;
   margin-top: 3px;
@@ -199,8 +204,7 @@
   font-size: 14px;
   font-weight: 660;
 }
-.account-card h3 svg,
-.account-kicker svg {
+.account-card h3 svg {
   flex: none;
   color: var(--account-focus);
 }
@@ -222,22 +226,27 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
 }
-.account-kicker {
-  gap: 7px;
-  font-weight: 650;
-  font-size: 12px;
-  color: #544aa9;
-  margin-bottom: 9px;
+.account-space .account-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.account-space .account-card .text-button {
+  margin-top: auto;
+  padding-top: 10px;
 }
 .billing-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
   gap: 18px;
   background: linear-gradient(110deg, #f1effd 0%, #f9f8ff 72%);
   border-color: #e8e4fa;
 }
 .billing-balances {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
   align-content: center;
   gap: 11px;
   border-left: 1px solid #e3def7;
@@ -298,9 +307,7 @@
   border-top: 1px solid var(--line);
   overflow-wrap: anywhere;
 }
-.billing-product {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-}
+.billing-product,
 .billing-history-row,
 .account-list li {
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -314,15 +321,26 @@
 .billing-history-row p {
   margin-top: 2px;
 }
-.account-icon,
+.billing-product {
+  font-size: 13px;
+}
+.account-card .orders-empty {
+  margin: 24px 0;
+  text-align: center;
+  font-size: 14px;
+}
+.account-card:has(.billing-history-row) h3 {
+  margin-bottom: 10px;
+}
 .account-rank {
   display: grid;
   place-items: center;
   background: var(--account-tint);
   color: var(--account-focus);
   border-radius: 8px;
-  width: 32px;
-  height: 32px;
+  width: 22px;
+  height: 22px;
+  flex: none;
 }
 .account-list,
 .account-plugin-list {
@@ -402,12 +420,12 @@
 }
 .account-stats {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin: 0;
 }
 .account-stats > div {
-  padding: 12px 10px;
+  padding: 16px;
 }
 .account-stats dt {
   display: flex;
@@ -415,10 +433,6 @@
   gap: 5px;
   color: var(--account-copy);
   font-size: 12px;
-}
-.account-stats svg {
-  color: var(--account-focus);
-  flex: none;
 }
 .account-stats dd {
   margin: 7px 0 0;
@@ -567,12 +581,6 @@
   overflow-wrap: anywhere;
   color: var(--account-ink);
 }
-.account-rank {
-  width: 22px;
-  height: 22px;
-  flex: none;
-  border-radius: 5px;
-}
 .account-insights {
   margin: 0;
 }
@@ -581,18 +589,10 @@
   color: var(--account-ink);
   font-weight: 650;
 }
-.account-footnote {
-  margin: 0;
-  color: var(--account-copy);
-  font-size: 12px;
-  line-height: 1.55;
-}
-@media (max-width: 780px) {
-  .account-stats {
-    grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  }
-}
 @media (max-width: 540px) {
+  .account-stats > div {
+    padding: 10px 8px;
+  }
   .account-pair,
   .billing-hero {
     grid-template-columns: minmax(0, 1fr);
@@ -612,12 +612,6 @@
   }
   .account-nav button svg {
     display: none;
-  }
-  .billing-product .account-icon {
-    display: none;
-  }
-  .billing-product {
-    grid-template-columns: minmax(0, 1fr) auto auto;
   }
   .account-profile {
     flex-wrap: wrap;

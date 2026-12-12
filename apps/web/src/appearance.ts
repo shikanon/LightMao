@@ -1,4 +1,5 @@
 import presets from '../../desktop/skin-presets.json';
+import windowColors from '../../desktop/window-colors.json';
 import peachLight from './assets/themes/peach-light.png';
 import bluePulseCity from './assets/themes/blue-pulse-city.png';
 import bluePulsePortrait from './assets/themes/blue-pulse-qingmiao.png';
@@ -42,7 +43,10 @@ const artworkUrl = (profile: SkinProfile) =>
 const cssUrl = (url: string | undefined) => (url ? `url(${JSON.stringify(url)})` : 'none');
 
 export function skinArtStyles(profile: SkinProfile) {
+  const { color, symbolColor } = windowColors[profile.palette];
   return {
+    '--window-frame': color,
+    '--window-ink': symbolColor,
     '--skin-art-image': cssUrl(artworkUrl(profile)),
     '--skin-art-portrait': cssUrl(profile.artwork === 'blue-pulse' ? bluePulsePortrait : undefined),
     '--skin-art-opacity': `${profile.opacity}%`,

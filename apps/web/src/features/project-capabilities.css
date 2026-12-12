@@ -1,25 +1,11 @@
 .project-capabilities {
-  --tools-muted: #63697e;
-  --tools-accent: #5647bb;
-  --tools-line: #e8e8ef;
   display: grid;
-  gap: 14px;
+  gap: 10px;
 }
 .project-capability-note {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 9px;
-  background: #f5f4fb;
-  color: #514b6b;
-  font-size: 13px;
+  color: var(--muted);
+  font-size: 12px;
   line-height: 1.6;
-}
-.project-capability-note svg {
-  flex: none;
-  margin-top: 2px;
-  color: var(--tools-accent);
 }
 .project-capability-search {
   display: flex;

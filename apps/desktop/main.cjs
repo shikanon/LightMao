@@ -12,6 +12,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     Menu,
     nativeImage,
     powerMonitor,
+    screen,
   } = require('electron');
   const { resolve, join } = require('node:path');
   const { readFileSync, writeFileSync, renameSync, mkdirSync } = require('node:fs');
@@ -21,6 +22,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { installApplicationMenu } = require('./menu.cjs');
   const { createDesktopPet } = require('./desktop-pet.cjs');
   const { activePalette, readAppearance, validateAppearance } = require('./appearance.cjs');
+  const windowColors = require('./window-colors.json');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
@@ -68,6 +70,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   delete desktopSettings.workspaceBackground;
   desktopSettings.appearance = appearance;
   const uiSkin = () => activePalette(desktopSettings.appearance);
+  const captionStyle = () => ({ height: 30, ...windowColors[uiSkin()] });
   let keepRunning = desktopSettings.keepRunning !== false;
   const dataDir =
     process.env.LIGHTMAO_DATA_DIR ||
@@ -167,6 +170,19 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       await new Promise((done) => setTimeout(done, 150));
     }
     throw new Error(`${name} failed to start`);
+  }
+  function initialWindowBounds() {
+    if (process.platform !== 'win32') return { width: 1500, height: 980 };
+    const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+    // Leave 24 logical pixels on each side when the minimum size permits.
+    const width = Math.min(1200, Math.max(900, area.width - 48), area.width);
+    const height = Math.min(800, Math.max(640, area.height - 48), area.height);
+    return {
+      width,
+      height,
+      x: area.x + Math.floor((area.width - width) / 2),
+      y: area.y + Math.floor((area.height - height) / 2),
+    };
   }
   function openWindow() {
     if (!win || win.isDestroyed()) return;
@@ -409,7 +425,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     app
       .whenReady()
       .then(async () => {
-        installApplicationMenu();
+        const setWorkspaceMenuEnabled = installApplicationMenu((action) => {
+          if (!win || win.isDestroyed() || shuttingDown) return;
+          openWindow();
+          win.webContents.send('lightmao:file-menu-action', action);
+        });
         const env = { ...process.env, LIGHTMAO_DATA_DIR: dataDir };
         if (apiBase && !managedBackend && !storedBackend.url && !app.isPackaged)
           await ensureService('api', `${apiBase}/api/health`, env);
@@ -430,14 +450,21 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         server = createDesktopServer({ webRoot: resolve(root, 'dist/web'), apiBase, agentBase });
         await new Promise((done) => server.listen(0, '127.0.0.1', done));
         origin = `http://127.0.0.1:${server.address().port}`;
+        const bounds = initialWindowBounds();
         win = new BrowserWindow({
-          width: 1500,
-          height: 980,
-          minWidth: 900,
-          minHeight: 640,
+          ...bounds,
+          minWidth: Math.min(900, bounds.width),
+          minHeight: Math.min(640, bounds.height),
           title: 'LightMao',
-          ...(process.platform === 'win32' ? { icon: join(__dirname, 'icon.ico') } : {}),
-          titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
+          ...(process.platform === 'win32'
+            ? {
+                icon: join(__dirname, 'icon.ico'),
+                show: false,
+                titleBarStyle: 'hidden',
+                titleBarOverlay: captionStyle(),
+              }
+            : {}),
+          ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' } : {}),
           ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 10 } } : {}),
           backgroundColor: '#f7f8fb',
           webPreferences: {
@@ -452,6 +479,26 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
               : {}),
           },
         });
+        if (process.platform === 'win32') {
+          // Keep the application menu registered for native accelerators.
+          win.setMenuBarVisibility(false);
+          // Windows may adjust the frame during creation at fractional display scales.
+          win.setBounds(bounds);
+          win.show();
+          ipcMain.handle('lightmao:show-window-menu', (event, label, left, bottom) => {
+            trusted(event);
+            const menu = Menu.getApplicationMenu()?.items.find((item) => item.label === label);
+            if (!menu?.submenu || !Number.isFinite(left) || !Number.isFinite(bottom)) return;
+            const zoom = win.webContents.getZoomFactor();
+            const x = Math.round(left * zoom);
+            const y = Math.round(bottom * zoom);
+            const [width, height] = win.getContentSize();
+            if (x < 0 || x >= width || y < 0 || y >= height) return;
+            return new Promise((resolve) => {
+              menu.submenu.popup({ window: win, x, y, callback: resolve });
+            });
+          });
+        }
         if (agentBase && apiBase)
           registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase, dataDir });
         const backendResult = async (event, work) => {
@@ -484,6 +531,17 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           setKeepRunning(value);
           return status();
         });
+        ipcMain.on('lightmao:workspace-menu-ready', (event, ready) => {
+          try {
+            trusted(event);
+          } catch {
+            return;
+          }
+          setWorkspaceMenuEnabled(ready === true);
+        });
+        win.webContents.on('did-start-navigation', (details) => {
+          if (details.isMainFrame && !details.isSameDocument) setWorkspaceMenuEnabled(false);
+        });
         ipcMain.handle('lightmao:appearance', (event) => {
           trusted(event);
           return desktopSettings.appearance;
@@ -492,6 +550,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           trusted(event);
           const appearance = validateAppearance(value);
           saveDesktopSettings({ appearance });
+          if (process.platform === 'win32') win.setTitleBarOverlay(captionStyle());
           desktopPet?.applySkin();
           return appearance;
         });

@@ -512,8 +512,7 @@ export default function Engines() {
     <div className="page-scroll">
       <div className="page-content engine-page">
         <PageHeading
-          title="让代码，在引擎里跑起来。"
-          description="从导入检查到场景与测试，保留每次执行的版本、日志和产物。"
+          title="引擎配置"
           action={
             <button
               className="button secondary"
@@ -568,7 +567,7 @@ export default function Engines() {
           <Empty
             icon={<Gamepad2 size={28} />}
             title="先选择一个游戏工程"
-            description="可导入已有 Godot 工程，也可创建带有测试的示例。"
+            description="请导入或创建工程"
           />
         ) : (
           <>
@@ -582,7 +581,7 @@ export default function Engines() {
                   <p>
                     {connection
                       ? `程序摘要 ${connection.sha256.slice(0, 16)}`
-                      : '为当前项目单独授权，先预览版本与执行范围。'}
+                      : '仅授权当前项目'}
                   </p>
                 </div>
                 {connection && (
@@ -719,7 +718,7 @@ export default function Engines() {
               </div>
             )}
             <form className="engine-run-form" onSubmit={(event) => void run(event)}>
-              <h2>验证一次当前工程</h2>
+              <h2>工程验证</h2>
               <div className="engine-run-fields">
                 <label>
                   操作
@@ -784,10 +783,11 @@ export default function Engines() {
                   {pendingJob ? stages[pendingJob.stage] : '开始验证'}
                 </button>
               </div>
-              <p className="form-hint">
+              <details className="form-hint">
+                <summary>验证说明</summary>
                 时限包含工程准备。进程执行完成与项目测试报告分别显示；测试脚本可输出
                 lightmao_artifacts/test-results.json。
-              </p>
+              </details>
             </form>
             <div className="engine-history-heading">
               <h2>运行历史</h2>
@@ -802,8 +802,7 @@ export default function Engines() {
             {!jobs.length ? (
               <Empty
                 icon={<Play size={24} />}
-                title="还没有引擎运行记录"
-                description="连接引擎后，开始一次导入、场景或脚本验证。"
+                title="暂无运行记录"
               />
             ) : (
               <div className="engine-job-list">

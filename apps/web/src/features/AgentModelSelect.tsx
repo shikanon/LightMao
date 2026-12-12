@@ -3,6 +3,7 @@ import { Box, ChevronDown } from 'lucide-react';
 import type { Mode } from '../../../../packages/shared/types';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
+import { isWindowsDesktop } from '../desktop';
 
 export function AgentModelSelect({
   mode,
@@ -68,6 +69,9 @@ export function AgentModelSelect({
   return (
     <label className="model-select current-model" title={title}>
       <Box size={14} />
+      {isWindowsDesktop() && value === 'ark' && routing && w.cloud.model.enabled && (
+        <span className="selection-label" aria-hidden="true">{routing.configuredModel.label}</span>
+      )}
       <select
         aria-label="模型模式"
         value={value}

@@ -3,6 +3,9 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    showWindowMenu: process.platform === 'win32'
+      ? (label, left, bottom) => ipcRenderer.invoke('lightmao:show-window-menu', label, left, bottom)
+      : undefined,
     onDesktopShortcut: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_, action) => {
@@ -16,6 +19,18 @@ contextBridge.exposeInMainWorld(
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
+    onFileMenuAction: (listener) => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_, action) => {
+        if (action === 'settings' || action === 'logout') listener(action);
+      };
+      ipcRenderer.on('lightmao:file-menu-action', handler);
+      ipcRenderer.send('lightmao:workspace-menu-ready', true);
+      return () => {
+        ipcRenderer.removeListener('lightmao:file-menu-action', handler);
+        ipcRenderer.send('lightmao:workspace-menu-ready', false);
+      };
+    },
     appearance: () => ipcRenderer.invoke('lightmao:appearance'),
     setAppearance: (value) => ipcRenderer.invoke('lightmao:set-appearance', value),
     desktopPetStatus: () => ipcRenderer.invoke('lightmao:desktop-pet-status'),
