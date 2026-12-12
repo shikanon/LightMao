@@ -10,7 +10,9 @@ import { Type } from 'typebox';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { mcpToolPrefix } from '../apps/agent/mcp.ts';
-import { demoStream, gatewayModel } from '../apps/agent/provider.ts';
+import { startMockModel, mockCompletion } from '../scripts/mock-model.ts';
+import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
+import { gatewayModel } from '../apps/agent/provider.ts';
 import { readProjectFile, writeProjectFile, listFiles } from '../apps/agent/sandbox.ts';
 import { nextOccurrence } from '../apps/agent/scheduler.ts';
 import { skillAvailable } from '../packages/shared/expert-teams.ts';
@@ -73,7 +75,9 @@ test('file-tool boundary: traversal, symlink, secrets, bounded reads and seriali
   }
 });
 
-test('actual Pi Agent executes read-only tool calls concurrently', async () => {
+test('actual Pi Agent executes read-only tool calls concurrently', async (t) => {
+  const upstream = await startMockModel();
+  t.after(upstream.close);
   let active = 0,
     maxActive = 0;
   const tools: AgentTool[] = ['list_files', 'inspect_project'].map((name) => ({
@@ -89,9 +93,10 @@ test('actual Pi Agent executes read-only tool calls concurrently', async () => {
       return { content: [{ type: 'text', text: 'verified' }], details: {} };
     },
   }));
+  const model = { ...gatewayModel(upstream.arkBase), baseUrl: upstream.arkBase };
   const agent = new Agent({
-    initialState: { systemPrompt: 'Test', model: gatewayModel('http://127.0.0.1'), tools },
-    streamFn: demoStream([], []),
+    initialState: { systemPrompt: 'Test', model, tools },
+    streamFn: (_model, context) => streamSimple(model, context, { apiKey: upstream.arkKey }),
     toolExecution: 'parallel',
   });
   await agent.prompt('Read project');
@@ -167,6 +172,10 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     assert.equal(req.headers.authorization, 'Bearer test-only-ark-key');
     assert.equal(data.model, 'test-endpoint');
     assert.equal(data.stream, true);
+    if (/检查项目结构|再次检查|运行然后停止|检查项目|从保留的上下文继续检查/.test(JSON.stringify(data.messages))) {
+      if (JSON.stringify(data.messages).includes('运行然后停止')) await delay(150);
+      return mockCompletion(data, res);
+    }
     nativeCalls++;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     if (JSON.stringify(data.messages).includes('长结果压缩验证')) {
@@ -327,7 +336,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     await t.test('Pi runtime, selected skill and durable events', async () => {
       const run = await request<Run>(`/local/sessions/${session.id}/runs`, admin.token, {
         prompt: '检查项目结构',
-        mode: 'demo',
+        mode: 'ark',
         skillIds: [selectedSkill.id],
       });
       const r = await waitRun(run.id, admin.token);
@@ -359,7 +368,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
         await request('/api/plugins/workspace', admin.token, { enabled: false }, 'PATCH');
         const run = await request<Run>(`/local/sessions/${fork.id}/runs`, admin.token, {
           prompt: '再次检查',
-          mode: 'demo',
+          mode: 'ark',
         });
         assert.equal((await waitRun(run.id, admin.token)).status, 'completed');
         const events = await request<RunEvent[]>(`/local/runs/${run.id}/events`, admin.token);
@@ -378,13 +387,13 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
     await t.test('cancel settles run and prevents overlapping requests', async () => {
       const run = await request<Run>(`/local/sessions/${session.id}/runs`, admin.token, {
         prompt: '运行然后停止',
-        mode: 'demo',
+        mode: 'ark',
       });
       await assert.rejects(
         () =>
           request(`/local/sessions/${session.id}/runs`, admin.token, {
             prompt: '不应重入',
-            mode: 'demo',
+            mode: 'ark',
           }),
         { status: 409 },
       );
@@ -400,7 +409,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
         time: '09:00',
         intervalMinutes: 60,
         timezone: 'Asia/Shanghai',
-        mode: 'demo',
+        mode: 'ark',
         enabled: true,
       });
       const owned = local.store.get<Schedule & { ownerId: string }>(
@@ -557,7 +566,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
         sessionId: session.id,
         projectId: project.id,
         status: 'running',
-        mode: 'demo',
+        mode: 'ark',
         prompt: 'interrupted',
         startedAt: new Date().toISOString(),
         text: '',
@@ -595,7 +604,7 @@ test('full service flow: auth, owners, resources, sessions, stop, fork, scheduli
       );
       const run = await request<Run>(`/local/sessions/${session.id}/runs`, admin.token, {
         prompt: '从保留的上下文继续检查',
-        mode: 'demo',
+        mode: 'ark',
       });
       assert.equal((await waitRun(run.id, admin.token)).status, 'completed');
     });

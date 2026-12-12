@@ -1,3 +1,4 @@
+import { mockCompletion } from '../scripts/mock-model.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -27,6 +28,7 @@ test(
       const chunks: Buffer[] = [];
       for await (const part of req) chunks.push(part);
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (JSON.stringify(body.messages).includes('QUEUED_CHECK')) return mockCompletion(body, res);
       requests++;
       const messages = body.messages as { role: string }[];
       const last = messages.findLastIndex((m) => m.role === 'user');
@@ -212,7 +214,8 @@ test(
       const queuedTask = await request<Schedule>('/local/schedules', {
         ...config,
         name: 'Queued check',
-        mode: 'demo',
+        prompt: 'QUEUED_CHECK',
+        mode: 'ark',
         enabled: true,
       });
       await stop('SIGTERM');

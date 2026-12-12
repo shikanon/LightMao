@@ -308,7 +308,7 @@ async function fixture() {
   });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const apiUrl = `http://127.0.0.1:${(api.app.server.address() as { port: number }).port}`;
-  let local = await createLocalAgent({ dataDir: directory, apiUrl, tickMs: 3600000 });
+  let local = await createLocalAgent({ seedExampleForTests: true, dataDir: directory, apiUrl, tickMs: 3600000 });
   const login = (
     await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
   ).json();

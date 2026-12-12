@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { newVerificationRun } from './verification-output.mjs';
@@ -80,7 +80,7 @@ async function send() {
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
 }
 try {
-  api = await createApi({ dataDir: join(root, 'api'), demo: true });
+  api = await createMockApi({ dataDir: join(root, 'api'), demo: true });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   local = await createLocalAgent({
     dataDir: join(root, 'agent'),

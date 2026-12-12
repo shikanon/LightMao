@@ -687,7 +687,7 @@ function UsageList({ version }: { version: number }) {
       )}
       <Pager list={list} />
       <p className="form-hint">
-        统计已受理的模型请求；未知用量不按零处理。演示模式与受理前拒绝不计入模型用量。
+        统计已受理的模型请求；未知用量不按零处理。受理前拒绝的请求不计入模型用量。
       </p>
       {selected && <UsageDetails key={selected} id={selected} onClose={close} />}
     </>

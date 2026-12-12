@@ -165,7 +165,7 @@ import { goalDigest, normalizedFailure } from './long-horizon.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
-import { demoStream, arkStream, gatewayAgentModel, goalReviewRequest } from './provider.ts';
+import { arkStream, gatewayAgentModel, goalReviewRequest } from './provider.ts';
 import {
   agentModelRoleHeaders,
   modelForAgentRole,
@@ -440,10 +440,11 @@ const scheduleSchema = z.object({
       return false;
     }
   }, '无效时区'),
-  mode: z.enum(['demo', 'ark']),
+  mode: z.literal('ark'),
   enabled: z.boolean(),
 });
 export interface AgentOptions {
+  seedExampleForTests?: boolean;
   dataDir: string;
   apiUrl: string;
   tickMs?: number;
@@ -1692,6 +1693,7 @@ export async function createLocalAgent(options: AgentOptions) {
       }
     }
     const bindScheduleCredential = (task: Owned<Schedule>, credential: DeviceCredential) => {
+      if (task.mode !== 'ark') return;
       store.put('credential', task.ownerId, {
         id: task.id,
         deviceCredentialId: credential.id,
@@ -1705,6 +1707,16 @@ export async function createLocalAgent(options: AgentOptions) {
     // Old task tokens have no backend binding and must not be forwarded to an
     // arbitrary newly configured server. Retain the task and request explicit renewal.
     for (const task of store.list<Owned<Schedule>>('schedule')) {
+      // A legacy offline task never authorized a paid provider call.
+      if (task.mode !== 'ark') {
+        if (task.enabled || task.lastStatus === 'queued' || journal.busy(task.ownerId, task.id))
+          journal.update({
+            ...task,
+            enabled: false,
+            ...(task.lastStatus === 'queued' ? { lastStatus: 'cancelled' } : {}),
+          }, '旧版静态任务已停用');
+        continue;
+      }
       const credential = store.get<{ id: string; backend?: string }>(
         'credential',
         task.id,
@@ -1932,9 +1944,8 @@ export async function createLocalAgent(options: AgentOptions) {
       if (store.get('seed', user.id, user.id)) return;
       if (seedPending.has(user.id)) return seedPending.get(user.id);
       const work = (async () => {
-        // Only the reserved demo account gets sample conversations. Open a clean
-        // general session first in the recency-sorted list on every new account.
-        if (user.email === 'demo@lightmao.local') {
+        // Legacy example conversations are fixtures for explicit QA runs only.
+        if (options.seedExampleForTests && user.email === 'demo@lightmao.local') {
           const p = await createProject(user.id, {
             name: '星露秘境',
             description: '一场关于微光与发现的森林冒险。',
@@ -1954,7 +1965,7 @@ export async function createLocalAgent(options: AgentOptions) {
               role: 'user',
               text: '帮我设计星露秘境的第一关。希望玩家在探索中学会移动、收集和交互，整体是安静、治愈的森林氛围。',
               at: now(),
-              mode: 'demo',
+              mode: 'ark',
               sample: true,
             },
             {
@@ -1962,7 +1973,7 @@ export async function createLocalAgent(options: AgentOptions) {
               role: 'assistant',
               text: '## 让第一步，也成为一次发现。\n\n从一条林间小径开始，用微光、植物和声音引导玩家，在探索中自然学习。',
               at: now(),
-              mode: 'demo',
+              mode: 'ark',
               sample: true,
             },
           ];
@@ -2031,7 +2042,8 @@ export async function createLocalAgent(options: AgentOptions) {
             replayedTools: false,
           },
         });
-      if (child.mode === 'ark' && !bootstrap.arkConfigured)
+      if (child.mode !== 'ark') fail(409, '旧版静态任务已停用');
+      if (!bootstrap.arkConfigured)
         fail(503, '子 Agent 所需方舟模型未配置');
       const activeParentRun = store.get<Run>('run',
         task.activeParentRunId || task.runtimeAttempt?.parentRunId || task.parentRunId, owner);
@@ -2515,7 +2527,7 @@ export async function createLocalAgent(options: AgentOptions) {
         streamFn: traces.wrap(
           owner,
           task.id,
-          child.mode === 'ark' ? arkStream(token) : demoStream([], []),
+          arkStream(token),
         ),
         onPayload: async (payload) => {
           if (preparedCreationFocus && !sourceSubmission && child.sourceDeliveryState) {
@@ -3001,6 +3013,7 @@ export async function createLocalAgent(options: AgentOptions) {
       taskSession?: Session,
     ) {
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
+      if (input.mode !== 'ark') fail(409, '旧版静态任务已停用');
       let s = taskSession || getSession(sessionId, userId);
       const project = await projects.requireAccess(s.projectId, userId);
       const capabilityPauses = projects.capabilityPauses(userId, project.id);
@@ -3305,7 +3318,7 @@ export async function createLocalAgent(options: AgentOptions) {
             Object.assign(project, await projects.useFullAccess(project.id, userId));
             s.projectRevision = project.revision;
           }
-          if (input.mode === 'ark' && !bootstrap.arkConfigured)
+          if (!bootstrap.arkConfigured)
             fail(503, '方舟尚未配置，请先在服务端设置 ARK_API_KEY');
           const mutationPaths = (name: string, args: unknown): string[] => {
             if (name === 'edit_game_asset_slot') {
@@ -6603,43 +6616,37 @@ export async function createLocalAgent(options: AgentOptions) {
             streamFn: traces.wrap(
               userId,
               run.id,
-              input.mode === 'demo'
-                ? demoStream(
-                    skills.filter((s) => input.skillIds?.includes(s.id)).map((s) => s.name),
-                    refs.map((r) => r.asset.name),
-                    skills.filter((s) => input.skillIds?.includes(s.id)).map((skill) => skill.id),
+              arkStream(agentToken, {
+                onFinalRequest: payload => memoryDelivery.observe(payload),
+                outputLimitScope: () => {
+                  if (progressReport || run.workMode !== 'goal') return;
+                  const current = goal && workflows.goal(userId, s.id);
+                  if (
+                    !current?.contractHash ||
+                    current.status !== 'active' ||
+                    current.currentRunId !== run.id
                   )
-                : arkStream(agentToken, {
-                    onFinalRequest: payload => memoryDelivery.observe(payload),
-                    outputLimitScope: () => {
-                      if (progressReport || run.workMode !== 'goal') return;
-                      const current = goal && workflows.goal(userId, s.id);
-                      if (
-                        !current?.contractHash ||
-                        current.status !== 'active' ||
-                        current.currentRunId !== run.id
-                      )
-                        return;
-                      return {
-                        ownerId: userId,
-                        projectId: project.id,
-                        sessionId: s.id,
-                        goalId: current.id,
-                        contractHash: current.contractHash,
-                        sourceRunId: run.id,
-                      };
-                    },
-                    onOutputLimit: (receipt) => {
-                      traces.append(userId, run.id, {
-                        kind: 'model.output_limit.observed',
-                        name: '认证网关完整上游400输出预算提示',
-                        spanId: receipt.hint.scope.spanId,
-                        parentSpanId: run.id,
-                        status: 'observed',
-                        payload: receipt,
-                      });
-                    },
-                  }),
+                    return;
+                  return {
+                    ownerId: userId,
+                    projectId: project.id,
+                    sessionId: s.id,
+                    goalId: current.id,
+                    contractHash: current.contractHash,
+                    sourceRunId: run.id,
+                  };
+                },
+                onOutputLimit: (receipt) => {
+                  traces.append(userId, run.id, {
+                    kind: 'model.output_limit.observed',
+                    name: '认证网关完整上游400输出预算提示',
+                    spanId: receipt.hint.scope.spanId,
+                    parentSpanId: run.id,
+                    status: 'observed',
+                    payload: receipt,
+                  });
+                },
+              }),
               'conversation',
               history.measurementHooks(() => !progressReport),
               () => progressReport ? undefined : currentHostToolAvailability,
@@ -9173,26 +9180,7 @@ export async function createLocalAgent(options: AgentOptions) {
           signal,
           timeoutMs: Math.min(60000, Math.max(1, started.remainingMs)),
           invoke: async (prompt, requestSignal) => {
-            if (goal.provider === 'demo')
-              return JSON.stringify({
-                action: snapshot.candidate ? 'completion_candidate' : 'continue',
-                summary: '演示监护：核对主干并继续；没有调用真实模型。',
-                newAttempts: snapshot.candidate
-                  ? []
-                  : [
-                      {
-                        hypothesis: '按当前目标补齐可核验产物',
-                        steps: ['继续主计划并进行实际验收'],
-                        successSignal: '真实验收达到原目标',
-                      },
-                    ],
-                completionAssessment: {
-                  status: snapshot.candidate ? 'candidate' : 'not_ready',
-                  explanation: '演示结果只表示流程，不代替真实模型和文件验收。',
-                  missingEvidence: [],
-                },
-                ...(snapshot.candidate ? { candidateId: snapshot.candidate.id } : {}),
-              });
+            if (goal.provider !== 'ark') fail(409, '旧版静态任务已停用');
             const review = goalReviewRequest(
               options.apiUrl,
               backend,
@@ -10948,7 +10936,7 @@ export async function createLocalAgent(options: AgentOptions) {
           z
             .object({
               prompt: z.string().trim().min(1).max(16000),
-              mode: z.enum(['demo', 'ark']),
+              mode: z.literal('ark'),
               skillIds: z.array(z.string()).max(8).optional(),
               assetIds: z.array(z.string()).max(8).optional(),
               referenceIds: z.array(z.uuid()).max(8).optional(),
@@ -10975,7 +10963,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .object({
           revision: z.number().int().min(1),
           execute: z.boolean().optional(),
-          mode: z.enum(['demo', 'ark']).optional(),
+          mode: z.literal('ark').optional(),
         })
         .strict()
         .parse(req.body);
@@ -11490,6 +11478,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const owner = actor(req).id;
       const task =
         store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
+      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
       const patch = scheduleSchema.partial().strict().parse(req.body);
       if (patch.enabled === false && Object.keys(patch).length === 1) {
         return journal.update(
@@ -11520,6 +11509,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const owner = actor(req).id;
       const task =
         store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
+      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
       const { enabled } = z
         .object({ enabled: z.boolean().default(true) })
         .strict()
@@ -11544,6 +11534,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const owner = actor(req).id;
       const task =
         store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
+      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
       const { requestId } = z
         .object({ requestId: z.string().uuid().optional() })
         .strict()

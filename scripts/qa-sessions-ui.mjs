@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -17,7 +17,7 @@ const native = process.argv.includes('--electron'),
 const dataDir = await mkdtemp(join(tmpdir(), 'lm-session-ui-'));
 const artifacts = await qaArtifactDirectory('qa-sessions-ui');
 await mkdir(artifacts, { recursive: true });
-const api = await createApi({ dataDir, demo: true });
+const api = await createMockApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
 const local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
@@ -248,6 +248,7 @@ try {
       updatedAt: new Date().toISOString(),
       revision: 1,
     });
+  const expectedIds = local.store.list('session', user.id).filter(s => !s.archivedAt).map(s => s.id);
   await page.getByRole('textbox', { name: '搜索会话名称或消息…', exact: true }).fill('');
   await until(
     async () => (await page.locator('.session-history-row').count()) === 25,
@@ -260,13 +261,13 @@ try {
   );
   await page.getByRole('button', { name: '加载更多会话', exact: true }).click();
   await until(
-    async () => (await page.locator('.session-history-row').count()) === 64,
+    async () => (await page.locator('.session-history-row').count()) === expectedIds.length,
     'Final history page did not load',
   );
   assert.equal(await page.getByRole('button', { name: '加载更多会话', exact: true }).count(), 0);
-  record(
-    'Message-body search and three cursor pages reach all 64 sessions without duplicating rows',
-  );
+  const shown = await page.locator('.session-history-row').evaluateAll(rows => rows.map(row => row.dataset.sessionId));
+  assert.deepEqual(shown.sort(), expectedIds.sort());
+  record(`Message-body search and three cursor pages reach all ${shown.length} sessions without duplicating rows`);
   const gate = { release: () => {} };
   const delayed = new Promise((resolve) => {
     gate.release = resolve;

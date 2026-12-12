@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, rm, stat, symlink, writeFile, readFile } from 'node:fs/promises';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from '../scripts/mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ const { BackendSettings, backendURL, namespace, probeBackend } = createRequire(i
 );
 test('backend switch preparation requires desktop control and an idle actual Agent, then blocks new mutations', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lm-backend-idle-'));
-  const api = await createApi({ dataDir: dir, demo: true });
+  const api = await createMockApi({ dataDir: dir, demo: true });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const local = await createLocalAgent({
     dataDir: dir,
@@ -37,7 +37,7 @@ test('backend switch preparation requires desktop control and an idle actual Age
         url: `/local/sessions/${session.id}/runs`,
         method: 'POST',
         headers,
-        payload: { mode: 'demo', prompt: '检查项目目录' },
+        payload: { mode: 'ark', prompt: '检查项目目录' },
       })
     ).json();
     assert.equal(run.status, 'running');

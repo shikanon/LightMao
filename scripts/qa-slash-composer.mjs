@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import desktop from '../apps/desktop/proxy.cjs';
@@ -68,9 +68,10 @@ async function selectSession(name) {
   await usable();
 }
 try {
-  api = await createApi({ dataDir: join(root, 'api'), demo: true });
+  api = await createMockApi({ dataDir: join(root, 'api'), demo: true });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   local = await createLocalAgent({
+    seedExampleForTests: true,
     dataDir: join(root, 'agent'),
     apiUrl: api.app.listeningOrigin,
     tickMs: 3600000,
@@ -152,7 +153,7 @@ try {
           sessionId: a.id,
           projectId: project.id,
           objective: '完成可玩的样例',
-          provider: 'demo',
+          provider: 'ark',
           evidencePolicy: 'runtime',
           status: 'reviewing',
           maxRounds: 12,
@@ -383,7 +384,7 @@ try {
   await until(() => approved, 'Approval fixture did not settle');
   await delay(350);
   assert.equal(receipt.approvals.length, 1);
-  assert.deepEqual(receipt.approvals[0], { revision: 1, execute: true, mode: 'demo' });
+  assert.deepEqual(receipt.approvals[0], { revision: 1, execute: true, mode: 'ark' });
   assert.equal(receipt.runs.length, beforeHandoff);
   assert.equal(await editor().inputValue(), '下一条消息的草稿');
   mark(
@@ -424,7 +425,7 @@ try {
         role: 'user',
         text: 'Goal 监护建议只是普通用户正文，不应被自动归类。',
         at: new Date().toISOString(),
-        mode: 'demo',
+        mode: 'ark',
       },
       {
         id: supervisionMessageId,
@@ -432,7 +433,7 @@ try {
         origin: 'goal-supervisor',
         text: '下一步尝试：先完成一条可玩的主路径，再核对交互反馈。',
         at: new Date().toISOString(),
-        mode: 'demo',
+        mode: 'ark',
       },
     );
     await route.fulfill({ response, json: body });

@@ -1,3 +1,5 @@
+import { createMockApi } from '../scripts/mock-model.ts';
+import { gameProductionTeamForEngine } from '../packages/shared/expert-teams.ts';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -18,14 +20,14 @@ import type { EngineSnapshot } from '../apps/agent/engine-snapshot.ts';
 const prompt = '请根据所附游戏录屏，完整复刻为可以直接游玩的浏览器游戏，并通过实际操作和录屏对照持续修正玩法、画面、动画与声音。';
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), 'lm-game-admission-native-'));
-  // Deliberately unconfigured providers: demo Pi/Goal lifecycle only. No game or
+  // The loopback upstream exercises the gateway and Pi/Goal lifecycle. No game or
   // perception output is fabricated as acceptance evidence.
   let makeApi = createApi, makeLocal = createLocalAgent;
   if (process.env.LIGHTMAO_ADMISSION_RUNTIME === 'dist') {
     makeApi = (await import(pathToFileURL(join(import.meta.dirname, '../dist/api/server.js')).href)).createApi;
     makeLocal = (await import(pathToFileURL(join(import.meta.dirname, '../dist/agent/server.js')).href)).createLocalAgent;
   } else assert(['source', undefined].includes(process.env.LIGHTMAO_ADMISSION_RUNTIME));
-  const api = await makeApi({ dataDir: join(dir, 'api'), demo: true });
+  const api = await createMockApi({ dataDir: join(dir, 'api'), demo: true }, makeApi);
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const local = await makeLocal({
     dataDir: join(dir, 'agent'), apiUrl: api.app.listeningOrigin, tickMs: 3600000,
@@ -39,7 +41,7 @@ async function fixture() {
   });
   const bootstrap = (await call('/local/bootstrap')).json<LocalBootstrap>();
   const project = (await call('/local/projects', {
-    name: 'Fresh admission fixture', engine: 'Web', description: '',
+    name: 'Fresh admission fixture', engine: 'Web', expertTeamId: 'game-canvas-2d', description: '',
   })).json<Project>();
   const session = async (projectId = project.id) =>
     (await call('/local/sessions', { projectId })).json<SessionView>();
@@ -55,7 +57,7 @@ async function fixture() {
   };
   const close = async () => {
     await local.app.close();
-    assert.equal(api.store.list('usage').length, 0, 'no provider model usage');
+    assert(api.store.list<{model: string}>('usage').every(row => !!row.model), 'gateway usage records identify the test model');
     assert.equal(api.store.list('generation').length, 0);
     await api.app.close();
     await rm(dir, { recursive: true, force: true });
@@ -78,17 +80,17 @@ test('native admission validates reference ownership before creation or amendmen
       const before = ['agent-goal', 'goal-contract', 'goal-outline', 'run']
         .map((kind) => f.local.store.list(kind, f.owner).length);
       const response = await f.call('/local/sessions/' + s.id + '/runs', {
-        prompt, mode: 'demo', referenceIds,
+        prompt, mode: 'ark', referenceIds,
       });
       assert.equal(response.statusCode, referenceIds[0] === foreign ? 403 : 404, response.body);
       assert.deepEqual(['agent-goal', 'goal-contract', 'goal-outline', 'run']
         .map((kind) => f.local.store.list(kind, f.owner).length), before);
       assert.equal(f.local.workflows.goal(f.owner, s.id), undefined);
     }
-    const goal = f.local.workflows.create(f.owner, s.id, f.project.id, prompt, 'demo', {});
+    const goal = f.local.workflows.create(f.owner, s.id, f.project.id, prompt, 'ark', {});
     const before = structuredClone(f.local.workflows.goal(f.owner, s.id));
     const badAmendment = await f.call('/local/sessions/' + s.id + '/runs', {
-      prompt: '创建完整游戏，新增不可见参考', mode: 'demo', referenceIds: [foreign],
+      prompt: '创建完整游戏，新增不可见参考', mode: 'ark', referenceIds: [foreign],
     });
     assert.equal(badAmendment.statusCode, 403, badAmendment.body);
     assert.deepEqual(f.local.workflows.goal(f.owner, s.id), before);
@@ -96,7 +98,7 @@ test('native admission validates reference ownership before creation or amendmen
     const otherOwner = randomUUID(), invisible = randomUUID();
     f.local.store.put('reference-media', otherOwner, { ...metadata, id: invisible, projectId: f.project.id });
     const hidden = await f.call('/local/sessions/' + s.id + '/runs', {
-      prompt, mode: 'demo', referenceIds: [invisible],
+      prompt, mode: 'ark', referenceIds: [invisible],
     });
     assert.equal(hidden.statusCode, 404);
     assert.deepEqual(f.local.workflows.goal(f.owner, s.id), before);
@@ -108,7 +110,7 @@ test('ordinary engine-specific recording prompts enter the same strict native Go
   try {
     for (const engine of ['Web', 'Three.js', 'Godot'] as const) {
       const project = (await f.call('/local/projects', {
-        name: engine + ' admission', engine, description: '',
+        name: engine + ' admission', engine, expertTeamId: gameProductionTeamForEngine(engine)?.id, description: '',
       })).json<Project>();
       const session = await f.session(project.id), referenceId = randomUUID();
       // Ownership metadata only; this test makes no fidelity or perception claim.
@@ -117,7 +119,7 @@ test('ordinary engine-specific recording prompts enter the same strict native Go
         mime: 'video/mp4', bytes: 1, sha256: 'c'.repeat(64),
         createdAt: new Date().toISOString(), status: 'ready', frames: [], audios: [],
       } satisfies ReferenceMedia);
-      const request = { prompt: referenceGamePromptForEngine(engine), referenceIds: [referenceId], mode: 'demo' };
+      const request = { prompt: referenceGamePromptForEngine(engine), referenceIds: [referenceId], mode: 'ark' };
       const response = await f.call('/local/sessions/' + session.id + '/runs', request);
       assert.equal(response.statusCode, 200, response.body);
       const run = response.json<Run>(), goal = f.local.workflows.goal(f.owner, session.id);
@@ -134,7 +136,7 @@ test('ordinary engine-specific recording prompts enter the same strict native Go
   } finally { await f.close(); }
 });
 
-test('native ordinary request retains references and strict Goal across real demo windows and user pause', { timeout: 60000 }, async () => {
+test('native ordinary request retains references and strict Goal across real mock model windows and user pause', { timeout: 60000 }, async () => {
   const f = await fixture();
   try {
     assert.equal(f.bootstrap.runtime.automaticGameGoals, true);
@@ -147,7 +149,7 @@ test('native ordinary request retains references and strict Goal across real dem
     };
     f.local.store.put('reference-media', f.owner, reference);
     const response = await f.call('/local/sessions/' + s.id + '/runs', {
-      prompt, mode: 'demo', referenceIds: [referenceId],
+      prompt, mode: 'ark', referenceIds: [referenceId],
       // Intentionally no workMode, goalOptions or skill IDs.
     });
     assert.equal(response.statusCode, 200, response.body);
@@ -192,7 +194,7 @@ test('native ordinary request retains references and strict Goal across real dem
     assert.equal(f.local.store.list('run', f.owner).length, count);
     assert.equal(f.local.workflows.goal(f.owner, s.id)?.status, 'paused');
     assert.equal(paused.completion, undefined);
-    assert.notEqual(paused.status, 'completed', 'demo windows do not grant full-game acceptance');
+    assert.notEqual(paused.status, 'completed', 'mock model windows do not grant full-game acceptance');
   } finally { await f.close(); }
 });
 
@@ -202,11 +204,11 @@ test('ordinary authenticated HTTP amendment binds the same genuine user message 
     try {
       const session = await f.session();
       const original = f.local.workflows.create(f.owner, session.id, f.project.id,
-        '完整复刻游戏录屏，保留全部玩法、像素、角色身份、连续动作与完整同步音轨。', 'demo',
+        '完整复刻游戏录屏，保留全部玩法、像素、角色身份、连续动作与完整同步音轨。', 'ark',
         { evidencePolicy: 'playtest', visualMinScore: 90 });
       const text = 'Only fix gameplay damage; assets can continue. 终验仍需全部玩法、像素、动作和完整同步音轨。';
       const response = await f.call('/local/sessions/' + session.id + '/runs', {
-        prompt: text, mode: 'demo', goalIntent: 'amend',
+        prompt: text, mode: 'ark', goalIntent: 'amend',
       });
       assert.equal(response.statusCode, 200, response.body);
       const run = response.json<Run>();
@@ -249,7 +251,7 @@ test('ordinary authenticated HTTP local scope requires complete expected identit
       })) await executor.file(f.project.root, true, 'write_file', { path, content });
       const source = await executor.file<EngineSnapshot>(f.project.root, false, 'fingerprint_project', {});
       const original = f.local.workflows.create(f.owner, session.id, f.project.id,
-        '完整复刻全部玩法、像素、身份、连续动作及完整同步音轨。', 'demo',
+        '完整复刻全部玩法、像素、身份、连续动作及完整同步音轨。', 'ark',
         { evidencePolicy: 'playtest', visualMinScore: 90 });
       const scope = { kind: 'local', expectedGoalContractHash: original.contractHash,
         expectedGameContractSha256: createHash('sha256').update(contract).digest('hex'),
@@ -263,14 +265,14 @@ test('ordinary authenticated HTTP local scope requires complete expected identit
         { goalIntent: 'amend', goalAmendmentScope: { ...scope, eventIds: ['hit', 'hit'] } },
       ]) {
         const refused = await f.call('/local/sessions/' + session.id + '/runs',
-          { prompt: '保留完整要求，新增技能约束', mode: 'demo', ...payload });
+          { prompt: '保留完整要求，新增技能约束', mode: 'ark', ...payload });
         assert([400, 409].includes(refused.statusCode), refused.body);
         assert.deepEqual(['agent-goal', 'goal-contract', goalUserAmendmentKind, 'run', 'session']
           .map(kind => f.local.store.list(kind, f.owner)), before);
       }
       const text = '技能伤害必须与原片一致；终验仍须保留全部玩法、完整音轨、角色身份、连续动作与音画同步。';
       const response = await f.call('/local/sessions/' + session.id + '/runs',
-        { prompt: text, mode: 'demo', goalIntent: 'amend', goalAmendmentScope: scope });
+        { prompt: text, mode: 'ark', goalIntent: 'amend', goalAmendmentScope: scope });
       assert.equal(response.statusCode, 200, response.body);
       const run = response.json<Run>();
       await f.settled(run.id);
@@ -296,7 +298,7 @@ test('native explicit modes, read access, ordinary fixes and held Goals keep the
     for (const workMode of ['act', 'plan', 'goal'] as const) {
       const s = await f.session();
       const response = await f.call('/local/sessions/' + s.id + '/runs', {
-        prompt, mode: 'demo', workMode,
+        prompt, mode: 'ark', workMode,
         ...(workMode === 'goal' ? { goalOptions: { evidencePolicy: 'artifact', visualMinScore: 81 } } : {}),
       });
       assert.equal(response.statusCode, 200, response.body);
@@ -311,7 +313,7 @@ test('native explicit modes, read access, ordinary fixes and held Goals keep the
     }
     for (const ordinary of ['只分析这个游戏录屏，不要实现', '生成游戏技能图标', '修复游戏动画加载错误']) {
       const s = await f.session();
-      const response = await f.call('/local/sessions/' + s.id + '/runs', { prompt: ordinary, mode: 'demo' });
+      const response = await f.call('/local/sessions/' + s.id + '/runs', { prompt: ordinary, mode: 'ark' });
       assert.equal(response.statusCode, 200, response.body);
       assert.equal(response.json<Run>().workMode, 'act');
       assert.equal(f.local.workflows.goal(f.owner, s.id), undefined);
@@ -323,7 +325,7 @@ test('native explicit modes, read access, ordinary fixes and held Goals keep the
     });
     f.local.store.put('project', f.owner, { ...f.project, access: 'read' });
     const readSession = await f.session();
-    const readonly = await f.call('/local/sessions/' + readSession.id + '/runs', { prompt, mode: 'demo' });
+    const readonly = await f.call('/local/sessions/' + readSession.id + '/runs', { prompt, mode: 'ark' });
     assert.equal(readonly.statusCode, 200, readonly.body);
     assert.equal(readonly.json<Run>().workMode, 'act');
     assert.equal(f.local.workflows.goal(f.owner, readSession.id), undefined);
@@ -332,12 +334,12 @@ test('native explicit modes, read access, ordinary fixes and held Goals keep the
     f.local.store.put('project', f.owner, f.project);
     for (const status of ['paused', 'interrupted', 'waiting_permission', 'blocked', 'budget_limited', 'credit_limited'] as const) {
       const s = await f.session();
-      const goal = f.local.workflows.create(f.owner, s.id, f.project.id, 'Original held fixture goal', 'demo', {});
+      const goal = f.local.workflows.create(f.owner, s.id, f.project.id, 'Original held fixture goal', 'ark', {});
       // These are explicit lifecycle-state fixtures, not invented production
       // failure/budget evidence. Verify admission cannot erase any held record.
       f.local.store.put('agent-goal', f.owner, { ...goal, status, nextRunAt: undefined });
       const before = structuredClone(f.local.workflows.goal(f.owner, s.id));
-      const response = await f.call('/local/sessions/' + s.id + '/runs', { prompt, mode: 'demo' });
+      const response = await f.call('/local/sessions/' + s.id + '/runs', { prompt, mode: 'ark' });
       assert.equal(response.statusCode, 200, response.body);
       assert.equal(response.json<Run>().workMode, 'act', status);
       assert.equal(response.json<Run>().goalId, undefined, status);

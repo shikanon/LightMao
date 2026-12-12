@@ -189,7 +189,7 @@ export function ProjectEditor({
 export function Projects() {
   const w = useWorkspace();
   const [query, setQuery] = useState(''),
-    [tab, setTab] = useState<'active' | 'archived'>('active');
+    [tab, setTab] = useState<'all' | 'active' | 'archived'>('all');
   const [editor, setEditor] = useState<{
     mode: 'create' | 'import' | 'connect';
     project?: Project;
@@ -201,11 +201,13 @@ export function Projects() {
     closeSettings = useCallback(() => setConfiguredProjectId(undefined), []),
     closeConfirm = useCallback(() => setConfirm(undefined), []);
   const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
-  const projects = w.local.projects.filter(
-    (p) =>
-      (p.status || 'active') === tab &&
-      `${p.name} ${p.description} ${p.engine}`.toLowerCase().includes(query.toLowerCase()),
-  );
+  const projects = w.local.projects
+    .filter(
+      (p) =>
+        (tab === 'all' || (p.status || 'active') === tab) &&
+        `${p.name} ${p.description} ${p.engine}`.toLowerCase().includes(query.trim().toLowerCase()),
+    )
+    .sort((a, b) => Number(a.status === 'archived') - Number(b.status === 'archived'));
   async function open(project: Project) {
     const result = await api<{ items: { id: string }[] }>(
       `/local/sessions?projectId=${encodeURIComponent(project.id)}&state=${project.status === 'archived' || project.access === 'revoked' ? 'all' : 'active'}&limit=1`,
@@ -218,7 +220,7 @@ export function Projects() {
     <div className="page-scroll">
       <div className="page-content projects-page">
         <PageHeading
-          title="把项目，带到工作台。"
+          title="项目管理"
           description="连接已有项目文件夹，或为新的任务创建目录。"
           action={
             <div className="project-page-actions">
@@ -235,15 +237,16 @@ export function Projects() {
         />
         <div className="collection-toolbar">
           <div className="tabs">
-            {(['active', 'archived'] as const).map((value) => (
+            {(['all', 'active', 'archived'] as const).map((value) => (
               <button
                 key={value}
+                aria-pressed={tab === value}
                 className={tab === value ? 'selected' : ''}
                 onClick={() => setTab(value)}
               >
-                {value === 'active' ? '进行中' : '已归档'}
+                {value === 'all' ? '全部' : value === 'active' ? '进行中' : '已归档'}
                 <span>
-                  {w.local.projects.filter((p) => (p.status || 'active') === value).length}
+                  {value === 'all' ? w.local.projects.length : w.local.projects.filter((p) => (p.status || 'active') === value).length}
                 </span>
               </button>
             ))}
@@ -261,8 +264,8 @@ export function Projects() {
                   <h2>{p.name}</h2>
                   <p>{p.description || '为这个项目留下一句话。'}</p>
                 </div>
-                <Status tone={p.access === 'revoked' ? 'neutral' : 'green'}>
-                  {p.access === 'revoked' ? '目录已断开' : p.access === 'read' ? '只读' : '可读写'}
+                <Status tone={p.status === 'archived' || p.access === 'revoked' ? 'neutral' : 'green'}>
+                  {p.status === 'archived' ? '已归档' : p.access === 'revoked' ? '目录已断开' : p.access === 'read' ? '只读' : '可读写'}
                 </Status>
               </div>
               <div className="project-card-meta">
@@ -286,11 +289,11 @@ export function Projects() {
                         w.local.sessionCounts?.[p.id]?.total ??
                         w.local.sessions.filter((s) => s.projectId === p.id).length
                       ) &&
-                      (tab === 'archived' || p.access === 'revoked')
+                      (p.status === 'archived' || p.access === 'revoked')
                     }
                     onClick={() => void w.perform(() => open(p))}
                   >
-                    {tab === 'archived' || p.access === 'revoked' ? '查看会话' : '打开项目'}
+                    {p.status === 'archived' || p.access === 'revoked' ? '查看会话' : '打开项目'}
                   </button>
                   <button
                     className="button secondary small-button"
@@ -303,7 +306,7 @@ export function Projects() {
                   </button>
                 </div>
                 <div>
-                  {tab === 'archived' ? (
+                  {p.status === 'archived' ? (
                     <button
                       className="text-button"
                       aria-label={`恢复项目${p.name}`}
