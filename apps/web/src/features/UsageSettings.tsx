@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, Blocks, Brain, Clock3, Flame, Gauge, Layers, Zap } from 'lucide-react';
+import { Activity, Blocks, Brain } from 'lucide-react';
 import type {
   AccountUsage,
   BillingOverview,
   DeviceActivity,
   TokenDay,
 } from '../../../../packages/shared/account';
-import { useWorkspace } from '../context';
 import { AccountLoad, number, useAccountResource } from './account-view';
 
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -185,7 +184,10 @@ function TokenActivity({ data }: { data: AccountUsage }) {
             <Activity size={17} /> Token 活跃度
           </h3>
           <p>
-            按北京时间统计 · {number(data.measured)} / {number(data.requests)} 次调用有 Token 回执
+            北京时间 ·{' '}
+            {data.measured === data.requests
+              ? `调用 ${number(data.requests)} 次`
+              : `已统计 ${number(data.measured)} / ${number(data.requests)} 次`}
           </p>
         </div>
         <div className="account-segments" role="group" aria-label="活跃度视图">
@@ -228,136 +230,111 @@ function duration(ms: number | null | undefined) {
 }
 
 export function UsageSettings({ version }: { version: number }) {
-  const {
-    cloud: { user },
-  } = useWorkspace();
   const cloud = useAccountResource<AccountUsage>('/api/account/usage', version);
   const local = useAccountResource<DeviceActivity>('/local/account/activity', version);
   const billing = useAccountResource<BillingOverview>('/api/account/billing', version);
   const data = cloud?.data;
   const device = local?.data;
   const quota = billing?.data?.remainingTokens;
-  const stats = data
-    ? [
-        {
-          label: '总消耗 Token',
-          value: data.measured ? compact.format(data.totalTokens) : '—',
-          exact: data.measured ? number(data.totalTokens) : undefined,
-          icon: Layers,
-        },
-        {
-          label: '单日峰值',
-          value: data.measured ? compact.format(data.peakTokens) : '—',
-          exact: data.measured ? number(data.peakTokens) : undefined,
-          icon: Gauge,
-        },
-        { label: '最长任务耗时', value: duration(device?.longestRunMs), icon: Clock3 },
-        { label: '最长连续使用', value: `${number(data.longestStreak)} 天`, icon: Flame },
-        { label: '当前连续使用', value: `${number(data.currentStreak)} 天`, icon: Zap },
-      ]
-    : [];
   return (
     <div className="account-content">
-      <div className="account-profile">
-        <div className="avatar large" aria-hidden="true">
-          {user.name.slice(0, 1)}
+      <dl className="account-stats">
+        <div>
+          <dt>剩余猫粮</dt>
+          <dd>{quota === null ? '不限量' : quota === undefined ? '—' : number(quota)}</dd>
         </div>
         <div>
-          <strong>{user.name}</strong>
-          <p>{user.email}</p>
+          <dt>总用量 · Token</dt>
+          <dd title={data?.measured ? number(data.totalTokens) : undefined}>
+            {data?.measured ? compact.format(data.totalTokens) : '—'}
+          </dd>
         </div>
-        <div className="account-quota">
-          <span>对话剩余猫粮</span>
-          <strong>
-            {quota === null ? '不限量' : quota === undefined ? '—' : `${number(quota)} 猫粮`}
-          </strong>
+        <div>
+          <dt>单日峰值 · Token</dt>
+          <dd title={data?.measured ? number(data.peakTokens) : undefined}>
+            {data?.measured ? compact.format(data.peakTokens) : '—'}
+          </dd>
         </div>
-      </div>
+      </dl>
       {billing?.error && (
         <p className="account-hint" role="status">
-          暂时无法读取剩余额度，请刷新重试。
+          额度读取失败，请刷新
         </p>
       )}
-      {!data ? (
-        <AccountLoad error={cloud?.error} />
-      ) : (
-        <>
-          <dl className="account-stats">
-            {stats.map(({ label, value, exact, icon: Icon }) => (
-              <div key={label}>
-                <dt>
-                  <Icon size={16} /> {label}
-                </dt>
-                <dd title={exact}>{value}</dd>
+      {data ? <TokenActivity data={data} /> : <AccountLoad error={cloud?.error} />}
+      <details className="settings-disclosure">
+        <summary>使用详情</summary>
+        <div className="account-pair">
+          <article className="account-card">
+            <div className="account-card-heading">
+              <div>
+                <h3>
+                  <Blocks size={17} /> 高频插件
+                </h3>
+                <p>本机前五名</p>
               </div>
-            ))}
-          </dl>
-          <TokenActivity data={data} />
-        </>
-      )}
-      <div className="account-pair">
-        <article className="account-card">
-          <div className="account-card-heading">
-            <div>
-              <h3>
-                <Blocks size={17} /> 高频插件
-              </h3>
-              <p>当前设备 · 成功调用次数前五名</p>
             </div>
-          </div>
-          {!device ? (
-            <AccountLoad error={local?.error} />
-          ) : device.plugins.length ? (
-            <ol className="account-plugin-list">
-              {device.plugins.map((plugin, i) => (
-                <li key={plugin.id}>
-                  <span className="account-rank">{i + 1}</span>
-                  <strong>{plugin.name}</strong>
-                  <span>{number(plugin.count)} 次</span>
-                </li>
-              ))}
-            </ol>
-          ) : (
-            <p className="account-hint">当前设备还没有插件使用记录。</p>
-          )}
-        </article>
-        <article className="account-card">
-          <div className="account-card-heading">
-            <div>
-              <h3>
-                <Brain size={17} /> 使用洞察
-              </h3>
-              <p>基于有记录的模型调用与当前设备的技能使用。</p>
+            {!device ? (
+              <AccountLoad error={local?.error} />
+            ) : device.plugins.length ? (
+              <ol className="account-plugin-list">
+                {device.plugins.map((plugin, i) => (
+                  <li key={plugin.id}>
+                    <span className="account-rank">{i + 1}</span>
+                    <strong>{plugin.name}</strong>
+                    <span>{number(plugin.count)} 次</span>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p>暂无记录</p>
+            )}
+          </article>
+          <article className="account-card">
+            <div className="account-card-heading">
+              <div>
+                <h3>
+                  <Brain size={17} /> 使用洞察
+                </h3>
+              </div>
             </div>
-          </div>
-          <dl className="account-insights">
-            <div>
-              <dt>快速模式占比</dt>
-              <dd>
-                {data?.fast.samples
-                  ? `${Math.round((data.fast.count / data.fast.samples) * 100)}%`
-                  : '—'}
-              </dd>
-            </div>
-            <div>
-              <dt>最常用推理强度</dt>
-              <dd>{data?.reasoning ? efforts[data.reasoning.level] : '—'}</dd>
-            </div>
-            <div>
-              <dt>探索过的技能</dt>
-              <dd>{device ? `${number(device.exploredSkills)} 个` : '—'}</dd>
-            </div>
-            <div>
-              <dt>技能使用总次数</dt>
-              <dd>{device ? `${number(device.skillUses)} 次` : '—'}</dd>
-            </div>
-          </dl>
-        </article>
-      </div>
-      <p className="account-footnote">
-        连续使用按有模型调用的自然日计算。缺少 Token
-        回执的调用不计入用量。任务耗时与插件、技能记录仅来自当前设备。
-      </p>
+            <dl className="account-insights">
+              <div>
+                <dt>本机最长任务</dt>
+                <dd>{duration(device?.longestRunMs)}</dd>
+              </div>
+              <div>
+                <dt>最长连续使用</dt>
+                <dd>{data ? `${number(data.longestStreak)} 天` : '—'}</dd>
+              </div>
+              <div>
+                <dt>当前连续使用</dt>
+                <dd>{data ? `${number(data.currentStreak)} 天` : '—'}</dd>
+              </div>
+              <div>
+                <dt>快速模式占比</dt>
+                <dd>
+                  {data?.fast.samples
+                    ? `${Math.round((data.fast.count / data.fast.samples) * 100)}%`
+                    : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>最常用推理强度</dt>
+                <dd>{data?.reasoning ? efforts[data.reasoning.level] : '—'}</dd>
+              </div>
+              <div>
+                <dt>本机已用技能</dt>
+                <dd>{device ? `${number(device.exploredSkills)} 个` : '—'}</dd>
+              </div>
+              <div>
+                <dt>本机技能调用</dt>
+                <dd>{device ? `${number(device.skillUses)} 次` : '—'}</dd>
+              </div>
+            </dl>
+          </article>
+        </div>
+      </details>
     </div>
   );
 }

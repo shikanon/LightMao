@@ -1,0 +1,7 @@
+{
+  "default": { "color": "#eff2f7", "symbolColor": "#242632" },
+  "peach-light": { "color": "#faeade", "symbolColor": "#432d2b" },
+  "blue-pulse": { "color": "#101e30", "symbolColor": "#e3f0fc" },
+  "snow-garden": { "color": "#e5edeb", "symbolColor": "#24373f" },
+  "moonlit-swordswoman": { "color": "#deebf8", "symbolColor": "#182f4b" }
+}

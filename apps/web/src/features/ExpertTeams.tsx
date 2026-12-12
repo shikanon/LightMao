@@ -131,10 +131,7 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <header className="tools-heading">
-          <h1>专家团</h1>
-          <p>游戏制作按技术路线组织。通用会话只在选用专家团后才会加载对应的游戏能力。</p>
-        </header>
+        <p className="team-hint">在会话中选择，或设为项目默认值</p>
         <div className="expert-team-list">
           {[...gameProductionTeams, ...(showLegacy ? [gameExpertTeam] : [])].map((team) => (
             <ExpertTeamCard key={team.id} team={team} connections={connections}
@@ -180,21 +177,12 @@ function ExpertTeamCard({ team, connections, onRetry, onManage }: {
               <Gamepad2 size={24} aria-hidden="true" />
             </div>
             <div>
-              <p>内置专家团</p>
-              <h2 id={`${team.id}-team-name`}>{team.name}</h2>
-              <span>{team.description}</span>
+              <h2 id={`${team.id}-team-name`} title={team.description}>{team.name}</h2>
             </div>
-          </header>
-          <div className="expert-team-usage">
-            <strong>如何启用团内能力</strong>
-            <p>
-              在匹配引擎的项目中，在输入框选用该团，或设为项目默认值。主 Agent 随后可发现团内已启用的技能和工具，MCP
-              仍需授权。
-            </p>
             <button type="button" className="text-button" onClick={() => w.setPage('projects')}>
               管理项目默认值 <ArrowUpRight size={14} aria-hidden="true" />
             </button>
-          </div>
+          </header>
           <TeamMembers
             icon={<Lightbulb size={17} aria-hidden="true" />}
             title="技能"
@@ -217,7 +205,7 @@ function ExpertTeamCard({ team, connections, onRetry, onManage }: {
                 ))}
               </ul>
             ) : (
-              <p>团内还没有技能。可在技能页创建、导入或调整已有技能的安装范围。</p>
+              <p>暂无技能</p>
             )}
           </TeamMembers>
           <TeamMembers
@@ -227,7 +215,6 @@ function ExpertTeamCard({ team, connections, onRetry, onManage }: {
             action="管理团内插件"
             onManage={() => onManage('builtin')}
           >
-            <p>这里只列出各插件归属本团的工具。展开插件可查看工具清单。</p>
             {builtins.length ? (
               <ul className="expert-member-list">
                 {builtins.map(({ plugin, global, expertTeam }) => {
@@ -311,7 +298,7 @@ function ExpertTeamCard({ team, connections, onRetry, onManage }: {
                 ))}
               </ul>
             ) : (
-              <p>尚无团内连接。添加或编辑 MCP 连接时，将安装范围设为该专家团即可加入。</p>
+              <p>暂无 MCP 连接</p>
             )}
           </TeamMembers>
         </article>

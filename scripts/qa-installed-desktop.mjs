@@ -341,8 +341,10 @@ async function createProject(name) {
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
 }
 async function settings() {
-  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '打开命令面板', exact: true }).click();
+  await page.getByRole('option', { name: /设置.*账号与环境/ }).click();
   await page.getByRole('heading', { name: '账号与安全' }).waitFor();
+  await page.getByText('高级设置', { exact: true }).click();
   await page.getByLabel('后端服务地址', { exact: true }).waitFor();
 }
 async function shot(name) {

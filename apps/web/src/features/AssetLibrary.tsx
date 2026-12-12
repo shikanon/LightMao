@@ -9,7 +9,6 @@ import {
   Download,
   Trash2,
   Search,
-  HardDrive,
   FolderPlus,
   Folder,
   ChevronRight,
@@ -22,15 +21,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { useWorkspace } from '../context';
 import { api, post, patch, downloadAsset, assetMediaUrl } from '../api';
-import {
-  PageHeading,
-  SearchBox,
-  Empty,
-  Modal,
-  Spinner,
-  formatSize,
-  formatTime,
-} from '../components/UI';
+import { SearchBox, Empty, Modal, Spinner, formatSize, formatTime } from '../components/UI';
 import type { Asset, AssetFolder } from '../../../../packages/shared/types';
 
 const category = (name: string) =>
@@ -44,6 +35,11 @@ const category = (name: string) =>
           ? '文档'
           : '其他';
 const icons = { 图片: Image, 文档: FileText, 音频: Music, 视频: Film, 其他: File };
+function storageSize(bytes: number) {
+  return bytes >= 1024 ** 3
+    ? `${Number((bytes / 1024 ** 3).toFixed(2))} GB`
+    : formatSize(bytes).replace(/\.0 ([KM]B)$/, ' $1');
+}
 function folderPath(folder: AssetFolder, folders: AssetFolder[]) {
   const names = [folder.name];
   let p = folder.parentId;
@@ -95,10 +91,12 @@ export function AssetLibrary() {
       .then(setTransfers)
       .catch(() => {});
   };
+  const maxBytes = w.cloud.storage?.fileLimitBytes || 20 * 1024 ** 2;
+  const limit = storageSize(maxBytes);
   const upload = async (file: globalThis.File | undefined) => {
     if (!file) return;
-    if (file.size > (w.cloud.storage?.fileLimitBytes || 20 * 1024 * 1024)) {
-      w.notify('单个文件不能超过 20 MB');
+    if (file.size > maxBytes) {
+      w.notify(`单个文件不能超过 ${limit}`);
       return;
     }
     signalDesktopPet('file');
@@ -124,6 +122,7 @@ export function AssetLibrary() {
   );
   const children = !trash && !query ? folders.filter((f) => f.parentId === folderId) : [];
   const used = w.cloud.storage?.usedBytes ?? w.cloud.assets.reduce((n, a) => n + a.size, 0);
+  const quota = w.cloud.storage?.quotaBytes ?? 1024 ** 3;
   return (
     <div
       className={`page-scroll ${dragging ? 'dragging' : ''}`}
@@ -142,31 +141,47 @@ export function AssetLibrary() {
         if (!trash) void upload(e.dataTransfer.files[0]);
       }}
     >
-      <div className="page-content">
-        <PageHeading
-          title="资源"
-          description="设计文档、参考图片与游戏素材，随时整理和引用。"
-          action={
-            <div className="library-actions">
-              <button
-                className="button secondary"
-                onClick={() => setFolderEdit('new')}
-                disabled={trash}
-              >
-                <FolderPlus size={16} />
-                新建文件夹
-              </button>
-              <button
-                className="button primary"
-                disabled={busy || trash}
-                onClick={() => input.current?.click()}
-              >
-                <Upload size={16} />
-                {busy ? '上传中…' : '上传资料'}
-              </button>
-            </div>
-          }
-        />
+      <div className="page-content library-page">
+        <header className="page-heading">
+          <div>
+            <h1>{trash ? '回收站' : '资源'}</h1>
+            <p title={`${w.cloud.storage?.label || '本地存储'} · 含回收站占用`}>
+              {trash
+                ? '永久删除后释放空间'
+                : `${w.cloud.assets.length} 份 · ${storageSize(used)} / ${storageSize(quota)}`}
+            </p>
+          </div>
+          <div className="library-actions">
+            <button
+              className="text-button"
+              onClick={() => {
+                setTrash(!trash);
+                setQuery('');
+                setFilter('全部文件');
+              }}
+            >
+              {trash ? <ArrowLeft size={15} /> : <Trash2 size={15} />}
+              {trash ? '返回资料' : '回收站'}
+            </button>
+            {!trash && (
+              <>
+                <button className="button secondary" onClick={() => setFolderEdit('new')}>
+                  <FolderPlus size={16} />
+                  新建文件夹
+                </button>
+                <button
+                  className="button primary"
+                  title={`支持拖放，单文件最大 ${limit}`}
+                  disabled={busy}
+                  onClick={() => input.current?.click()}
+                >
+                  <Upload size={16} />
+                  {busy ? '上传中…' : '上传资料'}
+                </button>
+              </>
+            )}
+          </div>
+        </header>
         <input
           type="file"
           ref={input}
@@ -174,25 +189,6 @@ export function AssetLibrary() {
           aria-label="上传资料文件"
           onChange={(e) => void upload(e.target.files?.[0])}
         />
-        <div className="space-summary">
-          <div className="space-illustration">
-            <Cloud size={35} strokeWidth={1.2} />
-          </div>
-          <div>
-            <strong>我的资料空间</strong>
-            <p>{w.cloud.assets.length} 份资料 · 在对话中随时引用</p>
-          </div>
-          <div className="storage-meter">
-            <div>
-              <span>
-                {formatSize(used)} / {formatSize(w.cloud.storage?.quotaBytes ?? 1024 ** 3)}
-              </span>
-              <HardDrive size={13} />
-            </div>
-            <progress value={used} max={w.cloud.storage?.quotaBytes ?? 1024 ** 3} />
-            <small>{w.cloud.storage?.label || '本地存储'} · 含回收站占用</small>
-          </div>
-        </div>
         {transfers.length > 0 && (
           <div className="library-transfer" role="status">
             <span>
@@ -227,49 +223,35 @@ export function AssetLibrary() {
             )}
           </div>
         )}
-        <div className="library-location">
-          <button
-            onClick={() => {
-              setTrash(false);
-              setFolderId(undefined);
-              setQuery('');
-            }}
-          >
-            全部资料
-          </button>
-          {current && !trash && (
-            <>
-              <ChevronRight size={13} />
-              <span>{folderPath(current, folders)}</span>
-              <button
-                className="icon-button"
-                aria-label="编辑当前文件夹"
-                onClick={() => setFolderEdit(current)}
-              >
-                <Pencil size={14} />
-              </button>
-            </>
-          )}
-          <button
-            className={`library-trash ${trash ? 'selected' : ''}`}
-            onClick={() => {
-              setTrash(!trash);
-              setQuery('');
-              setFilter('全部文件');
-            }}
-          >
-            <Trash2 size={14} />
-            {trash ? '返回资料' : '回收站'}
-          </button>
-        </div>
-        {trash && (
-          <div className="library-bin-note">文件移入回收站后仍可恢复；永久删除后释放空间。</div>
-        )}
-        {!trash && current && (
-          <button className="back-link" onClick={() => setFolderId(current.parentId)}>
-            <ArrowLeft size={14} />
-            上一级
-          </button>
+        {current && !trash && (
+          <div className="library-location">
+            <button
+              className="icon-button"
+              title="上一级"
+              aria-label="上一级"
+              onClick={() => setFolderId(current.parentId)}
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <button
+              onClick={() => {
+                setTrash(false);
+                setFolderId(undefined);
+                setQuery('');
+              }}
+            >
+              全部资料
+            </button>
+            <ChevronRight size={13} />
+            <span>{folderPath(current, folders)}</span>
+            <button
+              className="icon-button"
+              aria-label="编辑当前文件夹"
+              onClick={() => setFolderEdit(current)}
+            >
+              <Pencil size={14} />
+            </button>
+          </div>
         )}
         {children.length > 0 && (
           <div className="library-folders">
@@ -297,6 +279,7 @@ export function AssetLibrary() {
               <button
                 key={t}
                 className={filter === t ? 'selected' : ''}
+                aria-pressed={filter === t}
                 onClick={() => setFilter(t)}
               >
                 {t}
@@ -406,34 +389,33 @@ export function AssetLibrary() {
           </div>
         ) : (
           <Empty
-            icon={<Search size={28} />}
-            title={trash ? '回收站是空的' : query ? '没有找到资料' : '这个文件夹还没有资料'}
+            icon={
+              query || filter !== '全部文件' ? (
+                <Search size={24} />
+              ) : trash ? (
+                <Trash2 size={24} />
+              ) : (
+                <Upload size={24} />
+              )
+            }
+            title={
+              query || filter !== '全部文件' ? '未找到资料' : trash ? '回收站为空' : '拖放文件上传'
+            }
             description={
-              trash ? '已删除的文件会出现在这里。' : '上传一份文档或素材，开始整理你的工作空间。'
+              !trash && !query && filter === '全部文件' ? `单文件最大 ${limit}` : undefined
             }
           />
-        )}
-        {!trash && (
-          <button
-            className="upload-dropzone"
-            disabled={busy}
-            onClick={() => input.current?.click()}
-          >
-            <Upload size={22} />
-            <span>拖拽文件到这里，或点击上传</span>
-            <small>单文件最大 20 MB · 按当前文件夹收纳</small>
-          </button>
         )}
       </div>
       {dragging && (
         <div className="drop-overlay">
           <Cloud size={48} />
-          <h2>松开，收纳这份灵感</h2>
+          <h2>松开上传 · 最大 {limit}</h2>
         </div>
       )}
       {preview && <Preview asset={preview} onClose={closePreview} />}
       {edit && (
-        <Modal title="整理资料" description="修改文件名或移动到其他文件夹。" onClose={closeEdit}>
+        <Modal title="整理资料" onClose={closeEdit}>
           <form
             onSubmit={(e) => {
               e.preventDefault();

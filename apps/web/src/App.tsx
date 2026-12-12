@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { PanelLeft, PanelLeftClose, PanelRight, ArrowRight, X, Cat, Settings2, Search } from 'lucide-react';
+import { PanelLeft, PanelLeftClose, ArrowRight, X, Cat, Settings2, Search } from 'lucide-react';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -20,14 +20,25 @@ import { Workspace, type Page } from './context';
 import { Logo, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
+import { WorkspaceToolbar } from './components/WindowsCaption';
 import { Workbench } from './features/Workbench';
 import { Assets } from './features/Assets';
 import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
-import { Settings } from './features/Settings';
+import { Settings, SettingsNavigation, type SettingsSection } from './features/Settings';
 import { Projects } from './features/Projects';
 import { Sessions } from './features/Sessions';
-import { hasBackendSettings, desktopBackendStatus, signalDesktopPet, signalDesktopPetOnce, type BackendConnectionStatus } from './desktop';
+import {
+  hasBackendSettings,
+  hasDesktopActions,
+  isWindowsDesktop,
+  hasDesktopPet,
+  hasDesktopSkin,
+  desktopBackendStatus,
+  signalDesktopPet,
+  signalDesktopPetOnce,
+  type BackendConnectionStatus,
+} from './desktop';
 import { BackendConnection } from './features/BackendConnection';
 const Admin = lazy(() => import('./features/Admin'));
 let initialLogin: Promise<void> | undefined;
@@ -117,7 +128,8 @@ function WorkspaceApp() {
     ),
     [activeSessionId, setActiveSessionId] = useState(''),
     [navOpen, setNavOpen] = useState(false),
-    [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    [workspaceCollapsed, setWorkspaceCollapsed] = useState(() => {
+      if (isWindowsDesktop()) return false;
       try {
         return localStorage.getItem('lightmao.sidebar.collapsed') === '1';
       } catch {
@@ -125,6 +137,29 @@ function WorkspaceApp() {
       }
     }),
     [paletteOpen, setPaletteOpen] = useState(false);
+  const settingsOpen =
+    page === 'settings' && (hasDesktopActions() || hasDesktopPet() || hasDesktopSkin());
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [settingsCollapsed, setSettingsCollapsed] = useState(false);
+  // Keep explicitly opened previews while navigating, but start every PC window in chat view.
+  const [openPreviews, setOpenPreviews] = useState(() => new Set<string>());
+  const togglePreview = useCallback((key: string, open: boolean) => {
+    setOpenPreviews((previous) => {
+      const next = new Set(previous);
+      if (open) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const sidebarCollapsed = settingsOpen ? settingsCollapsed : workspaceCollapsed;
+  const setSidebarCollapsed = settingsOpen ? setSettingsCollapsed : setWorkspaceCollapsed;
+  const returnPage = useRef<Page>('workspace');
+  useEffect(() => {
+    if (page === 'settings') return;
+    returnPage.current = page;
+    setSettingsSection('general');
+    setSettingsCollapsed(false);
+  }, [page]);
   const [creatingSession, setCreatingSession] = useState(false);
   const [focus, setFocus] = useState<{ sessionId: string; messageId?: string }>();
   const mobileNavTrigger = useRef<HTMLButtonElement>(null);
@@ -178,18 +213,20 @@ function WorkspaceApp() {
     return () => window.removeEventListener('lightmao:auth-expired', invalid);
   }, []);
   useEffect(() => {
+    if (isWindowsDesktop()) return;
     try {
-      localStorage.setItem('lightmao.sidebar.collapsed', sidebarCollapsed ? '1' : '0');
+      localStorage.setItem('lightmao.sidebar.collapsed', workspaceCollapsed ? '1' : '0');
     } catch {
       /* ignore storage errors */
     }
-  }, [sidebarCollapsed]);
+  }, [workspaceCollapsed]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
-      if (mod && key === 'k' && !event.altKey) {
+      if (mod && key === 'k' && !event.altKey && !event.shiftKey) {
+        if (!paletteOpen && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
         event.preventDefault();
         setPaletteOpen((open) => !open);
       } else if (
@@ -205,7 +242,7 @@ function WorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [setSidebarCollapsed, paletteOpen]);
   useEffect(() => {
     if (toast) {
       const t = setTimeout(() => setToast(''), 3200);
@@ -378,7 +415,7 @@ function WorkspaceApp() {
     },
     [local, activeSessionId, perform, refresh, openSession, creatingSession, notify],
   );
-  const logout = async () => {
+  const logout = useCallback(async () => {
     try {
       await api('/api/logout', { method: 'POST', body: '{}', signal: AbortSignal.timeout(5000) });
     } catch {
@@ -387,11 +424,23 @@ function WorkspaceApp() {
       setCloud(undefined);
       setLocal(undefined);
     }
-  };
-  const setPageRoute = (p: Page) => {
+  }, []);
+  const setPageRoute = useCallback((p: Page) => {
     setPage(p);
     history.replaceState(null, '', p === 'admin' ? '/admin' : '/');
-  };
+  }, []);
+  const workspaceReady = !loading && !!cloud && !!local && !adminOnly;
+  useEffect(() => {
+    if (!workspaceReady) return;
+    return window.lightmaoDesktop?.onFileMenuAction?.((action) => {
+      setPaletteOpen(false);
+      setNavOpen(false);
+      if (action === 'settings') {
+        setSettingsCollapsed(false);
+        setPageRoute('settings');
+      } else void logout();
+    });
+  }, [workspaceReady, logout, setPageRoute]);
   const finishLogin = async () => {
     setLoading(true);
     try {
@@ -453,13 +502,8 @@ function WorkspaceApp() {
             </div>
           </header>
         ) : (
-          <div className="titlebar">
+          <WorkspaceToolbar>
             <div className="titlebar-left">
-              <div className="traffic-lights">
-                <i />
-                <i />
-                <i />
-              </div>
               <button
                 type="button"
                 className="titlebar-icon-btn desktop-only"
@@ -480,29 +524,22 @@ function WorkspaceApp() {
               type="button"
               className="titlebar-command-trigger"
               aria-label="打开命令面板"
-              title="搜索会话、页面或快捷命令 (⌘K)"
+              aria-haspopup="dialog"
+              aria-expanded={paletteOpen}
+              title={`搜索会话、项目或命令 (${navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'})`}
               onClick={() => setPaletteOpen(true)}
             >
               <Search size={12} />
-              <span>搜索会话、项目或命令…</span>
+              <span>搜索与命令</span>
               <kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd>
             </button>
-            <div className="titlebar-right">
-              <span className={`local-indicator ${session?.activeRunId ? 'running' : ''}`} />
-              <span>{session?.activeRunId ? '正在执行任务' : '本地工作空间'}</span>
-              {page === 'workspace' && session && (
-                <button
-                  type="button"
-                  className="titlebar-icon-btn"
-                  aria-label="快速切换工作区分栏"
-                  title="切换右侧工作区"
-                  onClick={() => window.dispatchEvent(new Event('lightmao:toggle-preview'))}
-                >
-                  <PanelRight size={14} />
-                </button>
-              )}
-            </div>
-          </div>
+            {session?.activeRunId && (
+              <div className="titlebar-right" role="status">
+                <span className="local-indicator running" />
+                <span>执行中</span>
+              </div>
+            )}
+          </WorkspaceToolbar>
         )}
         <div className="app-body">
           {!adminOnly && navOpen && <div className="nav-scrim" onClick={closeNav} />}
@@ -511,7 +548,22 @@ function WorkspaceApp() {
               id="workspace-sidebar"
               className={`sidebar-holder ${navOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}
             >
-              <Sidebar close={closeNav} />
+              <Sidebar
+                close={closeNav}
+                settings={settingsOpen ? (
+                  <SettingsNavigation
+                    section={settingsSection}
+                    onSelect={(section) => {
+                      setSettingsSection(section);
+                      closeNav();
+                    }}
+                    onBack={() => {
+                      setPageRoute(returnPage.current);
+                      closeNav();
+                    }}
+                  />
+                ) : undefined}
+              />
             </div>
           )}
           <main className="main-area">
@@ -545,12 +597,19 @@ function WorkspaceApp() {
                 </button>
               </div>
             )}
-            {page === 'workspace' && <Workbench />}
+            {page === 'workspace' && (
+              <Workbench
+                openPreviews={isWindowsDesktop() ? openPreviews : undefined}
+                onPreviewChange={togglePreview}
+              />
+            )}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
             {page === 'sessions' && <Sessions />}
             {page === 'assets' && <Assets />}
-            {page === 'settings' && <Settings />}
+            {page === 'settings' && (
+              <Settings key={settingsSection} section={settingsSection} withSidebar={settingsOpen} />
+            )}
             {page === 'admin' && (
               <Suspense
                 fallback={

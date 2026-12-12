@@ -63,25 +63,19 @@
       :is(
         .page-heading p,
         .form-hint,
-        .collection-footnote,
         .skill-content p,
         .skill-content small,
         .setting-row p,
-        .settings-footer,
         .studio-toolbar label,
         .studio-empty,
         .session-history-meta,
         .session-history-preview,
         .project-card p,
         .project-card-meta,
-        .scheduler-status small,
         .schedule-content p,
         .schedule-content small,
-        .schedule-empty p,
-        .schedule-templates p,
         .templates-heading,
         .library-folders small,
-        .storage-meter small,
         .admin-explanation,
         .admin-token-summary,
         .admin-records small,
@@ -139,8 +133,7 @@
         .icon-button,
         .searchbox button,
         .searchbox > svg,
-        .tabs > button,
-        .desktop-settings-nav button
+        .tabs > button
       ) {
       color: var(--muted);
     }
@@ -148,7 +141,6 @@
     &
       :is(
         .tabs > button.selected,
-        .desktop-settings-nav button[aria-current],
         .library-trash.selected
       ) {
       color: var(--accent);
@@ -156,10 +148,6 @@
 
     & .tabs > button.selected::after {
       background-color: var(--accent);
-    }
-
-    & .desktop-settings-nav button[aria-current] {
-      border-color: var(--accent);
     }
 
     & :is(button, a, input, select, textarea):focus-visible {
@@ -180,15 +168,10 @@
 
     &
       :is(
-        .setting-icon,
         .avatar,
         .empty-icon,
-        .session-history-icon,
         .project-card-icon,
-        .space-illustration,
-        .clock-orbit,
         .engine-job-icon,
-        .account-icon,
         .account-rank,
         .mode-label,
         .tabs > button > span,
@@ -211,9 +194,7 @@
         .table-wrap,
         .session-history-row,
         .project-card,
-        .space-summary,
         .library-folders > div,
-        .upload-dropzone,
         .account-card,
         .account-stats > div,
         .admin-stats,
@@ -252,11 +233,8 @@
         .account-message,
         .account-profile,
         .library-transfer,
-        .library-bin-note,
         .project-root-path,
         .project-selected-directory,
-        .scheduler-status,
-        .skill-tip,
         .mcp-permissions span,
         .backend-probe,
         .engine-plugin-note,
@@ -277,11 +255,8 @@
       :is(
         .setting-note p,
         .project-path code,
-        .skill-tip p,
-        .scheduler-status > span,
         .admin-request-id,
         .library-location > button,
-        .upload-dropzone > span,
         .engine-connection-heading p,
         .engine-job-list p,
         .engine-job-list small,
@@ -290,7 +265,7 @@
       color: var(--muted);
     }
 
-    & :is(.schedule-empty, .tools-page .empty) {
+    & .tools-page .empty {
       background: radial-gradient(ellipse at 50% 15%, var(--accent-soft), var(--page-surface) 58%);
       border-color: var(--page-border);
     }
@@ -298,9 +273,6 @@
     &
       :is(
         .setting-note svg,
-        .skill-tip strong,
-        .scheduler-status strong,
-        .library-location .selected,
         .schedule-templates button > svg,
         .engine-grant > svg
       ) {
@@ -398,7 +370,6 @@
   &
     :is(
       .billing-first-note,
-      .account-kicker,
       .account-nav button[aria-pressed='true'],
       .account-segments button[aria-pressed='true'],
       .account-nav button:hover,
@@ -437,11 +408,11 @@
     );
   }
 
-  & :is(.account-card, .storage-meter) progress::-webkit-progress-bar {
+  & .account-card progress::-webkit-progress-bar {
     background-color: var(--page-subtle);
   }
 
-  & :is(.account-card, .storage-meter) progress::-webkit-progress-value {
+  & .account-card progress::-webkit-progress-value {
     background-color: var(--accent);
   }
 

@@ -126,8 +126,22 @@ try {
   record(
     'Native composer executes a real Pi tool loop; execution details expand and reload collapsed',
   );
-  await window.getByRole('button', { name: '设置', exact: true }).click();
+  assert.equal(await window.locator('#sidebar-account-menu').count(), 0);
+  await window.getByRole('button', { name: '管理后台', exact: true }).waitFor();
+  const fileMenu = await app.evaluate(({ Menu }) => {
+    const items = Menu.getApplicationMenu().items;
+    const index = items.findIndex((item) => item.label === '文件');
+    return {
+      next: items[index + 1].label,
+      entries: items[index].submenu.items
+        .filter((item) => item.type !== 'separator' && item.enabled)
+        .map((item) => item.label),
+    };
+  });
+  assert.deepEqual(fileMenu, { next: '编辑', entries: ['设置', '退出登录', '退出轻喵'] });
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
   await window.getByRole('heading', { name: '账号与安全' }).waitFor();
+  record('File precedes Edit and groups settings, sign out and quit without a sidebar menu');
   await window.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   const cookieState = await app.evaluate(async ({ BrowserWindow }) => {
     const c = (
@@ -148,6 +162,7 @@ try {
   record(
     'Electron refresh cookie survives expired access, reload and device authorization display',
   );
+  await window.getByRole('button', { name: '返回应用', exact: true }).click();
   // Only the OS dialog result and Finder opening are substituted. The renderer,
   // preload, sender checks, native handlers, authenticated Agent and grants are real.
   await app.evaluate(({ dialog, shell }, folder) => {
@@ -190,6 +205,8 @@ try {
   assert.equal(forged.ok, false);
   assert.equal(forged.status, 400);
   assert.equal((await app.evaluate(() => globalThis.qaSelections)).length, 1);
+  if (!(await window.locator('.preview-panel').isVisible()))
+    await window.getByRole('button', { name: '切换预览面板', exact: true }).click();
   await window
     .getByRole('button', { name: '文件', exact: false })
     .filter({ hasText: /^文件/ })
@@ -242,7 +259,7 @@ try {
   record(
     'Native document opening uses a scoped ordinary-text allowlist; OS application launch simulated',
   );
-  await window.getByRole('button', { name: '管理当前项目', exact: true }).click();
+  await window.getByRole('button', { name: '管理项目', exact: true }).click();
   await window.getByRole('button', { name: '目录授权导入 · 雾林', exact: true }).click();
   await window
     .getByRole('dialog')

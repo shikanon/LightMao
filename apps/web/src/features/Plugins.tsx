@@ -140,10 +140,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <header className="tools-heading">
-          <h1>插件</h1>
-          <p>查看内置插件在哪些场景可用，也可安装全局、项目或专家团专用的 MCP 连接。</p>
-        </header>
         <ToolTabs
           label="插件来源"
           items={sources}
@@ -180,6 +176,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                     <CapabilityCard
                       key={plugin.id}
                       name={plugin.name}
+                      summary={plugin.category}
                       description={plugin.description}
                       icon={icons[plugin.icon] || Puzzle}
                       color={plugin.color}
@@ -197,13 +194,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                       : filter === 'installed'
                         ? '还没有安装插件'
                         : '暂无内置插件'
-                  }
-                  description={
-                    needle || scopeFilter !== 'all'
-                      ? '试试其他关键词，或清除范围筛选。'
-                      : filter === 'installed'
-                        ? '在全部插件中选择需要的工具。'
-                        : '稍后再回来查看。'
                   }
                   action={
                     needle || filter === 'installed' || scopeFilter !== 'all' ? (

@@ -12,6 +12,7 @@ export function enabledFirst<T>(items: readonly T[], enabled: (item: T) => boole
 
 export function CapabilityCard({
   name,
+  summary,
   description,
   icon: Icon,
   color,
@@ -19,6 +20,7 @@ export function CapabilityCard({
   onConfigure,
 }: {
   name: string;
+  summary?: string;
   description?: string;
   icon: LucideIcon;
   color?: string;
@@ -31,9 +33,11 @@ export function CapabilityCard({
         <Icon size={19} strokeWidth={1.75} aria-hidden="true" />
       </div>
       <div className="capability-card-copy">
-        <h2>{name}</h2>
-        <p>{description || '暂无简介'}</p>
-        <div className="capability-card-status">{status}</div>
+        <div className="capability-card-title">
+          <h2 title={name}>{name}</h2>
+          <div className="capability-card-status">{status}</div>
+        </div>
+        {(summary || description) && <p title={description}>{summary || description}</p>}
       </div>
       <button
         type="button"

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo, lazy, Suspense } from 'react';
-import { signalDesktopPet, signalDesktopPetOnce } from '../desktop';
+import { isWindowsDesktop, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   Cat,
   GitBranch,
@@ -61,6 +61,7 @@ import { MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type A
 import { useDesktopComposer } from './useDesktopComposer';
 import { useConversationViewport } from './useConversationViewport';
 import { ConversationAttachments, ComposerShortcutHint } from './ConversationAttachments';
+import { desktopShortcutLabels } from './useDesktopShortcuts';
 import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
 import { useSlashComposer, SlashCommandMenu, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
@@ -127,7 +128,13 @@ const readSavedPreviewWidth = () => {
     return undefined;
   }
 };
-export function Workbench() {
+export function Workbench({
+  openPreviews,
+  onPreviewChange,
+}: {
+  openPreviews?: ReadonlySet<string>;
+  onPreviewChange: (key: string, open: boolean) => void;
+}) {
   const w = useWorkspace(),
     s = w.session,
     project = w.local.projects.find((p) => p.id === s?.projectId);
@@ -152,6 +159,7 @@ export function Workbench() {
   const [resizing, setResizing] = useState(false);
   const workbenchRef = useRef<HTMLDivElement>(null);
   const persistentUi =
+    !!project && project.status !== 'archived' && project.access !== 'revoked' &&
     (w.local.runtime as typeof w.local.runtime & { uiState?: boolean }).uiState === true;
   const backendId = w.local.runtime.deviceId
     ? `device:${w.local.runtime.deviceId}`
@@ -168,7 +176,9 @@ export function Workbench() {
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 1020px)').matches);
   const [overlaySession, setOverlaySession] = useState('');
   // A narrow preview covers the chat, so open it only on request in this window.
-  const preview = narrow ? overlaySession === artifactTabs.key : artifactTabs.value.panelOpen,
+  const preview = narrow
+    ? overlaySession === artifactTabs.key
+    : (openPreviews?.has(artifactTabs.key) ?? artifactTabs.value.panelOpen),
     tab = artifactTabs.value.section;
   const browsingFiles = preview && tab === 'files';
   const [expandedCanvas, setExpandedCanvas] = useState('');
@@ -188,13 +198,14 @@ export function Workbench() {
   const setPreview = useCallback(
     (open: boolean, change?: (previous: ArtifactTabState) => ArtifactTabState) => {
       if (narrow) setOverlaySession(open ? artifactTabs.key : '');
-      if (change || !narrow)
+      else if (openPreviews) onPreviewChange(artifactTabs.key, open);
+      if (change || (!narrow && !openPreviews))
         artifactTabs.update((previous) => {
           const next = change ? change(previous) : previous;
-          return narrow ? next : { ...next, panelOpen: open };
+          return narrow || openPreviews ? next : { ...next, panelOpen: open };
         });
     },
-    [artifactTabs.key, artifactTabs.update, narrow],
+    [artifactTabs.key, artifactTabs.update, narrow, openPreviews, onPreviewChange],
   );
   const setTab = (value: WorkspaceSection) => {
     artifactTabs.update((previous) => ({ ...previous, section: value }));
@@ -280,12 +291,16 @@ export function Workbench() {
       return { ...previous, canvas };
     });
   }, [artifactTabs.restoring, artifactTabs.update, conversationMedia]);
+  const compact = isWindowsDesktop();
+  const inputHint = compact
+    ? `${desktopShortcutLabels().focus} 聚焦 · / 选模式 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
+    : undefined;
   useEffect(() => {
     const el = composer.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(200, Math.max(46, el.scrollHeight))}px`;
-  }, [prompt, s?.id]);
+    el.style.height = `${Math.min(200, Math.max(compact ? 24 : 46, el.scrollHeight))}px`;
+  }, [prompt, s?.id, compact]);
   const slash = useSlashComposer({
     scopeKey: conversationStateKey(conversationScope),
     prompt,
@@ -366,13 +381,14 @@ export function Workbench() {
     return () => abort.abort();
   }, [s?.id, s?.activeRunId, s?.messages.length]);
   useEffect(() => {
-    if (!project) return;
+    if (!project || !browsingFiles) return;
     if (project.status === 'archived' || project.access === 'revoked') {
       setFiles([]);
       setFileError('项目已归档或目录已断开，请在项目管理中恢复。');
       return;
     }
     const abort = new AbortController();
+    setFiles([]);
     setFileError('');
     void api<{ name: string; type: string }[]>(
       `/local/projects/${project.id}/files?path=${encodeURIComponent(directory)}`,
@@ -618,9 +634,9 @@ export function Workbench() {
             ? '正在恢复会话…'
             : w.sessionError
               ? '会话暂时无法载入'
-              : '从一个项目开始'}
+              : '选择项目'}
         </h2>
-        <p>{w.sessionError || (w.sessionLoading ? '正在读取已保存的消息与执行状态。' : '')}</p>
+        {w.sessionError && <p>{w.sessionError}</p>}
         {w.sessionError && (
           <button className="button secondary" onClick={() => void w.perform(w.refresh)}>
             重新加载
@@ -641,52 +657,36 @@ export function Workbench() {
       <section className="conversation">
         <header className="conversation-header">
           <div className="breadcrumb">
-            <Folder size={16} />
-            <span>{project?.name}</span>
+            {compact && <span className="breadcrumb-project-name" title={project?.name}>{project?.name || '项目'}</span>}
+            <button
+              className="breadcrumb-project"
+              title={`配置「${project?.name}」`}
+              aria-label="项目配置"
+              aria-haspopup="dialog"
+              disabled={!project}
+              onClick={() => setShowProjectSettings(true)}
+            >
+              <SlidersHorizontal size={15} />
+              <span>{project?.name || '项目'}</span>
+            </button>
             <ChevronRight size={13} />
             <strong>{s.title}</strong>
           </div>
           <div>
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
-              className="icon-button"
-              title="管理项目"
-              aria-label="管理当前项目"
-              onClick={() => w.setPage('projects')}
-            >
-              <Folder size={17} />
-            </button>
-            {project && (
-              <button
-                type="button"
-                className="workbench-project-settings"
-                aria-haspopup="dialog"
-                onClick={() => setShowProjectSettings(true)}
-              >
-                <SlidersHorizontal size={14} aria-hidden="true" />
-                项目配置
-              </button>
-            )}
-            <button
-              className="icon-button"
-              title="从选定轮次分叉"
-              aria-label="分叉会话"
-              disabled={!s.messages.some((message) => message.role === 'assistant')}
-              onClick={() => setFork({})}
-            >
-              <GitBranch size={17} />
-            </button>
-            <button
-              className="icon-button"
+              className="icon-button session-actions-fallback"
               aria-label="会话操作"
-              title="重命名、置顶与归档"
+              title="会话操作"
+              aria-haspopup="dialog"
               onClick={() => setManage(true)}
             >
               <MoreHorizontal size={18} />
             </button>
             <button
               className="icon-button"
-              title="切换预览"
+              title={preview ? '收起预览' : '展开预览'}
+              aria-expanded={preview}
               aria-label="切换预览面板"
               onClick={() => setPreview(!preview)}
             >
@@ -723,7 +723,7 @@ export function Workbench() {
           )}
           {s.archivedAt && (
             <div className="session-archive-note">
-              <span>此会话已归档，消息与执行详情仍可查看。</span>
+              <span>已归档 · 仅查看</span>
               <button
                 className="button secondary small-button"
                 onClick={() =>
@@ -743,31 +743,30 @@ export function Workbench() {
           )}
           {s.messages.length === 0 ? (
             <div className="welcome">
-              <div className="welcome-mark">
-                <Cat size={38} strokeWidth={1.2} />
-              </div>
-              <h1>从一个想法，开始创造。</h1>
-              <p>
-                设计一个关卡，完善一段代码，
-                <br />
-                或给你的下一个世界一点灵感。
-              </p>
-              <div className="suggestions">
+              {!compact && (
+                <>
+                  <div className="welcome-mark">
+                    <Cat size={38} strokeWidth={1.2} />
+                  </div>
+                  <h1>想做点什么？</h1>
+                </>
+              )}
+              <div className="suggestions" role="group" aria-label="快捷任务">
                 {[
-                  { icon: Code2, text: '检查当前项目的目录和引擎配置' },
-                  { icon: Lightbulb, text: '帮我设计一个循序渐进的新手关卡' },
-                  { icon: Image, text: '整理这个项目的素材命名规范' },
-                ].map(({ icon: Icon, text }) => (
+                  { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
+                  { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
+                  { icon: Image, label: '整理素材', text: '整理这个项目的素材命名规范' },
+                ].map(({ icon: Icon, label, text }) => (
                   <button
                     key={text}
+                    title={text}
                     onClick={() => {
                       setPrompt(text);
                       composer.current?.focus();
                     }}
                   >
-                    <Icon size={17} />
-                    {text}
-                    <ArrowUpRight size={14} />
+                    <Icon size={compact ? 14 : 15} />
+                    {label}
                   </button>
                 ))}
               </div>
@@ -950,10 +949,10 @@ export function Workbench() {
           {['failed', 'interrupted', 'cancelled'].includes(s.status) && (
             <div className="run-notice">
               {s.status === 'failed'
-                ? '本轮未成功完成，请检查上方错误后重试。'
+                ? '执行失败，可重试'
                 : s.status === 'interrupted'
-                  ? '上次运行被中断。已保留历史，发送消息可从保存的上下文继续。'
-                  : '本轮已停止，已完成的步骤与消息仍保留。'}
+                  ? '运行中断，发送消息可继续'
+                  : '已停止，进度已保留'}
             </div>
           )}
           <div />
@@ -1060,6 +1059,8 @@ export function Workbench() {
                 maxLength={MAX_DRAFT_LENGTH}
                 ref={composer}
                 aria-label="发送消息"
+                title={inputHint}
+                aria-description={inputHint}
                 placeholder={
                   w.creatingSession
                     ? '正在创建会话…'
@@ -1072,8 +1073,8 @@ export function Workbench() {
                       : workMode === 'plan'
                         ? '描述目标，先制定计划…'
                         : workMode === 'goal'
-                          ? '描述希望持续完成并验收的目标…'
-                          : '描述你想完成的任务，输入 / 选择工作方式…'
+                          ? '输入持续执行的目标…'
+                          : compact ? '输入任务…' : '输入任务，按 / 选模式…'
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
@@ -1089,12 +1090,12 @@ export function Workbench() {
                     void send();
                   }
                 }}
-                rows={2}
+                rows={compact ? 1 : 2}
               />
             </div>
             <div className="composer-toolbar">
               <button
-                className="icon-button outlined"
+                className={compact ? 'icon-button' : 'icon-button outlined'}
                 title="添加技能或资料"
                 aria-label="添加技能或资料"
                 onClick={() => setPicker(true)}
@@ -1103,9 +1104,12 @@ export function Workbench() {
               </button>
               <label className={`model-select composer-expert-team${activeTeam ? ' is-active' : ''}`}>
                 <UsersRound size={14} aria-hidden="true" />
+                {compact && teamChoice === 'project' && !defaultTeam && (
+                  <span className="selection-label" aria-hidden="true">专家团</span>
+                )}
                 <select
                   aria-label="专家团"
-                  title={expertTeamById(activeTeam)?.name ?? '选择专家团'}
+                  title={expertTeamById(activeTeam)?.name ?? (teamChoice === 'project' ? '专家团 · 跟随项目' : '选择专家团')}
                   value={teamChoice}
                   disabled={busy || !!s.activeRunId || unavailable}
                   onChange={(event) => setTeamDraft({ sessionId: s.id, choice: event.target.value as ExpertTeamChoice })}
@@ -1119,10 +1123,6 @@ export function Workbench() {
               </label>
               <SlashModePill composer={slash} />
               <AgentModelSelect mode={mode} setMode={setMode} running={!!s.activeRunId} />
-              <span className="workspace-chip" title={project?.name || '本地工作区'}>
-                <Folder size={14} />
-                {project?.name || '本地工作区'}
-              </span>
               {s.activeRunId ? (
                 <button
                   className="send-button stop"
@@ -1152,12 +1152,14 @@ export function Workbench() {
               )}
             </div>
           </div>
-          <div className="composer-caption">
-            <span>
-              {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Shift+Enter 换行'}
-            </span>
-            <ComposerShortcutHint />
-          </div>
+          {(!compact || workMode === 'plan') && (
+            <div className="composer-caption">
+              <span>
+                {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Shift+Enter 换行'}
+              </span>
+              {!compact && <ComposerShortcutHint />}
+            </div>
+          )}
         </div>
       </section>
       <aside className={`preview-panel${showingCanvas ? ' canvas-panel' : ''}${artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
@@ -1179,7 +1181,7 @@ export function Workbench() {
                 onClick={() => setTab(t.id)}
               >
                 {t.label}
-                {t.id === 'files' && <small>{files.length}</small>}
+                {t.id === 'files' && browsingFiles && files.length > 0 && <small>{files.length}</small>}
               </button>
             ))}
           <div
@@ -1321,7 +1323,7 @@ export function Workbench() {
               <div className="preview-empty">
                 <Aperture size={28} />
                 <h3>画布暂不可用</h3>
-                <p>恢复项目授权后，可继续编辑此会话的素材。</p>
+                <p>请恢复项目授权</p>
               </div>
             ) : null
           ) : tab === 'preview' ? (
@@ -1329,15 +1331,14 @@ export function Workbench() {
               <div className="preview-empty">
                 <Folder size={28} />
                 <h3>项目预览暂不可用</h3>
-                <p>恢复项目授权后，可继续查看已打开的产物。</p>
+                <p>请恢复项目授权</p>
               </div>
             ) : artifactTabs.value.tabs.length && project ? null : isSample ? (
               <ConceptPreview />
             ) : (
               <div className="preview-empty">
                 <FileText size={32} />
-                <h3>让想法成为作品</h3>
-                <p>打开项目文件后，在标签间切换查看。</p>
+                <h3>暂无预览</h3>
                 <button className="button secondary" onClick={() => setTab('files')}>
                   浏览项目文件
                 </button>
