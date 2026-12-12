@@ -2967,14 +2967,8 @@ export class ConversationContext {
     // the final actual projection are checked independently above.
     let maxChars: number = summaryVisibleBaseline(this.window);
     let items: StoredConversationMemoryItem[];
-    if (mode === 'demo') {
-      const selected = [...sources.filter(trueUser).slice(0, 1), ...sources.slice(-4)];
-      items = [...new Map(selected.map((m) => [m.id, m])).values()].map((m) => ({
-        kind: trueUser(m) ? 'goal' : 'reported',
-        text: `演示规则摘录：${m.text.slice(0, 160)}`,
-        sourceIds: [m.id],
-      }));
-    } else {
+    if (mode !== 'ark') throw Error('旧版静态会话不再生成摘要');
+    {
       const requestPolicy = summaryRequestPolicy(this.window);
       const budget = Math.min(
         500000,

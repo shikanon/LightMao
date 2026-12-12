@@ -5,6 +5,7 @@ import { installServiceShutdown } from '../../packages/shared/service-lifecycle.
 const { app } = await createLocalAgent({
   dataDir: process.env.LIGHTMAO_DATA_DIR || resolve('.lightmao'),
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',
+  seedExampleForTests: process.env.LIGHTMAO_QA_SEED_EXAMPLE === '1',
   godotPath: process.env.LIGHTMAO_GODOT_PATH,
   electronPath: process.env.LIGHTMAO_ELECTRON_PATH,
   ffmpegPath: process.env.LIGHTMAO_FFMPEG_PATH,

@@ -78,7 +78,7 @@ function MemoryDialog({
         <div className="history-memory">
           <p className="form-hint">
             已整理 {value.sourceMessages} 条历史消息 ·{' '}
-            {value.mode === 'demo' ? '演示规则摘录' : '模型摘要'} · 原始工具记录独立保存。
+            {value.mode === 'demo' ? '旧版规则摘录' : '模型摘要'} · 原始工具记录独立保存。
           </p>
           {value.items.map((item, index) => (
             <article key={index}>

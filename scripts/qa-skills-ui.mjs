@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import desktop from '../apps/desktop/proxy.cjs';
@@ -46,7 +46,7 @@ for (const [path, bytes] of entries) {
   await mkdir(join(folder, path, '..'), { recursive: true });
   await writeFile(join(folder, path), bytes);
 }
-const api = await createApi({ dataDir, demo: true });
+const api = await createMockApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
 let local, proxy, browser, app, page, db, base;
@@ -113,6 +113,7 @@ try {
       LIGHTMAO_API_URL: apiBase,
       LIGHTMAO_DATA_DIR: dataDir,
       AGENT_PORT: String(port),
+      LIGHTMAO_QA_SEED_EXAMPLE: '1',
       LIGHTMAO_QA_PROFILE: join(root, 'profile'),
       LIGHTMAO_USER_DATA_DIR: join(root, 'profile'),
     };
@@ -135,7 +136,7 @@ try {
       };
     }, folder);
   } else {
-    local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 60000 });
+    local = await createLocalAgent({ seedExampleForTests: true, dataDir, apiUrl: apiBase, tickMs: 60000 });
     await local.app.listen({ host: '127.0.0.1', port: 0 });
     proxy = desktop.createDesktopServer({
       webRoot: resolve('dist/web'),
@@ -900,7 +901,7 @@ try {
         artifacts,
         scope: native
           ? 'Actual Electron/utilityProcess/preload/IPC and sandboxed snapshot; OS picker result substituted'
-          : 'Browser plugin not available; isolated Playwright Chromium, desktop proxy and real Pi demo tools',
+          : 'Isolated Playwright Chromium, desktop proxy, real Pi tools and loopback model server',
       },
       null,
       2,

@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { Store } from '../packages/shared/store.ts';
 import { decodePng } from '../packages/shared/rgba-png.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
@@ -36,7 +36,7 @@ assert.deepEqual(readAppearance({ appearance: edited }), edited);
 const dir = await mkdtemp(join(tmpdir(), 'lm-background-'));
 const artifacts = await qaArtifactDirectory('qa-background-runtime');
 await mkdir(artifacts, { recursive: true });
-const api = await createApi({ dataDir: dir, demo: true });
+const api = await createMockApi({ dataDir: dir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
 const reservation = createServer();
@@ -48,6 +48,7 @@ const env = {
   LIGHTMAO_API_URL: apiBase,
   LIGHTMAO_DATA_DIR: dir,
   AGENT_PORT: String(port),
+  LIGHTMAO_QA_SEED_EXAMPLE: '1',
   LIGHTMAO_QA_PROFILE: join(dir, 'profile'),
   LIGHTMAO_USER_DATA_DIR: join(dir, 'profile'),
 };
@@ -311,6 +312,7 @@ async function quitByWindow() {
 }
 try {
   await launch();
+  assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
   if (process.platform === 'win32') {
     const bar = window.getByRole('menubar', { name: '应用菜单' });
     const labels = ['文件', '编辑', '视图', '窗口'];
@@ -958,7 +960,7 @@ try {
     intervalMinutes: 60,
     time: '09:00',
     timezone: 'Asia/Shanghai',
-    mode: 'demo',
+    mode: 'ark',
     enabled: true,
   });
   db = new Store(join(dir, 'local.sqlite'));
@@ -1168,7 +1170,7 @@ try {
         projectListingsUnavailableOnWindows,
         artifacts,
         scope:
-          'Demo model with real Pi tools. Native tray and close/quit exercised; OS resume event simulated. Physical sleep, login startup and native menu clicks not automated.',
+          'Loopback model endpoint with the real API gateway and Pi tools. Native tray and close/quit exercised; OS resume event simulated. Physical sleep, login startup and native menu clicks not automated.',
       },
       null,
       2,

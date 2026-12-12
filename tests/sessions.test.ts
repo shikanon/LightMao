@@ -414,7 +414,7 @@ test('selected-round forks preserve immutable model context, lineage and receipt
         assert.equal(
           (
             await call(`/local/sessions/${branch.id}/runs`, {
-              mode: 'demo',
+              mode: 'ark',
               prompt: 'must not run',
             })
           ).statusCode,
@@ -446,11 +446,11 @@ test('selected-round forks preserve immutable model context, lineage and receipt
       async () => {
         const before = local.store.list('tool-detail', login.user.id).length;
         const invalid = await call(`/local/sessions/${branch.id}/runs`, {
-          mode: 'demo', prompt: 'Unadmitted skill', skillIds: ['unavailable-skill'],
+          mode: 'ark', prompt: 'Unadmitted skill', skillIds: ['unavailable-skill'],
         });
         assert.equal(invalid.statusCode, 400, 'unavailable skills fail before admitting a run');
         const run = await good<Run>(`/local/sessions/${branch.id}/runs`, {
-          mode: 'demo',
+          mode: 'ark',
           prompt: 'FAILED_EARLY_REQUEST 请创建另外一份方案，但必须使用指定附件。',
           assetIds: [randomUUID()],
         });

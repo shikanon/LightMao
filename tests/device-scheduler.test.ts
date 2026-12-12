@@ -1,3 +1,4 @@
+import { TaskJournal } from '../apps/agent/task-journal.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createDecipheriv } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from '../scripts/mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import type {
   DeviceAuthorization,
@@ -20,7 +21,7 @@ import type {
 test('durable task credentials survive access expiry/logout/restart; revocation pauses tasks until explicit reauthorization', async () => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-task-auth-'));
   let time = Date.now();
-  const api = await createApi({
+  const api = await createMockApi({
     dataDir: root,
     demo: true,
     auth: { now: () => time, accessTtlMs: 1000 },
@@ -78,7 +79,7 @@ test('durable task credentials survive access expiry/logout/restart; revocation 
         time: '09:00',
         intervalMinutes: 60,
         timezone: 'UTC',
-        mode: 'demo',
+        mode: 'ark',
         enabled: true,
       })
     ).data;
@@ -154,7 +155,7 @@ test('durable task credentials survive access expiry/logout/restart; revocation 
     const attempt = (
       await call<Run>(`/local/sessions/${session.id}/runs`, owner.token, {
         prompt: '不应恢复被撤销授权',
-        mode: 'demo',
+        mode: 'ark',
       })
     ).data;
     assert.equal((await settle(attempt.id, a.user.id)).status, 'failed');
@@ -206,5 +207,81 @@ test('durable task credentials survive access expiry/logout/restart; revocation 
     await api.app.close();
     if (other.listening) await new Promise<void>((r) => other.close(() => r()));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('retired static requests cannot opt into generation or resume queued tasks', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'lm-retired-task-'));
+  const api = await createMockApi({ dataDir, demo: true });
+  await api.app.listen({ host: '127.0.0.1', port: 0 });
+  const options = { dataDir, apiUrl: api.app.listeningOrigin, tickMs: 3600000 };
+  let local = await createLocalAgent(options);
+  try {
+    const login = (
+      await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
+    ).json();
+    const headers = { authorization: 'Bearer ' + login.token };
+    const owner = login.user.id;
+    const bootstrap = (
+      await local.app.inject({ url: '/local/bootstrap', headers })
+    ).json<LocalBootstrap>();
+    const session = bootstrap.sessions[0];
+    const legacy = {
+      projectId: session.projectId,
+      mode: 'demo',
+      name: 'Offline',
+      prompt: 'Read project',
+      enabled: true,
+      frequency: 'interval',
+      time: '12:00',
+      intervalMinutes: 60,
+      timezone: 'UTC',
+    };
+    const post = (url: string, payload: object) =>
+      local.app.inject({ method: 'POST', url, headers, payload });
+    const url = '/local/sessions/' + session.id;
+    assert.equal((await post(url + '/runs', { prompt: 'Read', mode: 'demo' })).statusCode, 400);
+    assert.equal(
+      (await post(url + '/plan/approve', { revision: 1, execute: true, mode: 'demo' })).statusCode,
+      400,
+    );
+    assert.equal((await post('/local/schedules', legacy)).statusCode, 400);
+
+    const id = 'offline-legacy';
+    local.store.put('schedule', owner, {
+      ...legacy,
+      id,
+      ownerId: owner,
+      createdAt: new Date().toISOString(),
+      nextRunAt: new Date(0).toISOString(),
+    });
+    const queued = new TaskJournal(local.store).enqueue(owner, id, 'scheduled')!;
+    await local.app.close();
+    local = await createLocalAgent(options);
+    await local.tick();
+    const task = local.store.get<Schedule>('schedule', id, owner)!;
+    assert.equal(task.enabled, false);
+    assert.equal(task.lastStatus, 'cancelled');
+    assert.equal(new TaskJournal(local.store).get(owner, queued.id)?.status, 'cancelled');
+    const taskUrl = '/local/schedules/' + id;
+    assert.equal((await post(taskUrl + '/run', {})).statusCode, 409);
+    assert.equal((await post(taskUrl + '/authorize', {})).statusCode, 409);
+    assert.equal(
+      (
+        await local.app.inject({
+          method: 'PATCH',
+          url: taskUrl,
+          headers,
+          payload: { mode: 'ark', enabled: true },
+        })
+      ).statusCode,
+      409,
+    );
+    assert.equal(local.store.list('run', owner).length, 0);
+    assert.equal(api.store.list('usage').length, 0);
+  } finally {
+    await local.app.close();
+    await api.app.close();
+    await rm(dataDir, { recursive: true, force: true });
   }
 });

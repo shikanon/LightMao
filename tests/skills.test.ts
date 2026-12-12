@@ -1,3 +1,4 @@
+import { mockCompletion } from '../scripts/mock-model.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -84,6 +85,7 @@ test(
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (JSON.stringify(body.messages).includes('Use cloud guide')) return mockCompletion(body, res);
       requests.push(body);
       const phase = (body.messages as { role: string }[]).filter(
         (message) => message.role === 'tool',
@@ -423,7 +425,7 @@ test(
           const session = await good<{ id: string }>('/local/sessions', { projectId });
           const run = await good<Run>(`/local/sessions/${session.id}/runs`, {
             prompt: 'Use cloud guide',
-            mode: 'demo',
+            mode: 'ark',
             skillIds: [created.id],
           });
           for (let i = 0; i < 200; i++) {

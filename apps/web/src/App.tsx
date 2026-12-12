@@ -283,8 +283,12 @@ function WorkspaceApp() {
     setCloud(c);
     setLocal(l);
     const saved = sessionStorage.getItem(`lightmao.active.${c.user.id}`);
-    if (selection.current.owner !== c.user.id || !selection.current.id)
-      select(saved || l.sessions.find((s) => !s.archivedAt)?.id || '', c.user.id);
+    if (selection.current.owner !== c.user.id || !selection.current.id) {
+      const active = new Set(l.projects.filter((p) => p.status !== 'archived').map((p) => p.id));
+      const recent = l.sessions.find((s) => !s.archivedAt && active.has(s.projectId));
+      const previous = l.sessions.find((s) => s.id === saved);
+      select(previous && !active.has(previous.projectId) ? recent?.id || '' : saved || recent?.id || '', c.user.id);
+    }
     if (detail.value) acceptSession(c.user.id, detail.value);
     else if (
       detail.error &&

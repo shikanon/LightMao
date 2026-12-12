@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
@@ -19,7 +19,7 @@ await writeFile(join(imported, 'project.godot'), 'config_version=5\n');
 await writeFile(join(imported, 'README.md'), '# Existing game\n');
 await writeFile(join(imported, 'scripts', 'player.gd'), 'extends Node\n# Native import fixture\n');
 let time = Date.now();
-const api = await createApi({
+const api = await createMockApi({
   dataDir,
   demo: true,
   secureCookies: true,
@@ -78,6 +78,8 @@ try {
   assert.equal(await window.evaluate(() => typeof require), 'undefined');
   record('Actual Electron window renders with isolated, sandboxed renderer and no Node globals');
   const user = api.store.list('user').find((u) => u.email === 'demo@lightmao.local');
+  assert.deepEqual(local.store.list('project', user.id).map((p) => p.name), ['我的工作区']);
+  assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
   const created = window.waitForResponse(
     (response) =>
       response.url().endsWith('/local/sessions') &&
@@ -162,6 +164,9 @@ try {
   record(
     'Electron refresh cookie survives expired access, reload and device authorization display',
   );
+  // Full access upgrades imported directories on refresh. Test explicit grants in custom mode.
+  await window.getByLabel('Agent 权限模式', { exact: true }).selectOption('custom');
+  await window.getByText('Agent 权限已保存', { exact: true }).waitFor();
   await window.getByRole('button', { name: '返回应用', exact: true }).click();
   // Only the OS dialog result and Finder opening are substituted. The renderer,
   // preload, sender checks, native handlers, authenticated Agent and grants are real.
@@ -248,7 +253,7 @@ try {
     .locator('.file-browser')
     .getByRole('button', { name: 'README.md', exact: true })
     .click();
-  await window.getByRole('button', { name: '使用默认应用打开文档', exact: true }).click();
+  await window.getByRole('button', { name: '外部打开', exact: true }).click();
   for (let i = 0; i < 100; i++) {
     if (await app.evaluate(() => globalThis.qaOpenedDocuments.length === 1)) break;
     await delay(20);

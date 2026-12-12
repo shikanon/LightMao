@@ -42,7 +42,6 @@ import type {
   Run,
   RunEvent,
   Session,
-  Mode,
   WorkMode,
   RunActivity,
   AgentPlan,
@@ -158,8 +157,8 @@ export function Workbench({
     s = w.session,
     project = w.local.projects.find((p) => p.id === s?.projectId);
   const workflowSupported = w.local.runtime.workflowModes === true;
-  const [mode, setMode] = useState<Mode>(w.cloud.arkConfigured ? 'ark' : 'demo'),
-    [visualMinScore, setVisualMinScore] = useState(70),
+  const mode = 'ark';
+  const [visualMinScore, setVisualMinScore] = useState(70),
     [evidencePolicy, setEvidencePolicy] = useState<'artifact' | 'runtime' | 'playtest'>('runtime'),
     [busy, setBusy] = useState(false),
     [runEvents, setRunEvents] = useState<RunEvent[]>([]),
@@ -510,6 +509,10 @@ export function Workbench({
   }, [s?.id, s?.activeRunId, s?.messages.length, tab]);
   const sendPrompt = async (text: string, explicitMode?: WorkMode, clear = false) => {
     if (!text.trim() || !s || busy || s.activeRunId || unavailable || w.creatingSession) return;
+    if (!w.cloud.arkConfigured) {
+      w.notify('模型服务尚未配置，请联系管理员配置方舟模型后再发送。');
+      return;
+    }
     if (!input.canSend) {
       w.notify('请等待附件处理完成，或移除未完成的附件后发送。');
       return;
@@ -580,6 +583,7 @@ export function Workbench({
   const executePlan = async (plan: AgentPlan) => {
     if (planHandoff.current) return planHandoff.current;
     if (!s || s.activeRunId || unavailable) throw Error('当前会话暂不能开始计划，请重新核对状态。');
+    if (!w.cloud.arkConfigured) throw Error('模型服务尚未配置，暂时无法执行计划。');
     const sessionId = s.id;
     setBusy(true);
     const pending = (async () => {
@@ -895,7 +899,7 @@ export function Workbench({
                       </span>
                       <strong>LightMao</strong>
                       <span className="mode-label">
-                        {m.sample ? '示例会话' : m.mode === 'demo' ? '演示' : 'Agent'}
+                        {m.sample ? '示例会话' : m.mode === 'demo' ? '静态示例' : 'Agent'}
                       </span>
                       {m.runId &&
                         activities[m.runId]?.workMode &&
@@ -1002,7 +1006,7 @@ export function Workbench({
                   <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
-                <span className="mode-label">{mode === 'demo' ? '演示' : '执行中'}</span>
+                <span className="mode-label">执行中</span>
               </div>
               <div className="assistant-body">
                 <ExecutionTrace
@@ -1188,7 +1192,7 @@ export function Workbench({
                 onAssets={setAssetIds}
               />
               <SlashModePill composer={slash} />
-              <AgentModelSelect mode={mode} setMode={setMode} running={!!s.activeRunId} />
+              <AgentModelSelect running={!!s.activeRunId} />
               {s.activeRunId ? (
                 <button
                   className="send-button stop"

@@ -1,3 +1,4 @@
+/** Persisted provider identity. Only 'ark' is accepted for new executions. */
 export type Mode = 'demo' | 'ark';
 export type WorkMode = 'act' | 'plan' | 'goal';
 import type { GoalAcceptanceAnchor, GoalRuntimeState } from './long-horizon.ts';

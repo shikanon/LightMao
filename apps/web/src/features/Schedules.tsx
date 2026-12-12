@@ -180,8 +180,12 @@ export function Schedules() {
                       </small>
                       {s.lastError && <small className="execution-warning">{s.lastError}</small>}
                     </button>
-                    <span className="mode-label">{s.mode === 'demo' ? '演示' : '方舟'}</span>
-                    {s.authorization === 'required' ? (
+                    <span className="mode-label">
+                      {s.mode === 'demo' ? '旧版静态任务' : '方舟'}
+                    </span>
+                    {s.mode !== 'ark' ? (
+                      <span>已停用</span>
+                    ) : s.authorization === 'required' ? (
                       <button
                         className="button secondary small-button"
                         onClick={() => setReauthorize(s)}
@@ -207,7 +211,7 @@ export function Schedules() {
                       className="icon-button"
                       title="立即运行"
                       aria-label={`立即运行${s.name}`}
-                      disabled={s.authorization === 'required'}
+                      disabled={s.mode !== 'ark' || s.authorization === 'required'}
                       onClick={() => void start(s)}
                     >
                       <Play size={17} />
@@ -291,7 +295,7 @@ export function Schedules() {
                           ? '立即运行'
                           : '旧版记录'}
                     </td>
-                    <td>{r.mode === 'demo' ? '演示' : '方舟'}</td>
+                    <td>{r.mode === 'demo' ? '旧版静态任务' : '方舟'}</td>
                     <td>
                       {r.sessionId ? (
                         <button className="text-button" onClick={() => w.openSession(r.sessionId!)}>
@@ -377,10 +381,12 @@ export function Schedules() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (editor.mode === 'demo') return;
               setBusy(true);
               const values = Object.fromEntries(new FormData(e.currentTarget));
               const data = {
                 ...values,
+                mode: 'ark',
                 intervalMinutes: Number(values.intervalMinutes || 60),
                 time: values.time || '09:00',
                 enabled: editor.enabled ?? true,
@@ -415,35 +421,31 @@ export function Schedules() {
                 placeholder="描述每次运行时需要完成的工作…"
               />
             </label>
-            <div className="form-grid">
-              <label>
-                所属项目
-                <select
-                  aria-label="所属项目"
-                  name="projectId"
-                  defaultValue={editor.projectId || w.session?.projectId}
-                >
-                  {w.local.projects
-                    .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label>
-                模型模式
-                <select
-                  aria-label="模型模式"
-                  name="mode"
-                  defaultValue={editor.mode || (w.cloud.arkConfigured ? 'ark' : 'demo')}
-                >
-                  <option value="demo">演示模式</option>
-                  <option value="ark">方舟模型</option>
-                </select>
-              </label>
-            </div>
+            <label>
+              所属项目
+              <select
+                aria-label="所属项目"
+                name="projectId"
+                defaultValue={editor.projectId || w.session?.projectId}
+              >
+                {w.local.projects
+                  .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {editor.mode === 'demo' ? (
+              <p className="form-hint">
+                旧版静态任务已停用，仅保留记录。如需使用模型，请新建任务。
+              </p>
+            ) : (
+              !w.cloud.arkConfigured && (
+                <p className="form-hint">模型服务尚未配置，请联系管理员配置后再创建任务。</p>
+              )
+            )}
             <div className="form-grid">
               <label>
                 运行频率
@@ -510,7 +512,10 @@ export function Schedules() {
               <button className="button secondary" type="button" onClick={close}>
                 取消
               </button>
-              <button className="button primary" disabled={busy}>
+              <button
+                className="button primary"
+                disabled={busy || editor.mode === 'demo' || (!editor.id && !w.cloud.arkConfigured)}
+              >
                 {busy ? '保存中…' : '保存任务'}
               </button>
             </footer>

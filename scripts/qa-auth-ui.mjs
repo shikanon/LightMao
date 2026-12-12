@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { request as httpRequest, createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from './mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
 import desktop from '../apps/desktop/proxy.cjs';
@@ -19,7 +19,7 @@ const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-auth-ui-'));
 const artifacts = await qaArtifactDirectory('qa-auth-ui');
 await mkdir(artifacts, { recursive: true });
 let time = Date.now();
-const api = await createApi({
+const api = await createMockApi({
   dataDir,
   secureCookies: true,
   auth: { now: () => time, accessTtlMs: 1000 },
@@ -216,6 +216,7 @@ try {
   await page.getByRole('tab', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: '创建任务', exact: true }).click();
   const dialog = page.getByRole('dialog');
+  assert.equal(await dialog.getByLabel('模型模式').count(), 0);
   await dialog.getByLabel('任务名称', { exact: true }).fill('授权续期联调');
   await dialog.getByLabel('交给 Agent 的任务', { exact: true }).fill('检查项目目录并汇总结果。');
   await dialog.getByLabel('运行频率', { exact: true }).selectOption('interval');
@@ -293,6 +294,10 @@ try {
   await manager.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }).waitFor();
   await manager.getByRole('button', { name: '归档项目晨光山谷 · 编辑版', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '确认归档', exact: true }).click();
+  await manager.getByRole('button', { name: '恢复项目晨光山谷 · 编辑版', exact: true }).waitFor();
+  assert.equal(await manager.getByRole('button', { name: /^全部/ }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await manager.locator('.project-card').count(), 2);
+  await screenshot('all-projects');
   await manager.getByRole('button', { name: /^已归档/ }).click();
   await manager.getByRole('button', { name: '恢复项目晨光山谷 · 编辑版', exact: true }).click();
   await manager.getByRole('button', { name: /^进行中/ }).click();

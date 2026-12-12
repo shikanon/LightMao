@@ -224,10 +224,10 @@ export function Sidebar({ close, search, settings }: {
           className="project-manage-link"
           aria-label="管理项目"
           aria-current={w.page === 'projects' ? 'page' : undefined}
-          title="管理项目"
+          title="查看全部项目，包括已归档项目"
           onClick={() => navigate('projects')}
         >
-          项目管理
+          项目管理 · 全部
           <ChevronRight size={12} />
         </button>
         <button

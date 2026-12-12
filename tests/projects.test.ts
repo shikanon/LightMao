@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, readFile, lstat, rename, rm, realpath } from
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createApi } from '../apps/api/server.ts';
+import { createMockApi } from '../scripts/mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import type {
@@ -88,7 +88,7 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
   await writeFile(join(folder, 'scripts', 'player.gd'), 'extends Node\n');
   await writeFile(join(folder, 'README.md'), '# Existing game\n');
   const canonicalFolder = await realpath(folder);
-  const api = await createApi({ dataDir, demo: true, permissionMode: 'custom' });
+  const api = await createMockApi({ dataDir, demo: true, permissionMode: 'custom' });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const apiBase = `http://127.0.0.1:${(api.app.server.address() as { port: number }).port}`;
   let local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
@@ -265,7 +265,7 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
     const run = (
       await call(`/local/sessions/${session.id}/runs`, {
         prompt: 'Inspect imported game',
-        mode: 'demo',
+        mode: 'ark',
       })
     ).json<Run>();
     assert.equal((await settle(run.id)).status, 'completed');
@@ -285,13 +285,13 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
         intervalMinutes: 60,
         time: '09:00',
         timezone: 'UTC',
-        mode: 'demo',
+        mode: 'ark',
         enabled: true,
       })
     ).json<Schedule>();
     const attempts = await Promise.all(
       [1, 2, 3].map(() =>
-        call(`/local/sessions/${session.id}/runs`, { prompt: 'Inspect again', mode: 'demo' }),
+        call(`/local/sessions/${session.id}/runs`, { prompt: 'Inspect again', mode: 'ark' }),
       ),
     );
     assert.deepEqual(attempts.map((r) => r.statusCode).sort(), [200, 409, 409]);

@@ -908,7 +908,7 @@ try {
       `TASK_SYSTEM_LIVE：只用 read_file 读取 ${targetFile}，原样返回其中两个校验短语。不要写文件或运行引擎。`,
     );
   await modal.getByLabel('所属项目', { exact: true }).selectOption(project.id);
-  await modal.getByLabel('模型模式', { exact: true }).selectOption('ark');
+  assert.equal(await modal.getByLabel('模型模式', { exact: true }).count(), 0);
   await modal.getByLabel('运行频率', { exact: true }).selectOption('interval');
   await modal.getByLabel('间隔（分钟）', { exact: true }).fill('1440');
   await modal.getByRole('button', { name: '保存任务', exact: true }).click();
