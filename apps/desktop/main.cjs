@@ -21,7 +21,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { BackendSettings, backendURL, namespace, probeBackend } = require('./backend.cjs');
   const { installApplicationMenu } = require('./menu.cjs');
   const { createDesktopPet } = require('./desktop-pet.cjs');
-  const { activePalette, readAppearance, validateAppearance } = require('./appearance.cjs');
+  const { activeProfile, readAppearance, validateAppearance } = require('./appearance.cjs');
+  const { skinLogo } = require('./skin-logo.mjs');
   const windowColors = require('./window-colors.json');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
@@ -69,7 +70,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   delete desktopSettings.skin;
   delete desktopSettings.workspaceBackground;
   desktopSettings.appearance = appearance;
-  const uiSkin = () => activePalette(desktopSettings.appearance);
+  const uiSkin = () => activeProfile(desktopSettings.appearance).palette;
+  const uiLogo = () => skinLogo(activeProfile(desktopSettings.appearance));
   const captionStyle = () => ({ height: 30, ...windowColors[uiSkin()] });
   let keepRunning = desktopSettings.keepRunning !== false;
   const dataDir =
@@ -260,29 +262,25 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     keepRunning = value;
     updateMenu();
   }
-  function trayIcon() {
-    const size = 36,
-      pixels = Buffer.alloc(size * size * 4);
-    for (let y = 0; y < size; y++)
-      for (let x = 0; x < size; x++) {
-        const body = x >= 5 && x <= 30 && y >= 13 && y <= 30;
-        const ears =
-          y >= 5 && y < 15 && ((x >= 5 && x <= 6 + (y - 5)) || (x <= 30 && x >= 29 - (y - 5)));
-        const eye = y >= 20 && y <= 23 && ((x >= 11 && x <= 13) || (x >= 22 && x <= 24));
-        if ((body || ears) && !eye) {
-          const i = (y * size + x) * 4;
-          pixels[i] = process.platform === 'darwin' ? 0 : 115;
-          pixels[i + 1] = process.platform === 'darwin' ? 0 : 86;
-          pixels[i + 2] = process.platform === 'darwin' ? 0 : 175;
-          pixels[i + 3] = 255;
-        }
-      }
-    const icon = nativeImage.createFromBitmap(pixels, {
-      width: size,
-      height: size,
+  function appIcon() {
+    const logo = uiLogo();
+    if (process.platform === 'win32')
+      return join(__dirname, logo === 'lightmao-coral' ? 'icon-coral.ico' : 'icon.ico');
+    if (process.platform === 'darwin')
+      return join(
+        app.isPackaged ? process.resourcesPath : join(root, 'apps/web/src/assets'),
+        logo === 'lightmao-coral' ? 'lightmao-logo-coral.png' : 'lightmao-logo-45.png',
+      );
+    return join(root, 'dist/web/assets', `${logo}.png`);
+  }
+  function trayIcon(path) {
+    if (process.platform !== 'darwin') return path;
+    const logo = nativeImage.createFromPath(path);
+    const icon = logo.resize({ width: 18, quality: 'best' });
+    icon.addRepresentation({
       scaleFactor: 2,
+      buffer: logo.resize({ width: 36, quality: 'best' }).toPNG(),
     });
-    icon.setTemplateImage(process.platform === 'darwin');
     return icon;
   }
   function trusted(event) {
@@ -425,6 +423,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     app
       .whenReady()
       .then(async () => {
+        if (process.platform === 'darwin') app.dock.setIcon(appIcon());
         const setWorkspaceMenuEnabled = installApplicationMenu((action) => {
           if (!win || win.isDestroyed() || shuttingDown) return;
           openWindow();
@@ -456,9 +455,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           minWidth: Math.min(900, bounds.width),
           minHeight: Math.min(640, bounds.height),
           title: 'LightMao',
+          icon: appIcon(),
           ...(process.platform === 'win32'
             ? {
-                icon: join(__dirname, 'icon.ico'),
                 show: false,
                 titleBarStyle: 'hidden',
                 titleBarOverlay: captionStyle(),
@@ -558,9 +557,16 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         ipcMain.handle('lightmao:set-appearance', (event, value) => {
           trusted(event);
           const appearance = validateAppearance(value);
+          const previousLogo = uiLogo();
           saveDesktopSettings({ appearance });
           win.setBackgroundColor(windowColors[uiSkin()].color);
           if (process.platform === 'win32') win.setTitleBarOverlay(captionStyle());
+          if (uiLogo() !== previousLogo) {
+            const icon = appIcon();
+            if (process.platform === 'darwin') app.dock.setIcon(icon);
+            else win.setIcon(icon);
+            tray?.setImage(trayIcon(icon));
+          }
           desktopPet?.applySkin();
           return appearance;
         });
@@ -607,7 +613,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         });
         win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false));
         try {
-          tray = new Tray(trayIcon());
+          tray = new Tray(trayIcon(appIcon()));
           tray.on('double-click', openWindow);
           updateMenu();
         } catch {

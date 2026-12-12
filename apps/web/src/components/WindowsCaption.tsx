@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { LogoMark } from './UI';
 
 const menus = ['文件', '编辑', '视图', '窗口'];
-const icon = new URL('../../../desktop/icon.ico', import.meta.url).href;
 const CaptionSlot = createContext<HTMLDivElement | null>(null);
 
 export function WorkspaceToolbar({ children }: { children: ReactNode }) {
@@ -49,7 +49,7 @@ export function WindowsCaption({
   return (
     <CaptionSlot.Provider value={slot}>
     <div className="windows-caption">
-      <img src={icon} alt="" draggable={false} />
+      <LogoMark size={16} />
       <div ref={bar} role="menubar" aria-label="应用菜单">
         {menus.map((label, index) => (
           <button

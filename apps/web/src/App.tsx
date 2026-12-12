@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { PanelLeft, PanelLeftClose, ArrowRight, X, Cat, Settings2, Search } from 'lucide-react';
+import { PanelLeft, PanelLeftClose, ArrowRight, X, Settings2, Search } from 'lucide-react';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -17,7 +17,7 @@ import {
   ApiError,
 } from './api';
 import { Workspace, type Page } from './context';
-import { Logo, Toast, Spinner } from './components/UI';
+import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
@@ -530,7 +530,7 @@ function WorkspaceApp() {
                 {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
               </button>
               <span className="titlebar-brand">
-                <Cat size={14} />
+                <LogoMark size={18} />
                 LightMao
               </span>
               {searchInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
