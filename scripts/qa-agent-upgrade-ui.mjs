@@ -82,6 +82,7 @@ try {
   assert.ok((await page.locator('body').innerText()).length > 100);
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   record('page identity, meaningful content and no framework overlay');
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const permissions = page.getByLabel('Agent 权限模式', { exact: true });
   assert.equal(await permissions.inputValue(), 'full');
@@ -89,6 +90,7 @@ try {
   await page.getByText('Agent 权限已保存', { exact: true }).waitFor();
   await page.reload();
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
+  await page.getByRole('button', { name: /账户菜单$/ }).click();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   assert.equal(await permissions.inputValue(), 'custom');
   await permissions.selectOption('full');

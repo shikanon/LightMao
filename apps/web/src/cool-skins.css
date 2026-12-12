@@ -62,17 +62,8 @@
     border-color: var(--line);
   }
 
-  &
-    :is(
-      .skin-settings .page-heading p,
-      .page-scroll:has(.skin-settings) .desktop-settings-nav button
-    ) {
+  & .skin-settings .page-heading p {
     color: var(--muted);
-  }
-
-  & .page-scroll:has(.skin-settings) .desktop-settings-nav button[aria-current] {
-    color: var(--accent);
-    border-color: var(--accent);
   }
 
   &
@@ -127,7 +118,7 @@
       .sidebar .nav-item.active,
       .sidebar .session-row.selected,
       .sidebar .avatar,
-      .sidebar .sidebar-settings.active
+      .sidebar .account.active
     ) {
     background: var(--cool-selected);
     color: var(--accent);
@@ -224,7 +215,6 @@
       .workspace-more-button,
       .breadcrumb :is(span, svg),
       .preview-empty p,
-      .welcome > p,
       .composer-caption,
       .execution-trace,
       .execution-toggle small,
@@ -284,9 +274,6 @@
     color: var(--accent);
   }
 
-  & .suggestions > button > svg:last-child {
-    color: var(--muted);
-  }
 
   & :is(.composer textarea, .model-select select) {
     color: var(--text);
@@ -304,7 +291,7 @@
     border-color: var(--accent);
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     border-color: var(--line);
     background: var(--cool-paper);
     color: var(--muted);

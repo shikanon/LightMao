@@ -1,18 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import {
-  History,
-  Plus,
-  MessageSquare,
-  MoreHorizontal,
-  Pin,
-  GitBranch,
-  Archive,
-  Search,
-} from 'lucide-react';
+import { History, Plus, MoreHorizontal, Pin, GitBranch, Archive, Search } from 'lucide-react';
 import type { SessionPage, SessionSummary } from '../../../../packages/shared/types';
 import { useWorkspace } from '../context';
 import { api } from '../api';
-import { PageHeading, SearchBox, Empty, Spinner, Status, formatTime } from '../components/UI';
+import { SearchBox, Empty, Spinner, Status, formatTime } from '../components/UI';
 import { ManageSessionDialog } from './SessionActions';
 
 const statusLabels: Record<string, string> = {
@@ -106,20 +97,18 @@ export function Sessions() {
   return (
     <div className="page-scroll">
       <div className="page-content session-history-page">
-        <PageHeading
-          title="会话历史"
-          description="按项目查找对话，继续、分叉或归档之前的工作。"
-          action={
-            <button
-              className="button primary"
-              disabled={w.creatingSession}
-              onClick={() => void w.newSession()}
-            >
-              <Plus size={16} />
-              新建会话
-            </button>
-          }
-        />
+        <header className="page-heading">
+          <h1>历史会话</h1>
+          {!loading && !error && <span className="history-count">{total} 个会话</span>}
+          <button
+            className="button primary history-new"
+            disabled={w.creatingSession}
+            onClick={() => void w.newSession()}
+          >
+            <Plus size={16} />
+            新建会话
+          </button>
+        </header>
         <div className="collection-toolbar session-history-toolbar">
           <div className="tabs">
             {(
@@ -131,17 +120,14 @@ export function Sessions() {
               <button
                 key={value}
                 className={state === value ? 'selected' : ''}
+                aria-pressed={state === value}
                 onClick={() => setState(value)}
               >
                 {label}
               </button>
             ))}
           </div>
-          <SearchBox value={query} onChange={setQuery} placeholder="搜索会话名称或消息…" />
-        </div>
-        <div className="session-history-filters">
-          <label>
-            项目
+          <div className="session-history-filters">
             <select
               aria-label="筛选会话项目"
               value={projectId}
@@ -155,8 +141,8 @@ export function Sessions() {
                 </option>
               ))}
             </select>
-          </label>
-          <span>{loading ? '正在查找…' : `${total} 个会话`}</span>
+            <SearchBox value={query} onChange={setQuery} placeholder="搜索会话名称或消息…" />
+          </div>
         </div>
         {error && (
           <div className="session-history-error" role="alert">
@@ -169,7 +155,7 @@ export function Sessions() {
         {loading ? (
           <div className="session-history-loading">
             <Spinner />
-            读取会话记录…
+            加载中…
           </div>
         ) : !items.length && !error ? (
           <Empty
@@ -182,18 +168,7 @@ export function Sessions() {
                 <History size={26} />
               )
             }
-            title={
-              query
-                ? '没有匹配的会话'
-                : state === 'archived'
-                  ? '还没有归档会话'
-                  : '从一段新对话开始'
-            }
-            description={
-              query
-                ? '试试其他词，或切换项目和归档筛选。'
-                : '会话与执行记录会保存在本机，可随时回来继续。'
-            }
+            title={query ? '未找到会话' : state === 'archived' ? '暂无归档' : '暂无会话'}
           />
         ) : (
           <div className="session-history-list">
@@ -206,28 +181,26 @@ export function Sessions() {
                     onClick={() => w.openSession(item.id)}
                     aria-label={`打开会话${item.title}`}
                   >
-                    <span className="session-history-icon">
-                      <MessageSquare size={21} />
-                    </span>
                     <span className="session-history-body">
                       <strong>
                         {item.pinned && <Pin size={13} />}
                         <span>{item.title}</span>
                       </strong>
-                      <span className="session-history-preview">
-                        {item.preview.replace(/^[#*>\s]+/, '') || '尚无消息'}
-                      </span>
                       <span className="session-history-meta">
                         <span>{project?.name || '项目记录'}</span>
-                        <span>{item.messageCount} 条消息</span>
                         {item.parentId && (
                           <span>
                             <GitBranch size={11} />
-                            会话分支
+                            分支
                           </span>
                         )}
                         <time>{formatTime(item.updatedAt)}</time>
                       </span>
+                      {item.preview && (
+                        <span className="session-history-preview">
+                          {item.preview.replace(/^[#*>\s]+/, '')}
+                        </span>
+                      )}
                     </span>
                   </button>
                   <div className="session-history-controls">
@@ -266,9 +239,6 @@ export function Sessions() {
             </button>
           </div>
         )}
-        <p className="collection-footnote">
-          归档不会删除项目文件或执行详情。分叉对话历史独立，项目文件保持共享。
-        </p>
         {managed && <ManageSessionDialog session={managed} onClose={close} onChanged={reload} />}
       </div>
     </div>

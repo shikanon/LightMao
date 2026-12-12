@@ -395,7 +395,7 @@ export function McpPlugins({ teamId }: { teamId?: ExpertTeamId }) {
       <Empty
         icon={<FolderOpen size={24} />}
         title="先准备一个项目"
-        description="添加和探测连接时需要一个可用项目。创建项目或恢复项目授权后即可继续。"
+        description="请新建或恢复项目"
         action={
           <button className="button secondary" onClick={() => w.setPage('projects')}>
             前往项目管理
@@ -562,9 +562,6 @@ function McpProjectConnections({
           添加 MCP 连接
         </button>
       </div>
-      <p className="mcp-context-hint">
-        列表包含全局、专家团和所选项目的连接。添加或探测连接时使用所选项目。
-      </p>
       {loading ? (
         <div className="mcp-loading" role="status">
           <Spinner />
@@ -585,7 +582,7 @@ function McpProjectConnections({
         <Empty
           icon={<Plug size={25} />}
           title={scopeFilter === 'all' ? '还没有 MCP 连接' : '这个范围还没有 MCP 连接'}
-          description="可添加本地插件文件或远程服务。先探测工具，再选择允许 Agent 使用的工具。"
+          description="添加后探测并授权"
           action={
             scopeFilter === 'all' ? undefined : (
               <button className="button secondary" onClick={() => onScopeFilter('all')}>
@@ -621,11 +618,6 @@ function McpProjectConnections({
           })}
         </div>
       )}
-      <p className="tools-footnote">
-        <ShieldCheck size={16} aria-hidden="true" />
-        安装范围决定主 Agent
-        在哪里发现连接；工具授权决定它可以调用什么。调用时仍需符合当前项目权限。
-      </p>
       {configured && !editor && !review && !remove && (
         <Modal
           title={`配置 · ${configured.name}`}

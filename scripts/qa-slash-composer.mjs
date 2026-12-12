@@ -84,7 +84,12 @@ try {
   ).json();
   token = login.token;
   owner = login.user.id;
-  const project = (await call('/local/bootstrap')).projects[0];
+  // Automatic game mode requires a project with a matching expert team.
+  const project = (await call('/local/bootstrap')).projects.find((item) => item.engine === 'Godot');
+  local.store.put('project', owner, {
+    ...local.store.get('project', project.id, owner),
+    expertTeamId: 'game-godot',
+  });
   a = await call('/local/sessions', { projectId: project.id, title: 'Slash会话A' });
   b = await call('/local/sessions', { projectId: project.id, title: 'Slash会话B' });
   for (const session of [a, b])

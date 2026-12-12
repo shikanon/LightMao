@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Lightbulb, Plug, Puzzle, Search, SlidersHorizontal } from 'lucide-react';
+import { Lightbulb, Plug, Puzzle, Search } from 'lucide-react';
 import { api, patch } from '../api';
 import { ToolTabs } from '../components/ToolTabs';
 import { Empty, SearchBox, Spinner, Status } from '../components/UI';
@@ -124,12 +124,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
 
   return (
     <div className="project-capabilities">
-      <div className="project-capability-note">
-        <SlidersHorizontal size={17} aria-hidden="true" />
-        <p>
-          默认跟随工具中心的全局设置。项目停用只影响这里，下一次运行生效；专家团能力仍需选用专家团，工具仍需授权。
-        </p>
-      </div>
+      <p className="project-capability-note">仅影响本项目，下次运行生效</p>
       <ToolTabs
         label="项目能力类型"
         items={categories}
@@ -194,7 +189,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
                         }}
                       >
                         {busy && <Spinner />}
-                        {action}
+                        {paused ? '跟随全局' : '停用'}
                       </button>
                     )}
                   </div>

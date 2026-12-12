@@ -4,17 +4,18 @@ import {
   Monitor,
   Box,
   Folder,
-  ExternalLink,
+  ArrowLeft,
+  Palette,
+  PawPrint,
+  SlidersHorizontal,
   Copy,
-  LogOut,
   ArrowUpRight,
-  Info,
 } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { copyText } from '../clipboard';
 import { PageHeading, Status, Toggle } from '../components/UI';
 import { AccountSecurity } from './AccountSecurity';
-import { AccountSettings } from './AccountSettings';
+import { AccountSettings, accountSections } from './AccountSettings';
 import {
   desktopRuntimeStatus,
   setDesktopBackground,
@@ -35,20 +36,16 @@ function AgentPermissions() {
   const permissions = w.cloud.permissions;
   const supported = !!w.cloud.features?.permissionDefaults && !!permissions;
   return (
-    <section className="settings-section">
-      <h2>Agent 权限</h2>
+    <section className="settings-section" aria-label="工具权限">
       <div className="setting-row">
-        <ShieldCheck size={22} />
+        <ShieldCheck size={18} />
         <div>
-          <strong>启动时使用的工具权限</strong>
-          <p>
-            {supported
-              ? permissions.mode === 'full'
-                ? '全部已注册内置插件默认启用，直接开始开发与测试。'
-                : '按插件保存你的选择，重新启动后继续生效。'
-              : '当前后端暂不支持统一权限设置。'}
-          </p>
+          <strong>工具权限</strong>
+          {!supported && <p>当前服务暂不支持</p>}
         </div>
+        <button className="text-button" onClick={() => w.setPage('plugins')}>
+          管理插件 <ArrowUpRight size={14} />
+        </button>
         <select
           className="input"
           aria-label="Agent 权限模式"
@@ -71,17 +68,10 @@ function AgentPermissions() {
               .finally(() => setBusy(false));
           }}
         >
-          <option value="full">全部权限（默认）</option>
+          <option value="full">全部权限</option>
           <option value="custom">按插件配置</option>
         </select>
       </div>
-      <div className="setting-note">
-        <Info size={16} />
-        <p>在插件页关闭任一内置插件后，自动切换为按插件配置。组织下架的插件始终停用。</p>
-      </div>
-      <button className="text-button" onClick={() => w.setPage('plugins')}>
-        前往插件管理 <ArrowUpRight size={15} />
-      </button>
     </section>
   );
 }
@@ -112,21 +102,19 @@ function DesktopBackground() {
     };
   }, []);
   return (
-    <section className="settings-section">
-      <h2>桌面后台运行</h2>
+    <section className="settings-section" aria-label="后台运行">
       <div className="setting-row">
-        <Monitor size={22} />
+        <Monitor size={18} />
         <div>
           <strong>关闭窗口后继续运行</strong>
-          <p>
-            {error ||
-              (runtime
-                ? runtime.trayAvailable
-                  ? '收起到系统托盘，定时任务继续由本地 Agent 执行。'
-                  : '系统托盘不可用，关闭窗口将退出。'
-                : '正在读取桌面状态…')}
-          </p>
+          {error && <p role="alert">{error}</p>}
+          {runtime && !runtime.trayAvailable && <p>托盘不可用，关窗将退出</p>}
         </div>
+        {runtime && (
+          <Status tone={runtime.agentOnline ? 'green' : 'orange'}>
+            {runtime.agentOnline ? '本地服务在线' : '本地服务离线'}
+          </Status>
+        )}
         <Toggle
           label="关闭窗口后继续运行"
           checked={!!runtime?.keepRunning}
@@ -142,177 +130,159 @@ function DesktopBackground() {
           }}
         />
       </div>
-      {runtime && (
-        <div className="setting-row">
-          <ClockState online={runtime.agentOnline} />
-          <div>
-            <strong>{runtime.agentOnline ? '本地任务服务在线' : '本地任务服务离线'}</strong>
-            <p>
-              {runtime.ownsAgent
-                ? '随桌面应用启动，明确退出时停止。'
-                : '由独立进程运行，退出桌面应用不会停止该进程。'}
-            </p>
-          </div>
-        </div>
-      )}
-      <div className="setting-note">
-        <Info size={16} />
-        <p>
-          系统休眠时不执行任务，唤醒后合并补跑一次。通过托盘菜单或快捷键明确退出后，需要重新启动应用才能恢复；当前不自动设置开机启动。
-        </p>
-      </div>
     </section>
   );
 }
-function ClockState({ online }: { online: boolean }) {
-  return <Status tone={online ? 'green' : 'orange'}>{online ? '在线' : '离线'}</Status>;
-}
-export function Settings() {
-  const w = useWorkspace();
-  const [section, setSection] = useState<'general' | 'pet' | 'skin'>('general');
-  const petAvailable = hasDesktopPet();
-  const skinAvailable = hasDesktopSkin();
-  const navigation = (petAvailable || skinAvailable) && (
-    <nav className="desktop-settings-nav" aria-label="设置分类">
-      <button
-        type="button"
-        aria-current={section === 'general' ? 'page' : undefined}
-        onClick={() => setSection('general')}
-      >
-        常规
-      </button>
-      {petAvailable && (
-        <button
-          type="button"
-          aria-current={section === 'pet' ? 'page' : undefined}
-          onClick={() => setSection('pet')}
-        >
-          桌面宠物
+const settingsSections = [
+  { id: 'general', label: '常规', icon: SlidersHorizontal },
+  ...accountSections,
+  { id: 'pet', label: '桌面宠物', icon: PawPrint, available: hasDesktopPet },
+  { id: 'skin', label: '界面皮肤', icon: Palette, available: hasDesktopSkin },
+] as const;
+export type SettingsSection = (typeof settingsSections)[number]['id'];
+
+export function SettingsNavigation({
+  section,
+  onSelect,
+  onBack,
+}: {
+  section: SettingsSection;
+  onSelect: (section: SettingsSection) => void;
+  onBack: () => void;
+}) {
+  return (
+    <>
+      <div className="settings-return">
+        <button type="button" className="nav-item" onClick={onBack}>
+          <ArrowLeft size={17} aria-hidden="true" />
+          返回应用
         </button>
-      )}
-      {skinAvailable && (
-        <button
-          type="button"
-          aria-current={section === 'skin' ? 'page' : undefined}
-          onClick={() => setSection('skin')}
-        >
-          界面皮肤
-        </button>
-      )}
-    </nav>
+      </div>
+      <nav aria-label="设置分类">
+        {settingsSections.map((item) => {
+          if ('available' in item && !item.available()) return null;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className={active ? 'nav-item active' : 'nav-item'}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => onSelect(item.id)}
+            >
+              <item.icon size={17} strokeWidth={1.75} aria-hidden="true" />
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+    </>
   );
-  if ((section === 'pet' && petAvailable) || (section === 'skin' && skinAvailable))
+}
+
+export function Settings({
+  section,
+  withSidebar,
+}: {
+  section: SettingsSection;
+  withSidebar: boolean;
+}) {
+  const w = useWorkspace();
+  if (section !== 'general') {
+    const accountPage = accountSections.find((item) => item.id === section);
     return (
       <div className="page-scroll">
         <div className="page-content settings-page">
-          {navigation}
-          {section === 'pet' ? <DesktopPetSettings /> : <DesktopSkinSettings />}
+          {accountPage && <AccountSettings key={w.cloud.user.id} page={accountPage} />}
+          {section === 'pet' && <DesktopPetSettings />}
+          {section === 'skin' && <DesktopSkinSettings />}
         </div>
       </div>
     );
+  }
   return (
     <div className="page-scroll">
-      <div className="page-content settings-page">
-        {navigation}
-        <PageHeading
-          title="你的工作台，你的方式。"
-          description="查看套餐、用量、账号安全与本地运行环境。"
-        />
-        <AccountSettings key={w.cloud.user.id} />
-        <section className="settings-section">
-          <h2>账号与工作空间</h2>
-          <div className="setting-row">
-            <div className="avatar large">{w.cloud.user.name.slice(0, 1)}</div>
-            <div>
-              <strong>{w.cloud.user.name}</strong>
-              <p>{w.cloud.user.email}</p>
-            </div>
-            <span className="mode-label">{w.cloud.user.role === 'admin' ? '管理员' : '成员'}</span>
-            <button className="button secondary" onClick={w.logout}>
-              <LogOut size={15} />
-              退出
-            </button>
+      <div className="page-content settings-page general-settings">
+        {withSidebar ? (
+          <div className="page-heading">
+            <h1>常规</h1>
           </div>
-        </section>
+        ) : (
+          <>
+            <PageHeading
+              title="你的工作台，你的方式。"
+              description="查看套餐、用量、账号安全与本地运行环境。"
+            />
+            <AccountSettings key={w.cloud.user.id} />
+          </>
+        )}
         <AccountSecurity />
         <AgentPermissions />
-        {hasBackendSettings() && <BackendConnection />}
         {hasDesktopBackground() && <DesktopBackground />}
-        <section className="settings-section">
-          <h2>模型连接</h2>
-          <div className="setting-row">
-            <div className="setting-icon">
-              <Box size={23} />
-            </div>
-            <div>
-              <strong>{w.cloud.model.label}</strong>
-              <p>通过用户鉴权后的后端网关调用方舟</p>
-            </div>
-            <Status tone={w.cloud.arkConfigured ? 'green' : 'neutral'}>
-              {w.cloud.arkConfigured ? '已配置' : '待配置'}
-            </Status>
-          </div>
-          <div className="setting-note">
-            <Info size={16} />
-            <p>
-              真实模型需在后端设置 <code>ARK_API_KEY</code>
-              。演示模式可直接体验工具、会话与扩展功能。
-            </p>
-          </div>
-          {w.cloud.user.role === 'admin' && (
-            <button className="text-button" onClick={() => w.setPage('admin')}>
-              前往管理后台配置模型 <ArrowUpRight size={15} />
-            </button>
-          )}
-        </section>
-        <section className="settings-section">
-          <h2>本地运行环境</h2>
-          <div className="setting-row">
-            <Monitor size={22} />
-            <div>
-              <strong>{w.local.runtime.framework}</strong>
-              <p>独立本地服务 · 会话保存在 SQLite</p>
-            </div>
-            <Status tone="green">在线</Status>
-          </div>
-          <div className="setting-row">
-            <ShieldCheck size={22} />
-            <div>
-              <strong>{w.local.runtime.sandbox}</strong>
-              <p>文件工具使用独立进程。目录授权、网络范围和插件工具分别校验。</p>
-            </div>
-            <Status tone={w.local.runtime.isolation?.available ? 'green' : 'orange'}>
-              {w.local.runtime.isolation?.available ? '隔离自检通过' : '隔离不可用'}
-            </Status>
-          </div>
-          <div className="setting-note">
-            <Info size={16} />
-            <p>
-              {w.local.runtime.isolation?.error ||
-                '本地 MCP 在系统隔离进程内运行，默认只读且不联网。远程 MCP 的执行行为由服务方负责。'}
-            </p>
-          </div>
-        </section>
-        <section className="settings-section">
-          <h2>项目目录</h2>
-          {w.local.projects.map((p) => (
-            <div className="setting-row project-path" key={p.id}>
-              <Folder size={19} />
+        <details className="settings-disclosure">
+          <summary>高级设置</summary>
+          {hasBackendSettings() && <BackendConnection />}
+          <section className="settings-section">
+            <h2>模型连接</h2>
+            <div className="setting-row">
+              <Box size={18} />
               <div>
-                <strong>{p.name}</strong>
-                <code>{p.root}</code>
+                <strong>{w.cloud.model.label}</strong>
               </div>
-              <button
-                className="icon-button"
-                aria-label={`复制${p.name}路径`}
-                onClick={() => void w.perform(() => copyText(p.root), '项目路径已复制')}
-              >
-                <Copy size={16} />
-              </button>
+              <Status tone={w.cloud.arkConfigured ? 'green' : 'neutral'}>
+                {w.cloud.arkConfigured ? '已配置' : '待配置'}
+              </Status>
             </div>
-          ))}
-        </section>
-        <div className="settings-footer">LightMao 0.1.0 · 本地原型</div>
+            {w.cloud.user.role === 'admin' && (
+              <button className="text-button" onClick={() => w.setPage('admin')}>
+                配置模型 <ArrowUpRight size={15} />
+              </button>
+            )}
+          </section>
+          <section className="settings-section">
+            <h2>本地运行环境</h2>
+            <div className="setting-row">
+              <Monitor size={22} />
+              <div>
+                <strong>{w.local.runtime.framework}</strong>
+              </div>
+              <Status tone={w.local.runtime.online ? 'green' : 'orange'}>
+                {w.local.runtime.online ? '在线' : '离线'}
+              </Status>
+            </div>
+            <div className="setting-row">
+              <ShieldCheck size={22} />
+              <div>
+                <strong>{w.local.runtime.sandbox}</strong>
+                {w.local.runtime.isolation?.error && <p>{w.local.runtime.isolation.error}</p>}
+              </div>
+              <Status tone={w.local.runtime.isolation?.available ? 'green' : 'orange'}>
+                {w.local.runtime.isolation?.available ? '隔离自检通过' : '隔离不可用'}
+              </Status>
+            </div>
+          </section>
+        </details>
+        {w.local.projects.length > 0 && (
+          <details className="settings-disclosure">
+            <summary>项目目录</summary>
+            {w.local.projects.map((p) => (
+              <div className="setting-row project-path" key={p.id}>
+                <Folder size={19} />
+                <div>
+                  <strong>{p.name}</strong>
+                  <code>{p.root}</code>
+                </div>
+                <button
+                  className="icon-button"
+                  aria-label={`复制${p.name}路径`}
+                  onClick={() => void w.perform(() => copyText(p.root), '项目路径已复制')}
+                >
+                  <Copy size={16} />
+                </button>
+              </div>
+            ))}
+          </details>
+        )}
       </div>
     </div>
   );

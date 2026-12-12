@@ -42,10 +42,14 @@ export function BackendConnection({
   const form = (
     <section className="backend-connection settings-section">
       {setup && <Logo />}
-      <h2>{setup ? '连接你的工作空间' : '后端连接'}</h2>
-      <p className="backend-description">
-        登录、资料和模型由后端服务提供，本地 Agent 在此设备执行工具。
-      </p>
+      {setup && (
+        <>
+          <h2>连接你的工作空间</h2>
+          <p className="backend-description">
+            登录、资料和模型由后端服务提供，本地 Agent 在此设备执行工具。
+          </p>
+        </>
+      )}
       {!config && !error ? (
         <Spinner />
       ) : (
@@ -86,11 +90,15 @@ export function BackendConnection({
           </label>
           {config?.readOnly ? (
             <p className="form-hint">
-              此连接由启动配置或独立本地服务管理，修改启动配置后重新打开应用。
+              {setup
+                ? '此连接由启动配置或独立本地服务管理，修改启动配置后重新打开应用。'
+                : '由启动配置管理'}
             </p>
           ) : (
             <p className="form-hint">
-              远程服务使用 HTTPS；本机开发可填 HTTP 回环地址。不同后端的账号、项目和会话分开保存。
+              {setup
+                ? '远程服务使用 HTTPS；本机开发可填 HTTP 回环地址。不同后端的账号、项目和会话分开保存。'
+                : '切换服务会切换工作空间'}
             </p>
           )}
           <div className="backend-actions">
@@ -139,7 +147,7 @@ export function BackendConnection({
             </p>
           )}
           {restarting && <p role="status">连接已保存，正在重新打开工作台…</p>}
-          {!config?.readOnly && (
+          {setup && !config?.readOnly && (
             <p className="form-hint">
               保存后应用会重新打开。当前后端的数据和任务记录保留；活动任务结束后才能切换。
             </p>

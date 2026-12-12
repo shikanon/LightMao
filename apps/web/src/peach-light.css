@@ -67,7 +67,6 @@
       .sidebar .nav-item.active,
       .project-name,
       .session-item,
-      .add-session,
       .project-manage-link
     ) {
     color: var(--text);
@@ -76,7 +75,7 @@
   &
     :is(
       .sidebar .nav-item.active,
-      .sidebar .sidebar-settings.active,
+      .sidebar .account.active,
       .session-row.selected,
       .avatar,
       .mode-label
@@ -88,7 +87,7 @@
   &
     :is(
       .sidebar .nav-item,
-      .sidebar .account,
+      .sidebar button.account,
       .session-row,
       .icon-button,
       .titlebar-icon-btn,
@@ -122,7 +121,7 @@
       .sidebar-filter input,
       .sidebar-account-text small,
       .projects-caption,
-      .breadcrumb > span,
+      .breadcrumb-project,
       .breadcrumb > svg,
       .composer-caption,
       .preview-empty p,
@@ -141,14 +140,6 @@
       .preview-empty h3
     ) {
     color: var(--text);
-  }
-
-  & :is(.desktop-settings-nav button[aria-current], .desktop-settings-nav button:hover) {
-    color: var(--accent);
-  }
-
-  & .desktop-settings-nav button[aria-current] {
-    border-color: var(--accent);
   }
 
   & :is(.workbench, .conversation) {
@@ -230,8 +221,6 @@
 
   &
     :is(
-      .welcome > p,
-      .suggestions > button > svg:last-child,
       .document-link small,
       .numbered-ideas p
     ) {
@@ -301,7 +290,7 @@
     box-shadow: 0 0 0 3px #95483e19;
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     background-color: var(--skin-surface);
     color: var(--muted);
     border-color: var(--line);

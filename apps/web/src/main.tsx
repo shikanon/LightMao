@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { WindowsCaption } from './components/WindowsCaption';
 import { desktopAppearance, hasDesktopSkin } from './desktop';
 import { applyAppearance } from './appearance';
 import './styles.css';
@@ -13,7 +14,11 @@ import './skin-artwork.css';
 function render() {
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <App />
+      {window.lightmaoDesktop?.showWindowMenu ? (
+        <WindowsCaption showMenu={window.lightmaoDesktop.showWindowMenu}>
+          <App />
+        </WindowsCaption>
+      ) : <App />}
     </React.StrictMode>,
   );
 }

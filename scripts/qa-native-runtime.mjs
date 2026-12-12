@@ -83,7 +83,8 @@ try {
   });
   const probe = await request(`/local/mcp-plugins/${plugin.id}/probe`, {});
   assert.equal(probe.tools[0].name, 'game_asset_inventory');
-  await window.getByRole('button', { name: '设置', exact: true }).click();
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
+  await window.getByText('高级设置', { exact: true }).click();
   await window.getByText('隔离自检通过', { exact: true }).waitFor();
   await window.getByText('隔离自检通过', { exact: true }).scrollIntoViewIfNeeded();
   await window.screenshot({

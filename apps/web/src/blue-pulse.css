@@ -13,6 +13,8 @@
 
   &
     :is(
+      .windows-caption,
+      .project-context-menu,
       .titlebar,
       .mobile-toolbar,
       .sidebar-holder,
@@ -53,17 +55,8 @@
     color: var(--text);
   }
 
-  &
-    :is(
-      .skin-settings .page-heading p,
-      .page-scroll:has(.skin-settings) .desktop-settings-nav button
-    ) {
+  & .skin-settings .page-heading p {
     color: var(--muted);
-  }
-
-  & .page-scroll:has(.skin-settings) .desktop-settings-nav button[aria-current] {
-    color: var(--accent);
-    border-color: var(--accent);
   }
 
   &
@@ -125,7 +118,7 @@
     background-color: #11283e;
   }
 
-  & .sidebar .sidebar-settings.active {
+  & .sidebar .account.active {
     color: var(--accent);
     background: #142d45;
     box-shadow: inset 0 0 0 1px #285273;
@@ -231,7 +224,7 @@
 
   &
     :is(
-      .breadcrumb > span,
+      .breadcrumb-project,
       .breadcrumb > svg,
       .preview-tabs > button:not(.icon-button),
       .workspace-more-button
@@ -347,9 +340,7 @@
 
   &
     :is(
-      .welcome > p,
       .composer-caption,
-      .suggestions > button > svg:last-child,
       .document-link small,
       .numbered-ideas p,
       .preview-empty p
@@ -407,7 +398,7 @@
     color: var(--text);
   }
 
-  & :is(.model-select, .workspace-chip) {
+  & .model-select {
     color: var(--muted);
     background: #0c192a;
     border-color: var(--pulse-edge);

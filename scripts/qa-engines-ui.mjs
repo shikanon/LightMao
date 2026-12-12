@@ -60,7 +60,7 @@ async function navigate() {
   await page.getByRole('button', { name: '工具', exact: true }).click();
   await page.getByRole('tab', { name: '运行与验证', exact: true }).click();
   await page.getByRole('tab', { name: 'Godot 诊断', exact: true }).click();
-  await page.getByRole('heading', { name: '让代码，在引擎里跑起来。' }).waitFor();
+  await page.getByRole('heading', { name: '引擎配置' }).waitFor();
 }
 async function choose() {
   await page
