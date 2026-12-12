@@ -6,9 +6,9 @@
   gap: 6px;
 }
 .trace-review-check {
-  border: 1px solid var(--line, #e9e7ef);
+  border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--panel, #fff);
+  background: var(--page-surface);
   padding: 10px 12px;
 }
 .trace-review-check > summary {
@@ -33,7 +33,7 @@
 .trace-review-check summary span {
   font-size: 11px;
   white-space: nowrap;
-  color: #777582;
+  color: var(--muted);
 }
 .trace-review-check.attention summary span {
   color: #b4482d;
@@ -45,7 +45,7 @@
   color: #3f8270;
 }
 .trace-review-finding {
-  border-top: 1px solid #eeeaf4;
+  border-top: 1px solid var(--line);
   padding-top: 8px;
   margin-top: 8px;
   font-size: 12px;
@@ -55,7 +55,7 @@
 }
 .trace-review-finding small {
   display: block;
-  color: #777582;
+  color: var(--muted);
   overflow-wrap: anywhere;
 }
 .trace-review-sources {
@@ -78,7 +78,7 @@
 }
 .trace-review-limits {
   font-size: 11px;
-  color: #777582;
+  color: var(--muted);
   margin: 10px 0;
 }
 .trace-review-limits summary {
@@ -100,9 +100,9 @@
 }
 .trace-event.located {
   border-radius: 6px;
-  box-shadow: 0 0 0 4px #eeeafa;
-  background: #f6f3ff;
+  box-shadow: 0 0 0 4px var(--accent-soft);
+  background: var(--accent-soft);
 }
 .trace-event.located::before {
-  background: #8974d6;
+  background: var(--accent);
 }

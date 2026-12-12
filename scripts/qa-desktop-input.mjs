@@ -381,7 +381,7 @@ try {
     } else await route.continue();
   });
   await page.getByRole('button', { name: '添加技能或资料', exact: true }).click();
-  await page.getByRole('button', { name: '上传图片、文件或参考录屏', exact: true }).click();
+  await page.getByRole('button', { name: '上传图片、文件、录屏或音频', exact: true }).click();
   await page.getByLabel('添加对话附件', { exact: true }).setInputFiles({
     name: 'retry-proof.txt',
     mimeType: 'text/plain',

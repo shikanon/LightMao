@@ -67,6 +67,7 @@ declare global {
         replaceId?: string;
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
+      openWebUrl?: (url: string) => Promise<void>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
       onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;
       appearance?: () => Promise<DesktopAppearance>;
@@ -89,6 +90,11 @@ declare global {
         projectId: string;
         path?: string;
       }) => Promise<Result<null>>;
+      previewMarkdown?: (input: {
+        token: string;
+        projectId: string;
+        path: string;
+      }) => Promise<Result<string>>;
       openProjectDocument: (input: {
         token: string;
         projectId: string;
@@ -161,6 +167,9 @@ export function selectProjectDirectory(access: 'read' | 'write', projectId?: str
 }
 export function revealProjectPath(projectId: string, path?: string) {
   return invoke((token) => window.lightmaoDesktop!.revealProjectPath({ token, projectId, path }));
+}
+export function previewMarkdown(projectId: string, path: string) {
+  return invoke((token) => window.lightmaoDesktop!.previewMarkdown!({ token, projectId, path }));
 }
 export function openProjectDocument(projectId: string, path: string) {
   return invoke((token) => window.lightmaoDesktop!.openProjectDocument({ token, projectId, path }));

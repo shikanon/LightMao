@@ -602,7 +602,7 @@ function McpProjectConnections({
               <CapabilityCard
                 key={plugin.id}
                 name={plugin.name}
-                description={
+                summary={
                   plugin.transport === 'stdio'
                     ? plugin.filename || '本地 MCP 插件'
                     : host || '远程 MCP 服务'

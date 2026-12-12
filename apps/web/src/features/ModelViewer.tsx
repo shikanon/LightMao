@@ -97,7 +97,6 @@ export default function ModelViewer({
       }
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
       renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-      renderer.setClearColor(0xeceff1, 1);
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       element.appendChild(renderer.domElement);
       renderer.domElement.setAttribute('aria-label', '可旋转缩放的3D模型');

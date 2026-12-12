@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { api, post } from '../api';
 import { copyText } from '../clipboard';
+import { previewMarkdown } from '../desktop';
 import { isWebDocument, type ProjectArtifact } from '../../../../packages/shared/artifacts';
 import { useWorkspace } from '../context';
 import type { ArtifactViewState } from './workspace-tabs';
@@ -254,27 +255,8 @@ function FileBody({
         <ModelViewer url={url} name={item.name} active={active} />
       </Suspense>
     );
-  return /\.(md|markdown)$/i.test(item.name) ? (
-    <div className="preview-document">
-      <div className="code-preview-toolbar">
-        <span>Markdown · {text.length.toLocaleString()} 字符</span>
-        <button
-          type="button"
-          className="text-button"
-          onClick={() => {
-            void copyText(text).then(() => {
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1600);
-            });
-          }}
-        >
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? '已复制' : '复制全文'}
-        </button>
-      </div>
-      <MarkdownContent>{text}</MarkdownContent>
-    </div>
-  ) : (
+  if (/\.(md|markdown)$/i.test(item.name)) return <MarkdownPreview text={text} />;
+  return (
     <div className="code-preview-wrap">
       <div className="code-preview-toolbar">
         <span>
@@ -299,6 +281,31 @@ function FileBody({
       <pre className="project-code-preview">
         <code>{text || '文件内容为空'}</code>
       </pre>
+    </div>
+  );
+}
+
+function MarkdownPreview({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="preview-document markdown-file">
+      <div className="code-preview-toolbar">
+        <span>Markdown · {text.length.toLocaleString()} 字符</span>
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => {
+            void copyText(text).then(() => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1600);
+            });
+          }}
+        >
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? '已复制' : '复制全文'}
+        </button>
+      </div>
+      {text ? <MarkdownContent>{text}</MarkdownContent> : <p>文件内容为空</p>}
     </div>
   );
 }
@@ -352,12 +359,23 @@ export function ArtifactViewer({
   reference,
   refresh,
 }: { projectId: string; sessionId?: string; path: string } & PreviewStateProps & CanvasActionProps) {
-  const [state, setState] = useState<{ item?: ProjectArtifact; error?: string }>({});
+  const [state, setState] = useState<{ item?: ProjectArtifact; markdown?: string; error?: string }>({});
+  const { local } = useWorkspace();
+  const nativeMarkdown = !!window.lightmaoDesktop?.previewMarkdown &&
+    local.runtime.isolation?.available === false && /^[^/\\:]+\.(md|markdown)$/i.test(path);
   const html = isWebDocument(path);
   useEffect(() => {
     let disposed = false;
     setState({});
-    if (!html)
+    if (nativeMarkdown) {
+      void previewMarkdown(projectId, path)
+        .then((markdown) => {
+          if (!disposed) setState({ markdown });
+        })
+        .catch((e) => {
+          if (!disposed) setState({ error: e.message });
+        });
+    } else if (!html)
       void post<ProjectArtifact>(`/local/projects/${projectId}/artifacts`, { path })
         .then((item) => {
           if (!disposed) setState({ item });
@@ -368,7 +386,8 @@ export function ArtifactViewer({
     return () => {
       disposed = true;
     };
-  }, [projectId, path, html]);
+  }, [projectId, path, html, nativeMarkdown]);
+  if (state.markdown !== undefined) return <MarkdownPreview text={state.markdown} />;
   if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} />;
   if (state.error)
     return (

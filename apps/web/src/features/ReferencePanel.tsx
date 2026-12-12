@@ -153,33 +153,51 @@ function PerceptionResult({
 export function ReferencePanel({
   projectId,
   sessionId,
+  attachedIds,
   onAttach,
 }: {
   projectId: string;
   sessionId: string;
+  attachedIds: string[];
   onAttach?: (id: string) => Promise<void> | void;
 }) {
   const [references, setReferences] = useState<ReferenceMedia[]>([]),
+    [loaded, setLoaded] = useState(false),
+    [loadError, setLoadError] = useState(''),
     [selected, setSelected] = useState(''),
     [jobs, setJobs] = useState<Record<string, PerceptionJob>>({}),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const input = useRef<HTMLInputElement>(null),
-    selectedRef = references.find((r) => r.id === selected);
-  const reload = useCallback(async () => {
+  const selectedRef = references.find((r) => r.id === selected);
+  const request = useRef(0);
+  const reload = useCallback(async (preferred?: string) => {
+    const version = ++request.current;
     const values = await api<ReferenceMedia[]>(`/local/projects/${projectId}/references`);
+    if (version !== request.current) return;
+    setLoadError('');
     setReferences(values);
-    setSelected((old) => (values.some((v) => v.id === old) ? old : values[0]?.id || ''));
+    setLoaded(true);
+    setSelected((old) => {
+      if (preferred && values.some((v) => v.id === preferred)) return preferred;
+      return values.some((v) => v.id === old) ? old : values[0]?.id || '';
+    });
   }, [projectId]);
+  // The composer also handles drops and pastes. Refresh only when its reference IDs change.
+  const attachedKey = attachedIds.join(',');
+  const previousIds = useRef<string[]>([]);
   useEffect(() => {
     let active = true;
-    void reload().catch((e) => {
-      if (active) setError(e.message);
+    const ids = attachedKey ? attachedKey.split(',') : [];
+    const added = ids.filter((id) => !previousIds.current.includes(id)).at(-1);
+    previousIds.current = ids;
+    void reload(added).catch((e) => {
+      if (active) setLoadError(e.message);
     });
     return () => {
       active = false;
+      request.current++;
     };
-  }, [reload]);
+  }, [reload, attachedKey]);
   const preparing = references.some((r) => r.status === 'preparing');
   useEffect(() => {
     if (!preparing) return;
@@ -235,37 +253,9 @@ export function ReferencePanel({
   };
   return (
     <div className="reference-panel">
-      <div className="media-toolbar">
-        <h3>参考资料</h3>
-        <button className="button secondary" disabled={busy} onClick={() => input.current?.click()}>
-          {busy ? '正在处理…' : '添加录屏 / 音频'}
-        </button>
-        <input
-          ref={input}
-          type="file"
-          hidden
-          accept="video/*,audio/*,.qt,.mov"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (file)
-              void act(async () => {
-                if (file.size > 256 * 1024 * 1024) throw Error('参考文件最大256MiB');
-                const body = new FormData();
-                body.append('file', file);
-                const ref = await api<ReferenceMedia>(`/local/projects/${projectId}/references`, {
-                  method: 'POST',
-                  body,
-                });
-                await reload();
-                setSelected(ref.id);
-              });
-          }}
-        />
-      </div>
-      {error && (
+      {(error || loadError) && (
         <p role="alert" className="inline-error">
-          {error}
+          {error || loadError}
         </p>
       )}
       {references.length ? (
@@ -284,12 +274,14 @@ export function ReferencePanel({
           </select>
         </label>
       ) : (
-        <p className="empty-note">添加游戏录屏后，可以直接让 Agent 理解、复刻并对比作品。</p>
+        !loadError && <p className="form-hint" role="status">
+          {loaded ? '从输入框「＋」添加录屏或音频' : '正在加载参考素材…'}
+        </p>
       )}
       {selectedRef && (
         <>
           <details className="reference-metadata">
-            <summary>录屏详情 · {selectedRef.durationSeconds?.toFixed(0) || '--'} 秒</summary>
+            <summary>素材详情 · {selectedRef.durationSeconds?.toFixed(0) || '--'} 秒</summary>
             <p className="form-hint">
               {(selectedRef.bytes / 1024 / 1024).toFixed(1)} MiB ·{' '}
               {selectedRef.durationSeconds?.toFixed(1) || '--'} 秒{' '}
@@ -305,7 +297,9 @@ export function ReferencePanel({
             <>
               <ReferencePreview key={selectedRef.id} reference={selectedRef} />
               <div className="reference-actions">
-                {onAttach && (
+                {attachedIds.includes(selectedRef.id) ? (
+                  <span className="muted">已引用</span>
+                ) : onAttach && (
                   <button
                     className="button primary"
                     disabled={busy}
@@ -318,14 +312,13 @@ export function ReferencePanel({
                     引用到消息
                   </button>
                 )}
-                {(['vision', 'audio'] as const).map((purpose) => (
+                {(['vision', 'audio'] as const).filter((purpose) =>
+                  purpose === 'audio' ? selectedRef.hasAudio : selectedRef.frames.length > 0,
+                ).map((purpose) => (
                   <button
                     className="button secondary"
                     key={purpose}
-                    disabled={
-                      busy ||
-                      (purpose === 'audio' ? !selectedRef.hasAudio : !selectedRef.frames.length)
-                    }
+                    disabled={busy}
                     onClick={() =>
                       void act(async () => {
                         const job = await post<PerceptionJob>(
@@ -337,11 +330,12 @@ export function ReferencePanel({
                       })
                     }
                   >
-                    {purpose === 'vision' ? '理解实际画面' : '听取实际音轨'}
+                    {purpose === 'vision' ? '分析画面' : '分析音频'}
                   </button>
                 ))}
-                <button
+                {selectedRef.frames.length > 0 && <button
                   className="button secondary"
+                  title="对比最近试玩并评分"
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
@@ -365,8 +359,8 @@ export function ReferencePanel({
                     })
                   }
                 >
-                  对比最近试玩并评分
-                </button>
+                  试玩评分
+                </button>}
               </div>
             </>
           )}

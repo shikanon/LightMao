@@ -465,6 +465,20 @@ function WorkspaceApp() {
     sessionData?.owner === cloud.user.id && sessionData.value.id === activeSessionId
       ? sessionData.value
       : undefined;
+  const searchInTitlebar = sidebarCollapsed || settingsOpen;
+  const commandButton = (className: string, size = 17) => (
+    <button
+      type="button"
+      className={className}
+      aria-label="打开命令面板"
+      aria-haspopup="dialog"
+      aria-expanded={paletteOpen}
+      title={`搜索会话、项目或命令 (${navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'})`}
+      onClick={() => setPaletteOpen(true)}
+    >
+      <Search size={size} aria-hidden="true" />
+    </button>
+  );
   return (
     <Workspace.Provider
       value={{
@@ -519,20 +533,8 @@ function WorkspaceApp() {
                 <Cat size={14} />
                 LightMao
               </span>
+              {searchInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
             </div>
-            <button
-              type="button"
-              className="titlebar-command-trigger"
-              aria-label="打开命令面板"
-              aria-haspopup="dialog"
-              aria-expanded={paletteOpen}
-              title={`搜索会话、项目或命令 (${navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'})`}
-              onClick={() => setPaletteOpen(true)}
-            >
-              <Search size={12} />
-              <span>搜索与命令</span>
-              <kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd>
-            </button>
             {session?.activeRunId && (
               <div className="titlebar-right" role="status">
                 <span className="local-indicator running" />
@@ -550,6 +552,7 @@ function WorkspaceApp() {
             >
               <Sidebar
                 close={closeNav}
+                search={searchInTitlebar ? undefined : commandButton('icon-button desktop-only')}
                 settings={settingsOpen ? (
                   <SettingsNavigation
                     section={settingsSection}
@@ -587,14 +590,7 @@ function WorkspaceApp() {
                   <PanelLeft size={20} />
                 </button>
                 <Logo small />
-                <button
-                  type="button"
-                  className="icon-button mobile-command-btn"
-                  aria-label="打开命令面板"
-                  onClick={() => setPaletteOpen(true)}
-                >
-                  <Search size={17} />
-                </button>
+                {commandButton('icon-button mobile-command-btn')}
               </div>
             )}
             {page === 'workspace' && (

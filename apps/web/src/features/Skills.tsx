@@ -33,7 +33,7 @@ import {
   expertScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import type {
   Skill,
   SkillSummary,
@@ -41,6 +41,12 @@ import type {
   SkillMarketEntry,
   SkillMarketPackage,
 } from '../../../../packages/shared/types';
+function skillGroup(category: string) {
+  if (category === '程序' || category === '开发工具') return '程序开发';
+  if (['验证', '测试', '质量检查', '运行与验证'].includes(category)) return '测试与验证';
+  return category;
+}
+
 const endpoint = (skill: SkillSummary) =>
   `${skill.origin === 'local' ? '/local' : '/api'}/skills/${encodeURIComponent(skill.id)}`;
 const skillLocation = (skill: SkillSummary) =>
@@ -234,7 +240,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
     scoped.filter(
       (skill) =>
         (source === 'all' || (skill.origin || 'cloud') === source) &&
-        `${skill.name} ${skill.description} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
+        `${skill.name} ${skill.description} ${skill.category} ${skillGroup(skill.category)} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -462,8 +468,13 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 正在检查技能包…
               </p>
             )}
-            <div className="capability-grid">
-              {list.map((skill) => {
+            <CapabilityGroups
+              key={needle}
+              items={list}
+              order={['策划', '程序开发', '美术', '测试与验证', '综合', '自定义']}
+              category={(skill) => skillGroup(skill.category)}
+            >
+              {(skill) => {
                 const Icon =
                   skill.category === '策划'
                     ? BookOpen
@@ -476,7 +487,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   <CapabilityCard
                     key={`${skill.origin}-${skill.id}`}
                     name={skill.name}
-                    summary={`${skill.category} · ${skill.origin === 'local' ? '本机' : '云端'}`}
+                    summary={skill.origin === 'local' ? '本机' : '云端'}
                     description={skill.description}
                     icon={Icon}
                     color={
@@ -493,8 +504,8 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                     }}
                   />
                 );
-              })}
-            </div>
+              }}
+            </CapabilityGroups>
             {!list.length && (
               <Empty
                 icon={<Search size={28} />}

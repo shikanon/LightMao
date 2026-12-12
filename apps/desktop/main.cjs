@@ -466,7 +466,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             : {}),
           ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' } : {}),
           ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 16, y: 10 } } : {}),
-          backgroundColor: '#f7f8fb',
+          backgroundColor: windowColors[uiSkin()].color,
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
             nodeIntegration: false,
@@ -526,6 +526,15 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           trusted(event);
           return status();
         });
+        ipcMain.handle('lightmao:open-web-url', async (event, value) => {
+          trusted(event);
+          if (typeof value !== 'string' || value.length > 2048 || !/^https?:\/\//i.test(value))
+            throw new Error('Invalid web address');
+          const url = new URL(value);
+          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+            throw new Error('Invalid web address');
+          await shell.openExternal(url.href);
+        });
         ipcMain.handle('lightmao:set-background', async (event, value) => {
           trusted(event);
           setKeepRunning(value);
@@ -550,6 +559,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           trusted(event);
           const appearance = validateAppearance(value);
           saveDesktopSettings({ appearance });
+          win.setBackgroundColor(windowColors[uiSkin()].color);
           if (process.platform === 'win32') win.setTitleBarOverlay(captionStyle());
           desktopPet?.applySkin();
           return appearance;

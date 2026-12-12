@@ -64,6 +64,16 @@ test('native project actions reject another window, subframe, origin and arbitra
     { token: 'a'.repeat(32), projectId: '00000000-0000-4000-8000-000000000000', path: 'script.py' },
   );
   assert.equal(executable.status, 400);
+  if (process.platform === 'win32') {
+    const preview = handlers.get('lightmao:preview-markdown')!;
+    for (const path of ['../a.md', 'docs/a.md', 'C:\\a.md', 'a.txt:b.md', 'nul.md', 'script.js']) {
+      const response = await preview(
+        { sender: contents, senderFrame: frame },
+        { token: 'a'.repeat(32), projectId: '00000000-0000-4000-8000-000000000000', path },
+      );
+      assert.equal(response.status, 400, path);
+    }
+  }
 });
 
 test('native directory grants enforce owner, read-only tools, idempotent import, revocation, archive and durable reconnection', async () => {

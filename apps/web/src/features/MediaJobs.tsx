@@ -83,19 +83,13 @@ export function MediaJobs({ sessionId, active, openCanvas }: {
   }, [sessionId, active, w.cloud.features?.generations]);
   return (
     <div className="media-job-list" aria-label="生成素材任务">
-      <h2>生成素材</h2>
-      <p className="form-hint">
-        在对话中描述所需的图片、演出视频或音频。生成完成后可预览、下载或由 Agent 导入当前项目。
-      </p>
-      {!w.cloud.features?.generations && (
-        <p role="status">当前后端尚不支持素材生成，请升级后端后使用。</p>
-      )}
+      {!w.cloud.features?.generations && <p role="status">当前服务不支持生成素材</p>}
       {error && <p role="alert">{error}</p>}
-      {!jobs.length && !error && (
+      {w.cloud.features?.generations && !jobs.length && !error && (
         <div className="media-job-empty">
           <Image size={30} />
           <p>尚无生成任务</p>
-          <span>生成素材会保留各自的任务记录。</span>
+          <span>在对话中描述要生成的素材</span>
         </div>
       )}
       {jobs.map((job) => (

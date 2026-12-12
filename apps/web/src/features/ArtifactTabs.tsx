@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Aperture, FileText, Files, Film, Folder, Globe, Image, RefreshCw, SquarePen, X } from 'lucide-react';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { ArtifactViewer } from './ArtifactViewer';
@@ -246,7 +246,7 @@ export function ArtifactTabStrip({ state, update, visible }: {
     {keys.map((key, index) => {
       const tab = state.tabs[index - 1], name = tab?.media?.name ?? tab?.path ?? '画布';
       const media = tab?.media?.kind ?? (tab && projectMediaKind(tab.path));
-      const Icon = !tab || isCanvasDocument(key) ? Aperture : media === 'video' ? Film : media === 'image'
+      const Icon = isCanvasDocument(key) ? Aperture : media === 'video' ? Film : media === 'image'
         ? Image : isWebDocument(key) ? Globe : /\.(pdf|docx)$/i.test(key) ? Files : FileText;
       return <div key={index ? `file:${key}` : 'canvas'}
         className={`artifact-tab${key === selected ? ' active' : ''}${tab ? '' : ' pinned-canvas-tab'}`}>
@@ -273,7 +273,7 @@ export function ArtifactTabStrip({ state, update, visible }: {
               close(key);
             }
           }}
-        ><Icon size={14} /><span>{tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
+        >{tab && <Icon size={14} />}<span>{tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
         {tab && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} title="关闭产物标签"
           onClick={() => close(key)}><X size={12} /></button>}
       </div>;
@@ -288,6 +288,7 @@ export function ArtifactTabs({
   update,
   perform,
   visible = true,
+  cover,
   openCanvas,
   openMediaCanvas,
   openOriginal,
@@ -299,6 +300,7 @@ export function ArtifactTabs({
   update: (change: (state: ArtifactTabState) => ArtifactTabState) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
   visible?: boolean;
+  cover?: { path: string; content: ReactNode };
   openCanvas?: (path: string) => void;
   openMediaCanvas?: (media: CanvasInput) => void;
   openOriginal?: (media: CanvasInput) => void;
@@ -347,6 +349,7 @@ export function ArtifactTabs({
             projectId={projectId}
             sessionId={sessionId}
             tab={tab}
+            cover={cover?.path === tab.path ? cover.content : undefined}
             active={visible && state.active === tab.path}
             openCanvas={openCanvas}
             openOriginal={openOriginal}
@@ -370,6 +373,7 @@ export function ArtifactTabs({
 }
 
 function ArtifactPane({
+  cover,
   projectId,
   sessionId,
   tab,
@@ -384,6 +388,7 @@ function ArtifactPane({
   projectId: string;
   sessionId: string;
   tab: ArtifactTabState['tabs'][number];
+  cover?: ReactNode;
   active: boolean;
   changeView: (path: string, view: ArtifactViewState) => void;
   refresh: () => void;
@@ -450,6 +455,7 @@ function ArtifactPane({
             <RefreshCw size={14} />
           </button>
         </div>
+        {cover}
         <ArtifactViewer
           key={projectId + tab.path + tab.revision}
           projectId={projectId}
