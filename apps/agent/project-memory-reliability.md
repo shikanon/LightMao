@@ -4,6 +4,8 @@
 
 [Anthropic 的 The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory) 提供了分层设计和消融实验的思路。这里将原始回执、项目笔记、按需专题与启动摘要分开。压缩历史解决长会话的上下文预算，跨会话经验另行检验。模型提示和专题保留独立开关或调用入口，便于测量边际收益。
 
+完整的状态关系、分支示例和待验证方案见[记忆架构与取舍](memory-architecture.md)。
+
 ## P0　权限与可信内容
 
 | 边界 | 现在的处理 | 反例与恢复 |
@@ -67,7 +69,15 @@
 
 后续独立检查把相同的采集、替换和修复三组测试分别用于 `30bc947` 和修正版。原版本通过 24/32，修正版通过 32/32，差异包括撤回纠正、待审稿误降权、暂停恢复冲突、核验失效和迟到的发布。相同缺陷可能导致多个测试失败。
 
-在 macOS 上使用锁定依赖，构建、密钥检查、核心 47 项、评测器自检 16 个场景、记忆与控制器专项 319 项、浏览器和 Godot 试玩 8 项通过。独立 Chromium 设置面板用模拟接口核对了 22 项，包括切换笔记时清除旧错误、来源失联禁用双审批入口、核验失效提示与只读展示。未在真实账号、完整 Electron 和真实模型任务集上做全流程验收。
+后续源码审查和架构讨论分开进行。源码审查发现的五类问题经本地复现后按更窄的范围处理。
+
+- 置顶或运行中的分叉保护同账号、同项目内必要的祖先会话及实际继承轮次的工具回执，普通笔记不改变原件的清理期限。
+- 重新核对工程期间允许查阅记忆和归档。新的可见材料只增加调查进展，重复片段不计入，不可替代源码检查或验收。
+- 自动文件观察按真实文件路径区分。文件名相似但路径不同的两条独立观察可以并存，人工规则及同路径的冲突仍按原规则审查。
+- 恢复分叉会话时核对祖先链与逐层共享前缀，保留同项目及检查点校验。
+- 连续目标的历史摘要按当前模型窗口和适用预算还原原话。异议与重复提醒计入总量。
+
+在 macOS 上使用锁定依赖，构建、密钥检查、核心 47 项、评测器自检 16 个场景、记忆、归档与恢复等专项 453 项、浏览器和 Godot 试玩 8 项通过。独立 Chromium 设置面板用模拟接口核对了 22 项，包括切换笔记时清除旧错误、来源失联禁用双审批入口、核验失效提示与只读展示。未在真实账号、完整 Electron 和真实模型任务集上做全流程验收。
 
 开发期间运行全量测试共 4,816 项，4,433 通过、269 失败、18 取消、96 跳过。按失败与取消项逐个对照 `f56fd0e`，270 项在主线复现同类异常，其中可对比测试堆栈的 254 项文件和行号相同。另外 17 项在修正后或降低并发后沿用原时限复测通过。最终版本重跑构建和专项。全量测试仍有历史异常，没有在最终版本上重新运行整套全量。
 
@@ -78,7 +88,7 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm test:core
 node evals/agent/run.mjs self-check
-node --import tsx --test --test-concurrency=3 --test-reporter=tap tests/{project-memory-*,memory-history-*,subagent-memory,subagent-verified-prerequisite,archive-maintenance-routes,conversation-summary-projection,conversation-context,sessions,expert-team-history,act-loop-watchdog,act-loop-watchdog-native,long-horizon,goal-observer,goal-investigation,execution-observation,goal-coordinator,conversation-citation-graph,conversation-recomposition-agent}.test.ts
+node --import tsx --test --test-concurrency=3 --test-reporter=tap tests/{project-memory-*,memory-history-*,subagent-memory,subagent-verified-prerequisite,archive-maintenance-routes,archive-retention,goal-recovery-context,goal-recovery-active-context,goal-recovery-request,conversation-summary-projection,conversation-context,sessions,expert-team-history,act-loop-watchdog,act-loop-watchdog-native,long-horizon,goal-observer,goal-investigation,execution-observation,goal-coordinator,conversation-citation-graph,conversation-recomposition-agent}.test.ts
 node --import tsx --test --test-concurrency=1 tests/{godot-playtest-wait-native,playtests}.test.ts
 pnpm eval:memory
 ```

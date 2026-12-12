@@ -69,6 +69,8 @@ export interface GoalExecutionObservation {
 }
 export interface GoalToolObservation {
   failureDetailSha256?: string;
+  /** Host digests of delivered reference contents. Never current source or acceptance. */
+  referencePage?: { tool: string; keys: string[] };
   inspection?: GoalFileInspection;
   execution?: GoalExecutionObservation;
   referenceObservation?: GoalReferenceObservation;
@@ -107,6 +109,7 @@ export interface GoalReferenceObservation {
 }
 /** Only the local runtime constructs this object from actual tool/version checks. */
 export interface GoalCheckpointInput {
+  referencePage?: GoalToolObservation['referencePage'];
   phase: 'start' | 'tool' | 'finish' | 'acceptance';
   sourceVersion?: string;
   environmentVersion?: string;

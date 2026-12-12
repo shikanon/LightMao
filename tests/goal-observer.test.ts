@@ -11,7 +11,8 @@ import type { EngineSnapshot } from '../apps/agent/engine-snapshot.ts';
 import type { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { WorkflowService } from '../apps/agent/workflows.ts';
 import { TraceService } from '../apps/agent/trace.ts';
-import { GoalObserver } from '../apps/agent/goal-observer.ts';
+import { GoalObserver, goalReferencePage } from '../apps/agent/goal-observer.ts';
+import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 
 test('completed reference analysis is durable investigation, never game acceptance; repeated coverage still stops', () =>
   fixture(async ({ observer, workflows, stops }) => {
@@ -536,6 +537,7 @@ async function fixture(
   fn: (context: {
     observer: GoalObserver;
     workflows: WorkflowService;
+    archive: ToolContextArchive;
     traces: TraceService;
     source: Fingerprints;
     cloud: CloudBootstrap;
@@ -587,7 +589,7 @@ async function fixture(
   const observer = newObserver(run);
   try {
     await observer.start(cloud);
-    await fn({ observer, workflows, traces, source, cloud, stops, newObserver });
+    await fn({ observer, workflows, archive: new ToolContextArchive(store), traces, source, cloud, stops, newObserver });
   } finally {
     for (const observer of observers) observer.dispose();
     traces.close();
@@ -1076,6 +1078,118 @@ test('in-flight writes to their declared paths remain own changes when their obs
     assert.equal(observer.rebaseRequested, false);
     assert.deepEqual(stops, []);
   }));
+
+test('rebase allows memory and archive lookup without authorizing a write or clearing the rebase', () =>
+  fixture(async ({ observer, workflows, cloud, source }) => {
+    source.files['outside.gd'] = 'edited by user';
+    assert.equal((await observer.before('write_file', { path: 'main.gd' }, cloud)).action, 'rebase');
+    const names = ['project_memory', 'search_archive', 'read_subagent_memory'];
+    assert.deepEqual(workflows.projectTools(owner, session,
+      [...names, 'write_file'].map(name => ({ name }))).map(t => t.name), names);
+    for (const name of names) {
+      assert.equal((await observer.before(name, {}, cloud)).allowed, true);
+      await observer.after(name, {}, true, undefined, [], false, sha(name), undefined,
+        { referencePage: { tool: name, keys: [sha('new ' + name)] } });
+    }
+    const current = workflows.goal(owner, session)!.runtime!;
+    assert.equal(current.action, 'rebase');
+    assert.deepEqual(current.readCoverage, []);
+    assert.deepEqual(current.verifiedEvidence, []);
+    assert.equal((await observer.before('write_file', { path: 'main.gd' }, cloud)).allowed, false);
+  }));
+
+test('search_tool_result can investigate a known ref during rebase but cannot renew identical hits or certify source', () =>
+  fixture(async ({ observer, workflows, archive, source, cloud }) => {
+    source.files['outside.gd'] = 'external edit';
+    assert.equal((await observer.before('write_file', { path: 'main.gd' }, cloud)).action, 'rebase');
+    const scope = { ownerId: owner, projectId: project, sessionId: session, runId: run, runIds: new Set([run]) };
+    const tool = archive.searcher(scope, scope.runIds);
+    const text = Array.from({ length: 5 }, (_, index) => ('needle ' + index).padEnd(120)).join('');
+    for (const id of ['first', 'another-ref']) {
+      const saved = archive.save(scope, { id, name: 'read_file', arguments: { path: 'main.gd' } },
+        { content: [{ type: 'text', text }], details: {} }, false, new Date().toISOString());
+      for (const offset of [0, 480]) {
+        const args = { ref: saved.id, query: 'needle', offset };
+        assert.equal((await observer.before(tool.name, args, cloud)).allowed, true);
+        const result = await tool.execute(id + offset, args);
+        const summary = archive.save(scope, { id: id + offset, name: tool.name, arguments: args },
+          result, false, new Date().toISOString()).summary;
+        const page = goalReferencePage(tool.name, args, JSON.parse(summary), result.details, summary, scope);
+        assert.equal(page?.keys.length, offset ? 1 : 4);
+        await observer.after(tool.name, args, true, undefined, [evidence(source, id)], false,
+          sha(summary), undefined, { referencePage: page });
+      }
+    }
+    const current = workflows.goal(owner, session)!.runtime!;
+    assert.equal(current.investigationProgress, 2);
+    assert.equal(current.action, 'rebase');
+    assert.deepEqual(current.readCoverage, []);
+    assert.deepEqual(current.verifiedEvidence, []);
+  }));
+
+test('new reference pages prevent false stalls without certifying work, repeated pages with new IDs still stop', () =>
+  fixture(async ({ observer, workflows, archive, stops, source }) => {
+    const scope = { ownerId: owner, projectId: project, sessionId: session, runId: run, runIds: new Set([run]) };
+    const memory = Array.from({ length: 6 }, (_, i) => ('private page ' + i).padEnd(4000)).join('');
+    const read = async (i: number, page: number) => {
+      const name = ['project_memory', 'search_archive', 'read_subagent_memory'][i % 3];
+      const id = 'ref-' + i, row = Math.floor(page / 3), offset = row * 4000, end = offset + 4000;
+      const text = 'distinct visible content ' + page, generation = i < 18 ? 1 : i;
+      const taskId = 'ac8dc3a2-97d0-4d70-9228-' + String(generation).padStart(12, '0');
+      const checkpointId = sha('checkpoint-' + generation), version = sha('version-' + generation).slice(0, 32);
+      const args = name === 'read_subagent_memory' ? { taskId, offset } : { query: 'content', offset: row };
+      const data = { dataOnly: true, grantsPermissions: false };
+      const value = name === 'project_memory'
+        ? { ...data, version, offset: row, nextOffset: row + 1, memories: [{ id, text }] }
+        : name === 'search_archive'
+        ? { matches: [{ owner, projectId: project, sessionId: session, runId: run,
+          ref: sha(id), name: 'read_file', snippet: text }], offset: row }
+        : { available: true, taskId, checkpointId, revision: 1, sha256: sha(memory),
+          text: memory.slice(offset, end), offset, nextOffset: end, totalChars: memory.length,
+          complete: end === memory.length, dataOnly: true };
+      const details = name === 'read_subagent_memory' ? { inspection: {
+        origin: 'subagent-memory', ownerId: owner, projectId: project, sessionId: session,
+        taskId, path: `subagent/${taskId}/memory/${checkpointId}`, checkpointId, revision: 1,
+        fileSha256: sha(memory), offset, end, totalChars: memory.length, dataOnly: true,
+      } } : data;
+      const saved = archive.save(scope, { id, name, arguments: args },
+        { content: [{ type: 'text', text: JSON.stringify(value) }], details }, false, new Date().toISOString());
+      const referencePage = goalReferencePage(name, args, value, details, saved.summary, scope);
+      assert.equal(referencePage?.keys.length, 1, name);
+      assert.equal(goalReferencePage(name, args, value, details, 'omitted', scope), undefined);
+      if (name !== 'project_memory') assert.equal(goalReferencePage(name, args, value, details,
+        saved.summary, { ...scope, ownerId: 'other' }), undefined);
+      if (name === 'read_subagent_memory') assert.equal(goalReferencePage(name,
+        { ...args, offset: offset + 1 }, value, details, saved.summary, scope), undefined);
+      await observer.after(name, args, true, undefined, [evidence(source, id)], false,
+        saved.sha256, undefined, { referencePage });
+    };
+    for (let i = 0; i < 18; i++) await read(i, i);
+    const current = workflows.goal(owner, session)!;
+    assert.equal(current.status, 'active');
+    assert.equal(current.runtime!.staleInvestigationCheckpoints, 0);
+    assert.equal(current.runtime!.noProgressCheckpoints, 18);
+    assert.equal(current.runtime!.investigationProgress, 18);
+    assert.equal(current.runtime!.lastProgressCheckpointId, undefined);
+    assert.equal(current.runtime!.observedResults!.length, 18);
+    assert.deepEqual(current.runtime!.readCoverage, []);
+    assert.deepEqual(current.runtime!.verifiedEvidence, []);
+    assert.equal(stops.length, 0);
+    for (let i = 18; i < 34; i++) await read(i, i % 3);
+    assert.equal(workflows.goal(owner, session)!.status, 'blocked');
+    assert.equal(stops.length, 1);
+  }));
+
+test('archive hits outside the visible runs, hidden snippets and ID-only changes grant no new reading', () => {
+  const scope = { ownerId: owner, projectId: project, sessionId: session, runIds: new Set([run]) };
+  const hit = { owner, projectId: project, runId: run, snippet: '{"jobId":"a","status":"〔done〕"}' };
+  const page = (matches: typeof hit[], displayed = JSON.stringify({ matches })) =>
+    goalReferencePage('search_archive', {}, { matches }, {}, displayed, scope);
+  assert.equal(page([{ ...hit, runId: 'other' }]), undefined);
+  assert.equal(page([hit], JSON.stringify({ unrelated: hit.snippet })), undefined);
+  assert.deepEqual(page([hit]), page([hit, { ...hit, snippet: '{"jobId":"b","status":"done"}' }]));
+  assert.equal(page([hit, { ...hit, snippet: 'not delivered' }], JSON.stringify({ matches: [hit] }))?.keys.length, 1);
+});
 
 test('an unrelated file changed between tools stops the old path and records the real external version', () =>
   fixture(async ({ observer, workflows, source, cloud, traces }) => {

@@ -204,6 +204,127 @@ test('purgeSessions=false leaves sessions even when old', async () => {
   }
 });
 
+test('a pinned or active fork protects only its inherited tool runs until released', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cfg = normalizeRetentionConfig(OWNER, { payloadDays: 120, sessionDays: 365, purgeSessions: true });
+  const branch = (id: string, pinned: boolean, status: string, projectId = 'p1', owner = OWNER) => {
+    f.store.put('session', owner, {
+      id, projectId, parentId: 'parent', forkRunId: 'shared', status, pinned,
+      messages: [{ id: 'a', role: 'assistant', runId: 'shared' }], updatedAt: iso(10),
+    });
+  };
+  f.store.put('session', OWNER, {
+    id: 'parent', projectId: 'p1', status: 'completed', updatedAt: iso(400),
+    messages: [{ id: 'a', role: 'assistant', runId: 'shared' }, { id: 'b', role: 'assistant', runId: 'later' }],
+  });
+  for (const id of ['shared', 'later']) {
+    seedPayload(f.store, id, 400, { session: 'parent' });
+    const detail = f.store.get<{id: string}>('tool-detail', id, OWNER)!;
+    f.store.put('tool-detail', OWNER, { ...detail, runId: id });
+  }
+  branch('fork', true, 'idle');
+  const plan = planRetention(f.store.db, OWNER, cfg, NOW);
+  assert.equal(plan.payload.candidates, 1);
+  assert.equal(plan.sessions.candidates, 0);
+  const result = applyRetention(f.store.db, OWNER, cfg, { nowMs: NOW });
+  assert.equal(result.deletedPayloads, 1);
+  assert.equal(result.remainingPayloadCandidates, 0);
+  assert.ok(f.store.get('tool-payload', 'shared', OWNER));
+  assert.ok(f.store.get('tool-detail', 'shared', OWNER));
+  assert.ok(f.store.get('session', 'parent', OWNER));
+  assert.equal(f.store.get('tool-payload', 'later', OWNER), undefined);
+  branch('fork', false, 'running');
+  assert.equal(planRetention(f.store.db, OWNER, cfg, NOW).payload.candidates, 0);
+  branch('fork', false, 'idle');
+  branch('foreign', true, 'idle', 'p1', 'another-owner');
+  branch('other-project', true, 'idle', 'p2');
+  const released = planRetention(f.store.db, OWNER, cfg, NOW);
+  assert.equal(released.payload.candidates, 1);
+  assert.equal(released.sessions.candidates, 1);
+  const cleanup = applyRetention(f.store.db, OWNER, cfg, { nowMs: NOW });
+  assert.equal(cleanup.deletedPayloads, 1);
+  assert.equal(f.store.get('tool-payload', 'shared', OWNER), undefined);
+  assert.equal(f.store.get('session', 'parent', OWNER), undefined);
+});
+
+test('a nested protected fork keeps the original run through a whole-session sweep', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cfg = normalizeRetentionConfig(OWNER, { payloadDays: 900, sessionDays: 365, purgeSessions: true });
+  // The inherited run set also includes interrupted user turns without replies.
+  const messages = [{ id: 'request', role: 'user', runId: 'r1' }, { id: 'answer', role: 'assistant', runId: 'r2' }];
+  for (const [id, parentId] of [['root', undefined], ['middle', 'root'], ['tip', 'middle']] as const) {
+    f.store.put('session', OWNER, { id, parentId, projectId: 'p1', messages, status: 'idle',
+      pinned: id === 'tip', updatedAt: iso(500), forkRunId: parentId && 'r2' });
+  }
+  seedPayload(f.store, 'inherited', 500, {session: 'root'});
+  assert.equal(planRetention(f.store.db, OWNER, cfg, NOW).sessions.candidates, 0);
+  assert.equal(applyRetention(f.store.db, OWNER, cfg, {nowMs: NOW}).deletedSessions, 0);
+  assert.ok(f.store.get('tool-payload', 'inherited', OWNER));
+});
+
+test('an approved note and an immutable citation alone never override configured retention', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cfg = normalizeRetentionConfig(OWNER, {enabled: true, payloadDays: 120, sessionDays: 365, purgeSessions: true});
+  seedSession(f.store, 'ordinary', 500);
+  seedPayload(f.store, 'evidence', 500, {session: 'ordinary'});
+  const source = {kind: 'tool', ref: 'evidence', sessionId: 'ordinary'};
+  f.store.put('project-memory-file-v2', OWNER, {id: 'note', projectId: 'p1', status: 'approved', source});
+  f.store.put('conversation-citation-node', OWNER, {id: 'leaf', node: {kind: 'leaf', source: {sessionId: 'ordinary'}}});
+  putRetentionConfig(f.store.db, cfg);
+  const {reports: [report]} = runRetentionSweep(f.store.db, {nowMs: NOW});
+  assert.equal(report.deletedPayloads, 1);
+  assert.equal(report.deletedSessions, 1);
+  assert.ok(f.store.get('project-memory-file-v2', 'note', OWNER));
+  assert.ok(f.store.get('conversation-citation-node', 'leaf', OWNER));
+});
+
+test('a protected text-only fork keeps each ancestor required for prefix verification, then releases them', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cfg = normalizeRetentionConfig(OWNER, {sessionDays: 365, purgeSessions: true});
+  const first = {id: 'answer-a', role: 'assistant', runId: 'a', text: 'original answer'};
+  const second = {id: 'answer-b', role: 'assistant', runId: 'b', text: 'second answer'};
+  const common = {projectId: 'p1', status: 'idle', updatedAt: iso(500)};
+  f.store.put('session', OWNER, {...common, id: 'root', messages: [first]});
+  f.store.put('session', OWNER, {...common, id: 'middle', parentId: 'root',
+    forkPoint: first.id, forkRunId: first.runId, messages: [first, second]});
+  const tip = {...common, id: 'tip', parentId: 'middle',
+    forkPoint: second.id, forkRunId: second.runId, messages: [first, second]};
+  f.store.put('session', OWNER, {...tip, pinned: true});
+  assert.equal(planRetention(f.store.db, OWNER, cfg, NOW).sessions.candidates, 0);
+  assert.equal(applyRetention(f.store.db, OWNER, cfg, {nowMs: NOW}).deletedSessions, 0);
+  assert.ok(f.store.get('session', 'root', OWNER));
+  f.store.put('session', OWNER, {...tip, pinned: false});
+  assert.equal(applyRetention(f.store.db, OWNER, cfg, {nowMs: NOW}).deletedSessions, 3);
+});
+
+test('fork traversal terminates on a cycle and cannot cross a foreign owner or project', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const cfg = normalizeRetentionConfig(OWNER, {sessionDays: 365, purgeSessions: true});
+  const link = (id: string, parentId: string, pinned = false, projectId = 'p1', owner = OWNER) => {
+    f.store.put('session', owner, {id, parentId, projectId, status: 'idle', updatedAt: iso(500),
+      pinned, forkPoint: 'a', forkRunId: 'r1', messages: [{id: 'a', role: 'assistant', runId: 'r1'}]});
+  };
+  link('cycle', 'cycle-tip');
+  link('cycle-tip', 'cycle', true);
+  for (const barrier of ['owner', 'project']) {
+    link('tip-' + barrier, 'foreign-' + barrier, true);
+    link('foreign-' + barrier, 'unrelated-' + barrier, false,
+      barrier === 'project' ? 'p2' : 'p1', barrier === 'owner' ? 'other' : OWNER);
+    link('unrelated-' + barrier, 'missing');
+  }
+  assert.equal(planRetention(f.store.db, OWNER, cfg, NOW).sessions.candidates, 3);
+  assert.equal(applyRetention(f.store.db, OWNER, cfg, {nowMs: NOW}).deletedSessions, 3);
+  assert.ok(f.store.get('session', 'cycle', OWNER));
+  assert.ok(f.store.get('session', 'foreign-owner', 'other'));
+  for (const barrier of ['owner', 'project'])
+    assert.equal(f.store.get('session', 'unrelated-' + barrier, OWNER), undefined);
+});
+
 test('automatic sweep is gated by enabled and throttled for 6h', async () => {
   const f = await fixture();
   try {

@@ -128,33 +128,60 @@ function isoCutoff(days: number, minAgeDays: number, nowMs: number): string {
   return new Date(nowMs - effectiveDays * 86_400_000).toISOString();
 }
 
-/**
- * A payload is protected when its owning session is explicitly pinned or still
- * active. Pinning is a user intent to keep the conversation (and its archives);
- * an active run must never have its tool output swept underneath it. Payloads
- * whose session record no longer exists (or never existed) remain eligible.
- */
+const PROTECTED_SESSION = `(
+  COALESCE(json_extract(s.data,'$.pinned'),0)=1
+  OR COALESCE(json_extract(s.data,'$.status'),'idle') IN ('running','queued')
+  OR json_extract(s.data,'$.activeRunId') IS NOT NULL
+)`;
+
+// Forks copy the visible message prefix, but inherited tool archives still
+// belong to their original sessions. Only visible run IDs protect payloads.
+// Prefix and citation verification also needs every ancestor session, even
+// with no tool calls. UNION deduplicates visited IDs to terminate cycles.
+const FORK_RUNS = `WITH RECURSIVE protected_fork_runs AS MATERIALIZED (
+  SELECT DISTINCT s.owner, json_extract(s.data,'$.parentId') AS parentId,
+         json_extract(s.data,'$.projectId') AS projectId,
+         json_extract(m.value,'$.runId') AS runId
+  FROM records s CROSS JOIN json_each(s.data,'$.messages') m
+  WHERE s.kind='session' AND s.owner=? AND json_extract(s.data,'$.parentId') IS NOT NULL
+    AND ${PROTECTED_SESSION}
+    AND ((json_extract(s.data,'$.forkRunId') IS NOT NULL AND json_extract(m.value,'$.runId') IS NOT NULL)
+      OR (json_extract(m.value,'$.sample')=1 AND json_extract(m.value,'$.id')=json_extract(s.data,'$.forkPoint')))
+), protected_ancestors(owner,projectId,id) AS MATERIALIZED (
+  SELECT owner,projectId,parentId FROM protected_fork_runs
+  UNION
+  SELECT a.owner, a.projectId, json_extract(p.data,'$.parentId')
+  FROM protected_ancestors a CROSS JOIN records p
+    ON p.kind='session' AND p.owner=a.owner AND p.id=a.id
+  WHERE json_extract(p.data,'$.projectId')=a.projectId
+    AND json_extract(p.data,'$.parentId') IS NOT NULL
+    AND (json_extract(p.data,'$.forkRunId') IS NOT NULL OR json_extract(p.data,'$.forkPoint') IS NOT NULL)
+)`;
+const FORK_PROTECTS_DETAIL = `EXISTS (
+  SELECT 1 FROM protected_fork_runs f
+  WHERE f.projectId=json_extract(d.data,'$.projectId') AND f.runId=json_extract(d.data,'$.runId')
+)`;
+
 const PROTECTED_SESSION_NOT_EXISTS = `
   AND NOT EXISTS (
     SELECT 1 FROM records s
     WHERE s.kind='session' AND s.owner=p.owner
       AND s.id = json_extract(d.data,'$.sessionId')
-      AND (
-        COALESCE(json_extract(s.data,'$.pinned'),0)=1
-        OR COALESCE(json_extract(s.data,'$.status'),'idle') IN ('running','queued')
-        OR json_extract(s.data,'$.activeRunId') IS NOT NULL
-      )
-  )`;
+      AND ${PROTECTED_SESSION}
+  )
+  AND NOT ${FORK_PROTECTS_DETAIL}`;
 
 const OLD_SESSION = `
   COALESCE(json_extract(s.data,'$.updatedAt'), json_extract(s.data,'$.createdAt')) < ?
-  AND COALESCE(json_extract(s.data,'$.pinned'),0)=0
-  AND COALESCE(json_extract(s.data,'$.status'),'idle') NOT IN ('running','queued')
-  AND json_extract(s.data,'$.activeRunId') IS NULL
+  AND NOT ${PROTECTED_SESSION}
+  AND NOT EXISTS (
+    SELECT 1 FROM protected_ancestors a
+    WHERE a.id=s.id AND a.owner=s.owner AND a.projectId=json_extract(s.data,'$.projectId')
+  )
   AND NOT EXISTS (
     SELECT 1 FROM records d
     WHERE d.kind='tool-detail' AND d.owner=s.owner AND json_extract(d.data,'$.sessionId')=s.id
-      AND (json_extract(d.data,'$.at') IS NULL OR json_extract(d.data,'$.at') >= ?)
+      AND (json_extract(d.data,'$.at') IS NULL OR json_extract(d.data,'$.at') >= ? OR ${FORK_PROTECTS_DETAIL})
   )`;
 
 export type RetentionPlan = {
@@ -186,28 +213,30 @@ export function planRetention(
 
   const payloadRow = db
     .prepare(
-      `SELECT count(*) AS n, COALESCE(sum(octet_length(p.data)),0) AS bytes
+      `${FORK_RUNS}
+       SELECT count(*) AS n, COALESCE(sum(octet_length(p.data)),0) AS bytes
        FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
        WHERE p.kind='tool-payload' AND p.owner=?
          AND json_extract(d.data,'$.at') IS NOT NULL
          AND json_extract(d.data,'$.at') < ?
          ${PROTECTED_SESSION_NOT_EXISTS}`,
     )
-    .get(owner, payloadCutoff) as { n: number; bytes: number };
+    .get(owner, owner, payloadCutoff) as { n: number; bytes: number };
 
   const sessionAgg = cfg.purgeSessions ? db
     .prepare(
-      `SELECT count(*) AS n, COALESCE(sum(length(s.data)),0) AS bytes
+      `${FORK_RUNS}
+       SELECT count(*) AS n, COALESCE(sum(length(s.data)),0) AS bytes
        FROM records s
        WHERE s.kind='session' AND s.owner=?
          AND ${OLD_SESSION}`,
     )
-    .get(owner, sessionCutoff, archiveProtectionCutoff) as { n: number; bytes: number } : undefined;
+    .get(owner, owner, sessionCutoff, archiveProtectionCutoff) as { n: number; bytes: number } : undefined;
 
   // Tool archives belonging to those sessions (for accurate space preview).
   const sessionArchive = cfg.purgeSessions ? db
     .prepare(
-      `WITH old_sessions AS (
+      `${FORK_RUNS}, old_sessions AS (
          SELECT id FROM records s
          WHERE s.kind='session' AND s.owner=?
            AND ${OLD_SESSION}
@@ -220,7 +249,7 @@ export function planRetention(
        LEFT JOIN records d ON d.kind='tool-detail' AND d.owner=? AND json_extract(d.data,'$.sessionId')=os.id
        LEFT JOIN records p ON p.kind='tool-payload' AND p.owner=d.owner AND p.id=d.id`,
     )
-    .get(owner, sessionCutoff, archiveProtectionCutoff, payloadCutoff, owner) as
+    .get(owner, owner, sessionCutoff, archiveProtectionCutoff, payloadCutoff, owner) as
       { details: number; payloads: number; payloadBytes: number; additionalPayloadBytes: number } : undefined;
 
   const payloadCandidates = Number(payloadRow.n ?? 0);
@@ -307,7 +336,8 @@ export function applyRetention(
 
   // ---- 1) Expired standalone tool-payload blobs -------------------------
   const selectPayloadIds = db.prepare(
-    `SELECT p.rowid AS rid, octet_length(p.data) AS bytes
+    `${FORK_RUNS}
+     SELECT p.rowid AS rid, octet_length(p.data) AS bytes
      FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
      WHERE p.kind='tool-payload' AND p.owner=?
        AND json_extract(d.data,'$.at') IS NOT NULL
@@ -322,7 +352,7 @@ export function applyRetention(
     let rows: { rid: number; bytes: number }[];
     db.exec('BEGIN IMMEDIATE');
     try {
-      rows = selectPayloadIds.all(owner, payloadCutoff, Math.min(500, maxRows - report.deletedPayloads)) as typeof rows;
+      rows = selectPayloadIds.all(owner, owner, payloadCutoff, Math.min(500, maxRows - report.deletedPayloads)) as typeof rows;
       for (const r of rows) {
         deletePayload.run(r.rid, owner);
         report.deletedPayloads++;
@@ -341,7 +371,8 @@ export function applyRetention(
   // ---- 2) Optional whole old-session cascade ----------------------------
   if (cfg.purgeSessions) {
     const selectSessions = db.prepare(
-      `SELECT rowid AS rid, id, length(data) AS bytes FROM records s
+      `${FORK_RUNS}
+       SELECT rowid AS rid, id, length(data) AS bytes FROM records s
        WHERE s.kind='session' AND s.owner=?
          AND ${OLD_SESSION}
        ORDER BY rowid LIMIT ?`,
@@ -360,7 +391,7 @@ export function applyRetention(
       db.exec('BEGIN IMMEDIATE');
       try {
         sessions = selectSessions.all(
-          owner, sessionCutoff, archiveProtectionCutoff, Math.min(200, maxRows - report.deletedSessions),
+          owner, owner, sessionCutoff, archiveProtectionCutoff, Math.min(200, maxRows - report.deletedSessions),
         ) as typeof sessions;
         for (const s of sessions) {
           const details = detailIds.all(owner, s.id) as { id: string }[];
@@ -397,11 +428,12 @@ export function applyRetention(
   report.remainingPayloadCandidates = Number(
     db
       .prepare(
-        `SELECT count(*) AS n FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
+        `${FORK_RUNS}
+         SELECT count(*) AS n FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
          WHERE p.kind='tool-payload' AND p.owner=? AND json_extract(d.data,'$.at') < ?
          ${PROTECTED_SESSION_NOT_EXISTS}`,
       )
-      .get(owner, payloadCutoff)?.n ?? 0,
+      .get(owner, owner, payloadCutoff)?.n ?? 0,
   );
 
   db.prepare(

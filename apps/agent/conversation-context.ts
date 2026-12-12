@@ -1894,16 +1894,26 @@ export class ConversationContext {
       message.role !== 'system' && (index >= start || retainedContext.has(message)),
     );
   }
-  private historicalItems(items: StoredConversationMemoryItem[], sources: readonly Source[]) {
-    return projectClosedGoalTasks({
+  private historicalMessage(
+    memory: Pick<Memory, 'id' | 'items' | 'sourceIds' | 'unconfirmedRuns' | 'at'>,
+    sources: readonly Source[], checkpoint = false,
+  ) {
+    const items = projectClosedGoalTasks({
       store: this.options.store,
       scope: this.options.scope,
-      items: this.reviewedItems(items, sources),
+      items: this.reviewedItems(memory.items, sources),
       sources,
       sourceIds: item => 'sourceIds' in item
         ? item.sourceIds
         : this.citationSources(item.citationRef, sources).sources.map(source => source.messageId),
     });
+    const reminders = this.disputeReminders(memory.sourceIds);
+    let annotation = '';
+    if (reminders) {
+      const room = this.reviewBudget(memory.items, this.window) - JSON.stringify(modelVisibleSummaryItems(items)).length;
+      annotation = [reminders, '\n历史摘要存在异议，请回读原文。'].find(text => text.length <= room) ?? '';
+    }
+    return memoryMessage({ ...memory, items }, checkpoint, annotation);
   }
   private project(
     messages: AgentMessage[], sources: Source[], memory: Memory | undefined,
@@ -1918,7 +1928,7 @@ export class ConversationContext {
     if (start < 0) return undefined;
     return [
       ...(head ? [head] : []),
-      memoryMessage({...memory,items:this.historicalItems(memory.items, cited)},false,this.disputeReminders(memory.sourceIds)),
+      this.historicalMessage(memory, cited),
       ...this.projectedTail(messages, start, retainedContext),
     ];
   }
@@ -1950,12 +1960,12 @@ export class ConversationContext {
       !consumedIds.has(id) || (['goal', 'constraint'].includes(item.kind) && !userIds.has(id)),
     )))
       fail('CONTEXT_CHECKPOINT_INVALID', '工作记忆引用超出了已校验原文。');
-    const memory = memoryMessage({
-      id: work.id, at: work.at, items: this.historicalItems(work.items, cited), sourceIds: cited.map((source) => source.id),
+    const memory = this.historicalMessage({
+      id: work.id, at: work.at, items: work.items, sourceIds: cited.map((source) => source.id),
       unconfirmedRuns: new Set(cited.flatMap((source) =>
         source.runId && !['completed', 'sample'].includes(source.outcome) ? [source.runId] : [],
       )).size,
-    }, true,this.disputeReminders(cited.map(source=>source.id)));
+    }, cited, true);
     const head = getCurrentSystemMessage(messages);
     return { messages: [...(head ? [head] : []), memory,
       ...this.projectedTail(messages, start, retainedContext)], boundary,
@@ -3748,12 +3758,22 @@ export class ConversationContext {
       .all(scope.ownerId,scope.sessionId,scope.projectId,JSON.stringify(sourceIds));
     return rows.length?'\n以下历史摘要曾被质疑；即便后续摘要换了措辞，也请回读所引原文：'+JSON.stringify(rows):'';
   }
-  recoveryItems(ref: string, items: StoredConversationMemoryItem[]) {
-    return this.reviewedItems(items).map((item, index) => 'citationRef' in item
+  recoveryItems(ref: string, items: StoredConversationMemoryItem[], model?: { modelId: string; contextWindowTokens?: number }) {
+    // Recovery can run before the first ordinary prepare has selected a window.
+    const window = model ? workingContextWindow(model.modelId, model.contextWindowTokens) : this.window;
+    return this.reviewedItems(items, undefined, window).map((item, index) => 'citationRef' in item
       ? { kind: item.kind, text: item.text, summaryRef: ref, item: index }
       : item);
   }
-  reviewedItems(items: StoredConversationMemoryItem[], sources?: readonly Source[]) {
+  private reviewBudget(items: StoredConversationMemoryItem[], window: number) {
+    const { scope, store } = this.options;
+    const run = this.options.continuous && this.options.mode === 'ark'
+      ? store.get<Run>('run', scope.runId, scope.ownerId) : undefined;
+    const expanded = !!(run?.goalId && run.workMode === 'goal' && run.mode === 'ark' &&
+      run.sessionId === scope.sessionId && run.projectId === scope.projectId);
+    return summaryVisibleBudget(window, items, expanded);
+  }
+  reviewedItems(items: StoredConversationMemoryItem[], sources?: readonly Source[], window = this.window) {
     const {store,scope,sessions}=this.options;
     const rows=store.db.prepare(`SELECT id,json_extract(data,'$.reason') AS reason,json_extract(data,'$.author') AS author
       FROM records WHERE kind='conversation-item-dispute' AND owner=?
@@ -3767,12 +3787,29 @@ export class ConversationContext {
       ? sources ?? this.sources(sessions.contextSources(scope.sessionId, scope.ownerId))
       : [];
     const byId = new Map(originals.map(m => [m.id, m]));
-    let room = Math.max(0, summaryVisibleBaseline(this.window) - JSON.stringify(modelVisibleSummaryItems(items)).length);
-    return items.map((item): StoredConversationMemoryItem => {
-      const correction=corrections.get(this.correctionKey(item));
+    const budget = this.reviewBudget(items, window);
+    const disputes = items.map(item => corrections.get(this.correctionKey(item)));
+    // Reserve the minimum safe reminder for every affected slot before using
+    // available space for quotes or explanations. Never reuse a disputed text.
+    const minimum = items.map((item, index): StoredConversationMemoryItem =>
+      disputes[index] || requiresUser(item) ? { ...item, kind: 'reported', text: '回读' } : item);
+    let room = budget - JSON.stringify(modelVisibleSummaryItems(minimum)).length;
+    return items.map((item, index): StoredConversationMemoryItem => {
+      const correction = disputes[index];
+      const fit = (kind: StoredConversationMemoryItem['kind'], text: string) => {
+        const growth = JSON.stringify(text).length - JSON.stringify(minimum[index].text).length +
+          kind.length - minimum[index].kind.length;
+        if (growth > room) return;
+        room -= growth;
+        return { ...item, kind, text };
+      };
       // Preserve item positions for sourceRef=mN. Do not render a disputed
       // statement or turn the proposed correction into a user constraint.
-      if (correction) return {...item,kind:'reported',text:`此摘要条目已被${correction.author==='user'?'用户':'Agent'}标记待复核：${correction.reason}；请回读来源。`};
+      if (correction) {
+        const who = correction.author === 'user' ? '用户' : 'Agent';
+        return fit('reported', `此摘要条目已被${who}标记待复核：${correction.reason}；请回读来源。`) ??
+          fit('reported', '此摘要条目待复核，请回读来源。') ?? minimum[index];
+      }
       if (!requiresUser(item)) return item;
       // A valid citation proves who spoke, not that the summary preserved a
       // negation. Only quote a whole, unambiguous original within the budget.
@@ -3781,30 +3818,17 @@ export class ConversationContext {
       const unique = new Set(ids);
       const user = unique.size === 1 ? byId.get(ids[0]) : undefined;
       const original = user && trueUser(user) ? user.text : '';
-      const size = JSON.stringify(item.text).length;
       if (original.trim() && original.length <= 512) {
-        const growth = JSON.stringify(original).length - size;
-        if (growth <= room) {
-          room -= Math.max(growth, 0);
-          return { ...item, text: original };
-        }
+        const quote = fit(item.kind, original);
+        if (quote) return quote;
       }
-      // Account for the change of kind as well as JSON escaping. Keep both
-      // direct source IDs and graph positions intact, even at a tight limit.
-      const kindCost = 'reported'.length - item.kind.length;
       const reminder = item.kind === 'goal' ? '回读原话核实目标' : '回读原话核实约束';
       const firstSentence = original.slice(0, 128).match(/^[^。！？!?\r\n]+[。！？!?]/u)?.[0];
       if (firstSentence) {
-        const text = reminder + '，开头节选：' + firstSentence;
-        const growth = JSON.stringify(text).length - size + kindCost;
-        if (growth <= room) {
-          room -= Math.max(0, growth);
-          return { ...item, kind: 'reported', text };
-        }
+        const excerpt = fit('reported', reminder + '，开头节选：' + firstSentence);
+        if (excerpt) return excerpt;
       }
-      const text = [reminder, '回读原话'].find(t => JSON.stringify(t).length + kindCost <= size + room) ?? '回读';
-      room -= Math.max(0, JSON.stringify(text).length + kindCost - size);
-      return { ...item, kind: 'reported', text };
+      return fit('reported', reminder) ?? fit('reported', '回读原话') ?? minimum[index];
     });
   }
   dispute(ref:string,index:number,reason:string,author:'user'|'agent',evidenceMessageId?:string) {

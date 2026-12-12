@@ -355,7 +355,7 @@ import { TraceService } from './trace.ts';
 import { TraceReviewService } from './trace-review.ts';
 import { registerDesktopUiState } from './desktop-ui-state.ts';
 import { registerCanvasMedia } from './media-canvas.ts';
-import { GoalObserver, goalEnvironment } from './goal-observer.ts';
+import { GoalObserver, goalEnvironment, goalReferencePage } from './goal-observer.ts';
 import { referenceInvestigation } from './reference-investigation.ts';
 import { videoObservationInvestigation } from './video-observation-investigation.ts';
 import { requiredRuleInvestigation } from './game-required-rule-read.ts';
@@ -3642,6 +3642,8 @@ export async function createLocalAgent(options: AgentOptions) {
             const observation: import('../../packages/shared/long-horizon.ts').GoalToolObservation =
               { failureDetailSha256 };
             const details = (result as { details?: Record<string, any> })?.details;
+            if (!isError) observation.referencePage = goalReferencePage(name, args, value, details,
+              displayedSummary, { ownerId: userId, projectId: project.id, sessionId: s.id, runIds: contextRunIds });
             const ruleGoal = workflows.goal(userId, s.id);
             if (!isError && ruleGoal?.contractHash && displayedSummary !== undefined)
               observation.requiredRuleRead = requiredRuleInvestigation(name, args, result, {
@@ -6441,7 +6443,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     recentMain,
                     committedMemory: memory,
                     reviewedItems: items => history.recoveryItems(
-                      memory!.id, items as Parameters<typeof history.recoveryItems>[1],
+                      memory!.id, items as Parameters<typeof history.recoveryItems>[1], requestModelConfig,
                     ),
                     runtimeDirective: workflows.nextDirective(userId, s.id),
                     workingSet: recoveryWorkingSet,

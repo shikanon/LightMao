@@ -419,17 +419,66 @@ export function verifyGoalRecoveryContext(input: {
       }
     }
     if (session!.activeRunId || goal.currentRunId) reject('context_in_use', 'deferred');
+    // Forks keep the original run IDs and citation leaves. Only the exact
+    // prefix copied through every intervening fork belongs to both sessions.
+    // Do not read transcripts or extend the scope of the Goal or its own run.
+    const shared = new Map([[scope.sessionId, messages.length]]);
+    const positions = new Map(messages.map((message, index) => [message.id, index]));
+    let childId = scope.sessionId, childMessages = messages;
+    const withinPrefix = (sessionId: string, index: number) => {
+      while (!shared.has(sessionId)) {
+        cancel();
+        const edge = store.db.prepare(`SELECT json_extract(data,'$.parentId') AS parentId,
+          json_extract(data,'$.forkPoint') AS forkPoint, json_extract(data,'$.forkRunId') AS forkRunId
+          FROM records WHERE kind='session' AND owner=? AND id=?`).get(scope.ownerId, childId);
+        if (!edge || typeof edge.parentId !== 'string' || !id.safeParse(edge.parentId).success ||
+            shared.has(edge.parentId)) return false;
+        const end = childMessages.findIndex(m => m.id === edge.forkPoint);
+        const point = childMessages[end];
+        if (!point || point.role !== 'assistant' || (point.runId ?? null) !== edge.forkRunId ||
+            (!point.runId && !point.sample)) return false;
+        if (point.runId) {
+          // SessionService.fork verifies or materializes this boundary even
+          // for a legacy session. A parentId alone is not proof of a fork.
+          const { value: checkpoint, ref } = read<{
+            id: string; sessionId: string; projectId: string; messageId: string; messageHash: string;
+            refs: string[]; sha256: string; status: string;
+          }>('session-checkpoint', point.runId);
+          const boundary = read<Run>('run', point.runId).value;
+          if (boundary.id !== point.runId || boundary.projectId !== scope.projectId ||
+              !boundary.endedAt || boundary.status === 'running' || shared.has(boundary.sessionId) ||
+              checkpoint.id !== point.runId || checkpoint.sessionId !== boundary.sessionId ||
+              checkpoint.projectId !== scope.projectId || checkpoint.status !== boundary.status ||
+              checkpoint.messageId !== point.id || !Array.isArray(checkpoint.refs) ||
+              checkpoint.sha256 !== hash(checkpoint.refs) ||
+              checkpoint.messageHash !== hash(childMessages.slice(0, end + 1).map(m => m.id))) return false;
+          if (!result.refs.some(r => r.kind === ref.kind && r.id === ref.id)) result.refs.push(ref);
+        }
+        const parent = store.db.prepare(SESSION_CONTEXT_SOURCES_SQL)
+          .get(scope.ownerId, edge.parentId) as typeof session;
+        if (!parent || parent.id !== edge.parentId || parent.projectId !== scope.projectId ||
+            typeof parent.messagesJson !== 'string') return false;
+        const previous = JSON.parse(parent.messagesJson) as ChatMessage[];
+        if (!Array.isArray(previous) || previous.length <= end ||
+            graphHash(previous.slice(0, end + 1)) !== graphHash(childMessages.slice(0, end + 1))) return false;
+        shared.set(parent.id, Math.min(shared.get(childId)!, end + 1));
+        childId = parent.id;
+        childMessages = previous;
+      }
+      return index < shared.get(sessionId)!;
+    };
     const runs = new Map<string, Run>();
-    for (const runId of new Set(
-      messages
-        .filter((message) => !message.sample && message.runId)
-        .map((message) => message.runId!),
-    )) {
+    const lastPosition = new Map<string, number>();
+    messages.forEach((message, index) => {
+      if (!message.sample && message.runId) lastPosition.set(message.runId, index);
+    });
+    for (const [runId, index] of lastPosition) {
       const run = read<Run>('run', runId).value;
       if (
         run.id !== runId ||
         run.projectId !== scope.projectId ||
-        run.sessionId !== scope.sessionId ||
+        !withinPrefix(run.sessionId, index) ||
+        (run.sessionId !== scope.sessionId && (!run.endedAt || run.status === 'running')) ||
         !outcome.safeParse(run.status).success
       )
         reject('source_run_scope_invalid');
@@ -553,12 +602,12 @@ export function verifyGoalRecoveryContext(input: {
               source = prefix.get(witness.messageId);
             if (
               !source ||
-              witness.sessionId !== scope.sessionId ||
+              !withinPrefix(witness.sessionId, positions.get(source.id)!) ||
               witness.role !== source.role ||
               witness.origin !== source.origin ||
               witness.outcome !== source.outcome ||
               witness.messageSha256 !==
-                graphHash(messages.find((message) => message.id === source.id))
+                graphHash(messages[positions.get(source.id)!])
             )
               reject('citation_source_invalid');
             const split = pages(source!.text, witness.byteLimit),

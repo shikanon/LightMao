@@ -17,7 +17,7 @@ import {
   readVerifiedPrerequisite, readConsumedDependencies, verifiedPrerequisiteKind,
 } from '../apps/agent/subagent-dependency-delivery.ts';
 
-async function fixture(reportLesson = false, claim = 'rule = "original"') {
+async function fixture(reportLesson = false, claim = 'rule = "original"', lessonPaths: Record<string, string> = {}) {
   const dir = await mkdtemp('/tmp/lm-verified-prerequisite-');
   const store = new Store(join(dir, 'local.sqlite'));
   const executor = new IsolatedExecutor(dir), projects = new ProjectService(store, dir),
@@ -30,14 +30,15 @@ async function fixture(reportLesson = false, claim = 'rule = "original"') {
           { path: 'output.js', content: 'export const answer = 42;\n' }, ctx.signal);
       if (reportLesson) {
         const tool = createProjectTools(ctx.project.root, ['read_file'], executor).find(t => t.name === 'read_file')!;
-        const result = await tool.execute('check-rules', { path: 'rules.js' }, ctx.signal);
+        const path = lessonPaths[ctx.task.role.kind] ?? 'rules.js';
+        const result = await tool.execute('check-rules', { path }, ctx.signal);
         const receipt = new ToolContextArchive(store).save({ownerId: 'owner', projectId: ctx.task.id,
           sessionId: ctx.task.id, runId: ctx.task.runtimeAttempt!.id},
-          {id: 'check-rules', name: 'read_file', arguments: {path: 'rules.js'}}, result, false, new Date().toISOString());
+          {id: 'check-rules', name: 'read_file', arguments: {path}}, result, false, new Date().toISOString());
         const { revision } = await ctx.readMemory(0, ctx.signal) as {revision: number};
         await ctx.updateMemory(revision, {facts: [], unknowns: [], attempts: [], next: [], assetHandoffs: [], externalTasks: [],
           learnedLesson: {title: '构建顺序', claim, appliesWhen: '需要核对当前构建规则',
-            verifyWith: '读取 rules.js，核对导出值', withdrawWhen: '脚本改为另一个规则', evidenceRef: receipt.id,
+            verifyWith: '读取 ' + path + '，核对导出值', withdrawWhen: '脚本改为另一个规则', evidenceRef: receipt.id,
             expectedText: 'rule = "original"', contraryText: 'rule = "replaced"'}}, ctx.signal);
       } else if (ctx.task.role.kind !== 'implementer') await executor.file(ctx.project.root, false, 'read_file', { path: 'rules.js' }, ctx.signal);
       return { turns: 1, summary: 'Explicit fixture result; no gameplay or quality acceptance.' };
@@ -126,6 +127,42 @@ test('changing a verified report cannot reuse its receipt and immutable review r
           writePaths: ['output.js'], dependsOn: [task.id] }), /结果或Main核验版本/);
       assert.equal(f.service.tasks('owner', 'session').length, 1);
       assert.deepEqual(f.store.get(verifiedPrerequisiteKind, original.id, 'owner'), original);
+    } finally { await f.close(); }
+  });
+
+test('verified file observations distinguish similar titles by actual path without bypassing same-file review',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async () => {
+    const paths = { reviewer: 'src/player.ts', tester: 'src/enemy.ts' };
+    const f = await fixture(true, undefined, paths);
+    try {
+      const owner = 'owner', project = f.project.id;
+      const files = new ProjectMemoryFiles(f.store, f.project.root);
+      const trials = new ProjectMemoryTrials(f.store, files);
+      await mkdir(join(f.project.root, 'src'), { recursive: true });
+      for (const path of Object.values(paths))
+        await writeFile(join(f.project.root, path), 'export const rule = "original";\n');
+      const verify = async (role: keyof typeof paths) => {
+        const path = paths[role], session = 'check-' + role;
+        const task = await f.delegate(role);
+        await f.service.verify(owner, project, 'main', task.id);
+        const trial = trials.select(owner, project, 'session', task.id, task.memory!.checkpointId);
+        const tool = createProjectTools(f.project.root, ['read_file'], f.executor).find(t => t.name === 'read_file')!;
+        const receipt = new ToolContextArchive(f.store).save({ ownerId: owner, projectId: project,
+          sessionId: session, runId: session + '-run' }, { id: 'proof', name: 'read_file', arguments: { path } },
+          await tool.execute('proof', { path }), false, new Date().toISOString());
+        return trials.verify(owner, project, session, session + '-run', trial.id, receipt.id);
+      };
+      const first = await verify('reviewer');
+      assert.equal(first.publication, 'effective');
+      const second = await verify('tester');
+      assert.equal(second.publication, 'effective');
+      const visible = await files.list(owner, project, '', 0, 20, 'effective');
+      assert.deepEqual(new Set(visible.map(n => n.id)), new Set([first.candidateId, second.candidateId]));
+      const again = await files.createIntakeDraft(owner, project, 'other-observation.md', {
+        title: '文件观察 · src/player.ts', category: 'workflows', body: '同名候选仍需要人工核对。',
+        source: (await files.entry(owner, project, first.candidateId!)).source!,
+      });
+      await assert.rejects(files.review(owner, project, again, 1, 'approved'), { code: 'MEMORY_REPLACEMENT_CHOICE' });
     } finally { await f.close(); }
   });
 

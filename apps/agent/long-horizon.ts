@@ -25,7 +25,9 @@ const mutations = new Set([
   'apply_subagent_changes',
   'rollback_shared_changes',
 ]);
+const referenceReads = new Set(['project_memory', 'search_archive', 'search_tool_result', 'read_subagent_memory']);
 const investigations = new Set([
+  ...referenceReads,
   'update_plan',
   'list_files',
   'read_file',
@@ -36,7 +38,6 @@ const investigations = new Set([
   'read_tool_result',
   'read_subagent_log',
   'read_subagent_changes',
-  'read_subagent_memory',
   'record_subagent_disposition',
   'read_session_history',
   'read_skill_resource',
@@ -191,7 +192,8 @@ export function reviewCheckpoint(
   let validatedPlaytest = false;
   let fresh = 0;
   let freshValidation = 0;
-  for (const evidence of isPrivateReferenceTool(input.operation?.name || '')
+  const referenceRead = referenceReads.has(input.operation?.name ?? '');
+  for (const evidence of referenceRead || isPrivateReferenceTool(input.operation?.name || '')
     ? []
     : input.verifiedEvidence || []) {
     if (
@@ -272,6 +274,16 @@ export function reviewCheckpoint(
     failureCounts = [];
   }
   const observedResults = [...(previous?.observedResults || [])];
+  // A reference may explain what to inspect next. It cannot satisfy a source
+  // read, reset delivery debt, or make old material novel after a rebase.
+  let freshPage = false;
+  if (referenceRead && input.operation?.succeeded && input.referencePage?.tool === input.operation.name) {
+    for (const key of input.referencePage.keys) {
+      if (!/^[a-f0-9]{64}$/.test(key) || observedResults.includes(key)) continue;
+      observedResults.push(key);
+      freshPage = true;
+    }
+  }
   let readCoverage = previous?.readCoverage || [];
   let newReadChars = 0;
   if (
@@ -336,7 +348,7 @@ export function reviewCheckpoint(
     requiredRuleReadCoverage = merged.coverage; newRequiredRuleChars = merged.newChars;
   }
   const freshInspection =
-    newReadChars > 0 || newVideoFrames > 0 || newRequiredRuleChars > 0 || freshReference ||
+    newReadChars > 0 || newVideoFrames > 0 || newRequiredRuleChars > 0 || freshReference || freshPage ||
     (!!inspected && !observedResults.includes(inspected));
   if (inspected && !observedResults.includes(inspected)) observedResults.push(inspected);
   // Novel investigation helps the next decision, but never erases core task stagnation.

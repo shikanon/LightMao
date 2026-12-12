@@ -13,6 +13,7 @@ import {
   type ConversationCitationUnit,
 } from '../apps/agent/conversation-citation-graph.ts';
 import { ConversationContext, sessionHistoryReader } from '../apps/agent/conversation-context.ts';
+import { modelVisibleSummaryItems } from '../apps/agent/conversation-summary-lineage.ts';
 import { SessionService } from '../apps/agent/sessions.ts';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -64,6 +65,7 @@ function fixture(
     kind?: 'reported' | 'goal' | 'constraint';
     coverAll?: boolean;
     shortConstraint?: string;
+    padding?: number;
   } = {},
 ) {
   const folder = mkdtempSync(join(tmpdir(), 'lm-summary-projection-')),
@@ -193,10 +195,11 @@ function fixture(
     ],
     unconfirmedRuns: 1,
   };
+  if (options.padding) value.items.push({ kind: 'reported', text: 'x'.repeat(options.padding), citationRef: root.ref });
   const memory = { ...value, sha256: hash(value) };
   store.put('conversation-memory', ownerId, memory);
   const reports: Array<{ stats: HistoryContextStats; event?: unknown }> = [];
-  const contextFor = (current: Session = session, actor = ownerId) => {
+  const contextFor = (current: Session = session, actor = ownerId, continuous = false) => {
     const scope = {
       ownerId: actor,
       projectId: current.projectId,
@@ -210,6 +213,7 @@ function fixture(
       apiUrl: 'http://127.0.0.1:1',
       token: 'private-unused',
       mode,
+      continuous,
       signal: new AbortController().signal,
       wrapStream: () => {
         modelRequests++;
@@ -312,6 +316,37 @@ test('history index pages older matches by identity, preserves provenance and ad
   });
   assert.equal(tiny.text, 'L');
   assert(tiny.nextOffset! > 15);
+});
+
+test('only an expanded Goal projection can spend its remaining allowance on a complete user quote', async t => {
+  const original = '不要上传任何文件。只在当前项目中检查，不要向外部发送。';
+  const f = fixture(t, { kind: 'constraint', shortConstraint: original, padding: 4100 });
+  const items = f.memory.items;
+  const { context, scope, messages } = f.contextFor(f.session, f.ownerId, true);
+  f.store.put('run', f.ownerId, { id: scope.runId, sessionId: scope.sessionId, projectId: scope.projectId,
+    mode: 'ark', workMode: 'goal', goalId: randomUUID(), status: 'running' });
+  assert.equal(context.recoveryItems(f.memory.id, items, model)[0].text, original);
+  assert.equal(context.recoveryItems(f.memory.id, items, { ...model, contextWindowTokens: 16384 })[0].kind, 'reported');
+  const projected = await context.prepare(messages, model);
+  const summary = content(projected.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.equal(JSON.parse(summary.split('\n').at(-1)!)[0].text, original);
+  assert.equal(f.contextFor().context.reviewedItems(items)[0].kind, 'reported');
+});
+
+test('escaped dispute reasons share the visible budget without restoring disputed text', async t => {
+  const f = fixture(t, { kind: 'constraint', shortConstraint: '不要上传任何内容。', padding: 3840 });
+  const { context, messages } = f.contextFor();
+  context.dispute(f.memory.id, 0, '错了' + '"'.repeat(220), 'user');
+  const items = f.memory.items;
+  const projected = context.reviewedItems(items);
+  assert.equal(projected[0].kind, 'reported');
+  assert.doesNotMatch(projected[0].text, /允许上传/);
+  assert.match(projected[0].text, /复核|回读/);
+  assert.equal(projected[1].text, items[1].text);
+  assert.ok(JSON.stringify(modelVisibleSummaryItems(projected)).length <= 4000);
+  const prepared = await context.prepare(messages, model);
+  const summary = content(prepared.find(m => m.role === 'assistant' && m.provider === 'lightmao-conversation')!);
+  assert.ok(summary.slice(summary.indexOf('\n') + 1).length <= 4000);
 });
 
 for (const kind of ['goal', 'constraint'] as const) {

@@ -2144,9 +2144,18 @@ export class ProjectMemoryFiles {
     if (targets?.length && (status !== 'approved' || reg.status !== 'candidate' ||
         new Set(targets.map(t => t.id)).size !== targets.length))
       throw fail(409, '替换目标或候选状态无效', 'MEMORY_REPLACEMENT_INVALID');
-    if (status === 'approved' && reg.status === 'candidate' && targets === undefined &&
-        (reg.proposedReplacementId || suggestedMemoryReplacements(reg, this.effectiveRegs(owner, projectId)).length))
-      throw fail(409, '请核对相近规则，选择要替换的笔记或明确作为独立规则', 'MEMORY_REPLACEMENT_CHOICE');
+    if (status === 'approved' && reg.status === 'candidate' && targets === undefined) {
+      const matches = suggestedMemoryReplacements(reg, this.effectiveRegs(owner, projectId));
+      // The host-generated label "文件观察 · src/…" makes unrelated files
+      // look similar. Only separate two verified, single-file observations.
+      const paths = proposal?.verifiedTrial ? memoryCodePaths(reg.extraFrontmatter?.codePaths) : [];
+      if (reg.proposedReplacementId || matches.some(other => {
+        if (paths.length !== 1 || other.approvalOrigin !== 'verified-trial' || other.locked ||
+            other.pendingCorrection || other.pendingLockedEdit) return true;
+        const prior = memoryCodePaths(other.extraFrontmatter?.codePaths);
+        return prior.length !== 1 || memoryRuleKey(prior[0]) === memoryRuleKey(paths[0]);
+      })) throw fail(409, '请核对相近规则，选择要替换的笔记或明确作为独立规则', 'MEMORY_REPLACEMENT_CHOICE');
+    }
     const next = {
       ...reg, status, path: this.reviewPath(reg, status),
       approvalOrigin: status === 'approved'
