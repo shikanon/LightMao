@@ -360,9 +360,9 @@ test(
             const id = ['framework', 'assets', 'auditor'][n - 3];
             const task = local.collaboration
               .tasks(owner, session.id)
-              .find((t) => t.role.id === id)!;
+              .find((t) => t.role.id === id);
             assert(task);
-            call(res, [['get_subagent_result', { taskId: task.id, waitSeconds: 25 }]]);
+            call(res, [['get_subagent_result', { taskId: task!.id, waitSeconds: 25 }]]);
           } else
             sse(res, { role: 'assistant', content: '独立角色已汇报；尚未合并或验收。' }, false);
         } else {
@@ -446,6 +446,7 @@ test(
       const run = await request('POST', '/local/sessions/' + session.id + '/runs', {
         mode: 'ark',
         workMode: 'act',
+        expertTeamChoice: 'game-development',
         prompt:
           '使用协作 subagent，plan_subagents 并 delegate_subagent 验证三个独立角色；只做路由验证，不开发游戏。',
       });
