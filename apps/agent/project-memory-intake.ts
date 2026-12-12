@@ -12,6 +12,7 @@ import { ProjectMemoryFiles } from './project-memory-files.ts';
 import { parseProjectMemoryCorrection, parseProjectMemoryObservation, transientMemoryFact } from './project-memory-correction.ts';
 import { bindSubagentMemory, SubagentMemoryService } from './subagent-memory.ts';
 import { orderedChildRepair } from './project-memory-receipts.ts';
+import { trialRequestSchema, type TrialRequest } from './project-memory-trials.ts';
 
 import { observeCitedCorrection } from './project-memory-feedback.ts';
 import { NOTE_USAGE_KIND, adjustNoteCitations, noteUsage, recordNoteRead, type MemoryAccess } from './project-memory-usage.ts';
@@ -20,6 +21,8 @@ const INTAKE_KIND = 'project-memory-intake';
 const USAGE_KIND = 'project-memory-usage';
 const CHILD_CHECK_KIND = 'project-memory-child-check';
 const BATCH = 12;
+
+const trialParameters = { type: 'object', ...z.toJSONSchema(trialRequestSchema, { target: 'openapi-3.0' }) };
 
 const locatorSchema = z
   .object({
@@ -249,15 +252,19 @@ export class ProjectMemoryIntake {
     projectId: string,
     sessionId: string,
     visibleRunIds: ReadonlySet<string>,
+    manageTrial?: (request: TrialRequest) => Promise<unknown>,
   ): AgentTool {
     return {
       name: 'propose_project_memory',
-      label: '提交项目记忆候选',
+      label: '提交项目经验',
+      executionMode: 'sequential',
       description:
-        '提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。',
+        '普通提议需要 title、category、claim 和 source。提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
+        (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验；select 用 taskId 和 checkpointId 选择已验收的经验；verify 用 trialId 和当前运行的 receiptRef 核验。' : ''),
       parameters: {
         type: 'object',
         properties: {
+          ...(manageTrial ? { trial: trialParameters } : {}),
           title: { type: 'string', maxLength: 120 },
           category: {
             type: 'string',
@@ -289,12 +296,17 @@ export class ProjectMemoryIntake {
             additionalProperties: false,
           },
         },
-        required: ['title', 'category', 'claim', 'source'],
+        ...(manageTrial ? {} : { required: ['title', 'category', 'claim', 'source'] }),
         additionalProperties: false,
       },
       execute: async (_, raw, signal) => {
         signal?.throwIfAborted();
         const root = await this.writableRoot(owner, projectId);
+        if (manageTrial && raw && typeof raw === 'object' && 'trial' in raw) {
+          const { trial } = z.object({ trial: trialRequestSchema }).strict().parse(raw);
+          const result = await manageTrial(trial);
+          return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
+        }
         const { title, category, claim, source, tags, aliases, replacesNoteId } = proposalSchema
           .extend({
             source: z

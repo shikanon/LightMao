@@ -159,7 +159,7 @@ export function createCollaborationTools(o: {
     tool(
       'get_subagent_result',
       '读取子任务汇报',
-      '返回宿主新鲜observedAt、createdAt/updatedAt、parentRunId、当前Goal绑定和独立worker活动，再给待核验汇报/文件哈希。正常queued/running/pending或暂无交付不是遗留/失败；旧主计划同路径已由当前角色接管，主Agent继续入口/整合，不能为解锁取消健康协作。memory.learnedLesson 给出子任务的经验摘要和适用范围。验收或合并时可传 selectLesson=true 直接选入；需要详细证据时可用 manage_memory_trial inspect。taskId省略列本会话任务；waitSeconds最多25，不重派。',
+      '返回宿主新鲜observedAt、createdAt/updatedAt、parentRunId、当前Goal绑定和独立worker活动，再给待核验汇报/文件哈希。正常queued/running/pending或暂无交付不是遗留/失败；旧主计划同路径已由当前角色接管，主Agent继续入口/整合，不能为解锁取消健康协作。memory.learnedLesson 给出子任务的经验摘要和适用范围。验收或合并时可传 selectLesson=true 直接选入；需要详细证据时可用 propose_project_memory({trial:{action:"inspect",taskId}})。taskId省略列本会话任务；waitSeconds最多25，不重派。',
       Type.Object({
         taskId: Type.Optional(uuid),
         waitSeconds: Type.Optional(Type.Integer({ minimum: 0, maximum: 25 })),

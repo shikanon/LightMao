@@ -4599,8 +4599,8 @@ export async function createLocalAgent(options: AgentOptions) {
             ...mainMemory.tools(userId, project.id, s.id,
               (ids, access) => memoryIntake.recordRecall(userId, project.id, run.id, ids, access)),
             ...(workMode !== 'plan' && project.access === 'write'
-              ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds),
-                memoryTrials.tool(userId, project.id, s.id, run.id)]
+              ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds,
+                request => memoryTrials.manage(userId, project.id, s.id, run.id, request))]
               : []),
             sessionHistoryReader(sessions, scope, (ref, item, page) =>
               history.provenancePage(ref, item, page), projectHistory,
@@ -6965,7 +6965,6 @@ export async function createLocalAgent(options: AgentOptions) {
                   'edit_file',
                   'delete_file',
                   'propose_project_memory',
-                  'manage_memory_trial',
                   'import_generated_asset',
                   'import_reference_frame',
                   'prepare_game_asset',
@@ -7044,7 +7043,6 @@ export async function createLocalAgent(options: AgentOptions) {
                   'delete_file',
                   'dispute_history_summary',
                   'propose_project_memory',
-                  'manage_memory_trial',
                   'import_generated_asset',
                   'import_reference_frame',
                   'prepare_game_asset',
@@ -7127,7 +7125,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { block: true, reason: '合并和回滚需要当前文件写入权限' };
               if (
                 toolCall.name !== 'read_tool_result' &&
-                !['project_memory','propose_project_memory','manage_memory_trial','search_tool_result','search_archive','dispute_history_summary'].includes(toolCall.name) &&
+                !['project_memory','propose_project_memory','search_tool_result','search_archive','dispute_history_summary'].includes(toolCall.name) &&
                 toolCall.name !== 'read_skill_resource' &&
                 toolCall.name !== 'read_session_history' &&
                 !runtimeTools.includes(toolCall.name) &&

@@ -1,4 +1,3 @@
-import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
@@ -26,6 +25,21 @@ import {
   memoryToolReceipt,
   orderedChildRepair,
 } from './project-memory-receipts.ts';
+
+const trialKey = z.string().min(1).max(256);
+export const trialRequestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('inspect'), taskId: trialKey }).strict(),
+  z
+    .object({
+      action: z.literal('select'),
+      taskId: trialKey,
+      checkpointId: trialKey,
+      repairLesson: subagentLessonSchema.optional(),
+    })
+    .strict(),
+  z.object({ action: z.literal('verify'), trialId: trialKey, receiptRef: trialKey }).strict(),
+]);
+export type TrialRequest = z.infer<typeof trialRequestSchema>;
 
 const kind = 'project-memory-trial';
 const trialDays = 30;
@@ -559,49 +573,14 @@ export class ProjectMemoryTrials {
       )
       .run(publication, kind, owner, trial.id);
   }
-  tool(owner: string, project: string, session: string, runId: string): AgentTool {
-    const key = z.string().min(1).max(256);
-    const input = z.discriminatedUnion('action', [
-      z.object({ action: z.literal('inspect'), taskId: key }).strict(),
-      z
-        .object({
-          action: z.literal('select'),
-          taskId: key,
-          checkpointId: key,
-          repairLesson: subagentLessonSchema.optional(),
-        })
-        .strict(),
-      z.object({ action: z.literal('verify'), trialId: key, receiptRef: key }).strict(),
-    ]);
-    return {
-      name: 'manage_memory_trial',
-      label: '选择或核验子任务试用经验',
-      executionMode: 'sequential',
-      description:
-        'inspect 查看本会话子任务上报。Main 已验收零文件成果或实际合并代码后，select 以 checkpointId 选出可复用经验；若只有宿主配对的 repair，则可用 repairLesson 整理它并引用 checkedRef。供其他会话按相关性试用。verify 在另一会话回读相同目标后提交当前运行的工具回执；普通经验核验通过后自动晋升，反例暂停该经验。',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['inspect', 'select', 'verify'] },
-          taskId: { type: 'string' },
-          checkpointId: { type: 'string' },
-          trialId: { type: 'string' },
-          receiptRef: { type: 'string' },
-          repairLesson: z.toJSONSchema(subagentLessonSchema),
-        },
-        required: ['action'],
-        additionalProperties: false,
-      },
-      execute: async (_, args) => {
-        const a = input.parse(args);
-        const value =
-          a.action === 'inspect'
-            ? this.inspect(owner, project, session, a.taskId)
-            : a.action === 'select'
-              ? this.select(owner, project, session, a.taskId, a.checkpointId, a.repairLesson)
-              : await this.verify(owner, project, session, runId, a.trialId, a.receiptRef);
-        return { content: [{ type: 'text', text: JSON.stringify(value) }], details: {} };
-      },
-    };
+  async manage(owner: string, project: string, session: string, runId: string, request: TrialRequest) {
+    switch (request.action) {
+      case 'inspect':
+        return this.inspect(owner, project, session, request.taskId);
+      case 'select':
+        return this.select(owner, project, session, request.taskId, request.checkpointId, request.repairLesson);
+      case 'verify':
+        return this.verify(owner, project, session, runId, request.trialId, request.receiptRef);
+    }
   }
 }

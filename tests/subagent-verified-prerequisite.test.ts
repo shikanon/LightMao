@@ -139,7 +139,13 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
       const intake = new ProjectMemoryIntake(f.store, async () => f.project.root);
       assert.equal(task.memory?.learnedLesson?.title, '构建顺序');
       assert.equal(task.memory?.learnedLesson?.dataOnly, true);
-      const inspect = trials.inspect(owner, project, 'session', task.id);
+      const trialTool = (sessionId: string) => intake.tool(owner, project, sessionId, new Set(),
+        request => trials.manage(owner, project, sessionId, sessionId + '-run', request));
+      const proposal = trialTool('session');
+      assert.equal(proposal.name, 'propose_project_memory');
+      const inspected = await proposal.execute('inspect', { trial: {action: 'inspect', taskId: task.id} });
+      const inspect = JSON.parse((inspected.content[0] as {text: string}).text);
+      await assert.rejects(proposal.execute('mixed', {trial: {action: 'inspect', taskId: task.id}, claim: 'unexpected'}));
       assert.equal(inspect.learnedLesson?.title, '构建顺序');
       assert.throws(() => trials.select(owner, project, 'session', task.id, inspect.checkpointId));
       assert.throws(() => trials.inspect('other', project, 'session', task.id));
@@ -195,7 +201,11 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof']) test(
         assert.equal(trials.observeRecalled(owner, project, 'session-b', 'unrelated-run', supported.id), 0);
         assert.equal(trials.observeRecalled(owner, project, 'session-b', 'session-b-run', supported.id), 1);
         await trials.publishPending(owner, project);
-      } else await trials.verify(owner, project, 'session-b', 'session-b-run', trial.id, supported.id);
+      } else {
+        await trialTool('session-b').execute('verify', {
+          trial: {action: 'verify', trialId: trial.id, receiptRef: supported.id},
+        });
+      }
       const result = listProjectMemoryTrials(f.store, owner, project).items[0];
       assert.equal(result.status, 'validated'); assert.equal(result.publication, 'effective');
       assert.ok(result.candidateId);
