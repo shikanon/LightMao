@@ -4,11 +4,12 @@ import { resolve, join, extname } from 'node:path';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 const dir = resolve(process.argv[2] || '');
 const input = JSON.parse(await readFile(join(dir, 'receipt.json'), 'utf8'));
 const root = input.root,
-  qaDir = join(dir, 'preview-qa');
+  qaDir = await qaArtifactDirectory('qa-game-asset-preview');
 await mkdir(qaDir, { recursive: true });
 const receipt = {
   at: new Date().toISOString(),

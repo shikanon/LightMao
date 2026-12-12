@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { captureSourceMutationTool, sourceMutationDigest } from '../apps/agent/source-mutation.ts';
+import { applyFileChanges, isModifyDeleteConflict } from '../apps/agent/shared-file-changes.ts';
 import { Type } from 'typebox';
 
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
@@ -134,8 +135,9 @@ test('only actual dispatch or touched files can preserve unknown effects, includ
       { path: 'never-created.js', expected: null, content: null },
     ] }), /不能删除不存在/);
   });
-  assert.equal(partial.effects[0].outcome, 'unknown');
-  assert.deepEqual(partial.effects[0].paths, ['partial.js'], 'unwritten second target is not an actual touch receipt');
+  // Unified preflight validates the whole batch before any mutation, so the
+  // invalid delete aborts atomically: no touch receipt and no partial file.
+  assert.deepEqual(partial.effects, []);
   await assert.rejects(readFile(join(project, 'partial.js')), { code: 'ENOENT' });
   const spawn = executor.spawn.bind(executor);
   let armed = true, started = 0;
@@ -151,4 +153,43 @@ test('only actual dispatch or touched files can preserve unknown effects, includ
   assert.equal(killed.effects[0].outcome, 'unknown');
   assert.equal(killed.effects[0].resultSha256, null);
   assert.deepEqual(killed.effects[0].paths, ['unconfirmed.js']);
+});
+
+test('applyFileChanges delete enforces pre-image hash conflict and ENOENT idempotency', async t => {
+  const root = await mkdtemp('/tmp/lm-delete-cas-'), project = join(root, 'project');
+  await mkdir(project, { recursive: true });
+  t.after(async () => { await rm(root, { recursive: true, force: true }); });
+
+  const target = join(project, 'old.txt');
+  await writeFile(target, 'original');
+  const baseSha = sha('original');
+
+  // Concurrent modification after the sub-task sealed its base hash: refuse the
+  // delete with the stable MODIFY_DELETE_CONFLICT code and keep the new bytes.
+  await writeFile(target, 'concurrent edit');
+  await assert.rejects(
+    applyFileChanges(project, [{ path: 'old.txt', expected: baseSha, content: null }]),
+    (error: unknown) => isModifyDeleteConflict(error),
+  );
+  assert.equal(await readFile(target, 'utf8'), 'concurrent edit');
+
+  // Restore the expected pre-image, then a normal delete succeeds.
+  await writeFile(target, 'original');
+  const applied = await applyFileChanges(project, [
+    { path: 'old.txt', expected: baseSha, content: null },
+  ]);
+  assert.deepEqual(applied.applied, [{ path: 'old.txt', sha256: null }]);
+  await assert.rejects(readFile(target), { code: 'ENOENT' });
+
+  // The file is already gone (another actor deleted it): idempotent no-op, not a crash.
+  const idempotent = await applyFileChanges(project, [
+    { path: 'old.txt', expected: baseSha, content: null },
+  ]);
+  assert.deepEqual(idempotent.applied, [{ path: 'old.txt', sha256: null }]);
+
+  // Deleting a path with no base hash is still rejected (no fabricated ENOENT delete).
+  await assert.rejects(
+    applyFileChanges(project, [{ path: 'ghost.txt', expected: null, content: null }]),
+    /不能删除不存在/,
+  );
 });

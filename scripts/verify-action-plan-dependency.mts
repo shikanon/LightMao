@@ -1,7 +1,8 @@
 // Successor capture recipe. Historical fixtures/captures remain unchanged.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -15,7 +16,7 @@ assert(['ordinary-failed', 'ordinary-unchanged', 'reviewed-failed', 'reviewed-un
 const recipe = fileURLToPath(import.meta.url), workspace = resolve(dirname(recipe), '..');
 const originalPath = join(workspace, 'tests/plan-assessment-main-native.test.ts');
 const original = await readFile(originalPath, 'utf8');
-const root = await realpath(await mkdtemp('/tmp/lm-action-dependency-runner-'));
+const root = await realpath(await newVerificationRun('action-plan-dependency'));
 const modulePath = join(root, 'action.test.mjs'), reviewed = scenario.startsWith('reviewed');
 const unrelated = scenario === 'unrelated', unchanged = scenario.endsWith('unchanged') || unrelated;
 const replacements: { before: string; after: string }[] = [

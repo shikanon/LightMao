@@ -20,7 +20,7 @@ const sourcePaths = [
 ];
 const sources = () => Promise.all(sourcePaths.map(async path => ({ path, sha256: sha(await readFile(path)) })));
 
-for (const runtime of ['source', 'built'] as const) {
+for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['source', 'built'] : ['source']) {
 test(`ordinary ${runtime} Main receives the full stock player skill after selecting it from real discovery through API, Pi and SSE`, {
   timeout: 45000,
 }, async () => {

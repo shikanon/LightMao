@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID, randomInt, createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 const exec = promisify(execFile);
 function wavSeconds(bytes) {
   let byteRate = 0,
@@ -24,9 +25,8 @@ function wavSeconds(bytes) {
 process.loadEnvFile();
 if (!process.env.ARK_API_KEY) throw Error('Backend Ark configuration required');
 const id = randomUUID(),
-  root = resolve('.lightmao/verification/perception-live-' + id),
+  root = await newVerificationRun('perception-live'),
   inputs = resolve('.lightmao/verification/perception-reference-20261102');
-await mkdir(root, { recursive: true, mode: 0o700 });
 const api = await createApi({
   dataDir: root,
   demo: true,

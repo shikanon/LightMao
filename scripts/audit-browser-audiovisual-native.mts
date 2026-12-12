@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile, mkdtemp, mkdir, realpath } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
 import { authenticateReferenceRuntime } from './reference-game-runtime.mjs';
@@ -52,7 +52,7 @@ async function records(path: string) {
     },
   };
 }
-const auditDirectory = await mkdtemp(join(tmpdir(), 'lm-audiovisual-independent-audit-'));
+const auditDirectory = await newVerificationRun('audit-browser-audiovisual');
 const executor = new IsolatedExecutor(join(auditDirectory, 'sandbox'));
 assert.equal((await executor.ready()).available, true);
 const binary = (await detectFfmpeg())!; assert(binary);

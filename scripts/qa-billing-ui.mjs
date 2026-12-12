@@ -11,8 +11,9 @@ import { wechatNotifyPath } from '../apps/api/wechat-pay.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { dayMs } from '../packages/shared/account.ts';
 import { wechatFixture } from '../tests/fixtures/wechat-pay.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
-const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || '.screenshots/catfood');
+const artifacts = await qaArtifactDirectory('qa-billing-ui');
 const dir = await mkdtemp(join(tmpdir(), 'lightmao-billing-ui-'));
 const wx = wechatFixture();
 const email = 'billing-ui@example.test';

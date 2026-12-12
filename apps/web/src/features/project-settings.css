@@ -52,6 +52,12 @@
   overflow-wrap: anywhere;
   font-size: 11px;
 }
+.project-settings-worktree {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
 .project-settings-facts .status.orange {
   color: #825419;
   background: #fff2e5;

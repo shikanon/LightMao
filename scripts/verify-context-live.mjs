@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID, createHash } from 'node:crypto';
@@ -9,14 +8,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { seedConversation } from '../tests/fixtures/conversation.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // This is an explicitly seeded history fixture followed by real paid Ark
 // requests. It neither imports a user's conversation nor changes root data.
 process.loadEnvFile();
 assert(process.env.ARK_API_KEY && process.env.ARK_MODEL_ID, 'Configure the private backend first');
 const id = randomUUID();
-const directory = await mkdtemp(join(tmpdir(), 'lightmao-context-live-'));
-const receiptPath = resolve(`.lightmao/verification/context-live-${id}.json`);
+const directory = await newVerificationRun('context-live');
+const receiptPath = join(directory, 'receipt.json');
 const marker = 'LIVE_HISTORY_' + randomUUID();
 const receipt = {
   id,
@@ -133,7 +133,6 @@ async function send(sessionId, prompt) {
   );
 }
 try {
-  await mkdir(resolve('.lightmao/verification'), { recursive: true, mode: 0o700 });
   await launch();
   const login = await request('/api/auth/demo', {});
   token = login.token;

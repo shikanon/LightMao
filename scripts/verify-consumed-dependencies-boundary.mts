@@ -2,7 +2,8 @@
 // capture. The capture is never rewritten; this is not a new model/SDK request.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, mkdtemp, readFile, writeFile, unlink, realpath } from 'node:fs/promises';
+import { copyFile, readFile, writeFile, unlink, realpath } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store } from '../packages/shared/store.ts';
@@ -11,7 +12,7 @@ const [runtime, capturePath, probe = 'baseline'] = process.argv.slice(2);
 assert(['source', 'dist'].includes(runtime) && capturePath);
 assert(['baseline', 'transitive-consumption'].includes(probe));
 const workspace = resolve(import.meta.dirname, '..');
-const root = await realpath(await mkdtemp('/tmp/lm-consumed-boundary-'));
+const root = await realpath(await newVerificationRun('consumed-dependencies'));
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const hash = (value: unknown) => sha(JSON.stringify(value));
 const originalBytes = await readFile(capturePath), e = JSON.parse(originalBytes.toString());

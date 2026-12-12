@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Use installed Chromium/Electron, independent
 // data and profiles; no user's Chrome session or paid model is accessed.
@@ -15,9 +16,7 @@ const native = process.argv.includes('--electron'),
   require = createRequire(import.meta.url);
 const id = randomUUID(),
   dataDir = await mkdtemp(join(tmpdir(), 'lightmao-admin-ui-'));
-const artifacts = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(tmpdir(), `lightmao-admin-artifacts-${id}`),
-);
+const artifacts = await qaArtifactDirectory('qa-admin-ui');
 await mkdir(artifacts, { recursive: true });
 let time = Date.now(),
   upstreamCalls = 0,

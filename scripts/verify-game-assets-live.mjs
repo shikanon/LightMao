@@ -7,16 +7,16 @@ import { createApi } from '../apps/api/server.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { prepareGameAsset } from '../apps/agent/game-asset-tools.ts';
 import { decodePng } from '../packages/shared/rgba-png.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Explicit bounded live validation. Resume a saved directory; never submit again to poll.
 if (!process.argv.includes('--run'))
   throw Error('Explicit --run required; caps: five images, one 4s video.');
 process.loadEnvFile();
 if (!process.env.ARK_API_KEY) throw Error('Configure the backend Ark key first.');
-const dir = resolve(
-  process.env.LIGHTMAO_GAME_ASSET_VERIFY_DIR ||
-    '.lightmao/verification/game-assets-' + randomUUID(),
-);
+const dir = process.env.LIGHTMAO_GAME_ASSET_VERIFY_DIR
+  ? resolve(process.env.LIGHTMAO_GAME_ASSET_VERIFY_DIR)
+  : await newVerificationRun('game-assets');
 await mkdir(dir, { recursive: true, mode: 0o700 });
 const root = join(dir, 'project');
 await mkdir(root, { recursive: true });

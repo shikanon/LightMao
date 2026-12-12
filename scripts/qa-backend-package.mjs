@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn, execFile } from 'node:child_process';
@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright';
 import { auditPackage } from './audit-package.mjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. This archive and its test database are isolated;
 // no root API/Agent, user Chrome, cloud account or paid model is used.
@@ -17,7 +18,7 @@ const run = promisify(execFile),
   id = randomUUID();
 const pkg = JSON.parse(await readFile('release/latest-backend.json', 'utf8'));
 const root = await realpath(await mkdtemp(join(tmpdir(), 'lightmao-backend-qa-')));
-const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
+const artifacts = await qaArtifactDirectory('qa-backend-package');
 await mkdir(artifacts, { recursive: true });
 const bundle = join(root, 'lightmao-backend'),
   data = join(root, 'Data Outside Release'),

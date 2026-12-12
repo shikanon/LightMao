@@ -1,7 +1,8 @@
 // Native two-seat queue and actual heartbeat; only local child stubs are used.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { newVerificationRun } from './verification-output.mjs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store } from '../packages/shared/store.ts';
@@ -11,7 +12,7 @@ const workspace = resolve(import.meta.dirname, '..');
 const load = (file: string) => import(pathToFileURL(join(workspace,
   runtime === 'source' ? file.replace(/\.js$/, '.ts') : 'dist/' + file.replace(/^apps\//, ''))).href);
 const sha = (v: string | Uint8Array) => createHash('sha256').update(v).digest('hex');
-const root = await realpath(await mkdtemp('/tmp/lm-queued-lease-recovery-'));
+const root = await realpath(await newVerificationRun('queued-lease-recovery'));
 const local = runtime === 'dist'
   ? await (await load('apps/agent/server.js')).createLocalAgent({
     dataDir: root, apiUrl: 'http://127.0.0.1:9', tickMs: 3600000 }) : undefined;

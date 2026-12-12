@@ -43,6 +43,7 @@ async function main() {
       operation: string;
       args: {
         path?: string;
+        sourcePaths?: string[];
         sourceObservationFocus?: {line:number;column:number};
         content?: string;
         base64?: string;
@@ -90,19 +91,22 @@ async function main() {
     else if (operation === 'snapshot_media_file') value = await snapshotMediaFile(root, args.path!);
     else if (operation === 'apply_changes') value = await applyFileChanges(root, args.changes!);
     else if (operation === 'snapshot_skill') value = await snapshotSkillDirectory(root);
-    else if (operation === 'snapshot_project') value = await snapshotEngineProject(root);
+    else if (operation === 'snapshot_project') value = await snapshotEngineProject(root, true, true, args.sourcePaths);
     else if (operation === 'fingerprint_project')
-      value = await snapshotEngineProject(root, false, false);
+      value = await snapshotEngineProject(root, false, false, args.sourcePaths);
     else if (operation === 'read_contract_source_packet')
-      value = await readContractSourcePacket(root, args.expectedSourceSha256);
-    else if (operation === 'snapshot_web') value = await snapshotEngineProject(root, false);
+      value = await readContractSourcePacket(root, args.expectedSourceSha256, args.sourcePaths);
+    else if (operation === 'snapshot_web') value = await snapshotEngineProject(root, false, true, args.sourcePaths);
     else if (operation === 'list_files') value = await listFiles(root, args.path || '.');
     else if (operation === 'search_project') value = await searchProject(root, args);
     else if (operation === 'inspect_module_links')
       value = await inspectModuleLinks(root, { path: args.path,
         ...(args.sourceObservationFocus===undefined?{}:{sourceObservationFocus:args.sourceObservationFocus}) },
       undefined, args.packagedSurfaces);
-    else if (operation === 'inspect_godot_integration') value = await inspectGodotIntegration(root, args);
+    else if (operation === 'inspect_godot_integration') {
+      const { sourcePaths, ...input } = args;
+      value = await inspectGodotIntegration(root, input, undefined, sourcePaths);
+    }
     else if (operation === 'read_file_json') {
       const text = await readProjectFile(root, args.path!, undefined, maxPagedProjectTextBytes);
       value = jsonSourcePage(text, args);

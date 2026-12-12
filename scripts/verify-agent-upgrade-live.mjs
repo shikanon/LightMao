@@ -9,6 +9,7 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { safeUser } from '../apps/api/auth.ts';
 import { gameProductionTeamForEngine } from '../packages/shared/expert-teams.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 // Explicit, bounded live verification. Never repeats a media submission to poll it.
 const stage = process.argv[2];
@@ -25,11 +26,8 @@ const previousReceipt = resumeDir
 const id = previousReceipt?.id || randomUUID(),
   dir = resumeDir
     ? resolve(resumeDir)
-    : resolve('.lightmao/verification/upgrade-' + stage + '-' + id);
-const gallery = resolve(
-  '/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-upgrade',
-  stage + '-' + id,
-);
+    : await newVerificationRun('upgrade-' + stage);
+const gallery = previousReceipt?.gallery || join(dir, 'captures');
 await mkdir(dir, { recursive: true, mode: 0o700 });
 await mkdir(gallery, { recursive: true, mode: 0o700 });
 const cap =

@@ -1,12 +1,12 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 process.loadEnvFile();
 const id = randomUUID(),
-  dir = resolve('.lightmao/verification/visual-negative-' + id);
-await mkdir(dir, { recursive: true, mode: 0o700 });
+  dir = await newVerificationRun('visual-negative');
 let browser, api;
 const receipt = { id, requests: 0, maxRequests: 1, passed: false };
 try {

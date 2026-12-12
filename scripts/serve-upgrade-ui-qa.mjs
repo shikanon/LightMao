@@ -1,13 +1,13 @@
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile, readFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { newVerificationRun } from './verification-output.mjs';
 // A server fixture only. All rendered UI interactions are performed through cua_repl.
-const root = process.env.LIGHTMAO_QA_DIR || (await mkdtemp(join(tmpdir(), 'lm-upgrade-ui-')));
+const root = process.env.LIGHTMAO_QA_DIR || await newVerificationRun('qa-upgrade-server');
 const report = { root, startedAt: new Date().toISOString(), protocolCalls: 0, errors: [] };
 const save = () => writeFile(join(root, 'receipt.json'), JSON.stringify(report, null, 2) + '\n');
 const upstream = createServer(async (req, res) => {

@@ -13,6 +13,7 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { seedConversation } from '../tests/fixtures/conversation.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available; isolated Playwright and, in native mode, an
 // actual owned Electron utilityProcess Agent. No user Chrome or paid provider.
@@ -21,7 +22,7 @@ const native = process.argv.includes('--electron'),
 const id = randomUUID(),
   root = await mkdtemp(join(tmpdir(), 'lm-history-ui-')),
   dataDir = join(root, 'runtime');
-const artifacts = resolve(process.env.LIGHTMAO_QA_ARTIFACT_DIR || join(root, 'artifacts'));
+const artifacts = await qaArtifactDirectory('qa-conversation-ui');
 await mkdir(artifacts, { recursive: true });
 const marker = 'UI_HISTORY_' + id.slice(0, 8),
   completed = [],

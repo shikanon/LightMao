@@ -42,7 +42,7 @@ export interface MainChangeOperation {
     taskId: string;
     checkpointId: string;
     beforeSha256: string | null;
-    afterSha256: string;
+    afterSha256: string | null;
     totalFiles: number;
   };
   old?: Fragment;
@@ -193,7 +193,8 @@ function mergedOperations(
     !Array.isArray(checkpoint.files) || checkpoint.files.length !== value.changes.length) return;
   const changes = value.changes.map(object), files = checkpoint.files.map(object);
   if (changes.some((change) => !change || !path(change.path, secrets) ||
-    (change.before !== null && !sha(change.before)) || !sha(change.after)) ||
+    (change.before !== null && !sha(change.before)) ||
+    (change.after !== null && !sha(change.after))) ||
     new Set(changes.map((change) => change!.path)).size !== changes.length ||
     files.some((file) => !file || !path(file.path, secrets)) ||
     new Set(files.map((file) => file!.path)).size !== files.length) return;
@@ -205,12 +206,17 @@ function mergedOperations(
     if (!file || file.beforeSha256 !== change!.before || file.afterSha256 !== change!.after ||
       (change!.before === null ? file.before !== null
         : typeof file.before !== 'string' || hash(file.before) !== change!.before)) return;
+    const deleted = change!.after === null;
     operations.push({
       tool: 'apply_subagent_changes', archiveRef: detail.id, payloadSha256: detail.sha256,
-      at: detail.at, path: change!.path as string, sha256: change!.after as string,
+      at: detail.at, path: change!.path as string,
+      // Deletes have no post-image sha; record the pre-image for audit instead.
+      ...(deleted
+        ? { previousSha256: change!.before as string }
+        : { sha256: change!.after as string }),
       mergedFile: {
         taskId: args.taskId, checkpointId: value.checkpointId,
-        beforeSha256: change!.before as string | null, afterSha256: change!.after as string,
+        beforeSha256: change!.before as string | null, afterSha256: change!.after as string | null,
         totalFiles: changes.length,
       },
     });

@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { newVerificationRun } from './verification-output.mjs';
 
 process.loadEnvFile();
 const at = new Date().toISOString(),
   verificationId = randomUUID();
-const root = await mkdtemp(join(tmpdir(), 'lightmao-live-'));
+const root = await newVerificationRun('live-system');
 const api = await createApi({
   dataDir: root,
   demo: true,
@@ -73,7 +73,7 @@ try {
   receipt.checks.ossUploadDownload = true;
   let project = (await request('/local/bootstrap')).projects[0];
   if (process.argv.includes('--imported')) {
-    const folder = await mkdtemp(join(tmpdir(), 'lightmao-imported-live-'));
+    const folder = await mkdtemp(join(root, 'imported-'));
     await writeFile(
       join(folder, 'README.md'),
       '# Existing Godot project\nRead/write verification fixture.\n',
@@ -262,9 +262,8 @@ try {
   }
   await local.app.close();
   await api.app.close();
-  await mkdir('.lightmao/verification', { recursive: true });
   await writeFile(
-    `.lightmao/verification/live-system-${verificationId}.json`,
+    join(root, 'receipt.json'),
     JSON.stringify(receipt, null, 2),
     { mode: 0o600 },
   );

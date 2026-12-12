@@ -33,7 +33,11 @@ function barrier() {
   };
 }
 
-async function fixture(t: TestContext, monitor: 'none' | 'explicit' | 'protected' = 'none') {
+async function fixture(
+  t: TestContext,
+  monitor: 'none' | 'explicit' | 'protected' = 'none',
+  options: { childMutation?: 'write' | 'delete' } = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-subagent-apply-'));
   const store = new Store(join(dir, 'local.sqlite')),
     projects = new ProjectService(store, dir),
@@ -49,13 +53,23 @@ async function fixture(t: TestContext, monitor: 'none' | 'explicit' | 'protected
     dataDir: dir,
     runChild: async (ctx) => {
       await ctx.assertLive();
-      await executor.file(
-        ctx.project.root,
-        true,
-        'write_file',
-        { path, content: after },
-        ctx.signal,
-      );
+      if (options.childMutation === 'delete') {
+        await executor.file(
+          ctx.project.root,
+          true,
+          'delete_file',
+          { path },
+          ctx.signal,
+        );
+      } else {
+        await executor.file(
+          ctx.project.root,
+          true,
+          'write_file',
+          { path, content: after },
+          ctx.signal,
+        );
+      }
       return {
         summary: 'Real private source only; no Main integration or quality acceptance.',
         turns: 6,
@@ -496,5 +510,47 @@ test(
     await assert.rejects(f.apply(), /本轮核验/);
     assert.deepEqual(f.current(), stopped);
     assert.equal(await readFile(join(f.project.root, path), 'utf8'), before);
+  },
+);
+
+test(
+  'a child delete of an existing file seals as a net delete, merges with CAS and rollback restores it',
+  native,
+  async (t) => {
+    const f = await fixture(t, 'none', { childMutation: 'delete' });
+    const reported = f.current();
+    assert.equal(reported.status, 'reported');
+    assert.deepEqual(reported.changes, [{ path, before: createHash('sha256').update(before).digest('hex'), after: null }]);
+    assert.equal(reported.deletedFiles?.[0]?.path, path);
+    assert.equal(reported.deletedFiles?.[0]?.beforeLines, 1);
+    // Sealing only touches the private copy: Main still holds the original.
+    assert.equal(await readFile(join(f.project.root, path), 'utf8'), before);
+
+    await f.verify();
+    const merged = await f.apply();
+    assert.equal(merged.status, 'merged');
+    await assert.rejects(readFile(join(f.project.root, path)), { code: 'ENOENT' });
+    assert.equal(merged.deletedFiles?.[0]?.path, path);
+    assert.equal(merged.deletedFiles?.[0]?.beforeLines, 1);
+
+    // Rollback recreates the deleted pre-image atomically (create-only CAS).
+    const checkpointId = f.current().checkpointId!;
+    const rolled = await f.service.rollback(f.owner, f.project.id, checkpointId);
+    assert.equal(rolled.status, 'rolled_back');
+    assert.equal(await readFile(join(f.project.root, path), 'utf8'), before);
+  },
+);
+
+test(
+  'concurrent Main modification after verify blocks the child delete and preserves the new bytes',
+  native,
+  async (t) => {
+    const f = await fixture(t, 'none', { childMutation: 'delete' });
+    await f.verify();
+    // Another actor edits the Main file after verification but before merge.
+    const concurrent = before + '// concurrent main edit\n';
+    await writeFile(join(f.project.root, path), concurrent);
+    await assert.rejects(f.apply(), /变化|MODIFY_DELETE_CONFLICT/);
+    assert.equal(await readFile(join(f.project.root, path), 'utf8'), concurrent);
   },
 );

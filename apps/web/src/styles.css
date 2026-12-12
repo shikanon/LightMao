@@ -5534,6 +5534,17 @@ td {
   gap: 5px;
   margin-top: 8px;
 }
+.subagent-change-deleted {
+  display: block;
+  color: #b4423a;
+  background: #fbeeec;
+  border-left: 3px solid #d9776c;
+  padding: 3px 8px;
+  margin: 3px 0;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .subagent-log pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

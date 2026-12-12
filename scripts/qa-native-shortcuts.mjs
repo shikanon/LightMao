@@ -5,13 +5,11 @@ import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { _electron } from 'playwright';
+import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Exercise actual Electron input/preload in an isolated app.
 // No user's Chrome, authenticated desktop data, or paid provider is used.
 const root = await mkdtemp(join(tmpdir(), 'lm-native-shortcuts-'));
-const gallery = resolve(
-  process.env.LIGHTMAO_QA_ARTIFACT_DIR ||
-    '/Users/bytedance/.codex/visualizations/2026/11/02/lightmao-desktop-long-horizon/native-shortcuts',
-);
+const gallery = await qaArtifactDirectory('qa-native-shortcuts');
 await mkdir(gallery, { recursive: true });
 const source =
   '<!doctype html><html lang="zh"><meta charset="utf-8"><title>LightMao native shortcut check</title><body style="font:16px system-ui;margin:48px"><h1>LightMao 桌面快捷键</h1><p>真实 Electron before-input-event → 隔离 preload → 固定动作。</p><button id="other">预览区域</button><textarea id="composer" aria-label="发送消息" placeholder="聚焦输入" style="display:block;width:600px;height:120px;margin:24px 0"></textarea><p id="count">新会话：0</p><script>window.newSessions=0;window.lightmaoDesktop.onDesktopShortcut(action=>{if(action===\'focus-composer\')document.querySelector(\'textarea\').focus();if(action===\'new-session\'){window.newSessions++;document.querySelector(\'#count\').textContent=\'新会话：\'+window.newSessions;}})</script></body></html>';
