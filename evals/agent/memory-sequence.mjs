@@ -114,9 +114,10 @@ async function sequence(arm, trial) {
     );
     const originals = [];
     let serial = 0;
+    const start = Date.now() - 60_000;
     function session(p, text) {
       const id = 's-' + ++serial;
-      const at = new Date(Date.UTC(2026, 0, 1, 0, 0, serial)).toISOString();
+      const at = new Date(start + serial * 1000).toISOString();
       const message = { id: 'u-' + serial, at, role: 'user', mode: 'ark', text };
       store.put('session', owner, {
         id,
@@ -138,7 +139,7 @@ async function sequence(arm, trial) {
       if (p === project)
         archive.save(
           { ownerId: owner, projectId: p.id, sessionId: id, runId: id },
-          { id: 'compile', name: 'compile', arguments: {} },
+          { id: 'compile', name: 'compile', arguments: { command: 'pnpm tsc' } },
           {
             content: [{ type: 'text', text: 'src/main.ts TS7016 declaration file not found' }],
             details: {},

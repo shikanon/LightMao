@@ -9,7 +9,7 @@ const schema = z
   })
   .strict();
 
-export type StartupStrategy = {
+export type StartupStrategy = import('./memory-intent.ts').IntentContext & {
   guided?: boolean;
   compare?: { intent: string; record: (a: Reference[], b: Reference[]) => void };
 };

@@ -400,7 +400,7 @@ try {
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
     await suggestions.waitFor();
     assert.equal(await window.locator('.welcome h1, .welcome-mark, .composer-caption').count(), 0);
-    assert.deepEqual(await suggestions.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
+    assert.deepEqual(await suggestions.getByRole('button').allTextContents(), ['梳理项目', '整理资料', '制定计划']);
     const height = (await window.locator('.composer').boundingBox()).height;
     assert(height <= 86, `Initial composer height: ${height}`);
     for (const action of await suggestions.getByRole('button').all()) {

@@ -80,7 +80,7 @@ import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
-import { resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
+import { isGameExpertTeam, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
 const Markdown = memo(ReactMarkdown);
 class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }> {
   state = { failed: false };
@@ -380,10 +380,11 @@ export function Workbench({
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
   const activeTeam = resolveExpertTeam('project', project?.expertTeamId);
+  const gameTeamActive = isGameExpertTeam(activeTeam);
   const scopedSkills = w.skills.filter((skill) =>
     skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
   const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
-  const predictedMode = activeTeam ? gameRequestWorkMode({
+  const predictedMode = gameTeamActive ? gameRequestWorkMode({
     prompt: draftMode.text,
     workMode: draftMode.explicitMode,
     access: project?.access === 'write' ? 'write' : 'read',
@@ -519,7 +520,7 @@ export function Workbench({
       w.notify('一条消息最多引用8份资料，请减少已选资料后发送。');
       return;
     }
-    const selectedMode = activeTeam ? gameRequestWorkMode({
+    const selectedMode = gameTeamActive ? gameRequestWorkMode({
       prompt: text,
       workMode: explicitMode,
       access: project?.access === 'write' ? 'write' : 'read',
@@ -548,8 +549,8 @@ export function Workbench({
         ...(explicitMode === 'goal'
           ? {
               goalOptions: {
-                evidencePolicy: activeTeam ? evidencePolicy : 'artifact',
-                ...(w.local.runtime.referenceMedia ? { visualMinScore } : {}),
+                evidencePolicy: gameTeamActive ? evidencePolicy : 'artifact',
+                ...(gameTeamActive && w.local.runtime.referenceMedia ? { visualMinScore } : {}),
               },
             }
           : selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
@@ -820,11 +821,15 @@ export function Workbench({
                 </>
               )}
               <div className="suggestions" role="group" aria-label="快捷任务">
-                {[
+                {(gameTeamActive ? [
                   { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
                   { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
                   { icon: Image, label: '整理素材', text: '整理这个项目的素材命名规范' },
-                ].map(({ icon: Icon, label, text }) => (
+                ] : [
+                  { icon: Files, label: '梳理项目', text: '阅读项目说明和目录，概括项目目标、结构和下一步。' },
+                  { icon: FileText, label: '整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
+                  { icon: Lightbulb, label: '制定计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
+                ]).map(({ icon: Icon, label, text }) => (
                   <button
                     key={text}
                     title={text}
@@ -1070,17 +1075,17 @@ export function Workbench({
                   完成依据{' '}
                   <select
                     aria-label="目标验收方式"
-                    value={activeTeam ? evidencePolicy : 'artifact'}
+                    value={gameTeamActive ? evidencePolicy : 'artifact'}
                     onChange={(e) => setEvidencePolicy(e.target.value as typeof evidencePolicy)}
                     disabled={!!s.activeRunId}
                   >
                     <option value="artifact">文件产物</option>
-                    {activeTeam && <option value="runtime">实际运行</option>}
-                    {activeTeam && <option value="playtest">自动试玩</option>}
+                    {gameTeamActive && <option value="runtime">实际运行</option>}
+                    {gameTeamActive && <option value="playtest">自动试玩</option>}
                   </select>
                 </label>
                 <span>按目标持续推进，定期检查实际进展；可随时暂停。</span>
-                {activeTeam && w.local.runtime.referenceMedia && evidencePolicy === 'playtest' && (
+                {gameTeamActive && w.local.runtime.referenceMedia && evidencePolicy === 'playtest' && (
                   <label>
                     参考作品视觉门槛{' '}
                     <input
@@ -1367,6 +1372,7 @@ export function Workbench({
           ) : tab === 'reference' && project ? (
             <ReferencePanel
               key={s.id}
+              allowPlaytestScoring={gameTeamActive}
               projectId={project.id}
               sessionId={s.id}
               attachedIds={input.attachments.flatMap((item) =>

@@ -1,3 +1,4 @@
+import { isLocalIntent } from './memory-intent.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   memoryContentSha,
@@ -10,6 +11,32 @@ const kind = 'memory-history-draft-sources';
 const idFor = (owner: string, project: string, file: string) =>
   memoryContentSha(JSON.stringify([owner, project, file]));
 
+// A local user choice must not become a project lesson via a later quote or
+// the assistant's reply in that turn. Check this again for cached scans.
+export function readHistoryEvidence(
+  store: Store,
+  owner: string,
+  project: string,
+  source: MemoryEvidenceSource,
+) {
+  if (source.kind !== 'message') return readMemoryEvidence(store, owner, project, source);
+  const row = store.db.prepare(`
+    SELECT json_extract(m.value,'$.text') AS text,
+      CASE WHEN json_extract(m.value,'$.role')='assistant' THEN (
+        SELECT json_extract(u.value,'$.text') FROM json_each(s.data,'$.messages') u
+        WHERE u.key<m.key AND json_extract(u.value,'$.role')='user'
+        ORDER BY u.key DESC LIMIT 1
+      ) END AS prompt
+    FROM records s, json_each(s.data,'$.messages') m
+    WHERE s.kind='session' AND s.owner=? AND s.id=? AND json_extract(s.data,'$.projectId')=?
+      AND json_extract(m.value,'$.id')=? AND json_extract(m.value,'$.role') IN ('user','assistant')
+      AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0
+  `).get(owner, source.sessionId, project, source.ref) as { text?: string; prompt?: string } | undefined;
+  if (typeof row?.text !== 'string' || isLocalIntent(row.text) ||
+      (typeof row.prompt === 'string' && isLocalIntent(row.prompt))) return;
+  return row.text;
+}
+
 export function historySourceMatches(
   store: Store,
   owner: string,
@@ -17,7 +44,7 @@ export function historySourceMatches(
   source: MemoryEvidenceSource,
 ) {
   try {
-    const raw = readMemoryEvidence(store, owner, project, source);
+    const raw = readHistoryEvidence(store, owner, project, source);
     return (
       raw !== undefined &&
       memoryContentSha(raw) === source.sha256 &&

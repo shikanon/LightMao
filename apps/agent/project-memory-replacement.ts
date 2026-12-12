@@ -1,3 +1,5 @@
+import { memoryConditions } from './memory-conditions.ts';
+
 /** Exact, scoped rule identities can be replaced automatically. Similarity only
  * nominates candidates for a human decision; retrieval aliases are not authority. */
 export function memoryRuleKey(label: string): string {
@@ -9,8 +11,8 @@ export function memoryRuleKey(label: string): string {
 
 /** A rule with one literal value can be replaced without discarding prose,
  * exceptions, or a module-specific scope recorded in its frontmatter. */
-export function singleMemoryRuleValue(note: { title: string; body: string; counterTo?: string; extraFrontmatter?: Record<string, unknown> }) {
-  if (note.counterTo || Object.keys(note.extraFrontmatter ?? {}).some(key => /scope|applicability|condition|except|when|适用|范围/iu.test(key))) return;
+export function singleMemoryRuleValue(note: { title: string; body: string; counterTo?: string; source?: { quote?: string }; extraFrontmatter?: Record<string, unknown> }) {
+  if (note.counterTo || Object.keys(memoryConditions(note)).length || Object.keys(note.extraFrontmatter ?? {}).some(key => /scope|applicability|condition|except|when|适用|范围/iu.test(key))) return;
   const lines = note.body.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
   if (lines.length === 2 && lines[0] === '# ' + note.title) lines.shift();
   if (lines.length !== 1) return;

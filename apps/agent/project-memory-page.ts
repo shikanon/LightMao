@@ -3,7 +3,9 @@ import { TOOL_CONTEXT_LIMITS } from './tool-context.ts';
 import { memoryMatchWindow, PROJECT_MEMORY_RECALL_LIMIT } from './project-memory-search.ts';
 
 export type MemoryCursor = { offset?: number; version?: string; metadata?: boolean };
-export type MemoryHit = {
+export type MemoryHit = Partial<import('./memory-intent.ts').MemoryMeaning> & {
+  expiresAt?: string;
+  incompleteConditions?: boolean;
   id: string;
   revision?: number;
   status?: string;
@@ -41,6 +43,8 @@ const clip = (s: string | undefined, n: number) =>
 function warning(note: MemoryHit) {
   return (
     [
+      note.incompleteConditions && '条件冲突或过长，回读来源核对',
+      note.use === 'resolve' && '同项取值冲突，需核对',
       note.auditStatus === 'pending' && '工作稿待审，本页为上次批准版',
       note.evidenceValid === false && '来源不可核验',
       (note.rankingFeedback || note.feedback) && '有反例',
@@ -55,6 +59,7 @@ function warning(note: MemoryHit) {
 function header(note: MemoryHit) {
   return {
     id: note.id,
+    memoryKind: note.memoryKind, scope: note.scope, use: note.use, expiresAt: note.expiresAt,
     revision: note.revision,
     status: note.status,
     auditStatus: note.auditStatus,
@@ -105,7 +110,8 @@ export function detailMemoryPage(row: MemoryRow, cursor: MemoryCursor) {
   let preview: object = {
     ...header(note),
     source: src && { kind: src.kind, ref: clip(src.ref, 100) },
-    appliesWhen: clip(note.appliesWhen, 128),
+    appliesWhen: clip(note.appliesWhen, 160),
+    withdrawWhen: clip(note.withdrawWhen, 160),
   };
   const page = (end: number) => ({
     version,
@@ -124,6 +130,7 @@ export function detailMemoryPage(row: MemoryRow, cursor: MemoryCursor) {
   if (encode(page(offset)).length > TOOL_CONTEXT_LIMITS.page - 128) {
     preview = {
       id: note.id,
+      memoryKind: note.memoryKind, scope: note.scope, use: note.use, expiresAt: note.expiresAt,
       revision: note.revision,
       status: note.status,
       auditStatus: note.auditStatus,
@@ -148,6 +155,7 @@ export function searchMemoryPage(
   cursor: MemoryCursor,
   version: string,
   total: number,
+  context: object = {},
 ) {
   const offset = cursor.offset ?? 0;
   if (((cursor.version || offset) && version !== cursor.version) || (offset && offset >= total))
@@ -160,6 +168,7 @@ export function searchMemoryPage(
     total,
     nextOffset: offset + ids.length < total ? offset + ids.length : null,
     hint: '按 id 读原文，续查请传相同 query、version 和 offset=nextOffset。',
+    ...(!offset && context),
     ...groups,
   });
   for (const { bucket, note } of rows.slice(0, PROJECT_MEMORY_RECALL_LIMIT)) {
@@ -170,9 +179,9 @@ export function searchMemoryPage(
       ...header(note),
       ...matches,
       [field]: excerpt,
-      appliesWhen: clip(note.appliesWhen, 100),
+      appliesWhen: clip(note.appliesWhen, 160),
       verifyWith: clip(note.verifyWith, 80),
-      withdrawWhen: clip(note.withdrawWhen, 80),
+      withdrawWhen: clip(note.withdrawWhen, 160),
     };
     (groups[bucket] ??= []).push(preview);
     ids.push(note.id);
@@ -181,6 +190,7 @@ export function searchMemoryPage(
       if (ids.length === 1) {
         groups[bucket]![0] = {
           id: note.id,
+          memoryKind: note.memoryKind, scope: note.scope, use: note.use, expiresAt: note.expiresAt,
           revision: note.revision,
           status: note.status,
           caution: warning(note),

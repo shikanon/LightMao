@@ -40,6 +40,14 @@ function embedded(prompt: string) {
 
 test('the supervisor derives asset scope from canonical users, not an expanded assistant plan or a whole-game score', () => {
   const input = snapshot();
+  const general = buildGoalReviewPrompt(input).split('<review_snapshot')[0];
+  assert.doesNotMatch(general, /游戏|试玩|GAME_CONTRACT|inspect_playtest_capture/);
+  input.hostExecution = {
+    version: 1, goalId: input.contract.goalId, contractHash: input.contract.contractHash,
+    projectId: 'project', sessionId: 'session', sourceRunId: 'run', observedAt: new Date().toISOString(),
+    gameTeamActive: true, permissionMode: 'custom', projectAccess: 'read',
+    authorizedTools: [], pendingCapabilityRequests: [], externalReceipts: 'none',
+  };
   input.contract.objective =
     '根据这段游戏视频，制作与原片一致的一名主角和攻击动画，先展示素材效果并与原视频对比。';
   input.contract.userConstraints = [];

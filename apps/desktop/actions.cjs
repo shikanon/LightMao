@@ -55,7 +55,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase
       const session = await request('/local/native/session', input.token, {});
       if (!session.ok) return session;
       const selection = await dialog.showOpenDialog(win, {
-        title: input.access === 'write' ? '允许 Agent 读写此游戏项目' : '允许 Agent 只读此游戏项目',
+        title: input.access === 'write' ? '允许 Agent 读写此项目' : '允许 Agent 只读此项目',
         buttonLabel: input.access === 'write' ? '选择并允许读写' : '选择并允许只读',
         properties: ['openDirectory'],
       });

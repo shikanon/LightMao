@@ -949,7 +949,11 @@ test('a user pins an exact approved excerpt shared with effective topic sources,
   await assert.rejects(mem.setPin(OWNER, PROJECT, approved.id, approved.revision, '未经确认'), { code: 'MEMORY_PIN_INVALID' });
   await mem.setPin(OWNER, PROJECT, approved.id, approved.revision, text);
   const reopened = new ProjectMemoryFiles(db, root);
-  assert.match(await reopened.index(OWNER, PROJECT, '鉴权白屏'), /项目常驻规则\n- 发布前执行 pnpm build/);
+  const pinned = JSON.parse((await reopened.index(OWNER, PROJECT, '鉴权白屏')).split('项目常驻规则\n')[1].split('\n')[0]);
+  assert.equal(pinned.text, text);
+  assert.equal(pinned.id, approved.id);
+  assert.equal(pinned.dataOnly, true);
+  assert.equal(pinned.memoryKind, 'history');
   const topics = await reopened.browseTopics(OWNER, PROJECT, '构建和发布');
   assert.equal(topics.entries!.length, 1);
   assert.deepEqual(topics.entries![0].sources.map(s => s.id).sort(), notes.map(n => n.id).sort());

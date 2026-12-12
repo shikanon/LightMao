@@ -1,5 +1,7 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
+import { activeIntents, isLocalIntent } from './memory-intent.ts';
+import { memoryRuleKey } from './project-memory-replacement.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ChatMessage, ToolDetail } from '../../packages/shared/types.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
@@ -97,7 +99,7 @@ function bindSource(store: Store, owner: string, projectId: string, request: Sou
   } catch {
     // Invalid or retained-away checkpoints cannot substantiate a new note.
   }
-  if (!original) return;
+  if (!original || (identity.kind === 'message' && isLocalIntent(original))) return;
   let range = requestedRange;
   if (requestedQuote !== undefined) {
     const start = original.indexOf(requestedQuote);
@@ -207,6 +209,8 @@ export class ProjectMemoryIntake {
     if (!event.noteId) return '\n项目记忆更新尚未完成，请勿声称已经生效。';
     const files = new ProjectMemoryFiles(this.store, await this.writableRoot(owner, projectId));
     const note = await files.entry(owner, projectId, event.noteId);
+    if (activeIntents(this.store, owner, projectId).has(memoryRuleKey(note.title)))
+      return '\n同名项目约定由用户独立设置，仍然有效。请提示用户在项目约定中修改，不能声称本轮声明已覆盖该设置。';
     if (note.status === 'approved') return '\n本轮用户声明已生效。记忆 ID ' + note.id;
     if (note.status !== 'candidate') return '';
     const choices = (note.replacementOptions ?? []).filter(n => n.suggested).slice(0, 5)
@@ -289,9 +293,9 @@ export class ProjectMemoryIntake {
       label: '提交项目经验',
       executionMode: 'sequential',
       description:
-        '普通提议需要 title、category、claim 和 source。提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
+        '普通提议需要 title、category、claim 和 source。仅本轮、会话或分支的要求不能写成项目规则。提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
         (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验，select 用 taskId 和 checkpointId 选择已验收的经验，verify 用 trialId 和当前运行的 receiptRef 核验。' +
-          'inspect-repair 查看本次运行内失败后重新通过的试玩。仅 retested 可用 select-repair 提交 failedRef、hypothesis、repairLesson（evidenceRef 为 checkedRef）。复验不证明因果关系。' : ''),
+          'inspect-repair 查看本次运行内失败后在同等条件下重新通过的检查。仅 retested 可用 select-repair 提交 failedRef、hypothesis、repairLesson（evidenceRef 为 checkedRef）。复验不证明因果关系。' : ''),
       parameters: {
         type: 'object',
         properties: {
@@ -353,9 +357,11 @@ export class ProjectMemoryIntake {
               .refine(s => (s.range === undefined) !== (s.quote === undefined), '必须提供 range 或 quote 中的一项'),
           })
           .parse(raw);
+        if (isLocalIntent(title) || isLocalIntent(claim)) throw new Error('临时约定仅在本轮、会话或分支内适用。');
         if (source.kind === 'tool') {
           const tool = this.store.get<ToolDetail>('tool-detail', source.ref, owner);
-          if (!tool || !visibleRunIds.has(tool.runId))
+          if (!tool || !visibleRunIds.has(tool.runId) ||
+              ['project_memory', 'propose_project_memory', 'search_archive', 'read_tool_result', 'search_tool_result', 'read_session_history'].includes(tool.name))
             throw new Error('该工具归档不在当前请求的可见运行范围。');
         }
         if (replacesNoteId) {

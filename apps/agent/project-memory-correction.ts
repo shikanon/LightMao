@@ -1,3 +1,5 @@
+import { isLocalIntent } from './memory-intent.ts';
+
 export type ProjectMemoryCorrection = {
   subject: string;
   previous?: string;
@@ -16,6 +18,7 @@ export function isProjectMemoryDeclaration(text: string): boolean {
 
 /** Only explicit, standalone declarations in a real user's message enter the intake. */
 export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrection | undefined {
+  if (isLocalIntent(text)) return;
   const body = text.trimStart();
   const start = text.length - body.length;
   // An apparent directive on the first line can be withdrawn or qualified below it.
@@ -51,7 +54,7 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
 /** Inline, first-person development observations can suggest a note. Only the
  * standalone declaration path can publish or retire an existing rule. */
 export function parseProjectMemoryObservation(text: string) {
-  if (text.length > 12_000 || /(?:以下|下面|这是|引用|转述).{0,30}(?:材料|文档|示例|反馈|原话|建议|日志|代码|粘贴的记录)|(?:文档|日志|示例|原文|对方|另一个\s*Agent).{0,12}(?:写道|提到|指出|如下|[：:])/iu.test(text))
+  if (isLocalIntent(text) || text.length > 12_000 || /(?:以下|下面|这是|引用|转述).{0,30}(?:材料|文档|示例|反馈|原话|建议|日志|代码|粘贴的记录)|(?:文档|日志|示例|原文|对方|另一个\s*Agent).{0,12}(?:写道|提到|指出|如下|[：:])/iu.test(text))
     return;
   let offset = 0;
   let fence = '';
@@ -81,6 +84,6 @@ export function parseProjectMemoryObservation(text: string) {
 }
 
 export function transientMemoryFact(subject: string, current: string) {
-  return /(?:当前|本次|这次|正在|此刻).{0,10}(?:运行\s*ID|进程号|PID|分支名|分支|日志末行|工作目录|端口占用)/iu.test(subject) ||
+  return isLocalIntent(subject) || isLocalIntent(current) || /(?:当前|本次|这次|正在|此刻).{0,10}(?:运行\s*ID|进程号|PID|分支名|分支|日志末行|工作目录|端口占用)/iu.test(subject) ||
     /(?:文件|模块).{0,48}(?:目前|当前|现在).{0,6}(?:导出|包含如下)/u.test(subject + current);
 }

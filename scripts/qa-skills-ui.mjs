@@ -178,6 +178,15 @@ try {
   const owner = auth.user.id;
   const initialCloudSkills = api.store.list('skill', owner).length,
     initialCloudAssets = api.store.list('asset', owner).length;
+  const shortcuts = page.getByRole('group', { name: '快捷任务' });
+  const generalTasks = ['梳理项目', '整理资料', '制定计划'];
+  await shortcuts.waitFor();
+  assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
+  await shot('general-workspace');
+  await shortcuts.getByRole('button', { name: '整理资料' }).click();
+  const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
+  assert.match(await composer.inputValue(), /要点和对应的来源文件/);
+  await composer.fill('');
   await navigate('工具');
   await page.getByRole('tab', { name: '专家团', exact: true }).click();
   const canvasTeam = '游戏制作专家团 · Canvas 2D';
@@ -209,6 +218,8 @@ try {
   await projectDialog.getByRole('button', { name: '创建并开始', exact: true }).click();
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
   await contextPicker.waitFor();
+  assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
+  await shot('game-team-workspace');
   assert.equal(await page.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
   await contextPicker.click();
   await page.getByRole('dialog').getByText('关卡设计', { exact: true }).waitFor();
@@ -222,6 +233,8 @@ try {
     await projectCapabilities.waitFor({ state: 'hidden' });
   }
   await setProjectTeam('');
+  assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
+  record('Quick tasks follow the current project team, including when it is cleared');
   await contextPicker.click();
   assert.equal(await page.getByRole('dialog').getByText('关卡设计', { exact: true }).count(), 0);
   await page.keyboard.press('Escape');

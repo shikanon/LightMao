@@ -260,6 +260,8 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof', 'opposite
       assert.equal(result.candidateId, (await trials.verify(owner, project, 'session-b', 'session-b-run', trial.id, supported.id)).candidateId);
       const note = await files.entry(owner, project, result.candidateId);
       assert.equal(note.status, 'approved'); assert.equal(note.approvalOrigin, 'verified-trial');
+      assert.equal(note.memoryKind, 'fact');
+      assert.equal(note.use, 'reference');
       assert.equal(note.source?.kind, 'tool');
       assert.equal(note.source?.quote, 'rule = "original"');
       assert.doesNotMatch(note.text, /需要核对当前构建规则|核对导出值/);

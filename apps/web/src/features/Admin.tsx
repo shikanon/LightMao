@@ -557,7 +557,7 @@ function UsageDetails({ id, onClose }: { id: string; onClose: () => void }) {
           {data.failureReason ? (
             <p className="admin-diagnostic">{failureName[data.failureReason]}</p>
           ) : data.status === 'completed' ? (
-            <p className="form-hint">已收到模型完成结果；这不代表工具、游戏或最终交付已验收。</p>
+            <p className="form-hint">模型已回复。工具执行结果和交付内容仍需单独核验。</p>
           ) : (
             <p className="form-hint">此记录没有额外诊断分类；未知用量未计入 token 合计。</p>
           )}

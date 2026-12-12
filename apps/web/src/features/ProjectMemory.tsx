@@ -2,6 +2,7 @@ import { ProjectMemoryTrialsPanel } from './ProjectMemoryTrialsPanel';
 import { MemoryLearningSettings } from './MemoryLearningSettings';
 import { useEffect, useRef, useState } from 'react';
 import { api, post } from '../api';
+import { ProjectMemoryPolicy, memoryLabel } from './ProjectMemoryPolicy';
 import { ProjectMemoryTopics } from './ProjectMemoryTopics';
 import type {
   Experience, CorrectionAudit, MemoryAttention, MemoryReviewView,
@@ -305,11 +306,12 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
     );
   return (
     <section aria-label="项目经验">
+      <ProjectMemoryPolicy key={'rules-' + base} base={base} writable={writable} refresh={() => R(n => n + 1)} />
       <ProjectMemoryTopics key={base} base={base} revision={rev} select={S} />
       <details>
         <summary>如何添加经验</summary>
         <p>
-          在可写项目中发送 <code>请记住：名称 = 内容</code> 添加规则，也可以发送 <code>更正：引擎版本从 4.1 改为 4.2</code>。
+          在可写项目中发送 <code>请记住：名称 = 内容</code> 添加规则，也可以发送 <code>更正：导出格式从 CSV 改为 JSON</code>。
           明确且没有冲突的规则会用于后续会话。遇到锁定项或适用范围不明确时，需要你确认。带来源的经验可以先试用，你可以在这里查看依据、暂停召回或撤销替换。
         </p>
       </details>
@@ -394,6 +396,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       {entry && (
         <article>
           <h3>{entry.topic}</h3>
+          {entry.memoryKind && <p>{memoryLabel(entry)}</p>}
+          {entry.appliesWhen && <p>适用范围　{entry.appliesWhen}</p>}
+          {entry.withdrawWhen && <p>失效条件　{entry.withdrawWhen}</p>}
+          {entry.incompleteConditions && <p>条件过长或不一致，请核对原文。</p>}
           {entry.path && (
             <small>
               {entry.hostDraft ? '本机收件箱 · ' : entry.hostStored ? '本机记忆 · ' : '项目文件 · '}

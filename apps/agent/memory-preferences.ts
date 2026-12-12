@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { memoryRuleKey } from './project-memory-replacement.ts';
 import type { Store } from '../../packages/shared/store.ts';
 
 const kind = 'user-memory-preferences';
@@ -58,9 +59,9 @@ export function saveMemoryPreferences(store: Store, owner: string, input: unknow
 }
 
 export function userMemoryContext(store: Store, owner: string, projectKeys: string[]) {
-  const keys = new Set(projectKeys.map(normalize));
+  const keys = new Set(projectKeys.map(memoryRuleKey));
   const entries = getMemoryPreferences(store, owner).entries.filter(
-    (entry) => !keys.has(normalize(entry.key)),
+    (entry) => !keys.has(memoryRuleKey(entry.key)),
   );
   if (!entries.length) return '';
   return (

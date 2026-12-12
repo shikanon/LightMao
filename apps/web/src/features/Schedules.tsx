@@ -231,12 +231,12 @@ export function Schedules() {
                 {
                   icon: FileCode2,
                   title: '每日项目检查',
-                  prompt: '检查当前项目目录与引擎配置，给出今天可以处理的事项。',
+                  prompt: '检查当前项目目录和说明文档，列出今天可以处理的事项。',
                 },
                 {
                   icon: FolderSearch,
-                  title: '素材清单整理',
-                  prompt: '检查当前游戏项目的素材目录，整理可见文件和命名建议。',
+                  title: '文件清单整理',
+                  prompt: '整理当前项目的文件清单，按用途分类并给出命名建议。',
                 },
                 {
                   icon: FileText,

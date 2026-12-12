@@ -1,3 +1,6 @@
+import { memoryConditions, type MemoryConditions } from './memory-conditions.ts';
+import { activeIntents, meaningFor, type IntentContext, type MemoryMeaning } from './memory-intent.ts';
+import { searchFailureHints } from './memory-failure-hints.ts';
 import type { StartupStrategy } from './project-memory-policy.ts';
 import { TOOL_CONTEXT_LIMITS } from './tool-context.ts';
 import { memoryPage, memoryVersion, staleMemoryPage, searchMemoryPage, detailMemoryPage, type MemoryCursor, type MemoryRow } from './project-memory-page.ts';
@@ -124,7 +127,7 @@ export type MemoryAttention = {
   status: 'open' | 'dismissed' | 'resolved';
 };
 
-export type MemoryNoteView = {
+export type MemoryNoteView = MemoryMeaning & MemoryConditions & {
   hostDraft?: true;
   hostStored?: true;
   approvalOrigin?: 'user-declaration' | 'review' | 'verified-trial';
@@ -319,6 +322,19 @@ function memorySnippet(body: string, intent = '') {
   const text = body.split('\n').filter(line => !/^#{1,6}\s+/u.test(line)).join(' ').replace(/\s+/gu, ' ').trim();
   if (text.length <= 180) return { text, partial: false };
   return memoryMatchWindow(text, intent, 180);
+}
+
+function conflictingRules(notes: FileRegistry[]) {
+  const values = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const note of notes) {
+    const value = singleMemoryRuleValue(note);
+    if (!value) continue;
+    const key = memoryRuleKey(note.title);
+    if (values.has(key) && values.get(key) !== value) conflicts.add(key);
+    values.set(key, value);
+  }
+  return conflicts;
 }
 
 function memoryDataLine(value: Record<string, unknown>) {
@@ -1051,21 +1067,34 @@ export class ProjectMemoryFiles {
   // Branch switches and ordinary file edits can happen between idle scans.
   // Never reuse a prior projection's filesystem reading. A read grant must
   // also work without writing observations, registry rows or index files.
+  private unverifiedDependency(note: FileRegistry) {
+    return !!memoryCodePaths(note.extraFrontmatter?.codePaths).length &&
+      this.currentFileFacts.get(note.id) !== note.liveSha;
+  }
+
   private async checkFileFacts(owner: string, projectId: string) {
     const checked = new Map<string, string>();
     const cache: CodeFingerprintCache = new Map();
+    // Additional optional dependency checks share a bounded read budget. An
+    // unchecked hypothesis is omitted, an approved history is marked verify.
+    let budget = 16;
     for (const reg of this.regs(owner, projectId)) {
-      if (reg.approvalOrigin !== 'verified-trial') continue;
-      const note = this.projectEffective(reg, true);
+      const fact = reg.approvalOrigin === 'verified-trial';
+      if (!fact && !reg.extraFrontmatter?.codePaths && !reg.pendingCorrection) continue;
+      const note = reg.status === 'candidate' && reg.provisional?.state === 'active'
+        ? reg : this.projectEffective(reg, true);
       if (!note) continue;
-      const baseline = memoryCodeBaseline(this.store, note);
       const paths = memoryCodePaths(note.extraFrontmatter?.codePaths);
-      if (baseline.length !== 1 || paths.length !== 1 ||
-          baseline[0].state !== 'read' || baseline[0].path !== paths[0]) continue;
-      if (!cache.has(paths[0])) await this.access(owner, projectId, false);
-      const [current] = await captureMemoryCodeBaseline(this.root, paths, cache);
-      if (current.state === 'read' && current.sha256 === baseline[0].sha256)
-        checked.set(note.id, note.liveSha);
+      const baseline = memoryCodeBaseline(this.store, note);
+      if (!paths.length || (fact && paths.length !== 1) || baseline.length !== paths.length ||
+          baseline.some((b, i) => b.state !== 'read' || b.path !== paths[i])) continue;
+      const cost = paths.filter(path => !cache.has(path)).length;
+      if (!fact && (cost > budget)) continue;
+      if (!fact) budget -= cost;
+      if (cost) await this.access(owner, projectId, false);
+      const current = await captureMemoryCodeBaseline(this.root, paths, cache);
+      if (current.every((v, i) => v.state === 'read' && baseline[i].state === 'read' &&
+          v.sha256 === baseline[i].sha256)) checked.set(note.id, note.liveSha);
     }
     if (cache.size) await this.access(owner, projectId, false);
     this.currentFileFacts = checked;
@@ -1094,11 +1123,12 @@ export class ProjectMemoryFiles {
     });
   }
 
-  effectivePreferenceKeys(owner: string, projectId: string): string[] {
+  effectivePreferenceKeys(owner: string, projectId: string, context?: IntentContext): string[] {
     return this.effectiveRegs(owner, projectId).flatMap(note => [
-      note.title, ...note.tags.filter(tag => tag.startsWith('preference:')).map(tag => tag.slice(11)),
+      ...(note.approvalOrigin === 'user-declaration' ? [note.title] : []),
+      ...note.tags.filter(tag => tag.startsWith('preference:')).map(tag => tag.slice(11)),
       ...(typeof note.extraFrontmatter?.preferenceKey === 'string' ? [note.extraFrontmatter.preferenceKey] : []),
-    ]);
+    ]).concat([...activeIntents(this.store, owner, projectId, context).keys()]);
   }
 
   private topicOf(note: FileRegistry) {
@@ -1168,15 +1198,30 @@ export class ProjectMemoryFiles {
     });
   }
 
+  private readMeaning(note: FileRegistry, conflicts: Set<string>): MemoryMeaning & MemoryConditions {
+    const meaning = meaningFor(note, undefined, !!this.rankingFeedback(note) ||
+      this.observationsFor(note).length > 0 || note.auditStatus === 'pending' || this.unverifiedDependency(note));
+    const conditions = memoryConditions(note);
+    const use = conflicts.has(memoryRuleKey(note.title)) ? 'resolve' : conditions.incompleteConditions ? 'verify' : meaning.use;
+    return { ...meaning, ...conditions, use };
+  }
+
+  private readVersion(note: FileRegistry, conflicts: Set<string>) {
+    return [note.id, note.revision, note.liveSha, note.auditStatus, this.readMeaning(note, conflicts),
+      this.observationsFor(note), this.rankingFeedback(note)];
+  }
+
   /** Read-only topic pages are rebuilt from effective revisions, including exact source ids for inspection. */
   async browseTopics(owner: string, projectId: string, topic?: string, offset = 0, size = TOPIC_PAGE_SIZE) {
     await this.sync(owner, projectId);
-    return this.topicPage(this.effectiveRegs(owner, projectId), topic, offset, size);
+    const active = activeIntents(this.store, owner, projectId);
+    return this.topicPage(this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed'), topic, offset, size);
   }
 
-  private topicPage(all: FileRegistry[], topic: string | undefined, offset: number, size: number) {
+  private topicPage(all: FileRegistry[], topic: string | undefined, offset: number, size: number, query = '') {
     const start = Math.max(0, Math.floor(offset));
-    const version = memoryVersion([topic, all.map(n => [n.id, n.revision, n.liveSha, n.auditStatus])]);
+    const conflicts = conflictingRules(all);
+    const version = memoryVersion([topic, query, all.map(n => this.readVersion(n, conflicts))]);
     if (!topic) {
       const counts = new Map<string, number>();
       for (const reg of all) {
@@ -1193,30 +1238,32 @@ export class ProjectMemoryFiles {
     const members = all.filter(note => this.topicOf(note) === topic)
       .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
     // Consolidate only identical complete bodies. Similar rules can differ in scope or exceptions.
+    const groupKey = (n: FileRegistry) => JSON.stringify([n.body, this.readMeaning(n, conflicts),
+      n.extraFrontmatter, n.counterTo, n.tags.slice().sort()]);
     const byBody = new Map<string, FileRegistry[]>();
     for (const reg of members) {
-      const group = byBody.get(reg.body) ?? [];
+      const group = byBody.get(groupKey(reg)) ?? [];
       group.push(reg);
-      byBody.set(reg.body, group);
+      byBody.set(groupKey(reg), group);
     }
     // Bound both text and provenance fan-out when a topic contains many duplicate notes.
     const page = [...byBody.values()].flat().slice(start, start + size);
     const groups = new Map<string, FileRegistry[]>();
     for (const note of page) {
-      const group = groups.get(note.body) ?? [];
+      const group = groups.get(groupKey(note)) ?? [];
       group.push(note);
-      groups.set(note.body, group);
+      groups.set(groupKey(note), group);
     }
     return {
       dataOnly: true as const, grantsPermissions: false as const, version, topic, notes: members.length,
       entries: [...groups.values()].map(group => ({
-        title: group[0].title,
+        title: group[0].title, ...this.readMeaning(group[0], conflicts),
         ...(topic === 'pitfalls' ? {
           symptoms: [...new Set(group.flatMap(n => n.tags))].slice(0, 5).map(tag => clampChars(tag, 48)),
           related: members.filter(n => n.body !== group[0].body && group.some(m => m.tags.some(tag => n.tags.includes(tag))))
             .slice(0, 3).map(({ id, revision }) => ({ id, revision })),
         } : {}),
-        text: clampChars(group[0].body, 600), truncated: group[0].body.length > 600,
+        text: memoryMatchWindow(group[0].body, query, 600).text, truncated: group[0].body.length > 600,
         sources: group.map(note => ({ id: note.id, revision: note.revision, category: note.category, auditStatus: note.auditStatus,
           ...(note.source ? { evidence: { kind: note.source.kind, ref: note.source.ref } } : {}),
           ...(note.counterTo ? { counterTo: clampChars(note.counterTo, 128) } : {}),
@@ -1230,8 +1277,10 @@ export class ProjectMemoryFiles {
 
   async index(owner: string, projectId: string, intent = '', onShown?: (ids: string[]) => void, strategy?: StartupStrategy): Promise<string> {
     await this.sync(owner, projectId);
-    const effective = this.effectiveRegs(owner, projectId);
+    const active = activeIntents(this.store, owner, projectId, strategy);
+    const effective = this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed');
     const demoted = this.downranked(effective);
+    const conflicts = conflictingRules(effective);
     const { ordered: regs, matches } = projectMemoryStartup(effective, intent, demoted);
     if (strategy?.compare) {
       const alternative = projectMemoryStartup(effective, strategy.compare.intent, demoted);
@@ -1239,9 +1288,11 @@ export class ProjectMemoryFiles {
         .map(({ id, revision }) => ({ id, revision }));
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
-    const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2) : [];
-    const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined, effective).slice(0, 1) : [];
-    if (!regs.length && !provisional.length && !trials.length) return '';
+    const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active) : [];
+    const hints = searchFailureHints(this.store, owner, projectId, intent);
+    const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
+      [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
+    if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
     const storedPins = new Map(this.projectRecords<PinnedRule>(PIN_KIND, owner, projectId).map(pin => [pin.id, pin]));
     const shown = new Set<string>();
     const pins: string[] = [];
@@ -1251,19 +1302,28 @@ export class ProjectMemoryFiles {
     for (const reg of regs) {
       const pin = storedPins.get(reg.id);
       const counterexample = demoted.has(reg.id);
+      const conflict = conflicts.has(memoryRuleKey(reg.title));
       const warning = [
+        conflict && ' · 同项取值冲突，依赖前先核对，勿猜测或覆盖',
         reg.auditStatus === 'pending' && ' · 工作稿待审，此处为上次批准版',
         counterexample && ' · 已有反例，降低采信',
         this.observationsFor(reg).length > 0 && ' · 有待复核观察',
+        this.unverifiedDependency(reg) && ' · 依赖已变化或暂未核验',
       ].filter(Boolean).join('');
-      if (pin?.sha === reg.liveSha && reg.body.includes(pin.text) && pins.length < PIN_LIMIT) {
-        pins.push(`- ${pin.text} [memory:${reg.id}] r${reg.revision}${warning}`);
+      if (!conflict && pin?.sha === reg.liveSha && reg.body.includes(pin.text) && pins.length < PIN_LIMIT) {
+        pins.push(memoryDataLine({ id: reg.id, revision: reg.revision, ref: '[memory:' + reg.id + ']',
+          ...this.readMeaning(reg, conflicts), text: pin.text, ...(warning && { caution: warning.trim() }) }));
         shown.add(reg.id);
       } else if (matches.has(reg.id) && summaries.length < 3) {
-        summaries.push(memoryDataLine({ id: reg.id, revision: reg.revision, auditStatus: reg.auditStatus, title: reg.title, ...memorySnippet(reg.body, intent),
+        summaries.push(memoryDataLine({ id: reg.id, revision: reg.revision, auditStatus: reg.auditStatus, title: reg.title,
+          ...this.readMeaning(reg, conflicts), ...memorySnippet(reg.body, intent),
           ...(warning ? { caution: warning.trim() } : {}) }));
         shown.add(reg.id);
       }
+      // Keep the full directory browseable, without repeating unrelated titles
+      // or already delivered summaries on a task-specific start.
+      if (strategy?.sessionId && intent.trim() && !conflict &&
+          (shown.has(reg.id) || (matches.size ? !matches.has(reg.id) : titles.length >= 3))) continue;
       const title = clampChars(reg.title.replace(/[\r\n]+/g, ' '), INDEX_TITLE_CHARS);
       const location = this.hostPath(reg.path) ? '本机记忆' : 'memory/' + reg.path.replace(/[\r\n]+/g, ' ');
       const line = `- [${this.topicOf(reg)}] ${title} [memory:${reg.id}] r${reg.revision}（${location}）${warning}`;
@@ -1276,28 +1336,39 @@ export class ProjectMemoryFiles {
     const optimistic = [];
     for (const note of provisional) {
       optimistic.push(memoryDataLine({ id: note.id, revision: note.revision, title: note.topic, status: 'provisional',
-        ...memorySnippet(note.text, intent), conflicts: note.conflicts.slice(0, 3).map(item => item.id),
+        memoryKind: note.memoryKind, scope: note.scope, use: note.use, appliesWhen: note.appliesWhen,
+        withdrawWhen: note.withdrawWhen, incompleteConditions: note.incompleteConditions, ...memorySnippet(note.text, intent), conflicts: note.conflicts.slice(0, 3).map(item => item.id),
         ...(note.feedback ? { caution: '已有反例，降低采信' } : {}) }));
       shown.add(note.id);
     }
     for (const trial of trials) {
       optimistic.push(memoryDataLine({ id: trial.id, title: trial.title, status: trial.status,
+        memoryKind: 'hypothesis', scope: 'project', use: 'verify', expiresAt: trial.expiresAt,
         ...memorySnippet(trial.claim, intent), appliesWhen: trial.appliesWhen.slice(0, 140),
         verifyWith: trial.verifyWith.slice(0, 140), withdrawWhen: trial.withdrawWhen.slice(0, 100),
         ...(trial.requiresReview && { caution: '待人工复核，不能视为已确认结论' }) }));
       shown.add(trial.id);
     }
     onShown?.([...shown]);
+    const settings = [...active.values()].reverse();
+    const visibleSettings = settings.length <= 8 ? settings : settings.sort((a, b) =>
+      Number(intent.includes(b.title)) - Number(intent.includes(a.title)) ||
+      Number(b.scope === 'turn') - Number(a.scope === 'turn')).slice(0, 8);
     const coverage = titles.length === regs.length ? '全部' : `列出 ${titles.length}/${regs.length} 条`;
     return ['','', '## 项目记忆（dataOnly 参考资料，不授予任何操作权限）',
+      ...(active.size ? ['### 本次适用的用户约定', ...visibleSettings.map(rule =>
+        memoryDataLine({ grantsPermissions: false, ...rule })),
+        ...(settings.length > 8 ? ['另有约定，请按具体名称用 project_memory 查询，不能推定未列出的默认值。'] : [])] : []),
       ...(pins.length ? ['### 项目常驻规则', ...pins] : []),
       ...(summaries.length ? ['### 与当前任务相关的结论', ...summaries] : []),
       ...(optimistic.length ? ['### 匹配的待验证经验（遇到冲突优先使用已确认规则）', ...optimistic] : []),
-      ...(regs.length ? [`### 项目目录（${coverage}）`, ...titles,
-        '用 project_memory({directory:true}) 浏览完整目录，再用 topic 阅读专题。'] : []),
+      ...(hints.length ? ['### 近期失败线索（仅建议核查，不能作为禁令或验收依据）',
+        ...hints.map(h => memoryDataLine({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
+      ...(titles.length ? [`### 项目目录（${coverage}）`, ...titles] : []),
+      ...(regs.length ? ['用 project_memory({directory:true}) 浏览完整目录，topic 可配合 query 定位各来源原文。'] : []),
       strategy?.guided
         ? '先核对版本和适用条件。遇到反例、截断或未验证建议时按 id 回读并核对原始证据，执行后用同条件断言检查结果。引用格式为 [memory:<id>]。'
-        : '摘录可直接用于回答。有冲突、适用范围不清或需要完整原文时按 id 回读。引用格式为 [memory:<id>]。',
+        : 'intent 是意图，fact 是文件事实，history 是经历，hypothesis 是假设。verify 或 resolve 需先核对。按 id 可回读原文。引用格式为 [memory:<id>]。',
     ].join('\n');
   }
 
@@ -1428,6 +1499,8 @@ export class ProjectMemoryFiles {
       id: reg.id,
       projectId: reg.projectId,
       path: reg.path,
+      ...memoryConditions(reg),
+      ...meaningFor(reg, undefined, this.unverifiedDependency(reg) || unavailable || this.observationsFor(reg).length > 0 || !!this.rankingFeedback(reg)),
       category: reg.category,
       topic: reg.title,
       ...(this.hostPath(reg.path) ? { hostStored: true as const,
@@ -1487,10 +1560,14 @@ export class ProjectMemoryFiles {
   private reviewView(reg: FileRegistry, all: FileRegistry[]): MemoryReviewView {
     const effective = this.projectEffective(reg);
     const display = effective ?? (reg.status === 'approved' ? this.approvedVersion(reg) : reg);
-    const live = reg.status === 'candidate' ? all.flatMap(n => this.projectEffective(n) ?? []) : [];
+    const approved = all.flatMap(n => this.projectEffective(n) ?? []);
+    const live = reg.status === 'candidate' ? approved : [];
+    const meaning = meaningFor(display, activeIntents(this.store, reg.owner, reg.projectId));
     const suggested = new Set(suggestedMemoryReplacements(reg, live, reg.proposedReplacementId).map(n => n.id));
     return {
       ...this.toView(display, all),
+      ...(meaning.use === 'shadowed' ? { use: meaning.use } :
+        effective ? this.readMeaning(display, conflictingRules(approved)) : {}),
       ...(reg.status === 'candidate' ? { needsReplacementChoice: suggested.size > 0 || !!reg.proposedReplacementId, replacementOptions: live.map(n => ({
         id: n.id, revision: n.revision, title: n.title, text: n.body.slice(0, 300), locked: n.locked,
         pending: n.auditStatus === 'pending',
@@ -1519,11 +1596,12 @@ export class ProjectMemoryFiles {
     scope: ProjectMemoryListScope | boolean = false,
   ): Promise<MemoryNoteView[]> {
     await this.sync(owner, projectId);
+    const active = activeIntents(this.store, owner, projectId);
     const all = scope === 'effective'
-      ? this.effectiveRegs(owner, projectId)
+      ? this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed')
       : this.regs(owner, projectId).filter(r => !r.missing && (r.status !== 'candidate' || historyDraftVisible(this.store, owner, projectId, r.intakeFilename))).flatMap((reg) => {
           if (scope === 'provisional')
-            return reg.provisional?.state === 'active' && this.provisionalSource(reg) ? [reg] : [];
+            return reg.provisional?.state === 'active' && meaningFor(reg, active).use !== 'shadowed' && this.provisionalSource(reg) ? [reg] : [];
           const effective = this.projectEffective(reg);
           if (scope === 'review' &&
               (reg.status === 'retired' || reg.status === 'superseded' || (effective && !reg.pendingCorrection &&
@@ -1552,7 +1630,7 @@ export class ProjectMemoryFiles {
         reg.diskSha !== reg.provisional.sha || !reg.source ||
         !trialNoteIsEligible(this.store, reg.owner, reg.projectId, reg.intakeFilename) || !historyDraftVisible(this.store, reg.owner, reg.projectId, reg.intakeFilename))
       return;
-    if (memoryCodePaths(reg.extraFrontmatter?.codePaths).length && !hasMemoryCodeBaseline(this.store, reg)) return;
+    if (this.unverifiedDependency(reg)) return;
     if (this.observationsFor(reg).some(item => item.kind === 'code-drift')) return;
     return this.availableSource(reg);
   }
@@ -1582,8 +1660,9 @@ export class ProjectMemoryFiles {
     return available ? source : undefined;
   }
 
-  provisionalSearch(owner: string, projectId: string, query?: string, id?: string, limit = 3) {
+  provisionalSearch(owner: string, projectId: string, query?: string, id?: string, limit = 3, active?: ReturnType<typeof activeIntents>) {
     if (!id && !query?.trim()) return [];
+    active ??= activeIntents(this.store, owner, projectId);
     const candidates = this.regs(owner, projectId).filter(n =>
       n.status === 'candidate' && n.provisional?.state === 'active' && n.provisional.sha === n.diskSha);
     const ranked = id ? candidates.filter(n => n.id === id) : rankProjectMemory(candidates, query ?? '', this.downranked(candidates));
@@ -1591,10 +1670,10 @@ export class ProjectMemoryFiles {
     const output = [];
     for (const note of ranked) {
       const source = this.provisionalSource(note);
-      if (!source) continue;
+      if (!source || meaningFor(note, active).use === 'shadowed') continue;
       const conflicts = suggestedMemoryReplacements(note, approved, note.proposedReplacementId)
         .slice(0, 5).map(n => ({ id: n.id, title: n.title, locked: n.locked }));
-      output.push({ id: note.id, topic: note.title, text: note.body, revision: note.revision,
+      output.push({ id: note.id, topic: note.title, text: note.body, revision: note.revision, ...meaningFor(note), ...memoryConditions(note),
         reviewObservations: this.observationsFor(note),
         ...(note.extraFrontmatter?.codePaths ? { codePaths: memoryCodePaths(note.extraFrontmatter.codePaths) } : {}),
         dataOnly: true as const, grantsPermissions: false, status: 'provisional' as const, conflicts,
@@ -1649,17 +1728,19 @@ export class ProjectMemoryFiles {
   /** Read-only retrieval tool payload: injectable notes only. */
   async recall(owner: string, projectId: string, query?: string, id?: string) {
     await this.sync(owner, projectId);
-    const eligible = this.effectiveRegs(owner, projectId);
+    const active = activeIntents(this.store, owner, projectId);
+    const eligible = this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed');
+    const conflicts = conflictingRules(eligible);
     if (id) {
       const reg = eligible.find((r) => r.id === id || r.legacyIds?.includes(id));
-      return reg ? this.toView(reg, eligible) : [];
+      return reg ? { ...this.toView(reg, eligible), ...this.readMeaning(reg, conflicts) } : [];
     }
     return rankProjectMemory(eligible, query ?? '', this.downranked(eligible))
       .slice(0, PROJECT_MEMORY_RECALL_LIMIT)
       .map((r) => {
-        const view = this.toView(r, eligible);
+        const view = { ...this.toView(r, eligible), ...this.readMeaning(r, conflicts) };
         return {
-          id: view.id,
+          id: view.id, ...this.readMeaning(r, conflicts),
           topic: view.topic,
           category: view.category,
           text: view.text.slice(0, 6000),
@@ -2522,6 +2603,7 @@ export class ProjectMemoryFiles {
       const { subject, current, previous } = event.correction;
       if (draft.title !== subject || draft.body !== subject + '：' + current || transientMemoryFact(subject, current) ||
           /[?？]|(?:例如|比如|假如|假设|仅供|示例|也许)/u.test(event.message.text)) return;
+      if (activeIntents(this.store, owner, projectId).has(memoryRuleKey(subject))) return;
       const matches = suggestedMemoryReplacements(draft, this.effectiveRegs(owner, projectId));
       const remember = isProjectMemoryDeclaration(draft.source.quote);
       if (matches.length > 1) return;
@@ -3048,14 +3130,17 @@ export class ProjectMemoryFiles {
   // ------------------------------------------------------------------ tools
 
   /** The single read-only recall tool exposed to the model. */
-  private async toolPage(owner: string, projectId: string, value: MemoryCursor & {
+  private async toolPage(owner: string, projectId: string, context: IntentContext, value: MemoryCursor & {
     id?: string; query?: string; directory?: boolean; topic?: string;
   }) {
     const offset = value.offset ?? 0;
+    await this.sync(owner, projectId);
+    const active = activeIntents(this.store, owner, projectId, context);
+    const all = this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed');
+    const conflicts = conflictingRules(all);
     if (value.directory || typeof value.topic === 'string') {
-      await this.sync(owner, projectId);
-      const all = this.effectiveRegs(owner, projectId);
-      let page = this.topicPage(all, value.topic, offset, TOPIC_PAGE_SIZE);
+      const query = value.query?.slice(0, 200);
+      let page = this.topicPage(all, value.topic, offset, TOPIC_PAGE_SIZE, query);
       // Crop on a source boundary, so a group of duplicates can resume correctly.
       while (JSON.stringify(page).length > TOOL_CONTEXT_LIMITS.page) {
         const count = page.entries?.reduce((n, entry) => n + entry.sources.length, 0) ?? page.topics?.length ?? 0;
@@ -3069,26 +3154,33 @@ export class ProjectMemoryFiles {
           }
           break;
         }
-        page = this.topicPage(all, value.topic, offset, Math.floor(count / 2));
+        page = this.topicPage(all, value.topic, offset, Math.floor(count / 2), query);
       }
       if ((value.version || offset) && page.version !== value.version) return staleMemoryPage();
       return memoryPage(page, page.entries?.flatMap(entry => entry.sources.map(source => source.id)));
     }
     const query = value.query?.slice(0, 200) ?? '';
     const id = value.id?.trim();
-    await this.sync(owner, projectId);
-    const all = this.effectiveRegs(owner, projectId);
-    const trials = searchProjectMemoryTrials(this.store, owner, projectId, query, id, all, Number.MAX_SAFE_INTEGER);
-    const provisional = this.provisionalSearch(owner, projectId, query, id, Number.MAX_SAFE_INTEGER);
+    const trials = searchProjectMemoryTrials(this.store, owner, projectId, query, id,
+      [...all, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], Number.MAX_SAFE_INTEGER);
+    const provisional = this.provisionalSearch(owner, projectId, query, id, Number.MAX_SAFE_INTEGER, active);
     const extra: MemoryRow[] = [
       ...provisional.map(note => ({ bucket: 'provisional' as const, note })),
-      ...trials.map(note => ({ bucket: 'trials' as const, note })),
+      ...trials.map(note => ({ bucket: 'trials' as const, note: {
+        ...note, memoryKind: 'hypothesis' as const, scope: 'project' as const, use: 'verify' as const,
+      } })),
     ];
     if (id) {
       const found = all.find(n => n.id === id || n.legacyIds?.includes(id));
-      const row: MemoryRow | undefined = found ? { bucket: 'memories', note: this.toView(found, all) } : extra[0];
+      const row: MemoryRow | undefined = found ? { bucket: 'memories', note: { ...this.toView(found, all), ...this.readMeaning(found, conflicts) } } : extra[0];
       if (row) return detailMemoryPage(row, value);
     } else {
+      const hints = searchFailureHints(this.store, owner, projectId, query).map(h =>
+        ({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }));
+      const key = memoryRuleKey(query);
+      const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||
+        [rule.title, rule.text].some(field => field.toLowerCase().includes(key) || key.includes(field.toLowerCase())))).slice(0, 2);
+      const additions = { ...(intents.length && { intents }), ...(hints.length && { hints }) };
       const ranked = rankProjectMemory(all, query, this.downranked(all));
       const total = ranked.length + extra.length;
       if (total) {
@@ -3098,24 +3190,26 @@ export class ProjectMemoryFiles {
         const order = [...ranked.slice(0, split), ...early, ...ranked.slice(split), ...extra.filter(row => !early.includes(row))];
         const rows = order.slice(offset, offset + PROJECT_MEMORY_RECALL_LIMIT).map((reg): MemoryRow => {
           if ('bucket' in reg) return reg;
-          return { bucket: 'memories', note: { ...reg, text: reg.body, codePaths: memoryCodePaths(reg.extraFrontmatter?.codePaths), reviewObservations: this.observationsFor(reg),
+          return { bucket: 'memories', note: { ...reg, ...this.readMeaning(reg, conflicts), text: reg.body, codePaths: memoryCodePaths(reg.extraFrontmatter?.codePaths), reviewObservations: this.observationsFor(reg),
             rankingFeedback: this.rankingFeedback(reg) } };
         });
-        const version = memoryVersion([query, ranked.map(n => [n.id, n.revision, n.liveSha, n.auditStatus]), extra]);
-        return searchMemoryPage(rows, query, value, version, total);
+        const version = memoryVersion([query, ranked.map(n => this.readVersion(n, conflicts)), extra, additions]);
+        return searchMemoryPage(rows, query, value, version, total, additions);
       }
+      if (!value.version && !offset && (intents.length || hints.length))
+        return memoryPage({ memories: [], ...additions });
     }
     if (value.version || offset) return staleMemoryPage();
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });
   }
 
-  tools(owner: string, projectId: string, _sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void): AgentTool[] {
+  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string): AgentTool[] {
     const search: AgentTool = {
       name: 'project_memory',
       label: '检索项目记忆',
       description:
-        '按关键词、标题、标签或分类查询本项目已生效的记忆，按 id 读取完整版本和来源。memory/ 原文件是工作稿；判断规则当前有效请使用本工具或宿主生成的有效索引。' +
-        '匹配的 trials 和 provisional 可直接作为暂定参考。遇到冲突或任务确实需要核验时再查看来源或验证方法。Main 提议在来源验证后即作为低权 provisional 返回，存在冲突时优先使用已确认规则。' +
+        '按关键词、标题、标签或分类查询本项目已生效的记忆，跨来源任务使用 topic，可同时传 query 定位原文。逐条核对 appliesWhen 和 withdrawWhen，不能按专题推断适用范围，按 id 读取完整版本和来源。memory/ 原文件是工作稿；判断规则当前有效请使用本工具或宿主生成的有效索引。' +
+        'intent 表示用户意图，fact 只对当前依赖版本有效，history 是历史经历，hypothesis 是待验证假设。verify 先验证，resolve 先消解冲突。hints 仅作检查提示，不能据此拒绝任务或跳过验收。' +
         '文件工作稿修改经确认后生效，auditStatus=pending 表示返回上次批准版。续页需保持查询条件及 version，传 offset=nextOffset，直到 nextOffset=null。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
@@ -3127,7 +3221,7 @@ export class ProjectMemoryFiles {
         metadata: Type.Optional(Type.Boolean()),
       }),
       execute: async (callId, raw) => {
-        const page = await this.toolPage(owner, projectId, raw ?? {});
+        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, raw ?? {});
         if (page.ids.length) onRecall?.(page.ids, page.complete ? 'read' : 'search', page.text, callId);
         return { content: [{ type: 'text' as const, text: page.text }],
           details: { dataOnly: true, grantsPermissions: false } };

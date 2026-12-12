@@ -9,9 +9,14 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { mcpToolPrefix } from '../apps/agent/mcp.ts';
 import {
-  gameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
+  gameExpertTeam, isGameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
 } from '../packages/shared/expert-teams.ts';
 import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail, WorkMode } from '../packages/shared/types.ts';
+
+test('only known game teams select game defaults', () => {
+  for (const id of [undefined, null, 'none', 'project', 'future-specialist']) assert.equal(isGameExpertTeam(id), false);
+  for (const id of ['game-development', 'game-canvas-2d', 'game-threejs-3d', 'game-godot']) assert.ok(isGameExpertTeam(id));
+});
 
 async function readBody(req: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -69,6 +74,10 @@ test('Main discovers global, project and team capabilities only in the configure
       assert.equal(response.statusCode, 200, `${url}: ${response.body}`);
       return response.json<T>();
     }
+    const initial = (await local.app.inject({ url: '/local/bootstrap', headers })).json<LocalBootstrap>();
+    const workspace = initial.projects.find((item) => item.id === initial.sessions[0].projectId);
+    assert.equal(workspace?.engine, '通用');
+    assert(!workspace.expertTeamId);
     const project = await post<Project>('/local/projects', { name: 'A', engine: 'Three.js' });
     const other = await post<Project>('/local/projects', { name: 'B', engine: 'Web' });
     const session = await post<Session>('/local/sessions', { projectId: project.id });
@@ -115,7 +124,20 @@ test('Main discovers global, project and team capabilities only in the configure
       assert(requests.length > index, 'the Main model saw a request');
       return { run: current, index };
     }
+    const assertGeneral = (index: number) => {
+      const { messages, tools } = requests[index];
+      const instructions = JSON.stringify({
+        messages: messages.filter((m) => (m as { role?: string }).role === 'system'), tools,
+      });
+      assert.match(instructions, /通用桌面 Agent/);
+      assert.doesNotMatch(instructions, /LightMao game dev|当前引擎：|试玩|原生游戏制作|replayRecipeSha256|playtest|gameplay|gameComparisons|先修订身份偏差/i);
+    };
+    const generalGoal = await turn(initial.sessions[0].id, undefined, '整理项目说明，交付检查报告。', 'goal');
+    assert.equal(generalGoal.run.workMode, 'goal');
+    assert.equal(generalGoal.run.expertTeamId, null);
+    assertGeneral(generalGoal.index);
     const ordinary = await turn(session.id, undefined, '创建一个可玩的 Three.js 游戏。');
+    assertGeneral(ordinary.index);
     assert.equal(ordinary.run.workMode, 'act');
     assert.equal(ordinary.run.expertTeamId, null);
     assert(capture(ordinary.index).includes(skills[0].id));
@@ -264,12 +286,7 @@ test('Main discovers global, project and team capabilities only in the configure
       assert.equal(result.run.discoveredSkillIds?.includes(private3d.id), slug === 'threejs-game-loop');
     }
     const generalPlan = await turn(nativeSession.id, 'none', '先给一份接口迁移计划。', 'plan');
-    const planRequest = requests[generalPlan.index];
-    const systemAndTools = JSON.stringify({
-      messages: planRequest.messages.filter((m) => (m as { role?: string }).role === 'system'),
-      tools: planRequest.tools,
-    });
-    assert.doesNotMatch(systemAndTools, /LightMao game dev|当前引擎：|实际试玩|原生游戏制作|replayRecipeSha256/);
+    assertGeneral(generalPlan.index);
     for (const [url, payload] of [
       ['/local/projects', { name: 'Mismatched', engine: 'Godot', expertTeamId: 'game-canvas-2d' }],
       [`/local/sessions/${session.id}/runs`, {

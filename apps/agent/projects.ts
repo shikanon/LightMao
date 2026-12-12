@@ -99,7 +99,7 @@ export class ProjectService {
           join(root, 'README.md'),
           input.engine === '通用'
             ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
-            : `# ${input.name}\n\n${input.description || '一个新的游戏项目。'}\n\n引擎：${input.engine}\n`,
+            : `# ${input.name}\n\n${input.description || (input.expertTeamId ? '一个新的游戏项目。' : '一个新项目。')}\n\n引擎：${input.engine}\n`,
           { mode: 0o600 },
         );
       return this.store.put<Project>('project', userId, {
@@ -215,7 +215,7 @@ export class ProjectService {
       '/Volumes',
     ];
     if (blockedRoots.includes(root) || basename(root).startsWith('.'))
-      return fail(400, '请选择具体的游戏项目文件夹', 'PROJECT_DIRECTORY_INVALID');
+      return fail(400, '请选择具体的项目文件夹', 'PROJECT_DIRECTORY_INVALID');
     const privateRoot = await realpath(this.dataDir);
     if ((contains(privateRoot, root) || contains(root, privateRoot)) && existing?.root !== root)
       return fail(400, '运行数据目录不能作为导入项目', 'PROJECT_DIRECTORY_INVALID');

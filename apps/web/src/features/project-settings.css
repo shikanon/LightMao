@@ -83,3 +83,55 @@
   padding-top: 0;
   margin-top: 0;
 }
+.memory-policy p {
+  margin: 4px 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.memory-policy-help {
+  margin: 6px 0 10px;
+}
+.memory-policy-help summary,
+.memory-policy button:not(.button) {
+  color: var(--accent);
+}
+.memory-policy-help code {
+  display: block;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.memory-policy-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  margin: 6px 0;
+}
+.memory-policy-row input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.memory-policy-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 8px 0 4px;
+}
+.memory-policy h4 {
+  margin: 12px 0 6px;
+}
+.memory-policy article {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 10px;
+  margin-block: 10px;
+}
+.memory-policy article small {
+  color: var(--muted);
+}

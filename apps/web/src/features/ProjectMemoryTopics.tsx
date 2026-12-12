@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { memoryLabel } from './ProjectMemoryPolicy';
 import { api } from '../api';
 import type { ProjectMemoryFiles } from '../../../agent/project-memory-files';
 
@@ -37,7 +38,10 @@ export function ProjectMemoryTopics({ base, revision, select }: {
     {page?.entries && <>
       <h4>{topic}（{page.notes}）</h4>
       {page.entries.map(entry => <article key={entry.sources[0].id}>
-        <strong>{entry.title}</strong>
+        <strong>{entry.title}</strong> <small>{memoryLabel(entry)}</small>
+        {entry.appliesWhen && <p>适用范围　{entry.appliesWhen}</p>}
+        {entry.withdrawWhen && <p>失效条件　{entry.withdrawWhen}</p>}
+        {entry.incompleteConditions && <p>条件过长或不一致，请核对原文。</p>}
         <p>{entry.text}{entry.truncated && '…'}</p>
         {entry.sources.map(source => <button key={source.id} onClick={() => select(source.id)}>
           {source.category} · r{source.revision}{source.needsReview ? ' · 待复核' : ''}

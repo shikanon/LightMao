@@ -364,5 +364,5 @@ export function visibleAnswer(text: string, mode: string) {
     )?.[0] ||
     text.match(/已引用资料：[\s\S]*?(?=本次为静态检查|这是演示(?: provider|模式)|$)/)?.[0] ||
     '';
-  return `### 项目上下文已就绪\n\n已完成项目目录与引擎配置检查，详细结果保存在上方执行记录中。\n\n${context}本次为静态检查，尚未执行游戏引擎。`;
+  return `### 项目上下文已就绪\n\n已完成项目检查，详细结果保存在上方执行记录中。\n\n${context}本次仅做静态检查。`;
 }

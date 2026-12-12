@@ -219,7 +219,7 @@ export function Projects() {
       <div className="page-content projects-page">
         <PageHeading
           title="把项目，带到工作台。"
-          description="连接已有游戏工程，或为下一个想法创建一个新目录。"
+          description="连接已有项目文件夹，或为新的任务创建目录。"
           action={
             <div className="project-page-actions">
               <button className="button secondary" onClick={() => setEditor({ mode: 'import' })}>

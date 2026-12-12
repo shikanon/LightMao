@@ -130,8 +130,8 @@ test(
     }
     const project = await post<Project>('/local/projects', { name: 'Memory-Wire', engine: 'Web' });
     let latestRun: Run | undefined;
-    async function turn(prompt: string, query?: string, workMode: 'act'|'plan' = 'act') {
-      const s = await post<Session>('/local/sessions', { projectId: project.id });
+    async function turn(prompt: string, query?: string, workMode: 'act'|'plan' = 'act', session?: Session) {
+      const s = session ?? await post<Session>('/local/sessions', { projectId: project.id });
       const start = requests.length;
       nextQuery = query;
       const run = await post<Run>('/local/sessions/' + s.id + '/runs', {
@@ -210,5 +210,33 @@ test(
     assert(used?.shown.includes(note.id)); assert.deepEqual(used!.recalled, []); assert.deepEqual(used!.cited, [note.id]);
     await turn('只读检查当前构建安排。', undefined, 'plan');
     assert.deepEqual(toolsOnWire.at(-1), planTools, 'project memory cannot add a host grant');
+
+    const parent = await post<Session>('/local/sessions', { projectId: project.id });
+    const keep = '继续核对外发文档，保留表头。';
+    await turn(keep, undefined, 'act', parent);
+    const temporary = '本分支：导出格式 = WIRE_CSV';
+    const parentCalls = await turn(temporary, '导出格式', 'act', parent);
+    const original = (JSON.parse(parentCalls.at(-1)!) as WireMessage[]).find(m => m.role === 'tool')!;
+    assert.match(original.content!, /WIRE_CSV/);
+    const branch = await post<Session>('/local/sessions/' + parent.id + '/fork', {});
+    const firstChild = await turn('继续核对导出。', undefined, 'act', branch);
+    const forkMessages = JSON.parse(firstChild[0]) as WireMessage[];
+    const prior = forkMessages.find(m => m.role === 'tool' && m.tool_call_id === original.tool_call_id);
+    assert.match(prior!.content!, /重新调用 project_memory/);
+    assert.doesNotMatch(prior!.content!, /WIRE_CSV/);
+    assert(forkMessages.some(m => m.role === 'user' && m.content === keep));
+    assert(forkMessages.some(m => m.role === 'user' && m.content?.includes('不继承到此分支') &&
+      m.content.includes(temporary)));
+    assert.doesNotMatch(JSON.stringify(forkMessages.filter(m => m.role !== 'user')), /WIRE_CSV/);
+    const current = await turn('仅本次：导出格式 = WIRE_PDF', '导出格式', 'act', branch);
+    const childTools = (JSON.parse(current.at(-1)!) as WireMessage[]).filter(m => m.role === 'tool');
+    assert.match(childTools.at(-1)!.content!, /WIRE_PDF/);
+    const next = JSON.parse((await turn('继续核对。', undefined, 'act', branch))[0]) as WireMessage[];
+    assert(next.some(m => m.role === 'user' && m.content?.includes('仅适用于原轮次，已失效')));
+    assert.doesNotMatch(JSON.stringify(next.filter(m => m.role !== 'user')), /WIRE_CSV|WIRE_PDF/);
+    const saved = local.store.get<Session>('session', branch.id, login.user.id)!;
+    assert(saved.messages.some(m => m.role === 'user' && m.text === temporary));
+    assert.doesNotMatch(JSON.stringify(saved.transcript), /不继承到此分支|仅适用于原轮次，已失效|重新调用 project_memory/);
+    assert.match(JSON.stringify(saved.transcript), /WIRE_CSV/);
   },
 );

@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   memoryContentSha,
-  readMemoryEvidence,
   type MemoryEvidenceSource,
 } from './memory-evidence.ts';
 import { ProjectMemoryFiles } from './project-memory-files.ts';
 import { extractJsonPayload, type DreamComplete } from './project-dream-candidates.ts';
-import { bindHistorySources, historySourceMatches } from './history-memory-evidence.ts';
+import { bindHistorySources, historySourceMatches, readHistoryEvidence } from './history-memory-evidence.ts';
+import { failureCode, unreviewedFailures } from './memory-failure-hints.ts';
 import { z } from 'zod';
 
 const scanKind = 'memory-history-session';
 const snapshotKind = 'memory-history-snapshot';
+const backlogKind = 'memory-history-local-backlog';
 const key = (...values: unknown[]) => memoryContentSha(JSON.stringify(values));
 const failure = (message: string, statusCode = 409) =>
   Object.assign(new Error(message), { statusCode });
@@ -19,11 +20,12 @@ type Sample = { source: MemoryEvidenceSource; signal?: string };
 type SessionScan = {
   id: string;
   projectId: string;
+  version: 2;
   session: string;
   stamp: string;
   samples: Sample[];
 };
-type Finding = { title: string; claim: string; tags: string[]; sources: MemoryEvidenceSource[] };
+type Finding = { hintId?: string; title: string; claim: string; tags: string[]; sources: MemoryEvidenceSource[] };
 export type HistorySnapshot = {
   id: string;
   projectId: string;
@@ -45,18 +47,17 @@ function readSample(
   const source = { ...locator, quote: '', sha256: '' };
   let raw: string | undefined;
   try {
-    raw = readMemoryEvidence(store, owner, projectId, source);
+    raw = readHistoryEvidence(store, owner, projectId, source);
   } catch {
     return;
   }
   if (!raw || raw.trim().length < 8) return;
-  const code = isError
-    ? /\b(?:TS\d{3,6}|ERR_[A-Z0-9_]{3,80}|E(?:NOENT|ACCES|ADDRINUSE|CONNREFUSED)|[A-Za-z]+(?:TypeError|SyntaxError|ReferenceError)|(?:TypeError|ReferenceError|SyntaxError):[^\n]{5,100})\b/.exec(
-        raw,
-      )
-    : null;
-  const start = Math.max(0, code ? code.index - 48 : raw.indexOf(raw.trimStart()));
-  const quote = raw.slice(start, start + 600).trimEnd();
+  // Unscoped legacy records had no arguments to bind to a target. Preserve
+  // their two-session review flow, with only the minimal diagnostic excerpt.
+  const code = isError ? failureCode(raw) : null;
+  if (isError && !code) return;
+  const start = code ? Math.min(code.index, raw.length - 8) : raw.indexOf(raw.trimStart());
+  const quote = code ? raw.slice(start, start + Math.max(8, code[0].length)) : raw.slice(start, start + 600).trimEnd();
   if (quote.length < 8) return;
   return {
     source: {
@@ -77,7 +78,7 @@ function scanSessions(store: Store, owner: string, projectId: string, limit: num
     AND json_extract(s.data,'$.status') IN ('completed','failed','interrupted')
     AND json_extract(s.data,'$.activeRunId') IS NULL AND json_extract(s.data,'$.parentId') IS NULL
     AND NOT EXISTS (SELECT 1 FROM records x WHERE x.kind=? AND x.owner=s.owner AND x.id=s.id
-      AND json_extract(x.data,'$.stamp')=coalesce(json_extract(s.data,'$.updatedAt'),''))
+      AND json_extract(x.data,'$.version')=2 AND json_extract(x.data,'$.stamp')=coalesce(json_extract(s.data,'$.updatedAt'),''))
     ORDER BY stamp DESC, s.id LIMIT ?`,
     )
     .all(owner, projectId, scanKind, limit) as { id: string; stamp: string }[];
@@ -108,7 +109,11 @@ function scanSessions(store: Store, owner: string, projectId: string, limit: num
         WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
         AND json_extract(data,'$.state') IN ('failed','completed') AND json_extract(data,'$.payloadChars')<=128000
         AND coalesce(json_extract(data,'$.name'),'') NOT IN
-          ('project_memory','propose_project_memory','search_archive','read_tool_result','search_tool_result','read_session_history')
+          ('project_memory','propose_project_memory','search_archive','read_tool_result','search_tool_result',
+           'read_session_history','read_subagent_memory','search_subagent_memory')
+        -- Named failures with a target are handled by unreviewedFailures only.
+        AND ((NOT coalesce(json_extract(data,'$.isError'),0) AND json_extract(data,'$.state')='completed')
+          OR json_extract(data,'$.name') IS NULL)
       ) SELECT id,failed FROM candidates
       ORDER BY row_number() OVER (PARTITION BY failed ORDER BY seq DESC),failed DESC LIMIT 6`,
       )
@@ -142,6 +147,7 @@ function scanSessions(store: Store, owner: string, projectId: string, limit: num
       );
     store.put<SessionScan>(scanKind, owner, {
       id: row.id,
+      version: 2,
       session: row.id,
       stamp: row.stamp,
       projectId,
@@ -220,7 +226,7 @@ function completedHistoryScans(store: Store, owner: string, projectId: string) {
       AND json_extract(s.data,'$.projectId')=? AND json_extract(s.data,'$.parentId') IS NULL
       AND json_extract(s.data,'$.status') IN ('completed','failed','interrupted')
       AND json_extract(s.data,'$.activeRunId') IS NULL
-      AND json_extract(x.data,'$.stamp')=coalesce(json_extract(s.data,'$.updatedAt'),'')
+      AND json_extract(x.data,'$.version')=2 AND json_extract(x.data,'$.stamp')=coalesce(json_extract(s.data,'$.updatedAt'),'')
     ORDER BY json_extract(x.data,'$.stamp') DESC,x.id LIMIT 100`,
     )
     .all(scanKind, owner, projectId, projectId) as { data: string }[];
@@ -308,7 +314,12 @@ export async function mineMemoryHistory(
 ) {
   const count = Math.min(100, Math.max(1, limit));
   const scanned = scanSessions(store, owner, projectId, count);
-  if (!scanned && !model) return { scanned, findings: 0 };
+  // A full pass may have left more evidence than fits in six findings.
+  // Persist only a continuation bit. On resume recheck the live evidence,
+  // including expiry, withdrawal and later successes, without a model call.
+  const backlog = key(owner, projectId, backlogKind);
+  if (scanned || model) store.put(backlogKind, owner, { id: backlog, projectId });
+  else if (!store.get(backlogKind, backlog, owner)) return { scanned, findings: 0 };
   const scans = completedHistoryScans(store, owner, projectId);
   const samples = scans.flatMap((row) => row.samples);
   const findings: Finding[] = [];
@@ -389,13 +400,22 @@ export async function mineMemoryHistory(
         findings.push({ title: item.title, claim: item.claim, tags: item.tags, sources });
     }
   } else {
+    // Scoped checks enrich the existing hint, never a second promotable draft.
+    const reviewedSessions = new Set(scans.map(scan => scan.session));
+    for (const { hintId, signal, sources } of unreviewedFailures(store, owner, projectId, reviewedSessions)) {
+      findings.push({
+        hintId, title: '重复报错 · ' + signal, tags: [signal], sources,
+        claim: '不同会话的工具结果均出现 ' + signal + '。仅供同一工具和目标的排查参考。',
+      });
+      if (findings.length >= 6) break;
+    }
     // One reminder per recurring error signature. A third occurrence adds no new
     // advice, and must not resurrect an experience the user already withdrew.
     const previous = store.db.prepare(`
       SELECT DISTINCT json_extract(f.value,'$.tags[0]') AS signal
       FROM records r, json_each(r.data,'$.findings') f
       WHERE r.kind=? AND r.owner=? AND json_extract(r.data,'$.projectId')=?
-        AND json_extract(r.data,'$.origin')='local'
+        AND json_extract(r.data,'$.origin')='local' AND json_extract(f.value,'$.hintId') IS NULL
     `).all(snapshotKind, owner, projectId) as { signal: string }[];
     const known = new Set(previous.map(row => row.signal));
     const groups = new Map<string, Map<string, MemoryEvidenceSource>>();
@@ -407,6 +427,7 @@ export async function mineMemoryHistory(
       groups.set(sample.signal, sessions);
     }
     for (const [signal, group] of groups) {
+      if (findings.length >= 6) break;
       if (group.size < 2) continue;
       findings.push({
         title: '重复报错 · ' + signal,
@@ -417,9 +438,9 @@ export async function mineMemoryHistory(
           signal +
           '。排查时先对照两次原始回执的触发条件，再确定修复方法。',
       });
-      if (findings.length >= 6) break;
     }
   }
+  if (!model && findings.length < 6) store.remove(backlogKind, backlog, owner);
   if (!findings.length) return { scanned, findings: 0 };
   const origin = model ? 'model' : 'local';
   const id = key(owner, projectId, origin, findings);
@@ -466,6 +487,7 @@ export async function decideHistorySnapshot(
   const memory = new ProjectMemoryFiles(store, root);
   const noteIds = [];
   for (const finding of batch.findings) {
+    if (finding.hintId) continue;
     const filename =
       'history-' +
       key(
