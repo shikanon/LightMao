@@ -749,6 +749,9 @@ try {
     }
     await window.screenshot({ path: join(artifacts, `${id}-home.png`) });
     if (id === moonlitPreset) {
+      const originalBounds = await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].getBounds(),
+      );
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 740));
       await until(
         async () => (await window.evaluate(() => window.innerWidth)) < 1000,
@@ -756,9 +759,8 @@ try {
       );
       assert.match(await paint(workbench, 'backgroundImage'), /moonlit-swordswoman/);
       await window.screenshot({ path: join(artifacts, 'moonlit-narrow.png') });
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0].setSize(1500, 980),
-      );
+      await app.evaluate(({ BrowserWindow }, bounds) =>
+        BrowserWindow.getAllWindows()[0].setBounds(bounds), originalBounds);
     }
     await session('第一关 · 森林入口').click();
     await window
