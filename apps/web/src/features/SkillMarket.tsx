@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Check, Code2, Download, FlaskConical, Palette, Search } from 'lucide-react';
 import type { SkillMarketEntry } from '../../../../packages/shared/types';
 import { api, ApiError } from '../api';
-import { Empty, SearchBox, Spinner } from '../components/UI';
+import { Empty, SearchBox } from '../components/UI';
 import { skillSize } from './SkillResources';
 import './skill-market.css';
-
-const icons = { 策划: BookOpen, 程序: Code2, 美术: Palette, 测试: FlaskConical, 自定义: BookOpen };
 
 export function SkillMarket({
   installed,
@@ -49,7 +46,7 @@ export function SkillMarket({
         <div>
           <h2 id="skill-market-heading">技能市场</h2>
         </div>
-        <SearchBox value={query} onChange={setQuery} placeholder="搜索市场技能…" />
+        <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索市场技能…" />
       </div>
       {error ? (
         <div className="skill-market-notice">
@@ -67,23 +64,18 @@ export function SkillMarket({
         </div>
       ) : !entries ? (
         <div className="skill-market-notice" role="status">
-          <Spinner /> 正在载入技能市场…
+          正在载入技能市场…
         </div>
       ) : !list.length ? (
         <Empty
-          icon={<Search size={24} />}
           title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'}
         />
       ) : (
         <div className="skill-market-list">
           {list.map((entry) => {
-            const Icon = icons[entry.category] ?? BookOpen;
             const ready = installed.has(entry.sha256);
             return (
               <article className="skill-market-row" key={entry.id}>
-                <span className="skill-market-icon" aria-hidden="true">
-                  <Icon size={20} />
-                </span>
                 <div className="skill-market-body">
                   <div className="skill-market-entry-title">
                     <h3>{entry.name}</h3>
@@ -98,9 +90,7 @@ export function SkillMarket({
                 <div className="skill-market-entry-actions">
                   {ready ? (
                     <>
-                      <span className="skill-market-installed">
-                        <Check size={14} /> 已安装
-                      </span>
+                      <span className="skill-market-installed">已安装</span>
                       <button className="button secondary" onClick={onShowInstalled}>
                         查看本机
                       </button>
@@ -111,7 +101,6 @@ export function SkillMarket({
                       disabled={!!busyId}
                       onClick={() => onDownload(entry)}
                     >
-                      {busyId === entry.id ? <Spinner /> : <Download size={15} />}
                       {busyId === entry.id ? '正在下载…' : '下载安装'}
                     </button>
                   )}

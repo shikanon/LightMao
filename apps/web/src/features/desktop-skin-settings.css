@@ -1,12 +1,43 @@
+.skin-settings {
+  container-type: inline-size;
+  max-width: 848px;
+}
+
+.skin-settings .page-heading {
+  gap: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.skin-settings .page-heading .button {
+  font-size: 13px;
+  min-height: 34px;
+  padding: 0 12px;
+}
+
 .skin-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 174px), 1fr));
-  max-width: 848px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+}
+
+@container (max-width: 580px) {
+  .skin-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 380px) {
+  .skin-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .skin-option {
   display: grid;
+  grid-template-rows: auto 1fr;
+  position: relative;
+  min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -14,8 +45,11 @@
   cursor: pointer;
 }
 
-.skin-option:has(:checked),
-.skin-custom-option[data-active='true'] {
+.skin-option:hover {
+  border-color: color-mix(in srgb, var(--accent) 54%, var(--line));
+}
+
+.skin-option[data-active='true'] {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent);
 }
@@ -35,7 +69,7 @@
 .skin-thumbnail {
   display: block;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 2 / 1;
   object-fit: cover;
   background: #f7f8fb;
 }
@@ -63,7 +97,7 @@
 .skin-thumbnail-default {
   display: grid;
   grid-template-columns: 24% 1fr;
-  padding: 9% 13%;
+  padding: 7% 14%;
   gap: 1px;
   background: #eeeff5;
 }
@@ -89,41 +123,71 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px;
+  padding: 8px 12px;
+  min-height: 40px;
   color: var(--text);
   font-size: 13px;
 }
 
-.skin-option-name > input {
+.skin-option-name > input,
+.skin-logos input,
+.skin-upload input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
-  accent-color: var(--accent);
+  opacity: 0;
+  cursor: pointer;
 }
 
 .skin-option-name > span {
-  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.skin-option-name > svg {
+  color: var(--accent);
+  flex: none;
 }
 
 .skin-option-name > small {
-  margin-inline-start: auto;
+  font-size: 11px;
   color: var(--muted);
-  white-space: nowrap;
+}
+
+.skin-dialog {
+  width: min(744px, calc(100vw - 48px));
+  max-height: calc(100dvh - 76px);
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--page-surface);
+  border: 1px solid var(--page-border);
+  border-radius: 16px;
+  box-shadow: 0 18px 58px #050a192e;
+  scrollbar-width: thin;
+}
+
+.skin-dialog::backdrop {
+  background: #060d1d70;
+  backdrop-filter: blur(3px);
 }
 
 .skin-editor {
   display: grid;
-  grid-template-columns: minmax(240px, 0.76fr) minmax(0, 1fr);
-  gap: 20px 24px;
-  max-width: 848px;
-  padding: 22px;
-  margin-block-start: 24px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--page-surface, #fff);
+  grid-template-columns: minmax(255px, 0.84fr) minmax(0, 1fr);
+  gap: 20px 28px;
+  padding: 24px;
+  font-size: 13px;
 }
 
 .skin-editor h2 {
   margin: 0;
-  font-size: 18px;
+  font-size: 19px;
 }
 
 .skin-editor-heading,
@@ -131,101 +195,121 @@
   grid-column: 1 / -1;
 }
 
-.skin-editor-controls,
+.skin-editor-controls {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.skin-editor-controls > label,
+.skin-material > label:first-child,
 .skin-editor-preview {
   display: grid;
-  align-content: start;
-  gap: 15px;
   min-width: 0;
+  gap: 7px;
 }
 
-.skin-editor small,
-.skin-upload-row > span,
-.skin-saved {
+.skin-editor-preview {
+  grid-template-rows: auto 1fr;
+}
+
+.skin-editor-preview h3,
+.skin-logos legend {
+  font-size: inherit;
+  font-weight: 400;
+  padding: 0;
   margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.7;
 }
 
-.skin-editor :is(label, .skin-material) {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--text);
-}
-
-.skin-editor .skin-material {
-  gap: 8px;
-}
-
-.skin-editor :is(input[type='text'], input:not([type]), select) {
-  padding: 8px 9px;
+.skin-editor :is(input:not([type]), select) {
   width: 100%;
-  border: 1px solid var(--line);
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--page-border);
   border-radius: 7px;
   background: var(--page-background, #fff);
   color: var(--text);
+  font: inherit;
 }
 
-.skin-upload > span,
-.skin-opacity > span {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.skin-material {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  align-items: end;
+  gap: 8px;
 }
 
-.skin-upload-row {
+.skin-logos {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.skin-logo-options {
   display: flex;
-  align-items: center;
+  gap: 7px;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  margin-top: 7px;
+}
+
+.skin-logo-options label,
+.skin-upload {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  height: 36px;
+  min-width: 36px;
+  border: 1px solid var(--page-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.skin-logo-options label:first-child {
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .skin-upload {
-  position: relative;
-  justify-self: start;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 5px 8px;
+  color: var(--muted);
+  border-style: dashed;
 }
 
-.skin-upload:focus-within {
+.skin-logo-options label:hover,
+.skin-upload:hover,
+.skin-logo-options label:has(:checked) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.skin-logo-options label:has(:focus-visible),
+.skin-upload:has(:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.skin-upload input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  opacity: 0;
-  cursor: pointer;
+.skin-opacity > span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .skin-opacity strong {
-  margin-inline-start: auto;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
 .skin-opacity input {
   width: 100%;
-  margin: 3px 0 0;
-  accent-color: var(--accent);
-}
-
-.skin-editor-preview h3 {
   margin: 0;
-  font-size: 13px;
+  accent-color: var(--accent);
 }
 
 .skin-sample-viewport {
   display: grid;
-  justify-items: center;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--page-background, #f7f8fb);
+  min-height: 200px;
 }
 
 .skin-sample {
@@ -239,7 +323,7 @@
   grid-template-rows: auto 1fr;
   inline-size: 100%;
   min-inline-size: 0;
-  block-size: clamp(216px, 20vw, 286px);
+  block-size: 100%;
   overflow: hidden;
   border: 1px solid var(--page-border);
   border-radius: 8px;
@@ -315,15 +399,15 @@
   background: var(--page-background);
 }
 
-.windows-caption + .app-shell .skin-sample {
+.app-shell.desktop-workbench .skin-sample {
   grid-template-columns: 18% 1fr;
   background: var(--window-frame);
 }
-.windows-caption + .app-shell .skin-sample-bar {
+.app-shell.desktop-workbench .skin-sample-bar {
   grid-column: 1 / -1;
   border-bottom: 0;
 }
-.windows-caption + .app-shell .skin-sample-stage {
+.app-shell.desktop-workbench .skin-sample-stage {
   grid-column: 2;
   border-top-left-radius: 5px;
   justify-content: flex-end;
@@ -332,18 +416,33 @@
 .skin-editor-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
+  gap: 10px;
+  margin-top: 4px;
 }
 
-.skin-editor-footer > button {
-  margin-inline-start: auto;
+.skin-editor-footer > :is(small, p) {
+  margin: 0 auto 0 0;
+  font-size: 12px;
 }
 
-@media (max-width: 960px) {
+.skin-editor-footer small,
+.skin-saved {
+  color: var(--muted);
+}
+
+.skin-saved {
+  font-size: 13px;
+  margin: 16px 0 0;
+}
+
+@media (max-width: 680px) {
   .skin-editor {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px;
+  }
+  .skin-editor-footer > :is(small, p) {
+    flex-basis: 100%;
   }
 }

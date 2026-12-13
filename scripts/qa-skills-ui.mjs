@@ -85,13 +85,12 @@ async function until(check, message) {
 }
 async function navigate(label) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
-  if (await toggle.isVisible()) await toggle.click();
-  if (label === '技能') {
-    await page.getByRole('button', { name: '工具', exact: true }).click();
-    await page.getByRole('tab', { name: label, exact: true }).click();
-  } else {
-    await page.getByRole('button', { name: label, exact: true }).click();
-  }
+  if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true')
+    await toggle.click();
+  await page
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('button', { name: label, exact: true })
+    .click();
 }
 async function importFolder() {
   if (native) await page.getByRole('button', { name: '导入技能包', exact: true }).click();
@@ -188,8 +187,15 @@ try {
   const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
   assert.match(await composer.inputValue(), /要点和对应的来源文件/);
   await composer.fill('');
-  await navigate('工具');
-  await page.getByRole('tab', { name: '专家团', exact: true }).click();
+  await navigate('插件');
+  const checkTextCatalog = async (selector) => {
+    const tools = page.locator('.tool-center');
+    await tools.locator(selector).first().waitFor();
+    assert.equal(await tools.locator('svg, .plugin-icon, .skill-market-icon').count(), 0);
+    assert(await tools.locator(selector).first().evaluate((row) => row.scrollWidth <= row.clientWidth));
+  };
+  await checkTextCatalog('.capability-card');
+  await navigate('专家团');
   const canvasTeam = '游戏制作专家团 · Canvas 2D';
   const threeTeam = '游戏制作专家团 · Three.js 3D';
   const godotTeam = '游戏制作专家团 · Godot';
@@ -337,8 +343,7 @@ try {
   await sampleCapabilities.getByText('暂无 MCP 连接', { exact: true }).waitFor();
   await sampleCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   record('Project and Workbench open capability settings; pauses update skill choices and leave other projects alone');
-  await navigate('工具');
-  await page.getByRole('tab', { name: '插件', exact: true }).click();
+  await navigate('插件');
   const builtin = page.getByRole('article').filter({
     has: page.getByRole('heading', { name: '纯前端游戏引擎', exact: true }),
   });
@@ -414,7 +419,7 @@ try {
   await configDialog().getByText(teamLabel, { exact: true }).waitFor();
   await shot('mcp-configuration');
   await configDialog().getByRole('button', { name: '关闭', exact: true }).click();
-  await page.getByRole('tab', { name: '专家团', exact: true }).click();
+  await navigate('专家团');
   const builtinRoster = teamCard
     .locator('details.expert-team-members')
     .filter({ hasText: '内置工具' });
@@ -500,6 +505,7 @@ try {
     .locator('.capability-card')
     .filter({ has: page.getByRole('heading', { name: '云端检查手册', exact: true }) });
   await cloudRow.waitFor();
+  await checkTextCatalog('.capability-card');
   assert.equal(await cloudRow.getByRole('button').count(), 1);
   assert.equal(await cloudRow.locator('.capability-scope-badge').count(), 0);
   await configButton(cloudRow).click();
@@ -803,8 +809,12 @@ try {
   expectedFailure = false;
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await marketRow.waitFor();
+  await checkTextCatalog('.skill-market-row');
   await marketSearch.fill('不会匹配的搜索');
   await page.getByRole('heading', { name: '没有匹配的市场技能' }).waitFor();
+  await checkTextCatalog('.skill-market .empty');
+  await page.getByRole('button', { name: '清空搜索', exact: true }).click();
+  assert.equal(await marketSearch.inputValue(), '');
   await marketSearch.fill('试玩观察');
   assert.equal(await page.locator('.skill-market-row').count(), 1);
   await marketDownload.click();

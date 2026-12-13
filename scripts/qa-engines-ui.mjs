@@ -56,8 +56,7 @@ async function until(check, message, timeout = 30000) {
 async function navigate() {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  await page.getByRole('button', { name: '工具', exact: true }).click();
-  await page.getByRole('tab', { name: '运行与验证', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '运行与验证', exact: true }).click();
   await page.getByRole('tab', { name: 'Godot 诊断', exact: true }).click();
   await page.getByRole('heading', { name: '引擎配置' }).waitFor();
 }

@@ -104,7 +104,6 @@ declare global {
   }
 }
 export const hasDesktopActions = () => window.lightmaoDesktop?.version === 1;
-export const isWindowsDesktop = () => typeof window.lightmaoDesktop?.showWindowMenu === 'function';
 export const hasDesktopBackground = () =>
   typeof window.lightmaoDesktop?.runtimeStatus === 'function';
 export const desktopRuntimeStatus = () => window.lightmaoDesktop!.runtimeStatus!();

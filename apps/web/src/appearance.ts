@@ -1,4 +1,4 @@
-import { skinLogo } from '../../desktop/skin-logo.mjs';
+import { skinLogo, type BuiltInLogo } from '../../desktop/skin-logo.mjs';
 import presets from '../../desktop/skin-presets.json';
 import windowColors from '../../desktop/window-colors.json';
 import peachLight from './assets/themes/peach-light.png';
@@ -16,6 +16,8 @@ export interface SkinProfile {
   artwork: SkinArtwork;
   opacity: number;
   image?: string;
+  logo?: BuiltInLogo | 'personal';
+  logoImage?: string;
 }
 export interface DesktopAppearance {
   selected: Preset | 'custom';
@@ -57,7 +59,10 @@ export function skinArtStyles(profile: SkinProfile) {
 let appearance: DesktopAppearance = { selected: 'default' };
 let activeImageUrl: string | undefined;
 export const currentAppearance = () => appearance;
-export const skinLogoUrl = (profile: SkinProfile) => `/assets/${skinLogo(profile)}.png`;
+export function skinLogoUrl(profile: SkinProfile) {
+  const logo = skinLogo(profile);
+  return logo.startsWith('data:') ? logo : `/assets/${logo}.png`;
+}
 export const currentLogoUrl = () => skinLogoUrl(selectedProfile(appearance));
 const logoListeners = new Set<() => void>();
 

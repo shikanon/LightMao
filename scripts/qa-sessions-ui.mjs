@@ -46,9 +46,8 @@ async function until(work, message) {
   throw Error(message);
 }
 async function history() {
-  if (await page.getByRole('button', { name: '展开导航', exact: true }).isVisible())
-    await page.getByRole('button', { name: '展开导航', exact: true }).click();
-  await page.getByRole('button', { name: '历史会话', exact: true }).click();
+  await page.getByRole('button', { name: '打开命令面板', exact: true }).click();
+  await page.getByRole('button', { name: '查看全部会话', exact: true }).click();
   await page.getByRole('heading', { name: '历史会话', exact: true }).waitFor();
 }
 async function send(sessionId, prompt) {
@@ -174,8 +173,17 @@ try {
   record(
     'Two real Pi turns fork at the first reply; later history is excluded, no tools replay, inherited trace expands and source navigation locates the original round',
   );
-  await history();
+  await page.keyboard.press('ControlOrMeta+k');
+  const palette = page.locator('.command-palette');
+  await palette.getByRole('button', { name: '命令', exact: true }).click();
+  await palette.getByRole('option', { name: /设置.*账号与环境/ }).waitFor();
+  await palette.getByRole('button', { name: '全部', exact: true }).click();
+  await palette.getByRole('combobox').fill('FUTURE_UI_ONLY');
+  await palette.locator('.command-snippet').filter({ hasText: 'FUTURE_UI_ONLY' }).first().waitFor();
+  await screenshot('session-unified-search');
+  await palette.getByRole('button', { name: '查看全部会话' }).click();
   const search = page.getByRole('textbox', { name: '搜索会话名称或消息…', exact: true });
+  assert.equal(await search.inputValue(), 'FUTURE_UI_ONLY');
   await search.fill('移动系统 · 方案B');
   await until(
     async () => (await page.locator('.session-history-row').count()) === 1,
@@ -202,7 +210,13 @@ try {
     .getByRole('button', { name: /归档会话/ })
     .click();
   await page.getByText('会话已归档', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '已归档', exact: true }).click();
+  await page.keyboard.press('ControlOrMeta+k');
+  await palette.getByRole('button', { name: '已归档', exact: true }).click();
+  await palette.getByRole('button', { name: '管理会话移动系统 · 方案B（已编辑）' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /恢复会话/ }).waitFor();
+  await page.getByRole('button', { name: '关闭对话框', exact: true }).click();
+  await palette.getByRole('button', { name: '查看全部会话' }).click();
+  await page.getByRole('button', { name: '已归档', exact: true }).waitFor();
   await page
     .getByRole('button', { name: '打开会话移动系统 · 方案B（已编辑）', exact: true })
     .click();
@@ -288,12 +302,23 @@ try {
   assert((await page.locator('.breadcrumb strong').innerText()).includes('方案B'));
   await page.unroute(`**/local/sessions/${source.id}`);
   record('A delayed response from the previously selected chat cannot overwrite the current chat');
+  await page.keyboard.press('ControlOrMeta+k');
+  await palette.getByRole('button', { name: '项目', exact: true }).click();
+  await palette.getByRole('combobox').fill(project.name);
+  await palette.getByRole('option').filter({ hasText: project.name }).first().waitFor();
+  await palette.getByRole('combobox').press('Enter');
+  assert.equal(await page.getByLabel('筛选会话项目').inputValue(), project.id);
+  record('Unified search supports commands, message previews, archive actions and project filters');
   if (!native) {
-    await history();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(
       () => document.querySelector('.sidebar-holder').getBoundingClientRect().right <= 0,
     );
+    await page.getByRole('button', { name: '打开命令面板', exact: true }).click();
+    await palette.getByRole('button', { name: '会话', exact: true }).click();
+    await palette.getByRole('option').first().waitFor();
+    await screenshot('session-search-mobile');
+    await palette.getByRole('button', { name: '查看全部会话' }).click();
     await page.getByRole('heading', { name: '历史会话', exact: true }).scrollIntoViewIfNeeded();
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),

@@ -131,17 +131,13 @@
     background: #a2e8ff;
   }
 
-  & :is(.sidebar-filter, .sidebar-popover) {
+  & .sidebar-popover {
     border-color: var(--line);
     background-color: var(--pulse-surface);
     color: var(--text);
   }
 
-  & .sidebar-filter input {
-    color: var(--text);
-  }
-
-  & :is(.sidebar-filter input, .composer textarea)::placeholder {
+  & .composer textarea::placeholder {
     color: var(--muted);
   }
 

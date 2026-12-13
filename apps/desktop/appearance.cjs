@@ -1,4 +1,5 @@
 const presets = require('./skin-presets.json');
+const { builtInLogos } = require('./skin-logo.mjs');
 
 const palettes = new Set(Object.values(presets).map(({ palette }) => palette));
 const artworks = new Set([...Object.values(presets).map(({ artwork }) => artwork), 'personal']);
@@ -15,6 +16,24 @@ function personalImage(value) {
     return bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
   if (match[1] === 'jpeg') return bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
   return bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP';
+}
+
+// Uploaded logos arrive as a square PNG from the editor, independent of the wallpaper.
+function validLogoImage(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length > 400000 ||
+    !value.startsWith('data:image/png;base64,') ||
+    !personalImage(value)
+  )
+    return false;
+  const png = Buffer.from(value.slice(value.indexOf(',') + 1), 'base64');
+  return (
+    png.length >= 45 &&
+    png.toString('ascii', 12, 16) === 'IHDR' &&
+    png.readUInt32BE(16) === 256 &&
+    png.readUInt32BE(20) === 256
+  );
 }
 
 function validateAppearance(value) {
@@ -36,6 +55,10 @@ function validateAppearance(value) {
     !Number.isInteger(custom.opacity) ||
     custom.opacity < 0 ||
     custom.opacity > 100 ||
+    (custom.logo !== undefined &&
+      (custom.logo === 'personal'
+        ? !validLogoImage(custom.logoImage)
+        : !builtInLogos.includes(custom.logo))) ||
     (custom.artwork === 'personal' && !personalImage(custom.image))
   )
     throw new Error('专属皮肤配置无效');
@@ -46,6 +69,8 @@ function validateAppearance(value) {
       palette: custom.palette,
       artwork: custom.artwork,
       opacity: custom.opacity,
+      ...(custom.logo ? { logo: custom.logo } : {}),
+      ...(custom.logo === 'personal' ? { logoImage: custom.logoImage } : {}),
       ...(custom.artwork === 'personal' ? { image: custom.image } : {}),
     },
   };
@@ -58,6 +83,7 @@ function readAppearance({ appearance, skin, workspaceBackground }) {
       // Earlier builds generated this profile when migrating a standalone wallpaper.
       if (
         custom?.name === '月下剑影 · 原有配色' &&
+        !custom.logo &&
         custom.artwork === moonlit &&
         custom.palette !== moonlit &&
         custom.opacity === 24

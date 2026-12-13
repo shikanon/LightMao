@@ -1,20 +1,5 @@
 import { useCallback, useState } from 'react';
-import {
-  Eye,
-  FilePenLine,
-  Film,
-  FolderCode,
-  Gamepad2,
-  Image,
-  Music,
-  Puzzle,
-  ScanLine,
-  Search,
-  Shapes,
-  ShieldCheck,
-  Users,
-  type LucideIcon,
-} from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { patch } from '../api';
 import { ToolTabs } from '../components/ToolTabs';
 import { Empty, Modal, SearchBox, Spinner, Status } from '../components/UI';
@@ -36,18 +21,6 @@ import {
 import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
-const icons: Record<string, LucideIcon> = {
-  Eye,
-  FilePenLine,
-  Film,
-  FolderCode,
-  Gamepad2,
-  Image,
-  Music,
-  ScanLine,
-  Shapes,
-  Users,
-};
 const sources = [
   { id: 'builtin', label: '内置插件' },
   { id: 'mcp', label: 'MCP 连接' },
@@ -173,7 +146,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 </div>
                 <div className="capability-list-controls">
                   <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} builtin />
-                  <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
+                  <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索插件…" />
                 </div>
               </div>
               {visible.length ? (
@@ -188,8 +161,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                       key={plugin.id}
                       name={plugin.name}
                       description={plugin.description}
-                      icon={icons[plugin.icon] || Puzzle}
-                      color={plugin.color}
                       status={<BuiltinStatus plugin={plugin} />}
                       onConfigure={() => setDetailId(plugin.id)}
                     />
@@ -197,7 +168,6 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 </CapabilityGroups>
               ) : (
                 <Empty
-                  icon={needle ? <Search size={23} /> : <Puzzle size={23} />}
                   title={
                     needle || scopeFilter !== 'all'
                       ? '没有匹配的插件'

@@ -9,7 +9,9 @@ import {
   Unplug,
   RefreshCw,
   SlidersHorizontal,
+  MoreHorizontal,
 } from 'lucide-react';
+import { ProjectContextMenu } from '../components/ProjectContextMenu';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
 import { hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
@@ -186,6 +188,62 @@ export function ProjectEditor({
   );
 }
 
+function ProjectCardMenu({
+  project,
+  onConnect,
+  onConfirm,
+}: {
+  project: Project;
+  onConnect: () => void;
+  onConfirm: (action: 'archive' | 'revoke') => void;
+}) {
+  const w = useWorkspace();
+  const [trigger, setTrigger] = useState<HTMLButtonElement>();
+  const dismiss = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus) trigger?.focus({ preventScroll: true });
+    setTrigger(undefined);
+  }, [trigger]);
+  const disconnected = project.access === 'revoked';
+  return (
+    <>
+      <button
+        type="button"
+        className="icon-button"
+        title="更多操作"
+        aria-label={`更多操作：${project.name}`}
+        aria-haspopup="menu"
+        aria-expanded={!!trigger}
+        onClick={(event) => setTrigger(trigger ? undefined : event.currentTarget)}
+      >
+        <MoreHorizontal size={18} aria-hidden="true" />
+      </button>
+      {trigger && (
+        <ProjectContextMenu
+          name={project.name}
+          position={trigger}
+          onDismiss={dismiss}
+          actions={[
+            {
+              label: '在文件管理器中显示',
+              icon: FolderOpen,
+              disabled: !hasDesktopActions() || disconnected,
+              run: () => void w.perform(() => revealProjectPath(project.id)),
+            },
+            { label: '目录授权', icon: ShieldCheck, run: onConnect },
+            {
+              label: '断开目录',
+              icon: Unplug,
+              disabled: disconnected,
+              run: () => onConfirm('revoke'),
+            },
+            { label: '归档项目', icon: Archive, run: () => onConfirm('archive') },
+          ]}
+        />
+      )}
+    </>
+  );
+}
+
 export function Projects() {
   const w = useWorkspace();
   const [query, setQuery] = useState(''),
@@ -321,42 +379,11 @@ export function Projects() {
                       恢复项目
                     </button>
                   ) : (
-                    <>
-                      <button
-                        className="icon-button"
-                        title="在文件管理器中显示"
-                        aria-label={`定位项目${p.name}`}
-                        disabled={!hasDesktopActions() || p.access === 'revoked'}
-                        onClick={() => void w.perform(() => revealProjectPath(p.id))}
-                      >
-                        <FolderOpen size={16} />
-                      </button>
-                      <button
-                        className="icon-button"
-                        title="目录授权"
-                        aria-label={`目录授权${p.name}`}
-                        onClick={() => setEditor({ mode: 'connect', project: p })}
-                      >
-                        <ShieldCheck size={16} />
-                      </button>
-                      <button
-                        className="icon-button"
-                        title="断开目录"
-                        aria-label={`断开项目${p.name}`}
-                        disabled={p.access === 'revoked'}
-                        onClick={() => setConfirm({ project: p, action: 'revoke' })}
-                      >
-                        <Unplug size={16} />
-                      </button>
-                      <button
-                        className="icon-button"
-                        title="归档项目"
-                        aria-label={`归档项目${p.name}`}
-                        onClick={() => setConfirm({ project: p, action: 'archive' })}
-                      >
-                        <Archive size={16} />
-                      </button>
-                    </>
+                    <ProjectCardMenu
+                      project={p}
+                      onConnect={() => setEditor({ mode: 'connect', project: p })}
+                      onConfirm={(action) => setConfirm({ project: p, action })}
+                    />
                   )}
                 </div>
               </div>

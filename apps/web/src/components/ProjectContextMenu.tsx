@@ -1,20 +1,21 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { LucideIcon } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { Plus, SlidersHorizontal } from 'lucide-react';
 
 export function ProjectContextMenu({
   name,
-  x,
-  y,
-  onConfigure,
-  onCreateSession,
+  position,
+  actions,
   onDismiss,
 }: {
   name: string;
-  x: number;
-  y: number;
-  onConfigure: () => void;
-  onCreateSession?: () => void;
+  position: { x: number; y: number } | HTMLButtonElement;
+  actions: {
+    label: string;
+    icon: LucideIcon;
+    disabled?: boolean;
+    run: () => void;
+  }[];
   onDismiss: (restoreFocus: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -22,16 +23,37 @@ export function ProjectContextMenu({
     const menu = ref.current;
     if (!menu) return;
     const edge = 8;
+    let x, y;
+    if (position instanceof HTMLButtonElement) {
+      const rect = position.getBoundingClientRect();
+      x = rect.right - menu.offsetWidth;
+      y = rect.bottom + 4;
+      if (y + menu.offsetHeight > window.innerHeight - edge) {
+        y = rect.top - menu.offsetHeight - 4;
+      }
+    } else {
+      ({ x, y } = position);
+    }
+    menu.toggleAttribute('data-near-bottom', y + menu.offsetHeight > window.innerHeight - 100);
     menu.style.left = `${Math.max(edge, Math.min(x, window.innerWidth - menu.offsetWidth - edge))}px`;
     menu.style.top = `${Math.max(edge, Math.min(y, window.innerHeight - menu.offsetHeight - edge))}px`;
-    menu.querySelector('button')?.focus({ preventScroll: true });
-  }, [x, y, name]);
+    menu.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true });
+  }, [position, name]);
 
   useEffect(() => {
     const away = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) onDismiss(false);
+      const target = event.target as Node;
+      if (position instanceof HTMLButtonElement && position.contains(target)) return;
+      if (!ref.current?.contains(target)) onDismiss(false);
     };
-    const moved = () => onDismiss(true);
+    const trigger = position instanceof HTMLButtonElement ? position : undefined;
+    const origin = trigger?.getBoundingClientRect();
+    const moved = () => {
+      // A scroll queued before the click can arrive after the menu has opened.
+      const rect = trigger?.getBoundingClientRect();
+      if (rect && origin && rect.top === origin.top && rect.left === origin.left) return;
+      onDismiss(true);
+    };
     document.addEventListener('pointerdown', away, true);
     window.addEventListener('resize', moved);
     document.addEventListener('scroll', moved, true);
@@ -40,7 +62,7 @@ export function ProjectContextMenu({
       window.removeEventListener('resize', moved);
       document.removeEventListener('scroll', moved, true);
     };
-  }, [onDismiss]);
+  }, [onDismiss, position]);
 
   return createPortal(
     <div
@@ -56,7 +78,9 @@ export function ProjectContextMenu({
           onDismiss(true);
           return;
         }
-        const items = Array.from(event.currentTarget.querySelectorAll('button'));
+        const items = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'),
+        );
         const current = items.indexOf(document.activeElement as HTMLButtonElement);
         const next =
           event.key === 'ArrowDown'
@@ -73,14 +97,22 @@ export function ProjectContextMenu({
         items[next].focus({ preventScroll: true });
       }}
     >
-      <button type="button" role="menuitem" tabIndex={-1} onClick={onConfigure}>
-        <SlidersHorizontal size={15} aria-hidden="true" /> 配置
-      </button>
-      {onCreateSession && (
-        <button type="button" role="menuitem" tabIndex={-1} onClick={onCreateSession}>
-          <Plus size={15} aria-hidden="true" /> 新建会话
+      {actions.map(({ label, icon: Icon, disabled, run }) => (
+        <button
+          key={label}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          disabled={disabled}
+          onClick={() => {
+            onDismiss(true);
+            run();
+          }}
+        >
+          <Icon size={15} aria-hidden="true" />
+          {label}
         </button>
-      )}
+      ))}
     </div>,
     document.body,
   );

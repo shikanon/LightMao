@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo, Component, type ReactNode } from 'react';
-import { isWindowsDesktop, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
+import { hasDesktopActions, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   GitBranch,
   PanelRight,
@@ -222,7 +222,7 @@ export function Workbench({
   const tab = activeGroup && !activeGroup.items.some((item) => item.id === storedTab)
     ? activeGroup.items[0].id
     : storedTab;
-  const compact = isWindowsDesktop();
+  const compact = hasDesktopActions();
   const [startKey, setStartKey] = useState('');
   const [expandedStart, setExpandedStart] = useState(false);
   const startOpen = compact && preview && startKey === artifactTabs.key;

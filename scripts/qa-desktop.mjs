@@ -288,8 +288,7 @@ try {
       return { canceled: false, filePaths: [file] };
     };
   }, resolve('dist/plugins/game-assets.cjs'));
-  await window.getByRole('button', { name: '工具', exact: true }).click();
-  await window.getByRole('tab', { name: '插件', exact: true }).click();
+  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '插件', exact: true }).click();
   await window.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
   await window.getByLabel('MCP 项目视图').selectOption(project.id);
   await window.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();

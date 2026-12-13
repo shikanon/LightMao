@@ -174,7 +174,6 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     throw new Error(`${name} failed to start`);
   }
   function initialWindowBounds() {
-    if (process.platform !== 'win32') return { width: 1500, height: 980 };
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
     // Leave 24 logical pixels on each side when the minimum size permits.
     const width = Math.min(1200, Math.max(900, area.width - 48), area.width);
@@ -262,11 +261,22 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     keepRunning = value;
     updateMenu();
   }
-  function appIcon() {
-    const logo = uiLogo();
-    if (process.platform === 'win32')
-      return join(__dirname, logo === 'lightmao-coral' ? 'icon-coral.ico' : 'icon.ico');
-    if (process.platform === 'darwin')
+  function appIcon(logo = uiLogo(), validate = false) {
+    if (logo.startsWith('data:')) {
+      const image = nativeImage.createFromDataURL(logo);
+      if (!image.isEmpty()) return image;
+      if (validate) throw new Error('应用图标无法读取');
+      logo = 'lightmao-silhouette';
+    }
+    if (process.platform === 'win32') {
+      const icons = {
+        'lightmao-silhouette': 'icon.ico',
+        lightmao: 'icon-blue.ico',
+        'lightmao-coral': 'icon-coral.ico',
+      };
+      return join(__dirname, icons[logo]);
+    }
+    if (process.platform === 'darwin' && logo !== 'lightmao-silhouette')
       return join(
         app.isPackaged ? process.resourcesPath : join(root, 'apps/web/src/assets'),
         logo === 'lightmao-coral' ? 'lightmao-logo-coral.png' : 'lightmao-logo-45.png',
@@ -275,7 +285,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   }
   function trayIcon(path) {
     if (process.platform !== 'darwin') return path;
-    const logo = nativeImage.createFromPath(path);
+    const logo = typeof path === 'string' ? nativeImage.createFromPath(path) : path;
     const icon = logo.resize({ width: 18, quality: 'best' });
     icon.addRepresentation({
       scaleFactor: 2,
@@ -557,12 +567,12 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         ipcMain.handle('lightmao:set-appearance', (event, value) => {
           trusted(event);
           const appearance = validateAppearance(value);
-          const previousLogo = uiLogo();
+          const nextLogo = skinLogo(activeProfile(appearance));
+          const icon = nextLogo !== uiLogo() ? appIcon(nextLogo, true) : undefined;
           saveDesktopSettings({ appearance });
           win.setBackgroundColor(windowColors[uiSkin()].color);
           if (process.platform === 'win32') win.setTitleBarOverlay(captionStyle());
-          if (uiLogo() !== previousLogo) {
-            const icon = appIcon();
+          if (icon) {
             if (process.platform === 'darwin') app.dock.setIcon(icon);
             else win.setIcon(icon);
             tray?.setImage(trayIcon(icon));

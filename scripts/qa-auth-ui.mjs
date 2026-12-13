@@ -212,8 +212,7 @@ try {
   await page.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   await page.getByRole('heading', { name: '账号与安全' }).scrollIntoViewIfNeeded();
   await screenshot('authorization-desktop');
-  await page.getByRole('button', { name: '工具', exact: true }).click();
-  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: '创建任务', exact: true }).click();
   const dialog = page.getByRole('dialog');
   assert.equal(await dialog.getByLabel('模型模式').count(), 0);
@@ -245,8 +244,7 @@ try {
   local.store.put('schedule', userId, { ...task, nextRunAt: new Date(0).toISOString() });
   await local.tick();
   assert.equal(local.store.get('schedule', taskId, userId).authorization, 'required');
-  await page.getByRole('button', { name: '工具', exact: true }).click();
-  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: '重新授权', exact: true }).waitFor();
   await page.getByRole('button', { name: '重新授权', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '授权并启用', exact: true }).click();
@@ -292,7 +290,16 @@ try {
   await page.getByRole('dialog').getByLabel('项目名称', { exact: true }).fill('晨光山谷 · 编辑版');
   await page.getByRole('dialog').getByRole('button', { name: '保存修改', exact: true }).click();
   await manager.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }).waitFor();
-  await manager.getByRole('button', { name: '归档项目晨光山谷 · 编辑版', exact: true }).click();
+  const more = manager.getByRole('button', { name: '更多操作：晨光山谷 · 编辑版' });
+  const menu = page.getByRole('menu', { name: '晨光山谷 · 编辑版的项目操作' });
+  const action = (name) => menu.getByRole('menuitem', { name, exact: true });
+  await more.click();
+  assert(await action('在文件管理器中显示').isDisabled());
+  await action('目录授权').click();
+  await page.getByRole('dialog', { name: '重新连接项目目录' }).waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  await more.click();
+  await action('归档项目').click();
   await page.getByRole('dialog').getByRole('button', { name: '确认归档', exact: true }).click();
   await manager.getByRole('button', { name: '恢复项目晨光山谷 · 编辑版', exact: true }).waitFor();
   assert.equal(await manager.getByRole('button', { name: /^全部/ }).getAttribute('aria-pressed'), 'true');
@@ -302,7 +309,8 @@ try {
   await manager.getByRole('button', { name: '恢复项目晨光山谷 · 编辑版', exact: true }).click();
   await manager.getByRole('button', { name: /^进行中/ }).click();
   await manager.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }).waitFor();
-  await manager.getByRole('button', { name: '断开项目晨光山谷 · 编辑版', exact: true }).click();
+  await more.click();
+  await action('断开目录').click();
   await page.getByRole('dialog').getByRole('button', { name: '确认断开', exact: true }).click();
   await manager.getByText('目录已断开', { exact: true }).waitFor();
   await screenshot('projects-desktop');
@@ -317,13 +325,19 @@ try {
     () => document.querySelector('.sidebar-holder').getBoundingClientRect().right <= 0,
   );
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await more.click();
+  assert(await action('断开目录').isDisabled());
+  assert(await action('目录授权').isEnabled());
+  const menuBox = await menu.boundingBox();
+  assert(menuBox.x >= 0 && menuBox.x + menuBox.width <= 390 && menuBox.y + menuBox.height <= 844);
   await screenshot('projects-mobile');
+  await page.keyboard.press('Escape');
+  assert(await more.evaluate((button) => button === document.activeElement));
   record(
     'Project create, rename, archive, restore and disconnect preserve the conversation and block further execution',
   );
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole('button', { name: '工具', exact: true }).click();
-  await page.getByRole('tab', { name: '插件', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '插件', exact: true }).click();
   await page.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
   await page.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
   let modal = page.getByRole('dialog');
@@ -377,7 +391,7 @@ try {
     });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '定时任务', exact: true }).click();
   await page.getByRole('button', { name: /运行记录/ }).click();
   await page.getByText('浏览器联调失败 29：尚未开始执行', { exact: true }).waitFor();
   assert.equal(await page.locator('tbody tr').count(), 25);

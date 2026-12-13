@@ -72,6 +72,7 @@ const record = (name) => {
   console.log(JSON.stringify({ passed: name }));
 };
 const blueLogo = '/assets/lightmao.png';
+const silhouetteLogo = '/assets/lightmao-silhouette.png';
 const coralLogo = '/assets/lightmao-coral.png';
 const brandMark =
   process.platform === 'win32' ? '.windows-caption > .logo-mark' : '.sidebar-brand .logo-mark';
@@ -348,13 +349,8 @@ try {
     }
     record('Windows caption exposes four native menus with no second menu row');
   }
-  const filter = window.getByRole('textbox', { name: '筛选项目与会话' });
-  assert.equal(await filter.count(), 0);
-  await button('筛选侧边栏').click();
-  await filter.fill('角色移动');
-  assert.equal(await window.locator('.project-tree .session-item').count(), 1);
-  await filter.press('Escape');
-  await filter.waitFor({ state: 'hidden' });
+  assert.equal(await button('筛选侧边栏').count(), 0);
+  assert.equal((await button('管理项目').innerText()).trim(), '项目');
   await button('项目操作：星露秘境').click();
   const projectMenu = window.getByRole('menu', { name: '星露秘境的项目操作' });
   await projectMenu.getByRole('menuitem', { name: '配置' }).waitFor();
@@ -393,11 +389,11 @@ try {
     await dialog.getByLabel('分叉位置').waitFor();
     await button('关闭对话框').click();
     assert.equal(await window.locator('.breadcrumb strong').innerText(), '角色移动与交互');
-    await button('筛选侧边栏').click();
-    await filter.fill('森林入口');
-    await button('会话操作').waitFor();
-    assert.equal(await button('项目配置').count(), 0);
-    await filter.press('Escape');
+    await button('打开命令面板').click();
+    await search.fill('森林入口');
+    await window.getByRole('option', { name: /第一关 · 森林入口/ }).waitFor();
+    await search.press('Escape');
+    assert.equal(await window.locator('.breadcrumb strong').innerText(), '角色移动与交互');
     await button('收起侧边栏').click();
     await button('打开命令面板').click();
     await search.waitFor();
@@ -418,7 +414,7 @@ try {
   await search.press('Escape');
   await search.waitFor({ state: 'hidden' });
   record('Brand search switches sessions, remains available with sidebar collapsed and supports Ctrl+K');
-  if (process.platform === 'win32') {
+  {
     const suggestions = window.getByRole('group', { name: '快捷任务' });
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
     await suggestions.waitFor();
@@ -444,7 +440,12 @@ try {
     assert.equal(await window.locator('.current-model .lucide-box').count(), 0);
     record('Quick tasks and multiline input work; team selection stays in project settings');
   }
-  await button('历史会话').click();
+  const openHistory = async () => {
+    await button('打开命令面板').click();
+    await button('查看全部会话').click();
+    await window.locator('.session-history-page').waitFor();
+  };
+  await openHistory();
   await button('收起侧边栏').click();
   await setting();
   const settingsNav = window.getByRole('navigation', { name: '设置分类' });
@@ -481,12 +482,19 @@ try {
   assert.equal(await button('桌面宠物').getAttribute('aria-current'), 'page');
   await back.click();
   await button('展开侧边栏').click();
-  assert.equal(await button('历史会话').getAttribute('aria-current'), 'page');
+  assert(await window.locator('.session-history-page').isVisible());
   const mainNav = window.getByRole('navigation', { name: '主导航' });
-  assert.deepEqual(await mainNav.getByRole('button').allTextContents(), ['工具', '资源', '历史会话']);
+  const destinations = ['插件', '技能', '专家团', '运行与验证', '定时任务', '资源'];
+  assert.deepEqual(await mainNav.getByRole('button').allTextContents(), destinations);
   const sessionEntry = window.locator('.project-tree .session-item').filter({ hasText: '角色移动与交互' });
-  for (const label of ['历史会话', '工具', '资源']) {
-    if (label !== '历史会话') await mainNav.getByRole('button', { name: label, exact: true }).click();
+  for (const label of ['历史会话', ...destinations]) {
+    if (label !== '历史会话') {
+      const entry = mainNav.getByRole('button', { name: label, exact: true });
+      await entry.click();
+      assert.equal(await entry.getAttribute('aria-current'), 'page');
+      assert.equal(await mainNav.locator('[aria-current]').count(), 1);
+      assert.equal(await window.getByRole('tablist', { name: '工具分类' }).count(), 0);
+    }
     await sessionEntry.click();
     await window.locator('.breadcrumb strong').filter({ hasText: '角色移动与交互' }).waitFor();
     assert.equal(await sessionEntry.getAttribute('aria-current'), 'true');
@@ -505,6 +513,20 @@ try {
   await appearance();
   assert(await option('月下剑影').isChecked());
   assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
+  const currentMark = '.skin-option[data-active="true"] .logo-mark';
+  assert.equal(await window.locator('.skin-editor').count(), 0);
+  await checkMark(currentMark, blueLogo);
+  for (const [name, expected] of [
+    ['默认外观', silhouetteLogo],
+    ['蜜桃微光', coralLogo],
+    ['蓝脉冲', coralLogo],
+    ['雪庭', blueLogo],
+    ['月下剑影', blueLogo],
+  ]) {
+    const mark = window.locator('.skin-option').filter({ has: option(name) }).locator('.logo-mark');
+    await mark.waitFor();
+    assert.equal(await mark.getAttribute('src'), expected);
+  }
   const selectPreset = async (id, name) => {
     await option(name).click();
     await window.locator(`html[data-lightmao-preset="${id}"]`).waitFor();
@@ -512,7 +534,7 @@ try {
   const image = await window
     .locator('.skin-option')
     .filter({ has: option('月下剑影') })
-    .locator('img')
+    .locator('img.skin-thumbnail')
     .evaluate((img) => img.src);
   const artwork = await window.request.get(image);
   assert.equal(artwork.headers()['content-type'], 'image/png');
@@ -539,23 +561,24 @@ try {
     const newChat = window.locator('button.new-chat');
     assert.equal(await newChat.locator('span').innerText(), '新会话');
     for (const property of ['backgroundColor', 'backgroundImage', 'color', 'boxShadow']) {
-      assert.equal(await paint(newChat, property), await paint(button('工具'), property), id + ' ' + property);
+      assert.equal(await paint(newChat, property), await paint(button('插件'), property), id + ' ' + property);
     }
     if (process.platform === 'win32') {
       for (const [name, selector] of [
-        ['工具', '.tool-center'],
+        ['插件', '.tool-center'],
         ['资源', '.library-page'],
         ['历史会话', '.session-history-page'],
       ]) {
-        await button(name).click();
+        if (name === '历史会话') await openHistory();
+        else await button(name).click();
         await window.locator(selector).waitFor();
         await checkWindowColors(id, pageColor);
-        if (name === '工具' && id === 'snow-garden') {
+        if (name === '插件' && id === 'snow-garden') {
           for (const [tab, search, category] of [
             ['插件', '搜索插件…', '素材制作'],
             ['技能', '搜索技能…', '程序开发'],
           ]) {
-            await window.getByRole('tab', { name: tab, exact: true }).click();
+            await mainNav.getByRole('button', { name: tab, exact: true }).click();
             const groups = window.locator('.capability-group');
             const heading = groups.locator('summary').filter({ hasText: category });
             await heading.waitFor();
@@ -580,7 +603,7 @@ try {
     await session('角色移动与交互').click();
     await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
     await checkLogo(logo, brandMark);
-    if (process.platform !== 'win32') await checkMark('.welcome-mark .logo-mark', logo);
+    assert.equal(await window.locator('.welcome-mark').count(), 0);
     if (process.platform === 'win32') {
       if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
       await checkWindowColors(id, pageColor);
@@ -627,7 +650,7 @@ try {
     }
     if (!(await workbench.locator('.preview-panel').isVisible()))
       await button('切换预览面板').click();
-    if (process.platform === 'win32') {
+    {
       const start = workbench.locator('.workspace-start');
       await start.waitFor();
       assert.equal(await button('切换预览面板').count(), 0);
@@ -700,16 +723,14 @@ try {
     assert.equal(welcomeColor, 'rgba(0, 0, 0, 0)');
     await checkWindowColors(id, pageColor);
     if (id === 'peach-light') {
-      const previewColor = process.platform === 'win32'
-        ? await window.evaluate(() => {
+      const previewColor = await window.evaluate(() => {
             const sample = document.createElement('span');
             sample.style.backgroundColor = 'color-mix(in srgb, #fffaf5 12.5%, transparent)';
             document.body.append(sample);
             const color = getComputedStyle(sample).backgroundColor;
             sample.remove();
             return color;
-          })
-        : 'rgba(255, 247, 237, 0.125)';
+          });
       assert.equal(
         await paint(workbench.locator('.preview-panel'), 'backgroundColor'),
         previewColor,
@@ -729,7 +750,7 @@ try {
       );
       await button('切换预览面板').click();
       await window.locator('.workbench.with-preview').waitFor();
-      if (process.platform === 'win32') await button('关闭新标签页').click();
+      await button('关闭新标签页').click();
     }
     await window.screenshot({ path: join(artifacts, `${id}-home.png`) });
     if (id === moonlitPreset) {
@@ -874,10 +895,17 @@ try {
   const sample = window.locator('.skin-sample-stage');
   const material = window.getByLabel('背景素材', { exact: true });
   const palette = window.getByLabel('界面配色', { exact: true });
-  const previewMark = '.skin-sample-bar .logo-mark';
+  const previewMark = '.skin-editor-preview .logo-mark';
+  assert.equal(await window.locator(previewMark).count(), 1);
   await material.selectOption('peach-light');
   await checkMark(previewMark, coralLogo);
-  await checkLogo(blueLogo);
+  await checkLogo(blueLogo, currentMark);
+  await option('剪影猫').check();
+  await checkMark(previewMark, silhouetteLogo);
+  await option('浅蓝轻喵').check();
+  await checkMark(previewMark, blueLogo);
+  await option('跟随皮肤').check();
+  await checkMark(previewMark, coralLogo);
   await palette.selectOption('blue-pulse');
   await material.selectOption(moonlitPreset);
   await checkMark(previewMark, blueLogo);
@@ -888,7 +916,7 @@ try {
   const homePreview = await paint(sample, 'backgroundImage');
   assert.match(homePreview, /moonlit-swordswoman/);
   const editor = window.getByRole('form', { name: '专属皮肤', exact: true });
-  assert.deepEqual(await editor.locator('button').allTextContents(), ['保存专属皮肤']);
+  assert.deepEqual(await editor.locator('button').allTextContents(), ['取消', '保存并应用']);
   assert.equal(await editor.getByLabel('选择本地图片', { exact: true }).count(), 1);
   const strength = editor.getByRole('slider', { name: '首页背景强度', exact: true });
   await strength.fill('100');
@@ -908,10 +936,10 @@ try {
   await checkMark(previewMark, blueLogo);
   record('Draft logos follow built-in artwork, or the palette for solid and personal backgrounds');
   await window.getByRole('slider', { name: /首页背景强度/ }).fill('76');
-  await window.getByRole('button', { name: '保存专属皮肤', exact: true }).click();
+  await button('保存并应用').click();
   await window.getByText('专属皮肤已保存并应用。', { exact: true }).waitFor();
   await window.locator(activeSkin + personal).waitFor();
-  await window.getByRole('heading', { name: '专属皮肤', exact: true }).scrollIntoViewIfNeeded();
+  assert.equal(await window.locator('.skin-editor').count(), 0);
   await window.screenshot({ path: join(artifacts, 'desktop-personal-skin.jpg'), type: 'jpeg' });
   await assert.rejects(
     window.evaluate(async () => {
@@ -1034,8 +1062,7 @@ try {
     const o = journal.enqueue(owner, task.id, 'manual');
     journal.failed(owner, o.id, { statusCode: 400, message: `QA 触发失败 ${i + 1}：运行尚未创建` });
   }
-  await window.getByRole('button', { name: '工具', exact: true }).click();
-  await window.getByRole('tab', { name: '定时任务', exact: true }).click();
+  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '定时任务', exact: true }).click();
   await window.getByRole('button', { name: /运行记录/ }).click();
   await window.getByText('QA 触发失败 29：运行尚未创建', { exact: true }).waitFor();
   assert.equal(await window.locator('tbody tr').count(), 25);
@@ -1086,25 +1113,48 @@ try {
   await setting();
   await appearance();
   await window.locator(activeSkin + personal).waitFor();
-  await checkMark(previewMark, blueLogo);
+  assert.equal(await window.locator('.skin-editor').count(), 0);
   assert.equal(
     await window.getByRole('button', { name: /我的雪夜/ }).getAttribute('data-active'),
     'true',
   );
+  await button('编辑专属皮肤').click();
+  await checkMark(previewMark, blueLogo);
   assert.equal(await window.getByRole('slider', { name: /首页背景强度/ }).inputValue(), '76');
+  await window.getByLabel('皮肤名称', { exact: true }).fill('未保存的名称');
+  await window.keyboard.press('Escape');
+  await window.locator('.skin-editor').waitFor({ state: 'detached' });
   assert.equal(
     await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
     'large',
   );
   await selectPreset('peach-light', '蜜桃微光');
-  await checkLogo(coralLogo);
+  await checkLogo(coralLogo, currentMark);
+  await checkMark('.skin-custom-option .logo-mark', blueLogo);
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
-  await checkLogo(blueLogo);
+  await checkLogo(silhouetteLogo, currentMark, brandMark);
   await checkWindowColors('default', 'rgb(255, 255, 255)');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
+  await button('编辑专属皮肤').click();
   assert.equal(await window.getByLabel('皮肤名称', { exact: true }).inputValue(), '我的雪夜');
+  await window.getByLabel('上传 Logo', { exact: true }).setInputFiles(
+    'apps/web/public/assets/lightmao-silhouette.png',
+  );
+  await option('我的图标').waitFor();
+  const uploaded = await window.locator(previewMark).first().getAttribute('src');
+  assert.match(uploaded, /^data:image\/png;base64,/);
+  await checkMark(previewMark, uploaded);
+  await checkLogo(blueLogo, currentMark);
+  await button('保存并应用').click();
+  await window.locator('.skin-saved').waitFor();
+  await checkLogo(uploaded, currentMark, brandMark, '.skin-custom-option .logo-mark');
+  const storedSkin = JSON.parse(await readFile(settingsPath, 'utf8')).appearance.custom;
+  assert.equal(storedSkin.logoImage, uploaded);
+  assert.equal(storedSkin.artwork, 'personal');
+  assert.notEqual(storedSkin.image, uploaded);
+  record('Uploaded logos preview independently and persist alongside personal wallpaper');
   await window.getByRole('button', { name: '常规', exact: true }).click();
   const restored = window.getByRole('switch', { name: '关闭窗口后继续运行', exact: true });
   assert.equal(await restored.getAttribute('aria-checked'), 'false');

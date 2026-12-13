@@ -88,7 +88,7 @@
     color: var(--accent-hover);
   }
 
-  & :is(.sidebar-filter, .searchbox, .sidebar-popover) {
+  & :is(.searchbox, .sidebar-popover) {
     background-color: var(--skin-paper);
     border-color: var(--skin-border);
     color: var(--text);
@@ -109,7 +109,6 @@
 
   &
     :is(
-      .sidebar-filter input,
       .sidebar-account-text small,
       .projects-caption,
       .breadcrumb-project,
@@ -218,8 +217,7 @@
     color: var(--muted);
   }
 
-  & .composer textarea::placeholder,
-  & .sidebar-filter input::placeholder {
+  & .composer textarea::placeholder {
     color: var(--muted);
   }
 

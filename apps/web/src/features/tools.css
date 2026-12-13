@@ -75,10 +75,6 @@
 .tool-tab-panel[hidden] {
   display: none;
 }
-.tool-center > .tool-tab-panel {
-  flex: 1;
-  min-height: 0;
-}
 .tool-center .page-content,
 .tool-center .game-studio {
   max-width: var(--tools-max);
@@ -420,6 +416,11 @@
 .catalog-toolbar .searchbox button {
   color: var(--tools-muted);
 }
+.tool-center .searchbox button {
+  flex: none;
+  white-space: nowrap;
+  font-size: 12px;
+}
 .capability-groups {
   display: grid;
   gap: 16px;
@@ -448,8 +449,17 @@
   outline: 2px solid var(--accent);
   border-radius: 6px;
 }
-.capability-group[open] > summary svg {
-  transform: rotate(90deg);
+.capability-group > summary::before {
+  order: 1;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--tools-muted);
+}
+.capability-group:not([open]) > summary::before {
+  content: '展开';
+}
+.capability-group[open] > summary:is(:hover, :focus-visible)::before {
+  content: '收起';
 }
 .capability-group > summary span {
   color: var(--tools-muted);
@@ -468,10 +478,15 @@
   margin-top: 6px;
 }
 .capability-group .capability-card {
+  grid-template-columns: minmax(0, 1fr) auto;
   padding-block: 10px;
 }
-.capability-group .capability-configure {
+.capability-group .status > i {
+  display: none;
+}
+.tool-center .capability-group .capability-configure {
   align-self: center;
+  min-width: 56px;
 }
 .capability-grid {
   display: grid;
@@ -500,15 +515,8 @@
   height: 38px;
   border-radius: 9px;
 }
-.capability-card .plugin-icon.violet,
-.capability-card .plugin-icon.blue {
+.capability-card .plugin-icon.violet {
   color: var(--accent);
-}
-.capability-card .plugin-icon.green {
-  color: #477e68;
-}
-.capability-card .plugin-icon.orange {
-  color: #905b36;
 }
 .capability-card-title {
   display: flex;

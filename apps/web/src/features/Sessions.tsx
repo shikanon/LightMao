@@ -14,12 +14,24 @@ const statusLabels: Record<string, string> = {
   interrupted: '曾中断',
   idle: '未运行',
 };
-export function Sessions() {
+export interface HistoryFilter {
+  state: 'active' | 'archived' | 'all';
+  query?: string;
+  projectId?: string;
+}
+
+export function Sessions({
+  initial,
+  revision: externalRevision,
+}: {
+  initial: HistoryFilter;
+  revision: number;
+}) {
   const w = useWorkspace(),
-    [state, setState] = useState<'active' | 'archived'>('active'),
-    [query, setQuery] = useState(''),
-    [search, setSearch] = useState(''),
-    [projectId, setProjectId] = useState('');
+    [state, setState] = useState(initial.state),
+    [query, setQuery] = useState(initial.query ?? ''),
+    [search, setSearch] = useState(initial.query ?? ''),
+    [projectId, setProjectId] = useState(initial.projectId ?? '');
   const [items, setItems] = useState<SessionSummary[]>([]),
     [total, setTotal] = useState(0),
     [cursor, setCursor] = useState<string | null>(null),
@@ -68,7 +80,7 @@ export function Sessions() {
         if (current === generation.current && !controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [params, revision]);
+  }, [params, revision, externalRevision]);
   async function loadMore() {
     if (!cursor || pending.current) return;
     pending.current = true;
@@ -113,6 +125,7 @@ export function Sessions() {
           <div className="tabs">
             {(
               [
+                ['all', '全部会话'],
                 ['active', '最近会话'],
                 ['archived', '已归档'],
               ] as const
