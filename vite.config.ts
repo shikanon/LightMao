@@ -39,7 +39,7 @@ export default defineConfig({
     port: 4317,
     strictPort: true,
     proxy: {
-      '/api': {
+      '^/api/(?!admin(?:/|$))': {
         target: process.env.LIGHTMAO_API_URL || `http://127.0.0.1:${process.env.API_PORT || 4318}`,
         changeOrigin: true,
       },

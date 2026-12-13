@@ -126,6 +126,7 @@ test('desktop transport isolates cloud and native credentials and rejects foreig
       new Request(origin + '/local/health', { headers: { 'x-lightmao-desktop-key': 'bad' } }),
     );
     assert.deepEqual(await local.json(), { local: true });
+    assert.equal((await handle(new Request(origin + '/api/admin/credentials'))).status, 403);
     const cloud = await handle(
       new Request(origin + '/api/health?check=1', { headers: { cookie: 'bad' } }),
     );

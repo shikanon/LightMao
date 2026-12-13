@@ -6,7 +6,7 @@ export function registerCapabilityModels(
   app: FastifyInstance,
   store: Store,
   actor: (req: object) => User,
-  configured: boolean,
+  configured: (kind: 'decision' | 'image' | 'video' | 'vision' | 'audio') => boolean,
   audit: (user: string, action: string, detail: string) => unknown,
 ) {
   const kinds = ['decision', 'image', 'video', 'vision', 'audio'] as const;
@@ -20,7 +20,7 @@ export function registerCapabilityModels(
       modelId: value.modelId,
       enabled: value.enabled,
       revision: value.revision || 0,
-      configured,
+      configured: configured(kind),
     };
   };
   app.get('/api/admin/capability-models', async () => kinds.map(read));

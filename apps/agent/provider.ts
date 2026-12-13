@@ -1,8 +1,7 @@
-import {
-  type Model,
-  type StreamFunction,
-  type SimpleStreamOptions,
-} from '@earendil-works/pi-ai';
+import { type Model, type StreamFunction, type SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { createHash } from 'node:crypto';
+import { stream as streamResponses } from '@earendil-works/pi-ai/api/openai-responses';
+import { currentPersonal, sendPersonal } from './personal-model.ts';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import {
   DEFAULT_AGENT_MODEL,
@@ -22,7 +21,10 @@ import {
   modelProtocolProfile,
 } from '../../packages/shared/model-protocol.ts';
 import type { AgentModelRole, CloudBootstrap, ModelConfig } from '../../packages/shared/types.ts';
-import { agentModelRoleHeaders, modelForAgentRole } from '../../packages/shared/agent-model-routing.ts';
+import {
+  agentModelRoleHeaders,
+  modelForAgentRole,
+} from '../../packages/shared/agent-model-routing.ts';
 
 export function gatewayModel(
   apiUrl: string,
@@ -68,7 +70,13 @@ export function gatewayAgentModel(
   overrides: Partial<ModelConfig> = {},
 ): Model<'openai-completions'> {
   const cfg = { ...modelForAgentRole(backend, role), ...overrides };
-  const model = gatewayModel(apiUrl, cfg.contextWindowTokens, cfg.maxOutputTokens, cfg.modelId, cfg.revision || 0);
+  const model = gatewayModel(
+    apiUrl,
+    cfg.contextWindowTokens,
+    cfg.maxOutputTokens,
+    cfg.modelId,
+    cfg.revision || 0,
+  );
   return { ...model, headers: { ...model.headers, ...agentModelRoleHeaders(backend, role) } };
 }
 
@@ -112,9 +120,80 @@ export function gatewayRecompositionModel(
   };
 }
 export const arkStream =
-  (token: string, hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void }): StreamFunction =>
+  (
+    token: string,
+    hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void },
+  ): StreamFunction =>
   (model, context, options) => {
     const simple = options as SimpleStreamOptions | undefined;
+    const personal = currentPersonal();
+    if (personal) {
+      const { baseUrl, modelId, apiKey } = personal;
+      const target: Model<'openai-responses'> = {
+        api: 'openai-responses',
+        id: modelId,
+        name: modelId,
+        baseUrl,
+        provider: 'personal:' + createHash('sha256').update(baseUrl).digest('hex').slice(0, 16),
+        reasoning: false,
+        input: model.input,
+        cost: model.cost,
+        contextWindow: personal.contextWindowTokens,
+        maxTokens: Math.min(model.maxTokens, personal.maxOutputTokens),
+      };
+      return streamResponses(target, context, {
+        apiKey,
+        signal: simple?.signal,
+        cacheRetention: 'none',
+        maxTokens: target.maxTokens,
+        maxRetries: 0,
+        maxRetryDelayMs: 0,
+        fetch: async (_url, init) => {
+          if (typeof init?.body !== 'string') throw Error('无效的 Responses API 请求');
+          hooks?.onAttempt?.();
+          return sendPersonal(personal, init.body, init.signal);
+        },
+        onPayload: async (payload) => {
+          // The Agent's focus, goal and tool guards operate on the shared
+          // messages/function envelope. Preserve native Responses items within it.
+          const native = payload as { input: unknown[]; tools?: Record<string, unknown>[] };
+          const baseline = {
+            messages: native.input,
+            model: modelId,
+            stream: true,
+            max_tokens: target.maxTokens,
+            tools: native.tools?.map(({ type, ...fn }) => ({ type, function: fn })),
+          };
+          const replacement = await simple?.onPayload?.(baseline, model);
+          const body = finalModelRequestPayload(
+            modelImageToolPayload(replacement ?? baseline, model),
+            model,
+            context,
+            { baselinePayload: baseline },
+          );
+          const tools = body.tools as
+            { type: string; function: Record<string, unknown> }[] | undefined;
+          const choice = body.tool_choice as { function?: { name: string } } | undefined;
+          const format = body.response_format as { type?: string } | undefined;
+          hooks?.onFinalRequest?.(body);
+          return {
+            model: modelId,
+            input: body.messages,
+            stream: true,
+            store: false,
+            max_output_tokens: Math.min(
+              target.maxTokens,
+              Number(body.max_completion_tokens ?? body.max_tokens),
+            ),
+            tools: tools?.map(({ type, function: fn }) => ({ type, ...fn, strict: false })),
+            tool_choice: choice?.function
+              ? { type: 'function', name: choice.function.name }
+              : choice,
+            ...(format?.type === 'json_object' ? { text: { format } } : {}),
+          };
+        },
+      });
+    }
     return streamSimple(model as Model<'openai-completions'>, context, {
       ...simple,
       headers: {

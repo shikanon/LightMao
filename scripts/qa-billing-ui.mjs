@@ -23,6 +23,7 @@ try {
   await mkdir(artifacts, { recursive: true });
   api = await createApi({
     dataDir: join(dir, 'api'),
+    serveWeb: true,
     adminEmail: email,
     adminPassword: password,
     billing: {
@@ -80,7 +81,9 @@ try {
   });
   await new Promise((done) => proxy.listen(0, '127.0.0.1', done));
   browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
+  const client = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
+  const site = await browser.newPage({ viewport: { width: 1440, height: 1024 } });
+  let page = client;
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.setDefaultTimeout(9000);
@@ -90,9 +93,18 @@ try {
     await page.locator('.sidebar .account').click();
     await button('设置').click();
   };
+  site.on('pageerror', (error) => errors.push(error.message));
+  site.setDefaultTimeout(9000);
   const admin = async () => {
-    await page.locator('.sidebar .account').click();
-    await button('管理后台').click();
+    page = site;
+    if (site.url() !== 'about:blank') {
+      await site.reload();
+      return;
+    }
+    await page.goto(api.app.listeningOrigin + '/admin');
+    await page.getByLabel('邮箱', { exact: true }).fill(email);
+    await page.getByLabel('密码', { exact: true }).fill(password);
+    await button('登录').click();
   };
   const screenshot = async (name, target = page) => {
     await page.mouse.move(4, 16);
@@ -168,6 +180,8 @@ try {
   await button('保存活动').click();
   await page.getByText('进行中', { exact: true }).waitFor();
   await screenshot('campaigns');
+  page = client;
+  await page.reload();
 
   await settings();
   await button('套餐管理').click();
@@ -214,6 +228,8 @@ try {
   await page.getByText(id, { exact: true }).waitFor();
   assert.equal(await page.getByRole('cell', { name: '已到账', exact: false }).count(), 2);
   await screenshot('admin-orders');
+  page = client;
+  await page.reload();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await button('展开导航').click();

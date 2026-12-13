@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createServer } from 'node:http';
+import type { PersonalModel, LocalBootstrap, Run } from '../packages/shared/types.ts';
+import { DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
+import { fixture } from './helpers/task-board.ts';
+
+async function personalService(t: TestContext) {
+  const apiKey = 'personal-fixture-' + crypto.randomUUID();
+  const received: { auth?: string; url?: string; body: any; extra: string[] }[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    received.push({
+      url: req.url,
+      auth: req.headers.authorization,
+      body,
+      extra: Object.keys(req.headers).filter((n) => n.startsWith('x-lightmao')),
+    });
+    if (JSON.stringify(body.input).includes('REJECT_ME')) {
+      res.writeHead(401);
+      res.end(apiKey);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const send = (type: string, data: object) =>
+      res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
+    const response = { id: 'resp_mock', model: body.model, status: 'in_progress', output: [] };
+    send('response.created', { response });
+    const tool = !body.input.some((v: any) => v.type === 'function_call_output');
+    const item = tool
+      ? {
+          id: 'fc_1',
+          type: 'function_call',
+          call_id: 'call_1',
+          name: 'list_files',
+          arguments: '',
+          status: 'in_progress',
+        }
+      : { id: 'msg_mock', type: 'message', role: 'assistant', content: [], status: 'in_progress' };
+    send('response.output_item.added', { item, output_index: 0 });
+    const part = { type: 'output_text', text: '', annotations: [] };
+    const text = 'Personal model result';
+    if (tool) send('response.function_call_arguments.delta', { delta: '{}', output_index: 0 });
+    else {
+      send('response.content_part.added', { part, output_index: 0, content_index: 0 });
+      send('response.output_text.delta', { delta: text, output_index: 0, content_index: 0 });
+    }
+    const done = {
+      ...item,
+      status: 'completed',
+      ...(tool ? { arguments: '{}' } : { content: [{ ...part, text }] }),
+    };
+    send('response.output_item.done', { item: done, output_index: 0 });
+    send('response.completed', {
+      response: {
+        ...response,
+        status: 'completed',
+        output: [done],
+        usage: { input_tokens: 100, output_tokens: 12, total_tokens: 112 },
+      },
+    });
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const baseUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1';
+  const settings = { baseUrl: baseUrl + '/responses', modelId: 'my-model', apiKey, enabled: true };
+  return { apiKey, received, baseUrl, settings };
+}
+
+test('a direct conversation and its tool loop work without any official gateway key', async (t) => {
+  const { good, requests, sessionId } = await fixture(t, undefined, false);
+  const { settings, received, apiKey } = await personalService(t);
+  await good('/local/personal-model', { revision: 0, settings }, 'PATCH');
+  const run = await good<Run>('/local/sessions/' + sessionId + '/runs', {
+    mode: 'ark',
+    prompt: 'List the files in this project.',
+  });
+  const start = Date.now();
+  let result = run;
+  while (result.status === 'running' && Date.now() - start < 10000) {
+    await delay(35);
+    result = await good<Run>('/local/runs/' + run.id);
+  }
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(received.length, 2);
+  assert.equal(requests.length, 0);
+  const events = JSON.stringify(await good('/local/runs/' + run.id + '/events'));
+  assert(events.includes('Personal model result'));
+  assert(!events.includes(apiKey));
+});
+
+test('personal Responses model persists locally and keeps the official gateway and task overrides isolated', async (t) => {
+  const { api, call, good, projectId, sessionId, requests, until, restart } = await fixture(t);
+  const route = '/local/personal-model';
+  const { settings, received, baseUrl, apiKey } = await personalService(t);
+  const save = (revision: number, settings: unknown) =>
+    good<PersonalModel>(route, { revision, settings }, 'PATCH');
+  const saved = await save(0, settings);
+  assert.equal(saved.baseUrl, baseUrl);
+  assert(!JSON.stringify(saved).includes(apiKey));
+  const member = await api.app.inject({
+    url: '/api/auth/register',
+    method: 'POST',
+    payload: { name: 'Member', email: 'second@example.test', password: 'Second-model-123456' },
+  });
+  assert.equal(member.statusCode, 200);
+  const other = await call(route, undefined, undefined, member.json().token);
+  assert.equal(other.statusCode, 200);
+  assert.equal(other.json().configured, false);
+  assert(!other.body.includes(settings.modelId));
+  assert.equal((await call(route, { revision: 0, settings: null }, 'PATCH')).statusCode, 409);
+  await restart();
+  const local = await good<LocalBootstrap>('/local/bootstrap');
+  assert.deepEqual(local.personalModel, saved);
+  assert(!JSON.stringify(local).includes(apiKey));
+  for (const url of [
+    'http://example.org/v1',
+    'https://example.org/v1?secret=bad',
+    'https://other.example.org/v1',
+  ]) {
+    const result = await call(
+      route,
+      { revision: 1, settings: { ...settings, baseUrl: url, apiKey: undefined } },
+      'PATCH',
+    );
+    assert.equal(result.statusCode, 400);
+  }
+  await good('/local/board/lanes', {
+    sessionId,
+    projectId,
+    name: 'models',
+    tasks: [
+      { prompt: 'BOARD_PERSONAL' },
+      { prompt: 'BOARD_OVERRIDE', modelId: DEFAULT_AGENT_MODEL },
+      { prompt: 'REJECT_ME' },
+    ],
+  });
+  const board = await until((b) => b.lanes[0]?.tasks.some((t) => t.status === 'blocked'));
+  assert.deepEqual(
+    board.lanes[0].tasks.map((t) => t.status),
+    ['completed', 'completed', 'blocked'],
+    JSON.stringify(board.lanes[0].tasks).slice(0, 1300),
+  );
+  assert(!JSON.stringify(board).includes(apiKey));
+  assert.deepEqual(
+    requests.map((v) => v.prompt),
+    ['BOARD_OVERRIDE'],
+  );
+  assert.equal(received.length, 3);
+  for (const { url, auth, body, extra } of received) {
+    assert.equal(auth, 'Bearer ' + apiKey);
+    assert.deepEqual(extra, []);
+    assert.equal(url, '/v1/responses');
+    assert.equal(body.model, 'my-model');
+    assert.equal(body.stream, true);
+    assert.equal(body.store, false);
+    assert(body.tools.some((tool: any) => tool.type === 'function' && tool.name === 'list_files'));
+    assert(!JSON.stringify(body).includes(apiKey));
+  }
+  assert(received[1].body.input.some((v: any) => v.type === 'function_call_output'));
+  const paused = await save(1, { ...settings, apiKey: undefined, enabled: false });
+  assert.equal(paused.enabled, false);
+  assert.equal(paused.configured, true);
+  assert.equal((await save(2, null)).configured, false);
+});

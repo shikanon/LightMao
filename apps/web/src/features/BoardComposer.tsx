@@ -183,7 +183,7 @@ function TaskEditor({
           onChange={(e) => change({ modelId: e.target.value || undefined })}
         >
           <option value="">
-            跟随账号 · {routing?.mode === 'smart' ? '智能选择' : main.label || main.modelId}
+            跟随账号 · {w.local.personalModel?.enabled ? w.local.personalModel.modelId : routing?.mode === 'smart' ? '智能选择' : main.label || main.modelId}
           </option>
           {draft.modelId && !models.some((m) => m.modelId === draft.modelId) && (
             <option value={draft.modelId}>{draft.modelId} · 不可用</option>

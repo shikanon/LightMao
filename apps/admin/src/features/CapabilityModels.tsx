@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, patch } from '../api';
-import { Toggle, Spinner } from '../components/UI';
+import { api, patch } from '../../../../packages/ui/api';
+import { Toggle, Spinner } from '../../../../packages/ui/UI';
 type Route = {
   kind: 'decision' | 'image' | 'video' | 'vision' | 'audio';
   modelId: string;

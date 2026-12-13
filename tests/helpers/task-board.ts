@@ -14,7 +14,11 @@ import type { LocalBootstrap } from '../../packages/shared/types.ts';
 export const board = (projectId: string) => '/local/board?projectId=' + projectId;
 type Method = 'POST' | 'PATCH' | 'DELETE';
 
-export async function fixture(t: TestContext, tool?: { name: string; args: object }) {
+export async function fixture(
+  t: TestContext,
+  tool?: { name: string; args: object },
+  official = true,
+) {
   const dir = await mkdtemp(join(tmpdir(), 'lightmao-board-'));
   const requests: { prompt: string; model: string; history: string }[] = [];
   const held: (() => void)[] = [];
@@ -31,15 +35,19 @@ export async function fixture(t: TestContext, tool?: { name: string; args: objec
       JSON.stringify(messages[last]?.content ?? '')
         .match(/BOARD_[A-Z_]+/g)
         ?.at(-1) ?? '';
+    // Continuations put the reviewer's next step in the last user message.
+    // Hold that live turn until stop, just like the first review.
+    const goalRound =
+      prompt === 'BOARD_GOAL' || (!prompt && JSON.stringify(messages).includes('BOARD_GOAL'));
     requests.push({ prompt, model: body.model, history: JSON.stringify(messages.slice(0, last)) });
-    if (prompt.startsWith('BOARD_HOLD') || (prompt === 'BOARD_GOAL' && requests.length > 1)) {
+    if (prompt.startsWith('BOARD_HOLD') || (goalRound && requests.length > 1)) {
       await new Promise<void>((resolve) => {
         held.push(resolve);
         res.once('close', resolve);
       });
       if (res.destroyed) return;
     }
-    if (prompt === 'BOARD_GOAL' && body.stream === false) {
+    if (goalRound && body.stream === false) {
       const content = JSON.stringify({
         action: 'continue',
         summary: 'The requested report has not been verified yet.',
@@ -100,7 +108,7 @@ export async function fixture(t: TestContext, tool?: { name: string; args: objec
   const api = await createApi({
     dataDir: dir,
     demo: true,
-    arkKey: 'board-test-only',
+    arkKey: official ? 'board-test-only' : undefined,
     arkBase: `http://127.0.0.1:${(provider.address() as { port: number }).port}`,
     modelId: DEFAULT_AGENT_MODEL,
   });

@@ -31,7 +31,6 @@ function SpaceSettings({ version }: { version: number }) {
           <strong>{user.name}</strong>
           <p>{user.email}</p>
         </div>
-        <span className="mode-label">{user.role === 'admin' ? '管理员' : '成员'}</span>
       </div>
       <div className="account-pair">
         <article className="account-card">

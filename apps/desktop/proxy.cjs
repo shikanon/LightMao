@@ -49,6 +49,7 @@ function createDesktopServer({ webRoot, apiBase, agentBase, hostname = '127.0.0.
         return error(400, 'Invalid request URL');
       const url = new URL(req.url, `http://${address}`);
       const path = url.pathname;
+      if (/^\/api\/admin(?:\/|$)/i.test(decodeURIComponent(path))) return error(403, 'Forbidden');
       if (path.startsWith('/api/') || path.startsWith('/local/')) {
         if (req.headers.origin && req.headers.origin !== `http://${address}`)
           return error(403, 'Origin is not allowed');
@@ -74,7 +75,7 @@ function createDesktopServer({ webRoot, apiBase, agentBase, hostname = '127.0.0.
         req.pipe(proxy);
         return;
       }
-      const pathname = path === '/' || path === '/admin' ? '/index.html' : decodeURIComponent(path);
+      const pathname = path === '/' ? '/index.html' : decodeURIComponent(path);
       const file = resolve(root, `.${pathname}`);
       if (!file.startsWith(root + sep)) return error(403, 'Path is not allowed');
       const content = await readFile(file);

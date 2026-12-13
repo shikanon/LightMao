@@ -1166,6 +1166,7 @@ export interface CloudBootstrap {
   features?: {
     systemOne?: boolean;
     generations?: boolean;
+    generationConfigured?: { image: boolean; video: boolean };
     generationHistory?: boolean;
     referenceLayerHistory?: boolean;
     audioGeneration?: boolean;
@@ -1184,7 +1185,17 @@ export interface CloudBootstrap {
   folders?: AssetFolder[];
   storage?: StorageInfo;
 }
+export interface PersonalModel {
+  enabled: boolean;
+  configured: boolean;
+  revision: number;
+  baseUrl: string;
+  modelId: string;
+  contextWindowTokens: number;
+  maxOutputTokens: number;
+}
 export interface LocalBootstrap {
+  personalModel?: PersonalModel;
   projects: Project[];
   sessions: SessionSummary[];
   sessionCounts?: Record<string, { active: number; archived: number; total: number }>;

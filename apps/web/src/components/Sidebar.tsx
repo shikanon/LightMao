@@ -14,7 +14,6 @@ import {
   Folder,
   FolderOpen,
   PanelLeftClose,
-  ShieldCheck,
   LogOut,
   Pin,
   SlidersHorizontal,
@@ -332,25 +331,13 @@ export function Sidebar({ close, controls, settings }: {
           {nativeFileMenu && !canSwitch ? (
             <div className="account" title={w.cloud.user.name}>
               {identity}
-              {w.cloud.user.role === 'admin' && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="管理后台"
-                  title="管理后台"
-                  aria-current={w.page === 'admin' ? 'page' : undefined}
-                  onClick={() => navigate('admin')}
-                >
-                  <ShieldCheck size={16} aria-hidden="true" />
-                </button>
-              )}
             </div>
           ) : (
             <>
               <button
                 type="button"
                 ref={accountButton}
-                className={`account${w.page === 'settings' || w.page === 'admin' ? ' active' : ''}`}
+                className={`account${w.page === 'settings' ? ' active' : ''}`}
                 aria-label={`${w.cloud.user.name}，账户菜单`}
                 aria-expanded={accountOpen}
                 aria-controls="sidebar-account-menu"
@@ -391,17 +378,6 @@ export function Sidebar({ close, controls, settings }: {
                   <Settings size={16} aria-hidden="true" />
                   设置
                 </button>
-                {w.cloud.user.role === 'admin' && (
-                  <button
-                    type="button"
-                    className={`nav-item${w.page === 'admin' ? ' active' : ''}`}
-                    aria-current={w.page === 'admin' ? 'page' : undefined}
-                    onClick={() => navigate('admin')}
-                  >
-                    <ShieldCheck size={16} aria-hidden="true" />
-                    管理后台
-                  </button>
-                )}
                 <div className="account-menu-divider" role="separator" />
                 <button type="button" className="nav-item" onClick={w.logout}>
                   <LogOut size={16} aria-hidden="true" />

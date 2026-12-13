@@ -15,6 +15,8 @@ const unitTests = new Set([
   'tests/task-board.test.ts',
   'tests/board-worktree.test.ts',
   'tests/agent-model-selection.test.ts',
+  'tests/personal-model.test.ts',
+  'tests/official-credentials.test.ts',
   'tests/model-context-policy.test.ts',
   'tests/model-request-budget.test.ts',
   'tests/model-routing.test.ts',

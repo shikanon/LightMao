@@ -1,8 +1,11 @@
 import { build } from 'esbuild';
 import { writeFile } from 'node:fs/promises';
-import './build-runtime.mjs';
+const target = process.argv[2];
+if (target && !['api', 'agent'].includes(target)) throw Error('Expected api or agent');
+const services = target ? [target] : ['api', 'agent'];
+if (services.includes('agent')) await import('./build-runtime.mjs');
 await Promise.all(
-  ['api', 'agent'].map(async (name) => {
+  services.map(async (name) => {
     const result = await build({
       entryPoints: [`apps/${name}/index.ts`, `apps/${name}/server.ts`,
         ...(name === 'agent' ? ['apps/agent/evaluation-runtime.ts'] : [])],
@@ -32,4 +35,4 @@ await Promise.all(
     }
   }),
 );
-console.log('API and local Agent built.');
+console.log('Built ' + services.join(' and '));

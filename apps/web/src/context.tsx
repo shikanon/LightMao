@@ -15,8 +15,7 @@ export type Page =
   | 'expert-teams'
   | 'assets'
   | 'schedules'
-  | 'settings'
-  | 'admin';
+  | 'settings';
 export interface WorkspaceContext {
   cloud: CloudBootstrap;
   local: LocalBootstrap;

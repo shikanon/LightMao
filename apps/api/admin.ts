@@ -79,7 +79,7 @@ export class AdminService {
     dataDir: string,
     private model: () => ModelConfig,
     private audit: (actor: string, action: string, detail: string) => unknown,
-    private arkConfigured: boolean,
+    private arkConfigured: () => boolean,
   ) {
     const path = join(dataDir, 'admin-cursor.key');
     try {
@@ -183,7 +183,7 @@ export class AdminService {
     ).n;
     const data: AdminOverview = {
       model: { ...this.model(), revision: this.model().revision || 0 },
-      arkConfigured: this.arkConfigured,
+      arkConfigured: this.arkConfigured(),
       totals: {
         users: this.count('user'),
         activeUsers: this.count('user', "json_extract(data,'$.status')='active'"),

@@ -206,23 +206,15 @@ try {
     )
       responses.push({ path, status: r.status() });
   });
-  await page.goto(base + '/admin');
-  await page.getByRole('heading', { name: '管理工作空间', exact: true }).waitFor();
-  await page.getByRole('tab', { name: '模型配置', exact: true }).click();
-  const budget = page.getByLabel('上下文使用预算（tokens）', { exact: true });
-  await budget.fill('32768');
-  await page.getByRole('spinbutton', { name: '单次输出上限', exact: true }).fill('8192');
-  await page.getByRole('button', { name: '保存模型配置', exact: true }).click();
-  await until(
-    () => api.store.get('config', 'model').contextWindowTokens === 32768,
-    'Budget was not persisted',
-  );
-  await page.reload();
-  await page.getByRole('heading', { name: '管理工作空间', exact: true }).waitFor();
-  await page.getByRole('tab', { name: '模型配置', exact: true }).click();
-  assert.equal(await budget.inputValue(), '32768');
-  await shot('context-model-budget');
-  record('Admin context budget saves with real versioned API state and survives reload');
+  const fixture = await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} });
+  const budget = await api.app.inject({
+    method: 'PATCH',
+    url: '/api/admin/model',
+    headers: { authorization: 'Bearer ' + fixture.json().token },
+    payload: { contextWindowTokens: 32768, maxOutputTokens: 8192, revision: 0 },
+  });
+  assert.equal(budget.statusCode, 200, budget.body);
+  assert.equal(api.store.get('config', 'model').contextWindowTokens, 32768);
   await page.goto(base + '/');
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   owner = api.store.list('user').find((v) => v.email === 'demo@lightmao.local').id;

@@ -1,3 +1,4 @@
+import { currentPersonal, personalReview } from './personal-model.ts';
 import timerPromises from 'node:timers/promises';
 import { freshGatewayRequestInit } from './fresh-gateway-transport.ts';
 import {
@@ -118,6 +119,11 @@ export function gatewayFetch(
   );
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
+    const personal = currentPersonal();
+    if (personal && url.href === endpoint.href) {
+      options.onAttempt?.();
+      return personalReview(personal, init);
+    }
     for (;;) {
       options.signal?.throwIfAborted();
       init?.signal?.throwIfAborted();

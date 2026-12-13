@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { BillingCampaign, BillingCampaignScope } from '../../../../packages/shared/account';
-import { post } from '../api';
-import { Status } from '../components/UI';
-import { AccountLoad, discountRate, useAccountResource } from './account-view';
+import { post } from '../../../../packages/ui/api';
+import { Status } from '../../../../packages/ui/UI';
+import { AccountLoad, discountRate, useAccountResource } from '../../../../packages/ui/account-view';
 
 const path = '/api/admin/billing/campaigns';
 const scopes: Record<BillingCampaignScope, string> = {

@@ -19,6 +19,7 @@
     "packages/**/*.ts",
     "tests/**/*.ts",
     "scripts/payment-test.mts",
-    "vite.config.ts"
+    "vite.config.ts",
+    "vite.admin.config.ts"
   ]
 }

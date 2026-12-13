@@ -32,8 +32,7 @@
       .loading-screen,
       .toast,
       .login-page,
-      .backend-setup,
-      .admin-topbar
+      .backend-setup
     ) {
     --sidebar: #0b1423;
     --green: #60d6bc;

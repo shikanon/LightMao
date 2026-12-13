@@ -123,7 +123,7 @@ export function MediaCanvas({
   const stage = useRef<HTMLDivElement>(null);
   const { cloud } = useWorkspace();
   const canGenerate = (kind: 'image' | 'video') => !!(
-    cloud.arkConfigured && cloud.features?.generations &&
+    (cloud.features?.generationConfigured?.[kind] ?? cloud.arkConfigured) && cloud.features?.generations &&
     cloud.plugins.some((plugin) => plugin.id === `${kind}-generation` && plugin.installed && plugin.enabled)
   );
   const fileInput = useRef<HTMLInputElement>(null);

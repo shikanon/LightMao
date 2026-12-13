@@ -5,8 +5,7 @@
       .page-scroll,
       .loading-screen,
       .login-page,
-      .backend-setup,
-      .admin-topbar
+      .backend-setup
     ) {
     background-color: var(--page-background);
     color: var(--text);
@@ -39,8 +38,7 @@
       .modal,
       .command-palette,
       .login-page,
-      .backend-setup,
-      .admin-topbar
+      .backend-setup
     ) {
     &
       :is(
@@ -52,7 +50,6 @@
         .setting-row strong,
         .file-name-cell,
         .library-folders strong,
-        .admin-stats strong,
         .modal > header h2
       ) {
       color: var(--text);
@@ -73,9 +70,6 @@
         .schedule-content small,
         .templates-heading,
         .library-folders small,
-        .admin-explanation,
-        .admin-token-summary,
-        .admin-records small,
         .modal > header p,
         label,
         .label-hint
@@ -192,10 +186,6 @@
         .library-folders > div,
         .account-card,
         .account-stats > div,
-        .admin-stats,
-        .admin-records,
-        .admin-audit-list article,
-        .admin-detail > div,
         .media-job-card,
         .asset-slot-panel,
         .skill-resource-preview,
@@ -242,7 +232,6 @@
       :is(
         .setting-note p,
         .project-path code,
-        .admin-request-id,
         .library-location > button,
         .account-card p
       ) {
@@ -262,17 +251,17 @@
       color: var(--accent);
     }
 
-    & :is(.table-wrap, .admin-records) :is(th, td) {
+    & :is(.table-wrap) :is(th, td) {
       border-color: var(--line);
       color: var(--text);
     }
 
-    & :is(.table-wrap, .admin-records) th {
+    & :is(.table-wrap) th {
       background-color: var(--page-subtle);
       color: var(--muted);
     }
 
-    & :is(.table-wrap, .admin-records) :is(tr:hover td, tr:focus-within td) {
+    & :is(.table-wrap) :is(tr:hover td, tr:focus-within td) {
       background-color: var(--accent-soft);
     }
   }

@@ -619,7 +619,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         require('./shortcuts.cjs').registerDesktopShortcuts(win, origin);
         win.webContents.on('will-navigate', (event, url) => {
           const target = new URL(url);
-          if (target.origin !== origin || !['/', '/admin'].includes(target.pathname))
+          if (target.origin !== origin || target.pathname !== '/')
             event.preventDefault();
         });
         win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false));

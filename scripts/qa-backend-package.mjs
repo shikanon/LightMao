@@ -212,6 +212,15 @@ try {
   assert.equal(member.status, 200);
   assert.equal((await json('/api/admin/overview', member.data.token)).status, 403);
   assert.equal((await json('/api/admin/overview', token)).status, 200);
+  const credentials = '/api/admin/credentials';
+  const keyWrite = await json(
+    credentials + '/image',
+    token,
+    { revision: 0, secret: randomUUID() },
+    'PUT',
+  );
+  assert.equal(keyWrite.status, 200);
+  assert.equal(keyWrite.data.find((row) => row.kind === 'image').source, 'website');
   const form = new FormData(),
     bytes = Buffer.from('游戏工程资料 · backend package ' + id);
   form.append('file', new Blob([bytes], { type: 'text/plain' }), 'backend-verification.txt');
@@ -343,10 +352,24 @@ try {
     () => run(process.execPath, [helper, 'restore', '--backup', backup, '--output', data]),
     (e) => e.code === 1,
   );
-  await run(process.execPath, [helper, 'restore', '--backup', backup, '--output', restored]);
+  assert(manifest.credentialKeyHash);
+  await assert.rejects(() => readFile(join(backup, 'official-credentials.key')), {
+    code: 'ENOENT',
+  });
+  const restore = [helper, 'restore', '--backup', backup, '--output', restored];
+  await assert.rejects(() => run(process.execPath, restore), /credential-key-file/);
+  await run(process.execPath, [
+    ...restore,
+    '--credential-key-file',
+    join(data, 'official-credentials.key'),
+  ]);
   assert.equal(hash(await readFile(join(backup, 'server.sqlite'))), snapshotHash);
   await start(restored);
   const restoredToken = await adminLogin();
+  assert.equal(
+    (await json(credentials, restoredToken)).data.find((row) => row.kind === 'image').source,
+    'website',
+  );
   const download = await fetch(base + '/api/assets/' + asset.id + '/download', {
     headers: { authorization: 'Bearer ' + restoredToken },
   });
@@ -369,6 +392,8 @@ try {
         backup,
         '--output',
         join(root, 'corrupt-restore'),
+        '--credential-key-file',
+        join(data, 'official-credentials.key'),
       ]),
     (e) => e.code === 1,
   );

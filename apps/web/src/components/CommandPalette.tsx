@@ -18,7 +18,6 @@ import {
   MessageSquare,
   PanelLeft,
   PanelRight,
-  ShieldCheck,
   Terminal,
   Pin,
 } from 'lucide-react';
@@ -261,15 +260,6 @@ export function CommandPalette({
         keywords: 'settings 设置',
       },
     ];
-    if (w.cloud.user.role === 'admin') {
-      pages.push({
-        id: 'admin',
-        label: '管理后台',
-        hint: '系统配置',
-        icon: <ShieldCheck size={15} />,
-        keywords: 'admin 管理后台',
-      });
-    }
     for (const p of pages) {
       result.push({
         id: `page:${p.id}`,

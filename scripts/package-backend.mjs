@@ -72,7 +72,7 @@ try {
   }
   await strip(join(source, 'node_modules'));
   await normalizePackageLinks(source, source);
-  for (const path of ['dist/api/index.js', 'dist/web', 'deploy', 'LICENSE'])
+  for (const path of ['dist/api/index.js', 'dist/admin', 'deploy', 'LICENSE'])
     await cp(resolve(path), join(source, path), {
       recursive: true,
       dereference: false,
@@ -85,7 +85,7 @@ try {
   const audit = await auditPackage(source);
   for (const file of audit.files) {
     if (
-      !/^(?:node_modules\/|dist\/(?:api\/index\.js$|web\/)|deploy\/|tools\/backend-data\.mjs$|package\.json$|README\.md$|LICENSE$)/.test(
+      !/^(?:node_modules\/|dist\/(?:api\/index\.js$|admin\/)|deploy\/|tools\/backend-data\.mjs$|package\.json$|README\.md$|LICENSE$)/.test(
         file.path,
       ) ||
       /\.node$/.test(file.path)

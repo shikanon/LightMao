@@ -1,3 +1,4 @@
+import { currentPersonal, personalReview } from './personal-model.ts';
 import { createServer, type Server } from 'node:http';
 import { recordPlaytestInput } from './execution-observation.ts';
 import { audiovisualTimelinePage, readAudiovisualAudioParent } from './playtest-video-audio.ts';
@@ -2410,7 +2411,10 @@ export class PlaytestService {
       combined.throwIfAborted();
       const spanId = job.id + '-' + job.steps;
       this.observe?.(owner, job, 'model.decision.request', { spanId, path, request: traceBody });
-      const response = await fetch(this.apiUrl + path, {
+      const personal = currentPersonal();
+      const response = personal && path === '/api/v1/chat/completions'
+        ? await personalReview(personal, { body: JSON.stringify(body), signal: combined })
+        : await fetch(this.apiUrl + path, {
         method: 'POST',
         headers: {
           authorization: 'Bearer ' + token,

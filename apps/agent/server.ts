@@ -217,6 +217,7 @@ import { nextOccurrence } from './scheduler.ts';
 import { ToolContextArchive, compactArguments, assertExecutableArguments, mainSourceByteLimit } from './tool-context.ts';
 import { toolOutputGuardPolicy } from './tool-output-guard.ts';
 import { ProjectService } from './projects.ts';
+import { PersonalModels, personalBootstrap } from './personal-model.ts';
 import { TaskBoard } from './task-board.ts';
 import type { BoardTask } from '../../packages/shared/task-board.ts';
 import { projectEngineNames, isBrowserGameEngine, gameEngineContext } from '../../packages/shared/game-engines.ts';
@@ -1300,6 +1301,7 @@ export async function createLocalAgent(options: AgentOptions) {
       c.setAuthTag(b.subarray(12, 28));
       return Buffer.concat([c.update(b.subarray(28)), c.final()]).toString('utf8');
     };
+    const personal = new PersonalModels(store, options.apiUrl, encrypt, decrypt);
     const mcp = new McpManager({
       store,
       dataDir: options.dataDir,
@@ -1370,7 +1372,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const data = await r.json() as T;
       if (taskModel && (data as CloudBootstrap).agentModelRouting?.taskModelId !== taskModel)
         fail(409, '当前云端尚不支持单任务模型，请选择跟随账号或升级服务端');
-      return data;
+      return path === '/api/bootstrap' ? personalBootstrap(data as CloudBootstrap) as T : data;
     }
     const perceptionIntentReconcilers = new Map<string, PerceptionIntentReconciler>();
     function fidelityHooks(scope: {
@@ -1754,6 +1756,7 @@ export async function createLocalAgent(options: AgentOptions) {
         fail(503, '本地服务正在退出，请重新打开应用', 'AGENT_SHUTTING_DOWN');
     });
     const actor = (req: object) => actors.get(req)!;
+    personal.routes(app, req => actor(req).id);
     memoryPreferenceRoutes(app, store, req => actor(req).id);
     projectMemoryRoutes(app,store,async(req,id,write)=>{
       const owner=actor(req).id; const project=await projects.requireAccess(id,owner,write);
@@ -1761,8 +1764,11 @@ export async function createLocalAgent(options: AgentOptions) {
     },{
       dreamComplete: async (req) => {
         const token = tokenOf(req);
-        const bootstrap = await cloud<CloudBootstrap>('/api/bootstrap', token);
-        return createGatewayDreamComplete({ apiUrl: options.apiUrl, token, bootstrap });
+        const owner = actor(req).id;
+        return input => personal.run(owner, undefined, async () => {
+          const bootstrap = await cloud<CloudBootstrap>('/api/bootstrap', token);
+          return createGatewayDreamComplete({ apiUrl: options.apiUrl, token, bootstrap })(input);
+        });
       },
     });
     app.get<{ Params: { id: string } }>('/local/projects/:id/memory/metrics', async (req, reply) => {
@@ -10105,6 +10111,7 @@ export async function createLocalAgent(options: AgentOptions) {
       return tickDone;
     }
     const board: TaskBoard = new TaskBoard({
+      runWithModel: (owner, fixed, work) => personal.run(owner, fixed, work),
       store, projects, session: getSession, authorize: deviceCredential, stop: stopRun,
       createSession: (owner, projectId, title, tree) => createSession(owner, projectId, title, true, tree),
       goal: (owner, sessionId) => workflows.goal(owner, sessionId),
@@ -10305,6 +10312,7 @@ export async function createLocalAgent(options: AgentOptions) {
         projects: projects.list(user.id).map((project) => ({
           ...project, capabilityPauses: projects.capabilityPauses(user.id, project.id),
         })),
+        personalModel: personal.view(user.id),
         sessions: recent,
         sessionCounts: sessions.counts(user.id),
         schedules: store.list<Schedule>('schedule', user.id),
