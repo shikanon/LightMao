@@ -336,7 +336,7 @@ import {
 } from './generation-prompt-review-inbox.ts';
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
 import { capabilityLoader } from './capability-loader.ts';
-import { memoryStrategy } from './project-memory-policy.ts';
+import { memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
 import { MemoryDelivery } from './project-memory-delivery.ts';
 import { capabilityIntent, projectMemoryIntent } from './capability-context.ts';
 import { gameReferenceRequired, initialGoalReviewInterval } from './game-reference-policy.ts';
@@ -4655,7 +4655,8 @@ export async function createLocalAgent(options: AgentOptions) {
             toolArchive.archiveSearcher(scope, contextRunIds),
             ...(workMode!=='plan' && project.access==='write' ? [history.disputeTool()] : []),
             ...mainMemory.tools(userId, project.id, s.id,
-              (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId), userMessageId),
+              (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId), userMessageId,
+              requestsMemoryHistory(capabilityIntent({ prompt: input.prompt, goal }))),
             ...(workMode !== 'plan' && project.access === 'write'
               ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds,
                 request => memoryTrials.manage(userId, project.id, s.id, run.id, request))]

@@ -16,6 +16,7 @@ import {
   readProjectIntents,
   saveProjectIntents,
 } from '../apps/agent/memory-intent.ts';
+import { requestsMemoryHistory } from '../apps/agent/project-memory-policy.ts';
 import { memoryConditions } from '../apps/agent/memory-conditions.ts';
 import { saveMemoryPreferences, userMemoryContext } from '../apps/agent/memory-preferences.ts';
 
@@ -267,7 +268,18 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
     assert.match(JSON.stringify(view), /依赖已变化/);
   }
   assert.doesNotMatch(JSON.stringify(await query({ id: n.id })), /蓝色代号/);
-  const old = (await query({ id: n.id, history: true })).memories;
+  assert.doesNotMatch(JSON.stringify(await query({ id: n.id, history: true })), /蓝色代号/);
+  assert.equal(requestsMemoryHistory('请核对当前文件并交付'), false);
+  const [tool] = files.tools(
+    owner,
+    project,
+    'main',
+    undefined,
+    'turn',
+    requestsMemoryHistory('复查回滚前的历史记录'),
+  );
+  const page = await tool.execute('history', { id: n.id, history: true });
+  const old = JSON.parse((page.content[0] as { text: string }).text).memories;
   assert.match(old.text, /蓝色代号/);
   assert.match(old.caution, /依赖已变化/);
   await writeFile(join(root, 'source.txt'), 'A');

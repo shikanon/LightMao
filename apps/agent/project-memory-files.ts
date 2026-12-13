@@ -3154,7 +3154,7 @@ export class ProjectMemoryFiles {
   // ------------------------------------------------------------------ tools
 
   /** The single read-only recall tool exposed to the model. */
-  private async toolPage(owner: string, projectId: string, context: IntentContext, value: MemoryCursor & {
+  private async toolPage(owner: string, projectId: string, context: IntentContext, includeHistory: boolean, value: MemoryCursor & {
     id?: string; query?: string; directory?: boolean; topic?: string; history?: boolean;
   }) {
     const offset = value.offset ?? 0;
@@ -3196,10 +3196,12 @@ export class ProjectMemoryFiles {
     ];
     if (id) {
       const found = all.find(n => n.id === id || n.legacyIds?.includes(id));
-      if (found && this.unverifiedDependency(found) && value.history !== true) {
+      if (found && this.unverifiedDependency(found) && (!includeHistory || value.history !== true)) {
         if (value.version || offset) return staleMemoryPage();
         return memoryPage({ memories: this.dependencyNotice(found),
-          message: '这是过期或未核实的历史笔记。当前任务只核对 codePaths。追溯旧版本时传 id 和 history=true。' }, [found.id]);
+          message: includeHistory
+            ? '追溯旧版本请传 id 和 history=true。旧值不适用于当前任务。'
+            : '当前核对只采用 codePaths 的现行内容，勿从工作稿恢复旧值。' }, [found.id]);
       }
       const row: MemoryRow | undefined = found ? { bucket: 'memories', note: { ...this.toView(found, all), ...this.readMeaning(found, conflicts),
         ...(this.unverifiedDependency(found) && { dependencyChanged: true }) } } : extra[0];
@@ -3235,7 +3237,7 @@ export class ProjectMemoryFiles {
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });
   }
 
-  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string): AgentTool[] {
+  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string, includeHistory = false): AgentTool[] {
     // Only deduplicate adjacent, identical previews in this turn. Re-run
     // authorization and version checks even on a hit. Never coalesce id reads.
     let previousPreview: string | undefined;
@@ -3250,14 +3252,14 @@ export class ProjectMemoryFiles {
         query: Type.Optional(Type.String({ maxLength: 200 })),
         id: Type.Optional(Type.String()),
         directory: Type.Optional(Type.Boolean()),
-        history: Type.Optional(Type.Boolean({ description: '仅按 id 追溯旧版时使用，含续页。' })),
+        ...(includeHistory && { history: Type.Optional(Type.Boolean({ description: '仅按 id 追溯旧版时使用，含续页。' })) }),
         topic: Type.Optional(Type.String({ maxLength: 80 })),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
         version: Type.Optional(Type.String({ maxLength: 64 })),
         metadata: Type.Optional(Type.Boolean()),
       }),
       execute: async (callId, raw) => {
-        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, raw ?? {});
+        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, includeHistory, raw ?? {});
         const cursor = raw as MemoryCursor & { id?: string };
         const preview = turnId && !cursor?.id && !cursor?.offset && !cursor?.version && page.text.length > 420
           ? memoryContentSha(JSON.stringify([raw, page.text])) : undefined;

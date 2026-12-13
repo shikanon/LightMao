@@ -33,3 +33,11 @@ export function memoryStrategy(
     return 'goal';
   }
 }
+
+/** Select a historical view from the task itself. The model cannot turn a
+ * present-state check into a historical query just by adding a tool flag. */
+export function requestsMemoryHistory(intent: string) {
+  return /历史|追溯|回顾|回溯|旧版|原先|过去|以前|之前|上次|曾经|当时|变更记录|沿革|对比版本|回滚前|history\s*[:=]\s*true|\b(?:history|historical|previous|formerly|prior|earlier|before rollback|old version)\b/iu.test(
+    intent,
+  );
+}
