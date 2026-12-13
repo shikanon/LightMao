@@ -366,7 +366,7 @@ async function attachAfterRelaunch(oldPid) {
       browser
         .contexts()
         .flatMap((c) => c.pages())
-        .find((p) => p.url().startsWith('http://127.0.0.1:')),
+        .find((p) => p.url().startsWith('https://desktop.lightmao.invalid/')),
     'Relaunched renderer did not become ready',
   );
   observe(page, 'desktop');
@@ -395,7 +395,7 @@ async function launchApp() {
   noServerCredentials(currentPid);
   page = await app.firstWindow();
   observe(page, 'desktop');
-  await page.waitForURL((u) => u.protocol === 'http:' && u.hostname === '127.0.0.1', {
+  await page.waitForURL((u) => u.origin === 'https://desktop.lightmao.invalid', {
     timeout: 30000,
   });
   await page.waitForLoadState('load');
@@ -590,6 +590,11 @@ try {
     'Verified immutable distribution bytes; actual packaged backend starts in production outside source and data directories',
   );
   await launchApp();
+  await page.getByRole('button', { name: '登录', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('后端服务地址', { exact: true }).count(), 0);
+  const initial = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
+  assert.equal(initial.value.url, 'https://lightmao.tensorbytes.com');
+  await page.getByRole('button', { name: '后端连接设置' }).click();
   await page.getByRole('heading', { name: '连接你的工作空间', exact: true }).waitFor();
   await page.getByLabel('后端服务地址', { exact: true }).fill(apiBase);
   await page.getByRole('button', { name: '检查连接', exact: true }).click();

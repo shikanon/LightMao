@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm, stat, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,6 +27,17 @@ await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
+// Exercise the explicit plugin opt-in flow even with full access as the server default.
+const fixtureLogin = (
+  await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
+).json();
+const disabled = await api.app.inject({
+  method: 'PATCH',
+  url: '/api/plugins/godot',
+  headers: { authorization: 'Bearer ' + fixtureLogin.token },
+  payload: { enabled: false },
+});
+assert.equal(disabled.statusCode, 200);
 let local, proxy, app, browser, page, db, base, owner;
 const errors = [],
   consoleErrors = [],
@@ -70,16 +80,11 @@ async function choose() {
 }
 try {
   if (native) {
-    const reservation = createServer();
-    await new Promise((done) => reservation.listen(0, '127.0.0.1', done));
-    const port = reservation.address().port;
-    await new Promise((done) => reservation.close(done));
     const env = {
       ...process.env,
       LIGHTMAO_API_URL: apiBase,
       LIGHTMAO_DATA_DIR: dataDir,
       LIGHTMAO_GODOT_PATH: godotPath,
-      AGENT_PORT: String(port),
       LIGHTMAO_QA_PROFILE: join(root, 'profile'),
     };
     for (const key of Object.keys(env))
@@ -134,13 +139,7 @@ try {
     assert(runtime.ownsAgent && runtime.agentOnline);
     assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
   }
-  owner = (
-    await fetch(apiBase + '/api/auth/demo', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    }).then((response) => response.json())
-  ).user.id;
+  owner = fixtureLogin.user.id;
   db = new Store(join(dataDir, 'local.sqlite'));
   await navigate();
   await page.getByRole('button', { name: '创建示例工程', exact: true }).click();

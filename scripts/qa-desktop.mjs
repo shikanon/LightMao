@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
-import { createLocalAgent } from '../apps/agent/server.ts';
+import { Store } from '../packages/shared/store.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 const require = createRequire(import.meta.url);
@@ -27,13 +27,11 @@ const api = await createMockApi({
 });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
-const local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
-await local.app.listen({ host: '127.0.0.1', port: 0 });
+const local = { store: new Store(join(dataDir, 'local.sqlite')) };
 const env = {
   ...process.env,
   LIGHTMAO_API_URL: apiBase,
   LIGHTMAO_DATA_DIR: dataDir,
-  AGENT_PORT: String(local.app.server.address().port),
   LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
 };
 for (const key of Object.keys(env))
@@ -354,7 +352,7 @@ try {
   };
   await writeFile(join(artifacts, 'receipt.json'), JSON.stringify(receipt, null, 2));
   await app?.close();
-  await local.app.close();
+  local.store.close();
   await api.app.close();
   await rm(dataDir, { recursive: true, force: true });
   await rm(imported, { recursive: true, force: true });

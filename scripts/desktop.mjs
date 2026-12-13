@@ -8,7 +8,7 @@ if (!existsSync('dist/web/index.html') || !existsSync('dist/agent/index.js')) {
   process.exit(1);
 }
 const electron = require('electron');
-const clientEnv = { ...process.env, LIGHTMAO_DEMO: process.env.LIGHTMAO_DEMO || 'true' };
+const clientEnv = { ...process.env };
 for (const key of Object.keys(clientEnv))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
     delete clientEnv[key];

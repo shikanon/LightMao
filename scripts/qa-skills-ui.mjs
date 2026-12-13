@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -47,13 +46,18 @@ for (const [path, bytes] of entries) {
   await writeFile(join(folder, path), bytes);
 }
 const api = await createMockApi({ dataDir, demo: true });
+let expectedFailure = false;
+api.app.addHook('onRequest', async (req, reply) => {
+  if (expectedFailure && req.url === '/api/skill-market')
+    return reply.code(503).send({ error: 'QA offline' });
+});
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
 let local, proxy, browser, app, page, db, base;
 const errors = [],
   responses = [],
   completed = [];
-let expectedFailure = false;
+
 const record = (name) => {
   completed.push(name);
   console.log(JSON.stringify({ passed: name }));
@@ -103,15 +107,10 @@ async function importFolder() {
 }
 try {
   if (native) {
-    const server = createServer();
-    await new Promise((done) => server.listen(0, '127.0.0.1', done));
-    const port = server.address().port;
-    await new Promise((done) => server.close(done));
     const env = {
       ...process.env,
       LIGHTMAO_API_URL: apiBase,
       LIGHTMAO_DATA_DIR: dataDir,
-      AGENT_PORT: String(port),
       LIGHTMAO_QA_SEED_EXAMPLE: '1',
       LIGHTMAO_QA_PROFILE: join(root, 'profile'),
       LIGHTMAO_USER_DATA_DIR: join(root, 'profile'),
@@ -800,12 +799,8 @@ try {
   const marketDownload = marketRow.getByRole('button', { name: '下载安装', exact: true });
   const beforeMarket = api.store.list('skill', owner).length;
   expectedFailure = true;
-  const unavailableMarket = (route) =>
-    route.fulfill({ status: 503, json: { error: 'QA offline' } });
-  await page.route('**/api/skill-market', unavailableMarket);
   await market.click();
   await page.getByRole('alert').filter({ hasText: '暂时无法载入技能市场' }).waitFor();
-  await page.unroute('**/api/skill-market', unavailableMarket);
   expectedFailure = false;
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await marketRow.waitFor();

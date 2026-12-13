@@ -64,14 +64,7 @@ async function initialize() {
           if (!(error instanceof ApiError) || ![401, 409].includes(error.status)) throw error;
         }
       }
-      if (!hasToken()) {
-        if (await refreshAccess()) return;
-        const health = await api<{ demoAllowed: boolean }>('/api/health');
-        if (health.demoAllowed) {
-          const data = await post<{ token: string; user: { id: string } }>('/api/auth/demo');
-          setToken(data.token, data.user.id);
-        }
-      }
+      if (!hasToken()) await refreshAccess();
     })();
   return initialLogin;
 }

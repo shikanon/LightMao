@@ -27,11 +27,26 @@ export function useConversationViewport({
     mirror = useRef<UiStateMirror | undefined>(undefined),
     focusPending = useRef(false),
     activeKey = useRef(key),
-    touched = useRef(false);
+    touched = useRef(false),
+    loadingPosition = useRef(false);
   activeKey.current = key;
   const [following, setFollowing] = useState(true);
   const schedule = useRef(0),
     saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const restoreFocus = useCallback(() => {
+    const composer = composerRef.current;
+    if (
+      !focusPending.current ||
+      !composer ||
+      composer.disabled ||
+      document.querySelector('[role="dialog"][aria-modal="true"]')
+    )
+      return;
+    const { start, end } = selection.current;
+    composer.focus({ preventScroll: true });
+    composer.setSelectionRange(start, end);
+    focusPending.current = document.activeElement !== composer;
+  }, [composerRef]);
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -53,6 +68,7 @@ export function useConversationViewport({
       clearTimeout(saveTimer.current);
       saveTimer.current = undefined;
       if (revoked || currentAuthUser() !== scope.ownerId) return;
+      if (loadingPosition.current && !touched.current) return;
       // React can remove this keyed message node before layout cleanup. Its
       // scrollTop then becomes zero; keep the last observed reading position.
       const state = node.isConnected
@@ -70,10 +86,14 @@ export function useConversationViewport({
     };
     focusPending.current = previous?.focused === true;
     touched.current = false;
+    loadingPosition.current = persistent;
+    let restoredFrame = 0;
     if (persistent) {
       const current = createUiStateMirror(scope, 'viewport', {
         restored: (value) => {
-          if (revoked || activeKey.current !== key || touched.current || !value) return;
+          if (revoked || activeKey.current !== key) return;
+          loadingPosition.current = false;
+          if (touched.current || !value) return;
           const stored = readConversationPosition(
             {
               getItem: () => JSON.stringify(value),
@@ -93,12 +113,16 @@ export function useConversationViewport({
           selection.current = { start: stored.selectionStart || 0, end: stored.selectionEnd || 0 };
           setFollowing(stored.following);
           node.scrollTop = stored.following ? node.scrollHeight : stored.top;
-          requestAnimationFrame(() => {
+          restoredFrame = requestAnimationFrame(() => {
+            restoreFocus();
             restoring.current = false;
           });
         },
         error: (message) => {
-          if (!revoked && activeKey.current === key) notify?.(message);
+          if (!revoked && activeKey.current === key) {
+            loadingPosition.current = false;
+            notify?.(message);
+          }
         },
       });
       mirror.current = current;
@@ -110,17 +134,9 @@ export function useConversationViewport({
     position();
     const ready = requestAnimationFrame(() => {
       position();
-      restoring.current = false;
-      if (
-        previous?.focused &&
-        composer &&
-        !composer.disabled &&
-        !document.querySelector('[role="dialog"][aria-modal="true"]')
-      ) {
-        const { start, end } = selection.current;
-        composer.focus({ preventScroll: true });
-        composer.setSelectionRange(start, end);
-        focusPending.current = document.activeElement !== composer;
+      if (!restoredFrame) {
+        restoreFocus();
+        restoring.current = false;
       }
     });
     const update = () => {
@@ -159,12 +175,20 @@ export function useConversationViewport({
       revoked = true;
       mirror.current?.dispose();
     };
+    // A layout-driven scroll can precede the IPC read. Only an actual interaction
+    // should supersede the saved reading position while that read is pending.
+    const interact = () => {
+      if (loadingPosition.current) touched.current = true;
+    };
+    node.addEventListener('wheel', interact, { passive: true });
+    node.addEventListener('keydown', interact);
     node.addEventListener('pointerdown', unfocus);
     window.addEventListener('lightmao:auth-cleared', clear);
     window.addEventListener('pagehide', save);
     return () => {
       clearTimeout(saveTimer.current);
       cancelAnimationFrame(ready);
+      cancelAnimationFrame(restoredFrame);
       cancelAnimationFrame(schedule.current);
       resize.disconnect();
       mutation.disconnect();
@@ -174,30 +198,20 @@ export function useConversationViewport({
       composer?.removeEventListener('input', remember);
       window.removeEventListener('pagehide', save);
       window.removeEventListener('lightmao:auth-cleared', clear);
+      node.removeEventListener('wheel', interact);
+      node.removeEventListener('keydown', interact);
       node.removeEventListener('pointerdown', unfocus);
       save();
+      revoked = true;
       mirror.current?.dispose();
       mirror.current = undefined;
       node.style.scrollBehavior = previousScrollBehavior;
     };
-  }, [key, composerRef, persistent]);
-  useLayoutEffect(() => {
-    const composer = composerRef.current;
-    if (
-      focusPending.current &&
-      composer &&
-      !composer.disabled &&
-      !document.querySelector('[role="dialog"][aria-modal="true"]')
-    ) {
-      const { start, end } = selection.current;
-      composer.focus({ preventScroll: true });
-      composer.setSelectionRange(start, end);
-      focusPending.current = document.activeElement !== composer;
-    }
-  });
+  }, [key, composerRef, persistent, restoreFocus]);
+  useLayoutEffect(restoreFocus);
   const onScroll = useCallback(() => {
     const node = scrollRef.current;
-    if (!node || restoring.current) return;
+    if (!node || restoring.current || (loadingPosition.current && !touched.current)) return;
     touched.current = true;
     const next = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
     if (followingRef.current !== next) {
@@ -228,6 +242,7 @@ export function useConversationViewport({
   const scrollToLatest = useCallback(() => {
     const node = scrollRef.current;
     if (!node) return;
+    touched.current = true;
     followingRef.current = true;
     setFollowing(true);
     node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });

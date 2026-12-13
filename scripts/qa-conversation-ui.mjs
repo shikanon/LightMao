@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
-import { createServer as reserveServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright';
@@ -51,12 +50,16 @@ const upstream = createServer(async (req, res) => {
     const user = input.sourceParts.find((v) => v.role === 'user');
     content = JSON.stringify({
       items: input.previous?.length
-        ? input.previous
+        ? input.previous.map(({ kind, text, sourceRef }) => ({
+            kind,
+            text,
+            sourceRefs: [sourceRef],
+          }))
         : [
             {
               kind: 'constraint',
               text: marker + '：先检查项目，保留原始工程。',
-              sourceIds: [user.messageId],
+              sourceRefs: [user.sourceRef],
             },
           ],
     });
@@ -137,15 +140,10 @@ async function send(sessionId, prompt) {
 let owner;
 try {
   if (native) {
-    const reserve = reserveServer();
-    await new Promise((done) => reserve.listen(0, '127.0.0.1', done));
-    const port = reserve.address().port;
-    await new Promise((done) => reserve.close(done));
     const env = {
       ...process.env,
       LIGHTMAO_API_URL: apiBase,
       LIGHTMAO_DATA_DIR: dataDir,
-      AGENT_PORT: String(port),
       LIGHTMAO_QA_PROFILE: join(root, 'profile'),
       LIGHTMAO_USER_DATA_DIR: join(root, 'profile'),
     };
@@ -159,7 +157,7 @@ try {
       env,
     });
     page = await app.firstWindow();
-    await page.waitForURL((url) => url.protocol === 'http:' && url.hostname === '127.0.0.1', {
+    await page.waitForURL((url) => url.origin === 'https://desktop.lightmao.invalid', {
       timeout: 30000,
     });
     await page.waitForLoadState('load');
@@ -291,6 +289,8 @@ try {
     record('390px summary/source dialog wraps controls and pages without horizontal overflow');
   }
   await modal.getByRole('button', { name: '关闭对话框', exact: true }).click();
+  await trace.locator('.execution-toggle').click();
+  await page.locator('.execution-toggle[aria-expanded="true"]').waitFor({ state: 'detached' });
   const count = summaries().length;
   await page.reload();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();

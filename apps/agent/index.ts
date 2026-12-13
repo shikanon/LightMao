@@ -1,3 +1,4 @@
+import { serveDesktopRpc, type ParentPort } from './desktop-rpc.ts';
 import { resolve } from 'node:path';
 import { createLocalAgent } from './server.ts';
 import { installServiceShutdown } from '../../packages/shared/service-lifecycle.ts';
@@ -10,12 +11,16 @@ const { app } = await createLocalAgent({
   electronPath: process.env.LIGHTMAO_ELECTRON_PATH,
   ffmpegPath: process.env.LIGHTMAO_FFMPEG_PATH,
 });
-await app.listen({ port: Number(process.env.AGENT_PORT || 4319), host: '127.0.0.1' });
-const address = app.server.address();
-const port =
-  typeof address === 'object' && address ? address.port : Number(process.env.AGENT_PORT || 4319);
-console.log(`LightMao Agent: http://127.0.0.1:${port}`);
-(
-  process as NodeJS.Process & { parentPort?: { postMessage: (value: unknown) => void } }
-).parentPort?.postMessage({ type: 'lightmao:ready', service: 'agent', port });
-installServiceShutdown(() => app.close());
+const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
+if (port) {
+  await app.ready();
+  const dispose = serveDesktopRpc(app, port);
+  installServiceShutdown(() => {
+    dispose();
+    return app.close();
+  });
+} else {
+  await app.listen({ port: Number(process.env.AGENT_PORT || 4319), host: '127.0.0.1' });
+  console.log(`LightMao Agent: ${app.listeningOrigin}`);
+  installServiceShutdown(() => app.close());
+}

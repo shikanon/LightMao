@@ -41,7 +41,6 @@ export interface BackendProbe {
   url: string;
   service: string;
   protocolVersion: number;
-  demoAllowed: boolean;
   durationMs: number;
 }
 declare global {

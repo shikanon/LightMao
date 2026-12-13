@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
@@ -39,15 +37,10 @@ await mkdir(artifacts, { recursive: true });
 const api = await createMockApi({ dataDir: dir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
-const reservation = createServer();
-await new Promise((done) => reservation.listen(0, '127.0.0.1', done));
-const port = reservation.address().port;
-await new Promise((done) => reservation.close(done));
 const env = {
   ...process.env,
   LIGHTMAO_API_URL: apiBase,
   LIGHTMAO_DATA_DIR: dir,
-  AGENT_PORT: String(port),
   LIGHTMAO_QA_SEED_EXAMPLE: '1',
   LIGHTMAO_QA_PROFILE: join(dir, 'profile'),
   LIGHTMAO_USER_DATA_DIR: join(dir, 'profile'),
@@ -61,7 +54,7 @@ await writeFile(
 for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
-let app, window, db, agentBase, token, owner;
+let app, window, db, owner;
 let projectListingsUnavailableOnWindows = 0;
 const errors = [],
   failures = [],
@@ -100,20 +93,6 @@ async function launch() {
     env,
     timeout: 30000,
   });
-  // A packaged Electron chooses a private port rather than the requested dev port.
-  const stdout = app.process().stdout;
-  assert(stdout);
-  const lines = createInterface({ input: stdout });
-  let listening;
-  lines.on('line', (line) => {
-    listening ??= /^LightMao Agent: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
-  });
-  try {
-    await until(() => listening, 'Owned Agent did not report its loopback address');
-    agentBase = listening;
-  } finally {
-    lines.close();
-  }
   window = await app.firstWindow();
   window.setDefaultTimeout(12000);
   window.on('pageerror', (e) => errors.push(e.message));
@@ -171,26 +150,29 @@ async function launch() {
     await window.screenshot({ path: join(artifacts, 'startup.png'), scale: 'css' });
     record(`Centered ${bounds.width}x${bounds.height} window starts with sidebar visible and preview closed`);
   }
-  const login = await fetch(apiBase + '/api/auth/demo', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  }).then((r) => r.json());
-  token = login.token;
-  owner = login.user.id;
+  owner = await window.evaluate(() => sessionStorage.getItem('lightmao.user'));
+  assert(owner);
 }
 async function request(path, body) {
-  const response = await fetch(agentBase + path, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const value = await response.json();
-  assert(response.ok, `${path}: ${value.error}`);
-  return value;
+  return window.evaluate(async ({ path, body }) => {
+    const response = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token'),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error);
+    return value;
+  }, { path, body });
+}
+async function verifyShutdown() {
+  const local = new Store(join(dir, 'local.sqlite'));
+  try {
+    await until(() => !local.get('runtime-lease', 'agent', 'system'), 'Agent did not release its runtime lease');
+  } finally { local.close(); }
 }
 async function until(check, message) {
   for (let i = 0; i < 200; i++) {
@@ -302,14 +284,7 @@ async function quitByWindow() {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await closed;
   app = undefined;
-  await until(async () => {
-    try {
-      await fetch(agentBase + '/local/health');
-      return false;
-    } catch {
-      return true;
-    }
-  }, 'Owned Agent must exit with explicit application quit');
+  await verifyShutdown();
 }
 try {
   await launch();
@@ -536,9 +511,17 @@ try {
     .filter({ has: option('月下剑影') })
     .locator('img.skin-thumbnail')
     .evaluate((img) => img.src);
-  const artwork = await window.request.get(image);
-  assert.equal(artwork.headers()['content-type'], 'image/png');
-  const { width, data } = decodePng(await artwork.body());
+  const artwork = await window.evaluate(async url => {
+    const response = await fetch(url);
+    const reader = new FileReader();
+    return new Promise(resolve => {
+      reader.onload = () => resolve(reader.result);
+      response.blob().then(blob => reader.readAsDataURL(blob));
+    });
+  }, image);
+  assert.match(artwork, /^data:image\/png;base64,/);
+  const png = Buffer.from(artwork.split(',')[1], 'base64');
+  const { width, data } = decodePng(png);
   assert.equal(data[(100 * width + 100) * 4 + 3], 0);
   assert(data[(223 * width + 1060) * 4 + 3] >= 240);
   assert.deepEqual(await window.evaluate(() => window.lightmaoDesktop.desktopPetStatus()), pet);
@@ -970,7 +953,7 @@ try {
     const blob = await fetch(url).then((response) => response.blob());
     return { type: blob.type, size: blob.size };
   });
-  assert.deepEqual(renderedImage, { type: 'image/png', size: (await artwork.body()).length });
+  assert.deepEqual(renderedImage, { type: 'image/png', size: png.length });
   const customWelcome = await paint(customWorkbench, 'backgroundImage');
   await session('第一关 · 森林入口').click();
   await window
@@ -1184,14 +1167,7 @@ try {
   });
   await closed;
   app = undefined;
-  await until(async () => {
-    try {
-      await fetch(agentBase + '/local/health');
-      return false;
-    } catch {
-      return true;
-    }
-  }, 'Explicit quit must close owned runtime');
+  await verifyShutdown();
   record(
     'Relaunch restores preferences and history; explicit quit exits even with background enabled',
   );

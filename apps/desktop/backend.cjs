@@ -133,8 +133,8 @@ async function probeBackend(value) {
     url,
     service: 'LightMao API',
     protocolVersion: data.protocolVersion || 1,
-    demoAllowed: data.demoAllowed === true,
     durationMs: Date.now() - start,
   };
 }
-module.exports = { BackendSettings, backendURL, namespace, probeBackend };
+const defaultApiUrl = 'https://lightmao.tensorbytes.com';
+module.exports = { defaultApiUrl, BackendSettings, backendURL, namespace, probeBackend };

@@ -248,3 +248,34 @@ test('API shutdown closes an accepted preconnect socket with no HTTP request ins
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('only a direct local test server can provision a fixture session on first launch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lm-api-fixture-'));
+  try {
+    for (const demo of [false, true]) {
+      const api = await createApi({ dataDir: join(root, String(demo)), demo });
+      const refresh = (remoteAddress: string, cookie = '') =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/auth/refresh',
+          headers: { cookie },
+          remoteAddress,
+          payload: {},
+        });
+      try {
+        assert.equal((await refresh('203.0.113.2')).statusCode, 401);
+        assert.equal((await refresh('127.0.0.1', 'lightmao_refresh=invalid')).statusCode, 401);
+        const response = await refresh('127.0.0.1');
+        assert.equal(response.statusCode, demo ? 200 : 401);
+        if (demo) {
+          assert.equal(response.json().user.email, 'demo@lightmao.local');
+          assert.match(String(response.headers['set-cookie']), /HttpOnly/);
+        } else assert.equal(api.store.list('user').length, 0);
+      } finally {
+        await api.app.close();
+      }
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

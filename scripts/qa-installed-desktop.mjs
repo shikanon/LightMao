@@ -72,12 +72,16 @@ const upstream = createServer((req, res) => {
       const input = JSON.parse(prompt);
       const source = input.sourceParts.find((v) => v.role === 'user');
       const items = input.previous?.length
-        ? input.previous
+        ? input.previous.map(({ kind, text, sourceRef }) => ({
+            kind,
+            text,
+            sourceRefs: [sourceRef],
+          }))
         : [
             {
               kind: 'constraint',
               text: '保留安装版历史约束，原文可回读。',
-              sourceIds: [source.messageId],
+              sourceRefs: [source.sourceRef],
             },
           ];
       res.write(chunk({ role: 'assistant', content: JSON.stringify({ items }) }));
@@ -275,12 +279,12 @@ async function attachAfterRestart(oldPid, oldOrigin) {
       browser
         .contexts()
         .flatMap((v) => v.pages())
-        .find((v) => v.url().startsWith('http://127.0.0.1:')),
+        .find((v) => v.url().startsWith('https://desktop.lightmao.invalid/')),
     'Relaunched renderer not ready',
   );
   observe(page);
   const origin = new URL(page.url()).origin;
-  assert.notEqual(origin, oldOrigin, 'A real main restart must create a new renderer origin');
+  assert.equal(origin, 'https://desktop.lightmao.invalid');
   assert(!['4317', '4318', '4319'].includes(new URL(origin).port));
   connections.push({
     pid,
@@ -388,7 +392,7 @@ async function restartForNativeInput(env) {
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.notEqual(currentPid, previousPid);
   const origin = new URL(page.url()).origin;
-  assert.notEqual(origin, previousOrigin);
+  assert.equal(origin, previousOrigin);
   connections.push({
     pid: currentPid,
     previousPid,
@@ -491,7 +495,9 @@ async function prepareNativeState(project, sessionId) {
     sessionId,
   );
   const open = async (name) => {
-    await page.getByRole('button', { name: /^文件/ }).click();
+    const expand = page.getByRole('button', { name: '切换预览面板', exact: true });
+    if (await expand.isVisible()) await expand.click();
+    await page.locator('.preview-tabs').getByRole('button', { name: /^文件/ }).click();
     await page.locator('.file-browser').getByRole('button', { name, exact: true }).click();
     await page.getByRole('tab', { name, exact: true }).waitFor();
   };
@@ -613,7 +619,7 @@ async function verifyNativeState() {
   assert(nativeState, 'Native restore setup is missing');
   assert(!alive(nativeState.before.pid), 'Original installed main is still running');
   assert.notEqual(currentPid, nativeState.before.pid);
-  assert.notEqual(new URL(page.url()).origin, nativeState.before.origin);
+  assert.equal(new URL(page.url()).origin, nativeState.before.origin);
   const editor = page.getByRole('textbox', { name: '发送消息', exact: true });
   await until(
     async () => !(await editor.isDisabled()) && (await editor.inputValue()) === nativeState.draft,
@@ -639,9 +645,10 @@ async function verifyNativeState() {
     'Native restart changed the reader position',
   );
   assert(await page.getByRole('button', { name: '回到最新消息', exact: true }).isVisible());
-  const tabs = page.getByRole('tablist', { name: '打开的产物', exact: true });
+  const tabs = page.getByRole('tablist', { name: '画布与产物', exact: true });
   await tabs.waitFor();
-  assert.equal(await tabs.getByRole('tab').count(), 5);
+  assert.equal(await tabs.getByRole('tab', { name: '画布', exact: true }).count(), 1);
+  assert.equal(await tabs.getByRole('tab').count(), 1 + Object.keys(nativeState.names).length);
   for (const name of Object.values(nativeState.names))
     assert.equal(await tabs.getByRole('tab', { name, exact: true }).count(), 1);
   assert.equal(
@@ -704,7 +711,7 @@ async function verifyNativeState() {
   };
   await shot('installed-native-artifacts-restored.jpg');
   record(
-    'Actual installed-main exit/new PID/new origin restores the draft, caret selection, reading position and five usable artifact tabs without replaying requests',
+    'Actual installed-main exit/new PID/stable origin restores the draft, caret selection, reading position and five usable artifact tabs without replaying requests',
   );
 }
 try {
@@ -746,6 +753,12 @@ try {
     encoding: 'utf8',
   });
   assert(!rendererEnv.includes('MUST_NOT_REACH_RENDERER_'));
+  await page.getByRole('button', { name: '登录', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('后端服务地址', { exact: true }).count(), 0);
+  const initial = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
+  assert.equal(initial.value.url, 'https://lightmao.tensorbytes.com');
+  await shot('installed-default-login.jpg');
+  await page.getByRole('button', { name: '后端连接设置' }).click();
   await page.getByRole('heading', { name: '连接你的工作空间', exact: true }).waitFor();
   assert.match(await page.title(), /LightMao/);
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
@@ -766,7 +779,7 @@ try {
   await shot('installed-first-connection-narrow.jpg');
   await page.setViewportSize(desktopViewport);
   const state = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
-  assert(state.ok && !state.value.configured && state.value.packaged && !state.value.readOnly);
+  assert(state.ok && state.value.configured && state.value.packaged && !state.value.readOnly);
   record(
     'Signed local app starts from a read-only DMG outside the source tree, without system Node/pnpm or inherited server keys',
   );
@@ -793,7 +806,7 @@ try {
   );
   assert(!new URL(page.url()).port.match(/^(4317|4318|4319)$/));
   record(
-    'First connection validates URL, saves atomically and actually relaunches into the authenticated workspace with an owned random-port Agent',
+    'First connection validates URL, saves atomically and actually relaunches into the authenticated workspace with an owned IPC Agent',
   );
   await restartForNativeInput(env);
   await createProject('安装版专属 A');
@@ -808,7 +821,7 @@ try {
     window.__qaNativeShortcuts = [];
     window.lightmaoDesktop.onDesktopShortcut((action) => window.__qaNativeShortcuts.push(action));
   });
-  await page.getByRole('button', { name: '切换预览面板', exact: true }).focus();
+  await page.getByRole('button', { name: '打开命令面板', exact: true }).focus();
   await nativeChord('L');
   await until(
     async () =>
@@ -922,7 +935,7 @@ try {
   await historyTrace.locator('.execution-toggle').click();
   await historyTrace.getByRole('button', { name: '查看历史整理', exact: true }).click();
   const memory = page.getByRole('dialog', { name: '历史整理' });
-  await memory.getByRole('button', { name: '查看用户原文', exact: true }).click();
+  await memory.getByRole('button', { name: '查看用户原文', exact: true }).first().click();
   await until(
     async () =>
       (await memory.locator('.memory-original pre').textContent()) ===
@@ -970,7 +983,13 @@ try {
     'Backend B draft restore did not settle',
   );
   assert.equal(await page.getByRole('textbox', { name: '发送消息', exact: true }).inputValue(), '');
-  assert.equal(await page.getByRole('tablist', { name: '打开的产物', exact: true }).count(), 0);
+  const tabsB = page.getByRole('tablist', { name: '画布与产物', exact: true, includeHidden: true });
+  assert.equal(await tabsB.locator('.artifact-tab-close').count(), 0);
+  for (const name of Object.values(nativeState.names))
+    assert.equal(
+      await page.getByRole('tab', { name, exact: true, includeHidden: true }).count(),
+      0,
+    );
   const createdB = (await json('/local/bootstrap')).data.projects.find(
     (v) => v.name === '安装版专属 B',
   );
