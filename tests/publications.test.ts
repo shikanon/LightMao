@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { nextDesktopRelease } from '../apps/api/desktop-release-feed.ts';
+import { parse } from 'yaml';
 import { createApi } from '../apps/api/server.ts';
 import { newerVersion, validReleaseUrl } from '../packages/shared/publications.ts';
 
@@ -24,34 +24,14 @@ test('desktop notifications require a newer stable release and the matching Ligh
   assert(!validReleaseUrl(url + '/../v0.10.2', version));
 });
 
-test('automatic notices require both official assets, survive withdrawals and never downgrade', () => {
-  const initial = { revision: 0, items: [] };
-  const files = ['win32-x64.zip', 'macos-arm64.dmg'].map((suffix) => {
-    const name = 'LightMao-' + version + '-' + suffix;
-    return {
-      name,
-      state: 'uploaded',
-      size: 32,
-      digest: 'sha256:' + 'a'.repeat(64),
-      browser_download_url: url.replace('tag', 'download') + '/' + name,
-    };
-  });
-  const raw = { tag_name: 'v' + version, draft: false, prerelease: false, assets: files };
-  for (const invalid of [
-    { draft: true },
-    { prerelease: true },
-    { assets: files.slice(1) },
-    { assets: [files[0], { ...files[1], digest: null }] },
-    { assets: [{ ...files[0], browser_download_url: 'https://example.org' }, files[1]] },
-  ])
-    assert.equal(nextDesktopRelease(initial, { ...raw, ...invalid }), undefined);
-  const next = nextDesktopRelease(initial, raw)!;
-  assert.deepEqual(
-    next.items.map((r) => r.target),
-    ['win32-x64', 'darwin-arm64'],
+test('desktop packaging is manual and has no permission to publish releases', async () => {
+  const workflow = parse(
+    await readFile(new URL('../.github/workflows/macos-desktop.yml', import.meta.url), 'utf8'),
   );
-  assert.equal(nextDesktopRelease({ ...next, items: [] }, raw), undefined);
-  assert.equal(nextDesktopRelease({ ...next, lastAutomaticVersion: '1.0.0' }, raw), undefined);
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
+  assert.deepEqual(workflow.permissions, { contents: 'read' });
+  for (const job of Object.values(workflow.jobs) as { permissions?: unknown }[])
+    assert.equal(job.permissions, undefined);
 });
 
 test('developer publishes resources and target-specific releases, members can only read published items', async (t) => {
@@ -83,6 +63,8 @@ test('developer publishes resources and target-specific releases, members can on
   ).token;
   assert((await call('/api/bootstrap', member)).features.publications);
   await call(resources, '', undefined, 401);
+  await call(releases, '', undefined, 401);
+  assert.deepEqual((await call(releases, member)).items, []);
   await call(edit, member, undefined, 403);
   await call(edit, member, {}, 403);
   await call(announce, member, {}, 403);

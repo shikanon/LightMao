@@ -1,4 +1,3 @@
-import { nextDesktopRelease, watchDesktopReleases } from './desktop-release-feed.ts';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -61,7 +60,6 @@ export function registerPublications(
   store: Store,
   actor: (req: object) => { id: string },
   audit: (userId: string, action: string, detail: string) => void,
-  automatic = false,
 ) {
   const catalog = () => store.get<Catalog>('publication', 'resources', 'system')!;
   const releases = () => store.get<Releases>('publication', 'releases', 'system')!;
@@ -117,14 +115,6 @@ export function registerPublications(
       store.db.exec('ROLLBACK');
       throw e;
     }
-  }
-
-  if (automatic) {
-    const stop = watchDesktopReleases((raw) => {
-      const next = nextDesktopRelease(releases(), raw);
-      if (next) commit('releases', next, next.revision, 'system', 'automatic', next.lastAutomaticVersion!);
-    });
-    app.addHook('onClose', async () => stop());
   }
 
   app.get<{ Querystring: { since?: string } }>('/api/official-resources', async (req, reply) => {

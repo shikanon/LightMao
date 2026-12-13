@@ -24,10 +24,7 @@ const runtime = apiRuntime(process.env);
 const release = acquireApiLease(runtime.options.dataDir);
 let service: Awaited<ReturnType<typeof createApi>> | undefined;
 try {
-  service = await createApi({
-    ...runtime.options,
-    automaticDesktopReleases: process.env.LIGHTMAO_AUTO_DESKTOP_RELEASES === '1',
-  });
+  service = await createApi(runtime.options);
   // A dead process's results are unknown; they are never replayed or charged as
   // completed. Only the proven sole owner may recover these durable receipts.
   for (const value of service.store.list<Usage>('usage'))
