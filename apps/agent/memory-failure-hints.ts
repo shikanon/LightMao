@@ -3,6 +3,7 @@ import { memoryContentSha, type MemoryEvidenceSource } from './memory-evidence.t
 import { memoryToolReceipt, type MemoryToolReceipt } from './project-memory-receipts.ts';
 
 export type FailureHint = {
+  alternative?: string;
   id: string;
   title: string;
   text: string;
@@ -115,6 +116,7 @@ export function discardFailureHint(store: Store, owner: string, projectId: strin
 }
 
 type Observation = {
+  alternative?: string;
   id: string;
   target: string;
   tool: string;
@@ -168,7 +170,74 @@ type Recent = {
   sealed: number;
 };
 
-function observations(store: Store, owner: string, projectId: string, query = '', id?: string) {
+// Reuse only a unique, same-run successful read *after* the failure. Never
+// reveal an address not already named by the user, or infer current validity.
+function alternativeRead(
+  store: Store,
+  owner: string,
+  projectId: string,
+  recent: Recent[],
+  failed: Recent,
+  target: string,
+  prompt: string,
+) {
+  const paths = new Set<string>();
+  const suffix = /\.[a-z0-9]{1,10}$/i.exec(target)?.[0];
+  if (!suffix || !targetMatch(prompt, target)) return;
+  const seen = new Set<string>();
+  for (const row of recent) {
+    if (row.tool !== 'read_file') continue;
+    let path;
+    try {
+      path = candidateTarget(row.tool, JSON.parse(row.args))?.target;
+    } catch {
+      continue;
+    }
+    if (!path || seen.has(path)) continue;
+    // Later successful reads reinforce availability. A later failure
+    // invalidates the older candidate, even in another session.
+    if (row.failed) seen.add(path);
+    if (
+      !row.sealed ||
+      row.failed ||
+      row.sessionId !== failed.sessionId ||
+      row.runId !== failed.runId ||
+      Date.parse(row.at) <= Date.parse(failed.at) ||
+      row.bytes > 128_000 ||
+      path === target ||
+      !path.endsWith(suffix) ||
+      !/^[\w./-]{1,160}$/u.test(path) ||
+      !targetMatch(prompt, path)
+    )
+      continue;
+    const receipt = memoryToolReceipt(
+      store,
+      owner,
+      projectId,
+      row.sessionId,
+      new Set([row.runId]),
+      row.id,
+    );
+    if (
+      receipt &&
+      !receipt.failed &&
+      candidateTarget(row.tool, receipt.args)?.target === path &&
+      receipt.detail.name === row.tool
+    )
+      paths.add(path);
+    if (paths.size > 1) return;
+  }
+  return [...paths][0];
+}
+
+function observations(
+  store: Store,
+  owner: string,
+  projectId: string,
+  query = '',
+  id?: string,
+  prompt?: string,
+) {
   const now = Date.now();
   // A code by itself is searchable. An explicitly named file/command must
   // match the target, even when other targets failed with the same code.
@@ -230,6 +299,16 @@ function observations(store: Store, owner: string, projectId: string, query = ''
           row.id,
         );
         if (receipt) hit = observation(owner, projectId, receipt);
+        if (prompt && hit?.tool === 'read_file' && hit.signal === 'ENOENT')
+          hit.alternative = alternativeRead(
+            store,
+            owner,
+            projectId,
+            recent,
+            row,
+            hit.target,
+            prompt,
+          );
       } catch {
         /* Never trust a missing or malformed receipt. */
       }
@@ -305,6 +384,27 @@ export function unreviewedFailures(
   });
 }
 
+/** This switch only changes model delivery, never retention or review. */
+export function modelFailureHints(
+  store: Store,
+  owner: string,
+  projectId: string,
+  query: string,
+  prompt = '',
+  mode = process.env.LIGHTMAO_FAILURE_HINTS,
+) {
+  if (mode === 'off' || !query.trim()) return [];
+  return currentHints(
+    store,
+    owner,
+    projectId,
+    query.trim(),
+    undefined,
+    1,
+    mode === 'alternative' ? prompt : undefined,
+  );
+}
+
 function currentHints(
   store: Store,
   owner: string,
@@ -312,9 +412,10 @@ function currentHints(
   query: string,
   id: string | undefined,
   limit: number,
+  prompt?: string,
 ) {
   const items: FailureHint[] = [];
-  for (const hit of observations(store, owner, projectId, query, id)) {
+  for (const hit of observations(store, owner, projectId, query, id, prompt)) {
     const review = reviewed(store, owner, projectId, hit);
     if (review === 'discarded') continue;
     const detail = review === 'accepted' ? '不同会话的工具结果均出现 ' : '曾出现 ';
@@ -323,13 +424,18 @@ function currentHints(
       tool: hit.tool,
       signal: hit.signal,
       title: '近期失败 · ' + hit.signal,
+      ...(hit.alternative && { alternative: hit.alternative }),
       text:
         hit.tool +
         ' ' +
         detail +
         hit.signal +
         '。' +
-        hintText(hit.signal) +
+        (hit.alternative
+          ? '同次操作随后成功读取 alternative，优先核对其当前内容，不能据此认定来源权威。'
+          : hit.signal === 'ENOENT'
+            ? '若无恢复迹象，优先核对其他已知可用来源，勿重复探测目标路径。'
+            : hintText(hit.signal)) +
         '仅作排查线索，不排除原方案。',
       expiresAt: new Date(hit.expiresAt).toISOString(),
       status: 'hint',

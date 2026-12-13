@@ -6,6 +6,7 @@ export type MemoryCursor = { offset?: number; version?: string; metadata?: boole
 export type MemoryHit = Partial<import('./memory-intent.ts').MemoryMeaning> & {
   expiresAt?: string;
   incompleteConditions?: boolean;
+  dependencyChanged?: boolean;
   id: string;
   revision?: number;
   status?: string;
@@ -43,6 +44,7 @@ const clip = (s: string | undefined, n: number) =>
 function warning(note: MemoryHit) {
   return (
     [
+      note.dependencyChanged && '依赖已变化或暂未核验，仅供查历史，以当前文件为准',
       note.incompleteConditions && '条件冲突或过长，回读来源核对',
       note.use === 'resolve' && '同项取值冲突，需核对',
       note.auditStatus === 'pending' && '工作稿待审，本页为上次批准版',

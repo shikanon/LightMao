@@ -13,7 +13,11 @@ import {
   historySnapshots,
   learnFromMemoryHistory,
 } from '../apps/agent/memory-history-learning.ts';
-import { listFailureHints, searchFailureHints } from '../apps/agent/memory-failure-hints.ts';
+import {
+  listFailureHints,
+  searchFailureHints,
+  modelFailureHints,
+} from '../apps/agent/memory-failure-hints.ts';
 
 const owner = 'main',
   project = 'repo';
@@ -39,6 +43,7 @@ async function setup(t: TestContext) {
     sessionId: string,
     options: {
       tool?: string;
+      run?: string;
       args?: Record<string, unknown>;
       output?: string;
       success?: boolean;
@@ -58,7 +63,7 @@ async function setup(t: TestContext) {
       ...options.session,
     });
     return archive.save(
-      { ownerId: owner, projectId: project, sessionId, runId: 'run-' + id },
+      { ownerId: owner, projectId: project, sessionId, runId: options.run ?? 'run-' + id },
       { id, name: options.tool ?? 'read_file', arguments: options.args ?? { path: target } },
       {
         content: [
@@ -314,4 +319,23 @@ test('incremental review excludes turn and session instructions and assistant ec
   });
   assert.equal(calls, 1);
   assert.equal(result.scanned, 0);
+});
+
+test('model failure modes isolate review and only name a user-supplied unique subsequent working path', async (t) => {
+  const { store, receipt, search } = await setup(t);
+  const alt = 'data/current.csv';
+  const prompt = target + ' 或 ' + alt;
+  const show = (mode: string, current = prompt) =>
+    modelFailureHints(store, owner, project, prompt, current, mode);
+  receipt('first', { run: 'attempt' });
+  receipt('first', { run: 'attempt', args: { path: alt }, success: true });
+  assert.deepEqual(show('off'), []);
+  assert.equal(show('risk')[0].alternative, undefined);
+  assert.equal(show('alternative', target)[0].alternative, undefined);
+  assert.equal(show('alternative')[0].alternative, alt);
+  assert.equal(search()[0].alternative, undefined);
+  receipt('later', { args: { path: alt }, success: true });
+  assert.equal(show('alternative')[0].alternative, alt);
+  receipt('later', { args: { path: alt } });
+  assert.equal(show('alternative').find((h) => h.id === search()[0].id)?.alternative, undefined);
 });

@@ -258,6 +258,31 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
   await writeFile(join(root, 'source.txt'), 'B');
   assert.equal((await query({ id: n.id })).memories.use, 'verify');
   assert.match(await index(), /依赖已变化/);
+  for (const view of [
+    await index(),
+    await query({ query: '现行术语' }),
+    await query({ topic: 'workflows' }),
+  ]) {
+    assert.doesNotMatch(JSON.stringify(view), /蓝色代号/);
+    assert.match(JSON.stringify(view), /依赖已变化/);
+  }
+  assert.doesNotMatch(JSON.stringify(await query({ id: n.id })), /蓝色代号/);
+  const old = (await query({ id: n.id, history: true })).memories;
+  assert.match(old.text, /蓝色代号/);
+  assert.match(old.caution, /依赖已变化/);
   await writeFile(join(root, 'source.txt'), 'A');
   assert.equal((await query({ id: n.id })).memories.use, 'reference');
+});
+
+test('identical previews in one turn are compacted only after rechecking the current revision', async (t) => {
+  const { files, note } = await fixture(t);
+  const n = await note('打包', '打包流程执行完毕后应检查文件。'.repeat(20));
+  const [tool] = files.tools(owner, project, 'branch', undefined, 'turn');
+  const read = async (raw: object) =>
+    JSON.parse(((await tool.execute('call', raw)).content[0] as { text: string }).text);
+  assert.equal((await read({ query: '打包' })).memories.length, 1);
+  assert.equal((await read({ query: '打包' })).unchanged, true);
+  await note('打包完成', '打包完成后再次核对总数。');
+  assert.equal((await read({ query: '打包' })).memories.length, 2);
+  for (let i = 0; i < 2; i++) assert.equal((await read({ id: n.id })).memories.id, n.id);
 });

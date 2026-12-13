@@ -155,6 +155,20 @@ test('Main discovers global, project and team capabilities only in the configure
     assert(hasTool(ordinary.index, connections[1]));
     assert(!hasTool(ordinary.index, connections[2]));
 
+    const scoped = await post<Session>('/local/sessions', { projectId: project.id });
+    for (const value of ['HX74', '恢复默认']) {
+      const changed = await turn(scoped.id, 'none', '本分支：发布通道 = ' + value);
+      assert.equal(requests[changed.index].tools?.length ?? 0, 0);
+    }
+    const normal = await turn(scoped.id, 'none', '请修改发布清单文件。');
+    assert(requests[normal.index].tools?.some(tool => tool.function.name === 'write_file'));
+    calls.push({ name: 'update_plan', args: { steps: [] } }, { name: 'update_plan', args: { steps: [] } });
+    const invalid = await turn(scoped.id, 'none', '核对项目中的文件。');
+    const plans = requests.slice(invalid.index).map(r => !!r.tools?.some(tool => tool.function.name === 'update_plan'));
+    assert.deepEqual(plans, [true,true,false]);
+    const reset = await turn(scoped.id, 'none', '核对另一个文件。');
+    assert(requests[reset.index].tools?.some(tool => tool.function.name === 'update_plan'));
+
     // Names are generated after approval; discover the exact declaration in a real run.
     const selected = await turn(session.id, gameExpertTeam.id);
     assert(capture(selected.index).includes(skills[2].id));

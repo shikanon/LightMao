@@ -445,6 +445,7 @@ export function createProjectTools(
   allowed: string[],
   executor: IsolatedExecutor,
   authorizeModuleInspection?: (signal?: AbortSignal) => Promise<void>,
+  tableChecks = false,
 ): AgentTool[] {
   const execute = async (
     operation: string,
@@ -646,7 +647,8 @@ export function createProjectTools(
       name: 'read_file',
       label: '读取项目文件',
       description:
-        'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.',
+        'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
+        (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Compare expectedRows (all rows), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -654,9 +656,20 @@ export function createProjectTools(
         line: Type.Optional(Type.Integer({ minimum: 1 })),
         jsonPointer: Type.Optional(Type.String({ maxLength: 400 })),
         valueOffset: Type.Optional(Type.Integer({ minimum: 0 })),
+        ...(tableChecks && { check: Type.Optional(Type.Object({
+          equals: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
+          product: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 4 })),
+          groupBy: Type.Optional(Type.String()),
+          expectedRows: Type.Optional(Type.Integer({ minimum: 0 })),
+          expectedTotal: Type.Optional(Type.String()),
+          expectedDigest: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+        }, { additionalProperties: false })) }),
       }),
       execute: async (_, p, signal) => {
         const args = p as Record<string, unknown>;
+        if (args.check !== undefined && (!tableChecks || args.jsonPointer !== undefined))
+          return { ...result({ error: '当前读取不支持表格核算或与 jsonPointer 冲突' }),
+            details: { failed: true, outcome: 'failed' } };
         if (args.valueOffset !== undefined && args.jsonPointer === undefined)
           return { ...result({ error: 'valueOffset只能与jsonPointer一同使用', code: 'PROJECT_JSON_PAGE_INVALID' }),
             details: { failed: true, outcome: 'failed' } };
@@ -669,7 +682,7 @@ export function createProjectTools(
         // only receives an internal page limit.
         return execute(
           'read_file_page',
-          { ...args, limit: defaultReadFilePageChars },
+          { ...args, limit: args.check === undefined ? defaultReadFilePageChars : 2400 },
           signal,
         );
       },
