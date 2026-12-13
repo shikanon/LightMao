@@ -66,10 +66,19 @@ try {
   if (audit.links) throw Error('Windows archives cannot rely on symlinks');
   await auditPackage(app);
   const zip = join(output, 'LightMao-' + version + '-win32-x64.zip');
-  await run('tar.exe', ['-a', '-cf', zip, '-C', output, 'LightMao'], { windowsHide: true });
+  // Use Python's ZIP writer on Windows. The runner's bsdtar crashes on this dependency tree.
+  await run('python', ['-I', '-m', 'zipfile', '-c', zip, 'LightMao'], {
+    cwd: output,
+    windowsHide: true,
+  });
   await run(
-    'tar.exe',
-    ['-tf', zip, 'LightMao/LightMao.exe', 'LightMao/resources/app/dist/agent/index.js'],
+    'python',
+    [
+      '-I',
+      '-c',
+      "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); z.getinfo('LightMao/LightMao.exe'); z.getinfo('LightMao/resources/app/dist/agent/index.js'); sys.exit(z.testzip())",
+      zip,
+    ],
     { windowsHide: true },
   );
   await writeFile('release/latest-desktop.json', JSON.stringify({ version, exe, zip }));
