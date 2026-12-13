@@ -17,6 +17,15 @@ await mkdir('release', { recursive: true });
 const output = await mkdtemp(resolve('release', 'desktop-' + pkg.version + '-'));
 const app = join(output, 'LightMao');
 const source = join(app, 'resources', 'app');
+// The checkout and Windows TEMP may use different drives and therefore different pnpm stores.
+const shell = ['-NoProfile', '-NonInteractive', '-Command'];
+const store = await run(
+  'powershell.exe',
+  [...shell, 'pnpm.cmd store path --silent; exit $LASTEXITCODE'],
+  {
+    windowsHide: true,
+  },
+);
 const work = await mkdtemp(join(tmpdir(), 'lightmao-deps-'));
 try {
   for (const path of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches'])
@@ -24,15 +33,13 @@ try {
   await run(
     'powershell.exe',
     [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'pnpm.cmd install --offline --prod --ignore-scripts --node-linker=hoisted --frozen-lockfile; exit $LASTEXITCODE',
+      ...shell,
+      'pnpm.cmd install --prefer-offline --prod --ignore-scripts --node-linker=hoisted --frozen-lockfile --store-dir $env:LIGHTMAO_BUILD_STORE; exit $LASTEXITCODE',
     ],
     {
       cwd: work,
       windowsHide: true,
-      env: { ...process.env, CI: 'true' },
+      env: { ...process.env, CI: 'true', LIGHTMAO_BUILD_STORE: dirname(store.stdout.trim()) },
     },
   );
   await cp(runtime, app, { recursive: true });
