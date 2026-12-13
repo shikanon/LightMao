@@ -33,7 +33,7 @@ node tools/backend-data.mjs restore --backup /backups/lightmao-snapshot --output
 
 - 默认周套餐（7 天）为 100、1,000、50,000 猫粮，原价分别为 ¥5、¥50、¥2,500；月套餐（30 天）为 1,000、50,000、500,000 猫粮，原价分别为 ¥50、¥2,500、¥25,000。猫粮单价为 ¥0.05（5 分），微信实付金额四舍五入到分，最低 1 分。
 - 账号首笔成功购买默认 5 折。管理后台的「折扣活动」可按北京时间设定开始、结束时间、实付比例及适用套餐。多个优惠取最低价，已下单的价格不因活动启停而变化。待完成的首充订单最多一笔，确认未支付并关单后可换购。
-- 演示账号在登录时一次性获赠 100,000 猫粮。可配置 `LIGHTMAO_BILLING_TEST_ACCOUNT_IDS`（已有测试账号 UUID，逗号分隔），API 启动时为对应账号各发放一次。赠送额度不会按月或每次登录重置。普通账号的自然月免费额度由 `LIGHTMAO_BILLING_FREE_MONTHLY_TOKENS` 设置；无支付时留空为不限量，设为 `0` 则需付费额度。
+- 本地演示账号登录时一次性获赠 1,000,000 猫粮。已有的 100,000 额度在下次演示登录时补足差额，保留已用量。配置 `LIGHTMAO_BILLING_TEST_ACCOUNT_IDS`（已有测试账号 UUID，逗号分隔）后，API 启动时为其他指定测试账号各发放一次 100,000 猫粮。赠送额度不会按月或每次登录重置。普通账号的自然月免费额度由 `LIGHTMAO_BILLING_FREE_MONTHLY_TOKENS` 设置。无支付时留空为不限量，设为 `0` 则需付费额度。
 - `LIGHTMAO_BILLING_PRODUCTS` 留空使用上述六档。自定义环境仍可传单行 JSON，`priceFen` 必须符合统一单价。`plan` 商品指定 `days`，`recharge` 商品不填有效期。历史订单按快照核对。
 
 开通微信支付时，使用直连商户的 Native 支付。将已绑定的 AppID、商户号、商户 API 证书序列号、商户私钥的绝对 PEM 路径和 32 字节 APIv3 密钥填入 `WECHAT_PAY_*`。`WECHAT_PAY_NOTIFY_URL` 使用外网可达的 HTTPS 地址，路径固定为 `/api/payments/wechat/notify`。代理应原样转发请求体和 `Wechatpay-*` 请求头。保持服务端时钟同步。部分填写或凭据格式错误会阻止启动。

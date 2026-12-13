@@ -93,6 +93,7 @@ import type {
 } from '../../packages/shared/goal-supervision.ts';
 import {
   type AgentPlan,
+  type PlanStep,
   type AgentGoal,
   type CapabilityRequest,
   type GoalEvidence,
@@ -4640,7 +4641,7 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'Save an actionable plan. For each step state the task and its acceptance criteria. Use target.path for a known file, and dependsOn for prerequisite step IDs.';
+      'For multi-step planning only. Do not backfill plans for routine checks. Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. Completed requires current verified file evidence. For other work omit action, target, dependsOn and expectedEvidence.';
     planTool.parameters = Type.Object({
       objective: Type.Optional(Type.String({ maxLength: 4000 })),
       contractHash: Type.Optional(Type.String({ maxLength: 64 })),
@@ -4649,10 +4650,24 @@ export function workflowTools(
         text: Type.String(),
         status: Type.Enum(['pending', 'in_progress', 'completed']),
         acceptance: Type.String(),
-        action: Type.Optional(Type.Enum(['read', 'edit', 'create', 'validate'])),
+        action: Type.Optional(Type.Enum(['read', 'edit', 'create'])),
+        expectedEvidence: Type.Optional(Type.Array(Type.Object({
+          kind: Type.Literal('file'),
+          ref: Type.String({ minLength: 1, maxLength: 400 }),
+          sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+        }, { additionalProperties: false }), { minItems: 1, maxItems: 8 })),
         target: Type.Optional(Type.Object({ path: Type.String() }, { additionalProperties: false })),
         dependsOn: Type.Optional(Type.Array(Type.String(), { maxItems: 11, uniqueItems: true })),
-      }, { additionalProperties: false })),
+      }, { additionalProperties: false }), { minItems: 1, maxItems: 12 }),
+    }, { additionalProperties: false });
+    planTool.execute = safely((args) => {
+      // An expected file address is not a proof. Completion still invokes
+      // planWithVerification, which re-reads and binds the current evidence.
+      const steps = args.steps.map((step: PlanStep) =>
+        step.action && step.target?.path && step.expectedEvidence === undefined
+          ? { ...step, expectedEvidence: [{ kind: 'file', ref: step.target.path }] }
+          : step);
+      return service.planWithVerification(owner, session, project, { ...args, steps }, planning, verify);
     });
   }
   if (!goalInScope) tools.shift();

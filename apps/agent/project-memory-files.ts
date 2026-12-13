@@ -1,6 +1,6 @@
 import { memoryConditions, type MemoryConditions } from './memory-conditions.ts';
 import { activeIntents, meaningFor, type IntentContext, type MemoryMeaning } from './memory-intent.ts';
-import { searchFailureHints } from './memory-failure-hints.ts';
+import { modelFailureHints } from './memory-failure-hints.ts';
 import type { StartupStrategy } from './project-memory-policy.ts';
 import { TOOL_CONTEXT_LIMITS } from './tool-context.ts';
 import { memoryPage, memoryVersion, staleMemoryPage, searchMemoryPage, detailMemoryPage, type MemoryCursor, type MemoryRow } from './project-memory-page.ts';
@@ -1073,12 +1073,32 @@ export class ProjectMemoryFiles {
   }
 
   private async checkFileFacts(owner: string, projectId: string) {
+    this.currentFileFacts = await this.verifiedDependencies(owner, projectId, this.regs(owner, projectId));
+  }
+
+  // A direct read of an approved Markdown file must not reintroduce its
+  // withdrawn value during current-state checks. Recheck only this note,
+  // without changing the index projection or writing to a read-only project.
+  async staleDraftNotice(owner: string, projectId: string, path: string) {
+    const { noteId } = this.memoryPathLock(owner, projectId, path);
+    if (!noteId) return;
+    await this.access(owner, projectId, false);
+    const reg = this.requireReg(noteId, owner, projectId);
+    const note = this.projectEffective(reg, true);
+    if (!note || !memoryCodePaths(note.extraFrontmatter?.codePaths).length) return;
+    const verified = await this.verifiedDependencies(owner, projectId, [reg]);
+    if (verified.get(note.id) === note.liveSha) return;
+    return '该工作稿的依赖已变化或无法验证，不能用于本次现行状态核验。仅以当前源文件为准，无须继续搜索旧值。' +
+      JSON.stringify({ codePaths: this.dependencyNotice(note).codePaths });
+  }
+
+  private async verifiedDependencies(owner: string, projectId: string, records: FileRegistry[]) {
     const checked = new Map<string, string>();
     const cache: CodeFingerprintCache = new Map();
     // Additional optional dependency checks share a bounded read budget. An
     // unchecked hypothesis is omitted, an approved history is marked verify.
     let budget = 16;
-    for (const reg of this.regs(owner, projectId)) {
+    for (const reg of records) {
       const fact = reg.approvalOrigin === 'verified-trial';
       if (!fact && !reg.extraFrontmatter?.codePaths && !reg.pendingCorrection) continue;
       const note = reg.status === 'candidate' && reg.provisional?.state === 'active'
@@ -1097,7 +1117,7 @@ export class ProjectMemoryFiles {
           v.sha256 === baseline[i].sha256)) checked.set(note.id, note.liveSha);
     }
     if (cache.size) await this.access(owner, projectId, false);
-    this.currentFileFacts = checked;
+    return checked;
   }
 
   private projectEffective(reg: FileRegistry, checkingDrift = false): FileRegistry | undefined {
@@ -1198,6 +1218,17 @@ export class ProjectMemoryFiles {
     });
   }
 
+  // The title, conditions and tags may themselves contain obsolete values.
+  // Keep an address for deliberate history inspection, never a usable default.
+  private dependencyNotice(note: FileRegistry) {
+    return {
+      id: note.id, revision: note.revision,
+      memoryKind: 'history' as const, scope: 'project' as const, use: 'verify' as const,
+      codePaths: memoryCodePaths(note.extraFrontmatter?.codePaths).slice(0, 2),
+      caution: '依赖已变化或暂未核验。先读当前文件，按现值执行。仅查历史时按 id 回读。',
+    };
+  }
+
   private readMeaning(note: FileRegistry, conflicts: Set<string>): MemoryMeaning & MemoryConditions {
     const meaning = meaningFor(note, undefined, !!this.rankingFeedback(note) ||
       this.observationsFor(note).length > 0 || note.auditStatus === 'pending' || this.unverifiedDependency(note));
@@ -1207,7 +1238,7 @@ export class ProjectMemoryFiles {
   }
 
   private readVersion(note: FileRegistry, conflicts: Set<string>) {
-    return [note.id, note.revision, note.liveSha, note.auditStatus, this.readMeaning(note, conflicts),
+    return [note.id, note.revision, note.liveSha, note.auditStatus, this.unverifiedDependency(note), this.readMeaning(note, conflicts),
       this.observationsFor(note), this.rankingFeedback(note)];
   }
 
@@ -1238,7 +1269,7 @@ export class ProjectMemoryFiles {
     const members = all.filter(note => this.topicOf(note) === topic)
       .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
     // Consolidate only identical complete bodies. Similar rules can differ in scope or exceptions.
-    const groupKey = (n: FileRegistry) => JSON.stringify([n.body, this.readMeaning(n, conflicts),
+    const groupKey = (n: FileRegistry) => JSON.stringify([this.unverifiedDependency(n), n.body, this.readMeaning(n, conflicts),
       n.extraFrontmatter, n.counterTo, n.tags.slice().sort()]);
     const byBody = new Map<string, FileRegistry[]>();
     for (const reg of members) {
@@ -1256,21 +1287,27 @@ export class ProjectMemoryFiles {
     }
     return {
       dataOnly: true as const, grantsPermissions: false as const, version, topic, notes: members.length,
-      entries: [...groups.values()].map(group => ({
-        title: group[0].title, ...this.readMeaning(group[0], conflicts),
-        ...(topic === 'pitfalls' ? {
-          symptoms: [...new Set(group.flatMap(n => n.tags))].slice(0, 5).map(tag => clampChars(tag, 48)),
-          related: members.filter(n => n.body !== group[0].body && group.some(m => m.tags.some(tag => n.tags.includes(tag))))
-            .slice(0, 3).map(({ id, revision }) => ({ id, revision })),
-        } : {}),
-        text: memoryMatchWindow(group[0].body, query, 600).text, truncated: group[0].body.length > 600,
-        sources: group.map(note => ({ id: note.id, revision: note.revision, category: note.category, auditStatus: note.auditStatus,
-          ...(note.source ? { evidence: { kind: note.source.kind, ref: note.source.ref } } : {}),
-          ...(note.counterTo ? { counterTo: clampChars(note.counterTo, 128) } : {}),
-          ...(this.observationsFor(note).length ? { needsReview: true } : {}),
-          ...(this.rankingFeedback(note) ? { caution: '有反例，降低采信' } : {}),
-        })),
-      })),
+      entries: [...groups.values()].map(group => {
+        const stale = this.unverifiedDependency(group[0]);
+        const meaning: MemoryMeaning & MemoryConditions = stale
+          ? this.dependencyNotice(group[0]) : this.readMeaning(group[0], conflicts);
+        return {
+          title: stale ? '历史记录' : group[0].title, ...meaning,
+          ...(!stale && topic === 'pitfalls' ? {
+            symptoms: [...new Set(group.flatMap(n => n.tags))].slice(0, 5).map(tag => clampChars(tag, 48)),
+            related: members.filter(n => n.body !== group[0].body && group.some(m => m.tags.some(tag => n.tags.includes(tag))))
+              .slice(0, 3).map(({ id, revision }) => ({ id, revision })),
+          } : {}),
+          text: stale ? '依赖已变化或暂未核验，按当前文件核对。' : memoryMatchWindow(group[0].body, query, 600).text,
+          truncated: stale || group[0].body.length > 600,
+          sources: group.map(note => ({ id: note.id, revision: note.revision, category: note.category, auditStatus: note.auditStatus,
+            ...(!stale && note.source ? { evidence: { kind: note.source.kind, ref: note.source.ref } } : {}),
+            ...(!stale && note.counterTo ? { counterTo: clampChars(note.counterTo, 128) } : {}),
+            ...(this.observationsFor(note).length ? { needsReview: true } : {}),
+            ...(this.rankingFeedback(note) ? { caution: '有反例，降低采信' } : {}),
+          })),
+        };
+      }),
       nextOffset: start + size < members.length ? start + size : null,
     };
   }
@@ -1289,7 +1326,7 @@ export class ProjectMemoryFiles {
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
     const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active) : [];
-    const hints = searchFailureHints(this.store, owner, projectId, intent);
+    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt);
     const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
       [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
     if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
@@ -1301,6 +1338,14 @@ export class ProjectMemoryFiles {
     let bytes = 0;
     for (const reg of regs) {
       const pin = storedPins.get(reg.id);
+      if (this.unverifiedDependency(reg)) {
+        if ((pin || matches.has(reg.id)) && summaries.length < 3) {
+          strategy?.onDependencyDrift?.();
+          summaries.push(memoryDataLine(this.dependencyNotice(reg)));
+          shown.add(reg.id);
+        }
+        continue;
+      }
       const counterexample = demoted.has(reg.id);
       const conflict = conflicts.has(memoryRuleKey(reg.title));
       const warning = [
@@ -1308,7 +1353,6 @@ export class ProjectMemoryFiles {
         reg.auditStatus === 'pending' && ' · 工作稿待审，此处为上次批准版',
         counterexample && ' · 已有反例，降低采信',
         this.observationsFor(reg).length > 0 && ' · 有待复核观察',
-        this.unverifiedDependency(reg) && ' · 依赖已变化或暂未核验',
       ].filter(Boolean).join('');
       if (!conflict && pin?.sha === reg.liveSha && reg.body.includes(pin.text) && pins.length < PIN_LIMIT) {
         pins.push(memoryDataLine({ id: reg.id, revision: reg.revision, ref: '[memory:' + reg.id + ']',
@@ -1365,10 +1409,10 @@ export class ProjectMemoryFiles {
       ...(hints.length ? ['### 近期失败线索（仅建议核查，不能作为禁令或验收依据）',
         ...hints.map(h => memoryDataLine({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
       ...(titles.length ? [`### 项目目录（${coverage}）`, ...titles] : []),
-      ...(regs.length ? ['用 project_memory({directory:true}) 浏览完整目录，topic 可配合 query 定位各来源原文。'] : []),
+      ...(regs.length && (!strategy?.sessionId || !intent.trim()) ? ['用 project_memory({directory:true}) 浏览完整目录，topic 可配合 query 定位各来源原文。'] : []),
       strategy?.guided
         ? '先核对版本和适用条件。遇到反例、截断或未验证建议时按 id 回读并核对原始证据，执行后用同条件断言检查结果。引用格式为 [memory:<id>]。'
-        : 'intent 是意图，fact 是文件事实，history 是经历，hypothesis 是假设。verify 或 resolve 需先核对。按 id 可回读原文。引用格式为 [memory:<id>]。',
+        : 'apply 约定直接沿用，完整且无冲突时无需重复查询。verify/resolve 核对现行依据。缺项按需查 project_memory，引用 [memory:<id>]。',
     ].join('\n');
   }
 
@@ -3130,8 +3174,8 @@ export class ProjectMemoryFiles {
   // ------------------------------------------------------------------ tools
 
   /** The single read-only recall tool exposed to the model. */
-  private async toolPage(owner: string, projectId: string, context: IntentContext, value: MemoryCursor & {
-    id?: string; query?: string; directory?: boolean; topic?: string;
+  private async toolPage(owner: string, projectId: string, context: IntentContext, includeHistory: boolean, value: MemoryCursor & {
+    id?: string; query?: string; directory?: boolean; topic?: string; history?: boolean;
   }) {
     const offset = value.offset ?? 0;
     await this.sync(owner, projectId);
@@ -3172,10 +3216,18 @@ export class ProjectMemoryFiles {
     ];
     if (id) {
       const found = all.find(n => n.id === id || n.legacyIds?.includes(id));
-      const row: MemoryRow | undefined = found ? { bucket: 'memories', note: { ...this.toView(found, all), ...this.readMeaning(found, conflicts) } } : extra[0];
+      if (found && this.unverifiedDependency(found) && (!includeHistory || value.history !== true)) {
+        if (value.version || offset) return staleMemoryPage();
+        return memoryPage({ memories: this.dependencyNotice(found),
+          message: includeHistory
+            ? '追溯旧版本请传 id 和 history=true。旧值不适用于当前任务。'
+            : '当前核对只采用 codePaths 的现行内容，勿从工作稿恢复旧值。' }, [found.id]);
+      }
+      const row: MemoryRow | undefined = found ? { bucket: 'memories', note: { ...this.toView(found, all), ...this.readMeaning(found, conflicts),
+        ...(this.unverifiedDependency(found) && { dependencyChanged: true }) } } : extra[0];
       if (row) return detailMemoryPage(row, value);
     } else {
-      const hints = searchFailureHints(this.store, owner, projectId, query).map(h =>
+      const hints = modelFailureHints(this.store, owner, projectId, query).map(h =>
         ({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }));
       const key = memoryRuleKey(query);
       const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||
@@ -3190,6 +3242,8 @@ export class ProjectMemoryFiles {
         const order = [...ranked.slice(0, split), ...early, ...ranked.slice(split), ...extra.filter(row => !early.includes(row))];
         const rows = order.slice(offset, offset + PROJECT_MEMORY_RECALL_LIMIT).map((reg): MemoryRow => {
           if ('bucket' in reg) return reg;
+          if (this.unverifiedDependency(reg))
+            return { bucket: 'memories', note: { ...this.dependencyNotice(reg), dependencyChanged: true } };
           return { bucket: 'memories', note: { ...reg, ...this.readMeaning(reg, conflicts), text: reg.body, codePaths: memoryCodePaths(reg.extraFrontmatter?.codePaths), reviewObservations: this.observationsFor(reg),
             rankingFeedback: this.rankingFeedback(reg) } };
         });
@@ -3203,7 +3257,10 @@ export class ProjectMemoryFiles {
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });
   }
 
-  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string): AgentTool[] {
+  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string, includeHistory = false): AgentTool[] {
+    // Only deduplicate adjacent, identical previews in this turn. Re-run
+    // authorization and version checks even on a hit. Never coalesce id reads.
+    let previousPreview: string | undefined;
     const search: AgentTool = {
       name: 'project_memory',
       label: '检索项目记忆',
@@ -3215,13 +3272,24 @@ export class ProjectMemoryFiles {
         query: Type.Optional(Type.String({ maxLength: 200 })),
         id: Type.Optional(Type.String()),
         directory: Type.Optional(Type.Boolean()),
+        ...(includeHistory && { history: Type.Optional(Type.Boolean({ description: '仅按 id 追溯旧版时使用，含续页。' })) }),
         topic: Type.Optional(Type.String({ maxLength: 80 })),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
         version: Type.Optional(Type.String({ maxLength: 64 })),
         metadata: Type.Optional(Type.Boolean()),
       }),
       execute: async (callId, raw) => {
-        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, raw ?? {});
+        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, includeHistory, raw ?? {});
+        const cursor = raw as MemoryCursor & { id?: string };
+        const preview = turnId && !cursor?.id && !cursor?.offset && !cursor?.version && page.text.length > 420
+          ? memoryContentSha(JSON.stringify([raw, page.text])) : undefined;
+        const repeated = preview && previousPreview === preview;
+        previousPreview = repeated ? undefined : preview;
+        if (repeated) return {
+          content: [{ type: 'text' as const, text: JSON.stringify({ dataOnly: true, grantsPermissions: false,
+            unchanged: true, message: '与上次检索结果相同。沿用上次结果，按 id 查详情，需重看可再查。' }) }],
+          details: { dataOnly: true, grantsPermissions: false },
+        };
         if (page.ids.length) onRecall?.(page.ids, page.complete ? 'read' : 'search', page.text, callId);
         return { content: [{ type: 'text' as const, text: page.text }],
           details: { dataOnly: true, grantsPermissions: false } };

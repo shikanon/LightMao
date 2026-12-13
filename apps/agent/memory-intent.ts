@@ -135,6 +135,24 @@ export function parseLocalIntent(text: string) {
   return { title: pair[1].trim(), text: pair[2].trim(), scope } as const;
 }
 
+/** Standalone assignments change conversation state, never the shared workspace.
+ * Do not suppress ordinary requests that include a task alongside a preference. */
+export function sessionSettingOnly(prompt: string) {
+  const item = parseLocalIntent(prompt);
+  return (
+    item?.scope === 'session' &&
+    /[=：:]|(?:恢复默认|使用默认|reset)[。.]?$/iu.test(
+      stripDeclaration(prompt).replace(localPrefix, ''),
+    ) &&
+    !/(?:请|写入|写到|生成|修改|编辑|删除|执行|创建|运行|保存到|更新文件)|\b(?:write|edit|generate|delete|run)\b/iu.test(
+      item.title,
+    ) &&
+    !/[,;；。！？!?]|(?:并且|同时|然后|接着|请|并|再)?(?:写入|写到|生成|修改|编辑|更新|保存|删除|导出到|执行|创建|运行)|\b(?:write|edit|generate|delete|and|then|run)\b/iu.test(
+      item.text,
+    )
+  );
+}
+
 // Only the local part of a fork may set its defaults. Read directly from the
 // authenticated user events so deletion, fork boundaries and resets cannot
 // leave a second copy of a private exception in the project index.

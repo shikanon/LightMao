@@ -141,6 +141,8 @@ const orderKind = 'billing-order';
 const grantKind = 'billing-grant';
 const campaignKind = 'billing-campaign';
 const testGrantId = (owner: string) => `${owner}:test-credit-v1`;
+const testGrantTokens = 100_000;
+const demoGrantTokens = 1_000_000;
 const fail = (statusCode: number, message: string, code?: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
 };
@@ -195,22 +197,32 @@ export class BillingService {
     );
   }
 
-  grantTestCredit(owner: string) {
+  grantTestCredit(owner: string, account: 'test' | 'demo' = 'test') {
     const id = testGrantId(owner);
-    this.store.db.prepare(`INSERT OR IGNORE INTO records(kind,id,owner,data) VALUES(?,?,?,?)`).run(
-      grantKind,
-      id,
-      owner,
-      JSON.stringify({
+    const tokens = account === 'demo' ? demoGrantTokens : testGrantTokens;
+    this.transaction(() => {
+      const grant = this.store.get<Grant>(grantKind, id, owner);
+      if (grant) {
+        // Upgrade a legacy demo grant once, preserving prior consumption.
+        if (account === 'demo' && grant.source === 'test' && grant.tokens === testGrantTokens) {
+          this.store.put<Grant>(grantKind, owner, {
+            ...grant,
+            tokens,
+            remaining: grant.remaining + (tokens - grant.tokens),
+          });
+        }
+        return;
+      }
+      this.store.put<Grant>(grantKind, owner, {
         id,
         source: 'test',
         kind: 'recharge',
         name: '测试赠送猫粮',
-        tokens: 100_000,
-        remaining: 100_000,
+        tokens,
+        remaining: tokens,
         startsAt: new Date(this.clock()).toISOString(),
-      } satisfies Grant),
-    );
+      });
+    });
   }
 
   private transaction<T>(work: () => T): T {

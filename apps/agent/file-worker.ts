@@ -28,6 +28,7 @@ import { installWebAudioRuntime } from './game-web-audio-runtime.ts';
 import { installFrontendEngine } from './frontend-engine-runtime.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 import type { PackagedModuleSurface } from './frontend-module-surface.ts';
+import { checkTable } from './table-check.ts';
 import { jsonSourcePage } from './json-source-selection.ts';
 import { missingDirectoryObservation, PROJECT_DIRECTORY_MISSING } from './missing-directory-observation.ts';
 import { startWorkerFileMutationObservation, workerFileMutationEffect, workerDirectoryMutationEffect } from './source-mutation.ts';
@@ -54,6 +55,7 @@ async function main() {
         offset?: number;
         limit?: number;
         line?: number;
+        check?: unknown;
         jsonPointer?: string;
         valueOffset?: number;
         oldText?: string;
@@ -155,6 +157,7 @@ async function main() {
         nextOffset: end < text.length ? end : null,
         sha256: createHash('sha256').update(text).digest('hex'),
         text: text.slice(offset, end),
+        ...(args.check !== undefined && { check: checkTable(args.path!, text, args.check) }),
       };
     } else if (operation === 'write_file')
       value = await writeProjectFile(

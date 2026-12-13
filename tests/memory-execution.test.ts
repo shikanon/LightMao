@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Value } from 'typebox/value';
+import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { Store } from '../packages/shared/store.ts';
+import { sessionSettingOnly } from '../apps/agent/memory-intent.ts';
+import {
+  calibratePlanDependencies,
+  currentPlanDependencyProblems,
+} from '../apps/agent/plan-dependency-calibration.ts';
+import { planStepDefinitionHash } from '../apps/agent/structured-plan.ts';
+import type { AgentPlan, PlanStep } from '../packages/shared/types.ts';
+import { checkTable } from '../apps/agent/table-check.ts';
+import { WorkflowService, workflowTools } from '../apps/agent/workflows.ts';
+import { createProjectTools } from '../apps/agent/sandbox.ts';
+import { IsolatedExecutor } from '../apps/agent/isolation.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
+import { memoryTempDir } from './project-memory-fixture.ts';
+
+test('only standalone branch and session assignments have a tool-free turn', () => {
+  for (const prompt of [
+    '本分支：发布通道 = HX74',
+    '本分支：发布通道 = 恢复默认',
+    '本分支：更新时间 = 恢复默认',
+    '本分支：保存格式 = CSV',
+    'this session: channel = reset',
+  ])
+    assert.ok(sessionSettingOnly(prompt), prompt);
+  for (const prompt of [
+    '本次：按周汇总 = CSV',
+    '本分支：发布通道 = HX74，并生成周报',
+    '本分支：发布通道 = HX74 并写入 report.json',
+    '例如本分支：发布通道 = HX74',
+    '请记住：发布通道 = HX74',
+  ])
+    assert.ok(!sessionSettingOnly(prompt), prompt);
+});
+
+test('general structured file contracts agree with the verifier and cannot supply a completion receipt', async (t) => {
+  const dir = await mkdtemp(join(memoryTempDir(), 'plan-general-'));
+  const db = new Store(join(dir, 'store.sqlite'));
+  t.after(async () => {
+    db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const service = new WorkflowService(db);
+  let called = 0;
+  const [tool] = workflowTools(
+    service,
+    'owner',
+    'session',
+    'project',
+    false,
+    [],
+    async (evidence) => {
+      called++;
+      assert.deepEqual(evidence, [{ kind: 'file', ref: 'report.csv' }]);
+      throw Error('file missing');
+    },
+    { gameTeamActive: false },
+  );
+  const step = {
+    id: 'audit',
+    text: 'check report',
+    acceptance: 'present',
+    action: 'read',
+    target: { path: 'report.csv' },
+    status: 'pending',
+  };
+  const plan = (change: object = {}) => ({
+    objective: 'audit data',
+    steps: [{ ...step, ...change }],
+  });
+  const expectedEvidence = [{ kind: 'file', ref: 'report.csv' }];
+  assert.ok(Value.Check(tool.parameters, plan({ expectedEvidence })));
+  assert.ok(!Value.Check(tool.parameters, plan({ completion: { evidence: expectedEvidence } })));
+  assert.ok(!Value.Check(tool.parameters, plan({ action: 'validate' })));
+  await tool.execute('plan', plan());
+  assert.deepEqual(
+    service.view('owner', 'session').plan?.steps[0].expectedEvidence,
+    expectedEvidence,
+  );
+  const failed = await tool.execute('verify', plan({ status: 'completed' }));
+  assert.equal(failed.details.failed, true);
+  assert.match(JSON.stringify(failed.content), /file missing/);
+  assert.equal(called, 1);
+  assert.equal(
+    (await tool.execute('mismatch', plan({ expectedEvidence: [{ kind: 'file', ref: 'x.csv' }] })))
+      .details.failed,
+    true,
+  );
+  assert.equal(service.view('owner', 'session').plan?.steps[0].status, 'pending');
+});
+
+test('batch checks use exact decimal arithmetic and compare all ordered records across CSV and JSON', () => {
+  const csv =
+    'id,group,qty,price,status\r\n9007199254740993,"A,1",2,0.10,paid\r\n2,B,1,0.2,void\r\n3,B,1,-0.03,paid\r\n';
+  const check = {
+    equals: ['status=paid'],
+    product: ['qty', 'price'],
+    groupBy: 'group',
+    expectedRows: 3,
+    expectedTotal: '0.17',
+  };
+  const a = checkTable('report.csv', csv, check);
+  assert.deepEqual(a.groups, { 'A,1': '0.2', B: '-0.03' });
+  assert.equal(a.matched, 2);
+  assert.deepEqual(checkTable('a.csv', csv, { ...check, expectedMatched: 2 }), a);
+  assert.throws(() => checkTable('a.csv', csv, { ...check, expectedMatched: 3 }), /筛选数量/);
+  const nested = '{"total":12,"parts":{"left":9,"right":3}}';
+  assert.equal(checkTable('summary.json', nested, { product: ['total'] }).total, '12');
+  assert.throws(() => checkTable('summary.json', nested, { product: ['parts'] }), /标量/);
+  const json =
+    '[{"id":9007199254740993,"group":"A,1","qty":2,"price":0.10,"status":"paid"},{"id":2,"group":"B","qty":1,"price":0.2,"status":"void"},{"id":3,"group":"B","qty":1,"price":-0.03,"status":"paid"}]';
+  assert.deepEqual(checkTable('copy.json', json, { ...check, expectedDigest: a.digest }), a);
+  assert.throws(
+    () => checkTable('bad.json', json.replace('0993', '0992'), { expectedDigest: a.digest }),
+    /摘要/,
+  );
+  assert.throws(() => checkTable('bad.csv', csv, { ...check, expectedTotal: '0.18' }), /汇总/);
+  assert.throws(() => checkTable('bad.csv', csv, { ...check, product: ['unknown'] }), /缺少/);
+  assert.throws(() => checkTable('bad.csv', 'a,a\n1,2', {}), /重复/);
+  assert.throws(() => checkTable('bad.json', '[{"a":1,"a":2}]', {}), /重复/);
+  assert.throws(() => checkTable('bad.csv', 'a,b\n1', {}), /列数/);
+  assert.throws(() => checkTable('bad.csv', 'a,b\n"hello",1\n"x', {}), /闭合/);
+  assert.throws(() => checkTable('bad.csv', 'a\n1e9', { product: ['a'] }), /十进制/);
+  assert.equal(checkTable('x.csv', 'a\n"x""y\nz"', { equals: ['a=x"y\nz'] }).matched, 1);
+});
+
+test('read_file checks the complete authorized file on the same worker read, never only the visible page', async (t) => {
+  const dir = await mkdtemp(join(memoryTempDir(), 'table-check-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await useProjectFiles(t, dir);
+  const root = join(dir, 'project');
+  await mkdir(root);
+  await writeFile(join(root, 'rows.csv'), 'value\n' + '2\n'.repeat(3000));
+  const executor = new IsolatedExecutor(dir);
+  const args = { path: 'rows.csv', check: { product: ['value'] } };
+  const [tool] = createProjectTools(root, ['read_file'], executor, undefined, true);
+  assert.ok(Value.Check(tool.parameters, args));
+  const r = await tool.execute('read', args);
+  const data = JSON.parse((r.content[0] as { text: string }).text.split('\n')[0]);
+  assert.equal(data.check.total, '6000');
+  assert.ok(data.nextOffset);
+  assert.equal(
+    (await tool.execute('bad', { ...args, check: { expectedRows: 2 } })).details.failed,
+    true,
+  );
+  assert.equal(
+    (await tool.execute('escape', { ...args, path: '../rows.csv' })).details.failed,
+    true,
+  );
+  assert.equal((await tool.execute('pointer', { ...args, jsonPointer: '' })).details.failed, true);
+  assert.equal(createProjectTools(root, [], executor, undefined, true).length, 0);
+});
+
+test('standalone file plan dependencies require current scope and a fresh matching hash for every ancestor', async () => {
+  const dep: PlanStep = {
+    id: 'read',
+    text: 'review',
+    status: 'completed',
+    acceptance: 'source',
+    action: 'read',
+    target: { path: 'a.csv' },
+    expectedEvidence: [{ kind: 'file', ref: 'a.csv' }],
+  };
+  const evidence = {
+    kind: 'file' as const,
+    ref: 'a.csv',
+    sha256: 'a'.repeat(64),
+    summary: 'source',
+  };
+  dep.completion = {
+    definitionHash: planStepDefinitionHash(dep),
+    at: '2026-12-01',
+    evidence: [evidence],
+  };
+  const next: PlanStep = {
+    id: 'write',
+    text: 'export',
+    status: 'in_progress',
+    acceptance: 'present',
+    action: 'create',
+    target: { path: 'b.json' },
+    expectedEvidence: [{ kind: 'file', ref: 'b.json' }],
+    dependsOn: ['read'],
+  };
+  const plan: AgentPlan = {
+    id: 's',
+    sessionId: 's',
+    projectId: 'p',
+    objective: 'convert',
+    revision: 1,
+    steps: [dep, next],
+    updatedAt: '2026-12-01',
+  };
+  const standalone = { sessionId: 's', projectId: 'p' };
+  const current = () => ({ plan, standalone });
+  const opts = { runId: 'run', current, verify: async () => [evidence] };
+  const seen = await calibratePlanDependencies(opts);
+  assert.ok(seen.allowed);
+  assert.deepEqual(seen.originals, [{ kind: 'file', ref: 'a.csv' }]);
+  assert.equal(
+    (
+      await calibratePlanDependencies({
+        ...opts,
+        verify: async () => [{ ...evidence, sha256: 'b'.repeat(64) }],
+      })
+    ).allowed,
+    false,
+  );
+  assert.equal(
+    (await calibratePlanDependencies({ ...opts, current: () => ({ plan }) })).allowed,
+    false,
+  );
+  standalone.projectId = 'other';
+  assert.ok(currentPlanDependencyProblems(seen, current(), 'run').length);
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
+  standalone.projectId = 'p';
+  plan.goalId = 'goal';
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
+  delete plan.goalId;
+  dep.completion.goalId = 'goal';
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
+});

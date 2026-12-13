@@ -16,6 +16,7 @@ import {
   readProjectIntents,
   saveProjectIntents,
 } from '../apps/agent/memory-intent.ts';
+import { checkCurrentSources, requestsMemoryHistory } from '../apps/agent/project-memory-policy.ts';
 import { memoryConditions } from '../apps/agent/memory-conditions.ts';
 import { saveMemoryPreferences, userMemoryContext } from '../apps/agent/memory-preferences.ts';
 
@@ -258,6 +259,70 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
   await writeFile(join(root, 'source.txt'), 'B');
   assert.equal((await query({ id: n.id })).memories.use, 'verify');
   assert.match(await index(), /依赖已变化/);
+  for (const view of [
+    await index(),
+    await query({ query: '现行术语' }),
+    await query({ topic: 'workflows' }),
+  ]) {
+    assert.doesNotMatch(JSON.stringify(view), /蓝色代号/);
+    assert.match(JSON.stringify(view), /依赖已变化/);
+  }
+  assert.doesNotMatch(JSON.stringify(await query({ id: n.id })), /蓝色代号/);
+  assert.doesNotMatch(JSON.stringify(await query({ id: n.id, history: true })), /蓝色代号/);
+  assert.equal(requestsMemoryHistory('请核对当前文件并交付'), false);
+  const [tool] = files.tools(
+    owner,
+    project,
+    'main',
+    undefined,
+    'turn',
+    requestsMemoryHistory('复查回滚前的历史记录'),
+  );
+  const page = await tool.execute('history', { id: n.id, history: true });
+  const old = JSON.parse((page.content[0] as { text: string }).text).memories;
+  assert.match(old.text, /蓝色代号/);
+  assert.match(old.caution, /依赖已变化/);
   await writeFile(join(root, 'source.txt'), 'A');
   assert.equal((await query({ id: n.id })).memories.use, 'reference');
+});
+
+test('current checks revalidate Markdown dependencies without hiding source files or draft work', async (t) => {
+  const { root, files } = await fixture(t);
+  const path = 'memory/decisions/export.md';
+  await mkdir(join(root, 'memory', 'decisions'), { recursive: true });
+  await writeFile(join(root, 'source.txt'), 'A');
+  await writeFile(
+    join(root, path),
+    '---\ntitle: "导出规范"\ncategory: decisions\ncodePaths: ["source.txt"]\n---\n\n导出使用蓝色代号。\n',
+  );
+  const [draft] = await files.list(owner, project, '导出规范');
+  await files.review(owner, project, draft.id, draft.revision, 'approved', '人工核对');
+  const read = (file = path) => files.staleDraftNotice(owner, project, file);
+  assert.equal(await read(), undefined);
+  await writeFile(join(root, 'source.txt'), 'B');
+  const notice = await read('./memory/decisions/../decisions/export.md');
+  assert.match(notice ?? '', /source\.txt/);
+  assert.doesNotMatch(notice ?? '', /蓝色代号|导出规范/);
+  assert.equal(await read('source.txt'), undefined);
+  assert.equal(await read('memory/decisions/other.md'), undefined);
+  await writeFile(join(root, 'source.txt'), 'A');
+  assert.equal(await read(), undefined);
+  assert.equal(checkCurrentSources('核对现行规范并交付'), true);
+  assert.equal(checkCurrentSources('check the current configuration'), true);
+  assert.equal(checkCurrentSources('按当前配置修订 memory/decisions/export.md'), false);
+  assert.equal(checkCurrentSources('对比历史与当前规范'), false);
+  assert.equal(checkCurrentSources('整理项目文件'), false);
+});
+
+test('identical previews in one turn are compacted only after rechecking the current revision', async (t) => {
+  const { files, note } = await fixture(t);
+  const n = await note('打包', '打包流程执行完毕后应检查文件。'.repeat(20));
+  const [tool] = files.tools(owner, project, 'branch', undefined, 'turn');
+  const read = async (raw: object) =>
+    JSON.parse(((await tool.execute('call', raw)).content[0] as { text: string }).text);
+  assert.equal((await read({ query: '打包' })).memories.length, 1);
+  assert.equal((await read({ query: '打包' })).unchanged, true);
+  await note('打包完成', '打包完成后再次核对总数。');
+  assert.equal((await read({ query: '打包' })).memories.length, 2);
+  for (let i = 0; i < 2; i++) assert.equal((await read({ id: n.id })).memories.id, n.id);
 });

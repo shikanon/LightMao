@@ -1003,7 +1003,7 @@ export async function createApi(options: ApiOptions) {
         'admin',
       );
     if (user.status !== 'active') fail(403, '账号已停用');
-    billing.grantTestCredit(user.id);
+    billing.grantTestCredit(user.id, 'demo');
     await seed(user);
     return loginResponse(user, req, reply);
   };

@@ -11,6 +11,7 @@ const schema = z
 
 export type StartupStrategy = import('./memory-intent.ts').IntentContext & {
   guided?: boolean;
+  onDependencyDrift?: () => void;
   compare?: { intent: string; record: (a: Reference[], b: Reference[]) => void };
 };
 type Reference = { id: string; revision: number };
@@ -31,4 +32,21 @@ export function memoryStrategy(
   } catch {
     return 'goal';
   }
+}
+
+/** Select a historical view from the task itself. The model cannot turn a
+ * present-state check into a historical query just by adding a tool flag. */
+export function requestsMemoryHistory(intent: string) {
+  return /历史|追溯|回顾|回溯|旧版|原先|过去|以前|之前|上次|曾经|当时|变更记录|沿革|对比版本|回滚前|history\s*[:=]\s*true|\b(?:history|historical|previous|formerly|prior|earlier|before rollback|old version)\b/iu.test(
+    intent,
+  );
+}
+
+// Protect present-state checks without interfering with tasks on the notes themselves.
+export function checkCurrentSources(intent: string) {
+  return (
+    /当前|现行|最新|目前|生效中|\b(?:current|currently|latest|in effect)\b/iu.test(intent) &&
+    !requestsMemoryHistory(intent) &&
+    !/记忆|笔记|工作稿|原稿|原文|\.md\b|\b(?:memory|memories|notes?|markdown|drafts?)\b/iu.test(intent)
+  );
 }

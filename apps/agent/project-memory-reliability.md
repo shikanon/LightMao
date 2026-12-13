@@ -1,5 +1,7 @@
 # 项目记忆与运行可靠性
 
+后续版本更新见[真实模型对照、复测和消融](../../evals/agent/reports/2026-12-14-memory-model.md)。本文保留 PR #15 的验证基线和当时的行为说明。
+
 基线为合入 #14 后的 `f56fd0e`。本次沿用已有的项目笔记、暂定经验、试用、显式纠正和历史复盘，修复授权、可信版本、模型投递及进展判定。原始测试项目、SQLite 库、对话和模型响应只保存在本机验证目录中。
 
 [Anthropic 的 The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory) 提供了分层设计和消融实验的思路。这里将原始回执、项目笔记、按需专题与启动摘要分开。压缩历史解决长会话的上下文预算，跨会话经验另行检验。模型提示和专题保留独立开关或调用入口，便于测量边际收益。

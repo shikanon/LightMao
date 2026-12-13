@@ -47,6 +47,7 @@ import {
   type ExpertTeamChoice,
 } from '../../packages/shared/expert-teams.ts';
 import { expertTeamChoiceSchema, expertTeamIdSchema } from '../../packages/shared/capability-scope-schema.ts';
+import { sessionSettingOnly } from './memory-intent.ts';
 import { gameTeamPrompt } from './game-team-prompt.ts';
 import { deviceActivity } from './account-activity.ts';
 import {
@@ -335,7 +336,7 @@ import {
 } from './generation-prompt-review-inbox.ts';
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
 import { capabilityLoader } from './capability-loader.ts';
-import { memoryStrategy } from './project-memory-policy.ts';
+import { checkCurrentSources, memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
 import { MemoryDelivery } from './project-memory-delivery.ts';
 import { capabilityIntent, projectMemoryIntent } from './capability-context.ts';
 import { gameReferenceRequired, initialGoalReviewInterval } from './game-reference-policy.ts';
@@ -3932,6 +3933,10 @@ export async function createLocalAgent(options: AgentOptions) {
             (selectedReferences[0].hasAudio || selectedReferences[0].audios.length)
             ? selectedReferences[0]
             : undefined;
+          const tableChecks = !gameTeamActive && /(?:\.csv\b|汇总|统计|合计|总金额|总字数|核算|批量|表格|转(?:换|为|成)|\b(?:csv|aggregate|sum|batch|convert|subtotal|total)\b)/iu.test(input.prompt);
+          const settingOnly = !goal && workMode !== 'plan' && sessionSettingOnly(input.prompt);
+          const memoryTask = capabilityIntent({ prompt: input.prompt, goal });
+          const verifyCurrentSources = checkCurrentSources(memoryTask);
           const agentPolicy =
             (gameTeamActive ? gameTeamPrompt({
               references: selectedReferences, allowed, assetOnly: assetOnlyTask,
@@ -3943,6 +3948,9 @@ export async function createLocalAgent(options: AgentOptions) {
             (goal
               ? `当前持久目标：${JSON.stringify({ objective: goal.objective, evidencePolicy: goal.evidencePolicy, ...(gameTeamActive ? { visualMinScore: goal.visualMinScore ?? 70 } : {}), round: goal.rounds + 1 })}。持续执行，不设累计步数、轮次、token或分钟上限；每轮保留原目标与约束并核对证据。有新调查信息或可执行探索就继续；真实计划失效/无效循环时纠偏。只有真实验收通过才提交complete_goal，积分耗尽、用户停止或真实权限/未知结果需处理时保存状态。`
               : '') +
+            (tableChecks && allowed.includes('read_file')
+              ? '对 CSV 或 JSON 行数组汇总、转换时，用 read_file 的 check 按实际列名核算，使用返回的 total/groups，勿心算。批量转换后可对比行数与 digest。' : '') +
+            (settingOnly ? '本轮只有会话约定变更，宿主已按会话记录。只简短确认，不改写任何文件或历史交付物。' : '') +
             (projectChanged
               ? '项目目录或权限已更新；历史文件内容只代表过去状态，修改前必须重新读取当前项目文件，不能直接复用旧归档。'
               : '') +
@@ -4245,7 +4253,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 plugin.installed && plugin.enabled && plugin.tools.includes('inspect_module_links')))
                 fail(403, '模块检查所需项目读取插件已停用');
               await projects.requireAccess(project.id, userId, false, project.root);
-            }),
+            }, tableChecks),
             ...createConversationAttachmentTools({
               service: attachmentService,
               ownerId: userId,
@@ -4649,7 +4657,8 @@ export async function createLocalAgent(options: AgentOptions) {
             toolArchive.archiveSearcher(scope, contextRunIds),
             ...(workMode!=='plan' && project.access==='write' ? [history.disputeTool()] : []),
             ...mainMemory.tools(userId, project.id, s.id,
-              (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId), userMessageId),
+              (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId), userMessageId,
+              requestsMemoryHistory(memoryTask)),
             ...(workMode !== 'plan' && project.access === 'write'
               ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds,
                 request => memoryTrials.manage(userId, project.id, s.id, run.id, request))]
@@ -4734,8 +4743,12 @@ export async function createLocalAgent(options: AgentOptions) {
               },
             },
           );
+          let planFailures = 0;
           function selectTools() {
-            return loader.select();
+            if (settingOnly) return [];
+            const availableTools = loader.select();
+            return !goal && !gameTeamActive && workMode !== 'plan' && planFailures >= 2
+              ? availableTools.filter(tool => tool.name !== 'update_plan') : availableTools;
           }
           let subagentIntakeResult: SubagentIntakeResult | undefined;
           let dispositionWork: SelectedSubagentDispositionWork | undefined;
@@ -4767,6 +4780,9 @@ export async function createLocalAgent(options: AgentOptions) {
           let requestPreparation: MainPreparationRecord[] = [];
           let dependencyCalibration: PlanDependencyCalibration | undefined;
           const dependencyState = () => ({ goal: workflows.goal(userId, s.id),
+            ...(!gameTeamActive && !goal && workMode === 'act' && {
+              standalone: { sessionId: s.id, projectId: project.id },
+            }),
             plan: store.get<AgentPlan>('agent-plan', s.id, userId) });
           const observeDependencies = async (stage: 'preparation' | 'execution', callId?: string,
             action?: PlanDependencyAction) => {
@@ -6691,6 +6707,12 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
                 return { block: true, reason: error instanceof Error ? error.message : '原请求约束已变化' };
               }
+              if (settingOnly) return { block: true, reason: '本轮仅调整会话约定，不执行工具。' };
+              if (verifyCurrentSources && toolCall.name === 'read_file' && args && typeof args === 'object' &&
+                  'path' in args && typeof args.path === 'string') {
+                const reason = await mainMemory.staleDraftNotice(userId, project.id, args.path);
+                if (reason) return { block: true, reason };
+              }
               const checkedArgs = toolCall.name === 'update_plan' ||
                 (toolCall.name === 'read_file' && activeExecutionFocus?.read) ||
                 (toolCall.name === 'edit_file' && activeExecutionFocus?.editBinding) ||
@@ -7707,6 +7729,9 @@ export async function createLocalAgent(options: AgentOptions) {
               });
             }
             if (event.type === 'tool_execution_end') {
+              if (event.toolName === 'update_plan') {
+                planFailures = event.isError || event.result.details?.failed ? planFailures + 1 : 0;
+              }
               const currentRequestGoal = goal && workflows.goal(userId, s.id);
               const staleRequest = !!goal && !!requestGoalHash &&
                 currentRequestGoal?.id === goal.id && currentRequestGoal.contractHash !== requestGoalHash;
@@ -8586,9 +8611,11 @@ export async function createLocalAgent(options: AgentOptions) {
           const intent = projectMemoryIntent({ prompt: input.prompt, goal, plan: workflows.view(userId, s.id).plan });
           const strategy = memoryStrategy(project.id, requestModelConfig.modelId);
           const startupIntent = strategy === 'current' || strategy === 'shadow' ? input.prompt : intent;
+          let hasDependencyDrift = false;
           const projectMemoryIndex = await mainMemory.index(userId, project.id, startupIntent, ids => { shown = ids; }, {
             sessionId: s.id, turnId: userMessageId, prompt: input.prompt,
             guided: strategy === 'guided',
+            onDependencyDrift: () => { hasDependencyDrift = true; },
             compare: strategy === 'shadow' && intent !== input.prompt ? {
               intent, record: (current, alternative) => {
                 try { store.put('project-memory-shadow', userId, { id: run.id, projectId: project.id, current, alternative }); }
@@ -8606,7 +8633,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 role: 'system',
                 content: '',
                 sections: {
-                  agentPolicy,
+                  agentPolicy: agentPolicy + (hasDependencyDrift
+                    ? '当前任务有依赖变化。现行配置和用户当前要求优先。旧项目笔记、memory/ 工作稿、先前样例和已有审批均只说明过去。核对当前依赖文件并据此计算。满足要求时不要重写已有文件。'
+                    : ''),
                   selectedContext: (gameTeamActive ? gameEngineContext(project.engine) + '\n' : '') + context + projectReferences,
                   toolContextPolicy: archiveInstruction,
                   collaborationPolicy: gameTeamActive ? collaborationInstructions({
