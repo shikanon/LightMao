@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, post } from '../api';
 import { MediaPlayer, useMediaUrl } from './ArtifactViewer';
 import type { ReferenceMedia, PerceptionJob } from '../../../../packages/shared/perception';
-import type { PlaytestJob } from '../../../../packages/shared/types';
 const status: Record<string, string> = {
   preparing: '本机解码中',
   ready: '可用',
@@ -341,21 +340,13 @@ export function ReferencePanel({
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
-                      const playtests = await api<PlaytestJob[]>(
-                          `/local/projects/${projectId}/playtests`,
-                        ),
-                        latest = playtests
-                          .filter(
-                            (p) =>
-                              p.status !== 'running' &&
-                              p.sessionId === sessionId &&
-                              p.screenshotSha256,
-                          )
-                          .at(-1);
-                      if (!latest) throw Error('请先在本会话实际试玩作品，取得截图后再评分');
+                      const { playtestId } = await api<{ playtestId?: string }>(
+                        `/local/sessions/${sessionId}/assessment-source`,
+                      );
+                      if (!playtestId) throw Error('请先在本会话实际试玩作品，取得截图后再评分');
                       const job = await post<PerceptionJob>(
                         `/local/projects/${projectId}/visual-assessments`,
-                        { sessionId, referenceId: selectedRef.id, playtestId: latest.id },
+                        { sessionId, referenceId: selectedRef.id, playtestId },
                       );
                       setJobs((old) => ({ ...old, [job.id]: job }));
                     })

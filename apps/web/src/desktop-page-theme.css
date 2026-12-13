@@ -3,7 +3,6 @@
     :is(
       .tool-center,
       .page-scroll,
-      .game-studio,
       .loading-screen,
       .login-page,
       .backend-setup,
@@ -66,8 +65,6 @@
         .skill-content p,
         .skill-content small,
         .setting-row p,
-        .studio-toolbar label,
-        .studio-empty,
         .session-history-meta,
         .session-history-preview,
         .project-card p,
@@ -171,7 +168,6 @@
         .avatar,
         .empty-icon,
         .project-card-icon,
-        .engine-job-icon,
         .account-rank,
         .mode-label,
         .tabs > button > span,
@@ -190,7 +186,6 @@
         .skills-list,
         .schedule-row,
         .schedule-templates button,
-        .studio-empty,
         .table-wrap,
         .session-history-row,
         .project-card,
@@ -201,12 +196,8 @@
         .admin-records,
         .admin-audit-list article,
         .admin-detail > div,
-        .engine-connection,
-        .engine-run-form,
-        .engine-job-list article,
         .media-job-card,
         .asset-slot-panel,
-        .studio-game-card,
         .skill-resource-preview,
         .backend-setup > section,
         .login-form
@@ -220,8 +211,7 @@
         .catalog-plugin,
         .session-history-row,
         .library-folders > div,
-        .schedule-templates button,
-        .studio-game-card
+        .schedule-templates button
       ):hover {
       border-color: var(--accent);
     }
@@ -237,14 +227,11 @@
         .project-selected-directory,
         .mcp-permissions span,
         .backend-probe,
-        .engine-plugin-note,
-        .engine-input-summary,
         .code-editor,
         .skill-instructions pre,
         .skill-resource-preview pre,
         .asset-code,
-        .project-code-preview,
-        .engine-log
+        .project-code-preview
       ) {
       background-color: var(--page-subtle);
       border-color: var(--page-border);
@@ -257,9 +244,6 @@
         .project-path code,
         .admin-request-id,
         .library-location > button,
-        .engine-connection-heading p,
-        .engine-job-list p,
-        .engine-job-list small,
         .account-card p
       ) {
       color: var(--muted);
@@ -273,23 +257,22 @@
     &
       :is(
         .setting-note svg,
-        .schedule-templates button > svg,
-        .engine-grant > svg
+        .schedule-templates button > svg
       ) {
       color: var(--accent);
     }
 
-    & :is(.table-wrap, .admin-records, .engine-phase-table) :is(th, td) {
+    & :is(.table-wrap, .admin-records) :is(th, td) {
       border-color: var(--line);
       color: var(--text);
     }
 
-    & :is(.table-wrap, .admin-records, .engine-phase-table) th {
+    & :is(.table-wrap, .admin-records) th {
       background-color: var(--page-subtle);
       color: var(--muted);
     }
 
-    & :is(.table-wrap, .admin-records, .engine-phase-table) :is(tr:hover td, tr:focus-within td) {
+    & :is(.table-wrap, .admin-records) :is(tr:hover td, tr:focus-within td) {
       background-color: var(--accent-soft);
     }
   }
@@ -298,12 +281,7 @@
     border-color: var(--accent);
   }
 
-  &
-    :is(
-      .tool-tabs-segment,
-      .catalog-filters button:hover,
-      .catalog-filters button[aria-pressed='true']
-    ) {
+  & .tool-tabs-segment {
     background-color: var(--accent-soft);
   }
 

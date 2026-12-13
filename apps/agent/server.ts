@@ -270,11 +270,10 @@ import {
 } from './perception-result-inbox.ts';
 import { createGameAssetTools, createGameAssetInspectionTools } from './game-asset-tools.ts';
 import { canvasAnimationOutput } from './game-animation-runtime.ts';
-import { PlaytestService, playtestInput } from './playtests.ts';
+import { PlaytestService } from './playtests.ts';
 import { createPlaytestTools } from './playtest-tools.ts';
 import { gamePlaytestExecutionContext } from './game-playtest-execution-context.ts';
 import { refreshMainPlaytestObservation, type MainPlaytestObservationCache } from './main-request-playtest-observation.ts';
-import { playtestCaptureTargetIdPattern } from './assessment-sampling.ts';
 import { verifyVisualWorkflowEvidence } from './visual-workflow-evidence.ts';
 import { verifyMotionWorkflowEvidence } from './motion-workflow-evidence.ts';
 import { verifyNativeReplayWorkflowEvidence } from './native-replay-workflow-evidence.ts';
@@ -10214,10 +10213,8 @@ export async function createLocalAgent(options: AgentOptions) {
         automaticGameGoals: true,
         planExecutionHandoff: true,
         goalSupervision: true,
-        gamePlaytests: true,
         gameAssetSlots: true,
-        browserGameVersions: true,
-        browserGameLibrary: true,
+        previewReplacement: true,
         subAgents: true,
         traces: true,
         referenceMedia: true,
@@ -10237,11 +10234,10 @@ export async function createLocalAgent(options: AgentOptions) {
         fail(403, '请先启用浏览器试玩插件');
     }
     app.post<{ Params: { id: string } }>('/local/projects/:id/preview', async (req) => {
-      const { entry, sessionId, playtestId, expectedAsset, replacePreviewId } = z
+      const { entry, sessionId, expectedAsset, replacePreviewId } = z
         .object({
           entry: z.string().default('index.html'),
           sessionId: z.uuid().optional(),
-          playtestId: z.uuid().optional(),
           expectedAsset: previewAssetCheck.optional(),
           replacePreviewId: z.uuid().optional(),
         })
@@ -10256,73 +10252,11 @@ export async function createLocalAgent(options: AgentOptions) {
         undefined,
         sessionId ? { sessionId, purpose: 'agent' } : undefined,
         undefined,
-        { playtestId, expectedAsset, replacePreviewId },
+        { expectedAsset, replacePreviewId },
       ));
     });
-    app.get<{ Params: { id: string } }>('/local/projects/:id/game-versions', async (req) => {
-      const owner = actor(req).id;
-      await projects.requireAccess(req.params.id, owner);
-      return playtests.browserVersions(owner, req.params.id);
-    });
-    app.get('/local/browser-games', async (req) => playtests.recentBrowserGames(actor(req).id));
-    app.get<{ Params: { id: string; playtestId: string } }>(
-      '/local/projects/:id/game-versions/:playtestId/package',
-      async (req, reply) => {
-        const controller = new AbortController();
-        reply.raw.once('close', () => controller.abort());
-        const build = await playtests.exportBrowserVersion(
-          actor(req).id,
-          req.params.id,
-          req.params.playtestId,
-          () => authorizePlaytest(req),
-          controller.signal,
-        );
-        return reply
-          .header('Cache-Control', 'no-store')
-          .header('X-Content-Type-Options', 'nosniff')
-          .header('Content-Length', build.bytes)
-          .header('Content-Disposition', `attachment; filename="${build.name}"`)
-          .type('application/zip')
-          .send(build.stream);
-      },
-    );
-    app.post<{ Params: { id: string; playtestId: string } }>(
-      '/local/projects/:id/game-versions/:playtestId/copy',
-      async (req) => {
-        await authorizePlaytest(req);
-        return playtests.copyBrowserVersion(actor(req).id, req.params.id, req.params.playtestId);
-      },
-    );
-    app.post<{ Params: { id: string; playtestId: string } }>(
-      '/local/projects/:id/game-versions/:playtestId/replay',
-      async (req) => {
-        const { previewId, requestId } = z
-          .object({ previewId: z.uuid(), requestId: z.uuid() })
-          .strict()
-          .parse(req.body);
-        return playtests.replayBrowserVersion(
-          actor(req).id, req.params.id, req.params.playtestId, previewId, requestId,
-          tokenOf(req), () => authorizePlaytest(req),
-        );
-      },
-    );
-    app.get<{ Params: { id: string } }>('/local/previews/:id', async (req) =>
-      playtests.preview(actor(req).id, req.params.id),
-    );
     app.post<{ Params: { id: string } }>('/local/previews/:id/close', async (req) =>
       playtests.closePreview(actor(req).id, req.params.id),
-    );
-    app.post<{ Params: { id: string } }>('/local/projects/:id/playtests', async (req) => {
-      const input = playtestInput.extend({ sessionId: z.uuid() }).parse(req.body);
-      const session = getSession(input.sessionId, actor(req).id);
-      if (session.projectId !== req.params.id) fail(403, '会话不属于当前项目');
-      const { sessionId, ...rest } = input;
-      return playtests.start(actor(req).id, req.params.id, sessionId, rest, tokenOf(req), () =>
-        authorizePlaytest(req),
-      );
-    });
-    app.get<{ Params: { id: string } }>('/local/projects/:id/playtests', async (req) =>
-      playtests.list(actor(req).id, req.params.id),
     );
     app.get<{ Params: { id: string } }>('/local/projects/:id/asset-slots', async (req) =>
       assetSlots.list(actor(req).id, req.params.id),
@@ -10345,59 +10279,6 @@ export async function createLocalAgent(options: AgentOptions) {
           .header('X-Content-Type-Options', 'nosniff')
           .type(asset.mime)
           .send(asset.bytes);
-      },
-    );
-    app.get<{ Params: { id: string } }>('/local/playtests/:id', async (req) =>
-      playtests.get(actor(req).id, req.params.id),
-    );
-    app.post<{ Params: { id: string } }>('/local/playtests/:id/stop', async (req) =>
-      playtests.stop(actor(req).id, req.params.id),
-    );
-    app.get<{ Params: { id: string }; Querystring: { capture?: string } }>(
-      '/local/playtests/:id/screenshot',
-      async (req, reply) => {
-        const owner = actor(req).id, id = req.params.id;
-        const capture = z.string()
-          .regex(new RegExp('^(?:stop|target:' + playtestCaptureTargetIdPattern + ')$'))
-          .optional()
-          .parse(req.query.capture);
-        reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff');
-        if (!capture) return reply.type('image/png').send(await playtests.screenshot(owner, id));
-        const image = capture === 'stop'
-          ? await playtests.stageCapture(owner, id)
-          : await playtests.targetCapture(owner, id, capture.slice('target:'.length));
-        return reply.type(image.mimeType).send(image.bytes);
-      },
-    );
-    app.get<{ Params: { id: string; clip: string } }>(
-      '/local/playtests/:id/audio/:clip',
-      async (req, reply) => {
-        const clip = z
-          .string()
-          .regex(/^audio-[0-2]$/)
-          .parse(req.params.clip);
-        const sample = await playtests.audioSample(actor(req).id, req.params.id, clip);
-        reply
-          .header('Cache-Control', 'no-store')
-          .header('X-Content-Type-Options', 'nosniff')
-          .header('X-Lightmao-Audio-SHA256', sample.metadata.sha256)
-          .type('audio/wav');
-        return sample.bytes;
-      },
-    );
-    app.get<{ Params: { id: string }; Querystring: { offset?: string; snapshot?: string } }>(
-      '/local/playtests/:id/log',
-      async (req) => {
-        const { offset, snapshot } = z
-          .object({
-            offset: z.coerce.number().int().nonnegative().safe().default(0),
-            snapshot: z
-              .string()
-              .regex(/^[a-f0-9]{64}$/)
-              .optional(),
-          })
-          .parse(req.query);
-        return playtests.trace(actor(req).id, req.params.id, offset, snapshot);
       },
     );
     app.get('/local/account/activity', async (req, reply) => {
@@ -10430,7 +10311,7 @@ export async function createLocalAgent(options: AgentOptions) {
         skills: localSkills.list(user.id),
         runtime: {
           framework: 'Pi Agent 1.4.0',
-          sandbox: executor.status.available ? executor.status.engine : '隔离不可用',
+          sandbox: executor.status.available ? executor.status.engine : executor.status.projectFiles ? '项目文件权限' : '隔离不可用',
           isolation: executor.status,
           online: true,
           deviceId: identity.deviceId,
@@ -10438,10 +10319,8 @@ export async function createLocalAgent(options: AgentOptions) {
           automaticGameGoals: true,
           planExecutionHandoff: true,
           goalSupervision: true,
-          gamePlaytests: true,
           gameAssetSlots: true,
-          browserGameVersions: true,
-          browserGameLibrary: true,
+          previewReplacement: true,
           subAgents: true,
           traces: true,
           referenceMedia: true,
@@ -10514,111 +10393,6 @@ export async function createLocalAgent(options: AgentOptions) {
     );
     app.get<{ Querystring: { projectId?: string } }>('/local/mcp-plugins', async (req) =>
       mcp.list(actor(req).id, req.query.projectId),
-    );
-    const authorizeEngine = (token: string) => async () => {
-      const current = await cloud<CloudBootstrap>('/api/bootstrap', token);
-      if (
-        !current.plugins.some(
-          (plugin) => plugin.id === 'godot' && plugin.installed && plugin.enabled,
-        )
-      )
-        fail(403, '请先安装并启用 Godot 引擎验证插件');
-    };
-    app.get('/local/engines/detected', async () => ({
-      configured: !!options.godotPath,
-      isolated: executor.status.available,
-    }));
-    app.post('/local/engines/sample-project', async (req) => {
-      z.object({}).strict().parse(req.body);
-      return engines.createSample(actor(req).id);
-    });
-    app.get<{ Params: { id: string } }>('/local/projects/:id/engine', async (req) =>
-      engines.connection(actor(req).id, req.params.id),
-    );
-    app.post<{ Params: { id: string } }>('/local/projects/:id/engine/prepare', async (req) => {
-      z.object({}).strict().parse(req.body);
-      return engines.prepare(actor(req).id, req.params.id);
-    });
-    app.post('/local/engine-file-grants', async (req) => {
-      desktopOnly(req.headers['x-lightmao-desktop-key']);
-      const input = z
-        .object({ projectId: z.uuid(), path: z.string().min(1).max(4096) })
-        .strict()
-        .parse(req.body);
-      return engines.prepare(actor(req).id, input.projectId, input.path);
-    });
-    app.delete<{ Params: { token: string } }>('/local/engine-grants/:token', async (req) => {
-      const token = z.string().min(16).max(128).parse(req.params.token);
-      return engines.discardGrant(actor(req).id, token);
-    });
-    app.post<{ Params: { id: string } }>('/local/projects/:id/engine', async (req) => {
-      const input = z
-        .object({ grantId: z.string().min(16).max(128) })
-        .strict()
-        .parse(req.body);
-      return engines.confirm(actor(req).id, req.params.id, input.grantId);
-    });
-    app.patch<{ Params: { id: string } }>('/local/projects/:id/engine', async (req) => {
-      const input = z
-        .object({ enabled: z.boolean(), revision: z.number().int().min(1) })
-        .strict()
-        .parse(req.body);
-      return engines.enable(actor(req).id, req.params.id, input.enabled, input.revision);
-    });
-    app.delete<{ Params: { id: string } }>('/local/projects/:id/engine', async (req) =>
-      engines.disconnect(actor(req).id, req.params.id),
-    );
-    app.get<{ Params: { id: string } }>('/local/projects/:id/engine-jobs', async (req) =>
-      engines.list(actor(req).id, req.params.id),
-    );
-    app.post<{ Params: { id: string } }>('/local/projects/:id/engine-jobs', async (req) =>
-      engines.start(actor(req).id, req.params.id, req.body, authorizeEngine(tokenOf(req))),
-    );
-    app.get<{ Params: { id: string } }>('/local/engine-jobs/:id', async (req) =>
-      engines.get(actor(req).id, req.params.id),
-    );
-    app.post<{ Params: { id: string } }>('/local/engine-jobs/:id/stop', async (req) => {
-      z.object({}).strict().parse(req.body);
-      return engines.stop(actor(req).id, req.params.id);
-    });
-    app.get<{ Params: { id: string } }>('/local/engine-jobs/:id/log', async (req) => {
-      const input = z
-        .object({
-          offset: z.coerce.number().int().min(0).max(1048576).optional(),
-          limit: z.coerce.number().int().min(1).max(4000).optional(),
-        })
-        .strict()
-        .parse(req.query);
-      return engines.logs(actor(req).id, req.params.id, input);
-    });
-    app.get<{ Params: { id: string } }>('/local/engine-jobs/:id/inputs', async (req) => {
-      const input = z
-        .object({
-          offset: z.coerce.number().int().min(0).default(0),
-          limit: z.coerce.number().int().min(1).max(100).default(50),
-        })
-        .strict()
-        .parse(req.query);
-      return engines.inputs(actor(req).id, req.params.id, input.offset, input.limit);
-    });
-    app.get<{ Params: { id: string; artifactId: string } }>(
-      '/local/engine-jobs/:id/artifacts/:artifactId',
-      async (req, reply) => {
-        const { metadata, bytes } = await engines.artifact(
-          actor(req).id,
-          req.params.id,
-          req.params.artifactId,
-        );
-        return reply
-          .header('Content-Type', metadata.mime)
-          .header('Cache-Control', 'no-store')
-          .header('X-Content-Type-Options', 'nosniff')
-          .header(
-            'Content-Disposition',
-            `attachment; filename*=UTF-8''${encodeURIComponent(metadata.path.split('/').at(-1)!)}`,
-          )
-          .send(bytes);
-      },
     );
     app.get('/local/skills', async (req) => localSkills.list(actor(req).id));
     app.get<{ Params: { id: string } }>('/local/skills/:id', async (req) => {
@@ -11445,6 +11219,14 @@ export async function createLocalAgent(options: AgentOptions) {
         return references.revalidate(actor(req).id, req.params.id, req.params.job, tokenOf(req));
       },
     );
+    app.get<{ Params: { id: string } }>('/local/sessions/:id/assessment-source', async (req) => {
+      const owner = actor(req).id;
+      const session = getSession(req.params.id, owner);
+      const latest = playtests.list(owner, session.projectId).findLast(
+        (job) => job.sessionId === session.id && job.status !== 'running' && job.screenshotSha256,
+      );
+      return { playtestId: latest?.id };
+    });
     app.post<{ Params: { id: string } }>('/local/projects/:id/visual-assessments', async (req) => {
       const a = z
           .object({ sessionId: z.uuid(), referenceId: z.uuid(), playtestId: z.uuid() })
@@ -11513,14 +11295,6 @@ export async function createLocalAgent(options: AgentOptions) {
         .type(media.item.mime);
       return media.stream;
     });
-    app.get<{ Params: { id: string; capture: string } }>(
-      '/local/playtests/:id/captures/:capture',
-      async (req, reply) => {
-        const image = await playtests.capture(actor(req).id, req.params.id, req.params.capture);
-        reply.header('Cache-Control', 'no-store').type('image/jpeg');
-        return image.bytes;
-      },
-    );
     app.get('/local/authorization', async (req) => authorizationStatus(actor(req).id));
     app.post('/local/authorization', async (req) => {
       const credential = await deviceCredential(actor(req).id, tokenOf(req), true);

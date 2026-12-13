@@ -50,8 +50,8 @@ function SpaceSettings({ version }: { version: number }) {
             />
           )}
           <p>单文件上限 {formatSize(storage.fileLimitBytes)}</p>
-          <button className="text-button" onClick={() => w.setPage('assets')}>
-            打开素材库
+          <button className="text-button" onClick={() => w.setPage('assets', 'user')}>
+            打开用户资源
           </button>
         </article>
         <article className="account-card">

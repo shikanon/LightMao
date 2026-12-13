@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
-import type { EngineGrant, EngineJob, Project } from '../packages/shared/types.ts';
+import type { EngineJob, Project } from '../packages/shared/types.ts';
 const godotPath =
   process.env.LIGHTMAO_TEST_GODOT_PATH || resolve('.lightmao/tools/godot/4.7.2/Godot.app');
 let available = process.platform === 'darwin';
@@ -66,7 +66,8 @@ test(
         throw error;
       }
     };
-    async function launch() {
+    // Drive the shared expert tool directly in a child so the crash is real.
+    async function launch(projectId: string, input: object) {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         LIGHTMAO_DATA_DIR: root,
@@ -78,11 +79,25 @@ test(
       for (const key of Object.keys(env))
         if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
       delete env.ELECTRON_RUN_AS_NODE;
-      child = spawn(process.execPath, ['--import', 'tsx', 'apps/agent/index.ts'], {
+      const fixture = `
+        import { createLocalAgent } from './apps/agent/server.ts';
+        const agent = await createLocalAgent({
+          dataDir: process.env.LIGHTMAO_DATA_DIR,
+          apiUrl: process.env.LIGHTMAO_API_URL,
+          godotPath: process.env.LIGHTMAO_GODOT_PATH,
+        });
+        process.on('SIGTERM', async () => { await agent.app.close(); process.exit(0); });
+        const job = await agent.engines.start(${JSON.stringify(login.user.id)}, ${JSON.stringify(projectId)},
+          ${JSON.stringify(input)}, async () => {});
+        process.send(job);
+        await agent.app.listen({ port: Number(process.env.AGENT_PORT), host: '127.0.0.1' });
+      `;
+      child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', fixture], {
         cwd: resolve('.'),
         env,
-        stdio: 'ignore',
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       });
+      const result = once(child, 'message');
       await until(async () => {
         if (child!.exitCode !== null || child!.signalCode !== null)
           throw new Error('Test Agent exited before ready');
@@ -92,15 +107,7 @@ test(
           return false;
         }
       }, 'Test Agent did not start');
-    }
-    async function request<T>(path: string, body?: unknown) {
-      const response = await fetch(agentBase + path, {
-        method: body ? 'POST' : 'GET',
-        headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      assert.equal(response.ok, true, `Local request ${path}: ${response.status}`);
-      return response.json() as Promise<T>;
+      return (await result)[0] as EngineJob;
     }
     try {
       const projectResponse = await local.app.inject({
@@ -131,31 +138,12 @@ test(
         ).statusCode,
         200,
       );
-      const grant = (
-        await local.app.inject({
-          method: 'POST',
-          url: `/local/projects/${project.id}/engine/prepare`,
-          headers,
-          payload: {},
-        })
-      ).json<EngineGrant>();
-      assert.equal(
-        (
-          await local.app.inject({
-            method: 'POST',
-            url: `/local/projects/${project.id}/engine`,
-            headers,
-            payload: { grantId: grant.grantId },
-          })
-        ).statusCode,
-        200,
-      );
+      assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
       await local.app.close();
       closed = true;
       observer = new Store(join(root, 'local.sqlite'));
-      await launch();
       const input = { action: 'script', script: 'tests/loop.gd', requestId: randomUUID() };
-      const initial = await request<EngineJob>(`/local/projects/${project.id}/engine-jobs`, input);
+      const initial = await launch(project.id, input);
       let running: EngineJob & { workerPid?: number; enginePid?: number };
       await until(() => {
         running = observer!.get('engine-job', initial.id, login.user.id)!;
@@ -180,11 +168,10 @@ test(
         5000,
       );
       const jobCount = observer.list('engine-job', login.user.id).length;
-      await launch();
-      const recovered = await request<EngineJob>(`/local/engine-jobs/${initial.id}`);
+      const retry = await launch(project.id, input);
+      const recovered = observer.get<EngineJob>('engine-job', initial.id, login.user.id)!;
       assert.equal(recovered.status, 'interrupted');
       assert.equal(recovered.verification, 'not_run');
-      const retry = await request<EngineJob>(`/local/projects/${project.id}/engine-jobs`, input);
       assert.equal(retry.id, initial.id);
       assert.equal(retry.status, 'interrupted');
       assert.equal(observer.list('engine-job', login.user.id).length, jobCount);

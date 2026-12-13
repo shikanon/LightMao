@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, mkdtemp, realpath, rm, rmdir } from 'node:fs/promises';
-import { dirname, join, sep } from 'node:path';
+import { dirname, join, normalize, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { Project } from '../../packages/shared/types.ts';
 import type { ProjectService } from './projects.ts';
@@ -42,7 +42,8 @@ async function repository(root: string) {
     ])
   )
     .trimEnd()
-    .split('\n');
+    .split(/\r?\n/)
+    .map((path) => normalize(path));
   // A linked checkout may use its original repository's administration
   // directory, but cannot redirect commondir to an arbitrary third repository.
   if (

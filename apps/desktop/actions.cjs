@@ -132,35 +132,6 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
       selecting = false;
     }
   });
-  ipcMain.handle('lightmao:select-godot', async (event, input) => {
-    trusted(event);
-    if (selecting) return { ok: false, status: 409, error: '请先完成已经打开的选择窗口' };
-    selecting = true;
-    try {
-      validate(input, ['token', 'projectId']);
-      if (!uuid.test(input.projectId)) throw new Error('Invalid project');
-      const session = await request('/local/native/session', input.token, {});
-      if (!session.ok) return session;
-      const selection = await dialog.showOpenDialog(win, {
-        title: '选择用于工程验证的 Godot 标准版',
-        buttonLabel: '预览引擎',
-        properties: ['openFile'],
-      });
-      if (selection.canceled || !selection.filePaths.length) return { ok: true, value: null };
-      return await request('/local/engine-file-grants', input.token, {
-        projectId: input.projectId,
-        path: selection.filePaths[0],
-      });
-    } catch {
-      return {
-        ok: false,
-        status: 400,
-        error: '引擎选择未完成，请确认 Godot 标准版和本地 Agent 可用',
-      };
-    } finally {
-      selecting = false;
-    }
-  });
   ipcMain.handle('lightmao:reveal-project-path', async (event, input) => {
     trusted(event);
     try {

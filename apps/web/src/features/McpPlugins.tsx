@@ -3,7 +3,6 @@ import {
   Plug,
   Plus,
   FileCode,
-  Globe,
   ShieldCheck,
   RefreshCw,
   Trash2,
@@ -21,7 +20,7 @@ import {
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
 import { McpConnectionStatus } from './McpConnectionStatus';
-import { CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { PluginRow, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { useWorkspace } from '../context';
 import { api as get, api, post, patch } from '../api';
 import { hasDesktopActions, selectMcpFile } from '../desktop';
@@ -536,7 +535,6 @@ function McpProjectConnections({
     <section className="mcp-section">
       <div className="mcp-toolbar">
         <label>
-          <FolderOpen size={16} aria-hidden="true" />
           <span>项目视图</span>
           <select
             ref={projectSelect}
@@ -582,7 +580,7 @@ function McpProjectConnections({
         <Empty
           icon={<Plug size={25} />}
           title={scopeFilter === 'all' ? '还没有 MCP 连接' : '这个范围还没有 MCP 连接'}
-          description="添加后探测并授权"
+          description="添加本地插件文件或远程服务，再选择要授权的工具。"
           action={
             scopeFilter === 'all' ? undefined : (
               <button className="button secondary" onClick={() => onScopeFilter('all')}>
@@ -599,7 +597,7 @@ function McpProjectConnections({
                 ? new URL(plugin.endpoint).host
                 : undefined;
             return (
-              <CapabilityCard
+              <PluginRow
                 key={plugin.id}
                 name={plugin.name}
                 summary={
@@ -607,7 +605,6 @@ function McpProjectConnections({
                     ? plugin.filename || '本地 MCP 插件'
                     : host || '远程 MCP 服务'
                 }
-                icon={plugin.transport === 'stdio' ? FileCode : Globe}
                 status={<McpConnectionStatus plugin={plugin} />}
                 onConfigure={(button) => {
                   configTrigger.current = button;

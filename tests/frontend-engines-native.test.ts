@@ -13,7 +13,7 @@ import { ProjectService } from '../apps/agent/projects.ts';
 import { PlaytestService } from '../apps/agent/playtests.ts';
 import { Store } from '../packages/shared/store.ts';
 import { decodePng } from '../apps/agent/game-asset-pixels.ts';
-import { writeBrowserGamePackage } from '../apps/agent/browser-game-package.ts';
+import { writeBrowserGamePackage } from './helpers/browser-game-package.ts';
 import { createApi } from '../apps/api/server.ts';
 import type { Skill } from '../packages/shared/types.ts';
 import { frontendDevelopmentSkills } from '../packages/shared/frontend-development-skills.ts';

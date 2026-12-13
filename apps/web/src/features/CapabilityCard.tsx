@@ -38,6 +38,37 @@ export function CapabilityGroups<T>({ items, category, order, children }: {
   );
 }
 
+export function PluginRow({
+  name,
+  description,
+  summary,
+  status,
+  onConfigure,
+}: {
+  name: string;
+  description?: string;
+  summary?: string;
+  status: ReactNode;
+  onConfigure: (button: HTMLButtonElement) => void;
+}) {
+  return (
+    <article className="capability-card plugin-row">
+      <div className="capability-card-copy">
+        <h2>{name}</h2>
+        {summary && <p title={summary}>{summary}</p>}
+      </div>
+      <div className="capability-card-status">{status}</div>
+      <button
+        type="button"
+        aria-label={`配置：${name}`}
+        aria-haspopup="dialog"
+        title={description || summary || `配置：${name}`}
+        onClick={(event) => onConfigure(event.currentTarget)}
+      />
+    </article>
+  );
+}
+
 export function CapabilityCard({
   name,
   summary,

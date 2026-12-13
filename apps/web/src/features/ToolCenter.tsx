@@ -1,19 +1,15 @@
-import { lazy, Suspense, useState } from 'react';
+import { useState } from 'react';
 import { useWorkspace } from '../context';
-import { Spinner } from '../components/UI';
+import { ToolTabs } from '../components/ToolTabs';
 import { Plugins } from './Plugins';
-import { Schedules } from './Schedules';
 import { Skills } from './Skills';
 import { ExpertTeams, type TeamMemberList } from './ExpertTeams';
 import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
-import { toolSections } from './toolNavigation';
+import { isToolPage, toolSections } from './toolNavigation';
 import './tools.css';
-
-const GameStudio = lazy(() => import('./GameStudio'));
 
 export function ToolCenter() {
   const { page, setPage } = useWorkspace();
-  const section = toolSections.find((item) => item.id === page);
   const [members, setMembers] = useState<{
     page: 'skills' | 'plugins';
     list: TeamMemberList;
@@ -26,29 +22,25 @@ export function ToolCenter() {
     setMembers({ page: target, list, team });
     setPage(target);
   };
-  if (!section) return null;
+  if (!isToolPage(page)) return null;
   return (
-    <section className="tool-center" aria-label={section.label}>
-      {page === 'plugins' && (
-        <Plugins
-          teamMembers={members?.list === 'skills' ? undefined : members?.list}
-          teamId={members?.team}
-        />
-      )}
-      {page === 'skills' && <Skills teamId={members?.team} />}
-      {page === 'expert-teams' && <ExpertTeams onManage={openMembers} />}
-      {page === 'schedules' && <Schedules />}
-      {page === 'engines' && (
-        <Suspense
-          fallback={
-            <div className="loading-screen">
-              <Spinner />
-            </div>
-          }
-        >
-          <GameStudio />
-        </Suspense>
-      )}
+    <section className="tool-center tool-hub" aria-label="工具">
+      <ToolTabs
+        label="工具分类"
+        items={toolSections}
+        selected={page}
+        variant="segment"
+        onSelect={(id) => setPage(id)}
+      >
+        {page === 'plugins' && (
+          <Plugins
+            teamMembers={members?.list === 'skills' ? undefined : members?.list}
+            teamId={members?.team}
+          />
+        )}
+        {page === 'skills' && <Skills teamId={members?.team} />}
+        {page === 'expert-teams' && <ExpertTeams onManage={openMembers} />}
+      </ToolTabs>
     </section>
   );
 }

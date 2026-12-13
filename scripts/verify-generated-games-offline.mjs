@@ -196,8 +196,7 @@ try {
           afterSha256: createHash('sha256').update(fixed).digest('hex'),
         });
       }
-      const grant = await call('POST', `/local/projects/${p.id}/engine/prepare`, {});
-      await call('POST', `/local/projects/${p.id}/engine`, { grantId: grant.grantId });
+      if (!await local.engines.useConfiguredEngine(login.user.id, p.id)) throw Error('Godot not configured');
       const job = await local.engines.start(
         login.user.id,
         p.id,

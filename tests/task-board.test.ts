@@ -113,7 +113,10 @@ test('Goal holds its lane through review and continuation; stop targets the live
     const blocked = await until((b) => b.stats.blocked === 1);
     const [goalTask, queued] = blocked.lanes[0].tasks;
     assert.equal(goalTask.status, 'blocked');
-    assert.match(goalTask.error ?? '', /隔离执行尚未开放/);
+    assert.match(
+      goalTask.error ?? '',
+      process.platform === 'win32' ? /需要系统隔离的外部程序暂不可用/ : /隔离执行尚未开放/,
+    );
     assert.equal(queued.status, 'pending');
     assert.equal(queued.attempts, 0);
     assert(!requests.some((r) => r.prompt === 'BOARD_NEXT'));

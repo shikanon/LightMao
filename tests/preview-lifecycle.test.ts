@@ -353,69 +353,6 @@ test('model preview tools expose scoped resource receipts, never close foreign s
 });
 
 test(
-  'same-stage replay uses real input on the pinned candidate build and rejects workspace drift',
-  { ...darwin, timeout: 30000 },
-  async (t) => {
-    const f = await fixture();
-    t.after(f.close);
-    const p = await f.project();
-    const image = (red: number) =>
-      encodePng({ width: 1, height: 1, data: Uint8Array.of(red, 30, 50, 255) });
-    await writeFile(join(p.root, 'hero.png'), image(20));
-    await writeFile(join(p.root, 'index.html'), html().replace('!e.repeat', 'e.isTrusted&&!e.repeat') +
-      '<img src="hero.png" style="position:absolute;top:12px;left:12px;width:48px;height:48px">');
-    const reached = { field: 'inputs', op: 'eq' as const, value: 1 };
-    const first = await f.service.start(f.owner, p.id, randomUUID(), {
-      requestId: randomUUID(),
-      goal: 'Advance once through real keyboard input',
-      assertions: [reached],
-      stopWhen: { all: [reached] },
-      actionRules: [{ when: [{ ...reached, value: 0 }], actionId: 'game:advance' }],
-      viewport: { width: 240, height: 240 },
-      audioSampleSeconds: 0,
-    }, 'local-fixture', noAuth);
-    const baseline = await f.service.wait(f.owner, first.id);
-    assert.equal(baseline.status, 'passed', baseline.error);
-    assert.equal(f.service.browserVersions(f.owner, p.id)[0].replayPlaytestId, baseline.id);
-
-    const candidate = image(220);
-    await writeFile(join(p.root, 'hero.png'), candidate);
-    const expectedAsset = { path: 'hero.png', sha256: sha(candidate) };
-    const preview = await f.service.createPreview(
-      f.owner, p.id, 'index.html', noAuth, undefined, undefined, undefined, { expectedAsset },
-    );
-    const replay = (requestId: string, previewId = preview.id) =>
-      f.service.replayBrowserVersion(f.owner, p.id, baseline.id, previewId, requestId, 'local-fixture', noAuth);
-    const requestId = randomUUID();
-    const { job } = await replay(requestId);
-    const final = await f.service.wait(f.owner, job.id);
-    assert.equal(final.status, 'passed', final.error);
-    assert.equal(final.inputActions, 1);
-    assert.equal(final.sourceSha256, preview.sourceSha256);
-    assert.deepEqual(final.replay, {
-      baselinePlaytestId: baseline.id,
-      baselineSourceSha256: baseline.sourceSha256,
-      change: 'asset-only',
-      expectedAsset,
-    });
-    assert(final.resourceLoads?.entries.some(
-      (entry) => entry.path === expectedAsset.path && entry.sha256 === expectedAsset.sha256,
-    ));
-    const [before, after] = await Promise.all([
-      f.service.stageCapture(f.owner, baseline.id),
-      f.service.stageCapture(f.owner, final.id),
-    ]);
-    assert.notEqual(sha(before.bytes), sha(after.bytes));
-    await writeFile(join(p.root, 'hero.png'), image(127));
-    await assert.rejects(replay(randomUUID()), { code: 'PREVIEW_SOURCE_CHANGED' });
-    assert.equal((await replay(requestId)).job.id, final.id, 'retry returns the recorded job');
-    assert.equal(f.service.list(f.owner, p.id).length, 2);
-    assert.equal(f.service.preview(f.owner, preview.id).active, true);
-    assert.equal(f.decisions(), 0);
-  },
-);
-
-test(
   'real Electron repeated playtests reuse the immutable source, release automatic servers, preserve old screenshot/log evidence and survive service restart',
   { ...darwin, timeout: 30000 },
   async () => {

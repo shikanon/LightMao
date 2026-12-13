@@ -18,21 +18,17 @@ import {
   globalScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { PluginRow, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const sources = [
   { id: 'builtin', label: '内置插件' },
-  { id: 'mcp', label: 'MCP 连接' },
-] as const;
-const filters = [
-  { id: 'all', label: '全部' },
-  { id: 'installed', label: '已安装' },
+  { id: 'mcp', label: '外部插件（MCP）' },
 ] as const;
 
 function pluginGroup(category: string) {
   if (category === '素材生成' || category === '素材工具') return '素材制作';
-  if (category === '质量检查') return '运行与验证';
+  if (category === '运行与验证') return '质量检查';
   return category;
 }
 
@@ -63,7 +59,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
     teamMembers === 'builtin' ? 'expert-team' : 'all',
   );
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<(typeof filters)[number]['id']>('all');
+  const [filter, setFilter] = useState('all');
   const [detailId, setDetailId] = useState<string>();
   const [pending, setPending] = useState('');
   const close = useCallback(() => setDetailId(undefined), []);
@@ -77,15 +73,12 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
       scopeFilter === 'all' ||
       (scopeFilter === 'global' ? global.length > 0 : expertTeam.length > 0),
   );
-  const counts = {
-    all: scoped.length,
-    installed: scoped.filter(({ plugin }) => plugin.installed).length,
-  };
+  const installed = scoped.filter(({ plugin }) => plugin.installed).length;
   const needle = query.trim().toLowerCase();
   const visible = enabledFirst(
     scoped.filter(
       ({ plugin: p, global, expertTeam }) =>
-        (filter === 'all' || p.installed) &&
+        (filter === 'all' || p.installed === (filter === 'installed')) &&
         `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
           .toLowerCase()
           .includes(needle),
@@ -110,7 +103,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
               ? '插件已全局启用'
               : '插件已全局停用',
       );
-      if (result && filter === 'installed' && change.installed === false) close();
+      if (result && filter !== 'all' && change.installed !== undefined) close();
     } finally {
       setPending('');
     }
@@ -118,46 +111,42 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
 
   return (
     <div className="page-scroll">
-      <div className="page-content tools-page">
+      <div className="page-content tools-page plugins-page">
         <ToolTabs
           label="插件来源"
           items={sources}
           selected={source}
           onSelect={setSource}
-          variant="segment"
+          toolbar={source === 'builtin' && (
+            <div className="catalog-toolbar">
+              <select
+                className="capability-scope-filter"
+                aria-label="按安装状态筛选"
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+              >
+                <option value="all">全部插件 {scoped.length}</option>
+                <option value="installed">已安装 {installed}</option>
+                <option value="uninstalled">未安装 {scoped.length - installed}</option>
+              </select>
+              <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} builtin />
+              <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索插件…" />
+            </div>
+          )}
         >
           {source === 'mcp' ? (
             <McpPlugins teamId={teamMembers === 'mcp' ? teamId : undefined} />
           ) : (
             <>
-              <div className="catalog-toolbar">
-                <div className="catalog-filters" role="group" aria-label="按安装状态筛选">
-                  {filters.map(({ id, label }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={filter === id}
-                      onClick={() => setFilter(id)}
-                    >
-                      {label}
-                      <span>{counts[id]}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="capability-list-controls">
-                  <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} builtin />
-                  <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索插件…" />
-                </div>
-              </div>
               {visible.length ? (
                 <CapabilityGroups
-                  key={needle}
+                  key={[needle, scopeFilter, filter].join(':')}
                   items={visible}
-                  order={['游戏引擎', '开发工具', '素材制作', '运行与验证']}
+                  order={['游戏引擎', '开发工具', '素材制作', '质量检查']}
                   category={({ plugin }) => pluginGroup(plugin.category)}
                 >
                   {({ plugin }) => (
-                    <CapabilityCard
+                    <PluginRow
                       key={plugin.id}
                       name={plugin.name}
                       description={plugin.description}
@@ -169,14 +158,14 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
               ) : (
                 <Empty
                   title={
-                    needle || scopeFilter !== 'all'
+                    needle || scopeFilter !== 'all' || filter === 'uninstalled'
                       ? '没有匹配的插件'
                       : filter === 'installed'
                         ? '还没有安装插件'
                         : '暂无内置插件'
                   }
                   action={
-                    needle || filter === 'installed' || scopeFilter !== 'all' ? (
+                    needle || filter !== 'all' || scopeFilter !== 'all' ? (
                       <button
                         className="button secondary"
                         onClick={() => {
@@ -265,7 +254,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
             </ul>
             <p className="form-hint">
               {detail.plugin.id === 'godot'
-                ? '还需在「运行与验证」中为具体项目授权本机 Godot。'
+                ? '仅在项目具备本机 Godot 授权时可用。'
                 : '内置工具仅在已授权项目目录内工作。'}
             </p>
           </details>

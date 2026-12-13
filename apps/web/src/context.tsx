@@ -9,7 +9,6 @@ export type Page =
   | 'workspace'
   | 'task-board'
   | 'projects'
-  | 'engines'
   | 'sessions'
   | 'plugins'
   | 'skills'
@@ -28,7 +27,7 @@ export interface WorkspaceContext {
   focusMessageId?: string;
   activeSessionId: string;
   page: Page;
-  setPage: (p: Page) => void;
+  setPage: (p: Page, resourceSource?: 'official' | 'user') => void;
   openSession: (id: string, messageId?: string) => void;
   refresh: () => Promise<void>;
   notify: (s: string) => void;

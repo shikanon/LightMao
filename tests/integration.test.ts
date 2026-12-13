@@ -1,6 +1,7 @@
+import { fixtureLink } from './helpers/fixture-link.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -39,8 +40,8 @@ test('file-tool boundary: traversal, symlink, secrets, bounded reads and seriali
     await writeFile(join(project, '.env'), 'secret');
     await mkdir(join(project, 'docs'));
     await writeFile(join(project, 'docs', 'password.md'), 'private test fixture');
-    await symlink(join(root, 'outside.txt'), join(project, 'escape.txt'));
-    await symlink(root, join(project, 'escape-dir'));
+    await fixtureLink(join(root, 'outside.txt'), join(project, 'escape.txt'));
+    await fixtureLink(root, join(project, 'escape-dir'), true);
     for (const path of [
       '../outside.txt',
       '/etc/passwd',
@@ -69,6 +70,7 @@ test('file-tool boundary: traversal, symlink, secrets, bounded reads and seriali
     await assert.rejects(() => readProjectFile(project, 'huge.txt'));
     const names = (await listFiles(project)).map((f) => f.name);
     assert(!names.includes('.env'));
+    assert(!names.includes('escape-dir'));
     assert(!names.includes('escape.txt'));
   } finally {
     await rm(root, { recursive: true, force: true });

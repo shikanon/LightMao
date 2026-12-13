@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  cp,
   mkdir,
   readFile,
   writeFile,
@@ -443,15 +444,11 @@ async function api(path, token, body, method) {
 async function navigate(name) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  if (['插件', '技能', '引擎验证', '定时任务'].includes(name)) {
-    await page.getByRole('navigation', { name: '主导航' })
-      .getByRole('button', { name: name === '引擎验证' ? '运行与验证' : name, exact: true }).click();
-    if (name === '引擎验证') {
-      await page.getByRole('tab', { name: 'Godot 诊断', exact: true }).click();
-    }
-  } else {
-    await page.getByRole('button', { name: name === '资料空间' ? '资源' : name, exact: true }).click();
-  }
+  const tool = ['插件', '技能', '专家团'].includes(name);
+  const container = name === '定时任务' ? page.locator('.projects-caption') : page.getByRole('navigation', { name: '主导航' });
+  await container
+    .getByRole('button', { name: tool ? '工具' : name, exact: true }).click();
+  if (tool) await page.getByRole('tab', { name, exact: true }).click();
 }
 async function waitRun(runId) {
   const result = await until(
@@ -656,44 +653,21 @@ try {
   receipt.nativePreferences = nativePreferences;
   const downloadDirectory = join(root, 'Downloads');
   await mkdir(downloadDirectory);
-  await navigate('引擎验证');
-  await page.getByRole('button', { name: '创建示例工程', exact: true }).click();
-  project = await until(
-    () => localRows('project').find((v) => v.name === '星光小径 · Godot 示例'),
-    'Sample project was not created',
-  );
-  assert(project.root.startsWith(localData));
-  await until(
-    async () =>
-      (await page.getByRole('combobox', { name: '引擎验证项目', exact: true }).inputValue()) ===
-      project.id,
-    'Engine project selection did not settle',
-  );
-  const originalFiles = await snapshot(project.root);
-  await page.getByRole('button', { name: '使用本机预配置', exact: true }).click();
+  // This isolated fixture uses the normal project flow and the configured expert tool.
+  const current = await api('/api/bootstrap', memberToken);
+  assert.equal(current.permissions.mode, 'full', 'Fixture requires the configured expert tool');
+  await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   let modal = page.getByRole('dialog');
-  await modal.getByRole('heading', { name: '确认项目引擎授权', exact: true }).waitFor();
-  await modal.getByRole('checkbox', { name: '允许此项目在隔离副本中执行代码' }).check();
-  await modal.getByRole('button', { name: '确认授权', exact: true }).click();
-  await page.locator('.engine-connection').getByText('已授权', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '开启验证插件', exact: true }).click();
-  await until(
-    async () => page.getByRole('button', { name: '开始验证', exact: true }).isEnabled(),
-    'Engine plugin was not enabled',
-  );
-  await navigate('插件');
-  await page
-    .getByRole('article')
-    .filter({ has: page.getByRole('heading', { name: '文件创作', exact: true }) })
-    .getByRole('button', { name: '安装', exact: true })
-    .click();
-  await until(
-    () =>
-      cloudRows('plugin', owner).some((v) => v.catalogId === 'writer' && v.installed && v.enabled),
-    'Writer plugin state was not saved',
-  );
+  await modal.getByLabel('项目名称', { exact: true }).fill('星光小径 · Godot 示例');
+  await modal.getByLabel('项目类型', { exact: true }).selectOption('Godot');
+  await modal.getByRole('button', { name: '创建并开始', exact: true }).click();
+  project = await until(() => localRows('project').find(v => v.name === '星光小径 · Godot 示例'),
+    'Sample project was not created');
+  assert(project.root.startsWith(localData));
+  await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
+  const originalFiles = await snapshot(project.root);
   await record(
-    'UI creates a separate Godot project, confirms the configured engine execution scope and installs actual engine/file-writing plugins',
+    'UI creates an isolated Godot project for the configured expert team',
   );
   await navigate('技能');
   await page.getByRole('button', { name: '创建技能', exact: true }).click();
@@ -708,7 +682,7 @@ try {
     'Skill was not saved',
   );
   skillId = skill.id;
-  await navigate('资料空间');
+  await navigate('资源');
   const upload = page.waitForResponse(
     (r) => new URL(r.url()).pathname === '/api/assets' && r.request().method() === 'POST',
     { timeout: 60000 },
@@ -836,24 +810,11 @@ try {
   await trace.locator('.execution-toggle').click();
   await trace.locator('.execution-body').waitFor();
   await screenshot('real-agent-expanded');
-  await navigate('引擎验证');
-  await page.getByRole('combobox', { name: '引擎验证项目', exact: true }).selectOption(project.id);
-  await page
-    .locator('.engine-job-list article')
-    .first()
-    .getByRole('button', { name: '查看记录', exact: true })
-    .click();
-  modal = page.getByRole('dialog');
-  await modal.locator('.engine-log').filter({ hasText: 'PACKAGED_GAME_CHECK_OK' }).waitFor();
-  const log = await modal.locator('.engine-log').innerText();
-  assert(log.includes(assetMarker) && log.includes(skillMarker));
-  await screenshot('real-engine-log');
-  await modal.getByRole('button', { name: '关闭', exact: true }).click();
   receipt.checks.realSelectedContextAndGameExecution = !protocol;
   await record(
     protocol
-      ? 'Actual installed Pi executes its fixture-directed skill/file tools and Godot assertions; default collapsed trace and real logs are inspectable'
-      : 'Actual Ark progressively reads selected skill/OSS context, writes one game check, reads it back and executes actual Godot assertions; installed UI exposes collapsed trace and exact logs',
+      ? 'Actual installed Pi executes its fixture-directed skill/file tools and Godot assertions; default collapsed trace is inspectable'
+      : 'Actual Ark progressively reads selected skill/OSS context, writes one game check, reads it back and executes actual Godot assertions; installed UI exposes collapsed trace',
   );
   const sourceSession = localRows('session').find((v) => v.id === session.id),
     point = sourceSession.messages.find((v) => v.runId === main.id && v.role === 'assistant');

@@ -312,7 +312,7 @@ function MarkdownPreview({ text }: { text: string }) {
 function WebPreview({ projectId, path, checkout }: { projectId: string; path: string; checkout?: string }) {
   const { local } = useWorkspace();
   const [error, setError] = useState('');
-  const { preview, open } = useBrowserPreview(local.runtime.browserGameVersions === true);
+  const { preview, open } = useBrowserPreview(local.runtime.previewReplacement === true);
   useEffect(() => {
     let disposed = false;
     void open(projectId, { entry: path, sessionId: checkout }).catch((e) => {
@@ -329,7 +329,7 @@ function WebPreview({ projectId, path, checkout }: { projectId: string; path: st
         sourceSha256={preview?.sourceSha256}
         onChanged={(asset) => open(projectId, {
           entry: path, sessionId: checkout,
-          expectedAsset: local.runtime.browserGameVersions ? asset : undefined,
+          expectedAsset: local.runtime.previewReplacement ? asset : undefined,
         })}
       />}
       {preview ? (

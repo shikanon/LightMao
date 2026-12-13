@@ -32,6 +32,33 @@ export function registerDesktopUiState(
     access: (owner: string, session: string) => Promise<{ projectId: string }>;
   },
 ) {
+  // The desktop origin changes between launches. Bookmarks belong to a
+  // backend/account on this device, independent of any project or session.
+  const bookmarkScope = (req: object) => {
+    const owner = options.actor(req).id;
+    const id = createHash('sha256').update(JSON.stringify([options.backend, owner])).digest('hex');
+    const ids = options.store.get<{ ids: string[] }>('resource-bookmarks', id, owner)?.ids ?? [];
+    return { owner, id, ids };
+  };
+  app.get('/local/resource-bookmarks', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    return bookmarkScope(req).ids;
+  });
+  app.patch('/local/resource-bookmarks', { bodyLimit: 512 }, async req => {
+    const { owner, id, ids } = bookmarkScope(req);
+    const { topic, selected } = z.object({
+      topic: z.string().regex(/^[a-z0-9-]{1,64}$/),
+      selected: z.boolean(),
+    }).strict().parse(req.body);
+    const next = new Set(ids);
+    if (selected) next.add(topic);
+    else next.delete(topic);
+    if (next.size > 1000) fail(400, '收藏数量已达上限');
+    const result = [...next];
+    options.store.put('resource-bookmarks', owner, { id, ids: result });
+    return result;
+  });
+
   type State = { id: string; revision: number; value: Record<string, unknown>; updatedAt: string };
   const scope = async (req: { params: { id: string; namespace: string } }) => {
     const owner = options.actor(req).id;

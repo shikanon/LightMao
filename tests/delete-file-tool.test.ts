@@ -1,6 +1,7 @@
+import { fixtureLink } from './helpers/fixture-link.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, rm, stat, symlink, lstat, readFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, rm, stat, lstat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, basename } from 'node:path';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
@@ -13,7 +14,7 @@ type ToolResult = {
 
 test(
   'delete_file tool removes a file through the isolated worker and rejects unsafe targets',
-  { skip: process.platform !== 'darwin', timeout: 60000 },
+  { skip: !['darwin', 'win32'].includes(process.platform), timeout: 60000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-delete-file-'));
     t.after(async () => {
@@ -65,7 +66,7 @@ test('deleteProjectFile enforces regular-file and containment rules in-process',
   const outside = join(dir, '..', `${basename(dir)}-outside-target.txt`);
   await writeFile(outside, 'external');
   try {
-    await symlink(outside, join(dir, 'link.txt'));
+    await fixtureLink(outside, join(dir, 'link.txt'));
     await assert.rejects(deleteProjectFile(dir, 'link.txt'), /符号链接|symlink/i);
     const linkStat = await lstat(join(dir, 'link.txt'));
     assert.ok(linkStat.isSymbolicLink());

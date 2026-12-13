@@ -4,7 +4,6 @@ import type {
   ProjectDirectoryGrant,
   McpFileGrant,
   SkillImportPreview,
-  EngineGrant,
 } from '../../../packages/shared/types';
 
 type Result<T> =
@@ -28,6 +27,8 @@ type DesktopPetActivity = 'typing' | 'typing-fast' | 'typing-stop' | 'send' | 'w
 export interface DesktopPetStatus extends DesktopPetPreferences {
   motionStartedAt: number;
 }
+export type UpdateState = {phase:'idle'|'check'|'verify'|'install'|'ready'|'installed'} |
+  {phase:'failed';message:string} | {phase:'download';percent:number};
 export interface BackendConnectionStatus {
   url: string;
   configured: boolean;
@@ -47,6 +48,12 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      target?: string;
+      startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;
+      updateState?: () => Promise<UpdateState>;
+      onUpdateProgress?: (callback:(state:UpdateState)=>void) => () => void;
+      profile?: 'developer' | 'personal';
+      switchProfile?: (name: 'developer' | 'personal') => Promise<Result<void>>;
       showWindowMenu?: (label: string, left: number, bottom: number) => Promise<void>;
       onDesktopShortcut?: (
         listener: (action: 'focus-composer' | 'new-session') => void,
@@ -57,10 +64,6 @@ declare global {
         url: string;
         revision: number;
       }) => Promise<Result<{ changed: boolean; restart: boolean }>>;
-      selectGodot?: (input: {
-        token: string;
-        projectId: string;
-      }) => Promise<Result<EngineGrant | null>>;
       selectSkillDirectory?: (input: {
         token: string;
         replaceId?: string;
@@ -142,6 +145,8 @@ async function backendResult<T>(work: Promise<Result<T>>) {
   if (!result.ok) throw new ApiError(result.error, result.status, result.code);
   return result.value;
 }
+export const switchDesktopProfile = (name: 'developer' | 'personal') =>
+  backendResult(window.lightmaoDesktop!.switchProfile!(name));
 export const desktopBackendStatus = () => backendResult(window.lightmaoDesktop!.backendStatus!());
 export const probeDesktopBackend = (url: string) =>
   backendResult(window.lightmaoDesktop!.probeBackend!(url));
@@ -182,9 +187,4 @@ export const hasNativeSkillImport = () =>
   typeof window.lightmaoDesktop?.selectSkillDirectory === 'function';
 export function selectSkillDirectory(replaceId?: string) {
   return invoke((token) => window.lightmaoDesktop!.selectSkillDirectory!({ token, replaceId }));
-}
-export const hasNativeEngineSelection = () =>
-  typeof window.lightmaoDesktop?.selectGodot === 'function';
-export function selectGodot(projectId: string) {
-  return invoke((token) => window.lightmaoDesktop!.selectGodot!({ token, projectId }));
 }

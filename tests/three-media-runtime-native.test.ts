@@ -13,7 +13,7 @@ import { ProjectService } from '../apps/agent/projects.ts';
 import { PlaytestService } from '../apps/agent/playtests.ts';
 import { BrowserDriver } from '../apps/agent/browser-driver.ts';
 import { decodePng } from '../apps/agent/game-asset-pixels.ts';
-import { writeBrowserGamePackage } from '../apps/agent/browser-game-package.ts';
+import { writeBrowserGamePackage } from './helpers/browser-game-package.ts';
 import { unzipSync } from 'fflate';
 
 const hash = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');

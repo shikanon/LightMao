@@ -58,10 +58,8 @@ for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
 let app, window, db, owner;
-let projectListingsUnavailableOnWindows = 0;
 const errors = [],
   failures = [],
-  projectListings = [],
   completed = [];
 const record = (name) => {
   completed.push(name);
@@ -104,28 +102,7 @@ async function launch() {
     const path = new URL(response.url()).pathname;
     const status = response.status();
     if (status < 400 || (status === 401 && path === '/api/auth/refresh')) return;
-    if (
-      process.platform === 'win32' &&
-      status === 503 &&
-      /^\/local\/projects\/[^/]+\/files$/.test(path)
-    ) {
-      projectListings.push(
-        response
-          .json()
-          .catch(() => null)
-          .then((body) => {
-            // The desktop artwork can be tested even when this platform has no file isolation runtime.
-            if (
-              body?.code === 'SANDBOX_UNAVAILABLE' &&
-              body.error === '当前隔离运行器已验证 macOS；此平台的隔离执行尚未开放'
-            )
-              projectListingsUnavailableOnWindows++;
-            else failures.push({ path, status });
-          }),
-      );
-    } else {
-      failures.push({ path, status });
-    }
+    failures.push({ path, status });
   });
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal(await window.title(), 'LightMao · Agent 工作台');
@@ -309,8 +286,27 @@ async function checkWorkspace() {
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
     await button('打开命令面板').waitFor();
-    if (checkAppearance)
-      await window.screenshot({ path: join(artifacts, 'window-menu.png'), scale: 'css' });
+    if (checkAppearance) {
+      assert((await bar.boundingBox()).y < 10);
+      const searchButton = button('打开命令面板');
+      const trigger = await searchButton.boundingBox();
+      const logo = await window.locator('.sidebar-brand .logo').boundingBox();
+      const rail = await button('收起侧边栏').boundingBox();
+      assert(rail.x >= logo.x + logo.width && trigger.x >= rail.x + rail.width);
+      assert(Math.abs(rail.y + rail.height / 2 - trigger.y - trigger.height / 2) < 1);
+      assert.equal(await window.locator('.windows-caption').getByRole('button', { name: '收起侧边栏' }).count(), 0);
+      assert(Math.abs(trigger.y + trigger.height / 2 - logo.y - logo.height / 2) < 1);
+      assert.equal(await searchButton.innerText(), '');
+      await searchButton.locator('svg').waitFor();
+      assert.equal(await window.locator('.windows-caption').getByRole('button', { name: '打开命令面板' }).count(), 0);
+      assert.equal(await window.locator('.traffic-lights, .titlebar').count(), 0);
+      assert((await window.locator('.app-body').boundingBox()).y <= 34);
+      assert(await window.evaluate(() => document.documentElement.scrollHeight === innerHeight));
+      await window.screenshot({
+        path: join(artifacts, 'window-menu.png'),
+        clip: { x: 0, y: 0, width: 870, height: 132 },
+      });
+    }
     for (const label of labels) {
       await app.evaluate(({ Menu }, name) => {
         const menu = Menu.getApplicationMenu().items.find((item) => item.label === name).submenu;
@@ -451,16 +447,17 @@ async function checkWorkspace() {
   await button('展开侧边栏').click();
   assert(await window.locator('.session-history-page').isVisible());
   const mainNav = window.getByRole('navigation', { name: '主导航' });
-  const destinations = ['任务看板', '插件', '技能', '专家团', '运行与验证', '定时任务', '资源'];
+  const destinations = ['任务看板', '工具', '资源'];
   assert.deepEqual(await mainNav.getByRole('button').allTextContents(), destinations);
   const sessionEntry = window.locator('.project-tree .session-item').filter({ hasText: '角色移动与交互' });
-  for (const label of ['历史会话', ...destinations]) {
+  for (const label of ['历史会话', ...destinations, '定时任务']) {
     if (label !== '历史会话') {
-      const entry = mainNav.getByRole('button', { name: label, exact: true });
+      const container = label === '定时任务' ? window.locator('.projects-caption') : mainNav;
+      const entry = container.getByRole('button', { name: label, exact: true });
       await entry.click();
       assert.equal(await entry.getAttribute('aria-current'), 'page');
-      assert.equal(await mainNav.locator('[aria-current]').count(), 1);
-      assert.equal(await window.getByRole('tablist', { name: '工具分类' }).count(), 0);
+      assert.equal(await mainNav.locator('[aria-current]').count(), label === '定时任务' ? 0 : 1);
+      assert.equal(await window.getByRole('tablist', { name: '工具分类' }).count(), label === '工具' ? 1 : 0);
     }
     await sessionEntry.click();
     await window.locator('.breadcrumb strong').filter({ hasText: '角色移动与交互' }).waitFor();
@@ -551,24 +548,24 @@ async function checkSkins({ mainNav, openHistory, pet }) {
     const newChat = window.locator('button.new-chat');
     assert.equal(await newChat.locator('span').innerText(), '新会话');
     for (const property of ['backgroundColor', 'backgroundImage', 'color', 'boxShadow']) {
-      assert.equal(await paint(newChat, property), await paint(button('插件'), property), id + ' ' + property);
+      assert.equal(await paint(newChat, property), await paint(button('工具'), property), id + ' ' + property);
     }
     if (process.platform === 'win32') {
       for (const [name, selector] of [
-        ['插件', '.tool-center'],
-        ['资源', '.library-page'],
+        ['工具', '.tool-center'],
+        ['资源', '.library-page:visible'],
         ['历史会话', '.session-history-page'],
       ]) {
         if (name === '历史会话') await openHistory();
         else await button(name).click();
         await window.locator(selector).waitFor();
         await checkWindowColors(id, pageColor);
-        if (name === '插件' && id === 'snow-garden') {
+        if (name === '工具' && id === 'snow-garden') {
           for (const [tab, search, category] of [
             ['插件', '搜索插件…', '素材制作'],
             ['技能', '搜索技能…', '程序开发'],
           ]) {
-            await mainNav.getByRole('button', { name: tab, exact: true }).click();
+            await window.getByRole('tab', { name: tab, exact: true }).click();
             const groups = window.locator('.capability-group');
             const heading = groups.locator('summary').filter({ hasText: category });
             await heading.waitFor();
@@ -1057,7 +1054,7 @@ async function checkBackgroundTasks() {
     const o = journal.enqueue(owner, task.id, 'manual');
     journal.failed(owner, o.id, { statusCode: 400, message: `QA 触发失败 ${i + 1}：运行尚未创建` });
   }
-  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '定时任务', exact: true }).click();
+  await window.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).click();
   await window.getByRole('button', { name: /运行记录/ }).click();
   await window.getByText('QA 触发失败 29：运行尚未创建', { exact: true }).waitFor();
   assert.equal(await window.locator('tbody tr').count(), 25);
@@ -1196,7 +1193,6 @@ try {
     'Relaunch restores preferences and history; explicit quit exits even with background enabled',
   );
   assert.deepEqual(errors, []);
-  await Promise.all(projectListings);
   assert.deepEqual(failures, []);
 } catch (error) {
   process.exitCode = 1;
@@ -1217,7 +1213,6 @@ try {
         completed,
         errors,
         failures,
-        projectListingsUnavailableOnWindows,
         artifacts,
         scope:
           'Loopback model endpoint with the real API gateway and Pi tools. Native tray and close/quit exercised; OS resume event simulated. Physical sleep, login startup and native menu clicks not automated.',

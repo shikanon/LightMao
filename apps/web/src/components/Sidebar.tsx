@@ -1,8 +1,11 @@
 import { useState, useCallback, useRef, useEffect, type ReactElement } from 'react';
 import {
   type LucideIcon,
+  ArrowLeftRight,
   Archive,
   Kanban,
+  Wrench,
+  Clock3,
   Plus,
   Settings,
   ChevronDown,
@@ -24,19 +27,21 @@ import { ProjectEditor } from '../features/Projects';
 import { ProjectSettings } from '../features/ProjectSettings';
 import { ManageSessionDialog } from '../features/SessionActions';
 import { desktopShortcutLabels, useDesktopShortcuts } from '../features/useDesktopShortcuts';
-import { toolSections } from '../features/toolNavigation';
+import { isToolPage } from '../features/toolNavigation';
 import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
+import { switchDesktopProfile } from '../desktop';
+import { DesktopUpdate } from './DesktopUpdate';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: LucideIcon }[] = [
   { id: 'task-board', label: '任务看板', icon: Kanban },
-  ...toolSections,
+  { id: 'plugins', label: '工具', icon: Wrench },
   { id: 'assets', label: '资源', icon: Archive },
 ];
-export function Sidebar({ close, search, settings }: {
+export function Sidebar({ close, controls, settings }: {
   close: () => void;
-  search?: ReactElement;
+  controls?: ReactElement;
   settings?: ReactElement;
 }) {
   const w = useWorkspace(),
@@ -49,6 +54,9 @@ export function Sidebar({ close, search, settings }: {
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null);
   const nativeFileMenu = !!window.lightmaoDesktop?.onFileMenuAction;
+  const canSwitch = !!window.lightmaoDesktop?.switchProfile;
+  const developer = window.lightmaoDesktop?.profile === 'developer';
+  const [switching, setSwitching] = useState(false);
   const identity = (
     <>
       <span className="avatar" aria-hidden="true">
@@ -56,7 +64,7 @@ export function Sidebar({ close, search, settings }: {
       </span>
       <span className="sidebar-account-text">
         <strong>{w.cloud.user.name}</strong>
-        <small>个人工作空间</small>
+        <small>{developer ? '开发者空间' : '个人工作空间'}</small>
       </span>
     </>
   );
@@ -161,7 +169,7 @@ export function Sidebar({ close, search, settings }: {
     >
       <div className="sidebar-brand">
         <Logo small />
-        {search}
+        {controls}
         <button className="icon-button mobile-only" aria-label="收起导航" onClick={close}>
           <PanelLeftClose size={18} />
         </button>
@@ -179,13 +187,13 @@ export function Sidebar({ close, search, settings }: {
       </button>
       <nav aria-label="主导航">
         {nav.map(({ id, label, icon: Icon }) => {
-          const active = w.page === id;
+          const active = id === 'plugins' ? isToolPage(w.page) : w.page === id;
           return (
             <button
               key={id}
               className={`nav-item ${active ? 'active' : ''}`}
               aria-current={active ? 'page' : undefined}
-              onClick={() => navigate(id)}
+              onClick={() => navigate(active ? w.page : id)}
             >
               <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
               {label}
@@ -203,6 +211,16 @@ export function Sidebar({ close, search, settings }: {
         >
           项目
           <ChevronRight size={12} />
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="定时任务"
+          aria-current={w.page === 'schedules' ? 'page' : undefined}
+          title="定时任务"
+          onClick={() => navigate('schedules')}
+        >
+          <Clock3 size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
         {w.page !== 'projects' && <button
           className="icon-button"
@@ -309,8 +327,9 @@ export function Sidebar({ close, search, settings }: {
         })}
       </div>
       <footer className="sidebar-bottom">
+        <DesktopUpdate />
         <div className="account-wrap" ref={accountRoot}>
-          {nativeFileMenu ? (
+          {nativeFileMenu && !canSwitch ? (
             <div className="account" title={w.cloud.user.name}>
               {identity}
               {w.cloud.user.role === 'admin' && (
@@ -335,7 +354,7 @@ export function Sidebar({ close, search, settings }: {
                 aria-label={`${w.cloud.user.name}，账户菜单`}
                 aria-expanded={accountOpen}
                 aria-controls="sidebar-account-menu"
-                title="账户菜单"
+                title={canSwitch ? '切换账号与设置' : '账户菜单'}
                 onClick={() => setAccountOpen((open) => !open)}
               >
                 {identity}
@@ -348,6 +367,21 @@ export function Sidebar({ close, search, settings }: {
                 role="group"
                 aria-label="账户操作"
               >
+                {canSwitch && (
+                  <button className="nav-item" type="button" disabled={switching}
+                    onClick={async () => {
+                      setSwitching(true);
+                      try {
+                        await switchDesktopProfile(developer ? 'personal' : 'developer');
+                      } catch (e) {
+                        w.notify(e instanceof Error ? e.message : '切换账号失败');
+                        setSwitching(false);
+                      }
+                    }}>
+                    <ArrowLeftRight size={16} aria-hidden="true" />
+                    {switching ? '正在切换…' : '切换账号'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className={`nav-item${w.page === 'settings' ? ' active' : ''}`}

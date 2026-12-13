@@ -3,6 +3,17 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    profile: process.argv.includes('--lightmao-developer') ? 'developer' : 'personal',
+    switchProfile: process.argv.includes('--lightmao-profiles')
+      ? (profile) => ipcRenderer.invoke('lightmao:switch-profile', profile) : undefined,
+    updateState: () => ipcRenderer.invoke('lightmao:update-state'),
+    startUpdate: (release) => ipcRenderer.invoke('lightmao:update-start', release),
+    onUpdateProgress: (callback) => {
+      const listener = (_, state) => callback(state);
+      ipcRenderer.on('lightmao:update-progress', listener);
+      return () => ipcRenderer.removeListener('lightmao:update-progress', listener);
+    },
+    target: process.platform + '-' + process.arch,
     showWindowMenu: process.platform === 'win32'
       ? (label, left, bottom) => ipcRenderer.invoke('lightmao:show-window-menu', label, left, bottom)
       : undefined,
@@ -48,7 +59,6 @@ contextBridge.exposeInMainWorld(
     selectMcpFile: (request) => ipcRenderer.invoke('lightmao:select-mcp-file', request),
     selectSkillDirectory: (request) =>
       ipcRenderer.invoke('lightmao:select-skill-directory', request),
-    selectGodot: (request) => ipcRenderer.invoke('lightmao:select-godot', request),
     revealProjectPath: (request) => ipcRenderer.invoke('lightmao:reveal-project-path', request),
     previewMarkdown: process.platform === 'win32'
       ? (request) => ipcRenderer.invoke('lightmao:preview-markdown', request)

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -38,7 +38,7 @@ export async function hasCheckout(root: string) {
     // at some other local repository must never authorize worktree add/remove.
     const back = (await readFile(join(admin, 'gitdir'), 'utf8')).trimEnd();
     if (await realpath(resolve(admin, back)) !== join(await realpath(root), '.git') ||
-      !dirname(await realpath(admin)).endsWith('/worktrees')) throw Error('Git 检出的双向目录绑定不一致');
+      !dirname(await realpath(admin)).endsWith(sep + 'worktrees')) throw Error('Git 检出的双向目录绑定不一致');
   }
   const top = (await workspaceGit(root, ['rev-parse', '--show-toplevel'])).trimEnd();
   if (await realpath(top) !== await realpath(root)) throw Error('Git 检出与项目授权目录不一致');

@@ -8,9 +8,9 @@ import {
   realpath,
   rename,
   rm,
-  symlink,
   writeFile,
 } from 'node:fs/promises';
+import { fixtureLink } from './helpers/fixture-link.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
@@ -140,9 +140,9 @@ test('board worktree refuses redirected storage', async (t) => {
   const { initialize, create, data, main } = await fixture(t);
   await initialize();
   const admin = join(main, '.git', 'worktrees');
-  await symlink(data, admin, 'dir');
+  await fixtureLink(data, admin, true);
   await assert.rejects(create('redirect'), /重定向/);
   await rm(admin);
-  await symlink(main, join(data, 'board-worktrees'), 'dir');
+  await fixtureLink(main, join(data, 'board-worktrees'), true);
   await assert.rejects(create('redirect'), /重定向/);
 });

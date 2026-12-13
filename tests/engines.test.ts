@@ -23,7 +23,6 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import { engineRunSchema, engineDiagnostics } from '../apps/agent/engine-runner.ts';
 import type {
   EngineConnection,
-  EngineGrant,
   EngineJob,
   Project,
 } from '../packages/shared/types.ts';
@@ -138,39 +137,31 @@ test(
     await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
     await writeFile(join(project.root, '.env'), 'ENGINE_SOURCE_PRIVATE_CANARY');
     const initial = sha(await readFile(join(project.root, 'state.gd')));
+    const start = (input: unknown) => local.engines.start(owner.user.id, project.id, input, async () => {});
+    const confirm = async (token: string) => {
+      const approved = await local.engines.confirm(owner.user.id, project.id, token);
+      assert(approved);
+      return approved;
+    };
     let connection: EngineConnection, completed: EngineJob;
     try {
       await t.test(
-        'cloud installation is insufficient; native path grant is private and confirmation is owner scoped and idempotent',
+        'engine invocation requires authorization and owner-scoped idempotent confirmation',
         async () => {
-          assert.equal(
-            (await call('/local/engine-file-grants', { projectId: project.id, path: godotPath }))
-              .statusCode,
-            403,
-          );
-          assert.equal(
-            (await call(base + '/engine-jobs', { action: 'validate', requestId: randomUUID() }))
-              .statusCode,
-            403,
-          );
+          const input = { action: 'validate', requestId: randomUUID() };
+          await assert.rejects(local.engines.start(owner.user.id, project.id, input, async () => {
+            throw Object.assign(new Error('Unauthorized'), { statusCode: 403 });
+          }), { statusCode: 403 });
           await good('/api/plugins/godot', { installed: true, enabled: true }, 'PATCH');
-          assert.equal(
-            (await call(base + '/engine-jobs', { action: 'validate', requestId: randomUUID() }))
-              .statusCode,
-            403,
-          );
-          const preview = await good<EngineGrant>(base + '/engine/prepare', {});
+          await assert.rejects(start(input), { statusCode: 403 });
+          const preview = await local.engines.prepare(owner.user.id, project.id);
           assert.match(preview.version, /^4\./);
-          assert.equal(
-            (await call(base + '/engine', { grantId: preview.grantId }, 'POST', other.token))
-              .statusCode,
-            403,
-          );
-          connection = await good<EngineConnection>(base + '/engine', { grantId: preview.grantId });
+          await assert.rejects(local.engines.confirm(other.user.id, project.id, preview.grantId), { statusCode: 403 });
+          connection = await confirm(preview.grantId);
           assert.equal(connection.enabled, true);
           assert.equal(connection.needsAuthorization, false);
           assert.equal(
-            (await good<EngineConnection>(base + '/engine', { grantId: preview.grantId })).revision,
+            (await confirm(preview.grantId)).revision,
             connection.revision,
           );
           assert(!JSON.stringify(connection).includes('executable"'));
@@ -179,7 +170,7 @@ test(
       await t.test(
         'real resource import and scene run use a fingerprinted copy and leave the original files and cache unchanged',
         async () => {
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'run',
             frames: 10,
             requestId: randomUUID(),
@@ -193,9 +184,7 @@ test(
           );
           assert(completed.phases.every((phase) => phase.errorCount === 0 && phase.code === 0));
           assert(completed.snapshot!.excludedCount >= 1);
-          const inputs = await good<{ items: { path: string }[] }>(
-            `/local/engine-jobs/${job.id}/inputs`,
-          );
+          const inputs = local.engines.inputs(owner.user.id, job.id, 0, 50);
           assert(!inputs.items.some((file) => file.path === '.env'));
           assert.equal(sha(await readFile(join(project.root, 'state.gd'))), initial);
           await assert.rejects(access(join(project.root, '.godot')));
@@ -208,7 +197,7 @@ test(
       await t.test(
         'real project test script reports six assertions and produces exact authenticated artifacts',
         async () => {
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'script',
             script: 'tests/smoke.gd',
             requestId: randomUUID(),
@@ -217,26 +206,11 @@ test(
           assert.equal(result.status, 'completed', JSON.stringify(result));
           assert.equal(result.verification, 'tests_passed');
           const report = result.artifacts.find((file) => file.path === 'test-results.json')!;
-          const response = await call(`/local/engine-jobs/${job.id}/artifacts/${report.id}`);
-          assert.equal(response.statusCode, 200);
-          assert.equal(sha(response.rawPayload), report.sha256);
-          assert.equal(JSON.parse(response.body).tests.length, 6);
-          assert.equal(
-            (await call(`/local/engine-jobs/${job.id}`, undefined, undefined, other.token))
-              .statusCode,
-            404,
-          );
-          assert.equal(
-            (
-              await call(
-                `/local/engine-jobs/${job.id}/artifacts/${report.id}`,
-                undefined,
-                undefined,
-                other.token,
-              )
-            ).statusCode,
-            404,
-          );
+          const { bytes } = await local.engines.artifact(owner.user.id, job.id, report.id);
+          assert.equal(sha(bytes), report.sha256);
+          assert.equal(JSON.parse(bytes.toString()).tests.length, 6);
+          assert.throws(() => local.engines.get(other.user.id, job.id), { statusCode: 404 });
+          await assert.rejects(local.engines.artifact(other.user.id, job.id, report.id), { statusCode: 404 });
           const input = local.store.get<{ files: unknown[] }>(
             'engine-input',
             job.id,
@@ -253,10 +227,7 @@ test(
           );
           const original = await readFile(blob);
           await writeFile(blob, 'tampered');
-          assert.equal(
-            (await call(`/local/engine-jobs/${job.id}/artifacts/${report.id}`)).statusCode,
-            409,
-          );
+          await assert.rejects(local.engines.artifact(owner.user.id, job.id, report.id), { statusCode: 409 });
           await writeFile(blob, original);
         },
       );
@@ -265,14 +236,11 @@ test(
         async () => {
           const input = { action: 'validate', requestId: randomUUID() };
           const values = await Promise.all(
-            Array.from({ length: 4 }, () => good<EngineJob>(base + '/engine-jobs', input)),
+            Array.from({ length: 4 }, () => start(input)),
           );
           assert.equal(new Set(values.map((value) => value.id)).size, 1);
           assert.equal((await local.engines.wait(owner.user.id, values[0].id)).status, 'completed');
-          assert.equal(
-            (await call(base + '/engine-jobs', { ...input, action: 'run' })).statusCode,
-            409,
-          );
+          await assert.rejects(start({ ...input, action: 'run' }), { statusCode: 409 });
           const count = local.store.list('engine-job', owner.user.id).length;
           const original = local.store.put.bind(local.store);
           local.store.put = ((kind, owner, value) => {
@@ -280,11 +248,7 @@ test(
             return original(kind, owner, value);
           }) as typeof local.store.put;
           try {
-            assert.equal(
-              (await call(base + '/engine-jobs', { action: 'validate', requestId: randomUUID() }))
-                .statusCode,
-              500,
-            );
+            await assert.rejects(start({ action: 'validate', requestId: randomUUID() }), /engine journal fixture failure/);
           } finally {
             local.store.put = original;
           }
@@ -299,7 +263,7 @@ test(
             join(project.root, 'tests/failure.gd'),
             'extends SceneTree\nfunc _init():\n\tpush_error("EXPECTED_ENGINE_ERROR")\n\tquit(0)\n',
           );
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'script',
             script: 'tests/failure.gd',
             requestId: randomUUID(),
@@ -313,7 +277,7 @@ test(
           );
           assert(failed.diagnostics.some((line) => line.includes('EXPECTED_ENGINE_ERROR')));
           await symlink(join(root, 'server.sqlite'), join(project.root, 'bad-link'));
-          const bad = await good<EngineJob>(base + '/engine-jobs', {
+          const bad = await start({
             action: 'validate',
             requestId: randomUUID(),
           });
@@ -330,7 +294,7 @@ test(
             join(project.root, 'tests/loop.gd'),
             'extends SceneTree\nfunc _init():\n\twhile true:\n\t\tpass\n',
           );
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'script',
             script: 'tests/loop.gd',
             requestId: randomUUID(),
@@ -366,10 +330,10 @@ test(
             'Actual loop script did not start',
             25000,
           );
-          await good(`/local/engine-jobs/${job.id}/stop`, {});
+          local.engines.stop(owner.user.id, job.id);
           assert.equal((await local.engines.wait(owner.user.id, job.id)).status, 'cancelled');
           assert.throws(() => process.kill(enginePid, 0), { code: 'ESRCH' });
-          const timeout = await good<EngineJob>(base + '/engine-jobs', {
+          const timeout = await start({
             action: 'script',
             script: 'tests/loop.gd',
             timeoutSeconds: 10,
@@ -390,7 +354,7 @@ test(
             join(project.root, 'tests/output.gd'),
             'extends SceneTree\nfunc _initialize():\n\tcall_deferred("emit")\nfunc emit():\n\tfor i in range(64):\n\t\tprint("ENGINE_OUTPUT_LIMIT_FIXTURE:" + "x".repeat(8192))\n\twhile true:\n\t\tpass\n',
           );
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'script',
             script: 'tests/output.gd',
             requestId: randomUUID(),
@@ -458,7 +422,7 @@ func verify():
 `,
           );
           try {
-            const job = await good<EngineJob>(base + '/engine-jobs', {
+            const job = await start({
               action: 'script',
               script: 'tests/isolation.gd',
               requestId: randomUUID(),
@@ -495,7 +459,7 @@ func verify():
       await t.test(
         'supervisor crash leaves an interrupted receipt and the Agent reaps the specifically recorded engine process',
         async () => {
-          const job = await good<EngineJob>(base + '/engine-jobs', {
+          const job = await start({
             action: 'script',
             script: 'tests/loop.gd',
             requestId: randomUUID(),
@@ -542,7 +506,7 @@ func verify():
       await t.test(
         'expired, changed binary and failed grant commits cannot activate a new runtime',
         async () => {
-          const expired = await good<EngineGrant>(base + '/engine/prepare', {});
+          const expired = await local.engines.prepare(owner.user.id, project.id);
           const stored = local.store.get<{ id: string; expiresAt: string }>(
             'engine-grant',
             sha(expired.grantId),
@@ -552,26 +516,20 @@ func verify():
             ...stored,
             expiresAt: new Date(0).toISOString(),
           });
-          assert.equal(
-            (await call(base + '/engine', { grantId: expired.grantId })).statusCode,
-            409,
-          );
-          const preview = await good<EngineGrant>(base + '/engine/prepare', {});
-          const revision = (await good<EngineConnection>(base + '/engine')).revision;
+          await assert.rejects(confirm(expired.grantId), { statusCode: 409 });
+          const preview = await local.engines.prepare(owner.user.id, project.id);
+          const revision = local.engines.connection(owner.user.id, project.id)!.revision;
           const original = local.store.put.bind(local.store);
           local.store.put = ((kind, owner, value) => {
             if (kind === 'engine-grant') throw new Error('Grant fixture commit failure');
             return original(kind, owner, value);
           }) as typeof local.store.put;
           try {
-            assert.equal(
-              (await call(base + '/engine', { grantId: preview.grantId })).statusCode,
-              500,
-            );
+            await assert.rejects(confirm(preview.grantId), /Grant fixture commit failure/);
           } finally {
             local.store.put = original;
           }
-          assert.equal((await good<EngineConnection>(base + '/engine')).revision, revision);
+          assert.equal(local.engines.connection(owner.user.id, project.id)!.revision, revision);
           assert.equal(
             local.store.get<{ used?: boolean }>(
               'engine-grant',
@@ -582,55 +540,31 @@ func verify():
           );
           const copy = join(root, 'GodotFixture.app');
           await cp(godotPath, copy, { recursive: true, mode: 2 });
-          const key = (await readFile(join(root, 'desktop-control.key'))).toString('hex');
-          const changed = await good<EngineGrant>(
-            '/local/engine-file-grants',
-            { projectId: project.id, path: copy },
-            'POST',
-            { 'x-lightmao-desktop-key': key },
-          );
+          const changed = await local.engines.prepare(owner.user.id, project.id, copy);
           const file = await open(join(copy, 'Contents/MacOS/Godot'), 'r+');
           try {
             await file.write(Buffer.from('tampered'), 0, 8, 0);
           } finally {
             await file.close();
           }
-          assert.equal(
-            (await call(base + '/engine', { grantId: changed.grantId })).statusCode,
-            409,
-          );
-          assert.equal((await good<EngineConnection>(base + '/engine')).revision, revision);
+          await assert.rejects(confirm(changed.grantId), { statusCode: 409 });
+          assert.equal(local.engines.connection(owner.user.id, project.id)!.revision, revision);
         },
       );
       await t.test(
         'permission revocation and project revision changes prevent new execution, while prior history survives restart',
         async () => {
-          connection = await good<EngineConnection>(
-            base + '/engine',
-            { enabled: false, revision: connection.revision },
-            'PATCH',
-          );
-          assert.equal(
-            (await call(base + '/engine-jobs', { action: 'validate', requestId: randomUUID() }))
-              .statusCode,
-            403,
-          );
+          const disabled = await local.engines.enable(owner.user.id, project.id, false, connection.revision);
+          assert(disabled);
+          connection = disabled;
+          await assert.rejects(start({ action: 'validate', requestId: randomUUID() }), { statusCode: 403 });
           await good(base, { name: 'Changed project label' }, 'PATCH');
-          assert.equal((await good<EngineConnection>(base + '/engine')).needsAuthorization, true);
-          assert.equal(
-            (
-              await call(
-                base + '/engine',
-                { enabled: true, revision: connection.revision },
-                'PATCH',
-              )
-            ).statusCode,
-            409,
-          );
+          assert.equal(local.engines.connection(owner.user.id, project.id)!.needsAuthorization, true);
+          await assert.rejects(local.engines.enable(owner.user.id, project.id, true, connection.revision), { statusCode: 409 });
           await local.app.close();
           local = await createLocalAgent(options);
           assert.equal(
-            (await good<EngineJob>(`/local/engine-jobs/${completed.id}`)).status,
+            local.engines.get(owner.user.id, completed.id).status,
             'completed',
           );
           assert(
@@ -638,9 +572,9 @@ func verify():
               .logs(owner.user.id, completed.id, { limit: 4000 })
               .text.includes('LIGHTMAO_SCENE_READY'),
           );
-          await good(base + '/engine', undefined, 'DELETE');
+          local.engines.disconnect(owner.user.id, project.id);
           assert.equal(
-            (await good<EngineJob>(`/local/engine-jobs/${completed.id}`)).status,
+            local.engines.get(owner.user.id, completed.id).status,
             'completed',
           );
         },
@@ -648,8 +582,8 @@ func verify():
       await t.test(
         'shutdown during in-flight authorization cannot enqueue a new engine job',
         async () => {
-          const preview = await good<EngineGrant>(base + '/engine/prepare', {});
-          await good<EngineConnection>(base + '/engine', { grantId: preview.grantId });
+          const preview = await local.engines.prepare(owner.user.id, project.id);
+          await confirm(preview.grantId);
           const before = local.store.list('engine-job', owner.user.id).length;
           let entered = false,
             release!: () => void;

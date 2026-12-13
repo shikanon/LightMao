@@ -1,6 +1,6 @@
 import { constants, realpathSync } from 'node:fs';
 import { recordWorkerFileMutation, recordWorkerDirectoryMutation } from './source-mutation.ts';
-import { lstat, realpath, readdir, open, mkdir, rename, unlink, link } from 'node:fs/promises';
+import { lstat, realpath, readdir, open, mkdir, rename, unlink, link, type FileHandle } from 'node:fs/promises';
 import { relative, resolve, join, dirname, extname, sep, isAbsolute } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Type } from 'typebox';
@@ -67,6 +67,10 @@ export async function projectPath(root: string, path: string, create = false) {
     denied('只允许项目内的相对路径');
   const parts = path.split('/').filter((p) => p && p !== '.');
   if (parts.some((p) => p === '..' || blocked(p))) denied('路径超出许可范围');
+  if (process.platform === 'win32' && parts.some((part) =>
+    /[<>:"|?*\u0000-\u001f]|[. ]$/u.test(part) ||
+    /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(?: *\.|$)/i.test(part)))
+    denied('不允许 Windows 设备名、数据流或歧义路径');
   const canonical = await realpath(root);
   const destination = resolve(canonical, ...parts);
   const rel = relative(canonical, destination);
@@ -77,6 +81,11 @@ export async function projectPath(root: string, path: string, create = false) {
     try {
       const stat = await lstat(cursor);
       if (stat.isSymbolicLink()) denied('不允许访问符号链接');
+      if (process.platform === 'win32') {
+        if (stat.isFile() && stat.nlink !== 1) denied('不允许访问硬链接');
+        // A short DOS alias must never bypass the hidden/credential name policy.
+        if (relative(cursor, await realpath(cursor))) denied('不允许使用路径别名');
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       if (!create) throw error;
@@ -127,7 +136,7 @@ export async function readProjectFile(
   const file = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.size > maxBytes)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)
       throw new Error(maxBytes === maxPagedProjectTextBytes
         ? '只允许分页读取 512 KiB 以内的普通文件'
         : '只允许读取 128 KB 以内的普通文件');
@@ -214,6 +223,28 @@ export async function editProjectFileBatch(root: string, raw: unknown) {
     sha256: createHash('sha256').update(after).digest('hex'),
   };
 }
+// Some Windows Node builds deny fsync on permission-scoped handles. Verify
+// the complete temporary file before publishing it, without granting wider access.
+async function finishTemporaryFile(file: FileHandle, content: string | Buffer) {
+  try {
+    await file.sync();
+  } catch (error) {
+    if (process.platform !== 'win32' || !process.permission ||
+        (error as NodeJS.ErrnoException).code !== 'ERR_ACCESS_DENIED' ||
+        !(error instanceof Error && error.message.startsWith('fsync API'))) throw error;
+    const expected = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    const actual = Buffer.alloc(expected.length);
+    let offset = 0;
+    while (offset < actual.length) {
+      const { bytesRead } = await file.read(actual, offset, actual.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== expected.length || (await file.stat()).size !== expected.length || !actual.equals(expected))
+      throw Error('临时文件写入校验失败');
+  }
+}
+
 export async function writeProjectFile(
   root: string,
   path: string,
@@ -235,10 +266,10 @@ export async function writeProjectFile(
       assertGameAssetHandoffFormat(path, content);
       const destination = await projectPath(canonical, path, true);
       const temp = join(dirname(destination), `.lightmao-${randomUUID()}.tmp`);
-      const file = await open(temp, 'wx', 0o600);
+      const file = await open(temp, 'wx+', 0o600);
       try {
         await file.writeFile(content);
-        await file.sync();
+        await finishTemporaryFile(file, content);
         await file.close();
         signal?.throwIfAborted();
         await projectPath(canonical, path, true);
@@ -382,10 +413,10 @@ export async function importProjectAsset(
         }
       }
       const temp = join(dirname(destination), `.lightmao-${randomUUID()}.tmp`);
-      const file = await open(temp, 'wx', 0o600);
+      const file = await open(temp, 'wx+', 0o600);
       try {
         await file.writeFile(bytes);
-        await file.sync();
+        await finishTemporaryFile(file, bytes);
         await file.close();
         signal?.throwIfAborted();
         await projectPath(canonical, args.path, !replaceSha256);

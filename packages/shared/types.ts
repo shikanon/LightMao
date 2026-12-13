@@ -203,7 +203,8 @@ export interface Project {
   rootIdentity?: { dev: string; ino: string };
   /** Host-only marker on an internal task project after its Git checkout is retired. */
   workspaceArchived?: boolean;
-  restoredFrom?: Pick<BrowserGameVersion, 'projectId' | 'playtestId' | 'sourceSha256' | 'entry'>;
+  /** Provenance of projects copied in earlier versions. */
+  restoredFrom?: { projectId: string; playtestId: string; sourceSha256: string; entry: string };
 }
 export interface ProjectDirectoryGrant {
   grantId: string;
@@ -647,16 +648,6 @@ export interface GamePreview {
   historicalPlaytestId?: string;
   expectedAsset?: import('./game-asset-slots.ts').PreviewAssetCheck;
 }
-export interface BrowserGameVersion {
-  projectId: string;
-  playtestId: string;
-  entry: string;
-  sourceSha256: string;
-  endedAt: string;
-  hasScreenshot: boolean;
-  replayPlaytestId?: string;
-}
-export type BrowserGameShelfEntry = BrowserGameVersion & { name: string };
 export interface BrowserPlaytestReplay {
   baselinePlaytestId: string;
   baselineSourceSha256: string;
@@ -1184,6 +1175,7 @@ export interface CloudBootstrap {
     videoAlphaAnchorPadding?: boolean;
     assetPromptReview?: boolean;
     assetPromptReviewPolicyVersion?: 'asset-prompt-fidelity-v1' | 'asset-prompt-fidelity-v2';
+    publications?: boolean;
     capabilityModels?: boolean;
     permissionDefaults?: boolean;
     perception?: boolean;
@@ -1205,10 +1197,8 @@ export interface LocalBootstrap {
     deviceId?: string;
     workflowModes?: boolean;
     automaticGameGoals?: boolean;
-    gamePlaytests?: boolean;
     gameAssetSlots?: boolean;
-    browserGameVersions?: boolean;
-    browserGameLibrary?: boolean;
+    previewReplacement?: boolean;
     subAgents?: boolean;
     traces?: boolean;
     referenceMedia?: boolean;
@@ -1216,7 +1206,7 @@ export interface LocalBootstrap {
     uiState?: boolean;
     longHorizon?: boolean;
     traceReview?: boolean;
-    isolation?: { available: boolean; platform: string; engine: string; error?: string };
+    isolation?: { available: boolean; projectFiles?: boolean; platform: string; engine: string; error?: string };
   };
 }
 export interface McpToolInfo {

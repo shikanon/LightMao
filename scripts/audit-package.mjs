@@ -59,7 +59,7 @@ export async function auditPackage(directory, { sourceTree = false } = {}) {
   let bytes = 0,
     links = 0;
   async function walk(path) {
-    const name = relative(root, path),
+    const name = relative(root, path).split(sep).join('/'),
       info = await lstat(path);
     if (
       /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.lightmao|\.git)(?:\/|$)|(?:^|\/)password\.md$|\.(?:sqlite|sqlite-wal|sqlite-shm)$/.test(

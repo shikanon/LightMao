@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
-import type { EngineGrant, Project } from '../packages/shared/types.ts';
+import type { Project } from '../packages/shared/types.ts';
 const godot = resolve('.lightmao/tools/godot/4.7.2/Godot.app');
 let available = process.platform === 'darwin';
 try {
@@ -45,21 +45,7 @@ test(
       const project = create.json<Project>();
       await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
       const before = await readFile(join(project.root, 'main.gd'));
-      const grant = (
-        await local.app.inject({
-          method: 'POST',
-          url: `/local/projects/${project.id}/engine/prepare`,
-          headers,
-          payload: {},
-        })
-      ).json<EngineGrant>();
-      const confirm = await local.app.inject({
-        method: 'POST',
-        url: `/local/projects/${project.id}/engine`,
-        headers,
-        payload: { grantId: grant.grantId },
-      });
-      assert.equal(confirm.statusCode, 200, confirm.body);
+      assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
       const job = await local.engines.start(
         login.user.id,
         project.id,

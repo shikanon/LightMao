@@ -50,7 +50,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     configurationError = error.message;
   }
   const managedBackend = !!process.env.LIGHTMAO_API_URL;
-  const apiBase = managedBackend
+  const localDeveloper = 'http://127.0.0.1:4318';
+  const profiles = !managedBackend && !process.env.LIGHTMAO_DATA_DIR &&
+    storedBackend.url !== localDeveloper;
+  const developer = profiles && process.argv.includes('--lightmao-developer');
+  const apiBase = developer ? localDeveloper : managedBackend
     ? backendURL(process.env.LIGHTMAO_API_URL)
     : storedBackend.url || defaultApiUrl;
   let agent;
@@ -299,11 +303,34 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       url: apiBase,
       configured: true,
       revision,
-      readOnly: managedBackend || !!process.env.LIGHTMAO_DATA_DIR || !agent,
+      readOnly: developer || managedBackend || !!process.env.LIGHTMAO_DATA_DIR || !agent,
       managed: managedBackend,
       packaged: app.isPackaged,
       error: configurationError,
     };
+  }
+  async function switchProfile(profile) {
+    if (!profiles || !['developer','personal'].includes(profile) || changingBackend)
+      throw Error('当前无法切换账号');
+    if ((profile === 'developer') === developer) return;
+    changingBackend = true;
+    try {
+      if (profile === 'developer') {
+        const res = await fetch(localDeveloper + '/api/health', {
+          redirect: 'error', signal: AbortSignal.timeout(4500),
+        }).catch(() => {throw Error('请先启动本机开发者服务（端口 4318）');});
+        const health = await res.json();
+        if (!res.ok || health.service !== 'LightMao API' || !health.features?.passwordDeveloper || health.demoAllowed)
+          throw Error('本机开发者账号尚未设置密码');
+      }
+      await control('/local/native/prepare-shutdown', { requireIdle: true });
+      const args = process.argv.slice(1).filter(arg => arg !== '--lightmao-developer');
+      if (profile === 'developer') args.push('--lightmao-developer');
+      setTimeout(() => { app.relaunch({ args }); app.quit(); }, 100);
+    } catch(e) {
+      changingBackend = false;
+      throw e;
+    }
   }
   async function changeBackend(input) {
     if (
@@ -442,6 +469,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           backgroundColor: windowColors[uiSkin()].color,
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
+            additionalArguments: profiles ? ['--lightmao-profiles', ...(developer ? ['--lightmao-developer'] : [])] : [],
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: true,
@@ -489,6 +517,10 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             };
           }
         };
+        require('./update.cjs').registerUpdater({ app, ipcMain, net:require('electron').net, shell, trusted, win });
+        ipcMain.handle('lightmao:switch-profile', (event, name) =>
+          backendResult(event, () => switchProfile(name)),
+        );
         ipcMain.handle('lightmao:backend-status', (event) =>
           backendResult(event, () => backendStatus()),
         );

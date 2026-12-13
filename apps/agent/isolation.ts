@@ -16,6 +16,7 @@ import { PROJECT_DIRECTORY_MISSING, missingDirectoryObservation } from './missin
 
 export interface IsolationStatus {
   available: boolean;
+  projectFiles?: boolean;
   platform: string;
   engine: string;
   error?: string;
@@ -147,6 +148,15 @@ async function initialize(domains: string[]) {
   return initializing;
 }
 
+// The Windows runner only accepts data operations implemented by our bundled
+// worker. It is never used for shell commands, plugin code or project scripts.
+const windowsReads = new Set([
+  'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
+  'search_project', 'inspect_project', 'inspect_module_links', 'asset_inventory',
+  'fingerprint_project',
+]);
+const windowsWrites = new Set(['write_file', 'edit_file', 'delete_file', 'import_asset']);
+
 export class IsolatedExecutor {
   private sourceActivity = new Map<string, { generation: number; inFlight: number }>();
   /** Live native file dispatch/settlement fence, not a filesystem digest or a
@@ -201,6 +211,23 @@ export class IsolatedExecutor {
   }
   private async initialize(): Promise<IsolationStatus> {
     try {
+      if (process.platform === 'win32' && !this.broker) {
+        const sandbox = join(this.dataDir, 'sandbox');
+        await mkdir(sandbox, { recursive: true });
+        const probe = await realpath(await mkdtemp(join(sandbox, 'files-')));
+        try {
+          await writeFile(join(probe, 'probe.txt'), 'visible');
+          const result = await this.windowsFile<{ ok: boolean; value?: string; error?: string }>(
+            probe, false, 'read_file', { path: 'probe.txt' },
+          );
+          if (!result.ok || result.value !== 'visible') failed(result.error || '文件权限自检失败');
+          this.status.projectFiles = true;
+          this.status.error = 'Windows 已启用项目文件读写限制。需要系统隔离的外部程序暂不可用。';
+        } finally {
+          await rm(probe, { recursive: true, force: true });
+        }
+        return this.status;
+      }
       await initialize(this.broker?.domains || []);
       references++;
       this.held = true;
@@ -526,6 +553,49 @@ export class IsolatedExecutor {
   ): Promise<T> {
     signal?.throwIfAborted();
     const proc = await this.spawn(command, args, policy, module);
+    return this.collectJSON<T>(proc, policy, input, signal);
+  }
+
+  private async windowsFile<T>(
+    root: string, writable: boolean, operation: string, args: Record<string, unknown>, signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    if (this.closed) failed('工具运行器已停止');
+    if (!/^[a-z]:\\.+/i.test(root) || /[*,?]/.test(root))
+      failed('文件工具只支持本机项目子目录', 'PROJECT_PATH_FORBIDDEN');
+    const entry = resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs');
+    const child = spawn(process.execPath, [
+      '--permission', '--allow-fs-read=' + root,
+      ...(writable ? ['--allow-fs-write=' + root] : []), entry,
+    ], {
+      cwd: dirname(entry), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        SystemRoot: process.env.SystemRoot, ELECTRON_RUN_AS_NODE: '1',
+        NODE_NO_WARNINGS: '1', TMPDIR: root,
+      },
+    });
+    const done = new Promise<{code: number | null; signal: NodeJS.Signals | null}>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    const terminate = () => {
+      if (child.exitCode === null && child.signalCode === null && !child.killed) child.kill();
+    };
+    const proc: IsolatedProcess = {
+      child, done, terminate, scratch: '',
+      close: async () => {
+        terminate();
+        await done.catch(() => {});
+        this.active.delete(proc);
+      },
+    };
+    this.active.add(proc);
+    return this.collectJSON<T>(proc, { root, writable }, { root, operation, args, writable }, signal);
+  }
+
+  private async collectJSON<T>(
+    proc: IsolatedProcess, policy: ExecutionPolicy, input?: unknown, signal?: AbortSignal,
+  ): Promise<T> {
     let stdout = Buffer.alloc(0),
       stderr = Buffer.alloc(0),
       exceeded = false,
@@ -579,7 +649,14 @@ export class IsolatedExecutor {
     root = realpathSync(root);
     const work = async () => {
       const status = await this.ready();
-      if (!status.available) failed(status.error || '工具沙箱不可用');
+      const windows = process.platform === 'win32' && status.projectFiles;
+      if (windows) {
+        if (windowsWrites.has(operation) && !writable)
+          throw Object.assign(Error('项目只读，不能写入文件'), { statusCode: 403, code: 'PROJECT_READ_ONLY' });
+        if (!(writable ? windowsWrites : windowsReads).has(operation))
+          failed('此操作需要系统隔离，当前仅开放项目文件工具');
+      } else if (!status.available) failed(status.error || '工具沙箱不可用');
+      if (this.closed) failed('工具运行器已停止');
       signal?.throwIfAborted();
       // Recheck mutable host authorization after reaching the serialized
       // write boundary, rather than trusting a check made before queueing.
@@ -590,13 +667,6 @@ export class IsolatedExecutor {
         this.sourceActivity.set(root, activity);
       }
       try {
-      const source = await readFile(
-        resolve(import.meta.dirname, operation === 'fingerprint_project'
-          ? '../../dist/runtime/project-fingerprint-worker.cjs'
-          : '../../dist/runtime/file-worker.cjs'),
-      );
-      const folder = join(this.dataDir, 'sandbox', 'runtime');
-      await publishRuntimeFile(folder, source);
       const workerArgs = ['snapshot_project', 'snapshot_web', 'fingerprint_project', 'read_contract_source_packet', 'inspect_godot_integration'].includes(operation)
         ? { ...args, sourcePaths: await gitSourcePaths(root, signal) }
         : operation === 'inspect_module_links'
@@ -612,23 +682,33 @@ export class IsolatedExecutor {
         sourceMutation?: unknown;
         directoryMutation?: unknown;
       };
-      try { response = await this.runJSON<typeof response>(
-        this.program!,
-        [],
-        {
-          root,
-          writable,
-          sensitive: false,
-          ...(operation === 'snapshot_skill'
-            ? { outputBytes: 12 * 1024 * 1024, timeoutMs: 15000 }
-            : operation === 'commit_game_asset_bundle'
-              ? { timeoutMs: 60000 }
-              : {}),
-        },
-        { root, operation, args: workerArgs },
-        signal,
-        { source, extension: 'cjs' },
-      ); } catch (error) {
+      try {
+        if (windows) {
+          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal);
+        } else {
+          const source = await readFile(resolve(import.meta.dirname, operation === 'fingerprint_project'
+            ? '../../dist/runtime/project-fingerprint-worker.cjs'
+            : '../../dist/runtime/file-worker.cjs'));
+          await publishRuntimeFile(join(this.dataDir, 'sandbox', 'runtime'), source);
+          response = await this.runJSON<typeof response>(
+            this.program!,
+            [],
+            {
+              root,
+              writable,
+              sensitive: false,
+              ...(operation === 'snapshot_skill'
+                ? { outputBytes: 12 * 1024 * 1024, timeoutMs: 15000 }
+                : operation === 'commit_game_asset_bundle'
+                  ? { timeoutMs: 60000 }
+                  : {}),
+            },
+            { root, operation, args: workerArgs },
+            signal,
+            { source, extension: 'cjs' },
+          );
+        }
+      } catch (error) {
         if (writable && (error as { isolatedProcessStarted?: boolean })?.isolatedProcessStarted) {
           const paths = dispatchedFileMutationTargets(operation, workerArgs);
           if (paths.length) this.recordFileMutations(root, [{

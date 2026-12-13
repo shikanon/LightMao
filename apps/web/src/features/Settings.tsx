@@ -257,7 +257,7 @@ export function Settings({
                 {w.local.runtime.isolation?.error && <p>{w.local.runtime.isolation.error}</p>}
               </div>
               <Status tone={w.local.runtime.isolation?.available ? 'green' : 'orange'}>
-                {w.local.runtime.isolation?.available ? '隔离自检通过' : '隔离不可用'}
+                {w.local.runtime.isolation?.available ? '隔离自检通过' : w.local.runtime.isolation?.projectFiles ? '仅文件工具' : '隔离不可用'}
               </Status>
             </div>
           </section>

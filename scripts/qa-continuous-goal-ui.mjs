@@ -194,14 +194,10 @@ try {
   assert(!/9\s*\/\s*4|每个任务 3–4 轮/.test(await collaboration.innerText()));
   await page.screenshot({ path: join(gallery, 'subagent-checkpoint.png') });
   mark('Nine-turn Sub-Agent renders a four-turn checkpoint frequency, never a 9/4 cutoff');
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '运行与验证', exact: true }).click();
-  const start = page.getByRole('button', { name: /自动试玩.*修复/ });
-  await start.click();
-  await page.waitForFunction(() => document.querySelector('textarea[aria-label="发送消息"]'));
-  assert.equal(receipt.runs.length, 2);
-  assert.deepEqual(receipt.runs[1].goalOptions, { evidencePolicy: 'playtest' });
-  assert.equal(receipt.runs[1].workMode, 'goal');
-  mark('GameStudio starts a continuous playtest Goal without an implicit three-round cutoff');
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  assert.equal(await nav.getByRole('button', { name: '运行与验证', exact: true }).count(), 0);
+  assert.equal(await nav.getByRole('button', { name: '定时任务', exact: true }).count(), 0);
+  assert.equal(await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).count(), 1);
   assert.equal(receipt.modelRequests.length, 0);
   assert.deepEqual(receipt.errors, []);
   mark('No console/page errors or paid model requests');

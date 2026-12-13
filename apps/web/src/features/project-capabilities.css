@@ -85,6 +85,9 @@
     gap: 4px;
     padding-inline: 7px;
   }
+  .project-capabilities .tool-tabs-segment svg {
+    display: none;
+  }
   .project-capability-item {
     flex-wrap: wrap;
   }

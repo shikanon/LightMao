@@ -23,6 +23,7 @@ import {
   type ObjectStorage,
 } from './object-storage.ts';
 import { AssetService, registerAssetRoutes } from './assets.ts';
+import { registerPublications } from './publications.ts';
 import { AdminService, registerAdminRoutes } from './admin.ts';
 import { boundedJson, registerDecisionRoutes } from './decisions.ts';
 import { providerFailureSummary } from '../../packages/shared/provider-error.ts';
@@ -91,6 +92,7 @@ import {
 } from '../../packages/shared/types.ts';
 
 export interface ApiOptions {
+  automaticDesktopReleases?: boolean;
   dataDir: string;
   demo?: boolean;
   arkKey?: string;
@@ -304,6 +306,8 @@ export async function createApi(options: ApiOptions) {
     trustProxy: options.trustProxy || false,
   });
   const store = new Store(join(options.dataDir, 'server.sqlite'));
+  const passwordDeveloper = !!store.get('config', 'password-developer', 'system');
+  if (passwordDeveloper) options = { ...options, demo: false };
   prepareAccountUsage(store);
   const billing = new BillingService(store, options.billing);
   const auth = new AuthService(store, options.auth);
@@ -943,6 +947,8 @@ export async function createApi(options: ApiOptions) {
     protocolVersion: 1,
     demoAllowed: !!options.demo,
     features: {
+      ...(passwordDeveloper && { passwordDeveloper: true }),
+      publications: true,
       accountBootstrap: true,
       systemOne: true,
       generations: true,
@@ -1132,6 +1138,7 @@ export async function createApi(options: ApiOptions) {
         videoAlphaAnchorPadding: true,
         assetPromptReview: true,
         assetPromptReviewPolicyVersion: assetPromptReviewVersion,
+        publications: true,
         capabilityModels: true,
         permissionDefaults: true,
         perception: true,
@@ -1158,6 +1165,7 @@ export async function createApi(options: ApiOptions) {
       demoAllowed: !!options.demo,
       permissions: permissions.info(user.id),
       features: {
+        publications: true,
         systemOne: true,
         generations: true,
         generationHistory: true,
@@ -1235,6 +1243,7 @@ export async function createApi(options: ApiOptions) {
   });
   registerAssetRoutes(app, assets, actor, audit);
   registerAdminRoutes(app, admin, actor);
+  registerPublications(app, store, actor, audit, options.automaticDesktopReleases);
   async function chatCompletions(req: FastifyRequest, reply: FastifyReply, role = false) {
     if (closing) return fail(503, '模型服务正在退出，请稍后明确重试');
     const user = actor(req);

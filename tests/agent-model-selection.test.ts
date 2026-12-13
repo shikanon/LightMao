@@ -650,7 +650,7 @@ test(
         assert.equal(attempt.outcome, 'completed', attempt.summary);
       } else {
         assert.equal(attempt.outcome, 'failed');
-        assert.match(attempt.summary, /隔离执行尚未开放/);
+        assert.match(attempt.summary, process.platform === 'win32' ? /需要系统隔离的外部程序暂不可用/ : /隔离执行尚未开放/);
         assert.equal(reviewed, false);
         const failure = local.store.list<TraceEvent>('trace-event', owner)
           .find(e => e.spanId === attempt.id && e.kind === 'goal.review.failed');

@@ -31,12 +31,13 @@
 .sidebar-brand {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 4px;
   min-height: 30px;
   padding-inline: 8px 0;
   margin-bottom: 12px;
 }
 .sidebar-brand .logo {
+  margin-right: auto;
   font-size: 17px;
   font-weight: 700;
 }
@@ -144,6 +145,10 @@
 .projects-caption .icon-button {
   width: 28px;
   height: 28px;
+}
+.projects-caption .icon-button[aria-current='page'] {
+  background: var(--rail-selection);
+  color: var(--rail-accent);
 }
 .project-tree {
   min-height: 96px;
@@ -314,6 +319,25 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 .session-tree:empty {
   display: none;
 }
+.desktop-update i {
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: #e0444b;
+  flex: none;
+  margin-left: auto;
+}
+.sidebar .desktop-update:disabled { opacity: 1; cursor: default; }
+.desktop-update .update-ring {
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--rail-accent);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+}
+.desktop-update .update-ring.spin { animation: update-spin .95s linear infinite; }
+@keyframes update-spin { to { transform: rotate(360deg); } }
+.desktop-update small { margin-left: auto; color: var(--rail-muted); font-variant-numeric: tabular-nums; }
 .sidebar-bottom {
   margin-top: 8px;
 }

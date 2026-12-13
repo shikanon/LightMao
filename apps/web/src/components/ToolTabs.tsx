@@ -7,6 +7,7 @@ export function ToolTabs<T extends string>({
   selected,
   onSelect,
   variant = 'line',
+  toolbar,
   children,
   renderPanel,
 }: {
@@ -15,6 +16,7 @@ export function ToolTabs<T extends string>({
   selected: T;
   onSelect: (id: T) => void;
   variant?: 'line' | 'segment';
+  toolbar?: ReactNode;
   children?: ReactNode;
   renderPanel?: (id: T) => ReactNode;
 }) {
@@ -65,6 +67,7 @@ export function ToolTabs<T extends string>({
           </button>
         ))}
       </div>
+      {toolbar}
       {items.map(({ id }, index) => (
         <div
           key={id}
