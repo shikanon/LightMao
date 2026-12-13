@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile, cp } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, cp, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -190,6 +190,7 @@ try {
     dataDir: join(root, 'agent'),
     apiUrl: api.app.listeningOrigin,
     tickMs: 3600000,
+    seedExampleForTests: true,
   });
   await local.app.listen({ host: '127.0.0.1', port: 0 });
   const login = (
@@ -280,7 +281,7 @@ try {
   await delay(150);
   assert.equal(requests.length, beforeIme);
   record('IME composition Enter never sends a message');
-  await page.getByRole('button', { name: '切换预览面板', exact: true }).focus();
+  await page.getByRole('button', { name: '打开命令面板', exact: true }).focus();
   const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
   await page.keyboard.press(mod + '+Shift+L');
   assert(await editor.evaluate((e) => document.activeElement === e));
@@ -592,11 +593,17 @@ try {
     await mkdir(join(stage, 'dist'), { recursive: true });
     await cp(resolve('apps/desktop'), join(stage, 'apps/desktop'), { recursive: true });
     await cp(webRoot, join(stage, 'dist/web'), { recursive: true });
+    await symlink(resolve('apps/web'), join(stage, 'apps/web'), 'dir');
+    await symlink(resolve('node_modules'), join(stage, 'node_modules'), 'dir');
+    for (const name of ['agent', 'runtime', 'plugins', 'examples'])
+      await symlink(resolve('dist', name), join(stage, 'dist', name), 'dir');
+    await browser.close();
+    await local.app.close();
+    local = { store: new Store(join(root, 'agent/local.sqlite')) };
     const env = {
       ...process.env,
       LIGHTMAO_API_URL: api.app.listeningOrigin,
       API_PORT: String(api.app.server.address().port),
-      AGENT_PORT: String(local.app.server.address().port),
       LIGHTMAO_USER_DATA_DIR: profile,
       LIGHTMAO_DATA_DIR: join(root, 'agent'),
       LIGHTMAO_DEMO: 'false',
@@ -618,7 +625,7 @@ try {
     await page.getByRole('navigation', { name: '主导航' }).waitFor();
     const nativeEditor = () => page.getByRole('textbox', { name: '发送消息', exact: true });
     await until(async () => !(await nativeEditor().isDisabled()), 'Native draft not ready');
-    await page.getByRole('button', { name: '切换预览面板', exact: true }).focus();
+    await page.getByRole('button', { name: '打开命令面板', exact: true }).focus();
     await page.keyboard.press(mod + '+L');
     await until(
       async () => nativeEditor().evaluate((e) => document.activeElement === e),
@@ -660,10 +667,10 @@ try {
       'Native relaunch lost draft',
       20000,
     );
-    assert.notEqual(new URL(page.url()).origin, oldOrigin);
+    assert.equal(new URL(page.url()).origin, oldOrigin);
     await page.screenshot({ path: join(gallery, 'input-native-restored.png') });
     record(
-      'Actual source Electron main/preload handles both native shortcuts and restores the draft after a real random-origin relaunch',
+      'Actual source Electron main/preload handles both native shortcuts and restores the draft after a real IPC relaunch',
     );
   }
   assert.equal(errors.length, 0, errors.join('\n'));
@@ -678,7 +685,8 @@ try {
   await nativeApp?.close().catch(() => {});
   await browser?.close();
   if (proxy) await new Promise((r) => proxy.close(() => r()));
-  await local?.app.close();
+  if (local?.app) await local.app.close();
+  else local?.store.close();
   await api?.app.close();
   upstream.closeAllConnections();
   await new Promise((r) => upstream.close(() => r()));

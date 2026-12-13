@@ -1,7 +1,7 @@
 const { readFile, lstat, open } = require('node:fs/promises');
 const { join, extname } = require('node:path');
 
-function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase, dataDir }) {
+function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir }) {
   let selecting = false;
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
   function trusted(event) {
@@ -26,14 +26,14 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase
   async function request(path, token, body) {
     const key = await readFile(join(dataDir, 'desktop-control.key'));
     if (key.length !== 32) throw new Error('Desktop control is unavailable');
-    const response = await fetch(`${agentBase}${path}`, {
+    const response = await agentRequest(path, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
         'X-Lightmao-Desktop-Key': key.toString('hex'),
       },
-      body: JSON.stringify(body),
+      body: new Response(JSON.stringify(body)).body,
       signal: AbortSignal.timeout(15000),
     });
     const value = await response.json();

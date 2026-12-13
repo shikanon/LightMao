@@ -8,7 +8,6 @@ import { spawn, execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
-import { createLocalAgent } from '../apps/agent/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
@@ -72,14 +71,15 @@ async function check(mode, signal) {
   for (const key of Object.keys(env))
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
   delete env.ELECTRON_RUN_AS_NODE;
-  let app, child, externalAgent, desktopPID, proxyURL;
+  let app, child, externalAgent, desktopPID;
   let output = '';
   const receipt = { mode, signal };
   cases.push(receipt);
   try {
     if (mode === 'external') {
-      externalAgent = await createLocalAgent({ dataDir, apiUrl: apiBase });
-      await externalAgent.app.listen({ host: '127.0.0.1', port });
+      // A pre-existing listener must neither be adopted nor stopped.
+      externalAgent = createServer((socket) => socket.destroy());
+      await new Promise((done) => externalAgent.listen(port, '127.0.0.1', done));
     }
     if (mode === 'launcher') {
       child = spawn(process.execPath, ['scripts/desktop.mjs'], {
@@ -90,17 +90,15 @@ async function check(mode, signal) {
       child.stdout.on('data', (chunk) => (output = (output + chunk).slice(-12000)));
       child.stderr.on('data', (chunk) => (output = (output + chunk).slice(-12000)));
       await until(
-        () => /LightMao desktop ready: http:\/\/127\.0\.0\.1:\d+/.test(output),
+        () => output.includes('LightMao desktop ready: https://desktop.lightmao.invalid'),
         'Launcher did not reach ready',
       );
-      proxyURL = output.match(/LightMao desktop ready: (http:\/\/127\.0\.0\.1:\d+)/)[1];
       const pids = execFileSync('pgrep', ['-P', String(child.pid)], { encoding: 'utf8' })
         .trim()
         .split(/\s+/)
         .map(Number);
       assert.equal(pids.length, 1, 'Launcher should own exactly one Electron main');
       desktopPID = pids[0];
-      assert.equal(await health(proxyURL), true);
     } else {
       app = await electron.launch({
         executablePath: require('electron'),
@@ -124,11 +122,29 @@ async function check(mode, signal) {
       });
       const runtime = await window.evaluate(() => window.lightmaoDesktop.runtimeStatus());
       assert(runtime.trayAvailable && runtime.keepRunning);
-      assert.equal(runtime.ownsAgent, mode !== 'external');
+      assert(runtime.ownsAgent && runtime.agentOnline);
     }
-    assert.equal(await health(agentURL), true);
+    assert.equal(await health(agentURL), false);
     const db = new Store(join(dataDir, 'local.sqlite'));
-    const agentPID = db.get('runtime-lease', 'agent', 'system').pid;
+    const lease = () => db.get('runtime-lease', 'agent', 'system');
+    let agentPID = lease().pid;
+    if (mode === 'external') {
+      assert.notEqual(agentPID, desktopPID);
+      assert.notEqual(agentPID, process.pid);
+      process.kill(agentPID, 'SIGKILL');
+      await until(async () => {
+        const current = lease();
+        return (
+          current &&
+          current.pid !== agentPID &&
+          (await app.firstWindow()).evaluate(
+            async () => (await window.lightmaoDesktop.runtimeStatus()).agentOnline,
+          )
+        );
+      }, 'An unexpected Agent exit did not recover');
+      agentPID = lease().pid;
+      receipt.restarted = true;
+    }
     db.close();
     receipt.ready = true;
     const started = Date.now();
@@ -144,18 +160,12 @@ async function check(mode, signal) {
       .split('\n')
       .filter((line) => /^(QA_LIFECYCLE:|LightMao service |agent shutdown)/.test(line));
     assert.equal(alive(desktopPID), false, 'Electron main remains after launcher exit');
-    if (mode === 'external') {
-      assert.equal(await health(agentURL), true, 'External Agent must stay alive');
-      assert.equal(alive(agentPID), true);
-    } else {
-      await until(async () => !(await health(agentURL)), 'Owned Agent is still serving');
-      assert.equal(alive(agentPID), false, 'Owned Agent process remains');
-      const readback = new Store(join(dataDir, 'local.sqlite'));
-      assert.equal(readback.get('runtime-lease', 'agent', 'system'), undefined);
-      readback.close();
-    }
+    if (externalAgent) assert(externalAgent.listening);
+    assert.equal(alive(agentPID), false, 'Owned Agent process remains');
+    const readback = new Store(join(dataDir, 'local.sqlite'));
+    assert.equal(readback.get('runtime-lease', 'agent', 'system'), undefined);
+    readback.close();
     assert.equal(await health(apiBase + '/api/health'), true, 'External API must stay alive');
-    if (proxyURL) assert.equal(await health(proxyURL), false);
     receipt.passed = true;
     completed.push(label);
     console.log(JSON.stringify({ passed: label, elapsedMs: receipt.elapsedMs }));
@@ -168,7 +178,7 @@ async function check(mode, signal) {
     if (app) await app.close().catch(() => {});
     if (desktopPID && alive(desktopPID)) process.kill(desktopPID, 'SIGKILL');
     if (child?.pid && alive(child.pid)) child.kill('SIGKILL');
-    await externalAgent?.app.close();
+    externalAgent?.close();
   }
 }
 

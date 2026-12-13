@@ -16,9 +16,16 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   } = require('electron');
   const { resolve, join } = require('node:path');
   const { readFileSync, writeFileSync, renameSync, mkdirSync } = require('node:fs');
-  const { createDesktopServer } = require('./proxy.cjs');
+  const { installTransport, origin } = require('./transport.cjs');
+  const { connectAgent } = require('./agent-rpc.cjs');
   const { registerDesktopActions } = require('./actions.cjs');
-  const { BackendSettings, backendURL, namespace, probeBackend } = require('./backend.cjs');
+  const {
+    defaultApiUrl,
+    BackendSettings,
+    backendURL,
+    namespace,
+    probeBackend,
+  } = require('./backend.cjs');
   const { installApplicationMenu } = require('./menu.cjs');
   const { createDesktopPet } = require('./desktop-pet.cjs');
   const { activeProfile, readAppearance, validateAppearance } = require('./appearance.cjs');
@@ -45,21 +52,18 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const managedBackend = !!process.env.LIGHTMAO_API_URL;
   const apiBase = managedBackend
     ? backendURL(process.env.LIGHTMAO_API_URL)
-    : storedBackend.url ||
-      (app.isPackaged ? undefined : `http://127.0.0.1:${process.env.API_PORT || 4318}`);
-  const scopedBackend = app.isPackaged || !!storedBackend.url;
-  let agentBase = app.isPackaged ? undefined : `http://127.0.0.1:${process.env.AGENT_PORT || 4319}`;
+    : storedBackend.url || defaultApiUrl;
+  let agent;
   let changingBackend = false;
   let win,
     tray,
     desktopPet,
-    server,
-    origin,
-    shutdown,
+    disposeTransport,
     shuttingDown = false,
     quitAllowed = false,
     resumeAt;
-  const children = new Map();
+  let agentChild;
+  const restarts = [];
   const settingsPath = join(app.getPath('userData'), 'desktop-settings.json');
   let desktopSettings = {};
   try {
@@ -76,102 +80,63 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   let keepRunning = desktopSettings.keepRunning !== false;
   const dataDir =
     process.env.LIGHTMAO_DATA_DIR ||
-    (scopedBackend
-      ? join(app.getPath('userData'), 'workspaces', apiBase ? namespace(apiBase) : 'pending')
-      : resolve(root, '.lightmao'));
-  async function ready(url, name) {
-    try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
-      if (!response.ok) return false;
-      const value = await response.json();
-      return name === 'api'
-        ? value.service === 'LightMao API'
-        : value.framework?.startsWith('Pi Agent');
-    } catch {
-      return false;
-    }
+    join(app.getPath('userData'), 'workspaces', namespace(apiBase));
+  function agentRequest(path, options) {
+    if (!agent) throw new Error('本地 Agent 暂时不可用');
+    return agent.request(path, options);
   }
   async function control(path, body = {}) {
     const key = readFileSync(join(dataDir, 'desktop-control.key'));
     if (key.length !== 32) throw new Error('Desktop control unavailable');
-    const response = await fetch(`${agentBase}${path}`, {
+    const response = await agentRequest(path, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Lightmao-Desktop-Key': key.toString('hex'),
       },
-      body: JSON.stringify(body),
+      body: new Response(JSON.stringify(body)).body,
       signal: AbortSignal.timeout(15000),
     });
-    if (!response.ok) {
+    if (response.ok) await response.arrayBuffer();
+    else {
       const detail = await response.json().catch(() => ({}));
       throw Object.assign(new Error(detail.error || 'Local service control failed'), {
         status: response.status,
       });
     }
   }
-  async function startPackagedAgent(env) {
+  async function startAgent(env) {
     const child = utilityProcess.fork(resolve(root, 'dist/agent/index.js'), [], {
-      cwd: root,
-      env: { ...env, AGENT_PORT: '0' },
-      stdio: 'pipe',
-      serviceName: 'LightMao agent',
-    });
-    children.set('agent', child);
-    child.stdout.on('data', (data) => process.stdout.write(data));
-    child.stderr.on('data', (data) => process.stderr.write(data));
-    child.on('exit', () => {
-      if (children.get('agent') === child) children.delete('agent');
-    });
-    return new Promise((done, reject) => {
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error('本地 Agent 启动超时'));
-      }, 15000);
-      const exit = () => {
-        clearTimeout(timer);
-        reject(new Error('本地 Agent 启动失败'));
-      };
-      child.once('exit', exit);
-      child.on('message', (value) => {
-        if (
-          value?.type !== 'lightmao:ready' ||
-          value.service !== 'agent' ||
-          !Number.isInteger(value.port) ||
-          value.port < 1 ||
-          value.port > 65535
-        )
-          return;
-        clearTimeout(timer);
-        child.removeListener('exit', exit);
-        done(`http://127.0.0.1:${value.port}`);
-      });
-    });
-  }
-  async function ensureService(name, url, env) {
-    if (shuttingDown) throw new Error('桌面正在退出');
-    if (await ready(url, name)) return;
-    if (shuttingDown) throw new Error('桌面正在退出');
-    const child = utilityProcess.fork(resolve(root, `dist/${name}/index.js`), [], {
       cwd: root,
       env,
       stdio: 'pipe',
-      serviceName: `LightMao ${name}`,
+      serviceName: 'LightMao agent',
     });
-    children.set(name, child);
+    agentChild = child;
     child.stdout.on('data', (data) => process.stdout.write(data));
     child.stderr.on('data', (data) => process.stderr.write(data));
-    child.on('exit', () => {
-      if (children.get(name) === child) children.delete(name);
+    const rpc = connectAgent(child);
+    child.once('exit', () => {
+      agentChild = undefined;
+      if (agent !== rpc) return;
+      agent = undefined;
+      if (!shuttingDown) {
+        const now = Date.now();
+        while (restarts.length && restarts[0] < now - 60000) restarts.shift();
+        if (restarts.length >= 3) {
+          console.error('本地 Agent 多次异常退出，请重新打开应用');
+          return;
+        }
+        restarts.push(now);
+        // Never replay in-flight mutations after an unexpected exit.
+        setTimeout(() => {
+          if (!shuttingDown && !agentChild)
+            startAgent(env).catch((error) => console.error(error.message));
+        }, 1000);
+      }
     });
-    const attempts = process.platform === 'win32' ? 240 : 80;
-    for (let i = 0; i < attempts; i++) {
-      if (shuttingDown) throw new Error('桌面正在退出');
-      if (await ready(url, name)) return;
-      if (!children.has(name)) throw new Error(`${name} exited during startup`);
-      await new Promise((done) => setTimeout(done, 150));
-    }
-    throw new Error(`${name} failed to start`);
+    await rpc.ready;
+    agent = rpc;
   }
   function initialWindowBounds() {
     const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
@@ -217,7 +182,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           submenu: [
             {
               label: '大小',
-              submenu: [['small', '小'], ['medium', '中'], ['large', '大']].map(([size, label]) => ({
+              submenu: [
+                ['small', '小'],
+                ['medium', '中'],
+                ['large', '大'],
+              ].map(([size, label]) => ({
                 label,
                 type: 'radio',
                 checked: pet?.size === size,
@@ -225,11 +194,15 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
               })),
             },
             {
-              label: '始终置顶', type: 'checkbox', checked: pet?.alwaysOnTop ?? true,
+              label: '始终置顶',
+              type: 'checkbox',
+              checked: pet?.alwaysOnTop ?? true,
               click: (item) => changePet({ alwaysOnTop: item.checked }),
             },
             {
-              label: '互动动作', type: 'checkbox', checked: pet?.reactToActivity ?? true,
+              label: '互动动作',
+              type: 'checkbox',
+              checked: pet?.reactToActivity ?? true,
               click: (item) => changePet({ reactToActivity: item.checked }),
             },
           ],
@@ -303,12 +276,17 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       throw new Error('Untrusted desktop caller');
   }
   async function status() {
-    const agentOnline = !!agentBase && !!(await ready(`${agentBase}/local/health`, 'agent'));
+    const agentOnline =
+      !!agent &&
+      (await agentRequest('/local/health', { signal: AbortSignal.timeout(2500) })
+        .then((response) => response.json())
+        .then((value) => value.framework?.startsWith('Pi Agent') === true)
+        .catch(() => false));
     return {
       keepRunning,
       trayAvailable: !!tray && !tray.isDestroyed(),
       agentOnline,
-      ownsAgent: children.has('agent'),
+      ownsAgent: !!agentChild,
       resumeAt,
     };
   }
@@ -318,11 +296,10 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       revision = backendSettings.read().revision;
     } catch {}
     return {
-      url: apiBase || '',
-      configured: !!apiBase,
+      url: apiBase,
+      configured: true,
       revision,
-      readOnly:
-        managedBackend || !!process.env.LIGHTMAO_DATA_DIR || (!!apiBase && !children.has('agent')),
+      readOnly: managedBackend || !!process.env.LIGHTMAO_DATA_DIR || !agent,
       managed: managedBackend,
       packaged: app.isPackaged,
       error: configurationError,
@@ -336,7 +313,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     )
       throw Object.assign(new Error('连接设置参数无效'), { status: 400 });
     if (backendStatus().readOnly)
-      throw Object.assign(new Error('当前连接由启动配置或独立服务管理，请调整启动配置后重新打开'), {
+      throw Object.assign(new Error('当前连接由启动配置管理或本地 Agent 尚未就绪'), {
         status: 409,
       });
     if (changingBackend) throw Object.assign(new Error('应用正在切换连接'), { status: 409 });
@@ -348,10 +325,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         changingBackend = false;
         return { changed: false, restart: false };
       }
-      if (children.has('agent')) {
-        await control('/local/native/prepare-shutdown', { requireIdle: true });
-        prepared = true;
-      }
+      await control('/local/native/prepare-shutdown', { requireIdle: true });
+      prepared = true;
       const saved = backendSettings.save(probe.url, input.revision);
       if (saved.changed)
         setTimeout(() => {
@@ -375,19 +350,15 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     void control('/local/native/wake').catch(() => {});
   }
   async function drain() {
-    // Stop renderer polling and upstream proxy streams before waiting for Fastify
-    // to drain. Leaving those clients alive can keep app.close() pending.
-    server?.closeAllConnections();
-    server?.close();
+    disposeTransport?.();
     win?.destroy();
     tray?.destroy();
-    if (children.has('agent')) await control('/local/native/prepare-shutdown').catch(() => {});
-    for (const name of ['agent', 'api']) {
-      const child = children.get(name);
-      if (!child) continue;
+    if (agent) await control('/local/native/prepare-shutdown').catch(() => {});
+    const child = agentChild;
+    if (child) {
       await new Promise((done) => {
         const timer = setTimeout(() => {
-          console.error(`${name} shutdown exceeded its deadline; terminating the owned process`);
+          console.error('agent shutdown exceeded its deadline, terminating the owned process');
           child.kill();
         }, 5000);
         const force = setTimeout(() => {
@@ -415,19 +386,21 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     app.on('second-instance', openWindow);
     app.on('activate', openWindow);
     app.on('window-all-closed', () => {
-      if (!keepRunning) app.quit();
+      if (!keepRunning && !shuttingDown) app.quit();
     });
     app.on('before-quit', (event) => {
       if (quitAllowed) return;
       event.preventDefault();
+      // Destroying the last window inside drain can synchronously re-enter quit.
+      if (shuttingDown) return;
       shuttingDown = true;
-      if (!shutdown) {
-        desktopPet?.dispose();
-        shutdown = drain().finally(() => {
+      desktopPet?.dispose();
+      void drain()
+        .catch((error) => console.error('Desktop shutdown failed', error.message))
+        .finally(() => {
           quitAllowed = true;
           app.quit();
         });
-      }
     });
     for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => app.quit());
     app
@@ -439,26 +412,17 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           openWindow();
           win.webContents.send('lightmao:file-menu-action', action);
         });
-        const env = { ...process.env, LIGHTMAO_DATA_DIR: dataDir };
-        if (apiBase && !managedBackend && !storedBackend.url && !app.isPackaged)
-          await ensureService('api', `${apiBase}/api/health`, env);
         const localEnv = {
-          ...env,
+          ...process.env,
+          LIGHTMAO_DATA_DIR: dataDir,
           LIGHTMAO_API_URL: apiBase,
           LIGHTMAO_SANDBOX_NODE: app.getPath('exe'),
           LIGHTMAO_SANDBOX_NODE_IS_ELECTRON: 'true',
         };
-        for (const key of Object.keys(localEnv))
-          if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
-            delete localEnv[key];
-        if (apiBase) {
-          if (app.isPackaged) agentBase = await startPackagedAgent(localEnv);
-          else await ensureService('agent', `${agentBase}/local/health`, localEnv);
-        }
+        if (app.isPackaged) delete localEnv.LIGHTMAO_QA_SEED_EXAMPLE;
         if (shuttingDown) return;
-        server = createDesktopServer({ webRoot: resolve(root, 'dist/web'), apiBase, agentBase });
-        await new Promise((done) => server.listen(0, '127.0.0.1', done));
-        origin = `http://127.0.0.1:${server.address().port}`;
+        await startAgent(localEnv);
+        if (shuttingDown) return;
         const bounds = initialWindowBounds();
         win = new BrowserWindow({
           ...bounds,
@@ -483,10 +447,14 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             sandbox: true,
             webSecurity: true,
             backgroundThrottling: false,
-            ...(scopedBackend
-              ? { partition: 'persist:lightmao-' + (apiBase ? namespace(apiBase) : 'setup') }
-              : {}),
+            partition: 'persist:lightmao-' + namespace(apiBase),
           },
+        });
+        disposeTransport = installTransport({
+          session: win.webContents.session,
+          webRoot: resolve(root, 'dist/web'),
+          apiBase,
+          agentRequest,
         });
         if (process.platform === 'win32') {
           // Keep the application menu registered for native accelerators.
@@ -508,8 +476,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             });
           });
         }
-        if (agentBase && apiBase)
-          registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentBase, dataDir });
+        registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir });
         const backendResult = async (event, work) => {
           trusted(event);
           try {
@@ -619,7 +586,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         require('./shortcuts.cjs').registerDesktopShortcuts(win, origin);
         win.webContents.on('will-navigate', (event, url) => {
-          if (new URL(url).origin !== origin) event.preventDefault();
+          const target = new URL(url);
+          if (target.origin !== origin || !['/', '/admin'].includes(target.pathname))
+            event.preventDefault();
         });
         win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false));
         try {

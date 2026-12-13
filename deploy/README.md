@@ -21,7 +21,7 @@ node tools/backend-data.mjs restore --backup /backups/lightmao-snapshot --output
 
 更新运行包时保留数据目录及服务配置。
 
-桌面客户端连接该后端的 HTTPS 地址，方舟及 OSS 密钥始终留在后端。
+桌面客户端内置 `https://lightmao.tensorbytes.com`。登录、账号、模型网关和本机 Agent 的会话校验都连接同一个 HTTPS API。自托管时可在高级设置中切换，或用 `LIGHTMAO_API_URL` 指定服务根地址。反向代理只需转发云端 API 和管理页面，`/local/` 由客户端的私有 IPC 通道处理。方舟及 OSS 密钥始终留在后端。
 
 ## 套餐、充值与微信支付
 

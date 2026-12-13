@@ -120,6 +120,14 @@ try {
     apiUrl: api.app.listeningOrigin,
     tickMs: 3600000,
   });
+  let delayViewport = false;
+  local.app.addHook('onSend', async (request, _reply, payload) => {
+    if (delayViewport && request.method === 'GET' && request.url.endsWith('/ui-state/viewport')) {
+      receipt.delayedViewport = true;
+      await delay(250);
+    }
+    return payload;
+  });
   await local.app.listen({ host: '127.0.0.1', port: 0 });
   const login = (
     await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
@@ -184,9 +192,11 @@ try {
   browser = undefined;
   await new Promise((done) => proxy.close(done));
   proxy = undefined;
+  delayViewport = true;
   await launchBrowser();
   assert.notEqual(new URL(page.url()).origin, oldOrigin);
   await assertRestored('newBrowserAndOrigin');
+  assert.equal(receipt.delayedViewport, true);
   await page.screenshot({ path: join(gallery, 'restored-new-browser.png') });
   assert.deepEqual(receipt.errors, []);
   assert.deepEqual(receipt.modelRequests, []);

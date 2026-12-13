@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
+import { Store } from '../packages/shared/store.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -20,9 +21,8 @@ await mkdir(artifacts, { recursive: true });
 const api = await createMockApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
-const local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
-await local.app.listen({ host: '127.0.0.1', port: 0 });
-const agentBase = `http://127.0.0.1:${local.app.server.address().port}`;
+const local = native ? { store: new Store(join(dataDir, 'local.sqlite')) }
+  : await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
 let browser, context, app, page, proxy;
 const errors = [],
   unexpectedResponses = [],
@@ -80,7 +80,6 @@ try {
       ...process.env,
       LIGHTMAO_API_URL: apiBase,
       LIGHTMAO_DATA_DIR: dataDir,
-      AGENT_PORT: String(local.app.server.address().port),
       LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
     };
     for (const key of Object.keys(env))
@@ -94,6 +93,7 @@ try {
     });
     page = await app.firstWindow();
   } else {
+    const agentBase = await local.app.listen({ host: '127.0.0.1', port: 0 });
     proxy = desktop.createDesktopServer({ webRoot: resolve('dist/web'), apiBase, agentBase });
     await new Promise((done) => proxy.listen(0, '127.0.0.1', done));
     browser = await chromium.launch({ headless: true });
@@ -115,7 +115,8 @@ try {
   });
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.match(await page.title(), /LightMao/);
-  assert.match(page.url(), /^http:\/\/127\.0\.0\.1:/);
+  if (native) assert.equal(page.url(), "https://desktop.lightmao.invalid/");
+  else assert.match(page.url(), /^http:\/\/127\.0\.0\.1:/);
   const user = api.store.list('user').find((user) => user.email === 'demo@lightmao.local');
   const created = page.waitForResponse(
     (response) =>
@@ -282,25 +283,30 @@ try {
   const shown = await page.locator('.session-history-row').evaluateAll(rows => rows.map(row => row.dataset.sessionId));
   assert.deepEqual(shown.sort(), expectedIds.sort());
   record(`Message-body search and three cursor pages reach all ${shown.length} sessions without duplicating rows`);
-  const gate = { release: () => {} };
-  const delayed = new Promise((resolve) => {
-    gate.release = resolve;
-  });
-  await page.route(`**/local/sessions/${source.id}`, async (route) => {
-    const response = await route.fetch();
-    await delayed;
-    await route.fulfill({ response }).catch(() => {});
-  });
+  // Save the real response until the user has selected a different chat.
+  await page.evaluate(id => {
+    const send = window.fetch.bind(window);
+    const gate = Promise.withResolvers();
+    window.releaseSessionRead = () => { window.fetch = send; gate.resolve(); };
+    window.fetch = async (...args) => {
+      const response = await send(...args);
+      if (new URL(response.url).pathname === '/local/sessions/' + id) {
+        window.sessionReadPending = true;
+        await gate.promise;
+      }
+      return response;
+    };
+  }, source.id);
   await page.getByRole('button', { name: `打开会话${sourceView.title}`, exact: true }).click();
+  await page.waitForFunction(() => window.sessionReadPending);
   await page.locator('.session-item').filter({ hasText: '移动系统 · 方案B（已编辑）' }).click();
   await page
     .locator('.breadcrumb strong')
     .filter({ hasText: '移动系统 · 方案B（已编辑）' })
     .waitFor();
-  gate.release();
+  await page.evaluate(() => window.releaseSessionRead());
   await delay(80);
   assert((await page.locator('.breadcrumb strong').innerText()).includes('方案B'));
-  await page.unroute(`**/local/sessions/${source.id}`);
   record('A delayed response from the previously selected chat cannot overwrite the current chat');
   await page.keyboard.press('ControlOrMeta+k');
   await palette.getByRole('button', { name: '项目', exact: true }).click();
@@ -376,7 +382,8 @@ try {
   await app?.close();
   await browser?.close();
   if (proxy) await new Promise((done) => proxy.close(done));
-  await local.app.close();
+  if (native) local.store.close();
+  else await local.app.close();
   await api.app.close();
   await rm(dataDir, { recursive: true, force: true });
   console.log(

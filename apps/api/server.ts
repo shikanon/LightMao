@@ -979,7 +979,7 @@ export async function createApi(options: ApiOptions) {
     if (origin && origin !== `${req.protocol}://${req.headers.host}` && !allowed.includes(origin))
       fail(403, '不受信任的登录来源');
   });
-  app.post('/api/auth/demo', async (req, reply) => {
+  const loginFixture = async (req: FastifyRequest, reply: FastifyReply) => {
     if (!options.demo) fail(403, '演示入口未启用');
     let user = store.list<StoredUser>('user').find((u) => u.email === 'demo@lightmao.local');
     if (!user)
@@ -993,7 +993,8 @@ export async function createApi(options: ApiOptions) {
     billing.grantTestCredit(user.id);
     await seed(user);
     return loginResponse(user, req, reply);
-  });
+  };
+  app.post('/api/auth/demo', loginFixture);
   app.post('/api/auth/register', async (req, reply) => {
     const input = z
       .object({
@@ -1024,7 +1025,12 @@ export async function createApi(options: ApiOptions) {
   });
   app.post('/api/auth/refresh', async (req, reply) => {
     z.object({}).strict().parse(req.body);
-    const response = auth.refresh(readRefreshCookie(req.headers.cookie));
+    const cookie = readRefreshCookie(req.headers.cookie);
+    // Provision the test account only for direct, local development sessions.
+    // Proxied deployments and supplied refresh tokens always use normal validation.
+    if (options.demo && !options.trustProxy && req.ip === '127.0.0.1' && !cookie)
+      return loginFixture(req, reply);
+    const response = auth.refresh(cookie);
     reply.header('Cache-Control', 'no-store');
     if (response.refreshToken)
       reply.header(

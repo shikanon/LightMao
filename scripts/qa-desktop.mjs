@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
-import { createLocalAgent } from '../apps/agent/server.ts';
+import { Store } from '../packages/shared/store.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 const require = createRequire(import.meta.url);
@@ -27,13 +27,11 @@ const api = await createMockApi({
 });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
-const local = await createLocalAgent({ dataDir, apiUrl: apiBase, tickMs: 3600000 });
-await local.app.listen({ host: '127.0.0.1', port: 0 });
+const local = { store: new Store(join(dataDir, 'local.sqlite')) };
 const env = {
   ...process.env,
   LIGHTMAO_API_URL: apiBase,
   LIGHTMAO_DATA_DIR: dataDir,
-  AGENT_PORT: String(local.app.server.address().port),
   LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
 };
 for (const key of Object.keys(env))
@@ -212,10 +210,9 @@ try {
   assert.equal((await app.evaluate(() => globalThis.qaSelections)).length, 1);
   if (!(await window.locator('.preview-panel').isVisible()))
     await window.getByRole('button', { name: '切换预览面板', exact: true }).click();
-  await window
-    .getByRole('button', { name: '文件', exact: false })
-    .filter({ hasText: /^文件/ })
-    .click();
+  const closeStart = window.getByRole('button', { name: '关闭新标签页', exact: true });
+  if (await closeStart.isVisible()) await closeStart.click();
+  await window.locator('.preview-tabs').getByRole('button', { name: /^文件/ }).click();
   await window
     .locator('.file-browser')
     .getByRole('button', { name: 'scripts', exact: true })
@@ -265,7 +262,8 @@ try {
     'Native document opening uses a scoped ordinary-text allowlist; OS application launch simulated',
   );
   await window.getByRole('button', { name: '管理项目', exact: true }).click();
-  await window.getByRole('button', { name: '目录授权导入 · 雾林', exact: true }).click();
+  await window.getByRole('button', { name: '更多操作：导入 · 雾林', exact: true }).click();
+  await window.getByRole('menuitem', { name: '目录授权', exact: true }).click();
   await window
     .getByRole('dialog')
     .getByRole('radio', { name: /^允许读写/ })
@@ -354,7 +352,7 @@ try {
   };
   await writeFile(join(artifacts, 'receipt.json'), JSON.stringify(receipt, null, 2));
   await app?.close();
-  await local.app.close();
+  local.store.close();
   await api.app.close();
   await rm(dataDir, { recursive: true, force: true });
   await rm(imported, { recursive: true, force: true });

@@ -5,13 +5,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
-import { createLocalAgent } from '../apps/agent/server.ts';
 
 const packaged = process.argv.includes('--packaged');
 const require = createRequire(import.meta.url);
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-layout-'));
 const api = await createMockApi({ dataDir, demo: true });
-let desktop, agent;
+let desktop;
 try {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const apiUrl = 'http://127.0.0.1:' + api.app.server.address().port;
@@ -32,9 +31,6 @@ try {
     executablePath = join(receipt.app, 'Contents/MacOS/LightMao');
   } else {
     executablePath = require('electron');
-    agent = await createLocalAgent({ dataDir, apiUrl, tickMs: 3600000 });
-    await agent.app.listen({ host: '127.0.0.1', port: 0 });
-    env.AGENT_PORT = String(agent.app.server.address().port);
   }
   desktop = await _electron.launch({
     executablePath,
@@ -50,10 +46,9 @@ try {
   const nav = page.getByRole('navigation', { name: '主导航' });
   await nav.waitFor();
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), packaged);
-  if (packaged) {
-    const status = await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
-    assert(status.agentOnline && status.ownsAgent);
-  }
+  assert.equal(new URL(page.url()).origin, 'https://desktop.lightmao.invalid');
+  const status = await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
+  assert(status.agentOnline && status.ownsAgent);
   if (process.platform === 'darwin') {
     assert.equal(await page.locator('.windows-caption').count(), 0);
     const bar = page.locator('.native-mac .titlebar');
@@ -88,7 +83,6 @@ try {
   console.log('Verified the desktop workbench, preview and sidebar on', process.platform);
 } finally {
   await desktop?.close();
-  await agent?.app.close();
   api.app.server.closeAllConnections();
   await api.app.close();
   await rm(dataDir, { recursive: true, force: true });

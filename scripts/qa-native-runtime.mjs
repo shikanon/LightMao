@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
-import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -14,15 +12,10 @@ const artifacts = await qaArtifactDirectory('qa-native-runtime');
 await mkdir(artifacts, { recursive: true });
 const api = await createApi({ dataDir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
-const reservation = createServer();
-await new Promise((done) => reservation.listen(0, '127.0.0.1', done));
-const port = reservation.address().port;
-await new Promise((done) => reservation.close(done));
 const env = {
   ...process.env,
   LIGHTMAO_API_URL: `http://127.0.0.1:${api.app.server.address().port}`,
   LIGHTMAO_DATA_DIR: dataDir,
-  AGENT_PORT: String(port),
   LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
 };
 for (const key of Object.keys(env))
@@ -42,36 +35,41 @@ try {
   window.setDefaultTimeout(12000);
   window.on('pageerror', (error) => errors.push(error.message));
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
-  health = await fetch(`http://127.0.0.1:${port}/local/health`).then((r) => r.json());
+  health = await window.evaluate(() => fetch('/local/health').then((r) => r.json()));
   assert.equal(health.sandbox.available, true, health.sandbox.error);
-  const login = await fetch(`${env.LIGHTMAO_API_URL}/api/auth/demo`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  }).then((r) => r.json());
-  const request = async (path, body, extra = {}) => {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-      method: body ? 'POST' : 'GET',
-      headers: {
-        Authorization: `Bearer ${login.token}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...extra,
+  const request = async (path, body) =>
+    window.evaluate(
+      async ({ path, body }) => {
+        const response = await fetch(path, {
+          method: body ? 'POST' : 'GET',
+          headers: {
+            Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token'),
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const value = await response.json();
+        if (!response.ok) throw Error(value.error);
+        return value;
       },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const value = await response.json();
-    assert(response.ok, `${path}: ${value.error}`);
-    return value;
-  };
+      { path, body },
+    );
   const project = (await request('/local/bootstrap')).projects[0];
   const files = await request(`/local/projects/${project.id}/files`);
   assert(files.some((f) => f.name === 'README.md'));
-  const key = (await readFile(join(dataDir, 'desktop-control.key'))).toString('hex');
-  const grant = await request(
-    '/local/mcp-file-grants',
-    { projectId: project.id, path: resolve('dist/plugins/game-assets.cjs') },
-    { 'X-Lightmao-Desktop-Key': key },
+  await app.evaluate(({ dialog }, path) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+  }, resolve('dist/plugins/game-assets.cjs'));
+  const result = await window.evaluate(
+    (projectId) =>
+      window.lightmaoDesktop.selectMcpFile({
+        token: sessionStorage.getItem('lightmao.token'),
+        projectId,
+      }),
+    project.id,
   );
+  assert(result.ok, result.error);
+  const grant = result.value;
   const plugin = await request('/local/mcp-plugins', {
     projectId: project.id,
     name: 'Electron-owned runtime',
@@ -107,14 +105,6 @@ try {
   await window?.screenshot({ path: join(artifacts, 'failure.jpg'), type: 'jpeg' }).catch(() => {});
 } finally {
   await app?.close();
-  for (let i = 0; i < 30; i++) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/local/health`);
-      await delay(50);
-    } catch {
-      break;
-    }
-  }
   await api.app.close();
   await writeFile(
     join(artifacts, 'receipt.json'),

@@ -90,9 +90,7 @@ export function BackendConnection({
           </label>
           {config?.readOnly ? (
             <p className="form-hint">
-              {setup
-                ? '此连接由启动配置或独立本地服务管理，修改启动配置后重新打开应用。'
-                : '由启动配置管理'}
+              {setup ? '此连接由启动配置管理或本地 Agent 尚未就绪。' : '由启动配置管理'}
             </p>
           ) : (
             <p className="form-hint">

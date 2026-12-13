@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
@@ -39,15 +37,10 @@ await mkdir(artifacts, { recursive: true });
 const api = await createMockApi({ dataDir: dir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
-const reservation = createServer();
-await new Promise((done) => reservation.listen(0, '127.0.0.1', done));
-const port = reservation.address().port;
-await new Promise((done) => reservation.close(done));
 const env = {
   ...process.env,
   LIGHTMAO_API_URL: apiBase,
   LIGHTMAO_DATA_DIR: dir,
-  AGENT_PORT: String(port),
   LIGHTMAO_QA_SEED_EXAMPLE: '1',
   LIGHTMAO_QA_PROFILE: join(dir, 'profile'),
   LIGHTMAO_USER_DATA_DIR: join(dir, 'profile'),
@@ -61,7 +54,7 @@ await writeFile(
 for (const key of Object.keys(env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
-let app, window, db, agentBase, token, owner;
+let app, window, db, owner;
 let projectListingsUnavailableOnWindows = 0;
 const errors = [],
   failures = [],
@@ -95,25 +88,12 @@ async function checkLogo(path, ...selectors) {
 async function launch() {
   app = await electron.launch({
     executablePath: require('electron'),
-    args: ['scripts/qa-desktop-entry.cjs'],
+    // Compare PNG samples to the sRGB CSS palette even on wide-gamut displays.
+    args: ['--force-color-profile=srgb', 'scripts/qa-desktop-entry.cjs'],
     cwd: resolve('.'),
     env,
     timeout: 30000,
   });
-  // A packaged Electron chooses a private port rather than the requested dev port.
-  const stdout = app.process().stdout;
-  assert(stdout);
-  const lines = createInterface({ input: stdout });
-  let listening;
-  lines.on('line', (line) => {
-    listening ??= /^LightMao Agent: (http:\/\/127\.0\.0\.1:\d+)$/.exec(line)?.[1];
-  });
-  try {
-    await until(() => listening, 'Owned Agent did not report its loopback address');
-    agentBase = listening;
-  } finally {
-    lines.close();
-  }
   window = await app.firstWindow();
   window.setDefaultTimeout(12000);
   window.on('pageerror', (e) => errors.push(e.message));
@@ -171,26 +151,29 @@ async function launch() {
     await window.screenshot({ path: join(artifacts, 'startup.png'), scale: 'css' });
     record(`Centered ${bounds.width}x${bounds.height} window starts with sidebar visible and preview closed`);
   }
-  const login = await fetch(apiBase + '/api/auth/demo', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  }).then((r) => r.json());
-  token = login.token;
-  owner = login.user.id;
+  owner = await window.evaluate(() => sessionStorage.getItem('lightmao.user'));
+  assert(owner);
 }
 async function request(path, body) {
-  const response = await fetch(agentBase + path, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const value = await response.json();
-  assert(response.ok, `${path}: ${value.error}`);
-  return value;
+  return window.evaluate(async ({ path, body }) => {
+    const response = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token'),
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const value = await response.json();
+    if (!response.ok) throw Error(value.error);
+    return value;
+  }, { path, body });
+}
+async function verifyShutdown() {
+  const local = new Store(join(dir, 'local.sqlite'));
+  try {
+    await until(() => !local.get('runtime-lease', 'agent', 'system'), 'Agent did not release its runtime lease');
+  } finally { local.close(); }
 }
 async function until(check, message) {
   for (let i = 0; i < 200; i++) {
@@ -211,7 +194,7 @@ const button = (name) => window.getByRole('button', { name, exact: true });
 const paint = (element, property) =>
   element.evaluate((node, key) => getComputedStyle(node)[key], property);
 async function checkAudioSkin(id) {
-  // A one-second silent PCM fixture exercises Chromium's real audio controls without FFmpeg.
+  // Upload a one-second silent WAV through the same IPC path used by the composer.
   const wav = Buffer.alloc(44 + 16000);
   wav.write('RIFF');
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -225,18 +208,24 @@ async function checkAudioSkin(id) {
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
   wav.writeUInt32LE(wav.length - 44, 40);
-  const refs = '**/local/projects/*/references';
-  const preview = '**/local/references/qa-audio/preview';
-  await window.route(refs, (route) => route.fulfill({ json: [{
-    id: 'qa-audio', name: 'sample.wav', bytes: wav.length, sha256: '0'.repeat(64),
-    status: 'ready', durationSeconds: 1, frames: [], hasAudio: true,
-  }] }));
-  await window.route(preview, (route) => route.fulfill({ contentType: 'audio/wav', body: wav }));
+  const project = (await request('/local/bootstrap')).projects.find((p) => p.name === '星露秘境');
+  const reference = await window.evaluate(async ({ projectId, samples }) => {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(samples)], { type: 'audio/wav' }), 'sample.wav');
+    const response = await fetch('/local/projects/' + projectId + '/references', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token') },
+      body: form,
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value.id;
+  }, { projectId: project.id, samples: [...wav] });
   try {
     await button('素材').click();
     const audio = window.locator('.reference-panel audio[controls]');
     await audio.waitFor();
-    await until(() => audio.evaluate((el) => el.duration === 1), 'Audio metadata unavailable');
+    await until(() => audio.evaluate((el) => Math.abs(el.duration - 1) < 0.1), 'Audio metadata unavailable');
     const shot = await audio.screenshot({ path: join(artifacts, id + '-audio.png'), scale: 'css' });
     const { width, data } = decodePng(shot);
     const offset = (width * 8 + Math.floor(width / 2)) * 4;
@@ -252,8 +241,12 @@ async function checkAudioSkin(id) {
     assert(await audio.evaluate((el) => el.paused && el.currentTime === 0.5));
     record(id + ' audio surface, playback, pause and seek');
   } finally {
-    await window.unroute(refs);
-    await window.unroute(preview);
+    const local = new Store(join(dir, 'local.sqlite'));
+    try {
+      local.remove('reference-media', reference, owner);
+    } finally {
+      local.close();
+    }
   }
 }
 async function checkWindowColors(palette, workspace) {
@@ -302,14 +295,7 @@ async function quitByWindow() {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close());
   await closed;
   app = undefined;
-  await until(async () => {
-    try {
-      await fetch(agentBase + '/local/health');
-      return false;
-    } catch {
-      return true;
-    }
-  }, 'Owned Agent must exit with explicit application quit');
+  await verifyShutdown();
 }
 try {
   await launch();
@@ -514,6 +500,15 @@ try {
   assert(await option('月下剑影').isChecked());
   assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
   const currentMark = '.skin-option[data-active="true"] .logo-mark';
+  async function checkAppliedLogo(path) {
+    await checkLogo(path, currentMark);
+    // Settings replaces the macOS workspace sidebar with its own navigation.
+    await button('返回应用').click();
+    await checkLogo(path, brandMark);
+    await setting();
+    await appearance();
+    await checkMark(currentMark, path);
+  }
   assert.equal(await window.locator('.skin-editor').count(), 0);
   await checkMark(currentMark, blueLogo);
   for (const [name, expected] of [
@@ -536,9 +531,17 @@ try {
     .filter({ has: option('月下剑影') })
     .locator('img.skin-thumbnail')
     .evaluate((img) => img.src);
-  const artwork = await window.request.get(image);
-  assert.equal(artwork.headers()['content-type'], 'image/png');
-  const { width, data } = decodePng(await artwork.body());
+  const artwork = await window.evaluate(async url => {
+    const response = await fetch(url);
+    const reader = new FileReader();
+    return new Promise(resolve => {
+      reader.onload = () => resolve(reader.result);
+      response.blob().then(blob => reader.readAsDataURL(blob));
+    });
+  }, image);
+  assert.match(artwork, /^data:image\/png;base64,/);
+  const png = Buffer.from(artwork.split(',')[1], 'base64');
+  const { width, data } = decodePng(png);
   assert.equal(data[(100 * width + 100) * 4 + 3], 0);
   assert(data[(223 * width + 1060) * 4 + 3] >= 240);
   assert.deepEqual(await window.evaluate(() => window.lightmaoDesktop.desktopPetStatus()), pet);
@@ -604,8 +607,9 @@ try {
     await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
     await checkLogo(logo, brandMark);
     assert.equal(await window.locator('.welcome-mark').count(), 0);
+    // The previous skin may have left this session's preview open on either platform.
+    if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
     if (process.platform === 'win32') {
-      if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
       const model = workbench.getByRole('combobox', { name: '模型模式' });
@@ -754,6 +758,9 @@ try {
     }
     await window.screenshot({ path: join(artifacts, `${id}-home.png`) });
     if (id === moonlitPreset) {
+      const originalBounds = await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].getBounds(),
+      );
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(960, 740));
       await until(
         async () => (await window.evaluate(() => window.innerWidth)) < 1000,
@@ -761,9 +768,8 @@ try {
       );
       assert.match(await paint(workbench, 'backgroundImage'), /moonlit-swordswoman/);
       await window.screenshot({ path: join(artifacts, 'moonlit-narrow.png') });
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0].setSize(1500, 980),
-      );
+      await app.evaluate(({ BrowserWindow }, bounds) =>
+        BrowserWindow.getAllWindows()[0].setBounds(bounds), originalBounds);
     }
     await session('第一关 · 森林入口').click();
     await window
@@ -970,7 +976,7 @@ try {
     const blob = await fetch(url).then((response) => response.blob());
     return { type: blob.type, size: blob.size };
   });
-  assert.deepEqual(renderedImage, { type: 'image/png', size: (await artwork.body()).length });
+  assert.deepEqual(renderedImage, { type: 'image/png', size: png.length });
   const customWelcome = await paint(customWorkbench, 'backgroundImage');
   await session('第一关 · 森林入口').click();
   await window
@@ -1133,7 +1139,7 @@ try {
   await checkMark('.skin-custom-option .logo-mark', blueLogo);
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
-  await checkLogo(silhouetteLogo, currentMark, brandMark);
+  await checkAppliedLogo(silhouetteLogo);
   await checkWindowColors('default', 'rgb(255, 255, 255)');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
@@ -1149,7 +1155,8 @@ try {
   await checkLogo(blueLogo, currentMark);
   await button('保存并应用').click();
   await window.locator('.skin-saved').waitFor();
-  await checkLogo(uploaded, currentMark, brandMark, '.skin-custom-option .logo-mark');
+  await checkAppliedLogo(uploaded);
+  await checkMark('.skin-custom-option .logo-mark', uploaded);
   const storedSkin = JSON.parse(await readFile(settingsPath, 'utf8')).appearance.custom;
   assert.equal(storedSkin.logoImage, uploaded);
   assert.equal(storedSkin.artwork, 'personal');
@@ -1184,14 +1191,7 @@ try {
   });
   await closed;
   app = undefined;
-  await until(async () => {
-    try {
-      await fetch(agentBase + '/local/health');
-      return false;
-    } catch {
-      return true;
-    }
-  }, 'Explicit quit must close owned runtime');
+  await verifyShutdown();
   record(
     'Relaunch restores preferences and history; explicit quit exits even with background enabled',
   );

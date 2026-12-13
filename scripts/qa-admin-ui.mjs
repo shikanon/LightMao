@@ -49,6 +49,12 @@ const api = await createApi({
   adminPassword: 'Admin-QA-fixture-2026',
   auth: { now: () => time, accessTtlMs: 1000 },
 });
+let delaySearch;
+api.app.addHook('onSend', async (req, _reply, payload) => {
+  if (req.url.startsWith('/api/admin/users?') && req.query.q === '分页成员 001')
+    await delaySearch?.();
+  return payload;
+});
 await api.app.listen({ host: '127.0.0.1', port: 0 });
 const apiBase = `http://127.0.0.1:${api.app.server.address().port}`;
 const admin = (
@@ -165,16 +171,11 @@ function observe(target) {
 let passed = false;
 try {
   if (native) {
-    const reserved = createServer();
-    await new Promise((done) => reserved.listen(0, '127.0.0.1', done));
-    const agentPort = reserved.address().port;
-    await new Promise((done) => reserved.close(done));
     const env = {
       ...process.env,
       LIGHTMAO_DEMO: 'false',
       LIGHTMAO_API_URL: apiBase,
       API_PORT: String(api.app.server.address().port),
-      AGENT_PORT: String(agentPort),
       LIGHTMAO_DATA_DIR: dataDir,
       LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
     };
@@ -189,7 +190,7 @@ try {
       timeout: 30000,
     });
     page = await app.firstWindow();
-    await page.waitForURL((url) => url.protocol === 'http:' && url.hostname === '127.0.0.1', {
+    await page.waitForURL((url) => url.origin === 'https://desktop.lightmao.invalid', {
       timeout: 30000,
     });
     base = new URL(page.url()).origin;
@@ -445,16 +446,10 @@ try {
     release = done;
   });
   let slowStarted = false;
-  await page.route('**/api/admin/users?**', async (route) => {
-    if (new URL(route.request().url()).searchParams.get('q') !== '分页成员 001') {
-      await route.continue();
-      return;
-    }
-    const response = await route.fetch();
+  delaySearch = () => {
     slowStarted = true;
-    await gate;
-    await route.fulfill({ response }).catch(() => {});
-  });
+    return gate;
+  };
   await page.getByRole('textbox', { name: '搜索用户名称或邮箱' }).fill('分页成员 001');
   await until(() => slowStarted);
   await page.getByRole('textbox', { name: '搜索用户名称或邮箱' }).fill('member-qa@example.test');
@@ -462,7 +457,7 @@ try {
   release();
   await delay(200);
   assert.equal(await page.locator('.user-cell strong').innerText(), '测试成员');
-  await page.unroute('**/api/admin/users?**');
+  delaySearch = undefined;
   await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await page.getByLabel('邮箱', { exact: true }).waitFor();
   await login('member-qa@example.test', 'Member-QA-fixture-2026');

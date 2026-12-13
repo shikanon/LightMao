@@ -54,7 +54,7 @@ export function Sidebar({ close, search, settings }: {
       </span>
       <span className="sidebar-account-text">
         <strong>{w.cloud.user.name}</strong>
-        <small>{w.cloud.demoAllowed ? '本地原型工作空间' : '个人工作空间'}</small>
+        <small>个人工作空间</small>
       </span>
     </>
   );
