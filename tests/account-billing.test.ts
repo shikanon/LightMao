@@ -442,7 +442,7 @@ test('signed Native payments match the saved amount and settle orders once throu
   assert.equal((await f.overview()).rechargeTokens, 1000);
 });
 
-test('six cat food plans use the common rate and test accounts receive one 100K grant', async (t) => {
+test('six plans share a rate, demo receives 1M once and other test accounts receive 100K', async (t) => {
   const f = await fixture(t, { demo: true, billing: { freeMonthlyTokens: 50 } });
   const prices = (await f.overview()).products.map(({ id, tokens, days, priceFen, payableFen }) => [
     id,
@@ -479,8 +479,8 @@ test('six cat food plans use the common rate and test accounts receive one 100K 
   );
   const login = async () => (await f.call('/api/auth/demo', undefined, {})).json<Login>();
   const demo = await login();
-  assert.equal((await f.overview(demo)).remainingTokens, 100_000);
-  assert.equal((await f.overview(demo)).testTokens, 100_000);
+  assert.equal((await f.overview(demo)).remainingTokens, 1_000_000);
+  assert.equal((await f.overview(demo)).testTokens, 1_000_000);
   assert.equal((await f.overview(f.member)).remainingTokens, 50);
   const accounting = new BillingService(f.store, { testAccounts: [f.other.user.id] });
   const usage: Usage = {
@@ -493,9 +493,23 @@ test('six cat food plans use the common rate and test accounts receive one 100K 
   };
   f.store.put('usage', 'system', usage);
   accounting.recordChatUsage({ ...usage, status: 'completed', totalTokens: 127 });
-  assert.equal((await f.overview(await login())).testTokens, 99_873);
+  assert.equal((await f.overview(await login())).testTokens, 999_873);
   assert.equal((await f.overview(f.other)).remainingTokens, 100_000);
   assert.equal((await f.overview(demo)).firstPurchaseAvailable, true);
+});
+
+test('legacy demo grants retain spending across upgrade and repeated logins', async (t) => {
+  const f = await fixture(t, { demo: true });
+  const login = async () => (await f.call('/api/auth/demo', undefined, {})).json<Login>();
+  const demo = await login();
+  const owner = demo.user.id;
+  const [grant] = f.store.list<{ id: string }>('billing-grant', owner);
+  for (const remaining of [0, 25_000]) {
+    f.store.put('billing-grant', owner, { ...grant, tokens: 100_000, remaining });
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await f.overview(await login())).testTokens, 900_000 + remaining);
+    }
+  }
 });
 
 test('first checkout is exclusive, active discounts use the lowest price, and pending prices survive changes', async (t) => {
