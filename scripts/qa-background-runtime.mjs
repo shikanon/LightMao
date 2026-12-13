@@ -724,13 +724,13 @@ try {
     await checkWindowColors(id, pageColor);
     if (id === 'peach-light') {
       const previewColor = await window.evaluate(() => {
-            const sample = document.createElement('span');
-            sample.style.backgroundColor = 'color-mix(in srgb, #fffaf5 12.5%, transparent)';
-            document.body.append(sample);
-            const color = getComputedStyle(sample).backgroundColor;
-            sample.remove();
-            return color;
-          });
+        const sample = document.createElement('span');
+        sample.style.backgroundColor = 'color-mix(in srgb, #fffaf5 12.5%, transparent)';
+        document.body.append(sample);
+        const color = getComputedStyle(sample).backgroundColor;
+        sample.remove();
+        return color;
+      });
       assert.equal(
         await paint(workbench.locator('.preview-panel'), 'backgroundColor'),
         previewColor,

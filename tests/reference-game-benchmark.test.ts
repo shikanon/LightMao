@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { referenceBenchmarkOptions, referenceGamePrompt, referenceGameRunPayload, referenceGameInitialAdmission, referenceGameTeam, referenceGoalIsSettled, referenceProviderKind, referenceRelayTimeout, referenceContinuationLimit, referenceGameCaps } from '../scripts/reference-game-benchmark.ts';
 test('engine comparison changes only the requested engine and retains ordinary admission payload and limits', () => {
@@ -66,7 +67,7 @@ test('admission checks native objective, Run linkage, exact original references 
 
 test('a reference benchmark starts from the selected MP4 and a generic instruction', () => {
   const options = referenceBenchmarkOptions([], {});
-  assert(options.reference.endsWith('/examples/游戏录屏.mp4'));
+  assert.equal(options.reference, fileURLToPath(new URL('../examples/游戏录屏.mp4', import.meta.url)));
   assert.equal(options.output, undefined);
   assert.equal(options.resume, undefined);
   assert.equal(options.minScore, 90);
