@@ -210,10 +210,9 @@ try {
   assert.equal((await app.evaluate(() => globalThis.qaSelections)).length, 1);
   if (!(await window.locator('.preview-panel').isVisible()))
     await window.getByRole('button', { name: '切换预览面板', exact: true }).click();
-  await window
-    .getByRole('button', { name: '文件', exact: false })
-    .filter({ hasText: /^文件/ })
-    .click();
+  const closeStart = window.getByRole('button', { name: '关闭新标签页', exact: true });
+  if (await closeStart.isVisible()) await closeStart.click();
+  await window.locator('.preview-tabs').getByRole('button', { name: /^文件/ }).click();
   await window
     .locator('.file-browser')
     .getByRole('button', { name: 'scripts', exact: true })
@@ -263,7 +262,8 @@ try {
     'Native document opening uses a scoped ordinary-text allowlist; OS application launch simulated',
   );
   await window.getByRole('button', { name: '管理项目', exact: true }).click();
-  await window.getByRole('button', { name: '目录授权导入 · 雾林', exact: true }).click();
+  await window.getByRole('button', { name: '更多操作：导入 · 雾林', exact: true }).click();
+  await window.getByRole('menuitem', { name: '目录授权', exact: true }).click();
   await window
     .getByRole('dialog')
     .getByRole('radio', { name: /^允许读写/ })

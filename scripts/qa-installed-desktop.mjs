@@ -497,6 +497,8 @@ async function prepareNativeState(project, sessionId) {
   const open = async (name) => {
     const expand = page.getByRole('button', { name: '切换预览面板', exact: true });
     if (await expand.isVisible()) await expand.click();
+    const closeStart = page.getByRole('button', { name: '关闭新标签页', exact: true });
+    if (await closeStart.isVisible()) await closeStart.click();
     await page.locator('.preview-tabs').getByRole('button', { name: /^文件/ }).click();
     await page.locator('.file-browser').getByRole('button', { name, exact: true }).click();
     await page.getByRole('tab', { name, exact: true }).waitFor();

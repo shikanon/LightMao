@@ -193,7 +193,7 @@ const button = (name) => window.getByRole('button', { name, exact: true });
 const paint = (element, property) =>
   element.evaluate((node, key) => getComputedStyle(node)[key], property);
 async function checkAudioSkin(id) {
-  // A one-second silent PCM fixture exercises Chromium's real audio controls without FFmpeg.
+  // Upload a one-second silent WAV through the same IPC path used by the composer.
   const wav = Buffer.alloc(44 + 16000);
   wav.write('RIFF');
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -207,18 +207,24 @@ async function checkAudioSkin(id) {
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
   wav.writeUInt32LE(wav.length - 44, 40);
-  const refs = '**/local/projects/*/references';
-  const preview = '**/local/references/qa-audio/preview';
-  await window.route(refs, (route) => route.fulfill({ json: [{
-    id: 'qa-audio', name: 'sample.wav', bytes: wav.length, sha256: '0'.repeat(64),
-    status: 'ready', durationSeconds: 1, frames: [], hasAudio: true,
-  }] }));
-  await window.route(preview, (route) => route.fulfill({ contentType: 'audio/wav', body: wav }));
+  const project = (await request('/local/bootstrap')).projects.find((p) => p.name === '星露秘境');
+  const reference = await window.evaluate(async ({ projectId, samples }) => {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(samples)], { type: 'audio/wav' }), 'sample.wav');
+    const response = await fetch('/local/projects/' + projectId + '/references', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token') },
+      body: form,
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value.id;
+  }, { projectId: project.id, samples: [...wav] });
   try {
     await button('素材').click();
     const audio = window.locator('.reference-panel audio[controls]');
     await audio.waitFor();
-    await until(() => audio.evaluate((el) => el.duration === 1), 'Audio metadata unavailable');
+    await until(() => audio.evaluate((el) => Math.abs(el.duration - 1) < 0.1), 'Audio metadata unavailable');
     const shot = await audio.screenshot({ path: join(artifacts, id + '-audio.png'), scale: 'css' });
     const { width, data } = decodePng(shot);
     const offset = (width * 8 + Math.floor(width / 2)) * 4;
@@ -234,8 +240,12 @@ async function checkAudioSkin(id) {
     assert(await audio.evaluate((el) => el.paused && el.currentTime === 0.5));
     record(id + ' audio surface, playback, pause and seek');
   } finally {
-    await window.unroute(refs);
-    await window.unroute(preview);
+    const local = new Store(join(dir, 'local.sqlite'));
+    try {
+      local.remove('reference-media', reference, owner);
+    } finally {
+      local.close();
+    }
   }
 }
 async function checkWindowColors(palette, workspace) {
