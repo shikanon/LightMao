@@ -217,6 +217,8 @@ import { nextOccurrence } from './scheduler.ts';
 import { ToolContextArchive, compactArguments, assertExecutableArguments, mainSourceByteLimit } from './tool-context.ts';
 import { toolOutputGuardPolicy } from './tool-output-guard.ts';
 import { ProjectService } from './projects.ts';
+import { TaskBoard } from './task-board.ts';
+import type { BoardTask } from '../../packages/shared/task-board.ts';
 import { projectEngineNames, isBrowserGameEngine, gameEngineContext } from '../../packages/shared/game-engines.ts';
 import { createFrontendEngineTools } from './frontend-engine-tools.ts';
 import { threeMediaOutput } from './game-three-media-runtime.ts';
@@ -1272,7 +1274,10 @@ export async function createLocalAgent(options: AgentOptions) {
           for (const id of subagentExecutionRuns(store, owner, task)) runs.add(id);
       return runs;
     }
-    const reviewJobs = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+    const reviewJobs = new Map<string, { projectId: string; controller: AbortController; promise: Promise<void> }>();
+    const projectReviews = (id: string) => [...reviewJobs.values()].filter(job => job.projectId === id).length;
+    const projectLoad = (id: string) =>
+      [...running.values()].filter(c => c.run.projectId === id).length + projectReviews(id);
     const incomingRuns = new Set<string>();
     const planHandoffs = new Map<string, Promise<{ plan: AgentPlan; run: Run }>>();
     const actors = new WeakMap<object, User>();
@@ -1347,8 +1352,10 @@ export async function createLocalAgent(options: AgentOptions) {
       { work: Promise<DeviceCredential>; renew: boolean }
     >();
     async function cloud<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
+      const taskModel = path === '/api/bootstrap' ? board.taskModelId : undefined;
       const r = await fetch(`${options.apiUrl}${path}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`,
+          ...(taskModel ? { 'X-Lightmao-Task-Model': taskModel } : {}) },
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
           : AbortSignal.timeout(10000),
@@ -1361,7 +1368,10 @@ export async function createLocalAgent(options: AgentOptions) {
           (body as { code?: string }).code,
         );
       }
-      return r.json() as Promise<T>;
+      const data = await r.json() as T;
+      if (taskModel && (data as CloudBootstrap).agentModelRouting?.taskModelId !== taskModel)
+        fail(409, '当前云端尚不支持单任务模型，请选择跟随账号或升级服务端');
+      return data;
     }
     const perceptionIntentReconcilers = new Map<string, PerceptionIntentReconciler>();
     function fidelityHooks(scope: {
@@ -1921,7 +1931,8 @@ export async function createLocalAgent(options: AgentOptions) {
     ) {
       return projects.create(userId, input);
     }
-    function createSession(userId: string, projectId: string, title = '新会话', persist = true) {
+    function createSession(userId: string, projectId: string, title = '新会话', persist = true,
+      worktree?: Session['worktree']) {
       const project = getProject(projectId, userId);
       if (project.status === 'archived') fail(409, '项目已归档，请先恢复项目', 'PROJECT_ARCHIVED');
       if (project.access === 'revoked') fail(403, '请先重新连接项目目录', 'PROJECT_AUTH_REQUIRED');
@@ -1930,6 +1941,7 @@ export async function createLocalAgent(options: AgentOptions) {
         id: randomUUID(),
         projectId,
         title,
+        ...(worktree && { worktree }),
         messages: [],
         transcript: [],
         status: 'idle',
@@ -2983,7 +2995,11 @@ export async function createLocalAgent(options: AgentOptions) {
       emit(run.id, userId, 'run.finished', { status: run.status, toolCount: 0, toolErrorCount: 0 });
       return run;
     }
-    async function startRun(
+    function startRun(...args: Parameters<typeof startScopedRun>) {
+      const [owner, , sessionId, input] = args;
+      return board.withSession(owner, sessionId, () => startScopedRun(...args), input.boardTask);
+    }
+    async function startScopedRun(
       userId: string,
       token: string,
       sessionId: string,
@@ -3008,6 +3024,8 @@ export async function createLocalAgent(options: AgentOptions) {
         goalIntent?: GoalRequestIntent;
         goalAmendmentScope?: LocalGoalAmendmentScope;
         planApprovalId?: string;
+        /** Assigned exclusively by the local FIFO dispatcher. */
+        boardTask?: BoardTask;
       },
       occurrence?: TaskOccurrence,
       taskSession?: Session,
@@ -3015,7 +3033,7 @@ export async function createLocalAgent(options: AgentOptions) {
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
       if (input.mode !== 'ark') fail(409, '旧版静态任务已停用');
       let s = taskSession || getSession(sessionId, userId);
-      const project = await projects.requireAccess(s.projectId, userId);
+      const project = await projects.requireAccess(s.projectId, userId, false, s.worktree?.path);
       const capabilityPauses = projects.capabilityPauses(userId, project.id);
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
       s = taskSession || getSession(sessionId, userId);
@@ -3044,6 +3062,8 @@ export async function createLocalAgent(options: AgentOptions) {
           fail(400, '所选技能已停用、不存在或不适用于当前项目与专家团');
       }
       const priorGoal = workflows.goal(userId, sessionId);
+      if (input.boardTask && priorGoal && ['active', 'reviewing'].includes(priorGoal.status))
+        fail(409, '当前会话刚刚恢复目标，请等待完成后重试');
       const lastGoalRunId = priorGoal?.currentRunId ?? priorGoal?.lastRunId;
       const lastGoalRun = lastGoalRunId ? store.get<Run>('run', lastGoalRunId, userId) : undefined;
       const goalInScope = priorGoal?.status === 'completed' || !lastGoalRun ||
@@ -3052,7 +3072,7 @@ export async function createLocalAgent(options: AgentOptions) {
           : lastGoalRun.expertTeamId === expertTeamId);
       if (!goalInScope && (input.goalId || input.goalIntent === 'continue' || input.goalIntent === 'amend'))
         fail(409, '继续此目标需要选择启动目标时使用的专家团。');
-      const requestDecision = !input.goalId && !occurrence && priorGoal &&
+      const requestDecision = !input.goalId && !input.boardTask && !occurrence && priorGoal &&
         (goalInScope || input.goalIntent === 'query' || input.goalIntent === 'cancel')
         ? goalRequestIntent(input.prompt, input.goalIntent) : undefined;
       if (input.goalAmendmentScope &&
@@ -3078,8 +3098,8 @@ export async function createLocalAgent(options: AgentOptions) {
       const active = s.activeRunId ? running.get(s.activeRunId) : undefined;
       if (active && !input.goalAmendmentScope)
         fail(409, '当前会话正在运行，请先停止或等待完成');
-      if (!active && [...running.keys()].filter((id) => store.get<Owned<Run>>('run', id, userId)).length >= 3)
-        fail(429, '最多同时运行 3 个会话');
+      if (!active && projectLoad(project.id) >= 3)
+        fail(429, '每个项目最多同时运行 3 个会话', 'PROJECT_CAPACITY_WAIT');
       // Reference admission precedes every Goal mutation, including amendments.
       const inheritedReferences = input.goalId
         ? s.messages.filter((m) => m.role === 'user').flatMap((m) => m.referenceIds || [])
@@ -3247,6 +3267,7 @@ export async function createLocalAgent(options: AgentOptions) {
       let declarationId: string | undefined;
       try {
         sessions.start(userId, s, run, () => {
+          if (input.boardTask) board.started(userId, input.boardTask, run);
           if (occurrence) journal.started(userId, occurrence.id, run);
           if (project.access === 'write' && !occurrence && !input.planApprovalId && workMode !== 'plan')
             declarationId = memoryIntake.captureUserMessage(userId, project.id, s.id, incomingMessage)?.id;
@@ -9894,7 +9915,8 @@ export async function createLocalAgent(options: AgentOptions) {
           workflows
             .failureRecoveryDue()
             .slice(0, 3)
-            .map((recovery) => recoverGoalFailure(recovery)),
+            .map((recovery) => board.withSession(recovery.ownerId, recovery.sessionId,
+              () => recoverGoalFailure(recovery))),
         );
         for (const result of recovered)
           if (result.status === 'rejected')
@@ -9917,7 +9939,8 @@ export async function createLocalAgent(options: AgentOptions) {
           await dispatchOccurrence(occurrence);
         }
         for (const goal of workflows.reviewDue()) {
-          if (closing || reviewJobs.size >= 2 || running.size + reviewJobs.size >= 3) break;
+          if (closing) break;
+          if (projectReviews(goal.projectId) >= 2 || projectLoad(goal.projectId) >= 3) continue;
           const session = getSession(goal.sessionId, goal.ownerId);
           if (
             session.activeRunId ||
@@ -9927,46 +9950,48 @@ export async function createLocalAgent(options: AgentOptions) {
           )
             continue;
           try {
-            let ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'review');
-            let dependencies = await coordinationDependencies(goal, 'review');
-            if (ticket.canProceed && !dependencies.fresh)
-              dependencies = await coordinationDependencies(goal, 'review', true);
-            if (closing || !dependencies.valid) continue;
-            if (dependencies.pending.length || dependencies.settled?.length)
-              ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'review', {
-                pendingExternal: dependencies.pending.length > 0,
-                settledExternal: dependencies.settled,
-              });
-            if (
-              dependencies.uncertain &&
-              !recoveryCoversDependencies(goal.ownerId, goal, dependencies.pending)
-            ) {
-              const current = currentCoordinationGoal(goal, 'review');
-              if (!current) continue;
-              workflows.scheduleFailureRecovery(goal.ownerId, session.id, current.revision, {
-                kind: 'unknown_operation',
-              });
-              continue;
-            }
-            if (closing || !goalCoordinator.claim(goal.ownerId, ticket)) continue;
-            const dispatchGoal = currentCoordinationGoal(goal, 'review');
-            if (!dispatchGoal) continue;
-            if (ticket.limited && dispatchGoal.lastRunId)
-              emit(dispatchGoal.lastRunId, goal.ownerId, 'goal.coordination', {
-                phase: 'review',
-                materialKey: ticket.materialKey,
-                sourceSha256: ticket.sourceSha256,
-                reason: ticket.reason,
-                loopReviewKey: ticket.loopReviewKey,
-                repairReviewKey: ticket.repairReviewKey,
-                executionReviewKey: ticket.executionReviewKey,
-              });
-            const controller = new AbortController();
-            const promise = reviewGoal(
-              { ...dispatchGoal, ownerId: goal.ownerId },
-              controller,
-            ).finally(() => reviewJobs.delete(session.id));
-            reviewJobs.set(session.id, { controller, promise });
+            await board.withSession(goal.ownerId, session.id, async () => {
+              let ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'review');
+              let dependencies = await coordinationDependencies(goal, 'review');
+              if (ticket.canProceed && !dependencies.fresh)
+                dependencies = await coordinationDependencies(goal, 'review', true);
+              if (closing || !dependencies.valid) return;
+              if (dependencies.pending.length || dependencies.settled?.length)
+                ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'review', {
+                  pendingExternal: dependencies.pending.length > 0,
+                  settledExternal: dependencies.settled,
+                });
+              if (
+                dependencies.uncertain &&
+                !recoveryCoversDependencies(goal.ownerId, goal, dependencies.pending)
+              ) {
+                const current = currentCoordinationGoal(goal, 'review');
+                if (!current) return;
+                workflows.scheduleFailureRecovery(goal.ownerId, session.id, current.revision, {
+                  kind: 'unknown_operation',
+                });
+                return;
+              }
+              if (closing || !goalCoordinator.claim(goal.ownerId, ticket)) return;
+              const dispatchGoal = currentCoordinationGoal(goal, 'review');
+              if (!dispatchGoal) return;
+              if (ticket.limited && dispatchGoal.lastRunId)
+                emit(dispatchGoal.lastRunId, goal.ownerId, 'goal.coordination', {
+                  phase: 'review',
+                  materialKey: ticket.materialKey,
+                  sourceSha256: ticket.sourceSha256,
+                  reason: ticket.reason,
+                  loopReviewKey: ticket.loopReviewKey,
+                  repairReviewKey: ticket.repairReviewKey,
+                  executionReviewKey: ticket.executionReviewKey,
+                });
+              const controller = new AbortController();
+              const promise = reviewGoal(
+                { ...dispatchGoal, ownerId: goal.ownerId },
+                controller,
+              ).finally(() => reviewJobs.delete(session.id));
+              reviewJobs.set(session.id, { projectId: goal.projectId, controller, promise });
+            });
           } catch (error) {
             const current = workflows.goal(goal.ownerId, session.id);
             if (
@@ -9988,75 +10013,77 @@ export async function createLocalAgent(options: AgentOptions) {
           if (
             session.activeRunId ||
             session.archivedAt ||
-            running.size + reviewJobs.size >= 3 ||
+            projectLoad(goal.projectId) >= 3 ||
             incomingRuns.has(session.id) ||
             reviewJobs.has(session.id)
           )
             continue;
           try {
-            const preliminary = await goalCoordinator.inspect(goal.ownerId, goal, 'main');
-            let dependencies = await coordinationDependencies(goal, 'main');
-            if (closing || !dependencies.valid) continue;
-            let ticket =
-              dependencies.pending.length || dependencies.settled?.length
-                ? await goalCoordinator.inspect(goal.ownerId, goal, 'main', {
-                    pendingExternal: dependencies.pending.length > 0,
-                    settledExternal: dependencies.settled,
-                  })
-                : preliminary;
-            if (ticket.canProceed && !dependencies.fresh) {
-              dependencies = await coordinationDependencies(goal, 'main', true);
-              if (closing || !dependencies.valid) continue;
-              ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'main', {
-                pendingExternal: dependencies.pending.length > 0,
-                settledExternal: dependencies.settled,
-              });
-            }
-            if (
-              dependencies.uncertain &&
-              !recoveryCoversDependencies(goal.ownerId, goal, dependencies.pending)
-            ) {
-              if (!currentCoordinationGoal(goal, 'main')) continue;
-              workflows.scheduleFailureRecovery(
-                goal.ownerId,
-                session.id,
-                workflows.goal(goal.ownerId, session.id)!.revision,
-                { kind: 'unknown_operation' },
-              );
-              continue;
-            }
-            if (closing || !goalCoordinator.claim(goal.ownerId, ticket)) continue;
-            const dispatchGoal = currentCoordinationGoal(goal, 'main');
-            if (!dispatchGoal) continue;
-            if (ticket.limited && dispatchGoal.lastRunId)
-              emit(dispatchGoal.lastRunId, goal.ownerId, 'goal.coordination', {
-                phase: 'main',
-                materialKey: ticket.materialKey,
-                sourceSha256: ticket.sourceSha256,
-                reason: ticket.reason,
-                strategyReviewId: ticket.strategyReviewId,
-                executionReviewKey: ticket.executionReviewKey,
-              });
-            const credential =
-              store.get<DeviceCredential>('backend-credential', goal.ownerId, goal.ownerId) ||
-              fail(409, '目标需要重新授权当前设备');
-            if (credential.backend !== options.apiUrl) fail(409, '目标需要重新授权当前设备');
-            const sourceRun = dispatchGoal.lastRunId
-              ? store.get<Run>('run', dispatchGoal.lastRunId, goal.ownerId) : undefined;
-            await startRun(goal.ownerId, decrypt(credential.encrypted), session.id, {
-              prompt:
-                '继续当前用户目标，保持原始约束并按实际证据推进。' +
-                (dispatchGoal.supervision?.lastReview?.outcome === 'completed'
-                  ? '\n独立监护建议（建议不是事实或授权）：' +
-                    JSON.stringify({
-                      summary: dispatchGoal.supervision.lastReview.summary,
-                      alternatives: dispatchGoal.supervision.lastReview.alternatives,
+            await board.withSession(goal.ownerId, session.id, async () => {
+              const preliminary = await goalCoordinator.inspect(goal.ownerId, goal, 'main');
+              let dependencies = await coordinationDependencies(goal, 'main');
+              if (closing || !dependencies.valid) return;
+              let ticket =
+                dependencies.pending.length || dependencies.settled?.length
+                  ? await goalCoordinator.inspect(goal.ownerId, goal, 'main', {
+                      pendingExternal: dependencies.pending.length > 0,
+                      settledExternal: dependencies.settled,
                     })
-                  : '核对保存的计划，修复未通过验证。'),
-              mode: dispatchGoal.provider,
-              workMode: 'goal',
-              goalId: dispatchGoal.id,
-              boundExpertTeamId: sourceRun?.expertTeamId,
+                  : preliminary;
+              if (ticket.canProceed && !dependencies.fresh) {
+                dependencies = await coordinationDependencies(goal, 'main', true);
+                if (closing || !dependencies.valid) return;
+                ticket = await goalCoordinator.inspect(goal.ownerId, goal, 'main', {
+                  pendingExternal: dependencies.pending.length > 0,
+                  settledExternal: dependencies.settled,
+                });
+              }
+              if (
+                dependencies.uncertain &&
+                !recoveryCoversDependencies(goal.ownerId, goal, dependencies.pending)
+              ) {
+                if (!currentCoordinationGoal(goal, 'main')) return;
+                workflows.scheduleFailureRecovery(
+                  goal.ownerId,
+                  session.id,
+                  workflows.goal(goal.ownerId, session.id)!.revision,
+                  { kind: 'unknown_operation' },
+                );
+                return;
+              }
+              if (closing || !goalCoordinator.claim(goal.ownerId, ticket)) return;
+              const dispatchGoal = currentCoordinationGoal(goal, 'main');
+              if (!dispatchGoal) return;
+              if (ticket.limited && dispatchGoal.lastRunId)
+                emit(dispatchGoal.lastRunId, goal.ownerId, 'goal.coordination', {
+                  phase: 'main',
+                  materialKey: ticket.materialKey,
+                  sourceSha256: ticket.sourceSha256,
+                  reason: ticket.reason,
+                  strategyReviewId: ticket.strategyReviewId,
+                  executionReviewKey: ticket.executionReviewKey,
+                });
+              const credential =
+                store.get<DeviceCredential>('backend-credential', goal.ownerId, goal.ownerId) ||
+                fail(409, '目标需要重新授权当前设备');
+              if (credential.backend !== options.apiUrl) fail(409, '目标需要重新授权当前设备');
+              const sourceRun = dispatchGoal.lastRunId
+                ? store.get<Run>('run', dispatchGoal.lastRunId, goal.ownerId) : undefined;
+              await startScopedRun(goal.ownerId, decrypt(credential.encrypted), session.id, {
+                prompt:
+                  '继续当前用户目标，保持原始约束并按实际证据推进。' +
+                  (dispatchGoal.supervision?.lastReview?.outcome === 'completed'
+                    ? '\n独立监护建议（建议不是事实或授权）：' +
+                      JSON.stringify({
+                        summary: dispatchGoal.supervision.lastReview.summary,
+                        alternatives: dispatchGoal.supervision.lastReview.alternatives,
+                      })
+                    : '核对保存的计划，修复未通过验证。'),
+                mode: dispatchGoal.provider,
+                workMode: 'goal',
+                goalId: dispatchGoal.id,
+                boundExpertTeamId: sourceRun?.expertTeamId,
+              });
             });
           } catch (error) {
             const current = workflows.goal(goal.ownerId, session.id);
@@ -10077,6 +10104,46 @@ export async function createLocalAgent(options: AgentOptions) {
         tickDone = undefined;
       });
       return tickDone;
+    }
+    const board: TaskBoard = new TaskBoard({
+      store, projects, session: getSession, authorize: deviceCredential, stop: stopRun,
+      createSession: (owner, projectId, title, tree) => createSession(owner, projectId, title, true, tree),
+      goal: (owner, sessionId) => workflows.goal(owner, sessionId),
+      busy: lane => {
+        const sessionId = lane.sessionId;
+        if (incomingRuns.has(sessionId) || reviewJobs.has(sessionId)) return '等待会话空闲';
+        if (projectLoad(lane.projectId) >= 3) return '等待本项目的空闲席位';
+        if ([...running.values()].some(c => c.run.sessionId === sessionId)) return '等待会话空闲';
+        const goal = workflows.goal(lane.ownerId, sessionId);
+        if (goal && ['active', 'reviewing'].includes(goal.status)) return '等待当前会话的目标结束';
+        return undefined;
+      },
+      dispatch: async (owner, task) => {
+        const { sessionId, prompt, skillIds, workMode, referenceIds, assetIds } = task;
+        const session = sessions.header(sessionId, owner);
+        if (session.projectId !== task.projectId) fail(409, '泳道与会话的项目不一致');
+        if (session.activeRunId) return;
+        const credential = store.get<DeviceCredential>('backend-credential', owner, owner);
+        if (!credential || credential.backend !== options.apiUrl)
+          return fail(409, '请先在设置中重新授权本机');
+        incomingRuns.add(sessionId);
+        try {
+          await startRun(owner, decrypt(credential.encrypted), sessionId, {
+            mode: 'ark', prompt, workMode, skillIds, referenceIds, assetIds, boardTask: task,
+          });
+        } finally {
+          incomingRuns.delete(sessionId);
+        }
+      },
+    });
+    board.routes(app, req => actor(req).id, tokenOf);
+    function sessionFiles<T>(
+      owner: string, projectId: string, sessionId: string | undefined, work: () => Promise<T>,
+    ) {
+      if (!sessionId) return work();
+      if (sessions.header(sessionId, owner).projectId !== projectId)
+        fail(403, '会话不属于当前项目');
+      return board.withSession(owner, sessionId, work);
     }
     const timer = setInterval(
       () => void tick().catch((error) => app.log.error(error)),
@@ -10104,6 +10171,7 @@ export async function createLocalAgent(options: AgentOptions) {
       closing = true;
       clearInterval(timer);
       clearInterval(memoryTimer);
+      await board.close();
       await memoryReview;
       await archiveMaintenance.stop();
       for (const review of reviewJobs.values()) review.controller.abort();
@@ -10180,9 +10248,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .strict()
         .parse(req.body);
       const owner = actor(req).id;
-      if (sessionId && getSession(sessionId, owner).projectId !== req.params.id)
-        fail(403, '预览会话不属于当前项目');
-      return playtests.createPreview(
+      return sessionFiles(owner, req.params.id, sessionId, () => playtests.createPreview(
         owner,
         req.params.id,
         entry,
@@ -10191,7 +10257,7 @@ export async function createLocalAgent(options: AgentOptions) {
         sessionId ? { sessionId, purpose: 'agent' } : undefined,
         undefined,
         { playtestId, expectedAsset, replacePreviewId },
-      );
+      ));
     });
     app.get<{ Params: { id: string } }>('/local/projects/:id/game-versions', async (req) => {
       const owner = actor(req).id;
@@ -10753,10 +10819,11 @@ export async function createLocalAgent(options: AgentOptions) {
     app.post<{ Params: { id: string } }>('/local/projects/:id/native-target', async (req) => {
       desktopOnly(req.headers['x-lightmao-desktop-key']);
       const input = z
-        .object({ path: z.string().min(1).max(4096).optional() })
+        .object({ path: z.string().min(1).max(4096).optional(), sessionId: z.uuid().optional() })
         .strict()
         .parse(req.body);
-      return projects.nativeTarget(actor(req).id, req.params.id, input.path);
+      return sessionFiles(actor(req).id, req.params.id, input.sessionId, () =>
+        projects.nativeTarget(actor(req).id, req.params.id, input.path));
     });
     app.get('/local/sessions', async (req) => {
       const input = z
@@ -10779,7 +10846,10 @@ export async function createLocalAgent(options: AgentOptions) {
       return sessions.view(createSession(actor(req).id, input.projectId, input.title));
     });
     app.get<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
-      return sessions.view(getSession(req.params.id, actor(req).id));
+      const owner = actor(req).id;
+      const view = sessions.view(getSession(req.params.id, owner));
+      if (board.pending(owner, view.id)) view.boardPending = true;
+      return view;
     });
     app.patch<{ Params: { id: string } }>('/local/sessions/:id', async (req) =>
       sessions.patch(
@@ -10927,6 +10997,7 @@ export async function createLocalAgent(options: AgentOptions) {
       },
     );
     app.post<{ Params: { id: string } }>('/local/sessions/:id/runs', async (req) => {
+      if (incomingRuns.has(req.params.id)) fail(409, '当前会话正在启动任务，请稍后再试');
       incomingRuns.add(req.params.id);
       try {
         return await startRun(
@@ -10973,6 +11044,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .digest('hex');
       const inFlight = planHandoffs.get(id);
       if (inFlight) return inFlight;
+      if (incomingRuns.has(session.id)) fail(409, '当前会话正在启动任务，请稍后再试');
       const work = (async () => {
         const current = workflows.view(owner, session.id).plan || fail(404, '计划不存在');
         const definition = JSON.stringify({
@@ -11034,6 +11106,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .strict()
         .parse(req.body);
       const goal = workflows.control(owner, req.params.id, action, revision);
+      board.goalChanged(owner, req.params.id);
       if (action === 'pause') reviewJobs.get(req.params.id)?.controller.abort();
       if (action === 'pause') {
         if (goal.currentRunId) running.get(goal.currentRunId)?.controller.abort();
@@ -11175,27 +11248,30 @@ export async function createLocalAgent(options: AgentOptions) {
         .parse(req.query);
       return toolArchive.read(actor(req).id, detail.projectId, detail.id, options);
     });
-    app.post<{ Params: { id: string } }>('/local/runs/:id/stop', async (req) => {
-      const r = store.get<Run>('run', req.params.id, actor(req).id) || fail(404, '运行不存在');
-      const control = running.get(req.params.id);
+    app.post<{ Params: { id: string } }>('/local/runs/:id/stop', req =>
+      stopRun(actor(req).id, req.params.id));
+    async function stopRun(owner: string, runId: string) {
+      const r = store.get<Run>('run', runId, owner) || fail(404, '运行不存在');
+      const control = running.get(runId);
       control?.controller.abort();
       if (r.goalId) {
-        const goal = workflows.goal(actor(req).id, r.sessionId);
+        const goal = workflows.goal(owner, r.sessionId);
         if (goal?.id === r.goalId && ['active', 'reviewing'].includes(goal.status))
-          workflows.control(actor(req).id, r.sessionId, 'pause', goal.revision);
+          workflows.control(owner, r.sessionId, 'pause', goal.revision);
         reviewJobs.get(r.sessionId)?.controller.abort();
-        await collaboration.cancelSession(actor(req).id, r.sessionId, {
+        await collaboration.cancelSession(owner, r.sessionId, {
           origin: 'user',
           code: 'USER_STOPPED_RUN',
         });
       } else
-        await collaboration.cancelParent(req.params.id, {
+        await collaboration.cancelParent(runId, {
           origin: 'user',
           code: 'USER_STOPPED_RUN',
         });
       await control?.promise;
       return { ok: true };
-    });
+    }
+
     app.get<{ Params: { id: string }; Querystring: { after?: string } }>(
       '/local/runs/:id/events',
       async (req) => {
@@ -11238,25 +11314,21 @@ export async function createLocalAgent(options: AgentOptions) {
         });
       },
     );
-    app.get<{ Params: { id: string }; Querystring: { path?: string } }>(
-      '/local/projects/:id/files',
-      async (req) => {
-        const project = await projects.requireAccess(req.params.id, actor(req).id);
-        const path = z.string().min(1).max(4096).default('.').parse(req.query.path);
-        return executor.file(project.root, false, 'list_files', { path });
-      },
-    );
-    app.get<{ Params: { id: string }; Querystring: { path: string } }>(
-      '/local/projects/:id/file',
-      async (req) => ({
-        text: await executor.file<string>(
-          (await projects.requireAccess(req.params.id, actor(req).id)).root,
-          false,
-          'read_file',
-          { path: z.string().min(1).max(4096).parse(req.query.path) },
-        ),
-      }),
-    );
+    for (const operation of ['files', 'file'] as const) {
+      app.get<{ Params: { id: string } }>('/local/projects/:id/' + operation, async (req) => {
+        const owner = actor(req).id;
+        const { path, sessionId } = z.object({
+          path: z.string().min(1).max(4096).optional(), sessionId: z.uuid().optional(),
+        }).parse(req.query);
+        return sessionFiles(owner, req.params.id, sessionId, async () => {
+          const project = await projects.requireAccess(req.params.id, owner);
+          if (operation === 'files')
+            return executor.file(project.root, false, 'list_files', { path: path ?? '.' });
+          if (!path) fail(400, '请选择文件');
+          return { text: await executor.file<string>(project.root, false, 'read_file', { path }) };
+        });
+      });
+    }
     app.post<{ Params: { id: string } }>('/local/projects/:id/references', async (req, reply) => {
       await projects.requireAccess(req.params.id, actor(req).id);
       const file = (await req.file()) || fail(400, '请选择参考视频或音频');
@@ -11417,18 +11489,21 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.post<{ Params: { id: string } }>('/local/projects/:id/artifacts', async (req) => {
       const a = z
-        .object({ path: z.string().min(1).max(4096) })
+        .object({ path: z.string().min(1).max(4096), sessionId: z.uuid().optional() })
         .strict()
         .parse(req.body);
-      return artifacts.create(actor(req).id, req.params.id, a.path);
+      return sessionFiles(actor(req).id, req.params.id, a.sessionId, () =>
+        artifacts.create(actor(req).id, req.params.id, a.path));
     });
     app.put<{ Params: { id: string } }>('/local/projects/:id/canvas-document',
       { bodyLimit: 280 * 1024 }, async (req) => {
-        const { path, expected, document } = z.object({
+        const { path, expected, document, sessionId } = z.object({
+          sessionId: z.uuid().optional(),
           path: z.string().min(1).max(1024), expected: z.string().regex(/^[a-f0-9]{64}$/),
           document: z.record(z.string(), z.unknown()),
         }).strict().parse(req.body);
-        return artifacts.saveCanvas(actor(req).id, req.params.id, path, expected, document);
+        return sessionFiles(actor(req).id, req.params.id, sessionId, () =>
+          artifacts.saveCanvas(actor(req).id, req.params.id, path, expected, document));
       });
     app.get<{ Params: { id: string } }>('/local/artifacts/:id/content', async (req, reply) => {
       const media = await artifacts.content(actor(req).id, req.params.id);

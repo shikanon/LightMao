@@ -7,6 +7,7 @@ import type {
 } from '../../../packages/shared/types';
 export type Page =
   | 'workspace'
+  | 'task-board'
   | 'projects'
   | 'engines'
   | 'sessions'

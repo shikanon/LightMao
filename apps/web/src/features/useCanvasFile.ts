@@ -6,9 +6,11 @@ import type { CanvasState } from './media-canvas-state';
 type Draft = { expected: string; document: CanvasDocument };
 type Status = 'saved' | 'saving' | 'conflict' | 'error';
 
-export function useCanvasFile(initial: CanvasDocument, path: string, sha256: string, editable: boolean) {
+export function useCanvasFile(initial: CanvasDocument, path: string, sha256: string, editable: boolean, sessionId?: string) {
   const [owner] = useState(currentAuthUser);
-  const key = `lightmao.canvas-file.v1.${JSON.stringify([owner, initial.projectId, path])}`;
+  const scope = [owner, initial.projectId, path];
+  if (sessionId) scope.push(sessionId);
+  const key = `lightmao.canvas-file.v1.${JSON.stringify(scope)}`;
   const [record] = useState(() => {
     let draft: Draft | undefined;
     try {
@@ -43,7 +45,7 @@ export function useCanvasFile(initial: CanvasDocument, path: string, sha256: str
     }
     try {
       const result = await api<{ sha256: string }>(`/local/projects/${initial.projectId}/canvas-document`, {
-        method: 'PUT', body: JSON.stringify({ path, ...saving }), signal: AbortSignal.timeout(8000),
+        method: 'PUT', body: JSON.stringify({ path, ...saving, sessionId }), signal: AbortSignal.timeout(8000),
       });
       record.expected = result.sha256;
       record.persisted = saving.document;
@@ -63,7 +65,7 @@ export function useCanvasFile(initial: CanvasDocument, path: string, sha256: str
       record.busy = false;
       if (record.draft && !record.conflict && !record.error) void flush();
     }
-  }, [editable, initial.projectId, path, owner, record]);
+  }, [editable, initial.projectId, path, owner, record, sessionId]);
   const change = (update: (board: CanvasState) => CanvasState) => {
     const previous = boardRef.current;
     const next = update(previous);

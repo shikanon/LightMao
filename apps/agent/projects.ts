@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, realpath, lstat, readdir, writeFile, rm } from 'node:fs/promises';
 import { isAbsolute, resolve, relative, sep, join, basename, dirname, parse } from 'node:path';
 import { homedir } from 'node:os';
@@ -35,9 +36,21 @@ export class ProjectService {
     readonly dataDir: string,
   ) {}
 
+  // Tools re-open projects by id. Keep authorization and configuration live while
+  // routing all file access in this async call chain to the verified checkout.
+  private static checkout = new AsyncLocalStorage<{ owner: string; project: Project; store: Store }>();
+  withWorktree<T>(owner: string, project: Project, work: () => T): T {
+    return ProjectService.checkout.run({ owner, project, store: this.store }, work);
+  }
   get(id: string, userId: string): Project {
     const project = this.store.get<Project>('project', id, userId);
     if (!project) return fail(404, '项目不存在', 'PROJECT_NOT_FOUND');
+    const scope = ProjectService.checkout.getStore();
+    if (scope?.store === this.store && scope.owner === userId && scope.project.id === id) {
+      if (scope.project.revision !== (project.revision ?? 0))
+        return fail(409, '项目授权已变更，请重新打开工作树', 'PROJECT_AUTH_CHANGED');
+      return { ...project, root: scope.project.root, rootIdentity: scope.project.rootIdentity };
+    }
     return { source: 'created', status: 'active', access: 'write', revision: 0, ...project };
   }
   list(userId: string) {

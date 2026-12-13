@@ -27,6 +27,7 @@ import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
 import { Settings, SettingsNavigation, type SettingsSection } from './features/Settings';
 import { Projects } from './features/Projects';
+import { TaskBoard } from './features/TaskBoard';
 import { Sessions, type HistoryFilter } from './features/Sessions';
 import {
   hasBackendSettings,
@@ -345,6 +346,36 @@ function WorkspaceApp() {
       });
     return () => controller.abort();
   }, [activeSessionId, cloud?.user.id, adminOnly, acceptSession]);
+  // The run stream closes between two queued turns. Watch just that local gap
+  // until Workbench can attach to the next stream or the lane goes idle.
+  const waitingForBoard =
+    page === 'workspace' &&
+    sessionData?.owner === cloud?.user.id &&
+    sessionData?.value.id === activeSessionId &&
+    sessionData.value.boardPending &&
+    !sessionData.value.activeRunId;
+  useEffect(() => {
+    const owner = cloud?.user.id;
+    if (!waitingForBoard || !owner) return;
+    const controller = new AbortController();
+    let timer: number;
+    const check = async () => {
+      try {
+        const next = await api<SessionView>(`/local/sessions/${encodeURIComponent(activeSessionId)}`, {
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) acceptSession(owner, next);
+      } catch {
+        // A short Agent reconnect must not interrupt a conversation.
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(check, 1800);
+    };
+    timer = window.setTimeout(check, 900);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [waitingForBoard, activeSessionId, cloud?.user.id, acceptSession]);
   useEffect(() => {
     if (cloud && activeSessionId)
       sessionStorage.setItem(`lightmao.active.${cloud.user.id}`, activeSessionId);
@@ -601,6 +632,7 @@ function WorkspaceApp() {
                 onPreviewChange={togglePreview}
               />
             )}
+            {page === 'task-board' && <TaskBoard />}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
             {page === 'sessions' && (

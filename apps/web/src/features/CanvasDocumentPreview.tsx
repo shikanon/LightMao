@@ -19,7 +19,8 @@ type Props = {
 function Editor({ initial, item, sessionId, active, openOriginal, reference, refresh }: Props & { initial: CanvasDocument }) {
   const w = useWorkspace();
   const editable = w.local.projects.find((project) => project.id === item.projectId)?.access === 'write';
-  const { board, change, status, error, retry, discard } = useCanvasFile(initial, item.path, item.sha256, editable);
+  const checkout = w.session?.id === sessionId && w.session.worktree ? sessionId : undefined;
+  const { board, change, status, error, retry, discard } = useCanvasFile(initial, item.path, item.sha256, editable, checkout);
   return <div className="canvas-document-preview">
     <div className="document-preview-toolbar">
       <span role="status" title={error || undefined}>画布 · {editable

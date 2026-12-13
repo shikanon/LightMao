@@ -309,28 +309,29 @@ function MarkdownPreview({ text }: { text: string }) {
     </div>
   );
 }
-function WebPreview({ projectId, path }: { projectId: string; path: string }) {
+function WebPreview({ projectId, path, checkout }: { projectId: string; path: string; checkout?: string }) {
   const { local } = useWorkspace();
   const [error, setError] = useState('');
   const { preview, open } = useBrowserPreview(local.runtime.browserGameVersions === true);
   useEffect(() => {
     let disposed = false;
-    void open(projectId, { entry: path }).catch((e) => {
+    void open(projectId, { entry: path, sessionId: checkout }).catch((e) => {
       if (!disposed) setError(e.message);
     });
     return () => {
       disposed = true;
     };
-  }, [projectId, path, open]);
+  }, [projectId, path, open, checkout]);
   return (
     <div className="web-workspace">
-      <GameAssetSlotsPanel
+      {!checkout && <GameAssetSlotsPanel
         projectId={projectId}
         sourceSha256={preview?.sourceSha256}
         onChanged={(asset) => open(projectId, {
-          entry: path, expectedAsset: local.runtime.browserGameVersions ? asset : undefined,
+          entry: path, sessionId: checkout,
+          expectedAsset: local.runtime.browserGameVersions ? asset : undefined,
         })}
-      />
+      />}
       {preview ? (
         <iframe
           title={path}
@@ -360,7 +361,8 @@ export function ArtifactViewer({
   refresh,
 }: { projectId: string; sessionId?: string; path: string } & PreviewStateProps & CanvasActionProps) {
   const [state, setState] = useState<{ item?: ProjectArtifact; markdown?: string; error?: string }>({});
-  const { local } = useWorkspace();
+  const { local, session } = useWorkspace();
+  const checkout = session?.worktree && session.id === sessionId ? sessionId : undefined;
   const nativeMarkdown = !!window.lightmaoDesktop?.previewMarkdown &&
     local.runtime.isolation?.available === false && /^[^/\\:]+\.(md|markdown)$/i.test(path);
   const html = isWebDocument(path);
@@ -368,7 +370,7 @@ export function ArtifactViewer({
     let disposed = false;
     setState({});
     if (nativeMarkdown) {
-      void previewMarkdown(projectId, path)
+      void previewMarkdown(projectId, path, sessionId)
         .then((markdown) => {
           if (!disposed) setState({ markdown });
         })
@@ -376,7 +378,7 @@ export function ArtifactViewer({
           if (!disposed) setState({ error: e.message });
         });
     } else if (!html)
-      void post<ProjectArtifact>(`/local/projects/${projectId}/artifacts`, { path })
+      void post<ProjectArtifact>(`/local/projects/${projectId}/artifacts`, { path, sessionId })
         .then((item) => {
           if (!disposed) setState({ item });
         })
@@ -386,9 +388,9 @@ export function ArtifactViewer({
     return () => {
       disposed = true;
     };
-  }, [projectId, path, html, nativeMarkdown]);
+  }, [projectId, path, html, nativeMarkdown, sessionId]);
   if (state.markdown !== undefined) return <MarkdownPreview text={state.markdown} />;
-  if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} />;
+  if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} checkout={checkout} />;
   if (state.error)
     return (
       <p className="inline-error" role="alert">

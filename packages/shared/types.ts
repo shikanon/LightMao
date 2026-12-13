@@ -311,6 +311,7 @@ export interface ChatMessage {
   referenceIds?: string[];
 }
 export interface Session {
+  worktree?: { branch: string; path: string };
   id: string;
   projectId: string;
   title: string;
@@ -332,7 +333,7 @@ export interface Session {
   forkSourceTitle?: string;
   forkContext?: 'recorded' | 'reconstructed' | 'sample';
 }
-export type SessionView = Omit<Session, 'transcript'>;
+export type SessionView = Omit<Session, 'transcript'> & { boardPending?: boolean };
 export type SessionSummary = Omit<SessionView, 'messages'> & {
   messageCount: number;
   preview: string;
@@ -1082,6 +1083,8 @@ export interface ModelConfig {
 }
 export type AgentModelRole = 'main' | 'coding' | 'art' | 'review';
 export interface AgentModelRouting {
+  /** Request-scoped fixed selection for a board task. Never an account preference. */
+  taskModelId?: string;
   mode: 'configured' | 'fixed' | 'smart';
   modelId?: string;
   revision: number;

@@ -437,7 +437,7 @@ function ArtifactPane({
           {hasDesktopActions() && /\.(txt|md|markdown|json|csv)$/i.test(tab.path) && (
             <button
               className="text-button"
-              onClick={() => void perform(() => openProjectDocument(projectId, tab.path))}
+              onClick={() => void perform(() => openProjectDocument(projectId, tab.path, sessionId))}
             >
               外部打开
             </button>
@@ -446,7 +446,7 @@ function ArtifactPane({
             <button
               className="icon-button"
               aria-label="在文件管理器中显示文件"
-              onClick={() => void perform(() => revealProjectPath(projectId, tab.path))}
+              onClick={() => void perform(() => revealProjectPath(projectId, tab.path, sessionId))}
             >
               <Folder size={14} />
             </button>
