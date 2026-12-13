@@ -24,6 +24,7 @@ import {
 } from './object-storage.ts';
 import { AssetService, registerAssetRoutes } from './assets.ts';
 import { registerPublications } from './publications.ts';
+import { officialCredentials } from './official-credentials.ts';
 import { AdminService, registerAdminRoutes } from './admin.ts';
 import { boundedJson, registerDecisionRoutes } from './decisions.ts';
 import { providerFailureSummary } from '../../packages/shared/provider-error.ts';
@@ -458,11 +459,16 @@ export async function createApi(options: ApiOptions) {
   });
   const actor = (req: object) => principals.get(req)!.user;
   const principal = (req: object) => principals.get(req)!;
+  const credential = officialCredentials(app, store, options, actor, audit);
   const agentModels = new AgentModelSelectionService(store, model);
   agentModels.register(app, actor, audit);
-  const decisions = registerDecisionRoutes(app, store, actor, options);
+  const decisions = registerDecisionRoutes(app, store, actor, {
+    ...options, get arkKey() { return credential('decision'); },
+  });
   const generations = new GenerationService(store, assets, {
     ...options,
+    generationKey: (kind) => credential(kind),
+    get voiceKey() { return credential('voice'); },
     pollMs: options.generationPollMs,
     authorize: (owner, kind) => {
       if (!plugins(owner).some((p) => p.id === kind + '-generation' && p.installed && p.enabled))
@@ -470,7 +476,7 @@ export async function createApi(options: ApiOptions) {
     },
   });
   registerGenerationRoutes(app, generations, actor);
-  const admin = new AdminService(store, auth, options.dataDir, model, audit, !!options.arkKey);
+  const admin = new AdminService(store, auth, options.dataDir, model, audit, () => !!credential('ark'));
   const permissions = new PermissionService(
     store,
     (id) => admin.policy(id).available,
@@ -479,6 +485,7 @@ export async function createApi(options: ApiOptions) {
   );
   const perception = new PerceptionService(store, {
     ...options,
+    get arkKey() { return credential('perception'); },
     authorize: (owner) => {
       if (store.get<StoredUser>('user', owner)?.status !== 'active')
         fail(403, '当前用户不可执行感知任务');
@@ -488,7 +495,8 @@ export async function createApi(options: ApiOptions) {
   });
   registerPerceptionRoutes(app, perception, actor);
   app.addHook('preClose', async () => perception.close());
-  registerCapabilityModels(app, store, actor, !!options.arkKey, audit);
+  registerCapabilityModels(app, store, actor, kind =>
+    !!credential(kind === 'vision' || kind === 'audio' ? 'perception' : kind), audit);
   app.setErrorHandler((error, _, reply) => {
     const e = error as Error & { statusCode?: number; code?: string };
     reply.code(error instanceof ZodError ? 400 : e.statusCode || 500).send({
@@ -980,7 +988,7 @@ export async function createApi(options: ApiOptions) {
   app.addHook('onRequest', async (req) => {
     if (!req.url.startsWith('/api/auth/')) return;
     const origin = req.headers.origin;
-    const allowed = options.allowedOrigins || ['http://127.0.0.1:4317', 'http://localhost:4317'];
+    const allowed = options.allowedOrigins || ['http://127.0.0.1:4317', 'http://localhost:4317', 'http://127.0.0.1:4320'];
     if (origin && origin !== `${req.protocol}://${req.headers.host}` && !allowed.includes(origin))
       fail(403, '不受信任的登录来源');
   });
@@ -1122,15 +1130,16 @@ export async function createApi(options: ApiOptions) {
       model: agentModels.read(actor(req).id).roles.main,
       agentModelRouting: agentModels.read(actor(req).id),
       contextRecompositionRole: contextRecompositionRole(),
-      arkConfigured: !!options.arkKey,
+      arkConfigured: !!credential('ark'),
       demoAllowed: !!options.demo,
       permissions: permissions.info(actor(req).id),
       features: {
         systemOne: true,
         generations: true,
+        generationConfigured: { image: !!credential('image'), video: !!credential('video') },
         generationHistory: true,
         referenceLayerHistory: true,
-        audioGeneration: !!options.voiceKey,
+        audioGeneration: !!credential('voice'),
         imageMultipleReferences: generations.supportsMultipleImageReferences(),
         videoLastFrame: true,
         videoAlphaAnchors: true,
@@ -1160,16 +1169,17 @@ export async function createApi(options: ApiOptions) {
       model: routing.roles.main,
       agentModelRouting: routing,
       contextRecompositionRole: contextRecompositionRole(),
-      arkConfigured: !!options.arkKey,
+      arkConfigured: !!credential('ark'),
       demoAllowed: !!options.demo,
       permissions: permissions.info(user.id),
       features: {
         publications: true,
         systemOne: true,
         generations: true,
+        generationConfigured: { image: !!credential('image'), video: !!credential('video') },
         generationHistory: true,
         referenceLayerHistory: true,
-        audioGeneration: !!options.voiceKey,
+        audioGeneration: !!credential('voice'),
         imageMultipleReferences: generations.supportsMultipleImageReferences(),
         videoLastFrame: true,
         videoAlphaAnchors: true,
@@ -1274,7 +1284,8 @@ export async function createApi(options: ApiOptions) {
         code: 'MODEL_CONFIGURATION_CHANGED',
         submission: 'not_started',
       });
-    if (!options.arkKey) return fail(503, '方舟尚未配置，请在后端设置 ARK_API_KEY');
+    const arkKey = credential('ark');
+    if (!arkKey) return fail(503, '方舟尚未配置，请在后端设置 ARK_API_KEY');
     const oneOutputLimit = (value: { max_tokens?: number; max_completion_tokens?: number }) =>
       value.max_tokens === undefined || value.max_completion_tokens === undefined;
     const outputMessage = 'max_tokens 与 max_completion_tokens 不能同时设置';
@@ -1448,7 +1459,7 @@ export async function createApi(options: ApiOptions) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${options.arkKey}`,
+            Authorization: `Bearer ${arkKey}`,
           },
           body: upstreamText,
           signal: abort.signal,
@@ -1470,7 +1481,7 @@ export async function createApi(options: ApiOptions) {
           response.status,
           payload,
           response.headers,
-          [options.arkKey, String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')],
+          [arkKey, String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')],
           omitted,
         );
         let providerOutputLimit;
@@ -1562,7 +1573,7 @@ export async function createApi(options: ApiOptions) {
   }
   app.post('/api/v1/chat/completions', (req, reply) => chatCompletions(req, reply));
   app.post(recompositionEndpoint, (req, reply) => chatCompletions(req, reply, true));
-  const webRoot = options.webRoot || resolve('dist/web');
+  const webRoot = options.webRoot || resolve('dist/admin');
   if (options.serveWeb && existsSync(join(webRoot, 'index.html'))) {
     await app.register(staticFiles, { root: webRoot });
     app.setNotFoundHandler((req, reply) =>

@@ -4,20 +4,26 @@ import {
   Box,
   Activity,
   HardDrive,
-  ArrowLeft,
   ShieldCheck,
   RefreshCw,
   Search,
   Copy,
 } from 'lucide-react';
-import { api, patch, post, currentAuthUser } from '../api';
-import { copyText } from '../clipboard';
-import { useWorkspace } from '../context';
+import { api, patch, post, currentAuthUser } from '../../../../packages/ui/api';
+import { copyText } from '../../../../packages/ui/clipboard';
+import { useAdmin } from '../context';
+import { Credentials } from './Credentials';
 import { Publications } from './Publications';
 import { CapabilityModels } from './CapabilityModels';
 import { BillingCampaigns } from './BillingCampaigns';
-import { money, number, orderStatus, refundModeLabels, refundStatus } from './account-view';
-import { promptCacheLabel } from './prompt-cache-label';
+import {
+  money,
+  number,
+  orderStatus,
+  refundModeLabels,
+  refundStatus,
+} from '../../../../packages/ui/account-view';
+import { promptCacheLabel } from '../../../../packages/ui/prompt-cache-label';
 import type {
   AdminBillingOrder,
   BillingOrder,
@@ -35,7 +41,7 @@ import {
   Spinner,
   SearchBox,
   Modal,
-} from '../components/UI';
+} from '../../../../packages/ui/UI';
 import type {
   User,
   AdminOverview,
@@ -49,6 +55,7 @@ import type {
 const tabs = [
   '用户管理',
   '模型配置',
+  '官方密钥',
   '插件目录',
   '发布管理',
   '调用记录',
@@ -183,7 +190,7 @@ function UserList({
   mutate: Mutate;
   pending: string;
 }) {
-  const w = useWorkspace();
+  const w = useAdmin();
   const [q, setQ] = useState(''),
     [status, setStatus] = useState('all'),
     [role, setRole] = useState('all');
@@ -395,7 +402,7 @@ function ModelSettings({
         </div>
         <div className="setting-note">
           <ShieldCheck size={17} />
-          <p>API Key 只在服务端配置。此处「已配置」表示已设置密钥，不代表上游连接已通过验证。</p>
+          <p>请在「官方密钥」中配置 API Key。连接是否可用以实际调用为准。</p>
         </div>
         <button className="button primary" disabled={!!pending}>
           {pending === 'model' ? '保存中…' : '保存模型配置'}
@@ -499,7 +506,7 @@ function PluginList({
   );
 }
 function UsageDetails({ id, onClose }: { id: string; onClose: () => void }) {
-  const w = useWorkspace(),
+  const w = useAdmin(),
     [data, setData] = useState<AdminUsage>(),
     [error, setError] = useState('');
   useEffect(() => {
@@ -737,7 +744,7 @@ function BillingOrders({
   mutate: Mutate;
   pending: string;
 }) {
-  const w = useWorkspace();
+  const w = useAdmin();
   const list = useAdminPage<AdminBillingOrder>('/api/admin/billing/orders', '', version);
   const [draft, setDraft] = useState<AdminBillingOrder>();
   const [mode, setMode] = useState<BillingRefundMode | ''>('');
@@ -957,7 +964,7 @@ function BillingOrders({
 }
 
 export default function Admin() {
-  const w = useWorkspace();
+  const w = useAdmin();
   const [data, setData] = useState<AdminOverview>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true),
@@ -1016,12 +1023,6 @@ export default function Admin() {
   return (
     <div className="page-scroll">
       <div className="page-content admin-page">
-        {w.local.runtime.online && (
-          <button className="back-link" onClick={() => w.setPage('workspace')}>
-            <ArrowLeft size={15} />
-            返回工作台
-          </button>
-        )}
         <PageHeading
           title="管理工作空间"
           description="管理账号和工具，核对每一次模型调用。"
@@ -1093,23 +1094,26 @@ export default function Admin() {
               </p>
               <div className="collection-toolbar">
                 <div className="tabs" role="tablist" aria-label="后台管理">
-                  {tabs.filter(t => t !== '发布管理' || w.cloud.features?.publications).map((t) => (
-                    <button
-                      key={t}
-                      role="tab"
-                      aria-selected={tab === t}
-                      className={tab === t ? 'selected' : ''}
-                      onClick={() => setTab(t)}
-                    >
-                      {t}
-                    </button>
-                  ))}
+                  {tabs
+                    .filter((t) => t !== '发布管理' || w.cloud.features?.publications)
+                    .map((t) => (
+                      <button
+                        key={t}
+                        role="tab"
+                        aria-selected={tab === t}
+                        className={tab === t ? 'selected' : ''}
+                        onClick={() => setTab(t)}
+                      >
+                        {t}
+                      </button>
+                    ))}
                 </div>
               </div>
               <section aria-label={tab} aria-busy={loading}>
                 {tab === '用户管理' && (
                   <UserList version={version} mutate={mutate} pending={pending} />
                 )}
+                {tab === '官方密钥' && <Credentials version={version} />}
                 {tab === '模型配置' && (
                   <>
                     <ModelSettings

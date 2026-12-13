@@ -514,7 +514,7 @@ export function Workbench({
   }, [s?.id, s?.activeRunId, s?.messages.length, tab]);
   const sendPrompt = async (text: string, explicitMode?: WorkMode, clear = false) => {
     if (!text.trim() || !s || busy || s.activeRunId || unavailable || w.creatingSession) return;
-    if (!w.cloud.arkConfigured) {
+    if (!w.cloud.arkConfigured && !w.local.personalModel?.enabled) {
       w.notify('模型服务尚未配置，请联系管理员配置方舟模型后再发送。');
       return;
     }
@@ -588,7 +588,7 @@ export function Workbench({
   const executePlan = async (plan: AgentPlan) => {
     if (planHandoff.current) return planHandoff.current;
     if (!s || s.activeRunId || unavailable) throw Error('当前会话暂不能开始计划，请重新核对状态。');
-    if (!w.cloud.arkConfigured) throw Error('模型服务尚未配置，暂时无法执行计划。');
+    if (!w.cloud.arkConfigured && !w.local.personalModel?.enabled) throw Error('模型服务尚未配置，暂时无法执行计划。');
     const sessionId = s.id;
     setBusy(true);
     const pending = (async () => {

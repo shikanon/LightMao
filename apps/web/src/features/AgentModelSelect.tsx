@@ -8,6 +8,17 @@ import './agent-model-select.css';
 export function AgentModelSelect({ running }: { running: boolean }) {
   const w = useWorkspace();
   const [saving, setSaving] = useState(false);
+  if (w.local.personalModel?.enabled)
+    return (
+      <button
+        className="model-select current-model"
+        title="自定义 Responses API · 前往设置"
+        onClick={() => w.setPage('settings')}
+      >
+        <span className="selection-label">{w.local.personalModel.modelId}</span>
+        <ChevronDown size={14} />
+      </button>
+    );
   const routing = w.cloud.agentModelRouting;
   const modelsOnly = hasDesktopActions();
   const configured = routing?.configuredModel ?? w.cloud.model;

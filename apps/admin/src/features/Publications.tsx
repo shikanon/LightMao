@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
-import { api, post } from '../api';
-import { useWorkspace } from '../context';
-import { Modal } from '../components/UI';
-import { boards } from './official-resources';
+import { api, post } from '../../../../packages/ui/api';
+import { useAdmin } from '../context';
+import { Modal } from '../../../../packages/ui/UI';
+import { boards } from '../../../../packages/shared/official-resources';
 import {
   formats,
   maxResourceBytes,
@@ -17,7 +17,7 @@ const files = '/api/admin/official-resources';
 const updates = '/api/admin/desktop-releases';
 
 export function Publications({ version }: { version: number }) {
-  const w = useWorkspace();
+  const w = useAdmin();
   const [catalog, setCatalog] = useState<Catalog>();
   const [releases, setReleases] = useState<Releases>();
   const [error, setError] = useState('');

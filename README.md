@@ -2,7 +2,7 @@
 
 LightMao 是通用桌面 Agent 工作台。你可以在同一个项目里整理资料、分析问题、撰写文档、编写程序，也可以把需要重复的工作设为定时任务。
 
-工作台支持恢复和分叉会话、Plan / Goal、插件与技能、资料空间和执行记录。游戏开发由可选专家团提供专用技能、Sub-Agent 协作、素材制作和试玩工具。工作台包含 Electron 桌面端、本地 Pi Agent、React 管理页面和 Fastify 后端。
+工作台支持恢复和分叉会话、Plan / Goal、插件与技能、资料空间和执行记录。游戏开发由可选专家团提供专用技能、Sub-Agent 协作、素材制作和试玩工具。工作台由 Electron 桌面端和本地 Pi Agent 组成。独立管理站和工作台共用 Fastify 云端 API。
 
 参与开发请参阅 [贡献指南](CONTRIBUTING.md)；改动通过 PR 合并到 `main`。
 
@@ -16,7 +16,11 @@ cp .env.example .env
 pnpm dev
 ```
 
-Web 开发模式的工作台为 <http://127.0.0.1:4317>，管理页面为 <http://127.0.0.1:4317/admin>。API 默认端口 4318，本地 Agent 默认端口 4319。开发环境可使用本地测试账号登录。工作台和新建定时任务使用真实模型，模型服务未配置时会提示配置。
+Web 工作台使用 <http://127.0.0.1:4317>，开发 API 和本地 Agent 分别使用 4318 和 4319。单独运行 `pnpm dev:admin` 可在 <http://127.0.0.1:4320> 打开管理站。只开发管理站时，启动 API 和管理站即可。
+
+- `pnpm build:client` 构建工作台页面到 `dist/web`，Electron 安装包只包含这套页面。
+- `pnpm build:admin` 构建管理站到 `dist/admin`。后端运行包提供管理站入口 `/admin`。也可把该目录单独发布到网站根目录，将同源 `/api/` 反向代理到云端 API，并在 `LIGHTMAO_WEB_ORIGINS` 中登记网站 HTTPS 来源。
+
 
 界面测试可用 `scripts/mock-model.ts` 的 `createMockApi` 在临时数据目录启动测试 API。它为每次测试在本机随机端口启动独立的模型服务，模拟流式回复、工具调用和用量。客户端沿用正常的请求和鉴权流程，测试用量仅写入临时库。关闭测试 API 会同时关闭模拟服务。可运行 `pnpm test:desktop` 验证。旧版静态任务升级后停用，历史记录保留，需新建任务才能调用模型。
 
@@ -86,7 +90,15 @@ case_dir="$(node scripts/verification-output.mjs manual-ui)" &&
   LIGHTMAO_DATA_DIR="$case_dir" LIGHTMAO_HOME="$case_dir" LIGHTMAO_STORAGE=local pnpm dev
 ```
 
-仅在 API 服务所在机器的 `.env` 填写方舟密钥，变量见 [.env.example](.env.example)。前端及本地 Agent 不接收服务端模型或 OSS 密钥。
+超级管理员在独立管理站的「官方密钥」中管理官方服务凭据。方舟和豆包语音也支持从服务端环境变量读取，见 [.env.example](.env.example)。数据备份与恢复见 [部署说明](deploy/README.md)。
+
+### 个人模型
+
+登录后打开「设置 → 常规 → 模型连接 → 配置 Responses API」，填写服务地址、模型 ID 和个人 API Key。可填 API 根地址（如 `https://api.openai.com/v1`）或完整的 `/responses` 地址。远程服务使用 HTTPS，本机回环地址也支持 HTTP。服务应支持 [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)、流式输出、函数调用和非流式审阅。可按服务商限制调整上下文窗口和最大输出。
+
+本机 Agent 按账号和后端地址加密保存个人配置。更换地址需要重填密钥。启用后，新的会话请求、上下文压缩、子 Agent、任务审阅及跟随账号的看板任务会使用该服务，失败时不会切回官方模型。请仅选择可信服务，历史消息和工具结果可能包含项目文件内容。个人模型调用由对应服务商计费，官方调用统计不含这些请求。显式指定官方模型的看板任务、官方决策和媒体技能继续使用云端服务。
+
+### 官方模型
 
 - 主 Agent 默认使用 `deepseek-v4-1-flash-261017`，最大输出配置为 128000。
 - 工作台可切换到 GLM 5.4（`glm-5-4-261123`）。请先在[火山方舟](https://ark.volcengine.com/region:cn-beijing/model/detail?name=glm-5-4)为服务端密钥所在的账号开启该模型服务。
@@ -408,7 +420,8 @@ Godot 已保存视频页复用完整原生音画读取，保留 GET 前后核验
 
 ```text
 apps/desktop/       Electron 主进程、界面资源与 Agent IPC
-apps/web/           工作台和管理页面
+apps/web/           客户端工作台、注册登录与个人设置
+apps/admin/         独立超级管理员网站
 apps/agent/         Agent、项目、会话与本地执行
 apps/api/           用户、资料、模型网关与后台接口
 packages/           共享类型、存储和技能工具

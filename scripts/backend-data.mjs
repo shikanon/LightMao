@@ -19,9 +19,13 @@ import { resolve, join, sep, dirname, basename } from 'node:path';
 const [operation, ...args] = process.argv.slice(2);
 const flags = {};
 for (let i = 0; i < args.length; i += 2) {
-  if (!['--data-dir', '--backup', '--output'].includes(args[i]) || !args[i + 1] || flags[args[i]])
+  if (
+    !['--data-dir', '--backup', '--output', '--credential-key-file'].includes(args[i]) ||
+    !args[i + 1] ||
+    flags[args[i]]
+  )
     throw Error(
-      'Usage: backend-data.mjs backup --data-dir DIR --output NEW_DIR | restore --backup DIR --output NEW_DIR',
+      'Usage: backend-data.mjs backup --data-dir DIR --output NEW_DIR | restore --backup DIR --output NEW_DIR [--credential-key-file FILE]',
     );
   flags[args[i]] = resolve(args[i + 1]);
 }
@@ -100,7 +104,7 @@ if (
   !requestedOutput ||
   !input ||
   !['backup', 'restore'].includes(operation) ||
-  Object.keys(flags).length !== 2
+  Object.keys(flags).length !== (operation === 'restore' && flags['--credential-key-file'] ? 3 : 2)
 )
   throw Error('Expected backup/restore, the matching source flag and --output NEW_DIR');
 const output = join(await realpath(dirname(requestedOutput)), basename(requestedOutput));
@@ -159,7 +163,22 @@ if (operation === 'backup') {
         bytes: (await ordinary(join(output, path))).size,
         sha256: await hash(join(output, path)),
       });
+    // Keep the server encryption key outside the database backup. Only the
+    // fingerprint is required to reject a mismatched key before restore.
+    let credentialKeyHash;
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM records WHERE kind='official-credential' AND json_extract(data,'$.encrypted') IS NOT NULL LIMIT 1",
+        )
+        .get()
+    ) {
+      const keyFile = join(source, 'official-credentials.key');
+      assert.equal((await ordinary(keyFile)).size, 32);
+      credentialKeyHash = await hash(keyFile);
+    }
     const manifest = {
+      credentialKeyHash,
       format: 1,
       at: new Date().toISOString(),
       files,
@@ -172,7 +191,14 @@ if (operation === 'backup') {
       { mode: 0o600, flag: 'wx' },
     );
     console.log(
-      JSON.stringify({ operation, output, files: files.length, objects, verified: true }),
+      JSON.stringify({
+        operation,
+        output,
+        files: files.length,
+        objects,
+        verified: true,
+        separateCredentialKeyRequired: !!credentialKeyHash,
+      }),
     );
   } finally {
     const current = db
@@ -203,7 +229,24 @@ if (operation === 'backup') {
     assert.equal(await hash(join(source, entry.path)), entry.sha256, 'Backup digest mismatch');
   }
   assert(seen.has('server.sqlite') && seen.has('admin-cursor.key'), 'Incomplete backup');
+  let credentialKey;
+  if (manifest.credentialKeyHash) {
+    const path = flags['--credential-key-file'];
+    assert(path, 'Supply the separately stored official-credentials.key via --credential-key-file');
+    assert.equal((await ordinary(path)).size, 32);
+    credentialKey = await readFile(path);
+    assert.equal(
+      createHash('sha256').update(credentialKey).digest('hex'),
+      manifest.credentialKeyHash,
+      'Credential key mismatch',
+    );
+  }
   await mkdir(output, { mode: 0o700 });
+  if (credentialKey)
+    await writeFile(join(output, 'official-credentials.key'), credentialKey, {
+      flag: 'wx',
+      mode: 0o600,
+    });
   for (const entry of manifest.files) await copy(source, output, entry.path);
   await mkdir(join(output, 'objects'), { recursive: true, mode: 0o700 });
   const restored = new DatabaseSync(join(output, 'server.sqlite'));

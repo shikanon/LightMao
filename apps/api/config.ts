@@ -128,7 +128,7 @@ export function apiRuntime(env: NodeJS.ProcessEnv) {
     videoModelId: env.ARK_VIDEO_MODEL_ID,
     permissionMode: permissionMode as 'full' | 'custom',
     serveWeb: true,
-    webRoot: fileURLToPath(new URL('../../dist/web/', import.meta.url)),
+    webRoot: fileURLToPath(new URL('../../dist/admin/', import.meta.url)),
     storage: storage as 'local' | 'oss',
     assetQuotaBytes: (budget('LIGHTMAO_ASSET_QUOTA_MIB', 20, 102400) ?? 1024) * 1024 * 1024,
     oss:

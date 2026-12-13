@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { PanelLeft, PanelLeftClose, ArrowRight, X, Settings2, Search } from 'lucide-react';
 import type {
   CloudBootstrap,
@@ -42,20 +42,7 @@ import {
   type BackendConnectionStatus,
 } from './desktop';
 import { BackendConnection } from './features/BackendConnection';
-const Admin = lazy(() => import('./features/Admin'));
 let initialLogin: Promise<void> | undefined;
-let adminBootstrapPath: Promise<string> | undefined;
-function adminMetadata() {
-  // Cache the public capability only; user data is fetched with the current
-  // credential on each refresh. Older compatible backends keep their route.
-  adminBootstrapPath ||= api<{ features?: { accountBootstrap?: boolean } }>('/api/health')
-    .then((v) => (v.features?.accountBootstrap ? '/api/account/bootstrap' : '/api/bootstrap'))
-    .catch((error) => {
-      adminBootstrapPath = undefined;
-      throw error;
-    });
-  return adminBootstrapPath.then((path) => api<CloudBootstrap>(path));
-}
 async function initialize() {
   if (!initialLogin)
     initialLogin = (async () => {
@@ -112,15 +99,12 @@ export function App() {
   return <WorkspaceApp />;
 }
 function WorkspaceApp() {
-  const [adminOnly] = useState(() => location.pathname.startsWith('/admin'));
   const [cloud, setCloud] = useState<CloudBootstrap>(),
     [local, setLocal] = useState<LocalBootstrap>(),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(''),
     [toast, setToast] = useState('');
-  const [page, setPage] = useState<Page>(
-      location.pathname.startsWith('/admin') ? 'admin' : 'workspace',
-    ),
+  const [page, setPage] = useState<Page>('workspace'),
     [activeSessionId, setActiveSessionId] = useState(''),
     [navOpen, setNavOpen] = useState(false),
     [workspaceCollapsed, setWorkspaceCollapsed] = useState(() => {
@@ -226,7 +210,12 @@ function WorkspaceApp() {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k' && !event.altKey && !event.shiftKey) {
-        if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not(.command-palette)')) return;
+        if (
+          document.querySelector(
+            'dialog[open], [role="dialog"][aria-modal="true"]:not(.command-palette)',
+          )
+        )
+          return;
         event.preventDefault();
         setPaletteOpen((open) => !open);
       } else if (
@@ -253,24 +242,16 @@ function WorkspaceApp() {
     const version = ++refreshVersion.current,
       owner = currentAuthUser(),
       selected = selection.current.owner === owner ? selection.current.id : '';
-    const view =
-      selected && !adminOnly
-        ? api<SessionView>(`/local/sessions/${encodeURIComponent(selected)}`)
-            .then((value) => ({ value, error: '' }))
-            .catch((error) => ({ value: undefined, error: error.message as string }))
-        : Promise.resolve({ value: undefined, error: '' });
+    const view = selected
+      ? api<SessionView>(`/local/sessions/${encodeURIComponent(selected)}`)
+          .then((value) => ({ value, error: '' }))
+          .catch((error) => ({ value: undefined, error: error.message as string }))
+      : Promise.resolve({ value: undefined, error: '' });
     const [c, l, detail] = await Promise.all([
-      adminOnly ? adminMetadata() : api<CloudBootstrap>('/api/bootstrap'),
-      adminOnly
-        ? Promise.resolve<LocalBootstrap>({
-            projects: [],
-            sessions: [],
-            schedules: [],
-            runtime: { framework: '', sandbox: '', online: false },
-          })
-        : api<LocalBootstrap>(
-            `/local/bootstrap${selected ? '?sessionId=' + encodeURIComponent(selected) : ''}`,
-          ),
+      api<CloudBootstrap>('/api/bootstrap'),
+      api<LocalBootstrap>(
+        `/local/bootstrap${selected ? '?sessionId=' + encodeURIComponent(selected) : ''}`,
+      ),
       view,
     ]);
     if (
@@ -287,7 +268,10 @@ function WorkspaceApp() {
       const active = new Set(l.projects.filter((p) => p.status !== 'archived').map((p) => p.id));
       const recent = l.sessions.find((s) => !s.archivedAt && active.has(s.projectId));
       const previous = l.sessions.find((s) => s.id === saved);
-      select(previous && !active.has(previous.projectId) ? recent?.id || '' : saved || recent?.id || '', c.user.id);
+      select(
+        previous && !active.has(previous.projectId) ? recent?.id || '' : saved || recent?.id || '',
+        c.user.id,
+      );
     }
     if (detail.value) acceptSession(c.user.id, detail.value);
     else if (
@@ -298,7 +282,7 @@ function WorkspaceApp() {
       setSessionError(detail.error);
       setSessionLoading(false);
     }
-  }, [adminOnly, select, acceptSession]);
+  }, [select, acceptSession]);
 
   const observedPetRuns = useRef<typeof local>(undefined);
   useEffect(() => {
@@ -308,16 +292,23 @@ function WorkspaceApp() {
     const oldSessions = new Map(previous?.sessions.map((session) => [session.id, session]));
     for (const session of sessions) {
       const old = oldSessions.get(session.id);
-      if (old?.activeRunId && !session.activeRunId && session.status === 'completed' &&
-          session.workMode !== 'plan' && session.workMode !== 'goal') signalDesktopPetOnce('complete', old.activeRunId);
+      if (
+        old?.activeRunId &&
+        !session.activeRunId &&
+        session.status === 'completed' &&
+        session.workMode !== 'plan' &&
+        session.workMode !== 'goal'
+      )
+        signalDesktopPetOnce('complete', old.activeRunId);
     }
     const working = sessions.some((session) => !!session.activeRunId);
     if (working !== !!previous?.sessions.some((session) => !!session.activeRunId))
       signalDesktopPet(working ? 'working' : 'idle');
   }, [local]);
 
-  const watchingOtherRun = !!local?.sessions.some((session) =>
-    session.activeRunId && (page !== 'workspace' || session.id !== activeSessionId));
+  const watchingOtherRun = !!local?.sessions.some(
+    (session) => session.activeRunId && (page !== 'workspace' || session.id !== activeSessionId),
+  );
   useEffect(() => {
     if (!window.lightmaoDesktop?.signalDesktopPet || !watchingOtherRun) return;
     const timer = setInterval(() => void refresh().catch(() => {}), 3500);
@@ -325,7 +316,7 @@ function WorkspaceApp() {
   }, [watchingOtherRun, refresh]);
 
   useEffect(() => {
-    if (adminOnly || !activeSessionId || !cloud || selection.current.owner !== cloud.user.id) {
+    if (!activeSessionId || !cloud || selection.current.owner !== cloud.user.id) {
       setSessionLoading(false);
       return;
     }
@@ -347,7 +338,7 @@ function WorkspaceApp() {
         }
       });
     return () => controller.abort();
-  }, [activeSessionId, cloud?.user.id, adminOnly, acceptSession]);
+  }, [activeSessionId, cloud?.user.id, acceptSession]);
   // The run stream closes between two queued turns. Watch just that local gap
   // until Workbench can attach to the next stream or the lane goes idle.
   const waitingForBoard =
@@ -363,9 +354,12 @@ function WorkspaceApp() {
     let timer: number;
     const check = async () => {
       try {
-        const next = await api<SessionView>(`/local/sessions/${encodeURIComponent(activeSessionId)}`, {
-          signal: controller.signal,
-        });
+        const next = await api<SessionView>(
+          `/local/sessions/${encodeURIComponent(activeSessionId)}`,
+          {
+            signal: controller.signal,
+          },
+        );
         if (!controller.signal.aborted) acceptSession(owner, next);
       } catch {
         // A short Agent reconnect must not interrupt a conversation.
@@ -464,9 +458,9 @@ function WorkspaceApp() {
   const setPageRoute = useCallback((p: Page, source: 'official' | 'user' = 'user') => {
     if (p === 'assets') setResourceSource(source);
     setPage(p);
-    history.replaceState(null, '', p === 'admin' ? '/admin' : '/');
+    history.replaceState(null, '', '/');
   }, []);
-  const workspaceReady = !loading && !!cloud && !!local && !adminOnly;
+  const workspaceReady = !loading && !!cloud && !!local;
   useEffect(() => {
     if (!workspaceReady) return;
     return window.lightmaoDesktop?.onFileMenuAction?.((action) => {
@@ -513,7 +507,11 @@ function WorkspaceApp() {
       title={`${sidebarCollapsed ? '展开' : '收起'}侧边栏 (${navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'})`}
       onClick={() => setSidebarCollapsed((v) => !v)}
     >
-      {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={controlsInTitlebar ? 14 : 17} />}
+      {sidebarCollapsed ? (
+        <PanelLeft size={14} />
+      ) : (
+        <PanelLeftClose size={controlsInTitlebar ? 14 : 17} />
+      )}
     </button>
   );
   const commandButton = (className: string, size = 17) => (
@@ -554,51 +552,40 @@ function WorkspaceApp() {
       <div
         className={`app-shell ${hasDesktopActions() ? 'desktop-workbench' : ''} ${hasDesktopActions() && navigator.platform.startsWith('Mac') ? 'native-mac' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
       >
-        {adminOnly ? (
-          <header className="admin-topbar">
-            <Logo small />
-            <span>管理控制台</span>
-            <div>
-              <span>{cloud.user.name}</span>
-              <button className="button secondary" onClick={logout}>
-                退出登录
-              </button>
+        <WorkspaceToolbar>
+          <div className="titlebar-left">
+            {controlsInTitlebar && sidebarButton}
+            <span className="titlebar-brand">
+              <LogoMark size={18} />
+              LightMao
+            </span>
+            {controlsInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
+          </div>
+          {session?.activeRunId && (
+            <div className="titlebar-right" role="status">
+              <span className="local-indicator running" />
+              <span>执行中</span>
             </div>
-          </header>
-        ) : (
-          <WorkspaceToolbar>
-            <div className="titlebar-left">
-              {controlsInTitlebar && sidebarButton}
-              <span className="titlebar-brand">
-                <LogoMark size={18} />
-                LightMao
-              </span>
-              {controlsInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
-            </div>
-            {session?.activeRunId && (
-              <div className="titlebar-right" role="status">
-                <span className="local-indicator running" />
-                <span>执行中</span>
-              </div>
-            )}
-          </WorkspaceToolbar>
-        )}
+          )}
+        </WorkspaceToolbar>
         <div className="app-body">
-          {!adminOnly && navOpen && <div className="nav-scrim" onClick={closeNav} />}
-          {!adminOnly && (
-            <div
-              id="workspace-sidebar"
-              className={`sidebar-holder ${navOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}
-            >
-              <Sidebar
-                close={closeNav}
-                controls={controlsInTitlebar ? undefined : (
+          {navOpen && <div className="nav-scrim" onClick={closeNav} />}
+          <div
+            id="workspace-sidebar"
+            className={`sidebar-holder ${navOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}
+          >
+            <Sidebar
+              close={closeNav}
+              controls={
+                controlsInTitlebar ? undefined : (
                   <>
                     {sidebarButton}
                     {commandButton('icon-button desktop-only')}
                   </>
-                )}
-                settings={settingsOpen ? (
+                )
+              }
+              settings={
+                settingsOpen ? (
                   <SettingsNavigation
                     section={settingsSection}
                     onSelect={(section) => {
@@ -610,34 +597,32 @@ function WorkspaceApp() {
                       closeNav();
                     }}
                   />
-                ) : undefined}
-              />
-            </div>
-          )}
+                ) : undefined
+              }
+            />
+          </div>
           <main className="main-area">
-            {!adminOnly && (
-              <div className="mobile-toolbar">
-                <button
-                  ref={mobileNavTrigger}
-                  className="icon-button"
-                  aria-label="展开导航"
-                  aria-expanded={navOpen}
-                  aria-controls="workspace-sidebar"
-                  onClick={() => {
-                    setNavOpen(true);
-                    requestAnimationFrame(() =>
-                      document
-                        .querySelector<HTMLButtonElement>('#workspace-sidebar .mobile-only')
-                        ?.focus({ preventScroll: true }),
-                    );
-                  }}
-                >
-                  <PanelLeft size={20} />
-                </button>
-                <Logo small />
-                {commandButton('icon-button mobile-command-btn')}
-              </div>
-            )}
+            <div className="mobile-toolbar">
+              <button
+                ref={mobileNavTrigger}
+                className="icon-button"
+                aria-label="展开导航"
+                aria-expanded={navOpen}
+                aria-controls="workspace-sidebar"
+                onClick={() => {
+                  setNavOpen(true);
+                  requestAnimationFrame(() =>
+                    document
+                      .querySelector<HTMLButtonElement>('#workspace-sidebar .mobile-only')
+                      ?.focus({ preventScroll: true }),
+                  );
+                }}
+              >
+                <PanelLeft size={20} />
+              </button>
+              <Logo small />
+              {commandButton('icon-button mobile-command-btn')}
+            </div>
             {page === 'workspace' && (
               <Workbench
                 openPreviews={hasDesktopActions() ? openPreviews : undefined}
@@ -647,24 +632,25 @@ function WorkspaceApp() {
             {page === 'task-board' && <TaskBoard />}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
-            {page === 'schedules' && <section className="tool-center" aria-label="定时任务"><Schedules /></section>}
+            {page === 'schedules' && (
+              <section className="tool-center" aria-label="定时任务">
+                <Schedules />
+              </section>
+            )}
             {page === 'sessions' && (
-              <Sessions key={historyTarget.key} initial={historyTarget.filter} revision={historyRevision} />
+              <Sessions
+                key={historyTarget.key}
+                initial={historyTarget.filter}
+                revision={historyRevision}
+              />
             )}
             {page === 'assets' && <Assets source={resourceSource} />}
             {page === 'settings' && (
-              <Settings key={settingsSection} section={settingsSection} withSidebar={settingsOpen} />
-            )}
-            {page === 'admin' && (
-              <Suspense
-                fallback={
-                  <div className="loading-screen">
-                    <Spinner />
-                  </div>
-                }
-              >
-                <Admin />
-              </Suspense>
+              <Settings
+                key={settingsSection}
+                section={settingsSection}
+                withSidebar={settingsOpen}
+              />
             )}
           </main>
         </div>
@@ -677,7 +663,7 @@ function WorkspaceApp() {
           </button>
         </div>
       )}
-      {!adminOnly && paletteOpen && (
+      {paletteOpen && (
         <CommandPalette
           onHistory={(filter) => {
             setHistoryTarget((previous) => ({ filter, key: previous.key + 1 }));
@@ -714,8 +700,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
           </h1>
           <p>
             把创意、代码与素材放在一起。
-            <br />
-            用 LightMao 整理资料、开发项目、推进任务。
+            <br />用 LightMao 整理资料、开发项目、推进任务。
           </p>
         </div>
         <img src="/assets/forest.png" alt="阳光穿过森林，旅人走向一座古老的拱门" />
@@ -723,7 +708,9 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
       <section className="login-form">
         <div>
           <div className="login-heading">
-            <h2>{developer ? '登录开发者账号' : register ? '创建你的工作空间' : '欢迎回到 LightMao'}</h2>
+            <h2>
+              {developer ? '登录开发者账号' : register ? '创建你的工作空间' : '欢迎回到 LightMao'}
+            </h2>
             {!developer && hasBackendSettings() && (
               <button
                 type="button"
@@ -795,13 +782,21 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
             </button>
           </form>
           {developer ? (
-            <button className="text-button" type="button" disabled={busy}
-              onClick={() => void switchDesktopProfile('personal').catch(e => setMessage(e.message))}>
+            <button
+              className="text-button"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void switchDesktopProfile('personal').catch((e) => setMessage(e.message))
+              }
+            >
               返回个人空间
             </button>
-          ) : <button className="text-button" onClick={() => setRegister(!register)}>
-            {register ? '已有账号？返回登录' : '还没有账号？注册'}
-          </button>}
+          ) : (
+            <button className="text-button" onClick={() => setRegister(!register)}>
+              {register ? '已有账号？返回登录' : '还没有账号？注册'}
+            </button>
+          )}
         </div>
       </section>
     </div>

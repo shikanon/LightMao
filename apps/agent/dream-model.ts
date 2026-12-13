@@ -1,5 +1,9 @@
 import type { CloudBootstrap } from '../../packages/shared/types.ts';
-import { agentModelRoleHeaders, modelForAgentRole } from '../../packages/shared/agent-model-routing.ts';
+import {
+  agentModelRoleHeaders,
+  modelForAgentRole,
+} from '../../packages/shared/agent-model-routing.ts';
+import { gatewayFetch } from './gateway-transport.ts';
 import { gatewayAgentModel } from './provider.ts';
 import { finalModelRequestPayload } from './model-request-budget.ts';
 import type { DreamComplete, DreamCompleteInput } from './project-dream-candidates.ts';
@@ -36,28 +40,28 @@ export function createGatewayDreamComplete(deps: {
       ...(input.signal ? [input.signal] : []),
       ...(deps.defaultSignal ? [deps.defaultSignal] : []),
     ]);
-    const response = await fetch(deps.apiUrl + '/api/v1/chat/completions', {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      body: JSON.stringify(payload),
-      headers: {
-        authorization: 'Bearer ' + deps.token,
-        'content-type': 'application/json',
-        'x-lightmao-expected-model': encodeURIComponent(review.modelId),
-        'x-lightmao-expected-model-revision': String(review.revision || 0),
-        ...agentModelRoleHeaders(deps.bootstrap, 'review'),
+    const response = await gatewayFetch({ backend: deps.apiUrl, signal })(
+      deps.apiUrl + '/api/v1/chat/completions',
+      {
+        method: 'POST',
+        redirect: 'error',
+        signal,
+        body: JSON.stringify(payload),
+        headers: {
+          authorization: 'Bearer ' + deps.token,
+          'content-type': 'application/json',
+          'x-lightmao-expected-model': encodeURIComponent(review.modelId),
+          'x-lightmao-expected-model-revision': String(review.revision || 0),
+          ...agentModelRoleHeaders(deps.bootstrap, 'review'),
+        },
       },
-    });
+    );
     const text = await response.text();
     if (!response.ok) {
       let message = '离线整合模型调用失败';
       try {
         const body = JSON.parse(text) as { error?: { message?: string } | string };
-        message =
-          typeof body.error === 'string'
-            ? body.error
-            : body.error?.message || message;
+        message = typeof body.error === 'string' ? body.error : body.error?.message || message;
       } catch {
         /* keep default */
       }
@@ -74,9 +78,7 @@ export function createGatewayDreamComplete(deps: {
         : Array.isArray(content)
           ? content
               .map((part) =>
-                typeof part === 'string'
-                  ? part
-                  : (part as { text?: string })?.text ?? '',
+                typeof part === 'string' ? part : ((part as { text?: string })?.text ?? ''),
               )
               .join('')
           : '';

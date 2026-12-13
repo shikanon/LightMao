@@ -25,7 +25,7 @@ test('production settings reject insecure or ambiguous deployment before creatin
   const cfg = apiRuntime(base);
   assert.equal(cfg.listen.host, '127.0.0.1');
   assert.equal(cfg.options.trustProxy, 'loopback');
-  assert.match(cfg.options.webRoot ?? '', /[\\/]dist[\\/]web[\\/]$/);
+  assert.match(cfg.options.webRoot ?? '', /[\\/]dist[\\/]admin[\\/]$/);
   for (const change of [
     { LIGHTMAO_DEMO: 'true' },
     { LIGHTMAO_SECURE_COOKIES: 'false' },

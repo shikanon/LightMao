@@ -136,6 +136,7 @@ test('Goal holds its lane through review and continuation; stop targets the live
   assert.equal(goal.status, 'active');
   assert.equal(goal.id, first.goalId);
   assert.notEqual(goal.currentRunId, first.id);
+  assert.equal((await good<Run>('/local/runs/' + goal.currentRunId)).status, 'running');
   assert.equal(continued.stats.completed, 0);
   assert.equal(continued.stats.running, 1);
   assert.equal(continued.stats.pending, 1);

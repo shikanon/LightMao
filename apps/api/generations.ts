@@ -205,6 +205,7 @@ const layerRecoveryIntentKind = 'generation-layer-recovery-intent',
   layerRecoveryResultKind = 'generation-layer-recovery-result';
 export interface GenerationOptions {
   arkKey?: string;
+  generationKey?: (kind:'image'|'video')=>string|undefined;
   arkBase?: string;
   voiceKey?: string;
   voiceEndpoint?: string;
@@ -578,7 +579,7 @@ export class GenerationService {
             alias: kind,
             modelId: config.modelId,
             enabled: config.enabled,
-            configured: kind === 'audio' ? !!this.options.voiceKey : !!this.options.arkKey,
+            configured: kind === 'audio' ? !!this.options.voiceKey : !!this.generationKey(kind),
           },
         ];
       }),
@@ -787,7 +788,7 @@ export class GenerationService {
     if (this.closing) fail(503, '生成服务正在退出');
     this.options.authorize?.(owner, input.kind);
     const config = this.route(input.kind);
-    if (!config.enabled || (input.kind === 'audio' ? !this.options.voiceKey : !this.options.arkKey))
+    if (!config.enabled || (input.kind === 'audio' ? !this.options.voiceKey : !this.generationKey(input.kind)))
       fail(503, '对应生成模型尚未配置或已停用');
     if (input.layerDecomposition && !layerModels.has(config.modelId))
       fail(400, '当前配置的图片模型不支持Seedream图层拆分，未提交付费请求');
@@ -907,16 +908,21 @@ export class GenerationService {
     queueMicrotask(() => this.tick());
     return this.present(job);
   }
+  private generationKey(kind:'image'|'video') {
+    return this.options.generationKey ? this.options.generationKey(kind) : this.options.arkKey;
+  }
   private endpoint(path: string) {
     return `${(this.options.arkBase || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '')}/${path}`;
   }
   private async request(path: string, body: unknown, controller: AbortController) {
+    const key = this.generationKey(path.startsWith('images/') ? 'image' : 'video');
+    if (!key) throw Error('官方生成服务密钥尚未配置');
     const response = await fetch(this.endpoint(path), {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'error',
       signal: controller.signal,
       headers: {
-        authorization: `Bearer ${this.options.arkKey}`,
+        authorization: `Bearer ${key}`,
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -933,7 +939,7 @@ export class GenerationService {
         response.status,
         payload,
         response.headers,
-        this.options.arkKey ? [this.options.arkKey] : [],
+        [key],
         omitted,
       );
       throw Object.assign(Error('方舟生成请求被拒绝：' + providerError), {

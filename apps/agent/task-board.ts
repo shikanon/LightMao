@@ -17,6 +17,7 @@ import type { ProjectService } from './projects.ts';
 type Lane = BoardLane & { ownerId: string };
 type Binding = { id: string; ref: BoardWorktree };
 type Host = {
+  runWithModel: <T>(owner:string, fixed:string|undefined, work:()=>Promise<T>)=>Promise<T>;
   store: Store;
   projects: ProjectService;
   session: (id: string, owner: string) => Session;
@@ -144,9 +145,10 @@ export class TaskBoard {
     if (lane) this.reconcile(lane);
     const first = lane && head(lane);
     const modelId = task?.modelId ?? (first?.status === 'running' ? first.modelId : undefined);
-    if (!ref) return this.model.run(modelId, work);
+    const invoke = () => this.model.run(modelId, () => this.host.runWithModel(owner, modelId, work));
+    if (!ref) return invoke();
     const project = await this.trees.resolve(owner, ref.projectId, ref.laneId, ref);
-    return this.host.projects.withWorktree(owner, project, () => this.model.run(modelId, work));
+    return this.host.projects.withWorktree(owner, project, invoke);
   }
   // Called synchronously in the transaction which persists the run and message.
   started(owner: string, task: BoardTask, run: Run) {

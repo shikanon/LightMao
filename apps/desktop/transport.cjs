@@ -33,11 +33,12 @@ function installTransport({ session, webRoot, apiBase, agentRequest }) {
     )
       return error(403, 'Origin is not allowed');
     const path = url.pathname;
+    if (/^\/api\/admin(?:\/|$)/i.test(decodeURIComponent(path))) return error(403, 'Forbidden');
     if (!path.startsWith('/api/') && !path.startsWith('/local/')) {
       try {
         const file = resolve(
           root,
-          path === '/' || path === '/admin' ? 'index.html' : '.' + decodeURIComponent(path),
+          path === '/' ? 'index.html' : '.' + decodeURIComponent(path),
         );
         if (!file.startsWith(root + sep)) return error(403, 'Path is not allowed');
         return new Response(await readFile(file), {

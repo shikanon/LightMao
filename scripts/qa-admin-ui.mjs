@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, _electron } from 'playwright';
+import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
-// Browser plugin not available. Use installed Chromium/Electron, independent
-// data and profiles; no user's Chrome session or paid model is accessed.
-const native = process.argv.includes('--electron'),
-  require = createRequire(import.meta.url);
 const id = randomUUID(),
   dataDir = await mkdtemp(join(tmpdir(), 'lightmao-admin-ui-'));
 const artifacts = await qaArtifactDirectory('qa-admin-ui');
@@ -21,10 +16,8 @@ await mkdir(artifacts, { recursive: true });
 let time = Date.now(),
   upstreamCalls = 0,
   browser,
-  app,
   page,
-  base,
-  preferences;
+  base;
 const completed = [],
   errors = [],
   consoleErrors = [],
@@ -170,55 +163,16 @@ function observe(target) {
 }
 let passed = false;
 try {
-  if (native) {
-    const env = {
-      ...process.env,
-      LIGHTMAO_DEMO: 'false',
-      LIGHTMAO_API_URL: apiBase,
-      API_PORT: String(api.app.server.address().port),
-      LIGHTMAO_DATA_DIR: dataDir,
-      LIGHTMAO_QA_PROFILE: join(dataDir, 'electron-profile'),
-    };
-    for (const key of Object.keys(env))
-      if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_)/.test(key)) delete env[key];
-    delete env.ELECTRON_RUN_AS_NODE;
-    app = await _electron.launch({
-      executablePath: require('electron'),
-      args: ['scripts/qa-desktop-entry.cjs'],
-      cwd: resolve('.'),
-      env,
-      timeout: 30000,
-    });
-    page = await app.firstWindow();
-    await page.waitForURL((url) => url.origin === 'https://desktop.lightmao.invalid', {
-      timeout: 30000,
-    });
-    base = new URL(page.url()).origin;
-    preferences = await app.evaluate(({ BrowserWindow }) => {
-      const p = BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences();
-      return {
-        contextIsolation: p.contextIsolation,
-        sandbox: p.sandbox,
-        nodeIntegration: p.nodeIntegration,
-      };
-    });
-    assert.deepEqual(preferences, {
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-    });
-  } else {
-    base = apiBase;
-    browser = await chromium.launch({ headless: true });
-    page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  }
+  base = apiBase;
+  browser = await chromium.launch({ headless: true });
+  page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(15000);
   observe(page);
   await page.goto(base + '/admin');
   await login();
   await page.getByRole('heading', { name: '管理工作空间', exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, '/admin');
-  assert.equal(await page.title(), 'LightMao · Agent 工作台');
+  assert.equal(await page.title(), 'LightMao · 管理控制台');
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   assert((await page.locator('body').innerText()).length > 100);
   await page.getByText('共 60 条 · 第 1 页', { exact: true }).waitFor();
@@ -248,7 +202,7 @@ try {
   await page.getByText('共 59 条 · 第 1 页', { exact: true }).waitFor();
   await page.getByRole('button', { name: '下一页', exact: true }).click();
   await page.getByText('共 59 条 · 第 2 页', { exact: true }).waitFor();
-  if (!native) {
+  {
     await page.setViewportSize({ width: 390, height: 844 });
     await screenshot('admin-users-mobile.jpg');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
@@ -384,7 +338,7 @@ try {
   await screenshot('admin-request-detail.jpg');
   await dialog.getByRole('button', { name: '复制请求 ID', exact: true }).click();
   await page.getByText('请求 ID 已复制', { exact: true }).waitFor();
-  if (!native) {
+  {
     await page.setViewportSize({ width: 390, height: 844 });
     await screenshot('admin-request-mobile.jpg');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
@@ -440,6 +394,19 @@ try {
   assert.equal(new Set(auditTexts).size, 127);
   record('Audit search and six pages retain older events and show the responsible user');
 
+  await tab('官方密钥');
+  const row = page.locator('.credential-row').filter({ hasText: '图片生成' });
+  await row.getByRole('button', { name: '设置密钥' }).click();
+  const key = randomUUID();
+  await page.getByLabel('API Key').fill(key);
+  await page.getByRole('button', { name: '保存密钥' }).click();
+  await row.getByText('独立密钥').waitFor();
+  assert(!(await page.locator('body').innerText()).includes(key));
+  await screenshot('admin-credentials.jpg');
+  await row.getByRole('button', { name: '移除' }).click();
+  await page.getByRole('button', { name: '确认移除' }).click();
+  await row.getByText('沿用方舟通用密钥').waitFor();
+  record('Official skill credential can be rotated and reset without returning plaintext');
   await tab('用户管理');
   let release;
   const gate = new Promise((done) => {
@@ -489,11 +456,9 @@ try {
         id,
         at: new Date().toISOString(),
         passed,
-        native,
         base,
-        preferences,
         browser: 'Browser plugin not available; installed Playwright with independent profile',
-        viewports: native ? ['native desktop'] : ['1280x900', '390x844'],
+        viewports: ['1280x900', '390x844'],
         completed,
         errors,
         responses,
@@ -502,14 +467,13 @@ try {
         localRequests,
         upstreamCalls,
         scope:
-          'Local protocol fixture only; no paid model, real browser/Electron and backend/database. Synthetic older records exercise paging.',
+          'Local protocol fixture only; no paid model, real browser and backend/database. Synthetic older records exercise paging.',
         artifacts,
       },
       null,
       2,
     ) + '\n',
   );
-  if (app) await app.close().catch(() => {});
   if (browser) await browser.close();
   await api.app.close();
   upstream.closeAllConnections();

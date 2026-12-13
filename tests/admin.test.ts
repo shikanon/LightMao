@@ -67,6 +67,7 @@ test('admin endpoints reject members and devices, expose bounded metadata and ac
     for (const url of [
       '/api/admin/overview',
       '/api/admin/users',
+      '/api/admin/credentials',
       '/api/admin/usage',
       '/api/admin/usage/missing',
       '/api/admin/audits',

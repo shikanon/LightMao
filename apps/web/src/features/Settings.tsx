@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Monitor,
-  Box,
   Folder,
   ArrowLeft,
   Palette,
@@ -14,6 +13,7 @@ import {
 import { useWorkspace } from '../context';
 import { copyText } from '../clipboard';
 import { PageHeading, Status, Toggle } from '../components/UI';
+import { PersonalModelSettings } from './PersonalModelSettings';
 import { AccountSecurity } from './AccountSecurity';
 import { AccountSettings, accountSections } from './AccountSettings';
 import {
@@ -217,28 +217,12 @@ export function Settings({
           </>
         )}
         <AccountSecurity />
+        <PersonalModelSettings key={w.cloud.user.id} />
         <AgentPermissions />
         {hasDesktopBackground() && <DesktopBackground />}
         <details className="settings-disclosure">
           <summary>高级设置</summary>
           {hasBackendSettings() && <BackendConnection />}
-          <section className="settings-section">
-            <h2>模型连接</h2>
-            <div className="setting-row">
-              <Box size={18} />
-              <div>
-                <strong>{w.cloud.model.label}</strong>
-              </div>
-              <Status tone={w.cloud.arkConfigured ? 'green' : 'neutral'}>
-                {w.cloud.arkConfigured ? '已配置' : '待配置'}
-              </Status>
-            </div>
-            {w.cloud.user.role === 'admin' && (
-              <button className="text-button" onClick={() => w.setPage('admin')}>
-                配置模型 <ArrowUpRight size={15} />
-              </button>
-            )}
-          </section>
           <section className="settings-section">
             <h2>本地运行环境</h2>
             <div className="setting-row">

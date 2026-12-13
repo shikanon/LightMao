@@ -12,6 +12,10 @@ node --env-file=/etc/lightmao/server.env dist/api/index.js
 
 API 默认只监听 `127.0.0.1:4318`。使用 `deploy/nginx.conf.example` 和 `deploy/lightmao-api.service` 作为反向代理及 systemd 模板，调整域名、证书、目录和运行账号后再启用。健康检查为 `/api/health`，管理页面为 `/admin`。
 
+管理站「官方密钥」中设置的凭据以 AES-256-GCM 加密。图片、视频、决策和感知未单独配置时使用方舟通用密钥。方舟通用与语音密钥优先使用管理站配置，移除该配置后分别读取 `ARK_API_KEY` 和 `DOUBAO_VOICE_API_KEY`。独立部署管理站时将 `dist/admin` 发布到站点根目录，同源代理 `/api/`，并将管理站的 HTTPS 来源加入 `LIGHTMAO_WEB_ORIGINS`。
+
+若备份命令返回 `separateCredentialKeyRequired: true`，请将数据目录的 `official-credentials.key` 单独存放在受限的密钥备份位置。数据库备份只含密钥文件的指纹。恢复时在下方 restore 命令后加上 `--credential-key-file /secure/official-credentials.key`，工具会校验该文件并以 0600 权限恢复。缺失匹配的文件将无法恢复已保存的官方密钥。
+
 停止 API 后整体备份数据目录，包含 SQLite、对象文件及关联状态；不要只复制正在写入的 SQLite 主文件。运行包中的 `tools/backend-data.mjs` 提供备份与恢复工具，恢复时使用独立的新目录：
 
 ```bash

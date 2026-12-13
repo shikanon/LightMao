@@ -442,7 +442,7 @@ export function Schedules() {
                 旧版静态任务已停用，仅保留记录。如需使用模型，请新建任务。
               </p>
             ) : (
-              !w.cloud.arkConfigured && (
+              !w.cloud.arkConfigured && !w.local.personalModel?.enabled && (
                 <p className="form-hint">模型服务尚未配置，请联系管理员配置后再创建任务。</p>
               )
             )}
@@ -514,7 +514,7 @@ export function Schedules() {
               </button>
               <button
                 className="button primary"
-                disabled={busy || editor.mode === 'demo' || (!editor.id && !w.cloud.arkConfigured)}
+                disabled={busy || editor.mode === 'demo' || (!editor.id && !w.cloud.arkConfigured && !w.local.personalModel?.enabled)}
               >
                 {busy ? '保存中…' : '保存任务'}
               </button>

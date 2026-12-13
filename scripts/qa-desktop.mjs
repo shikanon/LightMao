@@ -76,7 +76,10 @@ try {
   assert.equal(await window.evaluate(() => typeof require), 'undefined');
   record('Actual Electron window renders with isolated, sandboxed renderer and no Node globals');
   const user = api.store.list('user').find((u) => u.email === 'demo@lightmao.local');
-  assert.deepEqual(local.store.list('project', user.id).map((p) => p.name), ['我的工作区']);
+  assert.deepEqual(
+    local.store.list('project', user.id).map((p) => p.name),
+    ['我的工作区'],
+  );
   assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
   const created = window.waitForResponse(
     (response) =>
@@ -127,7 +130,7 @@ try {
     'Native composer executes a real Pi tool loop; execution details expand and reload collapsed',
   );
   assert.equal(await window.locator('#sidebar-account-menu').count(), 0);
-  await window.getByRole('button', { name: '管理后台', exact: true }).waitFor();
+  assert.equal(await window.getByRole('button', { name: '管理后台', exact: true }).count(), 0);
   const fileMenu = await app.evaluate(({ Menu }) => {
     const items = Menu.getApplicationMenu().items;
     const index = items.findIndex((item) => item.label === '文件');
@@ -141,6 +144,26 @@ try {
   assert.deepEqual(fileMenu, { next: '编辑', entries: ['设置', '退出登录', '退出轻喵'] });
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
   await window.getByRole('heading', { name: '账号与安全' }).waitFor();
+  await window.getByRole('button', { name: '配置 Responses API' }).click();
+  const model = window.getByRole('dialog', { name: '自定义 Responses API' });
+  await model.getByLabel('API 地址').fill('https://example.invalid/v1/responses');
+  await model.getByLabel('模型 ID').fill('fixture-responses');
+  await model.getByLabel('API Key').fill('local-test-value');
+  await model.getByRole('button', { name: '保存并启用' }).click();
+  await window.getByText('自定义 · fixture-responses', { exact: true }).waitFor();
+  await window.getByRole('button', { name: '编辑 Responses API' }).click();
+  assert.equal(await model.getByLabel('API Key').inputValue(), '');
+  assert.equal(await model.getByLabel('API 地址').inputValue(), 'https://example.invalid/v1');
+  await window.screenshot({
+    path: join(artifacts, 'personal-model.jpg'),
+    type: 'jpeg',
+    quality: 90,
+    animations: 'disabled',
+  });
+  await model.getByRole('button', { name: '移除配置' }).click();
+  await window.getByRole('button', { name: '确认移除' }).click();
+  await window.getByRole('button', { name: '配置 Responses API' }).waitFor();
+  record('Desktop contains no admin navigation and can save and clear a local Responses profile');
   record('File precedes Edit and groups settings, sign out and quit without a sidebar menu');
   await window.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   const cookieState = await app.evaluate(async ({ BrowserWindow }) => {
@@ -286,7 +309,10 @@ try {
       return { canceled: false, filePaths: [file] };
     };
   }, resolve('dist/plugins/game-assets.cjs'));
-  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '工具', exact: true }).click();
+  await window
+    .getByRole('navigation', { name: '主导航' })
+    .getByRole('button', { name: '工具', exact: true })
+    .click();
   await window.getByRole('tab', { name: '外部插件（MCP）', exact: true }).click();
   await window.getByLabel('MCP 项目视图').selectOption(project.id);
   await window.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
