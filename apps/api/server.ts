@@ -92,7 +92,6 @@ import {
 } from '../../packages/shared/types.ts';
 
 export interface ApiOptions {
-  automaticDesktopReleases?: boolean;
   dataDir: string;
   demo?: boolean;
   arkKey?: string;
@@ -1243,7 +1242,7 @@ export async function createApi(options: ApiOptions) {
   });
   registerAssetRoutes(app, assets, actor, audit);
   registerAdminRoutes(app, admin, actor);
-  registerPublications(app, store, actor, audit, options.automaticDesktopReleases);
+  registerPublications(app, store, actor, audit);
   async function chatCompletions(req: FastifyRequest, reply: FastifyReply, role = false) {
     if (closing) return fail(503, '模型服务正在退出，请稍后明确重试');
     const user = actor(req);
