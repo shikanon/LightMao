@@ -1,4 +1,4 @@
-name: macOS desktop
+name: Desktop packages
 
 on:
   pull_request:
@@ -6,6 +6,9 @@ on:
     paths:
       - .github/workflows/macos-desktop.yml
       - patches/@electron__osx-sign@*.patch
+      - package.json
+      - scripts/package-windows.mjs
+      - scripts/package-backend.mjs
       - scripts/package-desktop.mjs
       - scripts/qa-desktop-workbench.mjs
   push:
@@ -16,8 +19,41 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      stable: ${{ steps.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - id: version
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$BEFORE" --jq .content | base64 -d > "$RUNNER_TEMP/previous.json"
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { readFileSync } from 'node:fs';
+          import { newerVersion } from './packages/shared/publications.ts';
+          const version = path => JSON.parse(readFileSync(path, 'utf8')).version;
+          console.log('stable=' + newerVersion(version('package.json'), version(process.env.RUNNER_TEMP + '/previous.json')));
+          JS
+
+  core:
+    needs: plan
+    if: needs.plan.outputs.stable == 'true'
+    uses: ./.github/workflows/pull-request.yml
+
   package:
-    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[macos-preview]')
+    needs: plan
+    if: github.event_name != 'push' || needs.plan.outputs.stable == 'true' || contains(github.event.head_commit.message, '[macos-preview]')
     runs-on: macos-15
     timeout-minutes: 25
     outputs:
@@ -58,8 +94,8 @@ jobs:
           compression-level: 0
 
   prerelease:
-    needs: package
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [plan, package]
+    if: needs.plan.outputs.stable != 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -78,3 +114,101 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "LightMao $VERSION macOS 预发布版（Apple 芯片，未公证）" \
             --notes "适用于 Apple 芯片 Mac，要求 macOS 13 或更高版本。此版本使用临时签名，没有 Developer ID 签名，未经 Apple 公证，系统可能阻止打开。安装包包含本地 Agent，需连接独立的 LightMao 后端。附 SHA256SUMS 供校验。"
+
+  windows:
+    needs: plan
+    if: github.event_name == 'pull_request' || needs.plan.outputs.stable == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec install-electron
+      - run: pnpm build
+      - run: node scripts/package-windows.mjs
+      - run: node --import tsx scripts/qa-desktop-workbench.mjs --packaged
+      - name: Prepare verified Windows archive
+        run: |
+          New-Item -ItemType Directory -Path output
+          $zip = (Get-Content release/latest-desktop.json -Raw | ConvertFrom-Json).zip
+          Copy-Item -LiteralPath $zip -Destination output
+          Set-Location output
+          $file = Get-Item *.zip
+          "$((Get-FileHash $file).Hash.ToLowerInvariant())  $($file.Name)" | Set-Content -Encoding ascii SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: LightMao-win32-x64
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  backend:
+    needs: plan
+    if: github.event_name == 'pull_request' || needs.plan.outputs.stable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package:backend
+      - name: Verify backend files
+        run: |
+          set -euo pipefail
+          mkdir output
+          cp "$(node -p "require('./release/latest-backend.json').archive")" output/
+          cd output
+          tar -tzf *.tar.gz > "$RUNNER_TEMP/backend-files"
+          grep -Fx lightmao-backend/dist/api/index.js "$RUNNER_TEMP/backend-files"
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: LightMao-backend
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.stable == 'true'
+    needs: [plan, core, package, windows, backend]
+    runs-on: ubuntu-24.04
+    concurrency: desktop-stable
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: LightMao-*
+      - name: Publish verified desktop packages and matching server bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for target in win32-x64 macos-arm64 backend; do
+            (cd "LightMao-$target" && tr -d '\r' < SHA256SUMS | sha256sum --check -)
+          done
+          files=("LightMao-win32-x64/LightMao-$VERSION-win32-x64.zip" "LightMao-macos-arm64/LightMao-$VERSION-macos-arm64.dmg" "LightMao-backend/LightMao-$VERSION-backend-node24.tar.gz")
+          sha256sum "${files[@]}" | sed 's|  [^/]*/|  |' > SHA256SUMS
+          gh release create "v$VERSION" "${files[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "LightMao $VERSION" \
+            --notes "Windows x64 请完整解压 ZIP 并启动 LightMao.exe。Apple 芯片 Mac 请使用 DMG，要求 macOS 13 或更高版本。Windows 版未签名，Mac 版仅临时签名，未经 Apple 公证。系统可能阻止打开。首次使用更新提醒功能需先手动安装支持该功能的版本。backend 压缩包仅用于服务器部署。"

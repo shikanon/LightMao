@@ -1,0 +1,69 @@
+import { createRequire } from 'node:module';
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { auditPackage } from './audit-package.mjs';
+
+if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64');
+const require = createRequire(import.meta.url);
+const run = promisify(execFile);
+const pkg = require('../package.json');
+const runtime = dirname(require('electron'));
+if ((await readFile(join(runtime, 'version'), 'utf8')).trim() !== pkg.devDependencies.electron)
+  throw Error('Unexpected Electron version');
+await mkdir('release', { recursive: true });
+const output = await mkdtemp(resolve('release', 'desktop-' + pkg.version + '-'));
+const app = join(output, 'LightMao');
+const source = join(app, 'resources', 'app');
+const work = await mkdtemp(join(tmpdir(), 'lightmao-deps-'));
+try {
+  for (const path of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches'])
+    await cp(path, join(work, path), { recursive: true });
+  await run(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'pnpm.cmd install --offline --prod --ignore-scripts --node-linker=hoisted --frozen-lockfile; exit $LASTEXITCODE',
+    ],
+    {
+      cwd: work,
+      windowsHide: true,
+      env: { ...process.env, CI: 'true' },
+    },
+  );
+  await cp(runtime, app, { recursive: true });
+  const exe = join(app, 'LightMao.exe');
+  await rename(join(app, 'electron.exe'), exe);
+  await rm(join(app, 'resources', 'default_app.asar'), { force: true });
+  for (const logo of ['lightmao-logo-45.png', 'lightmao-logo-coral.png'])
+    await cp(join('apps/web/src/assets', logo), join(app, 'resources', logo));
+  await mkdir(source);
+  for (const file of pkg.files) await cp(file, join(source, file), { recursive: true });
+  const modules = join(work, 'node_modules');
+  await cp(modules, join(source, 'node_modules'), {
+    recursive: true,
+    filter: (file) => dirname(file) !== modules || !file.slice(modules.length + 1).startsWith('.'),
+  });
+  const { name, version, type, main, dependencies } = pkg;
+  await writeFile(
+    join(source, 'package.json'),
+    JSON.stringify({ name, version, type, main, dependencies }),
+  );
+  const audit = await auditPackage(source, { sourceTree: true });
+  if (audit.links) throw Error('Windows archives cannot rely on symlinks');
+  await auditPackage(app);
+  const zip = join(output, 'LightMao-' + version + '-win32-x64.zip');
+  await run('tar.exe', ['-a', '-cf', zip, '-C', output, 'LightMao'], { windowsHide: true });
+  await run(
+    'tar.exe',
+    ['-tf', zip, 'LightMao/LightMao.exe', 'LightMao/resources/app/dist/agent/index.js'],
+    { windowsHide: true },
+  );
+  await writeFile('release/latest-desktop.json', JSON.stringify({ version, exe, zip }));
+} finally {
+  await rm(work, { recursive: true, force: true, maxRetries: 3 });
+}

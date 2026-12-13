@@ -10,7 +10,7 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import { playtestInput, playtestRuntimeSummary } from '../apps/agent/playtests.ts';
 import { createPlaytestTools } from '../apps/agent/playtest-tools.ts';
 import { summarizeToolOutput } from '../apps/agent/tool-context.ts';
-import type { EngineGrant, PlaytestJob, Project, SessionView } from '../packages/shared/types.ts';
+import type { PlaytestJob, Project, SessionView } from '../packages/shared/types.ts';
 import type { DecisionRequest } from '../packages/shared/system-one.ts';
 import type { PlaytestService } from '../apps/agent/playtests.ts';
 
@@ -182,21 +182,7 @@ for (const kind of ['browser', 'godot'] as const)
         if (kind === 'browser') await writeFile(join(project.root, 'index.html'), game);
         else {
           await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
-          const grant = (
-            await local.app.inject({
-              method: 'POST',
-              url: `/local/projects/${project.id}/engine/prepare`,
-              headers,
-              payload: {},
-            })
-          ).json<EngineGrant>();
-          const confirmed = await local.app.inject({
-            method: 'POST',
-            url: `/local/projects/${project.id}/engine`,
-            headers,
-            payload: { grantId: grant.grantId },
-          });
-          assert.equal(confirmed.statusCode, 200, confirmed.body);
+          assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
         }
         const payload = {
           requestId: randomUUID(),
@@ -287,21 +273,7 @@ for (const kind of ['browser', 'godot'] as const)
             })
           ).json<SessionView>();
           await cp(resolve('examples/godot-startrail'), budgetProject.root, { recursive: true });
-          const budgetGrant = (
-            await local.app.inject({
-              method: 'POST',
-              url: `/local/projects/${budgetProject.id}/engine/prepare`,
-              headers: budgetHeaders,
-              payload: {},
-            })
-          ).json<EngineGrant>();
-          const budgetConfirmed = await local.app.inject({
-            method: 'POST',
-            url: `/local/projects/${budgetProject.id}/engine`,
-            headers: budgetHeaders,
-            payload: { grantId: budgetGrant.grantId },
-          });
-          assert.equal(budgetConfirmed.statusCode, 200, budgetConfirmed.body);
+          assert(await local.engines.useConfiguredEngine(budgetLogin.user.id, budgetProject.id));
           const budgetInput = {
             ...payload,
             requestId: randomUUID(),

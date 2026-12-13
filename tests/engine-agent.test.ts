@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createApi as createWorkingApi } from '../apps/api/server.ts';
 import { createLocalAgent as createWorkingAgent } from '../apps/agent/server.ts';
 import { loadReferenceRuntime, authenticateReferenceRuntime } from '../scripts/reference-game-runtime.mjs';
-import type { Project, EngineGrant, EngineJob, Run, Session } from '../packages/shared/types.ts';
+import type { Project, EngineJob, Run, Session } from '../packages/shared/types.ts';
 const godotPath =
   process.env.LIGHTMAO_TEST_GODOT_PATH || resolve('.lightmao/tools/godot/4.7.2/Godot.app');
 let available = process.platform === 'darwin';
@@ -135,8 +135,7 @@ test(
       });
       await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
       await good('/api/plugins/godot', { installed: true, enabled: true }, 'PATCH');
-      const grant = await good<EngineGrant>(`/local/projects/${project.id}/engine/prepare`, {});
-      await good(`/local/projects/${project.id}/engine`, { grantId: grant.grantId });
+      assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
       const session = await good<Session>('/local/sessions', {
         projectId: project.id,
         title: 'Engine Pi',

@@ -152,8 +152,7 @@ for (const action of ['check_script', 'validate', 'run', 'script'] as const) tes
       '[node name="Main" type="Node2D"]\nscript = ExtResource("1")\n');
     await writeFile(join(project!.root, 'runner.gd'),
       'extends SceneTree\nconst Module = preload("res://module.gd")\nfunc _initialize() -> void:\n\tquit()\n');
-    const grant = await call(`/local/projects/${project!.id}/engine/prepare`, {});
-    await call(`/local/projects/${project!.id}/engine`, { grantId: grant.grantId });
+    assert(await local.engines.useConfiguredEngine(owner, project!.id));
     session = await call('/local/sessions', { projectId: project!.id });
     run = await call(`/local/sessions/${session!.id}/runs`, { prompt:
       '使用Godot检查module.gd，修复后重新检查，再核对旧诊断和引擎日志；不能把旧版本编译结果作为当前工程验证。',

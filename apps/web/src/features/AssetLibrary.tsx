@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { signalDesktopPet } from '../desktop';
 import {
   Upload,
+  Library,
   Cloud,
   FileText,
   Image,
@@ -52,7 +53,7 @@ function folderPath(folder: AssetFolder, folders: AssetFolder[]) {
   return names.join(' / ');
 }
 
-export function AssetLibrary() {
+export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
   const w = useWorkspace();
   const [query, setQuery] = useState(''),
     [filter, setFilter] = useState('全部文件'),
@@ -141,7 +142,7 @@ export function AssetLibrary() {
         if (!trash) void upload(e.dataTransfer.files[0]);
       }}
     >
-      <div className="page-content library-page">
+      <div className="page-content library-page user-library">
         <header className="page-heading">
           <div>
             <h1>{trash ? '回收站' : '资源'}</h1>
@@ -152,6 +153,11 @@ export function AssetLibrary() {
             </p>
           </div>
           <div className="library-actions">
+            {!trash && (
+              <button type="button" className="text-button" onClick={openOfficial}>
+                <Library size={15} />官方资源
+              </button>
+            )}
             <button
               className="text-button"
               onClick={() => {

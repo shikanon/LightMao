@@ -23,6 +23,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
 import { Workbench } from './features/Workbench';
 import { Assets } from './features/Assets';
+import { Schedules } from './features/Schedules';
 import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
 import { Settings, SettingsNavigation, type SettingsSection } from './features/Settings';
@@ -31,6 +32,7 @@ import { TaskBoard } from './features/TaskBoard';
 import { Sessions, type HistoryFilter } from './features/Sessions';
 import {
   hasBackendSettings,
+  switchDesktopProfile,
   hasDesktopActions,
   hasDesktopPet,
   hasDesktopSkin,
@@ -458,7 +460,9 @@ function WorkspaceApp() {
       setLocal(undefined);
     }
   }, []);
-  const setPageRoute = useCallback((p: Page) => {
+  const [resourceSource, setResourceSource] = useState<'official' | 'user'>('user');
+  const setPageRoute = useCallback((p: Page, source: 'official' | 'user' = 'user') => {
+    if (p === 'assets') setResourceSource(source);
     setPage(p);
     history.replaceState(null, '', p === 'admin' ? '/admin' : '/');
   }, []);
@@ -498,7 +502,20 @@ function WorkspaceApp() {
     sessionData?.owner === cloud.user.id && sessionData.value.id === activeSessionId
       ? sessionData.value
       : undefined;
-  const searchInTitlebar = sidebarCollapsed || settingsOpen;
+  const controlsInTitlebar = sidebarCollapsed || settingsOpen;
+  const sidebarButton = (
+    <button
+      type="button"
+      className={controlsInTitlebar ? 'titlebar-icon-btn desktop-only' : 'icon-button desktop-only'}
+      aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+      aria-expanded={!sidebarCollapsed}
+      aria-controls="workspace-sidebar"
+      title={`${sidebarCollapsed ? '展开' : '收起'}侧边栏 (${navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'})`}
+      onClick={() => setSidebarCollapsed((v) => !v)}
+    >
+      {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={controlsInTitlebar ? 14 : 17} />}
+    </button>
+  );
   const commandButton = (className: string, size = 17) => (
     <button
       type="button"
@@ -551,22 +568,12 @@ function WorkspaceApp() {
         ) : (
           <WorkspaceToolbar>
             <div className="titlebar-left">
-              <button
-                type="button"
-                className="titlebar-icon-btn desktop-only"
-                aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
-                aria-expanded={!sidebarCollapsed}
-                aria-controls="workspace-sidebar"
-                title={`${sidebarCollapsed ? '展开' : '收起'}侧边栏 (${navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'})`}
-                onClick={() => setSidebarCollapsed((v) => !v)}
-              >
-                {sidebarCollapsed ? <PanelLeft size={14} /> : <PanelLeftClose size={14} />}
-              </button>
+              {controlsInTitlebar && sidebarButton}
               <span className="titlebar-brand">
                 <LogoMark size={18} />
                 LightMao
               </span>
-              {searchInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
+              {controlsInTitlebar && commandButton('titlebar-icon-btn desktop-only', 14)}
             </div>
             {session?.activeRunId && (
               <div className="titlebar-right" role="status">
@@ -585,7 +592,12 @@ function WorkspaceApp() {
             >
               <Sidebar
                 close={closeNav}
-                search={searchInTitlebar ? undefined : commandButton('icon-button desktop-only')}
+                controls={controlsInTitlebar ? undefined : (
+                  <>
+                    {sidebarButton}
+                    {commandButton('icon-button desktop-only')}
+                  </>
+                )}
                 settings={settingsOpen ? (
                   <SettingsNavigation
                     section={settingsSection}
@@ -635,10 +647,11 @@ function WorkspaceApp() {
             {page === 'task-board' && <TaskBoard />}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
+            {page === 'schedules' && <section className="tool-center" aria-label="定时任务"><Schedules /></section>}
             {page === 'sessions' && (
               <Sessions key={historyTarget.key} initial={historyTarget.filter} revision={historyRevision} />
             )}
-            {page === 'assets' && <Assets />}
+            {page === 'assets' && <Assets source={resourceSource} />}
             {page === 'settings' && (
               <Settings key={settingsSection} section={settingsSection} withSidebar={settingsOpen} />
             )}
@@ -688,6 +701,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
   const [register, setRegister] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState(error);
+  const developer = window.lightmaoDesktop?.profile === 'developer';
   return (
     <div className="login-page">
       <section className="login-intro">
@@ -709,8 +723,8 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
       <section className="login-form">
         <div>
           <div className="login-heading">
-            <h2>{register ? '创建你的工作空间' : '欢迎回到 LightMao'}</h2>
-            {hasBackendSettings() && (
+            <h2>{developer ? '登录开发者账号' : register ? '创建你的工作空间' : '欢迎回到 LightMao'}</h2>
+            {!developer && hasBackendSettings() && (
               <button
                 type="button"
                 className="icon-button"
@@ -751,6 +765,8 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               邮箱
               <input
                 name="email"
+                defaultValue={developer ? 'demo@lightmao.local' : undefined}
+                readOnly={developer}
                 type="email"
                 required
                 placeholder="you@example.com"
@@ -778,9 +794,14 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               <ArrowRight size={17} />
             </button>
           </form>
-          <button className="text-button" onClick={() => setRegister(!register)}>
+          {developer ? (
+            <button className="text-button" type="button" disabled={busy}
+              onClick={() => void switchDesktopProfile('personal').catch(e => setMessage(e.message))}>
+              返回个人空间
+            </button>
+          ) : <button className="text-button" onClick={() => setRegister(!register)}>
             {register ? '已有账号？返回登录' : '还没有账号？注册'}
-          </button>
+          </button>}
         </div>
       </section>
     </div>

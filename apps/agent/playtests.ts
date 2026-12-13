@@ -6,17 +6,13 @@ import {
   type AudioSignalSelection,
 } from './audiovisual-audio-signal.ts';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, writeFile, rm, lstat, realpath } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { mkdir, readFile, writeFile, rm, lstat, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { RECORD_CONTEXT_JSON, type Store } from '../../packages/shared/store.ts';
 import {
   now,
   type AgentGoal,
-  type BrowserGameShelfEntry,
-  type BrowserGameVersion,
   type BrowserPlaytestReplay,
   type GamePreview,
   type PlaytestActionCycle,
@@ -63,7 +59,7 @@ import { godotDecisionObservation, godotPlaytestWaitTarget } from './godot-playt
 import { godotReplayAction } from './godot-playtest-replay.ts';
 import { nativeMovieJpegs, nativeStageCapture, readNativeStageCapture } from './godot-stage-captures.ts';
 import { nativeAudiovisualBlocks, nativeAudiovisualTimelinePage, type NativeAudiovisualEvidence } from './godot-audiovisual-timeline.ts';
-import { browserGameMediaType, writeBrowserGamePackage } from './browser-game-package.ts';
+import { browserGameMediaType } from './browser-media-type.ts';
 import {
   inspectMotionClockWiring,
   motionClockScriptLimit,
@@ -469,7 +465,6 @@ export interface PreviewScope {
 type ManualPreview = {
   expectedAsset?: PreviewAssetCheck;
   expectedSourceSha256?: string;
-  playtestId?: string;
   replacePreviewId?: string;
 };
 export type ReplayBuild = { replay?: BrowserPlaytestReplay; expectedSourceSha256: string; inputs?: BrowserReplayBuild };
@@ -954,7 +949,6 @@ export class PlaytestService {
   private resourceObservers = new Map<string, PlaytestResourceObserver>();
   private browserStartQueue = Promise.resolve();
   private queuedStarts = 0;
-  private packagingBrowserGame = false;
   constructor(
     private store: Store,
     private dataDir: string,
@@ -1669,31 +1663,6 @@ export class PlaytestService {
     const makeRoom = async () => {
       if (this.servers.size >= 4 && replaceable) await this.closePreview(owner, previous.id);
     };
-    if (manual?.playtestId) {
-      if (scope || claim || manual.expectedAsset) fail(400, '历史构建仅支持独立预览。');
-      const job = this.browserVersionJob(owner, projectId, manual.playtestId);
-      const { preview: archived } = this.renderingPreview(owner, job);
-      const archivedEntry = entrySchema.parse(archived.entry);
-      const file = archived.snapshot.files.find((item) => item.path === archivedEntry);
-      if (!file) return fail(409, '历史构建缺少游戏入口。');
-      await this.historicalFileBytes(owner, archived, file);
-      await this.projects.requireAccess(projectId, owner, false, project.root);
-      await authorize();
-      signal.throwIfAborted();
-      await makeRoom();
-      if (this.servers.size >= 4)
-        throw new PlaytestNotStarted('PREVIEW_CAPACITY', '预览席位已满，请关闭闲置预览后重试。');
-      return this.servePreview({
-        id: randomUUID(),
-        ownerId: owner,
-        projectId,
-        entry: archivedEntry,
-        sourceSha256: archived.sourceSha256,
-        folder: archived.folder,
-        snapshot: archived.snapshot,
-        historicalPlaytestId: job.id,
-      });
-    }
     entrySchema.parse(entry);
     const current = await this.executor.file<EngineSnapshot>(
       project.root,
@@ -2130,227 +2099,6 @@ export class PlaytestService {
       !!job.endedAt &&
       !!job.assertions.length &&
       job.assertions.every((assertion) => assertion.passed === true)
-    );
-  }
-  private browserVersionJob(owner: string, projectId: string, playtestId: string) {
-    z.uuid().parse(playtestId);
-    const job = this.get(owner, playtestId);
-    if (job.projectId !== projectId || !this.verifiedBrowserJob(job))
-      fail(404, '找不到这个项目已通过试玩的浏览器构建。');
-    return job;
-  }
-  private browserVersion(owner: string, job: PlaytestJob): BrowserGameVersion | undefined {
-    if (!this.verifiedBrowserJob(job)) return;
-    const preview = this.store.get<Preview>('game-preview', job.previewId, owner);
-    if (
-      !preview ||
-      preview.ownerId !== owner ||
-      preview.projectId !== job.projectId ||
-      (preview.sessionId && preview.sessionId !== job.sessionId) ||
-      preview.sourceSha256 !== job.sourceSha256 ||
-      preview.snapshot?.sha256 !== job.sourceSha256
-    )
-      return;
-    return {
-      projectId: job.projectId,
-      playtestId: job.id,
-      entry: preview.entry,
-      sourceSha256: job.sourceSha256,
-      endedAt: job.endedAt!,
-      hasScreenshot: !!job.screenshotSha256,
-    };
-  }
-  browserVersions(owner: string, projectId: string): BrowserGameVersion[] {
-    this.projects.get(projectId, owner);
-    const rows = this.store.db
-      .prepare(
-        `SELECT data FROM records WHERE kind='playtest' AND owner=? AND json_valid(data)=1
-         AND ${RECORD_CONTEXT_JSON.projectId}=? AND json_extract(data,'$.status')='passed'
-         AND json_extract(data,'$.rendering')='browser-window' ORDER BY rowid DESC LIMIT 100`,
-      )
-      .all(owner, projectId) as { data: string }[];
-    const versions = new Map<string, BrowserGameVersion>();
-    for (const row of rows) {
-      const job = JSON.parse(row.data) as PlaytestJob;
-      const version = this.browserVersion(owner, job);
-      if (!version) continue;
-      const key = JSON.stringify([version.entry, version.sourceSha256]);
-      const existing = versions.get(key);
-      if (existing) {
-        if (!existing.replayPlaytestId && job.browserInputRecipe)
-          existing.replayPlaytestId = job.id;
-        continue;
-      }
-      if (versions.size >= 12) continue;
-      const replayPlaytestId = job.browserInputRecipe ? job.id : undefined;
-      versions.set(key, {
-        ...version,
-        ...(replayPlaytestId ? { replayPlaytestId } : {}),
-      });
-    }
-    return [...versions.values()];
-  }
-  recentBrowserGames(owner: string): BrowserGameShelfEntry[] {
-    const projects = new Map(
-      this.projects.list(owner)
-        .filter((project) => project.status !== 'archived' && project.access !== 'revoked')
-        .map((project) => [project.id, project.name]),
-    );
-    const rows = this.store.db.prepare(
-      `SELECT data FROM records WHERE kind='playtest' AND owner=? AND json_valid(data)=1
-       AND json_extract(data,'$.status')='passed' AND json_extract(data,'$.rendering')='browser-window'
-       ORDER BY json_extract(data,'$.endedAt') DESC, rowid DESC LIMIT 256`,
-    ).all(owner) as { data: string }[];
-    const games: BrowserGameShelfEntry[] = [];
-    for (const row of rows) {
-      const job = JSON.parse(row.data) as PlaytestJob;
-      const name = projects.get(job.projectId);
-      if (name === undefined) continue;
-      const version = this.browserVersion(owner, job);
-      if (!version) continue;
-      games.push({ ...version, name });
-      projects.delete(job.projectId);
-      if (games.length === 8) break;
-    }
-    return games;
-  }
-  async exportBrowserVersion(
-    owner: string,
-    projectId: string,
-    playtestId: string,
-    authorize: () => Promise<void>,
-    signal: AbortSignal,
-  ) {
-    if (this.closing || this.packagingBrowserGame)
-      fail(409, '已有浏览器构建正在导出或服务正在退出。');
-    this.packagingBrowserGame = true;
-    let directory: string | undefined;
-    const cleanup = async () => {
-      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
-      this.packagingBrowserGame = false;
-    };
-    try {
-      await authorize();
-      const project = await this.projects.requireAccess(projectId, owner);
-      const job = this.browserVersionJob(owner, projectId, playtestId);
-      const { preview, files } = this.renderingPreview(owner, job);
-      const browserFiles = files.filter((file) => browserGameMediaType(file.path));
-      if (!browserFiles.some((file) => file.path === preview.entry))
-        fail(409, '历史构建缺少浏览器入口。');
-      signal.throwIfAborted();
-      directory = await mkdtemp(join(tmpdir(), 'lightmao-game-export-'));
-      const name = `lightmao-${job.sourceSha256.slice(0, 12)}.zip`;
-      const path = join(directory, name);
-      const bytes = await writeBrowserGamePackage(
-        path,
-        browserFiles,
-        (file) => this.historicalFileBytes(owner, preview, file),
-        signal,
-      );
-      await this.projects.requireAccess(projectId, owner, false, project.root);
-      await authorize();
-      signal.throwIfAborted();
-      const stream = createReadStream(path, { signal });
-      stream.once('close', () => void cleanup());
-      return { name, bytes, stream };
-    } catch (error) {
-      await cleanup();
-      throw error;
-    }
-  }
-  async replayBrowserVersion(
-    owner: string,
-    projectId: string,
-    baselineId: string,
-    previewId: string,
-    requestId: string,
-    token: string,
-    authorize: () => Promise<void>,
-  ) {
-    await authorize();
-    await this.projects.requireAccess(projectId, owner);
-    const baseline = this.browserVersionJob(owner, projectId, baselineId);
-    const recipe = await this.browserRecipe(owner, baselineId);
-    if (!recipe) return fail(409, '此构建没有通过验证的可复用试玩流程。');
-    const current = this.store.get<Preview>('game-preview', previewId, owner);
-    if (
-      !current ||
-      current.projectId !== projectId ||
-      current.historicalPlaytestId ||
-      current.entry !== recipe.request.entry ||
-      current.snapshot?.sha256 !== current.sourceSha256
-    )
-      return fail(409, '请先打开同一入口的当前工程预览。');
-
-    const { files: baselineFiles } = this.renderingPreview(owner, baseline);
-    const asset = current.expectedAsset;
-    let change: BrowserPlaytestReplay['change'] = 'source-changed';
-    if (current.sourceSha256 === baseline.sourceSha256) {
-      change = 'same-source';
-    } else if (
-      asset &&
-      baselineFiles.length === current.snapshot.files.length &&
-      baselineFiles.every((file, i) => {
-        const other = current.snapshot.files[i];
-        const sha256 = file.path === asset.path ? asset.sha256 : file.sha256;
-        return file.path === other.path && sha256 === other.sha256;
-      })
-    ) {
-      change = 'asset-only';
-    }
-    const replay = {
-      baselinePlaytestId: baseline.id,
-      baselineSourceSha256: baseline.sourceSha256,
-      change,
-      ...(asset ? { expectedAsset: asset } : {}),
-    } satisfies BrowserPlaytestReplay;
-    const job = await this.start(
-      owner,
-      projectId,
-      baseline.sessionId,
-      {
-        ...recipe.request,
-        audioSampleSeconds: 0,
-        audioSampleWhen: undefined,
-        requestId: `replay:${previewId}:${baselineId}:${requestId}`,
-      },
-      token,
-      authorize,
-      undefined,
-      undefined,
-      { replay, expectedSourceSha256: current.sourceSha256,
-        inputs: { recipe: recipe.original, recipeSha256: recipe.recipeSha256 } },
-    );
-    return { baseline, job };
-  }
-  async copyBrowserVersion(owner: string, projectId: string, playtestId: string) {
-    const project = await this.projects.requireAccess(projectId, owner);
-    const job = this.browserVersionJob(owner, projectId, playtestId);
-    const { preview, files } = this.renderingPreview(owner, job);
-    if (
-      !entrySchema.safeParse(preview.entry).success ||
-      !files.some((file) => file.path === preview.entry)
-    )
-      fail(409, '历史构建缺少游戏入口。');
-    return this.projects.create(
-      owner,
-      {
-        name: `${project.name.slice(0, 62)} · ${job.sourceSha256.slice(0, 8)}`,
-        description: project.description,
-        engine: project.engine,
-      },
-      {
-        restoredFrom: { projectId, playtestId, sourceSha256: job.sourceSha256, entry: preview.entry },
-        copy: async (root) => {
-          for (const file of files) {
-            const bytes = await this.historicalFileBytes(owner, preview, file);
-            const target = join(root, file.path);
-            await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-            await writeFile(target, bytes, { flag: 'wx', mode: 0o600 });
-          }
-          await this.projects.requireAccess(projectId, owner, false, project.root);
-        },
-      },
     );
   }
   async verifyVersion(owner: string, id: string, root: string, signal?: AbortSignal) {

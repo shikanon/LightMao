@@ -28,7 +28,7 @@ try {
   let executablePath;
   if (packaged) {
     const receipt = JSON.parse(await readFile('release/latest-desktop.json', 'utf8'));
-    executablePath = join(receipt.app, 'Contents/MacOS/LightMao');
+    executablePath = process.platform === 'win32' ? receipt.exe : join(receipt.app, 'Contents/MacOS/LightMao');
   } else {
     executablePath = require('electron');
   }
@@ -49,6 +49,9 @@ try {
   assert.equal(new URL(page.url()).origin, 'https://desktop.lightmao.invalid');
   const status = await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
   assert(status.agentOnline && status.ownsAgent);
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), [
+    '任务看板', '工具', '资源',
+  ]);
   const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
   const draft = '请检查项目目录并概括当前进度。';
   await composer.fill(draft);
@@ -67,12 +70,19 @@ try {
     ['插件', '.capability-card'],
     ['技能', '.skills-page'],
     ['专家团', '.expert-team-card'],
-    ['运行与验证', '.game-studio'],
     ['定时任务', '.schedules-page'],
     ['资源', '.library-page'],
   ]) {
-    const entry = nav.getByRole('button', { name, exact: true });
+    const tool = ['插件', '技能', '专家团'].includes(name);
+    const container = name === '定时任务' ? page.locator('.projects-caption') : nav;
+    const entry = container.getByRole('button', { name: tool ? '工具' : name, exact: true });
     await entry.click();
+    if (tool) {
+      assert.equal(await page.locator('.tool-hub > h1').count(), 0);
+      const tabs = page.getByRole('tablist', { name: '工具分类' });
+      assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['插件', '技能', '专家团']);
+      await tabs.getByRole('tab', { name, exact: true }).click();
+    }
     await page.locator(selector).first().waitFor();
     assert.equal(await entry.getAttribute('aria-current'), 'page');
   }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, realpath, readFile, lstat, cp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, realpath, readFile, writeFile } from 'node:fs/promises';
 import { join, dirname, basename, resolve } from 'node:path';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { fork, execFileSync } from 'node:child_process';
@@ -93,17 +93,6 @@ export class EngineService {
   private folder(owner: string, id?: string) {
     return join(this.dataDir, 'engine-jobs', digest(owner), ...(id ? [id] : []));
   }
-  async createSample(owner: string) {
-    const source = resolve(import.meta.dirname, '../../dist/examples/godot-startrail');
-    if (!(await lstat(source)).isDirectory()) fail(503, '示例工程未构建，请重新构建应用');
-    const project = await this.projects.create(owner, {
-      name: '星光小径 · Godot 示例',
-      engine: 'Godot',
-      description: '移动、收集星星与重置；包含实际引擎测试。',
-    });
-    await cp(source, project.root, { recursive: true });
-    return project;
-  }
   connection(owner: string, projectId: string): EngineConnection | null {
     const project = this.projects.get(projectId, owner);
     const connection = this.store.get<Connection>('engine-connection', projectId, owner);
@@ -139,7 +128,7 @@ export class EngineService {
   async prepare(owner: string, projectId: string, path = this.detectedPath): Promise<EngineGrant> {
     if (this.closing) fail(503, '本地 Agent 正在退出');
     if (!this.executor.status.available) fail(503, '当前平台的引擎隔离不可用');
-    if (!path) fail(400, '请在桌面端选择 Godot 程序，或配置本机引擎路径');
+    if (!path) fail(400, '未配置本机 Godot 引擎路径');
     const project = await this.projects.requireAccess(projectId, owner);
     // Selecting the binary for an explicitly new Godot project can precede
     // authoring project.godot. Execution still requires a valid project snapshot.

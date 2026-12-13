@@ -91,10 +91,12 @@ async function navigate(label) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true')
     await toggle.click();
+  const tool = ['插件', '技能', '专家团'].includes(label);
   await page
     .getByRole('navigation', { name: '主导航' })
-    .getByRole('button', { name: label, exact: true })
+    .getByRole('button', { name: tool ? '工具' : label, exact: true })
     .click();
+  if (tool) await page.getByRole('tab', { name: label, exact: true }).click();
 }
 async function importFolder() {
   if (native) await page.getByRole('button', { name: '导入技能包', exact: true }).click();
@@ -338,7 +340,7 @@ try {
   await sampleCapabilities.getByRole('tab', { name: '内置插件', exact: true }).click();
   await sampleCapabilities.getByText('纯前端游戏引擎', { exact: true }).waitFor();
   await shot('star-dew-project-capabilities');
-  await sampleCapabilities.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
+  await sampleCapabilities.getByRole('tab', { name: '外部插件（MCP）', exact: true }).click();
   await sampleCapabilities.getByText('暂无 MCP 连接', { exact: true }).waitFor();
   await sampleCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   record('Project and Workbench open capability settings; pauses update skill choices and leave other projects alone');
@@ -352,6 +354,16 @@ try {
   assert.equal(await builtin.locator('.capability-scope-badge').count(), 0);
   assert.equal(await builtin.getByRole('button').count(), 1);
   await page.locator('.toast').waitFor({ state: 'hidden' });
+  const installation = page.getByRole('combobox', { name: '按安装状态筛选' });
+  await installation.selectOption('uninstalled');
+  assert.equal(await builtin.count(), 0);
+  await installation.selectOption('installed');
+  await builtin.waitFor();
+  await installation.selectOption('all');
+  assert(await builtin.evaluate((row) => {
+    const button = row.querySelector('button');
+    return button.clientWidth === row.clientWidth && button.clientHeight === row.clientHeight;
+  }));
   await shot('plugin-card-gallery');
   if (!native) {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -391,7 +403,7 @@ try {
   await scopeFilter().selectOption('global');
   assert.equal(await page.getByRole('heading', { name: 'Sub-Agent 协作', exact: true }).count(), 0);
   record('Plugins show one configuration action, split scope details, and reorder after disabling');
-  await page.getByRole('tab', { name: 'MCP 连接', exact: true }).click();
+  await page.getByRole('tab', { name: '外部插件（MCP）', exact: true }).click();
   await page.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
   const mcpDialog = page.getByRole('dialog');
   const mcpScope = mcpDialog.getByRole('combobox', { name: /安装范围/ });

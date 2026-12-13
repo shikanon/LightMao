@@ -11,7 +11,7 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { ConversationContext, contextSegments } from '../apps/agent/conversation-context.ts';
 import { modelDefaults } from '../packages/shared/model-budget.ts';
-import type { EngineGrant, EngineJob, Project, Run, Session } from '../packages/shared/types.ts';
+import type { EngineJob, Project, Run, Session } from '../packages/shared/types.ts';
 import { newVerificationRun } from './verification-output.mjs';
 
 // A new no-paid local fixture, never a resume of a reference-game run.
@@ -157,8 +157,7 @@ try {
   });
   await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
   await good('/api/plugins/godot', { installed: true, enabled: true }, 'PATCH');
-  const grant = await good<EngineGrant>(`/local/projects/${project.id}/engine/prepare`, {});
-  await good(`/local/projects/${project.id}/engine`, { grantId: grant.grantId });
+  assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
   const session = await good<Session>('/local/sessions', { projectId: project.id, title: '64K ordinary engine' });
   const final = await run(session);
   const jobs = local.store.list<EngineJob>('engine-job', login.user.id).filter(j => j.runId === final.id);

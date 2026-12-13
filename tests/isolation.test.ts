@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fixtureLink } from './helpers/fixture-link.ts';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { IsolatedExecutor, decodeSandboxArgv } from '../apps/agent/isolation.ts';
@@ -21,7 +22,7 @@ test('sandbox argv is decoded without evaluating substitutions, redirects or ext
 
 test(
   'native project tools reject malformed asset manifests before writing and allow exact repair of old manifests',
-  { skip: process.platform !== 'darwin' },
+  { skip: !['darwin', 'win32'].includes(process.platform) },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'lightmao-asset-manifest-'));
     const project = join(dir, 'project');
@@ -222,3 +223,50 @@ test(
     }
   },
 );
+
+test('Windows limits the bundled worker to authorized project file operations', {
+  skip: process.platform !== 'win32', timeout: 45000,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-windows-'));
+  const root = join(dir, '中文 项目');
+  const executor = new IsolatedExecutor(join(dir, 'runtime'));
+  t.after(async () => {
+    await executor.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await mkdir(root);
+  await writeFile(join(root, '.env'), 'private');
+  await writeFile(join(dir, 'outside.txt'), 'private');
+  await fixtureLink(dir, join(root, 'external'), true);
+  await link(join(dir, 'outside.txt'), join(root, 'alias.txt'));
+  const status = await executor.ready();
+  assert.equal(status.projectFiles, true, status.error);
+  assert.equal(status.available, false);
+  await assert.rejects(executor.runJSON(process.execPath, [], { root, writable: true }),
+    { code: 'SANDBOX_UNAVAILABLE' });
+  await assert.rejects(executor.file(root, true, 'arbitrary_command', {}), { code: 'SANDBOX_UNAVAILABLE' });
+  const path = '笔记/计划.md';
+  await assert.rejects(executor.file(root, false, 'write_file', { path, content: '拒绝' }),
+    { code: 'PROJECT_READ_ONLY' });
+  await assert.rejects(executor.file(root, true, 'write_file', { path, content: '拒绝' }, undefined,
+    async () => { throw Error('已撤销'); }), /已撤销/);
+  await assert.rejects(access(join(root, path)), { code: 'ENOENT' });
+  const receipt = await executor.captureFileMutations(root, () =>
+    executor.file(root, true, 'write_file', { path, content: '第一版', createOnly: true }));
+  assert.deepEqual(receipt.effects.find(e => e.protocol === 'project-file-effects-v1')?.paths, [path]);
+  await executor.file(root, true, 'edit_file', { path, oldText: '第一版', newText: '第二版' });
+  assert.equal(await executor.file(root, false, 'read_file', { path }), '第二版');
+  for (const target of ['../outside.txt', 'external/outside.txt', 'alias.txt', '.env', 'NUL.txt',
+    '笔记/计划.md:hidden', 'credentials /token.txt', 'C:outside.txt']) {
+    await assert.rejects(executor.file(root, false, 'read_file', { path: target }),
+      { code: 'PROJECT_PATH_FORBIDDEN' }, target);
+  }
+  await assert.rejects(executor.file(root, true, 'write_file', { path: 'external/outside.txt', content: 'no' }),
+    { code: 'PROJECT_PATH_FORBIDDEN' });
+  assert.equal(await readFile(join(dir, 'outside.txt'), 'utf8'), 'private');
+  const cancellation = new AbortController();
+  cancellation.abort();
+  await assert.rejects(executor.file(root, true, 'delete_file', { path }, cancellation.signal),
+    { name: 'AbortError' });
+  assert.equal(await readFile(join(root, path), 'utf8'), '第二版');
+});

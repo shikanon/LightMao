@@ -221,8 +221,7 @@ async function project(kind, title) {
   return { p, s };
 }
 async function grant(p) {
-  const prepared = await request(local.app, 'POST', `/local/projects/${p.id}/engine/prepare`, {});
-  await request(local.app, 'POST', `/local/projects/${p.id}/engine`, { grantId: prepared.grantId });
+  if (!await local.engines.useConfiguredEngine(login.user.id, p.id)) throw Error('Godot not configured');
 }
 async function capture(job, label) {
   if (job.screenshotSha256) {

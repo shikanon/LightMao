@@ -225,8 +225,8 @@ test('actual Main obtains independent native compiler diagnostics and repairs on
       await writeFile(join(project.root, brokenPath), brokenSource);
       await writeFile(join(project.root, '.private.gd'), 'PRIVATE_SCRIPT_CHECK_CANARY');
       await writeFile(join(project.root, 'secrets.gd'), 'PROTECTED_SCRIPT_CHECK_CANARY');
-      const grant = await call('POST', `/local/projects/${project.id}/engine/prepare`, {});
-      const connection = await call('POST', `/local/projects/${project.id}/engine`, { grantId: grant.grantId });
+      const connection = await local.engines.useConfiguredEngine(owner, project.id);
+      assert(connection);
       session = await call('POST', '/local/sessions', { projectId: project.id });
       goal = local.workflows.create(owner, session.id, project.id,
         '使用 Godot 核对并修复已有库模块的编译问题；运行、真实输入、画面、动作和完整同步音频仍需另行验证', 'ark',
@@ -256,7 +256,7 @@ test('actual Main obtains independent native compiler diagnostics and repairs on
           assert.equal(ended.status, 'failed'); assert.equal(ended.phases.length, 0);
           rejected.push(ended);
         }
-        await call('PATCH', `/local/projects/${project.id}/engine`, { enabled: false, revision: connection.revision });
+        await local.engines.enable(owner, project.id, false, connection.revision);
         await assert.rejects(local.engines.start(owner, project.id,
           { ...exact, requestId: 'disabled-compiler' }, async () => {}, main.id), { statusCode: 403 });
         boundaries = { reusedJobId: reused.id, changedRequestRejected: true, foreignRunLogRejected: true,

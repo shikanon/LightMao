@@ -1,6 +1,6 @@
 {
   "name": "lightmao",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "main": "apps/desktop/main.cjs",
@@ -46,9 +46,6 @@
     "test:account-ui": "pnpm build && node --import tsx scripts/qa-account-bootstrap.mjs",
     "test:billing-ui": "pnpm build && node --import tsx scripts/qa-billing-ui.mjs",
     "test:payment": "node --import tsx scripts/payment-test.mts",
-    "verify:engines-live": "pnpm build && node --import tsx scripts/verify-engines-live.mjs",
-    "test:engines-ui": "pnpm build && node --import tsx scripts/qa-engines-ui.mjs",
-    "test:engines-desktop": "pnpm build && node --import tsx scripts/qa-engines-ui.mjs --electron",
     "test:skills-ui": "pnpm build && node --import tsx scripts/qa-skills-ui.mjs",
     "test:skills-desktop": "pnpm build && node --import tsx scripts/qa-skills-ui.mjs --electron",
     "verify:schedules-live": "node --import tsx scripts/verify-scheduled-live.mjs",

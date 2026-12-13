@@ -1,4 +1,4 @@
-import type { BrowserGameVersion, RunEvent, User } from '../../../packages/shared/types';
+import type { RunEvent, User } from '../../../packages/shared/types';
 let authToken = sessionStorage.getItem('lightmao.token') || '';
 let authUserId = sessionStorage.getItem('lightmao.user') || '';
 let authVersion = 0;
@@ -173,34 +173,6 @@ export async function downloadSkillResource(id: string, path: string, version?: 
   const link = document.createElement('a');
   link.href = url;
   link.download = path.split('/').at(-1)!;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-export async function engineArtifactBlob(jobId: string, artifactId: string, signal?: AbortSignal) {
-  const response = await authenticatedFetch(
-    `/local/engine-jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(artifactId)}`,
-    { signal },
-  );
-  if (!response.ok) throw await responseError(response);
-  return response.blob();
-}
-export async function downloadEngineArtifact(jobId: string, artifactId: string, name: string) {
-  const url = URL.createObjectURL(await engineArtifactBlob(jobId, artifactId));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name.split('/').at(-1)!;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-export async function downloadBrowserBuild(version: BrowserGameVersion) {
-  const response = await authenticatedFetch(
-    `/local/projects/${version.projectId}/game-versions/${version.playtestId}/package`,
-  );
-  if (!response.ok) throw await responseError(response);
-  const url = URL.createObjectURL(await response.blob());
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `lightmao-${version.sourceSha256.slice(0, 12)}.zip`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

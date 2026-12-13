@@ -3,7 +3,7 @@ import type { GamePreview } from '../../../../packages/shared/types';
 import type { PreviewAssetCheck } from '../../../../packages/shared/game-asset-slots';
 import { post } from '../api';
 
-type PreviewRequest = { entry: string; expectedAsset?: PreviewAssetCheck; sessionId?: string } | { playtestId: string };
+type PreviewRequest = { entry: string; expectedAsset?: PreviewAssetCheck; sessionId?: string };
 const closePreview = (preview: GamePreview) => post(`/local/previews/${preview.id}/close`);
 
 export function useBrowserPreview(canReplace: boolean) {
@@ -45,12 +45,5 @@ export function useBrowserPreview(canReplace: boolean) {
     [canReplace],
   );
 
-  const close = useCallback(async () => {
-    generation.current++;
-    const previous = current.current;
-    current.current = undefined;
-    setPreview(undefined);
-    if (previous) await closePreview(previous);
-  }, []);
-  return { preview, open, close };
+  return { preview, open };
 }

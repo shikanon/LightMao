@@ -228,9 +228,6 @@
       .button.secondary,
       .icon-button.outlined,
       .project-card,
-      .engine-connection,
-      .engine-run-form,
-      .engine-job-list article,
       .preview-document
     ) {
     border-color: var(--skin-border);

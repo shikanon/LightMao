@@ -21,6 +21,8 @@ node tools/backend-data.mjs restore --backup /backups/lightmao-snapshot --output
 
 更新运行包时保留数据目录及服务配置。
 
+官方服务可在服务环境中设置 `LIGHTMAO_AUTO_DESKTOP_RELEASES=1`，重启后立即检查 GitHub 最新正式版，以后每 5 分钟检查一次。默认关闭。只接受 shikanon/LightMao 对应版本的 Windows x64 ZIP 和 Apple 芯片 Mac DMG。两份包需同时具备 SHA-256 摘要。后台可以撤回或单独调整通知，已处理的版本不会重复发布。客户端登录后每 5 分钟刷新，旧版无检测功能的用户须先手动升级一次。后端运行包由同一构建生成，服务切换与数据备份仍单独执行。
+
 桌面客户端内置 `https://lightmao.tensorbytes.com`。登录、账号、模型网关和本机 Agent 的会话校验都连接同一个 HTTPS API。自托管时可在高级设置中切换，或用 `LIGHTMAO_API_URL` 指定服务根地址。反向代理只需转发云端 API 和管理页面，`/local/` 由客户端的私有 IPC 通道处理。方舟及 OSS 密钥始终留在后端。
 
 ## 套餐、充值与微信支付

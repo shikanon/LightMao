@@ -23,7 +23,7 @@ import './project-capabilities.css';
 const categories = [
   { id: 'skills', label: '技能', icon: Lightbulb },
   { id: 'plugins', label: '内置插件', icon: Puzzle },
-  { id: 'mcp', label: 'MCP 连接', icon: Plug },
+  { id: 'mcp', label: '外部插件（MCP）', icon: Plug },
 ] as const;
 
 type Entry = {

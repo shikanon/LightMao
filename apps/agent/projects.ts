@@ -95,10 +95,6 @@ export class ProjectService {
   async create(
     userId: string,
     input: { name: string; description: string; engine: string; expertTeamId?: Project['expertTeamId'] },
-    seed?: {
-      restoredFrom: NonNullable<Project['restoredFrom']>;
-      copy: (root: string) => Promise<void>;
-    },
   ) {
     assertTeamEngine(input.expertTeamId, input.engine);
     const id = randomUUID(),
@@ -106,20 +102,17 @@ export class ProjectService {
     await mkdir(dirname(root), { recursive: true, mode: 0o700 });
     await mkdir(root, { mode: 0o700 });
     try {
-      if (seed) await seed.copy(root);
-      else
-        await writeFile(
-          join(root, 'README.md'),
-          input.engine === '通用'
-            ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
-            : `# ${input.name}\n\n${input.description || (input.expertTeamId ? '一个新的游戏项目。' : '一个新项目。')}\n\n引擎：${input.engine}\n`,
-          { mode: 0o600 },
-        );
+      await writeFile(
+        join(root, 'README.md'),
+        input.engine === '通用'
+          ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
+          : `# ${input.name}\n\n${input.description || (input.expertTeamId ? '一个新的游戏项目。' : '一个新项目。')}\n\n引擎：${input.engine}\n`,
+        { mode: 0o600 },
+      );
       return this.store.put<Project>('project', userId, {
         id,
         ...input,
         ...(await this.identity(root)),
-        ...(seed ? { restoredFrom: seed.restoredFrom } : {}),
         source: 'created',
         status: 'active',
         access: 'write',

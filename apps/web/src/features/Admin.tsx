@@ -13,6 +13,7 @@ import {
 import { api, patch, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import { useWorkspace } from '../context';
+import { Publications } from './Publications';
 import { CapabilityModels } from './CapabilityModels';
 import { BillingCampaigns } from './BillingCampaigns';
 import { money, number, orderStatus, refundModeLabels, refundStatus } from './account-view';
@@ -49,6 +50,7 @@ const tabs = [
   '用户管理',
   '模型配置',
   '插件目录',
+  '发布管理',
   '调用记录',
   '充值订单',
   '折扣活动',
@@ -1091,7 +1093,7 @@ export default function Admin() {
               </p>
               <div className="collection-toolbar">
                 <div className="tabs" role="tablist" aria-label="后台管理">
-                  {tabs.map((t) => (
+                  {tabs.filter(t => t !== '发布管理' || w.cloud.features?.publications).map((t) => (
                     <button
                       key={t}
                       role="tab"
@@ -1124,6 +1126,7 @@ export default function Admin() {
                 {tab === '插件目录' && (
                   <PluginList version={version} mutate={mutate} pending={pending} />
                 )}
+                {tab === '发布管理' && <Publications version={version} />}
                 {tab === '调用记录' && <UsageList version={version} />}
                 {tab === '充值订单' && (
                   <BillingOrders version={version} mutate={mutate} pending={pending} />

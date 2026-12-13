@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
-import type { Project, SessionView, EngineGrant } from '../packages/shared/types.ts';
+import type { Project, SessionView } from '../packages/shared/types.ts';
 const html = `<!doctype html><meta charset="utf-8"><title>Native browser playtest</title><button id="start">开始游戏</button><p id="score"></p><script type="application/json" data-lightmao-playtest></script>
 <script>let phase='menu',score=0;function publish(){document.querySelector('#score').textContent='分数 '+score;document.querySelector('[data-lightmao-playtest]').textContent=JSON.stringify({state:{phase,score},actions:phase==='playing'?[{id:'collect',label:'按空格收集星星',key:'SPACE',holdMs:60}]:[]})}document.querySelector('#start').onclick=()=>{phase='playing';document.querySelector('#start').disabled=true;publish()};addEventListener('keydown',e=>{if(e.key===' '&&phase==='playing'){score++;publish()}});publish();</script>`;
 test(
@@ -262,21 +262,7 @@ for (const kind of ['browser', 'godot'] as const)
         if (kind === 'browser') await writeFile(join(project.root, 'index.html'), html);
         else {
           await cp(resolve('examples/godot-startrail'), project.root, { recursive: true });
-          const grant = (
-            await local.app.inject({
-              method: 'POST',
-              url: `/local/projects/${project.id}/engine/prepare`,
-              headers,
-              payload: {},
-            })
-          ).json<EngineGrant>();
-          const confirmed = await local.app.inject({
-            method: 'POST',
-            url: `/local/projects/${project.id}/engine`,
-            headers,
-            payload: { grantId: grant.grantId },
-          });
-          assert.equal(confirmed.statusCode, 200, confirmed.body);
+          assert(await local.engines.useConfiguredEngine(login.user.id, project.id));
         }
         const payload = {
           requestId: randomUUID(),

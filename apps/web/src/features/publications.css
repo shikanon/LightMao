@@ -1,0 +1,53 @@
+.publication-panel section + section {
+  margin-top: 28px;
+}
+.publication-panel header,
+.publication-panel article {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.publication-panel h3 {
+  font-size: 15px;
+}
+.publication-panel article {
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.publication-panel strong {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.publication-panel small,
+.publication-panel p,
+.publication-panel article span,
+.publication-form small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 12px;
+}
+.publication-panel p.inline-error {
+  color: var(--danger);
+}
+.publication-form,
+.publication-form label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.publication-form {
+  gap: 16px;
+}
+.publication-form :is(input, textarea, select) {
+  min-width: 0;
+  width: 100%;
+}
+.publication-form input[type='file'] {
+  height: auto;
+}

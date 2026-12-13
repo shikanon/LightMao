@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import {
   listFiles,
   readProjectFile,
@@ -38,8 +39,9 @@ async function main() {
   let requestedOperation: string | undefined, requestedPath: unknown;
   let requestedArguments: unknown, mutationPaths: ReturnType<typeof startWorkerFileMutationObservation> | undefined;
   try {
-    const { root, operation, args } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+    const { root, operation, args, writable } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
       root: string;
+      writable?: boolean;
       operation: string;
       args: {
         path?: string;
@@ -72,6 +74,13 @@ async function main() {
         packagedSurfaces?: PackagedModuleSurface[];
       };
     };
+    if (process.platform === 'win32') {
+      const permissions = process.permission;
+      if (!permissions?.has('fs.read', root) || permissions.has('fs.read', dirname(root)) ||
+          permissions.has('fs.write', root) !== (writable === true) || permissions.has('fs.write', dirname(root)) ||
+          permissions.has('child') || permissions.has('worker') || permissions.has('addons'))
+        throw Error('项目文件权限自检失败');
+    }
     requestedOperation = operation;
     requestedPath = args.path;
     requestedArguments = args;

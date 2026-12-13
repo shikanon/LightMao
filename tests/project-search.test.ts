@@ -1,6 +1,7 @@
+import { fixtureLink } from './helpers/fixture-link.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, link, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, link, realpath } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -73,8 +74,8 @@ test('policy excludes protected names/symlinks and exposes incomplete binary, in
     await write('huge.js', Buffer.alloc(projectSearchLimits.fileBytes + 1, 65));
     const outside = join(dirname(root), 'outside.js');
     await writeFile(outside, canary);
-    await symlink(outside, join(root, 'escape.js'));
-    await symlink(dirname(root), join(root, 'outside-dir'));
+    await fixtureLink(outside, join(root, 'escape.js'));
+    await fixtureLink(dirname(root), join(root, 'outside-dir'), true);
     await link(outside, join(root, 'hardlink.js'));
     const result = await searchProject(root, { query: canary });
     assert.equal(result.matches.length, 0);
@@ -86,7 +87,7 @@ test('policy excludes protected names/symlinks and exposes incomplete binary, in
       'binary',
       'invalid_utf8',
       'file_too_large',
-      'non_regular',
+      process.platform === 'win32' ? 'unreadable_or_changed' : 'non_regular',
     ])
       assert(result.skipped[name] > 0, name);
     assert(!JSON.stringify(result).includes(canary));

@@ -102,7 +102,7 @@ test('durable task credentials survive access expiry/logout/restart; revocation 
       code: 'DEVICE_SCOPE_DENIED',
     });
     assert(!JSON.stringify(local.store.list('credential')).includes(a.token));
-    assert.equal((await stat(join(root, 'device.key'))).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(join(root, 'device.key'))).mode & 0o777, 0o600);
     const status = (await call<LocalAuthorization>('/local/authorization', a.token)).data;
     assert.equal(status.status, 'ready');
     assert(!JSON.stringify(status).includes(credential.encrypted));

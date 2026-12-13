@@ -141,12 +141,11 @@ test('capture uses exact original ranges and ignores fenced and quoted instructi
 
 test('intake retries after restart and an interrupted receipt creates no second note after approval moved it', async (t) => {
   const dir = await mkdtemp(join(memoryTempDir(), 'lightmao-memory-intake-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const dbPath = join(dir, 'db.sqlite');
   const root = join(dir, 'project');
   await mkdir(root);
   let store = new Store(dbPath);
-  t.after(() => store.close());
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
   const owner = 'owner-intake',
     project = 'project-intake',
     session = 'session-intake';

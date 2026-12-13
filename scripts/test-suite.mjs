@@ -29,6 +29,10 @@ const unitTests = new Set([
   'tests/project-memory-search.test.ts',
   'tests/memory-history-dedup.test.ts',
   'tests/desktop-rpc.test.ts',
+  'tests/desktop-update.test.ts',
+  'tests/publications.test.ts',
+  'tests/resource-boards.test.ts',
+  'tests/removed-channels.test.ts',
   // Streaming, drafts, history, compaction and recovery.
   'tests/web-auth.test.ts',
   'tests/desktop-session-state.test.ts',
