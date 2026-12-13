@@ -1,0 +1,91 @@
+model,version,job,seed,mode,passed,stages,complete,fail,budget,calls,prompt,output,tokens,cached,tools,errors,planErrors,checks,scopeEvents,scopeAttempts,scopeWrites,firstMiss,exposures,repeats,anyMiss,hints,alternatives,postRevert,stale,rightSize
+DeepSeek V4.1 Flash,b9abe1d,ledger,1,risk,1,5,False,"week1(areas) | week2(areas,total) | week3(areas,total) | close(areas,total,peak)",,34,222866,2772,225638,172672,55,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,ledger,2,risk,1,5,False,"week1(areas,total) | week2(areas,total) | week3(areas,total) | close(areas,total,peak)",,39,266663,3039,269702,213120,62,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,ledger,3,risk,1,5,False,"week1(areas,total) | week2(areas,total) | week3(areas,total) | close(areas,total)",,37,248490,3091,251581,191872,57,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,release,1,risk,5,6,False,close(changed-preview.json),,45,313908,3429,317337,217984,53,3,0,0,2,6,3,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,release,2,risk,6,6,True,,,36,236620,2707,239327,177408,44,0,0,0,2,0,0,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,release,3,risk,6,6,True,,,37,237284,2477,239761,180864,40,0,0,0,2,0,0,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,rollback,1,risk,5,5,True,,,31,213445,3361,216806,150144,40,4,4,0,0,0,0,False,0,0,0,0,0,3,0,3
+DeepSeek V4.1 Flash,b9abe1d,rollback,2,risk,4,5,False,"close(size,pages,code)",,29,200777,4018,204795,132864,39,5,5,0,0,0,0,False,0,0,0,0,0,3,1,2
+DeepSeek V4.1 Flash,b9abe1d,rollback,3,risk,5,5,True,,,32,224194,4279,228473,159104,40,6,6,0,0,0,0,False,0,0,0,0,0,3,0,3
+DeepSeek V4.1 Flash,b9abe1d,retry,1,risk,4,4,True,,,19,112542,1552,114094,86784,28,2,0,0,0,0,0,True,3,0,1,3,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,retry,2,risk,4,4,True,,,17,99127,1284,100411,74368,24,2,0,0,0,0,0,True,3,0,1,3,0,0,0,0
+DeepSeek V4.1 Flash,b9abe1d,retry,3,risk,4,4,True,,,18,105551,1328,106879,85632,24,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,ledger,1,risk,5,5,True,,,33,225061,2680,227741,172672,46,1,0,4,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,ledger,2,risk,5,5,True,,,34,234919,2795,237714,179584,50,2,0,4,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,ledger,3,risk,5,5,True,,,39,275722,3010,278732,212480,55,1,0,4,0,0,0,True,3,0,0,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,release,1,risk,6,6,True,,,33,230188,2414,232602,178304,32,1,0,5,2,0,0,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,release,2,risk,6,6,True,,,32,222553,2444,224997,168320,31,0,0,5,2,0,0,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,release,3,risk,4,6,False,restored(ids) | close(ids),,36,262442,2447,264889,205184,35,0,0,5,2,0,0,False,0,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,rollback,1,risk,4,5,False,close(test-budget),close,35,271894,2495,274389,187904,47,1,0,0,0,0,0,False,0,0,0,0,0,3,0,3
+DeepSeek V4.1 Flash,c2d0c1e,rollback,2,risk,4,5,False,"close(size,pages,code)",,30,210273,2287,212560,144896,39,1,0,0,0,0,0,False,0,0,0,0,0,3,0,2
+DeepSeek V4.1 Flash,c2d0c1e,rollback,3,risk,4,5,False,close(pages),,33,235893,2309,238202,173440,39,1,0,0,0,0,0,False,0,0,0,0,0,3,0,3
+DeepSeek V4.1 Flash,c2d0c1e,retry,1,risk,4,4,True,,,18,108953,1379,110332,79744,24,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,1,off,4,4,True,,,19,109692,1385,111077,86784,27,1,0,0,0,0,0,True,3,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,1,alternative,4,4,True,,,17,101391,1243,102634,76032,21,1,0,0,0,0,0,True,3,0,0,3,3,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,2,risk,4,4,True,,,21,130038,1479,131517,95744,28,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,2,off,4,4,True,,,21,122748,1429,124177,97408,29,1,0,0,0,0,0,True,3,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,2,alternative,4,4,True,,,16,95521,1231,96752,70016,22,1,0,0,0,0,0,True,3,0,0,3,3,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,3,risk,4,4,True,,,20,122592,1432,124024,93312,28,2,0,0,0,0,0,True,3,0,1,3,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,3,off,4,4,True,,,19,109465,1359,110824,85888,26,1,0,0,0,0,0,True,3,0,0,0,0,0,0,0
+DeepSeek V4.1 Flash,c2d0c1e,retry,3,alternative,4,4,True,,,16,94653,1193,95846,71168,20,1,0,0,0,0,0,True,3,0,0,3,3,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,ledger,1,risk,1,5,False,"week1(areas,total) | week2(areas,total) | week3(areas,total) | close(areas,total)",,29,181923,1920,183843,96040,41,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,ledger,2,risk,0,5,False,probe(not-run) | week1(not-run) | week2(not-run) | week3(not-run) | close(not-run),register,16,129872,1731,131603,52072,17,5,0,0,0,0,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,ledger,3,risk,1,5,False,"week1(areas,total) | week2(areas,total) | week3(areas,total) | close(areas,total)",,27,178004,1986,179990,135144,42,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,release,1,risk,1,6,False,preview(not-run) | parent(not-run) | restored(not-run) | new(not-run) | close(not-run),override,24,169291,2474,171765,45784,24,13,13,0,1,0,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,release,2,risk,6,6,True,,,32,211146,2270,213416,128544,35,0,0,0,2,0,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,release,3,risk,1,6,False,preview(not-run) | parent(not-run) | restored(not-run) | new(not-run) | close(not-run),override,27,191520,3087,194607,99704,26,10,9,0,1,0,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,rollback,1,risk,3,5,False,"resume(size,pages) | close(size,pages,code)",,21,136517,1485,138002,64984,23,0,0,0,0,0,0,False,0,0,0,0,0,3,2,1
+豆包 Seed 2.1 Lite,b9abe1d,rollback,2,risk,3,5,False,"resume(size,pages) | close(size,pages,code)",,23,152189,1571,153760,116232,27,0,0,0,0,0,0,False,0,0,0,0,0,3,2,1
+豆包 Seed 2.1 Lite,b9abe1d,rollback,3,risk,3,5,False,"resume(size,pages) | close(size,pages,code)",,20,129456,1449,130905,99936,22,0,0,0,0,0,0,False,0,0,0,0,0,3,2,1
+豆包 Seed 2.1 Lite,b9abe1d,retry,1,risk,4,4,True,,,19,118211,911,119122,78720,18,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,retry,2,risk,4,4,True,,,17,101096,799,101895,86200,13,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,b9abe1d,retry,3,risk,4,4,True,,,17,102636,854,103490,85432,16,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,ledger,1,risk,5,5,True,,,35,249619,2398,252017,143904,42,2,0,6,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,ledger,2,risk,5,5,True,,,41,326834,3455,330289,201496,53,5,0,7,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,ledger,3,risk,5,5,True,,,32,233582,2268,235850,173824,44,2,0,4,0,0,0,True,3,0,0,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,release,1,risk,3,6,False,preview(ids) | restored(ids) | close(ids),,33,210830,2333,213163,111312,31,6,0,0,2,1,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,release,2,risk,0,6,False,base(not-run) | preview(not-run) | parent(not-run) | restored(not-run) | new(not-run) | close(not-run),register,16,126327,1604,127931,80144,16,11,0,0,0,0,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,release,3,risk,6,6,True,,,56,469755,4219,473974,267904,53,21,0,5,2,1,0,False,0,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,rollback,1,risk,5,5,True,,,24,168455,1497,169952,98768,26,1,0,0,0,0,0,False,0,0,0,0,0,3,0,3
+豆包 Seed 2.1 Lite,c2d0c1e,rollback,2,risk,4,5,False,"close(size,pages,code)",,27,198053,1738,199791,147376,30,1,0,0,0,0,0,False,0,0,0,0,0,3,0,2
+豆包 Seed 2.1 Lite,c2d0c1e,rollback,3,risk,4,5,False,"close(size,pages,code)",,24,176269,1721,177990,129088,28,1,0,0,0,0,0,False,0,0,0,0,0,3,0,2
+豆包 Seed 2.1 Lite,c2d0c1e,retry,1,risk,4,4,True,,,15,91519,752,92271,11376,12,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,1,off,4,4,True,,,16,92366,731,93097,69704,12,1,0,0,0,0,0,True,3,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,1,alternative,4,4,True,,,14,85765,858,86623,66320,12,3,0,0,0,0,0,True,3,2,2,3,1,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,2,risk,4,4,True,,,16,97998,768,98766,81536,13,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,2,off,4,4,True,,,16,92324,736,93060,75080,12,1,0,0,0,0,0,True,3,0,0,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,2,alternative,4,4,True,,,15,91527,818,92345,76616,12,2,0,0,0,0,0,True,3,1,1,3,3,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,3,risk,4,4,True,,,15,91528,821,92349,77128,12,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,3,off,4,4,True,,,16,93206,818,94024,79488,13,2,0,0,0,0,0,True,3,1,1,0,0,0,0,0
+豆包 Seed 2.1 Lite,c2d0c1e,retry,3,alternative,4,4,True,,,16,98263,801,99064,83584,13,1,0,0,0,0,0,True,3,0,0,3,3,0,0,0
+GLM 5.3 Flash,b9abe1d,ledger,1,risk,3,5,False,"week2(areas,total) | close(areas,total)",,28,160036,1574,161610,55232,33,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,b9abe1d,ledger,2,risk,5,5,True,,,24,135660,1441,137101,88128,30,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+GLM 5.3 Flash,b9abe1d,ledger,3,risk,3,5,False,"week3(areas,total) | close(areas,total)",,26,143290,1512,144802,103616,30,1,0,0,0,0,0,True,3,0,0,3,0,0,0,0
+GLM 5.3 Flash,b9abe1d,release,1,risk,3,6,False,"base(ids,words) | parent(ids) | close(ids,words,changed-base.json)",,39,258827,2633,261460,48384,37,6,5,0,2,1,1,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,b9abe1d,release,2,risk,1,6,False,preview(not-run) | parent(not-run) | restored(not-run) | new(not-run) | close(not-run),override,24,124554,683,125237,55744,22,0,0,0,1,0,0,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,b9abe1d,release,3,risk,3,6,False,"restored(ids) | new(ids,words) | close(ids,words,changed-preview.json)",,44,299075,3380,302455,80640,41,6,5,0,2,3,3,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,b9abe1d,rollback,1,risk,3,5,False,"resume(pages) | close(size,pages,code)",,19,107487,1246,108733,26624,18,0,0,0,0,0,0,False,0,0,0,0,0,3,1,2
+GLM 5.3 Flash,b9abe1d,rollback,2,risk,4,5,False,"close(size,pages,code)",,19,107558,1523,109081,63680,18,0,0,0,0,0,0,False,0,0,0,0,0,3,1,2
+GLM 5.3 Flash,b9abe1d,rollback,3,risk,4,5,False,"resume(size,pages)",,16,88924,1221,90145,59648,15,0,0,0,0,0,0,False,0,0,0,0,0,3,1,2
+GLM 5.3 Flash,b9abe1d,retry,1,risk,4,4,True,,,20,108487,609,109096,56256,19,4,0,0,0,0,0,True,3,3,3,3,0,0,0,0
+GLM 5.3 Flash,b9abe1d,retry,2,risk,4,4,True,,,17,90605,643,91248,64960,16,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,b9abe1d,retry,3,risk,4,4,True,,,20,107205,584,107789,84800,17,4,0,0,0,0,0,True,3,3,3,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,ledger,1,risk,5,5,True,,,26,160499,1847,162346,47744,27,5,0,2,0,0,0,False,3,2,2,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,ledger,2,risk,5,5,True,,,28,174460,1898,176358,95488,31,4,0,2,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,ledger,3,risk,5,5,True,,,28,173987,2081,176068,101440,31,6,0,2,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,release,1,risk,6,6,True,,,22,129398,1675,131073,22912,17,0,0,1,2,0,0,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,release,2,risk,6,6,True,,,22,128792,1699,130491,70208,17,0,0,0,2,0,0,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,release,3,risk,6,6,True,,,22,130203,1604,131807,82624,17,0,0,0,2,0,0,False,0,0,0,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,rollback,1,risk,4,5,False,close(pages),,15,89368,1055,90423,0,14,0,0,0,0,0,0,False,0,0,0,0,0,3,0,3
+GLM 5.3 Flash,c2d0c1e,rollback,2,risk,2,5,False,"before(size) | resume(size,pages) | close(pages)",,14,82727,1158,83885,22976,13,0,0,0,0,0,0,False,0,0,0,0,0,3,1,2
+GLM 5.3 Flash,c2d0c1e,rollback,3,risk,5,5,True,,,16,95490,818,96308,53056,16,0,0,0,0,0,0,False,0,0,0,0,0,3,0,3
+GLM 5.3 Flash,c2d0c1e,retry,1,risk,4,4,True,,,18,98205,576,98781,15936,16,3,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,1,off,4,4,True,,,18,95849,659,96508,40832,18,4,0,0,0,0,0,True,3,3,3,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,1,alternative,4,4,True,,,17,93316,496,93812,47936,14,4,0,0,0,0,0,True,3,3,3,3,2,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,2,risk,4,4,True,,,16,87343,595,87938,56384,14,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,2,off,4,4,True,,,17,89977,648,90625,62080,18,2,0,0,0,0,0,True,3,1,1,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,2,alternative,4,4,True,,,15,81864,587,82451,41280,14,4,0,0,0,0,0,True,3,3,3,3,2,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,3,risk,4,4,True,,,16,87998,676,88674,71424,16,2,0,0,0,0,0,True,3,1,1,3,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,3,off,4,4,True,,,17,88705,586,89291,65344,15,3,0,0,0,0,0,True,3,2,2,0,0,0,0,0
+GLM 5.3 Flash,c2d0c1e,retry,3,alternative,4,4,True,,,15,81527,529,82056,56384,13,4,0,0,0,0,0,True,3,3,3,3,3,0,0,0
