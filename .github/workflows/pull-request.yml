@@ -36,13 +36,4 @@ jobs:
       - name: Check agent benchmark graders
         run: node evals/agent/run.mjs self-check
       - name: Run core tests
-        run: |
-          node --import tsx --test \
-            tests/auth.test.ts \
-            tests/account-billing.test.ts \
-            tests/wechat-pay.test.ts \
-            tests/backend-deployment.test.ts \
-            tests/model-protocol.test.ts \
-            tests/expert-team-scope-agent.test.ts \
-            tests/reference-game-benchmark.test.ts \
-            tests/model-http-observation.test.ts
+        run: pnpm test:core

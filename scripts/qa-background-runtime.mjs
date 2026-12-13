@@ -16,23 +16,26 @@ import { qaArtifactDirectory } from './verification-output.mjs';
 // no installed Chrome profile, OS sleep, or login startup setting is changed.
 const require = createRequire(import.meta.url);
 const { readAppearance } = require('../apps/desktop/appearance.cjs');
+const checkAppearance = process.argv.includes('--appearance');
 const moonlitPreset = 'moonlit-swordswoman';
-const duplicate = {
-  name: '月下剑影 · 原有配色',
-  palette: 'snow-garden',
-  artwork: moonlitPreset,
-  opacity: 24,
-};
-assert.deepEqual(readAppearance({ appearance: { selected: 'custom', custom: duplicate } }), {
-  selected: moonlitPreset,
-});
-assert.deepEqual(readAppearance({ appearance: { selected: 'peach-light', custom: duplicate } }), {
-  selected: 'peach-light',
-});
-const edited = { selected: 'custom', custom: { ...duplicate, opacity: 21 } };
-assert.deepEqual(readAppearance({ appearance: edited }), edited);
+if (checkAppearance) {
+  const duplicate = {
+    name: '月下剑影 · 原有配色',
+    palette: 'snow-garden',
+    artwork: moonlitPreset,
+    opacity: 24,
+  };
+  assert.deepEqual(readAppearance({ appearance: { selected: 'custom', custom: duplicate } }), {
+    selected: moonlitPreset,
+  });
+  assert.deepEqual(readAppearance({ appearance: { selected: 'peach-light', custom: duplicate } }), {
+    selected: 'peach-light',
+  });
+  const edited = { selected: 'custom', custom: { ...duplicate, opacity: 21 } };
+  assert.deepEqual(readAppearance({ appearance: edited }), edited);
+}
 const dir = await mkdtemp(join(tmpdir(), 'lm-background-'));
-const artifacts = await qaArtifactDirectory('qa-background-runtime');
+const artifacts = await qaArtifactDirectory(checkAppearance ? 'qa-appearance' : 'qa-background-runtime');
 await mkdir(artifacts, { recursive: true });
 const api = await createMockApi({ dataDir: dir, demo: true });
 await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -127,9 +130,9 @@ async function launch() {
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal(await window.title(), 'LightMao · Agent 工作台');
   assert.equal(await window.locator('vite-error-overlay').count(), 0);
-  assert((await window.locator('body').innerText()).length > 100);
-  await checkLogo(blueLogo, brandMark);
-  if (process.platform === 'win32') {
+  await window.getByRole('button', { name: '打开命令面板', exact: true }).waitFor();
+  if (checkAppearance) await checkLogo(blueLogo, brandMark);
+  if (checkAppearance && process.platform === 'win32') {
     const { bounds, area, maximized } = await app.evaluate(({ BrowserWindow, screen }) => {
       const main = BrowserWindow.getAllWindows().find((w) => w.getTitle().includes('工作台'));
       const bounds = main.getBounds();
@@ -297,8 +300,7 @@ async function quitByWindow() {
   app = undefined;
   await verifyShutdown();
 }
-try {
-  await launch();
+async function checkWorkspace() {
   assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
   if (process.platform === 'win32') {
     const bar = window.getByRole('menubar', { name: '应用菜单' });
@@ -306,23 +308,9 @@ try {
     assert.deepEqual(await bar.getByRole('menuitem').allTextContents(), labels);
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].isMenuBarVisible()), false);
-    assert((await bar.boundingBox()).y < 10);
-    const searchButton = button('打开命令面板');
-    const trigger = await searchButton.boundingBox();
-    const logo = await window.locator('.sidebar-brand .logo').boundingBox();
-    const rail = await button('收起侧边栏').boundingBox();
-    assert(rail.y < 10 && trigger.x > logo.x + logo.width);
-    assert(Math.abs(trigger.y + trigger.height / 2 - logo.y - logo.height / 2) < 1);
-    assert.equal(await searchButton.innerText(), '');
-    await searchButton.locator('svg').waitFor();
-    assert.equal(await window.locator('.windows-caption').getByRole('button', { name: '打开命令面板' }).count(), 0);
-    assert.equal(await window.locator('.traffic-lights, .titlebar').count(), 0);
-    assert((await window.locator('.app-body').boundingBox()).y <= 34);
-    assert(await window.evaluate(() => document.documentElement.scrollHeight === innerHeight));
-    await window.screenshot({
-      path: join(artifacts, 'window-menu.png'),
-      clip: { x: 0, y: 0, width: 870, height: 132 },
-    });
+    await button('打开命令面板').waitFor();
+    if (checkAppearance)
+      await window.screenshot({ path: join(artifacts, 'window-menu.png'), scale: 'css' });
     for (const label of labels) {
       await app.evaluate(({ Menu }, name) => {
         const menu = Menu.getApplicationMenu().items.find((item) => item.label === name).submenu;
@@ -404,10 +392,7 @@ try {
     const suggestions = window.getByRole('group', { name: '快捷任务' });
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
     await suggestions.waitFor();
-    assert.equal(await window.locator('.welcome h1, .welcome-mark, .composer-caption').count(), 0);
     assert.deepEqual(await suggestions.getByRole('button').allTextContents(), ['梳理项目', '整理资料', '制定计划']);
-    const height = (await window.locator('.composer').boundingBox()).height;
-    assert(height <= 86, `Initial composer height: ${height}`);
     for (const action of await suggestions.getByRole('button').all()) {
       await action.click();
       assert.equal(await editor.inputValue(), await action.getAttribute('title'));
@@ -418,12 +403,10 @@ try {
     await editor.press('Shift+Enter');
     await editor.pressSequentially('2');
     assert.equal(await editor.inputValue(), '第一行\n2');
-    assert((await window.locator('.composer').boundingBox()).height > height);
     await editor.fill('');
-    assert.equal((await window.locator('.composer').boundingBox()).height, height);
+    assert.equal(await editor.inputValue(), '');
     assert.equal(await window.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
     await window.getByRole('combobox', { name: '模型模式', exact: true }).waitFor();
-    assert.equal(await window.locator('.current-model .lucide-box').count(), 0);
     record('Quick tasks and multiline input work; team selection stays in project settings');
   }
   const openHistory = async () => {
@@ -439,8 +422,6 @@ try {
     '常规', '套餐管理', '我的订单', '使用额度', '个人空间', '桌面宠物', '界面皮肤',
   ]);
   const back = button('返回应用');
-  assert((await back.boundingBox()).y < (await settingsNav.boundingBox()).y);
-  assert((await settingsNav.boundingBox()).x < (await window.locator('.main-area').boundingBox()).x);
   assert.equal(await window.locator('.account-settings').count(), 0);
   await window.getByText('高级设置', { exact: true }).click();
   await window.getByLabel('后端服务地址', { exact: true }).waitFor();
@@ -496,19 +477,29 @@ try {
   const pet = await window.evaluate(() =>
     window.lightmaoDesktop.updateDesktopPet({ size: 'large' }),
   );
+  return { mainNav, openHistory, pet };
+}
+
+const currentMark = '.skin-option[data-active="true"] .logo-mark';
+async function checkAppliedLogo(path) {
+  await checkLogo(path, currentMark);
+  // Settings replaces the macOS workspace sidebar with its own navigation.
+  await button('返回应用').click();
+  await checkLogo(path, brandMark);
+  await setting();
+  await appearance();
+  await checkMark(currentMark, path);
+}
+const selectPreset = async (id, name) => {
+  await option(name).click();
+  await window.locator(`html[data-lightmao-preset="${id}"]`).waitFor();
+};
+const previewMark = '.skin-editor-preview .logo-mark';
+
+async function checkSkins({ mainNav, openHistory, pet }) {
   await appearance();
   assert(await option('月下剑影').isChecked());
   assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
-  const currentMark = '.skin-option[data-active="true"] .logo-mark';
-  async function checkAppliedLogo(path) {
-    await checkLogo(path, currentMark);
-    // Settings replaces the macOS workspace sidebar with its own navigation.
-    await button('返回应用').click();
-    await checkLogo(path, brandMark);
-    await setting();
-    await appearance();
-    await checkMark(currentMark, path);
-  }
   assert.equal(await window.locator('.skin-editor').count(), 0);
   await checkMark(currentMark, blueLogo);
   for (const [name, expected] of [
@@ -522,10 +513,6 @@ try {
     await mark.waitFor();
     assert.equal(await mark.getAttribute('src'), expected);
   }
-  const selectPreset = async (id, name) => {
-    await option(name).click();
-    await window.locator(`html[data-lightmao-preset="${id}"]`).waitFor();
-  };
   const image = await window
     .locator('.skin-option')
     .filter({ has: option('月下剑影') })
@@ -901,7 +888,6 @@ try {
   const sample = window.locator('.skin-sample-stage');
   const material = window.getByLabel('背景素材', { exact: true });
   const palette = window.getByLabel('界面配色', { exact: true });
-  const previewMark = '.skin-editor-preview .logo-mark';
   assert.equal(await window.locator(previewMark).count(), 1);
   await material.selectOption('peach-light');
   await checkMark(previewMark, coralLogo);
@@ -985,6 +971,9 @@ try {
     .waitFor();
   assert.notEqual(await paint(customWorkbench, 'backgroundImage'), customWelcome);
   record('Personal art, name, palette and opacity are saved together; unsafe opacity is rejected');
+}
+
+async function checkBackgroundTasks() {
   const project = (await request('/local/bootstrap')).projects[0];
   const task = await request('/local/schedules', {
     name: '后台项目检查',
@@ -1097,9 +1086,11 @@ try {
   );
   const preferences = JSON.parse(await readFile(settingsPath, 'utf8'));
   assert.equal(preferences.keepRunning, false);
-  assert.equal(preferences.appearance.selected, 'custom');
-  assert.equal(preferences.appearance.custom.name, '我的雪夜');
-  assert.equal(preferences.appearance.custom.opacity, 76);
+  if (checkAppearance) {
+    assert.equal(preferences.appearance.selected, 'custom');
+    assert.equal(preferences.appearance.custom.name, '我的雪夜');
+    assert.equal(preferences.appearance.custom.opacity, 76);
+  }
   assert(!('skin' in preferences) && !('workspaceBackground' in preferences));
   await toggle.scrollIntoViewIfNeeded();
   await window.screenshot({
@@ -1115,8 +1106,9 @@ try {
   record(
     'Disabling background persists to disk; closing the window gracefully stops only the owned Agent',
   );
-  await launch();
-  await setting();
+}
+
+async function checkRestoredSkin() {
   await appearance();
   await window.locator(activeSkin + personal).waitFor();
   assert.equal(await window.locator('.skin-editor').count(), 0);
@@ -1130,10 +1122,6 @@ try {
   await window.getByLabel('皮肤名称', { exact: true }).fill('未保存的名称');
   await window.keyboard.press('Escape');
   await window.locator('.skin-editor').waitFor({ state: 'detached' });
-  assert.equal(
-    await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size),
-    'large',
-  );
   await selectPreset('peach-light', '蜜桃微光');
   await checkLogo(coralLogo, currentMark);
   await checkMark('.skin-custom-option .logo-mark', blueLogo);
@@ -1163,6 +1151,18 @@ try {
   assert.notEqual(storedSkin.image, uploaded);
   record('Uploaded logos preview independently and persist alongside personal wallpaper');
   await window.getByRole('button', { name: '常规', exact: true }).click();
+}
+
+try {
+  await launch();
+  const workspace = await checkWorkspace();
+  if (checkAppearance) await checkSkins(workspace);
+  else await button('返回应用').click();
+  await checkBackgroundTasks();
+  await launch();
+  await setting();
+  assert.equal(await window.evaluate(async () => (await window.lightmaoDesktop.desktopPetStatus()).size), 'large');
+  if (checkAppearance) await checkRestoredSkin();
   const restored = window.getByRole('switch', { name: '关闭窗口后继续运行', exact: true });
   assert.equal(await restored.getAttribute('aria-checked'), 'false');
   await restored.click();

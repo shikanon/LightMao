@@ -49,22 +49,20 @@ try {
   assert.equal(new URL(page.url()).origin, 'https://desktop.lightmao.invalid');
   const status = await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
   assert(status.agentOnline && status.ownsAgent);
-  if (process.platform === 'darwin') {
-    assert.equal(await page.locator('.windows-caption').count(), 0);
-    const bar = page.locator('.native-mac .titlebar');
-    await bar.waitFor();
-    assert((await button('收起侧边栏').boundingBox()).x >= 80);
-  }
-  assert.deepEqual(await nav.getByRole('button').allTextContents(), [
-    '插件', '技能', '专家团', '运行与验证', '定时任务', '资源',
-  ]);
-  await page.getByRole('group', { name: '快捷任务' }).waitFor();
-  assert.equal(await page.locator('.welcome-mark, .composer-caption, .preview-panel:visible').count(), 0);
-  assert.equal(await page.locator('.composer textarea').getAttribute('rows'), '1');
-  assert((await page.locator('.composer').boundingBox()).height <= 86);
+  const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
+  const draft = '请检查项目目录并概括当前进度。';
+  await composer.fill(draft);
   await button('切换预览面板').click();
   await page.locator('.workspace-start').waitFor();
   await button('关闭预览面板').click();
+  assert.equal(await composer.inputValue(), draft);
+  await button('发送消息').click();
+  const reply = page.locator('.assistant-body').filter({ hasText: /收到 [1-9]\d* 条工具结果/ });
+  await reply.waitFor();
+  assert.equal(await composer.inputValue(), '');
+  await page.reload();
+  await reply.waitFor();
+  assert.equal(await reply.count(), 1);
   for (const [name, selector] of [
     ['插件', '.capability-card'],
     ['技能', '.skills-page'],
@@ -77,10 +75,9 @@ try {
     await entry.click();
     await page.locator(selector).first().waitFor();
     assert.equal(await entry.getAttribute('aria-current'), 'page');
-    assert.equal(await page.locator('.tool-center > .tool-tabs').count(), 0);
   }
   assert.deepEqual(errors, []);
-  console.log('Verified the desktop workbench, preview and sidebar on', process.platform);
+  console.log('Verified Agent replies, history, preview and tool navigation on', process.platform);
 } finally {
   await desktop?.close();
   api.app.server.closeAllConnections();

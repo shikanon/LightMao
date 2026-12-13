@@ -107,6 +107,15 @@ pnpm package:backend
 
 ## 验证
 
+日常开发运行 `pnpm test`，覆盖 Agent 规划与执行、工具调用与取消、记忆、流式事件、草稿、附件、上下文预算和摘要恢复。macOS 还会运行依赖本机沙箱的会话分叉、长对话和子任务交接测试。用 `node scripts/test-suite.mjs --list` 查看当前平台的默认清单。
+
+| 命令 | 验证范围 |
+| --- | --- |
+| `pnpm test:core` | 构建后运行，包含默认测试及认证、计费、部署、模型和专家团回归，与 CI 共用清单 |
+| `pnpm test:all` | 全部 `tests/*.test.ts`，含媒体、引擎和原生专项 |
+| `pnpm test:background` | 桌面会话操作、后台任务、唤醒和退出清理 |
+| `pnpm test:appearance` | 在后台运行验收基础上增加皮肤、图标、壁纸、颜色和窗口布局检查 |
+
 通用任务可运行 `pnpm eval:memory-tasks`。它在独立工程中生成发布说明、汇总报表、处理公开目录，并核对分支例外和 Git 回滚后的实际文件。可按[评测说明](evals/agent/README.md)分发独立盲测题包。
 
 Agent 长任务建议中的进度追问、重复恢复和排队租约缺陷已修复。源码及实际打包宿主的 18 份隔离捕获与适用范围见 [F01–F03 证据记录](docs/goal-request-recovery-20261115.md)；这些检查不代表整款游戏的视听还原已通过。
