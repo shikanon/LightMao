@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -46,7 +46,9 @@ try {
   const modules = join(work, 'node_modules');
   await cp(modules, join(source, 'node_modules'), {
     recursive: true,
-    filter: (file) => dirname(file) !== modules || !file.slice(modules.length + 1).startsWith('.'),
+    filter: (file) =>
+      !['.vs', '.vscode', '.git', '.idea', '.DS_Store'].includes(basename(file)) &&
+      (dirname(file) !== modules || !basename(file).startsWith('.')),
   });
   const { name, version, type, main, dependencies } = pkg;
   await writeFile(
