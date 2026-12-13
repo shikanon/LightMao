@@ -59,7 +59,6 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     tray,
     desktopPet,
     disposeTransport,
-    shutdown,
     shuttingDown = false,
     quitAllowed = false,
     resumeAt;
@@ -387,19 +386,21 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     app.on('second-instance', openWindow);
     app.on('activate', openWindow);
     app.on('window-all-closed', () => {
-      if (!keepRunning) app.quit();
+      if (!keepRunning && !shuttingDown) app.quit();
     });
     app.on('before-quit', (event) => {
       if (quitAllowed) return;
       event.preventDefault();
+      // Destroying the last window inside drain can synchronously re-enter quit.
+      if (shuttingDown) return;
       shuttingDown = true;
-      if (!shutdown) {
-        desktopPet?.dispose();
-        shutdown = drain().finally(() => {
+      desktopPet?.dispose();
+      void drain()
+        .catch((error) => console.error('Desktop shutdown failed', error.message))
+        .finally(() => {
           quitAllowed = true;
           app.quit();
         });
-      }
     });
     for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => app.quit());
     app
