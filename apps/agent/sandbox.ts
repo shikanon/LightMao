@@ -648,7 +648,7 @@ export function createProjectTools(
       label: '读取项目文件',
       description:
         'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
-        (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Compare expectedRows (all rows), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
+        (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -661,6 +661,7 @@ export function createProjectTools(
           product: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 4 })),
           groupBy: Type.Optional(Type.String()),
           expectedRows: Type.Optional(Type.Integer({ minimum: 0 })),
+          expectedMatched: Type.Optional(Type.Integer({ minimum: 0 })),
           expectedTotal: Type.Optional(Type.String()),
           expectedDigest: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
         }, { additionalProperties: false })) }),

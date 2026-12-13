@@ -1272,20 +1272,20 @@ export class ProjectMemoryFiles {
         const meaning: MemoryMeaning & MemoryConditions = stale
           ? this.dependencyNotice(group[0]) : this.readMeaning(group[0], conflicts);
         return {
-        title: stale ? '历史记录' : group[0].title, ...meaning,
-        ...(!stale && topic === 'pitfalls' ? {
-          symptoms: [...new Set(group.flatMap(n => n.tags))].slice(0, 5).map(tag => clampChars(tag, 48)),
-          related: members.filter(n => n.body !== group[0].body && group.some(m => m.tags.some(tag => n.tags.includes(tag))))
-            .slice(0, 3).map(({ id, revision }) => ({ id, revision })),
-        } : {}),
-        text: stale ? '依赖已变化或暂未核验，按当前文件核对。' : memoryMatchWindow(group[0].body, query, 600).text,
-        truncated: stale || group[0].body.length > 600,
-        sources: group.map(note => ({ id: note.id, revision: note.revision, category: note.category, auditStatus: note.auditStatus,
-          ...(!stale && note.source ? { evidence: { kind: note.source.kind, ref: note.source.ref } } : {}),
-          ...(!stale && note.counterTo ? { counterTo: clampChars(note.counterTo, 128) } : {}),
-          ...(this.observationsFor(note).length ? { needsReview: true } : {}),
-          ...(this.rankingFeedback(note) ? { caution: '有反例，降低采信' } : {}),
-        })),
+          title: stale ? '历史记录' : group[0].title, ...meaning,
+          ...(!stale && topic === 'pitfalls' ? {
+            symptoms: [...new Set(group.flatMap(n => n.tags))].slice(0, 5).map(tag => clampChars(tag, 48)),
+            related: members.filter(n => n.body !== group[0].body && group.some(m => m.tags.some(tag => n.tags.includes(tag))))
+              .slice(0, 3).map(({ id, revision }) => ({ id, revision })),
+          } : {}),
+          text: stale ? '依赖已变化或暂未核验，按当前文件核对。' : memoryMatchWindow(group[0].body, query, 600).text,
+          truncated: stale || group[0].body.length > 600,
+          sources: group.map(note => ({ id: note.id, revision: note.revision, category: note.category, auditStatus: note.auditStatus,
+            ...(!stale && note.source ? { evidence: { kind: note.source.kind, ref: note.source.ref } } : {}),
+            ...(!stale && note.counterTo ? { counterTo: clampChars(note.counterTo, 128) } : {}),
+            ...(this.observationsFor(note).length ? { needsReview: true } : {}),
+            ...(this.rankingFeedback(note) ? { caution: '有反例，降低采信' } : {}),
+          })),
         };
       }),
       nextOffset: start + size < members.length ? start + size : null,

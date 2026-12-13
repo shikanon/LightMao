@@ -4777,6 +4777,9 @@ export async function createLocalAgent(options: AgentOptions) {
           let requestPreparation: MainPreparationRecord[] = [];
           let dependencyCalibration: PlanDependencyCalibration | undefined;
           const dependencyState = () => ({ goal: workflows.goal(userId, s.id),
+            ...(!gameTeamActive && !goal && workMode === 'act' && {
+              standalone: { sessionId: s.id, projectId: project.id },
+            }),
             plan: store.get<AgentPlan>('agent-plan', s.id, userId) });
           const observeDependencies = async (stage: 'preparation' | 'execution', callId?: string,
             action?: PlanDependencyAction) => {

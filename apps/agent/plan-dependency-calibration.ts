@@ -6,7 +6,11 @@ import {
 } from './structured-plan.ts';
 import { resolvePlanActionStep, type PlanDependencyAction } from './plan-action-binding.ts';
 
-type Current = { goal?: AgentGoal; plan?: AgentPlan };
+type Current = {
+  goal?: AgentGoal;
+  plan?: AgentPlan;
+  standalone?: { sessionId: string; projectId: string };
+};
 type Problem = { dependencyId: string; reason: string };
 export interface PlanDependencyCalibration {
   protocol: 'lightmao-plan-dependency-calibration-v1';
@@ -34,6 +38,7 @@ const evidenceIdentity = (e: GoalEvidence) => {
 function binding(state: Current, action?: PlanDependencyAction) {
   const { step } = resolvePlanActionStep(state, action);
   return goalDigest({
+    standalone: state.standalone,
     goal: state.goal && { ...planCompletionBinding(state.goal), status: state.goal.status,
       runId: state.goal.currentRunId, projectId: state.goal.projectId, sessionId: state.goal.sessionId },
     plan: state.plan && { revision: state.plan.revision, goalId: state.plan.goalId,
@@ -65,12 +70,28 @@ export async function calibratePlanDependencies(o: {
     }
   };
   if (step) collect(step);
-  const problems = planDependencyProblems(step, state.plan?.steps || [], planCompletionBinding(state.goal));
+  // Ordinary file plans have no Goal checkpoint. Require an explicit host
+  // scope and file-only receipts, then re-hash every original below. A missing
+  // Goal binding on a Goal plan must never opt it into this path.
+  const local = state.standalone;
+  const filePlan = !!local && !state.goal && !!state.plan &&
+    state.plan.id === local.sessionId && state.plan.sessionId === local.sessionId &&
+    state.plan.projectId === local.projectId &&
+    state.plan.goalId === undefined && state.plan.contractHash === undefined &&
+    !!step?.target?.path && ['read', 'edit', 'create'].includes(step.action || '') &&
+    dependencies.every(dep => !!dep.target?.path && ['read', 'edit', 'create'].includes(dep.action || '') &&
+      !!dep.completion && dep.completion.goalId === undefined && dep.completion.contractHash === undefined &&
+      dep.completion.sourceVersion === undefined && dep.completion.environmentVersion === undefined &&
+      !!dep.completion.evidence?.length && dep.completion.evidence.every(e => e.kind === 'file' &&
+        !e.sourceVersion && !e.environmentVersion) &&
+      !!dep.expectedEvidence?.some(e => e.kind === 'file' && e.ref === dep.target?.path));
+  const problems = planDependencyProblems(step, state.plan?.steps || [],
+    filePlan ? undefined : planCompletionBinding(state.goal));
   problems.push(...selection.reasons.map(reason => ({ dependencyId: action?.stepId || '', reason })));
   if (step?.target?.sourceVersion && step.target.sourceVersion !== state.goal?.runtime?.sourceVersion)
     problems.push({ dependencyId: step.id, reason: 'plan-action-source-version-changed' });
   const originals = new Map<string, { kind: string; ref: string }>();
-  if (step?.dependsOn?.length && (!state.goal || state.goal.status !== 'active' ||
+  if (step?.dependsOn?.length && !filePlan && (!state.goal || state.goal.status !== 'active' ||
     state.goal.currentRunId !== o.runId || state.plan?.goalId !== state.goal.id ||
     state.plan.contractHash !== state.goal.contractHash ||
     state.plan.projectId !== state.goal.projectId || state.plan.sessionId !== state.goal.sessionId))

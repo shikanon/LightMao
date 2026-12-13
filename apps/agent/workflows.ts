@@ -4641,7 +4641,7 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. Completed requires current verified file evidence. For other work omit action, target, dependsOn and expectedEvidence.';
+      'For multi-step planning only. Do not backfill plans for routine checks. Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. Completed requires current verified file evidence. For other work omit action, target, dependsOn and expectedEvidence.';
     planTool.parameters = Type.Object({
       objective: Type.Optional(Type.String({ maxLength: 4000 })),
       contractHash: Type.Optional(Type.String({ maxLength: 64 })),

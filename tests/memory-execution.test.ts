@@ -5,6 +5,12 @@ import { join } from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Store } from '../packages/shared/store.ts';
 import { sessionSettingOnly } from '../apps/agent/memory-intent.ts';
+import {
+  calibratePlanDependencies,
+  currentPlanDependencyProblems,
+} from '../apps/agent/plan-dependency-calibration.ts';
+import { planStepDefinitionHash } from '../apps/agent/structured-plan.ts';
+import type { AgentPlan, PlanStep } from '../packages/shared/types.ts';
 import { checkTable } from '../apps/agent/table-check.ts';
 import { WorkflowService, workflowTools } from '../apps/agent/workflows.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
@@ -16,6 +22,8 @@ test('only standalone branch and session assignments have a tool-free turn', () 
   for (const prompt of [
     '本分支：发布通道 = HX74',
     '本分支：发布通道 = 恢复默认',
+    '本分支：更新时间 = 恢复默认',
+    '本分支：保存格式 = CSV',
     'this session: channel = reset',
   ])
     assert.ok(sessionSettingOnly(prompt), prompt);
@@ -98,6 +106,8 @@ test('batch checks use exact decimal arithmetic and compare all ordered records 
   const a = checkTable('report.csv', csv, check);
   assert.deepEqual(a.groups, { 'A,1': '0.2', B: '-0.03' });
   assert.equal(a.matched, 2);
+  assert.deepEqual(checkTable('a.csv', csv, { ...check, expectedMatched: 2 }), a);
+  assert.throws(() => checkTable('a.csv', csv, { ...check, expectedMatched: 3 }), /筛选数量/);
   const nested = '{"total":12,"parts":{"left":9,"right":3}}';
   assert.equal(checkTable('summary.json', nested, { product: ['total'] }).total, '12');
   assert.throws(() => checkTable('summary.json', nested, { product: ['parts'] }), /标量/);
@@ -143,4 +153,74 @@ test('read_file checks the complete authorized file on the same worker read, nev
   );
   assert.equal((await tool.execute('pointer', { ...args, jsonPointer: '' })).details.failed, true);
   assert.equal(createProjectTools(root, [], executor, undefined, true).length, 0);
+});
+
+test('standalone file plan dependencies require current scope and a fresh matching hash for every ancestor', async () => {
+  const dep: PlanStep = {
+    id: 'read',
+    text: 'review',
+    status: 'completed',
+    acceptance: 'source',
+    action: 'read',
+    target: { path: 'a.csv' },
+    expectedEvidence: [{ kind: 'file', ref: 'a.csv' }],
+  };
+  const evidence = {
+    kind: 'file' as const,
+    ref: 'a.csv',
+    sha256: 'a'.repeat(64),
+    summary: 'source',
+  };
+  dep.completion = {
+    definitionHash: planStepDefinitionHash(dep),
+    at: '2026-12-01',
+    evidence: [evidence],
+  };
+  const next: PlanStep = {
+    id: 'write',
+    text: 'export',
+    status: 'in_progress',
+    acceptance: 'present',
+    action: 'create',
+    target: { path: 'b.json' },
+    expectedEvidence: [{ kind: 'file', ref: 'b.json' }],
+    dependsOn: ['read'],
+  };
+  const plan: AgentPlan = {
+    id: 's',
+    sessionId: 's',
+    projectId: 'p',
+    objective: 'convert',
+    revision: 1,
+    steps: [dep, next],
+    updatedAt: '2026-12-01',
+  };
+  const standalone = { sessionId: 's', projectId: 'p' };
+  const current = () => ({ plan, standalone });
+  const opts = { runId: 'run', current, verify: async () => [evidence] };
+  const seen = await calibratePlanDependencies(opts);
+  assert.ok(seen.allowed);
+  assert.deepEqual(seen.originals, [{ kind: 'file', ref: 'a.csv' }]);
+  assert.equal(
+    (
+      await calibratePlanDependencies({
+        ...opts,
+        verify: async () => [{ ...evidence, sha256: 'b'.repeat(64) }],
+      })
+    ).allowed,
+    false,
+  );
+  assert.equal(
+    (await calibratePlanDependencies({ ...opts, current: () => ({ plan }) })).allowed,
+    false,
+  );
+  standalone.projectId = 'other';
+  assert.ok(currentPlanDependencyProblems(seen, current(), 'run').length);
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
+  standalone.projectId = 'p';
+  plan.goalId = 'goal';
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
+  delete plan.goalId;
+  dep.completion.goalId = 'goal';
+  assert.equal((await calibratePlanDependencies(opts)).allowed, false);
 });

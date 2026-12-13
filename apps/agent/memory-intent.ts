@@ -144,8 +144,11 @@ export function sessionSettingOnly(prompt: string) {
     /[=：:]|(?:恢复默认|使用默认|reset)[。.]?$/iu.test(
       stripDeclaration(prompt).replace(localPrefix, ''),
     ) &&
+    !/(?:请|写入|写到|生成|修改|编辑|删除|执行|创建|运行|保存到|更新文件)|\b(?:write|edit|generate|delete|run)\b/iu.test(
+      item.title,
+    ) &&
     !/[,;；。！？!?]|(?:并且|同时|然后|接着|请|并|再)?(?:写入|写到|生成|修改|编辑|更新|保存|删除|导出到|执行|创建|运行)|\b(?:write|edit|generate|delete|and|then|run)\b/iu.test(
-      item.title + ' ' + item.text,
+      item.text,
     )
   );
 }

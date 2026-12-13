@@ -17,6 +17,7 @@ const spec = z
     product: z.array(column).min(1).max(4).optional(),
     groupBy: column.optional(),
     expectedRows: z.number().int().nonnegative().optional(),
+    expectedMatched: z.number().int().nonnegative().optional(),
     expectedTotal: z.string().max(100).optional(),
     expectedDigest: z
       .string()
@@ -156,7 +157,15 @@ export function checkTable(path: string, source: string, request: unknown) {
   }
   const hash = digest.digest('hex');
   if (p.expectedRows !== undefined && rows.length !== p.expectedRows)
-    throw Error('总行数与预期不符');
+    throw Error(
+      '总行数与预期不符，实际 ' +
+        rows.length +
+        ' 行，匹配 ' +
+        matched +
+        ' 行。筛选数量请用 expectedMatched。',
+    );
+  if (p.expectedMatched !== undefined && matched !== p.expectedMatched)
+    throw Error('筛选数量与预期不符，实际匹配 ' + matched + ' 行。');
   if (p.expectedDigest !== undefined && hash !== p.expectedDigest)
     throw Error('行数据摘要与预期不符');
   if (p.expectedTotal !== undefined) {
