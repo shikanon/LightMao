@@ -500,6 +500,15 @@ try {
   assert(await option('月下剑影').isChecked());
   assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
   const currentMark = '.skin-option[data-active="true"] .logo-mark';
+  async function checkAppliedLogo(path) {
+    await checkLogo(path, currentMark);
+    // Settings replaces the macOS workspace sidebar with its own navigation.
+    await button('返回应用').click();
+    await checkLogo(path, brandMark);
+    await setting();
+    await appearance();
+    await checkMark(currentMark, path);
+  }
   assert.equal(await window.locator('.skin-editor').count(), 0);
   await checkMark(currentMark, blueLogo);
   for (const [name, expected] of [
@@ -1130,7 +1139,7 @@ try {
   await checkMark('.skin-custom-option .logo-mark', blueLogo);
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
-  await checkLogo(silhouetteLogo, currentMark, brandMark);
+  await checkAppliedLogo(silhouetteLogo);
   await checkWindowColors('default', 'rgb(255, 255, 255)');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
@@ -1146,7 +1155,8 @@ try {
   await checkLogo(blueLogo, currentMark);
   await button('保存并应用').click();
   await window.locator('.skin-saved').waitFor();
-  await checkLogo(uploaded, currentMark, brandMark, '.skin-custom-option .logo-mark');
+  await checkAppliedLogo(uploaded);
+  await checkMark('.skin-custom-option .logo-mark', uploaded);
   const storedSkin = JSON.parse(await readFile(settingsPath, 'utf8')).appearance.custom;
   assert.equal(storedSkin.logoImage, uploaded);
   assert.equal(storedSkin.artwork, 'personal');
