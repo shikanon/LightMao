@@ -88,7 +88,8 @@ async function checkLogo(path, ...selectors) {
 async function launch() {
   app = await electron.launch({
     executablePath: require('electron'),
-    args: ['scripts/qa-desktop-entry.cjs'],
+    // Compare PNG samples to the sRGB CSS palette even on wide-gamut displays.
+    args: ['--force-color-profile=srgb', 'scripts/qa-desktop-entry.cjs'],
     cwd: resolve('.'),
     env,
     timeout: 30000,
@@ -597,8 +598,9 @@ try {
     await window.locator('.workbench[data-skin-view="welcome"]').waitFor();
     await checkLogo(logo, brandMark);
     assert.equal(await window.locator('.welcome-mark').count(), 0);
+    // The previous skin may have left this session's preview open on either platform.
+    if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
     if (process.platform === 'win32') {
-      if (await workbench.locator('.preview-panel').isVisible()) await button('关闭预览面板').click();
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
       const model = workbench.getByRole('combobox', { name: '模型模式' });
