@@ -31,6 +31,7 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm exec install-electron
       - run: pnpm package:desktop
         env:
           NODE_OPTIONS: --max-old-space-size=4096
