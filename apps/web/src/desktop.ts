@@ -87,16 +87,19 @@ declare global {
       revealProjectPath: (input: {
         token: string;
         projectId: string;
+        sessionId?: string;
         path?: string;
       }) => Promise<Result<null>>;
       previewMarkdown?: (input: {
         token: string;
         projectId: string;
+        sessionId?: string;
         path: string;
       }) => Promise<Result<string>>;
       openProjectDocument: (input: {
         token: string;
         projectId: string;
+        sessionId?: string;
         path: string;
       }) => Promise<Result<null>>;
     };
@@ -163,14 +166,14 @@ export function selectProjectDirectory(access: 'read' | 'write', projectId?: str
     window.lightmaoDesktop!.selectProjectDirectory({ token, access, projectId }),
   );
 }
-export function revealProjectPath(projectId: string, path?: string) {
-  return invoke((token) => window.lightmaoDesktop!.revealProjectPath({ token, projectId, path }));
+export function revealProjectPath(projectId: string, path?: string, sessionId?: string) {
+  return invoke((token) => window.lightmaoDesktop!.revealProjectPath({ token, projectId, path, sessionId }));
 }
-export function previewMarkdown(projectId: string, path: string) {
-  return invoke((token) => window.lightmaoDesktop!.previewMarkdown!({ token, projectId, path }));
+export function previewMarkdown(projectId: string, path: string, sessionId?: string) {
+  return invoke((token) => window.lightmaoDesktop!.previewMarkdown!({ token, projectId, path, sessionId }));
 }
-export function openProjectDocument(projectId: string, path: string) {
-  return invoke((token) => window.lightmaoDesktop!.openProjectDocument({ token, projectId, path }));
+export function openProjectDocument(projectId: string, path: string, sessionId?: string) {
+  return invoke((token) => window.lightmaoDesktop!.openProjectDocument({ token, projectId, path, sessionId }));
 }
 export function selectMcpFile(projectId: string) {
   return invoke((token) => window.lightmaoDesktop!.selectMcpFile({ token, projectId }));

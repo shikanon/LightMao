@@ -65,7 +65,7 @@ export async function readMedia(
       `/local/projects/${encodeURIComponent(projectId)}/artifacts`,
       {
         method: 'POST',
-        body: JSON.stringify({ path: source.path }),
+        body: JSON.stringify({ path: source.path, sessionId: sessionId || undefined }),
         signal,
       },
     );

@@ -155,7 +155,11 @@ export function Workbench({
 }) {
   const w = useWorkspace(),
     s = w.session,
-    project = w.local.projects.find((p) => p.id === s?.projectId);
+    parentProject = w.local.projects.find((p) => p.id === s?.projectId);
+  const project = useMemo(
+    () => parentProject && s?.worktree ? { ...parentProject, root: s.worktree.path } : parentProject,
+    [parentProject, s?.worktree?.path],
+  );
   const workflowSupported = w.local.runtime.workflowModes === true;
   const mode = 'ark';
   const [visualMinScore, setVisualMinScore] = useState(70),
@@ -167,8 +171,9 @@ export function Workbench({
     [assetIds, setAssetIds] = useState<string[]>([]),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
-  const [location, setLocation] = useState({ projectId: '', path: '.' });
-  const directory = location.projectId === project?.id ? location.path : '.';
+  const fileScope = s?.worktree ? s.id : (project?.id ?? '');
+  const [location, setLocation] = useState({ fileScope: '', path: '.' });
+  const directory = location.fileScope === fileScope ? location.path : '.';
   const [fileError, setFileError] = useState(''),
     [fileQuery, setFileQuery] = useState('');
   const [previewWidth, setPreviewWidth] = useState<number | undefined>(readSavedPreviewWidth);
@@ -430,7 +435,7 @@ export function Workbench({
     return () => abort.abort();
   }, [s?.id, s?.activeRunId, s?.messages.length]);
   useEffect(() => {
-    if (!project || !browsingFiles) return;
+    if (!project || !s || !browsingFiles) return;
     if (project.status === 'archived' || project.access === 'revoked') {
       setFiles([]);
       setFileError('项目已归档或目录已断开，请在项目管理中恢复。');
@@ -440,7 +445,7 @@ export function Workbench({
     setFiles([]);
     setFileError('');
     void api<{ name: string; type: string }[]>(
-      `/local/projects/${project.id}/files?path=${encodeURIComponent(directory)}`,
+      `/local/projects/${project.id}/files?${new URLSearchParams({ path: directory, sessionId: s.id })}`,
       { signal: abort.signal },
     )
       .then((result) => {
@@ -453,7 +458,7 @@ export function Workbench({
         }
       });
     return () => abort.abort();
-  }, [project?.id, project?.revision, unavailable, directory, s?.status, browsingFiles]);
+  }, [project?.id, project?.revision, unavailable, directory, s?.id, s?.status, browsingFiles]);
   useEffect(() => {
     if (!s?.activeRunId) {
       setStreamText('');
@@ -741,6 +746,15 @@ export function Workbench({
             </button>
             <ChevronRight size={13} />
             <strong>{s.title}</strong>
+            {s.worktree && (
+              <button
+                className="tb-branch"
+                title={s.worktree.branch + '\n' + s.worktree.path + '\n打开任务看板'}
+                onClick={() => w.setPage('task-board')}
+              >
+                <GitBranch size={13} /><span>{s.worktree.branch}</span>
+              </button>
+            )}
           </div>
           <div>
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
@@ -1258,7 +1272,7 @@ export function Workbench({
               select={setTab}
               openFile={openFile}
               openFolder={(path) => {
-                if (project) setLocation({ projectId: project.id, path });
+                if (project) setLocation({ fileScope, path });
                 setTab('files');
               }}
               openTab={(path) => setPreview(true, (previous) => ({ ...previous, active: path, section: 'preview' }))}
@@ -1416,20 +1430,20 @@ export function Workbench({
               <div className="file-browser-heading">
                 <Folder size={16} />
                 <button
-                  onClick={() => project && setLocation({ projectId: project.id, path: '.' })}
+                  onClick={() => project && setLocation({ fileScope, path: '.' })}
                 >
                   {project?.name}
                 </button>
               </div>
               <div className="project-file-path">
-                <span>{directory === '.' ? '项目根目录' : directory}</span>
+                <span>{directory === '.' ? (s.worktree?.branch || '项目根目录') : directory}</span>
                 <button
                   className="text-button"
                   disabled={directory === '.'}
                   onClick={() =>
                     project &&
                     setLocation({
-                      projectId: project.id,
+                      fileScope,
                       path: directory.includes('/')
                         ? directory.slice(0, directory.lastIndexOf('/'))
                         : '.',
@@ -1451,7 +1465,7 @@ export function Workbench({
                   onClick={() => {
                     const path = directory === '.' ? f.name : `${directory}/${f.name}`;
                     if (f.type === 'directory' && project)
-                      setLocation({ projectId: project.id, path });
+                      setLocation({ fileScope, path });
                     else openFile(path);
                   }}
                 >
@@ -1501,8 +1515,8 @@ export function Workbench({
       </aside>
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
-      {showProjectSettings && project && (
-        <ProjectSettings project={project} onClose={closeProjectSettings} />
+      {showProjectSettings && parentProject && (
+        <ProjectSettings project={parentProject} onClose={closeProjectSettings} />
       )}
     </div>
   );

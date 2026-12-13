@@ -1142,6 +1142,7 @@ export async function createApi(options: ApiOptions) {
   app.get('/api/bootstrap', async (req) => {
     const user = actor(req);
     await seed(user);
+    const routing = agentModels.forRequest(user.id, req.headers['x-lightmao-task-model']);
     return {
       runtimeVersion: runtimeIdentity.version,
       user,
@@ -1150,8 +1151,8 @@ export async function createApi(options: ApiOptions) {
       assets: assets.list(user.id),
       folders: assets.folders(user.id),
       storage: assets.info(user.id),
-      model: agentModels.read(user.id).roles.main,
-      agentModelRouting: agentModels.read(user.id),
+      model: routing.roles.main,
+      agentModelRouting: routing,
       contextRecompositionRole: contextRecompositionRole(),
       arkConfigured: !!options.arkKey,
       demoAllowed: !!options.demo,
@@ -1245,7 +1246,7 @@ export async function createApi(options: ApiOptions) {
         : z.enum(agentModelRoles).parse(req.headers['x-lightmao-agent-role']);
     if (role && req.headers['x-lightmao-agent-role'] !== undefined)
       return fail(400, '记忆重编排不能选择执行角色');
-    const selection = agentModels.read(user.id);
+    const selection = agentModels.forRequest(user.id, req.headers['x-lightmao-task-model']);
     const cfg = role ? contextRecompositionRole(main) : selection.roles[requestedRole];
     if (!cfg.enabled) return fail(403, '视觉模型角色已停用');
     // A running client must prepare history and reasoning for the exact model

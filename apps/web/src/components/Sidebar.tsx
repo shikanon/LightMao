@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect, type ReactElement } from 'rea
 import {
   type LucideIcon,
   Archive,
+  Kanban,
   Plus,
   Settings,
   ChevronDown,
@@ -29,6 +30,7 @@ import { ProjectContextMenu } from './ProjectContextMenu';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: LucideIcon }[] = [
+  { id: 'task-board', label: '任务看板', icon: Kanban },
   ...toolSections,
   { id: 'assets', label: '资源', icon: Archive },
 ];

@@ -81,6 +81,8 @@ export function agentModelRoleHeaders(
   return backend.agentModelRouting
     ? {
         'X-Lightmao-Agent-Role': role,
+        ...(backend.agentModelRouting.taskModelId
+          ? { 'X-Lightmao-Task-Model': backend.agentModelRouting.taskModelId } : {}),
         'X-Lightmao-Expected-Selection-Revision': String(backend.agentModelRouting.revision),
       }
     : {};

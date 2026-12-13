@@ -23,6 +23,12 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
     )
       throw new Error('Invalid native action request');
   }
+  function validateProjectPath(input) {
+    validate(input, ['token', 'projectId', 'path', 'sessionId']);
+    if (input.sessionId !== undefined &&
+        (typeof input.sessionId !== 'string' || !uuid.test(input.sessionId)))
+      throw new Error('Invalid session');
+  }
   async function request(path, token, body) {
     const key = await readFile(join(dataDir, 'desktop-control.key'));
     if (key.length !== 32) throw new Error('Desktop control is unavailable');
@@ -158,7 +164,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
   ipcMain.handle('lightmao:reveal-project-path', async (event, input) => {
     trusted(event);
     try {
-      validate(input, ['token', 'projectId', 'path']);
+      validateProjectPath(input);
       if (
         !uuid.test(input.projectId) ||
         (input.path !== undefined && (typeof input.path !== 'string' || input.path.length > 4096))
@@ -167,7 +173,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
       const target = await request(
         `/local/projects/${input.projectId}/native-target`,
         input.token,
-        { path: input.path },
+        { path: input.path, sessionId: input.sessionId },
       );
       if (!target.ok) return target;
       shell.showItemInFolder(target.value.path);
@@ -181,13 +187,13 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
   if (process.platform === 'win32') ipcMain.handle('lightmao:preview-markdown', async (event, input) => {
     trusted(event);
     try {
-      validate(input, ['token', 'projectId', 'path']);
+      validateProjectPath(input);
       if (typeof input.projectId !== 'string' || !uuid.test(input.projectId) || typeof input.path !== 'string' ||
           !/^[^./\\:\x00-\x1f][^/\\:\x00-\x1f]*\.(md|markdown)$/i.test(input.path) ||
           /^(con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(input.path))
         return { ok: false, status: 400, error: '请选择项目根目录的 Markdown 文件' };
       const resolveTarget = () => request(
-        `/local/projects/${input.projectId}/native-target`, input.token, { path: input.path },
+        `/local/projects/${input.projectId}/native-target`, input.token, { path: input.path, sessionId: input.sessionId },
       );
       const target = await resolveTarget();
       if (!target.ok) return target;
@@ -225,7 +231,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
   ipcMain.handle('lightmao:open-project-document', async (event, input) => {
     trusted(event);
     try {
-      validate(input, ['token', 'projectId', 'path']);
+      validateProjectPath(input);
       if (
         !uuid.test(input.projectId) ||
         typeof input.path !== 'string' ||
@@ -240,7 +246,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
       const target = await request(
         `/local/projects/${input.projectId}/native-target`,
         input.token,
-        { path: input.path },
+        { path: input.path, sessionId: input.sessionId },
       );
       if (!target.ok) return target;
       if (!(await lstat(target.value.path)).isFile())

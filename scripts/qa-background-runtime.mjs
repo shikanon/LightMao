@@ -451,7 +451,7 @@ async function checkWorkspace() {
   await button('展开侧边栏').click();
   assert(await window.locator('.session-history-page').isVisible());
   const mainNav = window.getByRole('navigation', { name: '主导航' });
-  const destinations = ['插件', '技能', '专家团', '运行与验证', '定时任务', '资源'];
+  const destinations = ['任务看板', '插件', '技能', '专家团', '运行与验证', '定时任务', '资源'];
   assert.deepEqual(await mainNav.getByRole('button').allTextContents(), destinations);
   const sessionEntry = window.locator('.project-tree .session-item').filter({ hasText: '角色移动与交互' });
   for (const label of ['历史会话', ...destinations]) {

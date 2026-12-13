@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
+  Kanban,
   ArrowUpRight,
   MoreHorizontal,
   Search,
@@ -196,6 +197,13 @@ export function CommandPalette({
         hint: '对话与预览',
         icon: <House size={15} />,
         keywords: 'workspace home 工作台',
+      },
+      {
+        id: 'task-board',
+        label: '任务看板',
+        hint: '泳道与任务分发',
+        icon: <Kanban size={15} />,
+        keywords: 'tasks board kanban 任务看板 泳道 并行 分发',
       },
       {
         id: 'sessions',

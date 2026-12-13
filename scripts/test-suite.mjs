@@ -12,6 +12,8 @@ const args = process.argv.slice(2);
 const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
+  'tests/task-board.test.ts',
+  'tests/board-worktree.test.ts',
   'tests/agent-model-selection.test.ts',
   'tests/model-context-policy.test.ts',
   'tests/model-request-budget.test.ts',
@@ -42,6 +44,7 @@ const unitTests = new Set([
 
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
+  unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');
   unitTests.add('tests/conversation-context.test.ts');
   unitTests.add('tests/subagent-intake.test.ts');

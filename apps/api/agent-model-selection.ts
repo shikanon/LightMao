@@ -30,6 +30,15 @@ export class AgentModelSelectionService {
       this.store.get<{ id: string; selection: unknown }>('agent-model-selection', 'current', owner);
     return agentModelRouting(this.model(), stored ? selection.parse(stored.selection) : undefined);
   }
+  // Bootstrap and inference must agree even if two lanes select different models.
+  forRequest(owner: string, taskModel: unknown) {
+    if (taskModel === undefined) return this.read(owner);
+    const modelId = z.enum(selectableAgentModelIds).parse(taskModel);
+    return {
+      ...agentModelRouting(this.model(), { mode: 'fixed', modelId, revision: 0 }),
+      taskModelId: modelId,
+    };
+  }
   register(
     app: FastifyInstance,
     actor: (req: object) => User,
