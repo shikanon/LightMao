@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/macos-desktop.yml
+      - patches/@electron__osx-sign@*.patch
       - scripts/package-desktop.mjs
       - scripts/qa-desktop-workbench.mjs
   push:

@@ -9,3 +9,4 @@ minimumReleaseAgeExclude:
   - electron@45.2.1
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.81': patches/@anthropic-ai__sandbox-runtime@0.0.81.patch
+  '@electron/osx-sign@2.7.2': patches/@electron__osx-sign@2.7.2.patch

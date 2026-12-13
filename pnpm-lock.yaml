@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.81': 1f7931d728e606a02a3fd3e3e74336dd898c5df4b3d5d174cd79ad60e4a7a07e
+  '@electron/osx-sign@2.7.2': ab1a5a1a58dd7c45621b1c422f84ab6a6575df5c5881267bf13b764428fdc98c
 
 importers:
 
@@ -2572,7 +2573,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@electron/osx-sign@2.7.2':
+  '@electron/osx-sign@2.7.2(patch_hash=ab1a5a1a58dd7c45621b1c422f84ab6a6575df5c5881267bf13b764428fdc98c)':
     dependencies:
       debug: 4.4.3
       isbinaryfile: 4.0.10
@@ -2587,7 +2588,7 @@ snapshots:
       '@electron/asar': 4.3.1
       '@electron/get': 5.1.0
       '@electron/notarize': 3.1.2
-      '@electron/osx-sign': 2.7.2
+      '@electron/osx-sign': 2.7.2(patch_hash=ab1a5a1a58dd7c45621b1c422f84ab6a6575df5c5881267bf13b764428fdc98c)
       '@electron/universal': 3.0.6
       '@electron/windows-sign': 2.1.0
       '@malept/cross-spawn-promise': 2.0.0
