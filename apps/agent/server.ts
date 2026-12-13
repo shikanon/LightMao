@@ -336,7 +336,7 @@ import {
 } from './generation-prompt-review-inbox.ts';
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
 import { capabilityLoader } from './capability-loader.ts';
-import { memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
+import { checkCurrentSources, memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
 import { MemoryDelivery } from './project-memory-delivery.ts';
 import { capabilityIntent, projectMemoryIntent } from './capability-context.ts';
 import { gameReferenceRequired, initialGoalReviewInterval } from './game-reference-policy.ts';
@@ -3935,6 +3935,8 @@ export async function createLocalAgent(options: AgentOptions) {
             : undefined;
           const tableChecks = !gameTeamActive && /(?:\.csv\b|汇总|统计|合计|总金额|总字数|核算|批量|表格|转(?:换|为|成)|\b(?:csv|aggregate|sum|batch|convert|subtotal|total)\b)/iu.test(input.prompt);
           const settingOnly = !goal && workMode !== 'plan' && sessionSettingOnly(input.prompt);
+          const memoryTask = capabilityIntent({ prompt: input.prompt, goal });
+          const verifyCurrentSources = checkCurrentSources(memoryTask);
           const agentPolicy =
             (gameTeamActive ? gameTeamPrompt({
               references: selectedReferences, allowed, assetOnly: assetOnlyTask,
@@ -4656,7 +4658,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(workMode!=='plan' && project.access==='write' ? [history.disputeTool()] : []),
             ...mainMemory.tools(userId, project.id, s.id,
               (ids, access, text, callId) => memoryDelivery.prepare(ids, access, text, callId), userMessageId,
-              requestsMemoryHistory(capabilityIntent({ prompt: input.prompt, goal }))),
+              requestsMemoryHistory(memoryTask)),
             ...(workMode !== 'plan' && project.access === 'write'
               ? [memoryIntake.tool(userId, project.id, s.id, contextRunIds,
                 request => memoryTrials.manage(userId, project.id, s.id, run.id, request))]
@@ -6706,6 +6708,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { block: true, reason: error instanceof Error ? error.message : '原请求约束已变化' };
               }
               if (settingOnly) return { block: true, reason: '本轮仅调整会话约定，不执行工具。' };
+              if (verifyCurrentSources && toolCall.name === 'read_file' && args && typeof args === 'object' &&
+                  'path' in args && typeof args.path === 'string') {
+                const reason = await mainMemory.staleDraftNotice(userId, project.id, args.path);
+                if (reason) return { block: true, reason };
+              }
               const checkedArgs = toolCall.name === 'update_plan' ||
                 (toolCall.name === 'read_file' && activeExecutionFocus?.read) ||
                 (toolCall.name === 'edit_file' && activeExecutionFocus?.editBinding) ||

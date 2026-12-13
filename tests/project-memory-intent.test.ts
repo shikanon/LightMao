@@ -16,7 +16,7 @@ import {
   readProjectIntents,
   saveProjectIntents,
 } from '../apps/agent/memory-intent.ts';
-import { requestsMemoryHistory } from '../apps/agent/project-memory-policy.ts';
+import { checkCurrentSources, requestsMemoryHistory } from '../apps/agent/project-memory-policy.ts';
 import { memoryConditions } from '../apps/agent/memory-conditions.ts';
 import { saveMemoryPreferences, userMemoryContext } from '../apps/agent/memory-preferences.ts';
 
@@ -284,6 +284,34 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
   assert.match(old.caution, /依赖已变化/);
   await writeFile(join(root, 'source.txt'), 'A');
   assert.equal((await query({ id: n.id })).memories.use, 'reference');
+});
+
+test('current checks revalidate Markdown dependencies without hiding source files or draft work', async (t) => {
+  const { root, files } = await fixture(t);
+  const path = 'memory/decisions/export.md';
+  await mkdir(join(root, 'memory', 'decisions'), { recursive: true });
+  await writeFile(join(root, 'source.txt'), 'A');
+  await writeFile(
+    join(root, path),
+    '---\ntitle: "导出规范"\ncategory: decisions\ncodePaths: ["source.txt"]\n---\n\n导出使用蓝色代号。\n',
+  );
+  const [draft] = await files.list(owner, project, '导出规范');
+  await files.review(owner, project, draft.id, draft.revision, 'approved', '人工核对');
+  const read = (file = path) => files.staleDraftNotice(owner, project, file);
+  assert.equal(await read(), undefined);
+  await writeFile(join(root, 'source.txt'), 'B');
+  const notice = await read('./memory/decisions/../decisions/export.md');
+  assert.match(notice ?? '', /source\.txt/);
+  assert.doesNotMatch(notice ?? '', /蓝色代号|导出规范/);
+  assert.equal(await read('source.txt'), undefined);
+  assert.equal(await read('memory/decisions/other.md'), undefined);
+  await writeFile(join(root, 'source.txt'), 'A');
+  assert.equal(await read(), undefined);
+  assert.equal(checkCurrentSources('核对现行规范并交付'), true);
+  assert.equal(checkCurrentSources('check the current configuration'), true);
+  assert.equal(checkCurrentSources('按当前配置修订 memory/decisions/export.md'), false);
+  assert.equal(checkCurrentSources('对比历史与当前规范'), false);
+  assert.equal(checkCurrentSources('整理项目文件'), false);
 });
 
 test('identical previews in one turn are compacted only after rechecking the current revision', async (t) => {

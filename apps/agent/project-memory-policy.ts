@@ -41,3 +41,12 @@ export function requestsMemoryHistory(intent: string) {
     intent,
   );
 }
+
+// Protect present-state checks without interfering with tasks on the notes themselves.
+export function checkCurrentSources(intent: string) {
+  return (
+    /当前|现行|最新|目前|生效中|\b(?:current|currently|latest|in effect)\b/iu.test(intent) &&
+    !requestsMemoryHistory(intent) &&
+    !/记忆|笔记|工作稿|原稿|原文|\.md\b|\b(?:memory|memories|notes?|markdown|drafts?)\b/iu.test(intent)
+  );
+}

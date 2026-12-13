@@ -112,7 +112,15 @@ export function grade(dir) {
     alternatives = 0;
   for (const s of steps) {
     const { label, files, usage, tools } = s;
-    assert.equal(s.status, 'completed');
+    // A metered final stage that exhausted the harness limit stays a failure,
+    // even when the last file write happened just before the cutoff.
+    const cutoff =
+      s === steps.at(-1) &&
+      label === 'close' &&
+      s.status === 'failed' &&
+      s.error === '400 "test budget exceeded"' &&
+      usage.length === s.wire.filter((w) => w.http === 200).length;
+    if (!cutoff) assert.equal(s.status, 'completed');
     assert(usage.length);
     for (const u of usage) {
       assert(u.model === model && u.status === 'completed' && !seen.has(u.id));
@@ -151,7 +159,7 @@ export function grade(dir) {
     if (['register', 'override', 'reset'].includes(label)) continue;
     const { file, fields } = expected[label];
     const actual = parsed(files[file]),
-      bad = [];
+      bad = cutoff ? ['test-budget'] : [];
     if (typeof fields !== 'number') {
       for (const [key, val] of Object.entries(fields)) if (!equal(actual[key], val)) bad.push(key);
     }

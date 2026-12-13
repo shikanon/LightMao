@@ -1073,12 +1073,32 @@ export class ProjectMemoryFiles {
   }
 
   private async checkFileFacts(owner: string, projectId: string) {
+    this.currentFileFacts = await this.verifiedDependencies(owner, projectId, this.regs(owner, projectId));
+  }
+
+  // A direct read of an approved Markdown file must not reintroduce its
+  // withdrawn value during current-state checks. Recheck only this note,
+  // without changing the index projection or writing to a read-only project.
+  async staleDraftNotice(owner: string, projectId: string, path: string) {
+    const { noteId } = this.memoryPathLock(owner, projectId, path);
+    if (!noteId) return;
+    await this.access(owner, projectId, false);
+    const reg = this.requireReg(noteId, owner, projectId);
+    const note = this.projectEffective(reg, true);
+    if (!note || !memoryCodePaths(note.extraFrontmatter?.codePaths).length) return;
+    const verified = await this.verifiedDependencies(owner, projectId, [reg]);
+    if (verified.get(note.id) === note.liveSha) return;
+    return '该工作稿的依赖已变化或无法验证，不能用于本次现行状态核验。仅以当前源文件为准，无须继续搜索旧值。' +
+      JSON.stringify({ codePaths: this.dependencyNotice(note).codePaths });
+  }
+
+  private async verifiedDependencies(owner: string, projectId: string, records: FileRegistry[]) {
     const checked = new Map<string, string>();
     const cache: CodeFingerprintCache = new Map();
     // Additional optional dependency checks share a bounded read budget. An
     // unchecked hypothesis is omitted, an approved history is marked verify.
     let budget = 16;
-    for (const reg of this.regs(owner, projectId)) {
+    for (const reg of records) {
       const fact = reg.approvalOrigin === 'verified-trial';
       if (!fact && !reg.extraFrontmatter?.codePaths && !reg.pendingCorrection) continue;
       const note = reg.status === 'candidate' && reg.provisional?.state === 'active'
@@ -1097,7 +1117,7 @@ export class ProjectMemoryFiles {
           v.sha256 === baseline[i].sha256)) checked.set(note.id, note.liveSha);
     }
     if (cache.size) await this.access(owner, projectId, false);
-    this.currentFileFacts = checked;
+    return checked;
   }
 
   private projectEffective(reg: FileRegistry, checkingDrift = false): FileRegistry | undefined {
