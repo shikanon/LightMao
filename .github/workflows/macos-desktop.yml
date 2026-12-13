@@ -32,6 +32,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm package:desktop
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
       - name: Verify the packaged workbench against an isolated backend
         run: node --import tsx scripts/qa-desktop-workbench.mjs --packaged
       - name: Prepare verified DMG and SHA-256
