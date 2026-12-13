@@ -107,6 +107,18 @@ test('Goal holds its lane through review and continuation; stop targets the live
       { prompt: 'BOARD_NEXT' },
     ],
   });
+  // Goal review requires the native project isolation runner. On unsupported
+  // hosts the queue must preserve the failed head and never dispatch its tail.
+  if (process.platform !== 'darwin') {
+    const blocked = await until((b) => b.stats.blocked === 1);
+    const [goalTask, queued] = blocked.lanes[0].tasks;
+    assert.equal(goalTask.status, 'blocked');
+    assert.match(goalTask.error ?? '', /隔离执行尚未开放/);
+    assert.equal(queued.status, 'pending');
+    assert.equal(queued.attempts, 0);
+    assert(!requests.some((r) => r.prompt === 'BOARD_NEXT'));
+    return;
+  }
   const reviewing = await until(() => requests.length >= 2);
   const [task, next] = reviewing.lanes[0].tasks;
   const first = await good<Run>('/local/runs/' + task.runId);
