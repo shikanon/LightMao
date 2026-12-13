@@ -1,22 +1,65 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 
-const coreTests = new Set([
+// Keep this list explicit: desktop state and slash commands exercise conversation
+// behavior, while visual checks belong to the opt-in Electron suites.
+const unitTests = new Set([
+  // Agent execution, tools, cancellation and memory.
+  'tests/act-loop-watchdog.test.ts',
+  'tests/agent-model-selection.test.ts',
+  'tests/model-context-policy.test.ts',
+  'tests/model-request-budget.test.ts',
+  'tests/model-routing.test.ts',
+  'tests/model-protocol.test.ts',
+  'tests/workflows.test.ts',
+  'tests/workflow-agent.test.ts',
+  'tests/goal-supervision.test.ts',
+  'tests/collaboration-cancellation.test.ts',
+  'tests/tool-output-guard.test.ts',
+  'tests/tool-working-set.test.ts',
+  'tests/project-memory-intake.test.ts',
+  'tests/project-memory-search.test.ts',
+  'tests/memory-history-dedup.test.ts',
+  'tests/desktop-rpc.test.ts',
+  // Streaming, drafts, history, compaction and recovery.
+  'tests/web-auth.test.ts',
+  'tests/desktop-session-state.test.ts',
+  'tests/slash-composer.test.ts',
+  'tests/session-runtime.test.ts',
+  'tests/conversation-attachments.test.ts',
+  'tests/conversation-citations.test.ts',
+  'tests/conversation-context-budget.test.ts',
+  'tests/conversation-summary-policy.test.ts',
+  'tests/conversation-summary-recovery.test.ts',
+  'tests/conversation-recomposition.test.ts',
+]);
+
+// These end-to-end cases execute real project writes in the macOS sandbox.
+if (process.platform === 'darwin') {
+  unitTests.add('tests/sessions.test.ts');
+  unitTests.add('tests/conversation-context.test.ts');
+  unitTests.add('tests/subagent-intake.test.ts');
+}
+
+// Keep the existing backend checks in CI alongside the daily functional suite.
+const regressionTests = new Set([
+  'tests/model-protocol.test.ts',
   'tests/auth.test.ts',
   'tests/account-billing.test.ts',
   'tests/wechat-pay.test.ts',
   'tests/backend-deployment.test.ts',
-  'tests/model-protocol.test.ts',
   'tests/expert-team-scope-agent.test.ts',
   'tests/reference-game-benchmark.test.ts',
   'tests/model-http-observation.test.ts',
 ]);
+
+const coreTests = new Set([...unitTests, ...regressionTests]);
 
 const heavyPattern =
   /(?:godot|audio|video|media|browser|playtest|render|three|electron|desktop|asset|reference|perception|capture|image|engine|graphic|pixel|frame|sound|movie|recorder|visual)/i;
@@ -42,7 +85,7 @@ function listTestFiles() {
 
 function classify(file) {
   const name = file.slice('tests/'.length);
-  if (coreTests.has(file)) return 'core';
+  if (regressionTests.has(file)) return 'core';
   if (name.endsWith('-native.test.ts')) return 'native';
   if (heavyPattern.test(name)) return 'media';
   return 'fast';
@@ -50,7 +93,12 @@ function classify(file) {
 
 function selectTier(files, tier) {
   if (tier === 'all') return files;
-  if (tier === 'core') return files.filter((file) => coreTests.has(file));
+  if (tier === 'unit' || tier === 'core') {
+    const selected = tier === 'unit' ? unitTests : coreTests;
+    const missing = [...selected].filter((file) => !files.includes(file));
+    if (missing.length) throw new Error('Missing test files: ' + missing.join(', '));
+    return files.filter((file) => selected.has(file));
+  }
   if (tier === 'fast') return files.filter((file) => classify(file) === 'fast');
   if (tier === 'native') return files.filter((file) => classify(file) === 'native');
   if (tier === 'media') return files.filter((file) => heavyPattern.test(file));
@@ -117,7 +165,7 @@ function applyShard(files, shard) {
 }
 
 const explicitFiles = args.filter((arg) => arg.startsWith('tests/') && arg.endsWith('.test.ts'));
-const tier = option('--tier', explicitFiles.length ? 'all' : 'fast');
+const tier = option('--tier', explicitFiles.length ? 'all' : 'unit');
 const concurrency = option('--concurrency', '4');
 const shard = option('--shard', process.env.SHARD || '');
 const namePattern = option('--test-name-pattern', '');
