@@ -1,0 +1,76 @@
+name: macOS desktop
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/macos-desktop.yml
+      - scripts/package-desktop.mjs
+      - scripts/qa-desktop-workbench.mjs
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[macos-preview]')
+    runs-on: macos-15
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm package:desktop
+      - name: Verify the packaged workbench against an isolated backend
+        run: node --import tsx scripts/qa-desktop-workbench.mjs --packaged
+      - name: Prepare verified DMG and SHA-256
+        id: verify
+        run: |
+          set -euo pipefail
+          mkdir output
+          dmg="$(node -p "require('./release/latest-desktop.json').dmg")"
+          cp "$dmg" output/
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          cd output
+          shasum -a 256 *.dmg > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: LightMao-macos-arm64
+          path: output/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  prerelease:
+    needs: package
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: LightMao-macos-arm64
+      - name: Publish the macOS preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          gh release create "v$VERSION-macos-preview.$GITHUB_RUN_NUMBER" *.dmg SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "LightMao $VERSION macOS 预发布版（Apple 芯片，未公证）" \
+            --notes "适用于 Apple 芯片 Mac，要求 macOS 13 或更高版本。此版本使用临时签名，没有 Developer ID 签名，未经 Apple 公证，系统可能阻止打开。安装包包含本地 Agent，需连接独立的 LightMao 后端。附 SHA256SUMS 供校验。"
