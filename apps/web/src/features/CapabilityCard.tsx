@@ -1,4 +1,4 @@
-import { ChevronRight, SlidersHorizontal, type LucideIcon } from 'lucide-react';
+import { SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export const globalEnablementHint = '全局停用会影响所有已安装的范围；重新启用时，仍按原范围和项目设置生效。';
@@ -28,7 +28,6 @@ export function CapabilityGroups<T>({ items, category, order, children }: {
       {[...groups].map(([name, members]) => members.length > 0 && (
         <details open key={name} className="capability-group">
           <summary>
-            <ChevronRight size={14} aria-hidden />
             {name}
             <span>{members.length}</span>
           </summary>
@@ -44,23 +43,23 @@ export function CapabilityCard({
   summary,
   description,
   icon: Icon,
-  color,
   status,
   onConfigure,
 }: {
   name: string;
   summary?: string;
   description?: string;
-  icon: LucideIcon;
-  color?: string;
+  icon?: LucideIcon;
   status: ReactNode;
   onConfigure: (button: HTMLButtonElement) => void;
 }) {
   return (
     <article className="capability-card">
-      <div className={`plugin-icon ${color ?? 'violet'}`}>
-        <Icon size={19} strokeWidth={1.75} aria-hidden="true" />
-      </div>
+      {Icon && (
+        <div className="plugin-icon violet">
+          <Icon size={19} strokeWidth={1.75} aria-hidden="true" />
+        </div>
+      )}
       <div className="capability-card-copy">
         <div className="capability-card-title">
           <h2 title={description ? name + '\n' + description : name}>{name}</h2>
@@ -75,7 +74,7 @@ export function CapabilityCard({
         aria-haspopup="dialog"
         onClick={(event) => onConfigure(event.currentTarget)}
       >
-        <SlidersHorizontal size={14} aria-hidden="true" />
+        {Icon && <SlidersHorizontal size={14} aria-hidden="true" />}
         配置
       </button>
     </article>

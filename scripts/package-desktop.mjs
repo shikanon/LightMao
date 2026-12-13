@@ -130,7 +130,7 @@ try {
   log('package-native-application');
   const iconset = join(work, 'LightMao.iconset');
   await mkdir(iconset);
-  const master = join(projectRoot, 'apps/web/src/assets/lightmao-logo-45.png');
+  const master = join(projectRoot, 'apps/web/public/assets/lightmao-silhouette.png');
   for (const size of [16, 32, 128, 256, 512])
     for (const scale of [1, 2])
       await run('/usr/bin/sips', [
@@ -156,7 +156,10 @@ try {
     electronVersion,
     electronZipDir: zipDirectory,
     icon,
-    extraResource: [master, join(projectRoot, 'apps/web/src/assets/lightmao-logo-coral.png')],
+    extraResource: [
+      join(projectRoot, 'apps/web/src/assets/lightmao-logo-45.png'),
+      join(projectRoot, 'apps/web/src/assets/lightmao-logo-coral.png'),
+    ],
     asar: false,
     prune: false,
     derefSymlinks: false,

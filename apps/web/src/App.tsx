@@ -27,11 +27,10 @@ import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
 import { Settings, SettingsNavigation, type SettingsSection } from './features/Settings';
 import { Projects } from './features/Projects';
-import { Sessions } from './features/Sessions';
+import { Sessions, type HistoryFilter } from './features/Sessions';
 import {
   hasBackendSettings,
   hasDesktopActions,
-  isWindowsDesktop,
   hasDesktopPet,
   hasDesktopSkin,
   desktopBackendStatus,
@@ -129,7 +128,7 @@ function WorkspaceApp() {
     [activeSessionId, setActiveSessionId] = useState(''),
     [navOpen, setNavOpen] = useState(false),
     [workspaceCollapsed, setWorkspaceCollapsed] = useState(() => {
-      if (isWindowsDesktop()) return false;
+      if (hasDesktopActions()) return false;
       try {
         return localStorage.getItem('lightmao.sidebar.collapsed') === '1';
       } catch {
@@ -137,6 +136,11 @@ function WorkspaceApp() {
       }
     }),
     [paletteOpen, setPaletteOpen] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{ filter: HistoryFilter; key: number }>({
+    filter: { state: 'active' },
+    key: 0,
+  });
+  const [historyRevision, setHistoryRevision] = useState(0);
   const settingsOpen =
     page === 'settings' && (hasDesktopActions() || hasDesktopPet() || hasDesktopSkin());
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
@@ -213,7 +217,7 @@ function WorkspaceApp() {
     return () => window.removeEventListener('lightmao:auth-expired', invalid);
   }, []);
   useEffect(() => {
-    if (isWindowsDesktop()) return;
+    if (hasDesktopActions()) return;
     try {
       localStorage.setItem('lightmao.sidebar.collapsed', workspaceCollapsed ? '1' : '0');
     } catch {
@@ -226,7 +230,7 @@ function WorkspaceApp() {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
       if (mod && key === 'k' && !event.altKey && !event.shiftKey) {
-        if (!paletteOpen && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not(.command-palette)')) return;
         event.preventDefault();
         setPaletteOpen((open) => !open);
       } else if (
@@ -242,7 +246,7 @@ function WorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setSidebarCollapsed, paletteOpen]);
+  }, [setSidebarCollapsed]);
   useEffect(() => {
     if (toast) {
       const t = setTimeout(() => setToast(''), 3200);
@@ -363,6 +367,7 @@ function WorkspaceApp() {
   }, [refresh]);
   const openSession = useCallback(
     (id: string, messageId?: string) => {
+      setPaletteOpen(false);
       setFocus({ sessionId: id, messageId });
       if (selection.current.id === id && selection.current.owner === currentAuthUser()) {
         setPage('workspace');
@@ -506,7 +511,7 @@ function WorkspaceApp() {
       }}
     >
       <div
-        className={`app-shell ${navigator.userAgent.includes('Electron') && navigator.platform.startsWith('Mac') ? 'native-mac' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
+        className={`app-shell ${hasDesktopActions() ? 'desktop-workbench' : ''} ${hasDesktopActions() && navigator.platform.startsWith('Mac') ? 'native-mac' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
       >
         {adminOnly ? (
           <header className="admin-topbar">
@@ -599,13 +604,15 @@ function WorkspaceApp() {
             )}
             {page === 'workspace' && (
               <Workbench
-                openPreviews={isWindowsDesktop() ? openPreviews : undefined}
+                openPreviews={hasDesktopActions() ? openPreviews : undefined}
                 onPreviewChange={togglePreview}
               />
             )}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
-            {page === 'sessions' && <Sessions />}
+            {page === 'sessions' && (
+              <Sessions key={historyTarget.key} initial={historyTarget.filter} revision={historyRevision} />
+            )}
             {page === 'assets' && <Assets />}
             {page === 'settings' && (
               <Settings key={settingsSection} section={settingsSection} withSidebar={settingsOpen} />
@@ -632,9 +639,13 @@ function WorkspaceApp() {
           </button>
         </div>
       )}
-      {!adminOnly && (
+      {!adminOnly && paletteOpen && (
         <CommandPalette
-          open={paletteOpen}
+          onHistory={(filter) => {
+            setHistoryTarget((previous) => ({ filter, key: previous.key + 1 }));
+            setPageRoute('sessions');
+          }}
+          onSessionsChanged={() => setHistoryRevision((value) => value + 1)}
           onClose={() => setPaletteOpen(false)}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onTogglePreview={

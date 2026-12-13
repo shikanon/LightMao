@@ -32,14 +32,16 @@ export function SearchBox({
   value,
   onChange,
   placeholder = '搜索…',
+  textOnly = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
+  textOnly?: boolean;
 }) {
   return (
     <div className="searchbox">
-      <Search size={17} />
+      {!textOnly && <Search size={17} />}
       <input
         aria-label={placeholder}
         placeholder={placeholder}
@@ -48,7 +50,7 @@ export function SearchBox({
       />
       {value && (
         <button aria-label="清空搜索" onClick={() => onChange('')}>
-          <X size={14} />
+          {textOnly ? '清空' : <X size={14} />}
         </button>
       )}
     </div>
@@ -85,14 +87,14 @@ export function Empty({
   description,
   action,
 }: {
-  icon: ReactNode;
+  icon?: ReactNode;
   title: string;
   description?: string;
   action?: ReactNode;
 }) {
   return (
     <div className="empty">
-      <div className="empty-icon">{icon}</div>
+      {icon && <div className="empty-icon">{icon}</div>}
       <h3>{title}</h3>
       {description && <p>{description}</p>}
       {action}

@@ -20,6 +20,8 @@
   height: 100%;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
   padding: 16px var(--rail-inset) 8px;
   color: var(--rail-ink);
 }
@@ -56,9 +58,6 @@
 .sidebar nav {
   display: grid;
   gap: 2px;
-}
-.settings-sidebar {
-  overflow-y: auto;
 }
 .settings-return {
   padding-bottom: 12px;
@@ -146,55 +145,8 @@
   width: 28px;
   height: 28px;
 }
-.projects-caption .icon-button[aria-expanded='true'] {
-  color: var(--rail-accent);
-  background: var(--rail-hover);
-}
-.sidebar-filter[hidden] {
-  display: none;
-}
-.sidebar-filter {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 32px;
-  margin-bottom: 6px;
-  padding-inline: 8px 3px;
-  border: 1px solid var(--page-border);
-  border-radius: var(--rail-radius);
-  background: var(--page-surface);
-  color: var(--rail-muted);
-}
-.sidebar-filter:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
-}
-.sidebar-filter > svg {
-  flex-shrink: 0;
-}
-.sidebar-filter input {
-  min-width: 0;
-  width: 100%;
-  height: 30px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--rail-ink);
-  font-size: 12px;
-}
-.sidebar-filter input:focus {
-  box-shadow: none;
-}
-.sidebar-filter input::placeholder {
-  color: var(--rail-muted);
-  opacity: 1;
-}
-.sidebar-filter .icon-button {
-  width: 24px;
-  height: 24px;
-}
 .project-tree {
-  min-height: 0;
+  min-height: 96px;
   flex: 1;
   padding-block: 2px 8px;
   overflow: auto;
@@ -249,7 +201,8 @@
   position: fixed;
   z-index: 60;
   display: grid;
-  width: 154px;
+  width: max-content;
+  min-width: min(154px, calc(100vw - 16px));
   max-width: calc(100vw - 16px);
   padding: 4px;
   border: 1px solid var(--page-border, var(--line));
@@ -257,6 +210,10 @@
   background: var(--page-surface, white);
   color: var(--text);
   box-shadow: 0 6px 22px #29274320;
+}
+body:has(> .project-context-menu[data-near-bottom]) .toast {
+  top: calc(var(--caption-height, 0px) + 16px);
+  bottom: auto;
 }
 .project-context-menu > button {
   display: flex;
@@ -268,7 +225,7 @@
   text-align: left;
   font-size: 13px;
 }
-.project-context-menu > button:is(:hover, :focus) {
+.project-context-menu > button:enabled:is(:hover, :focus) {
   background: var(--accent-soft);
   color: var(--accent);
 }

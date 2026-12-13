@@ -156,7 +156,13 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
             title={
               needle ? '没有搜索结果' : kind === 'mcp' ? '暂无 MCP 连接' : `暂无${category.label}`
             }
-            description={needle ? '试试其他名称。' : '可在工具中心安装或导入。'}
+            description={
+              needle
+                ? '试试其他名称。'
+                : kind === 'skills'
+                  ? '可在侧栏「技能」中安装或导入。'
+                  : '可在侧栏「插件」中管理。'
+            }
           />
         ) : (
           <ul className="project-capability-list" aria-label={`项目${category.label}`}>

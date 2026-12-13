@@ -407,7 +407,7 @@
     color: var(--text);
   }
 
-  & :is(.command-palette-item.active, .command-palette-input kbd) {
+  & :is(.command-palette-row.active, .command-palette-input kbd) {
     background-color: var(--accent-soft);
     color: var(--accent);
   }

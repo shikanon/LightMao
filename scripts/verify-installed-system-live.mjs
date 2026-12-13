@@ -444,8 +444,8 @@ async function navigate(name) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
   if (['插件', '技能', '引擎验证', '定时任务'].includes(name)) {
-    await page.getByRole('button', { name: '工具', exact: true }).click();
-    await page.getByRole('tab', { name: name === '引擎验证' ? '运行与验证' : name, exact: true }).click();
+    await page.getByRole('navigation', { name: '主导航' })
+      .getByRole('button', { name: name === '引擎验证' ? '运行与验证' : name, exact: true }).click();
     if (name === '引擎验证') {
       await page.getByRole('tab', { name: 'Godot 诊断', exact: true }).click();
     }

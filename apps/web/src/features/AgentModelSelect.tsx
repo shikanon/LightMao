@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
-import { isWindowsDesktop } from '../desktop';
+import { hasDesktopActions } from '../desktop';
 import './agent-model-select.css';
 
 export function AgentModelSelect({ running }: { running: boolean }) {
   const w = useWorkspace();
   const [saving, setSaving] = useState(false);
   const routing = w.cloud.agentModelRouting;
-  const modelsOnly = isWindowsDesktop();
+  const modelsOnly = hasDesktopActions();
   const configured = routing?.configuredModel ?? w.cloud.model;
   const models = routing?.availableModels ?? [];
   const includeConfigured =

@@ -31,8 +31,7 @@
 .skill-market-toolbar,
 .skill-market-notice,
 .skill-market-entry-title,
-.skill-market-entry-actions,
-.skill-market-installed {
+.skill-market-entry-actions {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -71,7 +70,7 @@
 
 .skill-market-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 14px;
   padding: 15px;
@@ -80,16 +79,6 @@
 
 .skill-market-row + .skill-market-row {
   border-top: 1px solid var(--line);
-}
-
-.skill-market-icon {
-  display: grid;
-  place-items: center;
-  width: 43px;
-  height: 43px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .skill-market-entry-title h3 {
@@ -114,7 +103,6 @@
 
 .skill-market-installed {
   color: var(--accent);
-  gap: 4px;
   font-size: 12px;
 }
 
@@ -124,11 +112,7 @@
   }
 
   .skill-market-row {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
-  }
-
-  .skill-market-entry-actions {
-    grid-column: 2;
   }
 }

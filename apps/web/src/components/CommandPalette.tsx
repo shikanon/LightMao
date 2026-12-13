@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Archive,
+  ArrowUpRight,
+  MoreHorizontal,
   Search,
   House,
   History,
   Folder,
   Gamepad2,
+  UsersRound,
   Puzzle,
   Lightbulb,
   Cloud,
@@ -19,6 +23,10 @@ import {
   Pin,
 } from 'lucide-react';
 import { useWorkspace, type Page } from '../context';
+import type { SessionPage, SessionSummary } from '../../../../packages/shared/types';
+import { api } from '../api';
+import { ManageSessionDialog } from '../features/SessionActions';
+import type { HistoryFilter } from '../features/Sessions';
 import { formatTime } from './UI';
 import './command-palette.css';
 
@@ -30,15 +38,67 @@ interface PaletteItem {
   keywords: string;
   icon: ReactNode;
   run: () => void;
+  preview?: ReactNode;
+  action?: { label: string; icon: ReactNode; run: () => void };
+}
+
+const scopes = ['全部', '会话', '项目', '命令', '已归档'] as const;
+type Scope = (typeof scopes)[number];
+
+function matchedPreview(text: string, needle: string) {
+  if (!needle) return;
+  const index = text.toLowerCase().indexOf(needle);
+  if (index < 0) return;
+  const start = Math.max(0, index - 6);
+  return (
+    <>
+      {start > 0 && '…'}
+      {text.slice(start, index)}
+      <mark>{text.slice(index, index + needle.length)}</mark>
+      {text.slice(index + needle.length)}
+    </>
+  );
+}
+
+function useSessionResults(params: string, revision: number) {
+  const [result, setResult] = useState<{
+    params: string;
+    revision: number;
+    page?: SessionPage;
+    error?: string;
+  }>();
+  useEffect(() => {
+    if (!params) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(
+      async () => {
+        try {
+          const page = await api<SessionPage>('/local/sessions?' + params, { signal });
+          if (!signal.aborted) setResult({ params, revision, page });
+        } catch {
+          if (!signal.aborted) setResult({ params, revision, error: '会话加载失败' });
+        }
+      },
+      new URLSearchParams(params).get('query') ? 160 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [params, revision]);
+  return result?.params === params && result.revision === revision ? result : undefined;
 }
 
 export function CommandPalette({
-  open,
+  onHistory,
+  onSessionsChanged,
   onClose,
   onToggleSidebar,
   onTogglePreview,
 }: {
-  open: boolean;
+  onHistory: (filter: HistoryFilter) => void;
+  onSessionsChanged: () => void;
   onClose: () => void;
   onToggleSidebar: () => void;
   onTogglePreview?: () => void;
@@ -49,20 +109,38 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (open) {
-      const previous = document.activeElement;
-      setQuery('');
-      setSelected(0);
-      inputRef.current?.focus();
-      return () => {
-        if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
-      };
-    }
-  }, [open]);
+  const [scope, setScope] = useState<Scope>('全部');
+  const [managed, setManaged] = useState<SessionSummary>();
+  const [revision, setRevision] = useState(0);
+  const closeManager = useCallback(() => setManaged(undefined), []);
+  const term = query.trim();
+  const needle = term.toLowerCase();
+  const sessionState =
+    scope === '已归档' ? 'archived' : scope === '会话' || !term ? 'active' : 'all';
+  const mixed = scope === '全部';
+  const showSessions = mixed || scope === '会话' || scope === '已归档';
+  const params = showSessions
+    ? new URLSearchParams({
+        state: sessionState,
+        query: term,
+        limit: mixed ? '5' : '25',
+      }).toString()
+    : '';
+  const results = useSessionResults(params, revision);
+  const loading = showSessions && !results;
 
-  const items = useMemo<PaletteItem[]>(() => {
-    if (!open) return [];
+  useEffect(() => {
+    const previous = document.activeElement;
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true });
+    };
+  }, []);
+  useEffect(() => {
+    if (!managed) inputRef.current?.focus();
+  }, [managed]);
+
+  const commands = useMemo<PaletteItem[]>(() => {
     const result: PaletteItem[] = [
       {
         id: 'action:new-session',
@@ -112,15 +190,76 @@ export function CommandPalette({
     });
 
     const pages: { id: Page; label: string; hint: string; icon: ReactNode; keywords: string }[] = [
-      { id: 'workspace', label: '工作台', hint: '对话与预览', icon: <House size={15} />, keywords: 'workspace home 工作台' },
-      { id: 'sessions', label: '历史会话', hint: '检索与分叉', icon: <History size={15} />, keywords: 'sessions history 历史会话' },
-      { id: 'projects', label: '项目管理', hint: '目录与授权', icon: <Folder size={15} />, keywords: 'projects 目录 项目' },
-      { id: 'engines', label: '运行与验证', hint: '试玩与引擎', icon: <Gamepad2 size={15} />, keywords: 'engines playtest 运行 验证 试玩' },
-      { id: 'plugins', label: '插件与 MCP', hint: '扩展能力', icon: <Puzzle size={15} />, keywords: 'plugins mcp 插件' },
-      { id: 'skills', label: '技能库', hint: '工作流指引', icon: <Lightbulb size={15} />, keywords: 'skills 技能' },
-      { id: 'assets', label: '资源', hint: '文档与素材', icon: <Cloud size={15} />, keywords: 'assets 资料空间' },
-      { id: 'schedules', label: '定时任务', hint: '自动调度', icon: <Clock3 size={15} />, keywords: 'schedules 定时任务' },
-      { id: 'settings', label: '设置', hint: '账号与环境', icon: <Settings size={15} />, keywords: 'settings 设置' },
+      {
+        id: 'workspace',
+        label: '工作台',
+        hint: '对话与预览',
+        icon: <House size={15} />,
+        keywords: 'workspace home 工作台',
+      },
+      {
+        id: 'sessions',
+        label: '历史会话',
+        hint: '检索与分叉',
+        icon: <History size={15} />,
+        keywords: 'sessions history 历史会话',
+      },
+      {
+        id: 'projects',
+        label: '项目管理',
+        hint: '目录与授权',
+        icon: <Folder size={15} />,
+        keywords: 'projects 目录 项目',
+      },
+      {
+        id: 'engines',
+        label: '运行与验证',
+        hint: '试玩与引擎',
+        icon: <Gamepad2 size={15} />,
+        keywords: 'engines playtest 运行 验证 试玩',
+      },
+      {
+        id: 'plugins',
+        label: '插件与 MCP',
+        hint: '扩展能力',
+        icon: <Puzzle size={15} />,
+        keywords: 'plugins mcp 插件',
+      },
+      {
+        id: 'skills',
+        label: '技能库',
+        hint: '工作流指引',
+        icon: <Lightbulb size={15} />,
+        keywords: 'skills 技能',
+      },
+      {
+        id: 'expert-teams',
+        label: '专家团',
+        hint: '团队与成员',
+        icon: <UsersRound size={15} />,
+        keywords: 'expert teams 专家团 团队',
+      },
+      {
+        id: 'assets',
+        label: '资源',
+        hint: '文档与素材',
+        icon: <Cloud size={15} />,
+        keywords: 'assets 资料空间',
+      },
+      {
+        id: 'schedules',
+        label: '定时任务',
+        hint: '自动调度',
+        icon: <Clock3 size={15} />,
+        keywords: 'schedules 定时任务',
+      },
+      {
+        id: 'settings',
+        label: '设置',
+        hint: '账号与环境',
+        icon: <Settings size={15} />,
+        keywords: 'settings 设置',
+      },
     ];
     if (w.cloud.user.role === 'admin') {
       pages.push({
@@ -139,82 +278,115 @@ export function CommandPalette({
         hint: p.hint,
         keywords: p.keywords,
         icon: p.icon,
-        run: () => w.setPage(p.id),
+        run: () => (p.id === 'sessions' ? onHistory({ state: 'active' }) : w.setPage(p.id)),
       });
     }
 
-    const projectsById = new Map(w.local.projects.map((p) => [p.id, p]));
-    const activeSessions = w.local.sessions
-      .filter((s) => !s.archivedAt)
-      .toSorted(
-        (a, b) =>
-          Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt.localeCompare(a.updatedAt),
-      );
-    for (const s of activeSessions) {
-      const project = projectsById.get(s.projectId);
-      result.push({
-        id: `session:${s.id}`,
-        group: '切换会话',
-        label: s.title,
-        hint: `${project?.name || '项目'} · ${formatTime(s.updatedAt)}`,
-        keywords: `${s.title} ${project?.name || ''} session 会话`,
-        icon: s.pinned ? <Pin size={14} /> : <MessageSquare size={14} />,
-        run: () => w.openSession(s.id),
-      });
-    }
-
-    for (const p of w.local.projects.filter((item) => item.status !== 'archived' && item.access !== 'revoked')) {
-      result.push({
-        id: `project:${p.id}`,
-        group: '新建项目会话',
-        label: `在「${p.name}」新建会话`,
-        hint: p.engine,
-        keywords: `${p.name} ${p.engine} project 新建`,
-        icon: <Folder size={14} />,
-        run: () => void w.newSession(p.id),
-      });
-    }
     return result;
-  }, [open, w, onToggleSidebar, onTogglePreview]);
+  }, [w, onHistory, onToggleSidebar, onTogglePreview]);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) {
-      const recent = items.filter((item) => item.id.startsWith('session:')).slice(0, 5);
-      return [...recent, ...items.filter((item) => item.id.startsWith('action:') || item.id.startsWith('page:'))];
+  const items: PaletteItem[] = [];
+  const projects = new Map(w.local.projects.map((p) => [p.id, p]));
+  for (const session of results?.page?.items ?? []) {
+    const project = projects.get(session.projectId);
+    items.push({
+      id: 'session:' + session.id,
+      group: sessionState === 'archived' ? '已归档' : term ? '会话' : '最近会话',
+      label: session.title,
+      hint: [session.archivedAt && '已归档', project?.name, formatTime(session.updatedAt)]
+        .filter(Boolean)
+        .join(' · '),
+      keywords: '',
+      preview: matchedPreview(session.preview ?? '', needle),
+      icon: session.archivedAt ? (
+        <Archive size={15} />
+      ) : session.pinned ? (
+        <Pin size={15} />
+      ) : (
+        <MessageSquare size={15} />
+      ),
+      run: () => w.openSession(session.id),
+      action: {
+        label: '管理会话' + session.title,
+        icon: <MoreHorizontal size={16} />,
+        run: () => setManaged(session),
+      },
+    });
+  }
+  if (scope === '项目' || (mixed && term && !loading)) {
+    for (const project of w.local.projects) {
+      if (
+        ![project.name, project.description, project.engine]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle)
+      )
+        continue;
+      const archived = project.status === 'archived';
+      items.push({
+        id: 'project:' + project.id,
+        group: '项目',
+        label: project.name,
+        hint: archived ? '已归档' : '查看项目会话',
+        keywords: '',
+        icon: <Folder size={15} />,
+        run: () => onHistory({ state: 'all', projectId: project.id }),
+        action:
+          archived || project.access === 'revoked'
+            ? undefined
+            : {
+                label: '在「' + project.name + '」新建会话',
+                icon: <Plus size={16} />,
+                run: () => {
+                  onClose();
+                  void w.newSession(project.id);
+                },
+              },
+      });
     }
-    return items.filter(
-      (item) =>
-        item.label.toLowerCase().includes(needle) ||
-        item.keywords.toLowerCase().includes(needle) ||
-        (item.hint || '').toLowerCase().includes(needle),
+  }
+  if ((mixed && !loading) || scope === '命令') {
+    items.push(
+      ...commands.filter((item) => {
+        if (!term) return !mixed || item.group === '快捷操作';
+        return [item.label, item.keywords, item.hint].join(' ').toLowerCase().includes(needle);
+      }),
     );
-  }, [items, query]);
-
-  const safeIndex = Math.min(selected, Math.max(0, filtered.length - 1));
-
+  }
+  const safeIndex = Math.min(selected, Math.max(0, items.length - 1));
   useEffect(() => {
-    const activeEl = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
-    activeEl?.scrollIntoView({ block: 'nearest' });
-  }, [safeIndex, query, open]);
+    listRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [safeIndex, scope, term, results, managed]);
 
-  if (!open) return null;
-
-  const grouped: { group: string; items: { item: PaletteItem; index: number }[] }[] = [];
-  filtered.forEach((item, index) => {
-    let bucket = grouped.find((g) => g.group === item.group);
-    if (!bucket) {
-      bucket = { group: item.group, items: [] };
-      grouped.push(bucket);
-    }
-    bucket.items.push({ item, index });
-  });
+  if (managed)
+    return (
+      <ManageSessionDialog
+        session={managed}
+        onClose={closeManager}
+        onChanged={async () => {
+          setRevision((v) => v + 1);
+          onSessionsChanged();
+        }}
+      />
+    );
 
   const execute = (item: PaletteItem) => {
     onClose();
     item.run();
   };
-
+  const viewAll = () => {
+    onClose();
+    onHistory({ state: mixed ? 'all' : sessionState, query: term });
+  };
+  const placeholders = {
+    全部: '搜索会话、消息、项目或命令…',
+    会话: '搜索会话名称或消息…',
+    已归档: '搜索已归档会话或消息…',
+    项目: '搜索项目名称或描述…',
+    命令: '搜索操作或页面…',
+  };
   return (
     <div
       className="command-palette-overlay"
@@ -229,74 +401,152 @@ export function CommandPalette({
         aria-label="快速命令面板"
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
-          if (e.key === 'Tab') {
-            e.preventDefault();
-            inputRef.current?.focus();
-            return;
-          }
           if (e.key === 'Escape') {
             e.preventDefault();
             onClose();
-          } else if (e.key === 'ArrowDown' && filtered.length) {
+            return;
+          }
+          if (e.key === 'Tab') {
+            const controls = e.currentTarget.querySelectorAll<HTMLElement>(
+              'input,button:not([tabindex="-1"])',
+            );
+            const first = controls[0],
+              last = controls[controls.length - 1];
+            if (e.shiftKey && e.target === first) {
+              e.preventDefault();
+              last?.focus();
+            } else if (!e.shiftKey && e.target === last) {
+              e.preventDefault();
+              first?.focus();
+            }
+            return;
+          }
+          if (e.target !== inputRef.current) return;
+          if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) {
             e.preventDefault();
-            setSelected((i) => (i + 1) % filtered.length);
-          } else if (e.key === 'ArrowUp' && filtered.length) {
+            setSelected(
+              (safeIndex + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length,
+            );
+          } else if (e.key === 'Enter' && items[safeIndex] && !loading) {
             e.preventDefault();
-            setSelected((i) => (i - 1 + filtered.length) % filtered.length);
-          } else if (e.key === 'Enter' && filtered[safeIndex]) {
-            e.preventDefault();
-            execute(filtered[safeIndex]);
+            execute(items[safeIndex]);
           }
         }}
       >
         <div className="command-palette-input">
-          <Search size={16} />
+          <Search size={17} />
           <input
             ref={inputRef}
             aria-label="搜索命令、会话或页面"
-            placeholder="搜索会话、项目或命令…"
+            placeholder={placeholders[scope]}
             role="combobox"
+            maxLength={200}
             aria-expanded="true"
             aria-controls="command-results"
-            aria-activedescendant={filtered.length ? `command-option-${safeIndex}` : undefined}
+            aria-activedescendant={items.length ? 'command-option-' + safeIndex : undefined}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
               setSelected(0);
             }}
           />
-          <kbd>ESC</kbd>
+          <button type="button" aria-label="关闭搜索" onClick={onClose}>
+            <kbd>ESC</kbd>
+          </button>
         </div>
-        <div id="command-results" className="command-palette-list" ref={listRef} role="listbox" aria-label="命令结果">
-          {filtered.length === 0 ? (
-            <div className="command-palette-empty">没有匹配「{query}」的结果</div>
-          ) : (
-            grouped.map((g) => (
-              <div className="command-palette-group" key={g.group}>
-                <div className="command-palette-group-title">{g.group}</div>
-                {g.items.map(({ item, index }) => (
-                  <button
-                    key={item.id}
-                    id={`command-option-${index}`}
-                    type="button"
-                    role="option"
-                    tabIndex={-1}
-                    aria-selected={index === safeIndex}
-                    data-active={index === safeIndex}
-                    className={`command-palette-item ${index === safeIndex ? 'active' : ''}`}
-                    onMouseMove={() => setSelected(index)}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => execute(item)}
-                  >
-                    <span className="command-palette-icon">{item.icon}</span>
-                    <span className="command-palette-label">{item.label}</span>
-                    {item.hint && <span className="command-palette-hint">{item.hint}</span>}
-                  </button>
-                ))}
-              </div>
-            ))
+        <div className="command-scopes" role="group" aria-label="搜索范围">
+          {scopes.map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={scope === key}
+              onClick={() => {
+                setScope(key);
+                setSelected(0);
+                inputRef.current?.focus();
+              }}
+            >
+              {key === '已归档' && <Archive size={13} aria-hidden="true" />}
+              {key}
+            </button>
+          ))}
+        </div>
+        <div
+          id="command-results"
+          className="command-palette-list"
+          ref={listRef}
+          role="listbox"
+          aria-label="命令结果"
+          aria-busy={loading}
+        >
+          {loading && (
+            <div className="command-palette-group-title" role="status">
+              搜索会话中…
+            </div>
           )}
+          {results?.error && (
+            <div role="alert" className="command-palette-empty">
+              {results.error}{' '}
+              <button className="text-button" onClick={() => setRevision((v) => v + 1)}>
+                重试
+              </button>
+            </div>
+          )}
+          {!items.length && !loading && !results?.error && (
+            <div className="command-palette-empty">
+              {term ? '没有匹配的结果' : scope === '已归档' ? '暂无归档会话' : '暂无记录'}
+            </div>
+          )}
+          {items.map((item, index) => (
+            <div key={item.id} role="presentation">
+              {items[index - 1]?.group !== item.group && (
+                <div className="command-palette-group-title">{item.group}</div>
+              )}
+              <div
+                className={'command-palette-row' + (index === safeIndex ? ' active' : '')}
+                onMouseMove={() => setSelected(index)}
+              >
+                <button
+                  id={'command-option-' + index}
+                  type="button"
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={index === safeIndex}
+                  data-active={index === safeIndex}
+                  className="command-palette-item"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => execute(item)}
+                >
+                  <span className="command-palette-icon">{item.icon}</span>
+                  <span className="command-palette-copy">
+                    <span className="command-palette-label">{item.label}</span>
+                    {item.preview && <span className="command-snippet">{item.preview}</span>}
+                  </span>
+                  {item.hint && <span className="command-palette-hint">{item.hint}</span>}
+                </button>
+                {item.action && (
+                  <button
+                    type="button"
+                    className="command-row-action"
+                    tabIndex={index === safeIndex ? 0 : -1}
+                    title={item.action.label}
+                    aria-label={item.action.label}
+                    onClick={item.action.run}
+                  >
+                    {item.action.icon}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
         </div>
+        {showSessions && (
+          <div className="command-palette-footer">
+            <button type="button" onClick={viewAll}>
+              查看全部会话 <ArrowUpRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

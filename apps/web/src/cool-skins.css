@@ -76,12 +76,6 @@
     color: var(--muted);
   }
 
-  & .sidebar-filter {
-    color: var(--text);
-    border-color: var(--line);
-    background-color: var(--cool-raised);
-  }
-
   & .sidebar {
     --rail-ink: var(--text);
     --rail-secondary: var(--muted);
@@ -98,7 +92,7 @@
     border-color: var(--line);
   }
 
-  & :is(.logo, .project-name, .session-item, .sidebar-filter input, .breadcrumb strong) {
+  & :is(.logo, .project-name, .session-item, .breadcrumb strong) {
     color: var(--text);
   }
 
@@ -269,7 +263,7 @@
     color: var(--text);
   }
 
-  & :is(.composer textarea, .sidebar-filter input)::placeholder {
+  & .composer textarea::placeholder {
     color: var(--muted);
   }
 

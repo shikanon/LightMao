@@ -342,6 +342,7 @@ async function createProject(name) {
 }
 async function settings() {
   await page.getByRole('button', { name: '打开命令面板', exact: true }).click();
+  await page.getByRole('dialog', { name: '快速命令面板' }).getByRole('button', { name: '命令', exact: true }).click();
   await page.getByRole('option', { name: /设置.*账号与环境/ }).click();
   await page.getByRole('heading', { name: '账号与安全' }).waitFor();
   await page.getByText('高级设置', { exact: true }).click();

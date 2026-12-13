@@ -1,17 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
-import {
-  Plus,
-  Lightbulb,
-  Search,
-  BookOpen,
-  Code2,
-  Palette,
-  FolderInput,
-  FileUp,
-  Files,
-  Pencil,
-  RefreshCw,
-} from 'lucide-react';
+import { Files, Pencil, RefreshCw } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
@@ -361,7 +349,6 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   disabled={busy}
                   onClick={() => void prepareImport()}
                 >
-                  <FolderInput size={16} />
                   导入技能包
                 </button>
                 <button
@@ -369,11 +356,9 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   disabled={busy}
                   onClick={() => markdownInput.current?.click()}
                 >
-                  <FileUp size={16} />
                   导入 Markdown
                 </button>
                 <button className="button primary" disabled={busy} onClick={() => setEditor(null)}>
-                  <Plus size={17} />
                   创建技能
                 </button>
               </div>
@@ -460,7 +445,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               </div>
               <div className="capability-list-controls">
                 <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} />
-                <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
+                <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索技能…" />
               </div>
             </div>
             {busy && (
@@ -474,41 +459,22 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               order={['策划', '程序开发', '美术', '测试与验证', '综合', '自定义']}
               category={(skill) => skillGroup(skill.category)}
             >
-              {(skill) => {
-                const Icon =
-                  skill.category === '策划'
-                    ? BookOpen
-                    : skill.category === '程序'
-                      ? Code2
-                      : skill.category === '美术'
-                        ? Palette
-                        : Lightbulb;
-                return (
-                  <CapabilityCard
-                    key={`${skill.origin}-${skill.id}`}
-                    name={skill.name}
-                    summary={skill.origin === 'local' ? '本机' : '云端'}
-                    description={skill.description}
-                    icon={Icon}
-                    color={
-                      skill.category === '美术'
-                        ? 'orange'
-                        : skill.category === '程序'
-                          ? 'blue'
-                          : 'violet'
-                    }
-                    status={<SkillStatus enabled={skill.enabled} />}
-                    onConfigure={(button) => {
-                      configTrigger.current = button;
-                      setConfiguredSkill(skill);
-                    }}
-                  />
-                );
-              }}
+              {(skill) => (
+                <CapabilityCard
+                  key={`${skill.origin}-${skill.id}`}
+                  name={skill.name}
+                  summary={skill.origin === 'local' ? '本机' : '云端'}
+                  description={skill.description}
+                  status={<SkillStatus enabled={skill.enabled} />}
+                  onConfigure={(button) => {
+                    configTrigger.current = button;
+                    setConfiguredSkill(skill);
+                  }}
+                />
+              )}
             </CapabilityGroups>
             {!list.length && (
               <Empty
-                icon={<Search size={28} />}
                 title={needle || scopeFilter !== 'all' || source !== 'all' ? '未找到技能' : '暂无技能'}
                 action={
                   needle || scopeFilter !== 'all' || source !== 'all' ? (
