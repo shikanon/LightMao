@@ -506,9 +506,6 @@ export function createProjectTools(
       }
       if (operation === 'read_file_page' || operation === 'read_file_json') {
         const { text, ...metadata } = value as { text: string; [key: string]: unknown };
-        if (delivery && operation === 'read_file_page' && metadata.offset === 0 &&
-            metadata.nextOffset === null && metadata.totalChars === text.length)
-          delivery.observe(String(args.path),text);
         if (args.derive !== undefined) {
           if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
             metadata.nextOffset !== null || metadata.totalChars !== text.length)

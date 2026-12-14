@@ -179,7 +179,7 @@ async function sequence(arm, trial) {
         const index = await memory.index(owner, p.id, intent, undefined, { guided: values.guided });
         projected.push(index);
         guidance = index.trim().split('\n').at(-1) || undefined;
-        if (guidance) assert(guidance.includes('引用格式'), 'unexpected index guidance');
+        if (guidance) assert(guidance.includes('[memory:<id>]'), 'unexpected index guidance');
         for (const line of index.split('\n')) {
           if (line.startsWith('{"dataOnly"')) {
             const result = JSON.parse(line);

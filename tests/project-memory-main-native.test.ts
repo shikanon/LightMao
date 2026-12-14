@@ -241,7 +241,14 @@ test(
     const next = JSON.parse((await turn('继续核对。', undefined, 'act', branch))[0]) as WireMessage[];
     assert(next.some(m => m.role === 'user' && m.content?.includes('仅适用于原轮次，已失效')));
     assert.doesNotMatch(JSON.stringify(next.filter(m => m.role !== 'user')), /WIRE_CSV|WIRE_PDF/);
+    const reset = '本分支：导出格式 = 恢复默认';
+    const ack = JSON.parse((await turn(reset, undefined, 'act', branch))[0]) as WireMessage[];
+    assert.deepEqual(ack.filter(m => m.role !== 'system').map(m => m.content), [reset]);
+    assert.match(ack.find(m => m.role === 'system')!.content!, /会话覆盖已撤销/);
+    const afterReset = JSON.parse((await turn('再次核对导出。', undefined, 'act', branch))[0]) as WireMessage[];
+    assert(afterReset.some(m => m.role === 'user' && m.content?.includes('不能填入业务字段') && m.content.includes(reset)));
     const saved = local.store.get<Session>('session', branch.id, login.user.id)!;
+    assert.doesNotMatch(JSON.stringify(saved.transcript), /不能填入业务字段/);
     assert(saved.messages.some(m => m.role === 'user' && m.text === temporary));
     assert.doesNotMatch(JSON.stringify(saved.transcript), /不继承到此分支|仅适用于原轮次，已失效|重新调用 project_memory/);
     assert.match(JSON.stringify(saved.transcript), /WIRE_CSV/);

@@ -289,7 +289,6 @@ test('derived delivery enforces current source, shape, order and verified readba
   const write = (content: string) => call('write_file', { path: './report.json', content });
   const read = (derive: object = { left: 'limit', op: 'subtract', right: 'reserved' }) =>
     call('read_file', { path: 'policy.json', derive });
-  await call('read_file', { path: 'policy.json' });
   assert.equal((await write(answer)).details.failed, true);
   assert.equal((await read({ ...spec, counts: [0, 3, 8, 18] })).details.failed, true);
   assert.match(JSON.stringify((await read()).content), /expected/);
@@ -377,8 +376,27 @@ test('code checks bind one literal, reject unrelated edits and detect drift afte
   assert.ok(await edit('units = 6'));
   const grouped = new DerivedDelivery('如不一致只改 pack.ts 中 units 的数字。' + request);
   assert(grouped.ordered);
+  grouped.changed(['limits.json']);
+  const tryEdit = (value: number) =>
+    grouped.prepare({ path: 'pack.ts', oldText, newText: 'units = ' + value }, true, async (p) =>
+      p === 'pack.ts' ? code : source,
+    );
+  await assert.rejects(tryEdit(10), /尚未写入/);
+  await assert.rejects(
+    grouped.prepare({ path: 'report.json', content: answer }, false, async () => source),
+    /尚未写入/,
+  );
   const expected = grouped.bind('limits.json', source, formula);
   assert.deepEqual(expected.expected, JSON.parse(answer));
+  await assert.rejects(tryEdit(10), /常量应为/);
+  let file = code;
+  const editOp = await grouped.prepare(
+    { path: 'pack.ts', oldText, newText: 'units = 6' },
+    true,
+    async (p) => (p === 'pack.ts' ? file : source),
+  );
+  file = code.replace('= 8', '= 6');
+  assert.deepEqual((await editOp!.verify()).verifiedFields, ['units']);
   let current = code.replace('= 8', '= 6');
   const op = await grouped.prepare({ path: 'report.json', content: answer }, false, async (p) =>
     p === 'pack.ts' ? current : p === 'report.json' ? answer : source,
@@ -392,6 +410,7 @@ test('a stale note alone cannot require a missing dependency or bless the output
   const d = new DerivedDelivery(request);
   d.changed(['gone.json']);
   const op = await d.prepare({ path: 'report.json', content: answer }, false, async (path) => {
+    if (path === 'gone.json') throw Error('ENOENT');
     assert.equal(path, 'report.json');
     return answer;
   });

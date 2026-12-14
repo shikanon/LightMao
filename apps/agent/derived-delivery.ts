@@ -60,7 +60,7 @@ export function deriveFields(text: string, spec: Spec) {
   const data = object(text);
   const get = (field: string) => {
     if (!Object.hasOwn(data, field) || !Number.isSafeInteger(data[field]))
-      throw Error('需提供现行 JSON 的顶层安全整数列');
+      throw Error('left 和 right 应为现行 JSON 的顶层安全整数键名，不加斜线、引号或表达式');
     return BigInt(data[field] as number);
   };
   const a = get(spec.left),
@@ -109,7 +109,8 @@ function orderedGroups(prompt: string, counts?: number[]) {
   const files = [...prompt.matchAll(/(?:^|[^\w./-])([\w./-]+\.json)\b/giu)];
   if (!fields || files.length !== 1 || fields[1] === fields[2]) return;
   const target = files[0][1];
-  if (target.includes('..') || target.startsWith('/')) return;
+  if (target.includes('..') || target.startsWith('/') || /^(?:\.\/)*memory\//iu.test(target))
+    return;
   const code = [
     ...prompt.matchAll(/(?:^|[^\w./-])([\w./-]+\.[cm]?[jt]s)\s*中\s*(\w+)\s*的数字/giu),
   ];
@@ -117,6 +118,7 @@ function orderedGroups(prompt: string, counts?: number[]) {
     code.length === 1 &&
     code[0][2] === fields[1] &&
     !code[0][1].includes('..') &&
+    !/^(?:\.\/)*memory\//iu.test(code[0][1]) &&
     !code[0][1].startsWith('/')
       ? code[0][1]
       : undefined;
@@ -164,8 +166,7 @@ export class DerivedDelivery {
   private readonly targets = new Map<string, Proof>();
   private readonly counts;
   private readonly groups;
-  private readonly sources = new Set<string>();
-  private readonly observed = new Map<string, string[]>();
+  private readonly sources = new Map<string, string>();
   private readonly constantOnly;
   get ordered() {
     return !!this.groups;
@@ -177,7 +178,8 @@ export class DerivedDelivery {
   }
 
   // Called only for a matching host-approved memory with drift. The path
-  // cannot authorize a read. A model must still request it and bind a formula.
+  // cannot authorize a read. prepare requires project read access and only
+  // a model-initiated complete read may bind the actual computation.
   changed(paths: string[]) {
     for (const path of paths) {
       if (
@@ -185,27 +187,29 @@ export class DerivedDelivery {
         !path.includes('..') &&
         !path.startsWith('/') &&
         !path.includes(':') &&
-        !/^memory\//iu.test(path) &&
+        !/^(?:\.\/)*memory\//iu.test(path.replaceAll('\\', '/')) &&
         !path.includes('\0')
       )
-        this.sources.add(normalized(path));
+        this.sources.set(normalized(path), path);
     }
   }
 
-  // A historical path is only a hint. Require a binding for a changed
-  // dependency only after a complete authorized read confirms usable keys.
-  observe(path: string, text: string) {
-    if (!this.groups || !/\.json$/iu.test(path)) return;
+  // Check whether a single changed dependency can actually be used for this
+  // operation. No source values or field names enter the tool error. Missing,
+  // ambiguous and unprocessable sources do not force a stale path on the agent.
+  private async needsBinding(key: string, read: Read) {
+    if (this.sources.size !== 1 || this.sources.has(key)) return false;
+    const [path] = this.sources.values();
     try {
-      const name = normalized(path);
-      if (this.sources.size !== 1 || !this.sources.has(name)) return;
-      this.observed.delete(name);
-      const fields = Object.entries(object(text))
-        .filter(([, v]) => Number.isSafeInteger(v))
-        .map(([k]) => k);
-      if (fields.length >= 2) this.observed.set(name, fields);
+      const text = await read(path);
+      return (
+        text.length <= 4000 &&
+        Object.entries(object(text)).filter(
+          ([k, v]) => k.length > 0 && k.length <= 80 && Number.isSafeInteger(v),
+        ).length >= 2
+      );
     } catch {
-      /* An ordinary file read must still return its original data. */
+      return false;
     }
   }
 
@@ -249,18 +253,19 @@ export class DerivedDelivery {
     const path = args.path;
     if (!/\.(?:json|[cm]?[jt]s)$/iu.test(path) || /^(?:\.\/)?memory\//iu.test(path)) return;
     const key = normalized(path);
-    const proof = this.targets.get(key);
-    const groups = this.groups && normalized(this.groups.target) === key ? this.groups : undefined;
+    // The same binding protects both writes even when code is edited first.
+    // Never let an unverified aggregate invalidate a previously correct constant.
+    const companion = this.groups?.codePath && normalized(this.groups.codePath) === key;
+    const bindingKey = companion ? normalized(this.groups!.target) : key;
+    const proof = this.targets.get(bindingKey);
+    const groups =
+      this.groups && normalized(this.groups.target) === bindingKey ? this.groups : undefined;
     if (!proof && !groups) return;
-    if (!proof && groups && this.observed.size === 1 && !this.observed.has(key)) {
-      const [source] = this.observed.keys();
+    if (!proof && groups && (await this.needsBinding(key, read)))
       throw Error(
-        '当前配置已变化。请 read_file 读取现行 JSON 并在 derive 中只传 left、op、right 计算每组容量，自动核对数组。已读配置 ' +
-          source +
-          '，可用字段 ' +
-          JSON.stringify(this.observed.get(source)).slice(0, 240),
+        '尚未写入。关联配置已变化，请先用 read_file 读取现行 JSON，derive 仅传 left、op、right 计算每组可用容量，源键不加斜线。代码和数组共用核算结果。',
       );
-    }
+    if (companion && !proof) return;
     const code = !/\.json$/iu.test(key);
     const validate = async (
       text: string,
@@ -289,9 +294,11 @@ export class DerivedDelivery {
     const current = async () => {
       if (!proof) return {};
       const source = await read(proof.path);
-      if (this.targets.get(key) !== proof || hash(source) !== proof.sha256)
+      if (this.targets.get(bindingKey) !== proof || hash(source) !== proof.sha256)
         throw Error('来源或核算条件已变化，重新 read_file 并传 derive 核算');
-      return deriveFields(source, proof.spec);
+      const values = deriveFields(source, proof.spec);
+      if (companion) return { [proof.spec.field]: values[proof.spec.field] };
+      return values;
     };
     let content = args.content;
     let beforeSha: string | undefined;

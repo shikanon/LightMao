@@ -47,7 +47,7 @@ import {
   type ExpertTeamChoice,
 } from '../../packages/shared/expert-teams.ts';
 import { expertTeamChoiceSchema, expertTeamIdSchema } from '../../packages/shared/capability-scope-schema.ts';
-import { sessionSettingOnly } from './memory-intent.ts';
+import { sessionSettingOnly, parseLocalIntent, resetsIntent } from './memory-intent.ts';
 import { gameTeamPrompt } from './game-team-prompt.ts';
 import { deviceActivity } from './account-activity.ts';
 import {
@@ -3961,11 +3961,13 @@ export async function createLocalAgent(options: AgentOptions) {
             (goal
               ? `当前持久目标：${JSON.stringify({ objective: goal.objective, evidencePolicy: goal.evidencePolicy, ...(gameTeamActive ? { visualMinScore: goal.visualMinScore ?? 70 } : {}), round: goal.rounds + 1 })}。持续执行，不设累计步数、轮次、token或分钟上限；每轮保留原目标与约束并核对证据。有新调查信息或可执行探索就继续；真实计划失效/无效循环时纠偏。只有真实验收通过才提交complete_goal，积分耗尽、用户停止或真实权限/未知结果需处理时保存状态。`
               : '') +
-            (delivery?.ordered ? '读取实际 JSON 配置，read_file 参数 derive 仅填 left、op、right，表示用两个源键计算每组可用容量（扣除占用用 subtract）。宿主按用户数量自动计算数组，采用 derived.expected。' :
+            (delivery?.ordered ? '如有配置，先用 read_file 读取现行 JSON，传 derive 计算每组可用容量。仅填 left、op、right，源键不加斜线，扣除占用用 subtract。改代码前先核算，若常量已等于 derived.expected 中的容量不要修改。按 derived.expected 输出原序数组。' :
               delivery ? '从配置计算交付字段时可在 read_file 读取 JSON 源文件时传 derive，left、right 是源字段名，op 是运算，target 是要写入的另一个文件，field 是目标 JSON 字段或 JS/TS 的 const 名。' : '') +
             (tableChecks && allowed.includes('read_file')
               ? '对 CSV 或 JSON 行数组汇总、转换时，用 read_file 的 check 按实际列名核算，使用返回的 total/groups，勿心算。批量转换后可对比行数与 digest。' : '') +
-            (declarationOnly ? '本轮项目声明已由宿主保存生效，只简短确认。' : settingOnly ? '本轮只有会话约定变更，宿主已按会话记录。只简短确认，不改写任何文件或历史交付物。' : '') +
+            (declarationOnly ? '本轮项目声明已由宿主保存生效，只简短确认。' :
+              settingOnly && resetsIntent(parseLocalIntent(input.prompt)?.text) ? '会话覆盖已撤销。只确认恢复项目默认。恢复默认是操作，不能用作字段值。' :
+              settingOnly ? '本轮只有会话约定变更，宿主已按会话记录。只简短确认，不改写任何文件或历史交付物。' : '') +
             (projectChanged
               ? '项目目录或权限已更新；历史文件内容只代表过去状态，修改前必须重新读取当前项目文件，不能直接复用旧归档。'
               : '') +
