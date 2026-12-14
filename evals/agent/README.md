@@ -93,6 +93,10 @@ LightMao 仓库已经有 `verify:reference-game`（参考视频到游戏的项�
 
 CLI 参考：[Codex 非交互模式](https://developers.openai.com/codex/noninteractive)、[DSH Headless](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/bundle/headless)。
 
+## 真实模型的长任务记忆评测
+
+[实验主报告](../../docs/memory/2026-12-14-memory-model.md)和[多模型补充报告](../../docs/memory/2026-12-14-memory-multimodel.md)保留历史版本的原始结果。[最新复测](../../docs/memory/2026-12-14-memory-followup.md)列出运行矩阵、失败明细与复现命令。运行 `node --test evals/agent/memory-model/grade.test.mjs` 可离线核对评分规则。只有显式传入 `--live` 才会调用付费模型。
+
 ## 跨会话记忆
 
 ```bash
