@@ -1845,3 +1845,124 @@ test(
       },
     ),
 );
+
+test(
+  'Goal derives criteria in its existing plan, answers a concurrent query and rechecks delivery',
+  { skip: process.platform !== 'darwin', timeout: 40000 },
+  async () => {
+    const writing = gate();
+    const ref = 'analysis.txt';
+    const objective = '写入 analysis.txt，汇总稳定率，要能复算。';
+    const acceptance = '保留分子和分母，百分比应可复算';
+    await fixture(
+      {
+        main: async (body, count) => {
+          if (count === 1)
+            return {
+              tool: [
+                'update_plan',
+                {
+                  objective,
+                  steps: [
+                    {
+                      id: 'calculate',
+                      text: '汇总稳定率',
+                      status: 'in_progress',
+                      acceptance,
+                      action: 'create',
+                      target: { path: ref },
+                    },
+                  ],
+                },
+              ],
+            };
+          if (count === 2) {
+            assert.match(JSON.stringify(body.tools), /"write_file"/);
+            writing.enter();
+            await writing.released;
+            return { tool: ['write_file', { path: ref, content: '稳定率 = 94 / 100 = 94%' }] };
+          }
+          if (count === 3)
+            return { tool: ['complete_goal', { evidence: [{ kind: 'file', ref }] }] };
+          return { text: '请检查为何未进入核验。' };
+        },
+        report: () => ({
+          text: JSON.stringify({ summary: '已写入 94 / 100，可按原始计数复算。' }),
+        }),
+        review: (snapshot) =>
+          snapshot.candidate
+            ? {
+                ...approve(snapshot),
+                completionAssessment: {
+                  status: 'candidate',
+                  explanation: '主干给出原始计数与结果，已保留复算路径。',
+                  missingEvidence: [],
+                },
+              }
+            : needsUser(),
+        release: writing.release,
+      },
+      async ({ local, owner, session, headers, main, reviews, reports, until }) => {
+        const url = '/local/sessions/' + session.id;
+        const started = await local.app.inject({
+          method: 'POST',
+          url: url + '/runs',
+          headers,
+          payload: { prompt: objective, mode: 'ark', workMode: 'goal' },
+        });
+        assert.equal(started.statusCode, 200, started.body);
+        await until(() => main.length === 2, 'missing second main turn');
+        const goal = local.workflows.goal(owner, session.id)!;
+        const query = await local.app.inject({
+          method: 'POST',
+          url: url + '/runs',
+          headers,
+          payload: { prompt: '现在还差什么？', mode: 'ark' },
+        });
+        assert.equal(query.statusCode, 200, query.body);
+        assert.match(query.json().text, /保留分子和分母/);
+        const standards = await local.app.inject({
+          method: 'POST',
+          url: url + '/runs',
+          headers,
+          payload: { prompt: '验收标准是什么？', mode: 'ark' },
+        });
+        assert.equal(standards.statusCode, 200);
+        assert.match(standards.json().text, /Agent 根据当前目标拟定/);
+        assert.equal(local.workflows.goal(owner, session.id)!.currentRunId, started.json().id);
+        assert.equal(main.length, 2);
+        writing.release();
+        await until(
+          () => local.workflows.goal(owner, session.id)?.status === 'completed',
+          'missing verified delivery',
+        );
+        assert.equal(reviews.length, 1);
+        assert.match(JSON.stringify(main[0].messages), /可修正的假设/);
+        assert.match(JSON.stringify(reports[0].messages), /关键取舍/);
+        assert.match(JSON.stringify(reviews[0].body.messages), /用户最新纠偏/);
+        assert.equal(reviews[0].snapshot.contract.acceptanceAnchorProvenance, 'initial-model-plan');
+        assert.equal(reviews[0].snapshot.plan?.steps[0].acceptance, acceptance);
+        assert.doesNotMatch(JSON.stringify(reviews[0].snapshot.conversation), /现在还差什么|验收标准是什么/);
+        assert.deepEqual(reviews[0].snapshot.contract.userConstraints, []);
+        const view = (
+          await local.app.inject({ method: 'GET', url: url + '/workflow', headers })
+        ).json();
+        assert.equal(view.goal.contractHash, goal.contractHash);
+        assert.equal(
+          view.goal.evidence[0].sha256,
+          createHash('sha256').update('稳定率 = 94 / 100 = 94%').digest('hex'),
+        );
+        const finished = await local.app.inject({
+          method: 'POST',
+          url: url + '/runs',
+          headers,
+          payload: { prompt: '进展如何？', mode: 'ark' },
+        });
+        assert.equal(finished.statusCode, 200);
+        assert.match(finished.json().text, /原始计数复算/);
+        assert.match(finished.json().text, /复算路径/);
+        assert.equal(main.length, 3);
+      },
+    );
+  },
+);

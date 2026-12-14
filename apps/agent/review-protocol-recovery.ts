@@ -1,3 +1,4 @@
+import { currentGoalPlan } from './goal-tracking.ts';
 import { ZodError } from 'zod';
 import type { AgentGoal, AgentPlan } from '../../packages/shared/types.ts';
 import type { GoalReviewIntent } from '../../packages/shared/goal-supervision.ts';
@@ -49,7 +50,8 @@ export function inspectBoundReviewProtocolFailure(
   o: ReviewProtocolArchives,
 ): ProtocolFailure | undefined {
   try {
-    const { goal: g, intent: i, plan } = o,
+    const { goal: g, intent: i, plan: originalPlan } = o,
+      plan = currentGoalPlan(g, originalPlan),
       input = o.input?.value,
       response = o.response?.value;
     if (!input || !response || o.input?.owner !== o.owner || o.response?.owner !== o.owner) return;
@@ -66,7 +68,7 @@ export function inspectBoundReviewProtocolFailure(
       i.sourceRunId !== g.lastRunId ||
       i.sourceVersion !== g.runtime?.sourceVersion ||
       i.environmentVersion !== g.runtime?.environmentVersion ||
-      i.planRevision !== plan?.revision ||
+      i.planRevision !== originalPlan?.revision ||
       !i.sourceVersion ||
       !/^[a-f0-9]{64}$/.test(i.sourceVersion) ||
       !i.environmentVersion ||

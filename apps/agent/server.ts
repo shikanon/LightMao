@@ -229,6 +229,8 @@ import { createWebGuidanceTools } from './web-guidance-tools.ts';
 import { EngineService } from './engines.ts';
 import { createEngineTools } from './engine-tools.ts';
 import { ConversationContext, sessionHistoryReader, contextSegments } from './conversation-context.ts';
+import { currentGoalPlan, currentGoalTasks, recordHandoff } from './goal-tracking.ts';
+import { nativeGoalReviewProjection } from './goal-review-application.ts';
 import { WorkflowService, workflowTools, goalOptions } from './workflows.ts';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../packages/shared/game-request-mode.ts';
 import { createMediaTools, type VisualGenerationReferences } from './media-tools.ts';
@@ -2979,12 +2981,12 @@ export async function createLocalAgent(options: AgentOptions) {
         active.session.projectId === saved.projectId ? active.session : saved;
       const goal = workflows.goal(userId, sessionId) || fail(404, '目标不存在');
       const snapshot = goalProgressSnapshot(goal, workflows.view(userId, sessionId).plan,
-        collaboration.tasks(userId, sessionId), now());
+        collaboration.tasks(userId, sessionId), now(), { store, owner: userId });
       const at = now(), run: Owned<Run> = {
         id: randomUUID(), ownerId: userId, sessionId, projectId: s.projectId,
         mode, workMode: 'act', goalId: goal.id, prompt, status: 'completed',
         startedAt: at, endedAt: at, toolCount: 0, toolErrorCount: 0,
-        text: decision.action === 'cancel' ? '已暂停当前目标并取消其子任务。' : goalProgressText(snapshot),
+        text: decision.action === 'cancel' ? '已暂停当前目标并取消其子任务。' : goalProgressText(snapshot, decision.topic),
       };
       s.messages.push(
         { id: randomUUID(), role: 'user', text: prompt, at, mode, runId: run.id },
@@ -3507,6 +3509,7 @@ export async function createLocalAgent(options: AgentOptions) {
             truncatedOutputs = 0;
           const actLoop = goal ? undefined : new ActLoopWatchdog(loopCheckInterval);
           const actLoopEvidence = new Map<string, ActLoopStamp | undefined>();
+          let handoffGoal: AgentGoal | undefined;
           let progressReport: 'interval' | 'completion-candidate' | undefined;
           control.assertAmend = () => {
             if (acceptanceInProgress || progressReport)
@@ -5555,9 +5558,21 @@ export async function createLocalAgent(options: AgentOptions) {
                   });
                 }
               }
-              if (collaborationState.plan || collaborationState.tasks.length)
+              if (collaborationState.plan || collaborationState.tasks.length) {
+                const allTasks = collaboration.tasks(userId, s.id);
+                const currentTasks = collaborationGoal
+                  ? currentGoalTasks(collaborationGoal, allTasks, { store, owner: userId })
+                  : undefined;
+                const visibleTasks = currentTasks
+                  ? currentTasks.scoped.slice(0, 6).map(task => collaboration.publicTask(task))
+                  : collaborationState.tasks.slice(-6);
                 messages = refreshSystemSections(messages, {
                   collaborationState: JSON.stringify({
+                    ...(currentTasks ? {
+                      currentGoalTaskCount: currentTasks.scoped.length,
+                      previousContractTaskCount: currentTasks.previousContractChildren,
+                      scope: 'tasks 优先显示当前目标下仍在执行的任务，最多六项。旧版协作须核对新约束，原有租约和未决回执仍有效。',
+                    } : {}),
                     note: '这是宿主当前任务索引；身份、创建时间、状态和租约来自实际记录，summary仍是待核验汇报。queued/running任务跨主Agent轮次持续执行，不因parentRunId不同而成为遗留任务；只有这些仍在执行的角色继续负责其写路径。已取消或合并的旧任务不能被当作仍在运行的角色，是否存在共享锁以当前leases为准。主Agent继续唯一入口、装配、读证据、验收或其它不冲突工作。暂无交付是等待状态，不是失败，不得只为写同一文件而取消正常角色。',
                     plan: collaborationState.plan && collaborationPlanContext(collaborationState.plan,
                       collaborationGoal ? { objective: collaborationGoal.objective,
@@ -5613,11 +5628,11 @@ export async function createLocalAgent(options: AgentOptions) {
                         : false,
                       goal: collaborationGoal,
                       plan: collaborationState.plan,
-                      tasks: collaboration.tasks(userId, s.id),
+                      tasks: allTasks,
                       hostSettled: (task) =>
                         collaboration.taskSettlement(userId, project.id, task.id).settled,
                     }),
-                    tasks: collaborationState.tasks.slice(-6).map((t) => ({
+                    tasks: visibleTasks.map((t) => ({
                       id: t.id,
                       parentRunId: t.parentRunId,
                       orchestrationId: t.orchestrationId,
@@ -5651,6 +5666,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     })),
                   }),
                 });
+              }
               if (goal) {
                 preparingStage = 'context';
                 const policy = workflows.runtimePolicy(userId, s.id);
@@ -6456,11 +6472,12 @@ export async function createLocalAgent(options: AgentOptions) {
               }
               if (progressReport && goal) {
                 history.skipMeasurement();
+                handoffGoal = workflows.goal(userId, s.id)!;
                 return mainProgressContext(
                   store,
                   scope,
-                  workflows.goal(userId, s.id)!,
-                  workflows.view(userId, s.id).plan,
+                  handoffGoal,
+                  currentGoalPlan(handoffGoal, workflows.view(userId, s.id).plan),
                   [agentToken, token],
                   {
                     gameTeamActive,
@@ -6532,7 +6549,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     messages,
                     runId: run.id,
                     goal: current,
-                    plan: workflows.view(userId, s.id).plan,
+                    plan: currentGoalPlan(current, workflows.view(userId, s.id).plan),
                     recovery: failureRecovery,
                     verification: verified,
                     recentMain,
@@ -7597,7 +7614,8 @@ export async function createLocalAgent(options: AgentOptions) {
                   throw Error('主 Agent 进展交接未取得完整正文；目标保持未完成，不自动重复报告。');
                 }
                 try {
-                  progressText(body);
+                  const summary = progressText(body);
+                  if (handoffGoal) recordHandoff(store, userId, handoffGoal, run.id, summary, now());
                 } catch (error) {
                   // Pi may turn a finishTurn exception into a synthetic error
                   // message. Capture the actual completed response first; its
@@ -9100,8 +9118,12 @@ export async function createLocalAgent(options: AgentOptions) {
           // self-confirming evidence on the next review.
           if (m.origin === 'goal-supervisor' || m.origin === 'host-diagnostic') continue;
           // A host status placeholder is not a main-model statement or evidence.
-          if (m.role === 'assistant' && m.runId && !store.get<Run>('run', m.runId, owner)?.text)
+          const messageRun = m.runId ? store.get<Run>('run', m.runId, owner) : undefined;
+          // Host-only Goal status/control runs are logged as Act. Their
+          // questions are not fresh acceptance criteria for the reviewer.
+          if (messageRun?.goalId && (messageRun.goalId !== goal.id || messageRun.workMode === 'act'))
             continue;
+          if (m.role === 'assistant' && m.runId && !messageRun?.text) continue;
           if (m.role === 'assistant' && hasToolCallMarkup(m.text)) continue;
           entries.push({
             role: m.role,
@@ -9201,7 +9223,7 @@ export async function createLocalAgent(options: AgentOptions) {
           })
           .toReversed();
         const snapshot = parseGoalReviewInput(
-          mainReviewSnapshot(goal, view.plan, uniqueMainEntries, authority, {
+          mainReviewSnapshot(goal, currentGoalPlan(goal, view.plan), uniqueMainEntries, authority, {
             contextWindowTokens: workingContextWindow(
               reviewConfig.modelId,
               reviewConfig.contextWindowTokens,
@@ -9430,15 +9452,7 @@ export async function createLocalAgent(options: AgentOptions) {
           owner,
           session.id,
           intent.id,
-          {
-            action: executionAction,
-            summary: result.summary + (result.question ? '\n' + result.question : ''),
-            alternatives: result.newAttempts.map(
-              (a) => a.hypothesis + '；尝试：' + a.steps.join(' → ') + '；判断：' + a.successSignal,
-            ),
-            candidateId: result.candidateId,
-            ...(result.blockingBasis ? { blockingBasis: result.blockingBasis } : {}),
-          },
+          { ...nativeGoalReviewProjection(result), action: executionAction },
           { ...usage, durationMs: Date.now() - begin },
           needsUserAuthority ? { needsUserAuthority } : undefined,
         );
@@ -9587,6 +9601,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const current = workflows.goal(owner, session.id);
           if (
             current?.id === goal.id &&
+            current.revision === goal.revision &&
             current.contractHash === goal.contractHash &&
             current.status === 'reviewing'
           ) {

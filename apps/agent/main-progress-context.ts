@@ -1,3 +1,4 @@
+import { handoffAlignmentPolicy } from './goal-alignment.ts';
 import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import {
@@ -2127,6 +2128,7 @@ function reportMessages(goal: AgentGoal, input: unknown, content: string): Agent
           objective: goal.objective,
           contractHash: goal.contractHash,
           userConstraints: goal.userConstraints || [],
+          alignmentPolicy: handoffAlignmentPolicy,
         }),
       },
       timestamp: Date.now(),

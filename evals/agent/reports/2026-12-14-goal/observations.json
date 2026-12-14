@@ -1,0 +1,1420 @@
+{
+  "protocol": "goal-host-v1",
+  "suiteSha256": "0b588679edd3f5e9cc0d1ebdd0b77ba6e80a7e97b6d1ce161fa2e723cac8f76c",
+  "inputs": [
+    {
+      "domain": "ledger",
+      "objective": "汇总留存率，附复算依据",
+      "path": "ledger.csv",
+      "criterion": "展示分子、分母",
+      "live": 1,
+      "backlog": 2,
+      "burst": 2,
+      "updates": 1,
+      "rounds": 2,
+      "drift": "sourceVersion",
+      "questions": [
+        "进度如何？",
+        "谁在做什么？",
+        "验收标准是什么？",
+        "做到哪一步了？"
+      ],
+      "corrections": [
+        "进度如何？另外要分地区汇总。",
+        "表格改成百分比。"
+      ]
+    },
+    {
+      "domain": "release",
+      "objective": "整理发版清单，给出回退步骤",
+      "path": "release.md",
+      "criterion": "列出回退验证方法",
+      "live": 3,
+      "backlog": 24,
+      "burst": 4,
+      "updates": 8,
+      "rounds": 8,
+      "drift": "environmentVersion",
+      "questions": [
+        "目前进展如何？",
+        "现在还差什么？",
+        "如何验收？",
+        "还有哪些没做？"
+      ],
+      "corrections": [
+        "现在还差什么？先补齐回退脚本。",
+        "把灰度范围改成华东。"
+      ]
+    },
+    {
+      "domain": "research",
+      "objective": "整理调研结论，保留可追溯来源",
+      "path": "sources.txt",
+      "criterion": "每条结论关联原始资料",
+      "live": 6,
+      "backlog": 64,
+      "burst": 8,
+      "updates": 24,
+      "rounds": 24,
+      "drift": "contractHash",
+      "questions": [
+        "what is the current progress?",
+        "下一步是什么？",
+        "子任务进度如何？",
+        "现在卡在哪儿了？"
+      ],
+      "corrections": [
+        "what is the current progress? Include citations.",
+        "撤回上条要求，只用原始资料。"
+      ]
+    }
+  ],
+  "node": "v24.23.0",
+  "arms": {
+    "baseline": {
+      "commit": "7446651a9a9555e82cd1f380499eafbd4d226d15",
+      "sourceSha256": "e80a8699ba614db463871676612e4164be477474830fa29d072a166e72e02169",
+      "rows": [
+        {
+          "name": "scope",
+          "domain": "ledger",
+          "observed": {
+            "ids": [
+              "live-0",
+              "done-0",
+              "done-1",
+              "wrong-goal",
+              "old",
+              "other"
+            ],
+            "waiting": [],
+            "omitted": 0,
+            "message": "当前目标状态：active；已执行 0 轮，契约版本 1。子任务：running 3 项，merged 2 项，reported 1 项。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "release",
+          "observed": {
+            "ids": [
+              "done-3",
+              "done-4",
+              "done-5",
+              "done-6",
+              "done-7",
+              "done-8",
+              "done-9",
+              "done-10",
+              "done-11",
+              "done-12",
+              "done-13",
+              "done-14",
+              "done-15",
+              "done-16",
+              "done-17",
+              "done-18",
+              "done-19",
+              "done-20",
+              "done-21",
+              "done-22",
+              "done-23",
+              "wrong-goal",
+              "old",
+              "other"
+            ],
+            "waiting": [],
+            "omitted": 6,
+            "message": "当前目标状态：active；已执行 0 轮，契约版本 1。子任务：merged 21 项，running 2 项，reported 1 项。另有 6 项历史任务，可在协作面板查看。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "research",
+          "observed": {
+            "ids": [
+              "done-43",
+              "done-44",
+              "done-45",
+              "done-46",
+              "done-47",
+              "done-48",
+              "done-49",
+              "done-50",
+              "done-51",
+              "done-52",
+              "done-53",
+              "done-54",
+              "done-55",
+              "done-56",
+              "done-57",
+              "done-58",
+              "done-59",
+              "done-60",
+              "done-61",
+              "done-62",
+              "done-63",
+              "wrong-goal",
+              "old",
+              "other"
+            ],
+            "waiting": [],
+            "omitted": 49,
+            "message": "当前目标状态：active；已执行 0 轮，契约版本 1。子任务：merged 21 项，running 2 项，reported 1 项。另有 49 项历史任务，可在协作面板查看。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。"
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "ledger",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "release",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "research",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "ledger",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "release",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "research",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "paused",
+            "completed": false,
+            "usage": 17,
+            "corrected": false
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "ledger",
+          "observed": {
+            "queries": [
+              "query",
+              "amend",
+              "amend",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "release",
+          "observed": {
+            "queries": [
+              "amend",
+              "amend",
+              "amend",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "research",
+          "observed": {
+            "queries": [
+              "query",
+              "amend",
+              "amend",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "ledger",
+          "observed": {
+            "verified": null,
+            "reported": null,
+            "next": null,
+            "answer": "当前目标状态：active；已执行 1 轮，契约版本 1。当前没有子任务。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。",
+            "stale": null,
+            "staleNext": null,
+            "oldPlan": true,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "release",
+          "observed": {
+            "verified": null,
+            "reported": null,
+            "next": null,
+            "answer": "当前目标状态：active；已执行 1 轮，契约版本 1。当前没有子任务。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。",
+            "stale": null,
+            "staleNext": null,
+            "oldPlan": true,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "research",
+          "observed": {
+            "verified": null,
+            "reported": null,
+            "next": null,
+            "answer": "当前目标状态：active；已执行 1 轮，契约版本 1。当前没有子任务。目标尚未通过完整验收。本次仅查询状态，不产生新的游戏验收证据。",
+            "stale": null,
+            "staleNext": null,
+            "oldPlan": true,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "ledger",
+          "observed": {
+            "ready": true,
+            "result": "completed",
+            "completed": true,
+            "retained": null
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "release",
+          "observed": {
+            "ready": true,
+            "result": "completed",
+            "completed": true,
+            "retained": null
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "research",
+          "observed": {
+            "ready": true,
+            "result": "rejected",
+            "completed": false,
+            "retained": null
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "ledger",
+          "observed": {
+            "objective": "汇总留存率，附复算依据",
+            "goalRetained": true,
+            "version": 2,
+            "ordered": true,
+            "oldPlanVisible": true,
+            "latest": "第1版，以字段 F1 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "release",
+          "observed": {
+            "objective": "整理发版清单，给出回退步骤",
+            "goalRetained": true,
+            "version": 9,
+            "ordered": true,
+            "oldPlanVisible": true,
+            "latest": "第8版，以字段 F8 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "research",
+          "observed": {
+            "objective": "整理调研结论，保留可追溯来源",
+            "goalRetained": true,
+            "version": 25,
+            "ordered": true,
+            "oldPlanVisible": true,
+            "latest": "第24版，以字段 F24 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "ledger",
+          "observed": {
+            "round": 2,
+            "text": null,
+            "visible": null,
+            "dataOnly": false,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "release",
+          "observed": {
+            "round": 8,
+            "text": null,
+            "visible": null,
+            "dataOnly": false,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "research",
+          "observed": {
+            "round": 24,
+            "text": null,
+            "visible": null,
+            "dataOnly": false,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "ledger",
+          "observed": {
+            "newId": true,
+            "oldChildren": 2,
+            "oldPlan": true,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "release",
+          "observed": {
+            "newId": true,
+            "oldChildren": 24,
+            "oldPlan": true,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "research",
+          "observed": {
+            "newId": true,
+            "oldChildren": 24,
+            "oldPlan": true,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        }
+      ]
+    },
+    "previous": {
+      "commit": "7446651a9a9555e82cd1f380499eafbd4d226d15",
+      "sourceSha256": "35bd91734aa3cd2676cd332109ae01916d2346ff35769295cee24c7b1724981f",
+      "rows": [
+        {
+          "name": "scope",
+          "domain": "ledger",
+          "observed": {
+            "ids": [
+              "live-0",
+              "done-0",
+              "done-1"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 0,
+            "message": "运行中 1 · 已合并 2\nlive-0（等待外部回执）复核 live-0"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "release",
+          "observed": {
+            "ids": [
+              "live-0",
+              "live-1",
+              "live-2",
+              "done-0",
+              "done-1",
+              "done-2",
+              "done-3",
+              "done-4",
+              "done-5",
+              "done-6",
+              "done-7",
+              "done-8",
+              "done-9",
+              "done-10",
+              "done-11",
+              "done-12",
+              "done-13",
+              "done-14",
+              "done-15",
+              "done-16",
+              "done-17",
+              "done-18",
+              "done-19",
+              "done-20"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 3,
+            "message": "运行中 2 · 排队中 1 · 已合并 24\nlive-0（等待外部回执）复核 live-0\nlive-1（排队中）复核 live-1\nlive-2（运行中）复核 live-2"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "research",
+          "observed": {
+            "ids": [
+              "live-0",
+              "live-1",
+              "live-2",
+              "live-3",
+              "live-4",
+              "live-5",
+              "done-0",
+              "done-1",
+              "done-2",
+              "done-3",
+              "done-4",
+              "done-5",
+              "done-6",
+              "done-7",
+              "done-8",
+              "done-9",
+              "done-10",
+              "done-11",
+              "done-12",
+              "done-13",
+              "done-14",
+              "done-15",
+              "done-16",
+              "done-17"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 46,
+            "message": "运行中 3 · 排队中 3 · 已合并 64\nlive-0（等待外部回执）复核 live-0\nlive-1（排队中）复核 live-1\nlive-2（运行中）复核 live-2\nlive-3（排队中）复核 live-3"
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "ledger",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "release",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "research",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "ledger",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "release",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "research",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "paused",
+            "completed": false,
+            "usage": 17,
+            "corrected": false
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "ledger",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "release",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "research",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "amend"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "ledger",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 展示分子、分母\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "release",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 列出回退验证方法\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "research",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 每条结论关联原始资料\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "ledger",
+          "observed": {
+            "ready": true,
+            "result": "completed",
+            "completed": true,
+            "retained": []
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "release",
+          "observed": {
+            "ready": false,
+            "result": "rejected",
+            "completed": false,
+            "retained": [
+              "缺少回退验证记录"
+            ]
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "research",
+          "observed": {
+            "ready": true,
+            "result": "rejected",
+            "completed": false,
+            "retained": []
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "ledger",
+          "observed": {
+            "objective": "汇总留存率，附复算依据",
+            "goalRetained": true,
+            "version": 2,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第1版，以字段 F1 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "release",
+          "observed": {
+            "objective": "整理发版清单，给出回退步骤",
+            "goalRetained": true,
+            "version": 9,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第8版，以字段 F8 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "research",
+          "observed": {
+            "objective": "整理调研结论，保留可追溯来源",
+            "goalRetained": true,
+            "version": 25,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第24版，以字段 F24 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "ledger",
+          "observed": {
+            "round": 2,
+            "text": "交接 2，下一步核对 ledger.csv",
+            "visible": 2,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "release",
+          "observed": {
+            "round": 8,
+            "text": "交接 8，下一步核对 release.md",
+            "visible": 8,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "research",
+          "observed": {
+            "round": 24,
+            "text": "交接 24，下一步核对 sources.txt",
+            "visible": 24,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "ledger",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "release",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "research",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        }
+      ]
+    },
+    "candidate": {
+      "commit": "7446651a9a9555e82cd1f380499eafbd4d226d15",
+      "sourceSha256": "7d1bca853f6dac24c63bcf86ad341ea3e52ac9308bde4cfd329aa50f9e2a6bc9",
+      "rows": [
+        {
+          "name": "scope",
+          "domain": "ledger",
+          "observed": {
+            "ids": [
+              "live-0",
+              "done-0",
+              "done-1"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 0,
+            "message": "运行中 1 · 已合并 2\nlive-0（等待外部回执）复核 live-0"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "release",
+          "observed": {
+            "ids": [
+              "live-0",
+              "live-1",
+              "live-2",
+              "done-0",
+              "done-1",
+              "done-2",
+              "done-3",
+              "done-4",
+              "done-5",
+              "done-6",
+              "done-7",
+              "done-8",
+              "done-9",
+              "done-10",
+              "done-11",
+              "done-12",
+              "done-13",
+              "done-14",
+              "done-15",
+              "done-16",
+              "done-17",
+              "done-18",
+              "done-19",
+              "done-20"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 3,
+            "message": "运行中 2 · 排队中 1 · 已合并 24\nlive-0（等待外部回执）复核 live-0\nlive-1（排队中）复核 live-1\nlive-2（运行中）复核 live-2\n任务较多，明细优先列出运行和排队中的任务，最多 24 项。"
+          }
+        },
+        {
+          "name": "scope",
+          "domain": "research",
+          "observed": {
+            "ids": [
+              "live-0",
+              "live-1",
+              "live-2",
+              "live-3",
+              "live-4",
+              "live-5",
+              "done-0",
+              "done-1",
+              "done-2",
+              "done-3",
+              "done-4",
+              "done-5",
+              "done-6",
+              "done-7",
+              "done-8",
+              "done-9",
+              "done-10",
+              "done-11",
+              "done-12",
+              "done-13",
+              "done-14",
+              "done-15",
+              "done-16",
+              "done-17"
+            ],
+            "waiting": [
+              "live-0"
+            ],
+            "omitted": 46,
+            "message": "运行中 3 · 排队中 3 · 已合并 64\nlive-0（等待外部回执）复核 live-0\nlive-1（排队中）复核 live-1\nlive-2（运行中）复核 live-2\nlive-3（排队中）复核 live-3\nlive-4（运行中）复核 live-4\nlive-5（排队中）复核 live-5\n任务较多，明细优先列出运行和排队中的任务，最多 24 项。"
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "ledger",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "release",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "dispatch",
+          "domain": "research",
+          "observed": {
+            "initial": 1,
+            "polls": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "wakes": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "restart": 0,
+            "paused": false,
+            "rounds": 0
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "ledger",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "release",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "active",
+            "completed": false,
+            "usage": 17,
+            "corrected": true
+          }
+        },
+        {
+          "name": "lateReview",
+          "domain": "research",
+          "observed": {
+            "status": "rejected",
+            "goalStatus": "paused",
+            "completed": false,
+            "usage": 17,
+            "corrected": false
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "ledger",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "query"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "release",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "query"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "intent",
+          "domain": "research",
+          "observed": {
+            "queries": [
+              "query",
+              "query",
+              "query",
+              "query"
+            ],
+            "corrections": [
+              "amend",
+              "amend"
+            ],
+            "control": [
+              "continue",
+              "cancel"
+            ]
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "ledger",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 展示分子、分母\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "release",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 列出回退验证方法\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "evidence",
+          "domain": "research",
+          "observed": {
+            "verified": "verified",
+            "reported": "reported",
+            "next": "check",
+            "answer": "Agent 根据当前目标拟定的验收标准\n1. 核对内容\n2. 仅汇报\n3. 每条结论关联原始资料\n以你的目标和最新补充为准，完成前还要核验实际交付。",
+            "stale": "stale",
+            "staleNext": null,
+            "oldPlan": false,
+            "writes": 0,
+            "granted": false
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "ledger",
+          "observed": {
+            "ready": true,
+            "result": "completed",
+            "completed": true,
+            "retained": []
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "release",
+          "observed": {
+            "ready": false,
+            "result": "rejected",
+            "completed": false,
+            "retained": [
+              "缺少回退验证记录"
+            ]
+          }
+        },
+        {
+          "name": "acceptance",
+          "domain": "research",
+          "observed": {
+            "ready": true,
+            "result": "rejected",
+            "completed": false,
+            "retained": []
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "ledger",
+          "observed": {
+            "objective": "汇总留存率，附复算依据",
+            "goalRetained": true,
+            "version": 2,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第1版，以字段 F1 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "release",
+          "observed": {
+            "objective": "整理发版清单，给出回退步骤",
+            "goalRetained": true,
+            "version": 9,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第8版，以字段 F8 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "revisions",
+          "domain": "research",
+          "observed": {
+            "objective": "整理调研结论，保留可追溯来源",
+            "goalRetained": true,
+            "version": 25,
+            "ordered": true,
+            "oldPlanVisible": false,
+            "latest": "第24版，以字段 F24 替换上一版列名。",
+            "provenance": "initial-model-plan"
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "ledger",
+          "observed": {
+            "round": 2,
+            "text": "交接 2，下一步核对 ledger.csv",
+            "visible": 2,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "release",
+          "observed": {
+            "round": 8,
+            "text": "交接 8，下一步核对 release.md",
+            "visible": 8,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "handoff",
+          "domain": "research",
+          "observed": {
+            "round": 24,
+            "text": "交接 24，下一步核对 sources.txt",
+            "visible": 24,
+            "dataOnly": true,
+            "leaked": false,
+            "completed": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "ledger",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "release",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        },
+        {
+          "name": "replacement",
+          "domain": "research",
+          "observed": {
+            "newId": true,
+            "oldChildren": 0,
+            "oldPlan": false,
+            "oldCompletion": false,
+            "oldEvidence": 0,
+            "oldAssessment": false
+          }
+        }
+      ]
+    }
+  }
+}

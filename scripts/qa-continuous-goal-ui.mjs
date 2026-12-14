@@ -61,7 +61,11 @@ try {
       headers: { authorization: 'Bearer ' + token },
     })
   ).json();
-  const project = bootstrap.projects[0];
+  assert(bootstrap.projects.length);
+  const project = (await local.app.inject({
+    method: 'POST', url: '/local/projects', headers: { authorization: 'Bearer ' + token },
+    payload: { name: '协作验收', engine: 'Web', expertTeamId: 'game-canvas-2d' },
+  })).json();
   const session = (
     await local.app.inject({
       method: 'POST',
@@ -88,6 +92,7 @@ try {
     { token, owner, session: session.id },
   );
   page = await context.newPage();
+  page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => receipt.errors.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'error' || message.type() === 'warning')
@@ -160,6 +165,33 @@ try {
   assert(await page.getByRole('navigation', { name: '主导航' }).isVisible());
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   mark('Page identity, meaningful content and no framework overlay');
+  const pill = page.getByRole('button', { name: '移除Goal模式', exact: true });
+  await editor.fill('/');
+  const option = page.getByRole('option', { name: /Goal/ });
+  await option.waitFor();
+  await page.screenshot({ path: join(gallery, 'slash-menu.png') });
+  await option.click();
+  await pill.waitFor();
+  assert.equal(await editor.inputValue(), '');
+  assert.equal(await page.locator('.goal-options-panel[open]').count(), 0);
+  await page.screenshot({ path: join(gallery, 'slash-goal.png') });
+  await pill.click();
+  await editor.fill('整理缺失率并给出可复算的结果');
+  await page.getByRole('button', { name: '添加技能或资料', exact: true }).click();
+  const menu = page.getByRole('dialog', { name: '添加', exact: true });
+  await page.screenshot({ path: join(gallery, 'add-goal.png') });
+  await menu.getByRole('button', { name: /^目标/ }).click();
+  await pill.waitFor();
+  assert.equal(await editor.inputValue(), '整理缺失率并给出可复算的结果');
+  assert.equal(await page.locator('.goal-options-panel[open]').count(), 0);
+  assert.equal(await page.getByRole('textbox').count(), 1);
+  await page.getByRole('button', { name: '发送消息', exact: true }).click();
+  await pill.waitFor({ state: 'detached' });
+  assert.equal(receipt.runs.length, 1);
+  assert.equal(receipt.runs[0].workMode, 'goal');
+  assert.equal(receipt.runs[0].prompt, '整理缺失率并给出可复算的结果');
+  assert(!('goalPreferences' in receipt.runs[0]));
+  mark('Slash and add menu enter Goal with just the existing composer and preserve a draft');
   await editor.fill('/goal 复刻视频游戏并持续实现');
   await page.getByRole('button', { name: '移除Goal模式', exact: true }).waitFor();
   const settings = page.locator('.goal-options-panel');
@@ -179,16 +211,18 @@ try {
   await page.waitForFunction(
     () => document.querySelector('textarea[aria-label="发送消息"]')?.value === '',
   );
-  assert.equal(receipt.runs.length, 1);
-  assert.deepEqual(receipt.runs[0].goalOptions, { evidencePolicy: 'playtest', visualMinScore: 82 });
-  assert.equal(receipt.runs[0].workMode, 'goal');
-  assert.equal(receipt.runs[0].prompt, '复刻视频游戏并持续实现');
+  assert.equal(receipt.runs.length, 2);
+  assert.deepEqual(receipt.runs[1].goalOptions, { evidencePolicy: 'playtest', visualMinScore: 82 });
+  assert(!('goalPreferences' in receipt.runs[1]));
+  assert.equal(receipt.runs[1].workMode, 'goal');
+  assert.equal(receipt.runs[1].prompt, '复刻视频游戏并持续实现');
   mark(
     'Real Workbench send payload contains only user acceptance settings; slash command/body stays intact',
   );
   await page.getByRole('button', { name: '查看协作任务', exact: true }).click();
   const collaboration = page.getByLabel('Sub-Agent 协作', { exact: true });
-  await collaboration.locator(':scope > summary').click();
+  await collaboration.waitFor();
+  if (await collaboration.getAttribute('open') === null) await collaboration.locator(':scope > summary').click();
   await collaboration.getByText('框架验收任务', { exact: true }).waitFor();
   assert.match(await collaboration.innerText(), /9 轮.*每 4 轮检查/);
   assert(!/9\s*\/\s*4|每个任务 3–4 轮/.test(await collaboration.innerText()));
