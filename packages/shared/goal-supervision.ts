@@ -28,6 +28,12 @@ export interface GoalSupervisionConfig {
   maxTotalTokens?: number;
 }
 export interface GoalReviewResult {
+  /** Model assessment for subsequent turns. Historical reviews may have only a summary. */
+  completionAssessment?: {
+    status: 'not_ready' | 'candidate' | 'unknown';
+    explanation: string;
+    missingEvidence: string[];
+  };
   action: GoalReviewAction;
   summary: string;
   alternatives?: string[];

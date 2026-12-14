@@ -56,6 +56,8 @@ const sealed = (value: { sha256: string }) => {
 export function nativeGoalReviewProjection(native: NativeReviewResult): ExecutionReviewResult {
   return {
     action: native.action,
+    // Historical needs_user projections are part of an immutable adoption record.
+    ...(native.action !== 'needs_user' ? { completionAssessment: native.completionAssessment } : {}),
     summary: native.summary + (native.question ? '\n' + native.question : ''),
     alternatives: native.newAttempts.map(
       (a) => a.hypothesis + '；尝试：' + a.steps.join(' → ') + '；判断：' + a.successSignal,

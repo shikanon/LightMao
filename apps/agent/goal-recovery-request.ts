@@ -1,3 +1,4 @@
+import { goalAlignmentPolicy } from './goal-alignment.ts';
 import { createHash } from 'node:crypto';
 import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -161,6 +162,8 @@ export function goalFailureReplanContext(input: {
     contractHash: g.contractHash,
     contractVersion: g.contractVersion,
     userConstraints: g.userConstraints || [],
+    alignmentPolicy: goalAlignmentPolicy,
+    acceptanceAnchorProvenance: g.acceptanceAnchorProvenance,
     acceptanceAnchors: g.acceptanceAnchors || [],
     evidencePolicy: g.evidencePolicy,
     visualMinScore: g.visualMinScore,

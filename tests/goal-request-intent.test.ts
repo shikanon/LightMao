@@ -29,3 +29,15 @@ test('an authenticated explicit intent controls an otherwise ordinary progress p
     });
   }
 });
+
+test('query-only phrasing can vary but does not absorb a correction or a declaration', () => {
+  for (const prompt of [
+    '做到哪一步了？', '请问一下，目前还有哪些任务没完成？', '现在卡在哪儿了？',
+    '这个目标的验收标准有哪些？', '任务完成了吗？', '哪个环节还卡着？',
+    'What’s the current status?', '已经完成多少了？',
+  ]) assert.equal(goalRequestIntent(prompt).action, 'query', prompt);
+  for (const prompt of [
+    '做到哪一步了？先保留现有接口。', '还有哪些没做？优先提交表格。', '任务完成了。',
+    '验收标准有哪些？只按最新样本验收。',
+  ]) assert.equal(goalRequestIntent(prompt).action, 'amend', prompt);
+});
