@@ -10,19 +10,22 @@ import { createApi } from '../../../dist/api/server.js';
 import { createLocalAgent } from '../../../dist/agent/server.js';
 import * as cases from './cases.mjs';
 
-const [flag, job, seed, mode = 'risk'] = process.argv.slice(2);
+const [flag, job, seed, mode = 'auto', requestedModel] = process.argv.slice(2);
 assert.equal(flag, '--live', 'Real provider usage requires --live');
-assert(['retry', 'rollback', 'ledger', 'release'].includes(job));
+assert(['retry', 'rollback', 'ledger', 'release', 'routing'].includes(job));
 assert(['1', '2', '3'].includes(seed));
-assert(['off', 'risk', 'alternative'].includes(mode));
-process.env.LIGHTMAO_FAILURE_HINTS = mode;
+assert(['off', 'risk', 'alternative', 'auto', 'quiet-missing'].includes(mode));
+if (mode === 'auto') delete process.env.LIGHTMAO_FAILURE_HINTS;
+else process.env.LIGHTMAO_FAILURE_HINTS = mode;
+delete process.env.LIGHTMAO_FAILURE_HINTS_BY_MODEL;
 process.env.LIGHTMAO_MEMORY_POLICY = '{}';
 const version = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 const tag = job + seed + '-' + mode;
 const dir = await newVerificationRun('memory-' + tag);
 console.log(dir);
 const config = parseEnv(fs.readFileSync('.env', 'utf8'));
-const model = config.ARK_MODEL_ID;
+const model = requestedModel ?? config.ARK_MODEL_ID;
+assert(typeof model === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(model));
 assert(
   config.ARK_API_KEY &&
     model &&

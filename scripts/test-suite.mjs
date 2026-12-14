@@ -29,6 +29,7 @@ const unitTests = new Set([
   'tests/tool-working-set.test.ts',
   'tests/memory-execution.test.ts',
   'tests/project-memory-intent.test.ts',
+  'tests/project-memory-main-native.test.ts',
   'tests/memory-history-hints.test.ts',
   'tests/project-memory-intake.test.ts',
   'tests/project-memory-search.test.ts',

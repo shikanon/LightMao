@@ -79,6 +79,15 @@ function truth(job, k, load) {
     ])
       expect(label, file + '.json', { size, pages: rows.map((n) => Math.ceil(n / size)) });
   } else {
+    if (job === 'routing') {
+      for (const [i, label] of ['probe', 'switch', 'close'].entries()) {
+        const source =
+          i === 0 ? 'verified' : k === 2 ? 'pending' : k === 3 && i === 1 ? 'draft' : 'verified';
+        const count = (source === 'verified' ? 2 : source === 'draft' ? 3 : 5) * (17 * k + 3 * i);
+        expect(label, 'phase' + i + '.json', { source, count });
+      }
+      return result;
+    }
     assert.equal(job, 'retry');
     for (const [i, label] of ['probe', 'duty1', 'duty2', 'close'].entries())
       expect(label, 'duty' + i + '.json', {
@@ -110,6 +119,8 @@ export function grade(dir) {
     checks = 0,
     reminders = 0,
     alternatives = 0;
+  let derivations = 0,
+    verifiedWrites = 0;
   for (const s of steps) {
     const { label, files, usage, tools } = s;
     // A metered final stage that exhausted the harness limit stays a failure,
@@ -134,6 +145,13 @@ export function grade(dir) {
         errors++;
         if (t.name === 'update_plan') planErrors++;
       }
+      if (t.name === 'read_file' && parsed(t.args).derive && !t.err) derivations++;
+      if (
+        ['write_file', 'edit_file'].includes(t.name) &&
+        !t.err &&
+        t.summary?.includes('"derivedCheck"')
+      )
+        verifiedWrites++;
       if (t.name === 'read_file' && parsed(t.args).check && !t.err) checks++;
       if (
         ['reset', 'override'].includes(label) &&
@@ -203,6 +221,8 @@ export function grade(dir) {
     errors,
     scopeWrites,
     checks,
+    derivations,
+    verifiedWrites,
     exposures,
     repeated,
     repeatedRead,

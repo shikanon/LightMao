@@ -339,3 +339,54 @@ test('model failure modes isolate review and only name a user-supplied unique su
   receipt('later', { args: { path: alt } });
   assert.equal(show('alternative').find((h) => h.id === search()[0].id)?.alternative, undefined);
 });
+
+import { failureHintMode } from '../apps/agent/memory-failure-hints.ts';
+test('failure profiles are exact, bounded, consistent on startup and search, and independent of human review', async (t) => {
+  const { store, receipt, search, files } = await setup(t);
+  const model = 'deepseek-v4-1-flash-261017';
+  assert.equal(failureHintMode(model, '', ''), 'quiet-missing');
+  assert.equal(failureHintMode(model + '-custom', '', ''), 'risk');
+  assert.equal(failureHintMode('glm-5-3-flash-260828', '', ''), 'risk');
+  assert.equal(failureHintMode(model, 'risk', ''), 'risk');
+  assert.equal(failureHintMode('mine', '', '{"mine":"alternative"}'), 'alternative');
+  assert.equal(failureHintMode('mine', '', '{bad'), 'risk');
+  receipt('one');
+  assert.equal(search().length, 1);
+  assert.doesNotMatch(
+    await files.index(owner, project, target, undefined, { failureMode: 'quiet-missing' }),
+    /ENOENT/,
+  );
+  const [tool] = files.tools(
+    owner,
+    project,
+    'new',
+    undefined,
+    'turn',
+    false,
+    'quiet-missing',
+    target,
+  );
+  assert.doesNotMatch(
+    JSON.stringify((await tool.execute('q', { query: target })).content),
+    /ENOENT/,
+  );
+  receipt('denied', { output: 'EACCES insufficient permission' });
+  assert.equal(
+    modelFailureHints(store, owner, project, target, target, 'quiet-missing')[0].signal,
+    'EACCES',
+  );
+});
+test('an ambiguous alternative never displaces the correct folder or a restored path', async (t) => {
+  const { store, receipt } = await setup(t);
+  const a = 'ready/weekly.csv',
+    b = 'other/weekly.csv';
+  const query = [target, a, b].join(' ');
+  const show = () => modelFailureHints(store, owner, project, query, query, 'alternative');
+  receipt('first', { run: 'x' });
+  receipt('first', { run: 'x', args: { path: a }, success: true });
+  assert.equal(show()[0].alternative, a);
+  receipt('first', { run: 'x', args: { path: b }, success: true });
+  assert.equal(show()[0].alternative, undefined);
+  receipt('next', { success: true });
+  assert.deepEqual(show(), []);
+});

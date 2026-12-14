@@ -224,3 +224,135 @@ test('standalone file plan dependencies require current scope and a fresh matchi
   dep.completion.goalId = 'goal';
   assert.equal((await calibratePlanDependencies(opts)).allowed, false);
 });
+
+import { readFile } from 'node:fs/promises';
+import { DerivedDelivery, needsDerivation } from '../apps/agent/derived-delivery.ts';
+import { simpleDeclaration, ProposalGuard } from '../apps/agent/memory-turn.ts';
+
+test('confirmed simple declarations preserve mixed tasks and rejected locators can be corrected', () => {
+  for (const p of ['请记住：结算批次 = BD82', 'Remember: group = red', '项目记忆：颜色 = 绿色'])
+    assert(simpleDeclaration(p));
+  for (const p of [
+    '请记住：渠道 = AB，并生成公告',
+    '请记住：渠道 = AB然后输出结果',
+    '记住这个',
+    'Remember: color = red and edit file',
+    '请记住：模式 = a\n不要保存',
+  ])
+    assert(!simpleDeclaration(p));
+  const guard = new ProposalGuard('msg-1');
+  const source = { kind: 'message', ref: 'missing', quote: 'test quote' };
+  assert.equal(guard.failure({ source }, '权限错误'), undefined);
+  assert.match(guard.failure({ source }, '原始证据在当前会话中不可用')!, /msg-1/);
+  assert.match(guard.reason({ source, claim: 'different' })!, /不要重复/);
+  assert.equal(guard.reason({ source: { ...source, ref: 'msg-1' } }), undefined);
+  assert.equal(guard.reason({ trial: {}, source }), undefined);
+  assert.equal(new ProposalGuard().reason({ source }), undefined);
+});
+
+const request =
+  '交付 report.json，按当前容量计算 0、3、7、18 各占多少箱。顶层 units 为每箱可用件数，boxes 为按输入顺序的数量数组。';
+const spec = {
+  left: 'limit',
+  op: 'subtract',
+  right: 'reserved',
+  target: 'report.json',
+  field: 'units',
+  counts: [0, 3, 7, 18],
+  listField: 'boxes',
+};
+const source = '{"limit":8,"reserved":2}';
+const answer = '{"units":6,"boxes":[0,1,2,3]}';
+
+test('derived delivery enforces current source, shape, order and verified readback, including actual worker edits', async (t) => {
+  const dir = await mkdtemp(join(memoryTempDir(), 'derived-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await useProjectFiles(t, dir);
+  const root = join(dir, 'project');
+  await mkdir(root);
+  const src = join(root, 'policy.json');
+  await writeFile(src, source);
+  assert(needsDerivation(request));
+  const d = new DerivedDelivery(request);
+  d.changed(['policy.json']);
+  const executor = new IsolatedExecutor(dir);
+  const tools = createProjectTools(
+    root,
+    ['read_file', 'write_file', 'edit_file'],
+    executor,
+    undefined,
+    false,
+    d,
+  );
+  const call = (name: string, args: object) =>
+    tools.find((t) => t.name === name)!.execute('id', args);
+  const write = (content: string) => call('write_file', { path: './report.json', content });
+  const read = (derive = spec) => call('read_file', { path: 'policy.json', derive });
+  assert.equal((await write(answer)).details.failed, true);
+  assert.equal((await read({ ...spec, counts: [0, 3, 8, 18] })).details.failed, true);
+  assert.match(JSON.stringify((await read()).content), /expected/);
+  for (const data of [
+    '{"units":6}',
+    '{"units":6,"boxes":[0,1,2,3,0]}',
+    '{"units":"6","boxes":[0,1,2,3]}',
+    '{"units":6,"boxes":[0,2,1,3]}',
+    '{"units":7,"units":6,"boxes":[0,1,2,3]}',
+  ])
+    assert.equal((await write(data)).details.failed, true);
+  await assert.rejects(readFile(join(root, 'report.json')), /ENOENT/);
+  const result = await write(answer);
+  assert.match(JSON.stringify(result.content), /derivedCheck/);
+  assert.equal(await readFile(join(root, 'report.json'), 'utf8'), answer);
+  const edit = (newText: string) =>
+    call('edit_file', { path: 'report.json', oldText: '[0,1,2,3]', newText });
+  assert.equal((await edit('[0,1,2]')).details.failed, true);
+  assert.match(JSON.stringify((await edit('[0, 1, 2, 3]')).content), /verifiedFields/);
+  await writeFile(src, '{"limit":10,"reserved":2}');
+  assert.equal((await write(answer)).details.failed, true);
+  assert.match(JSON.stringify((await read()).content), /expected/);
+  assert.equal((await write(answer)).details.failed, true);
+  assert.equal((await write('{"units":8,"boxes":[0,1,1,3]}')).details.failed, undefined);
+});
+
+test('typed arithmetic rejects ambiguous fields, scope escape, overflow and drift even after preflight', async () => {
+  const d = new DerivedDelivery('derive result.json');
+  for (const [op, want] of [
+    ['multiply', 16],
+    ['add', 10],
+    ['subtract', 6],
+    ['ceilDivide', 4],
+  ]) {
+    const r = d.bind('in.json', source, {
+      left: 'limit',
+      right: 'reserved',
+      op,
+      target: 'result.json',
+      field: 'output',
+    });
+    assert.equal(r.expected.output, want);
+  }
+  assert.throws(() => d.bind('in.json', source, { ...spec, target: '../other.json' }));
+  assert.throws(() => d.bind('in.json', source, { ...spec, target: './in.json' }));
+  for (const t of [
+    '{"limit":1,"limit":2,"reserved":0}',
+    '{"limit":2,"reserved":2}',
+    '{"limit":9007199254740992,"reserved":1}',
+    '{"limit":3.2,"reserved":1}',
+  ])
+    assert.throws(() => d.bind('in.json', t, spec));
+  d.bind('in.json', source, spec);
+  let current = source;
+  const op = await d.prepare({ path: 'report.json', content: answer }, false, async (path) =>
+    path === 'in.json' ? current : answer,
+  );
+  current = source + ' ';
+  await assert.rejects(op!.verify(), /变化/);
+  assert.equal(
+    await new DerivedDelivery('text').prepare(
+      { path: 'report.json', content: 'bad' },
+      false,
+      async () => source,
+    ),
+    undefined,
+  );
+});
