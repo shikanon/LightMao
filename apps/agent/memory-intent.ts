@@ -135,6 +135,10 @@ export function parseLocalIntent(text: string) {
   return { title: pair[1].trim(), text: pair[2].trim(), scope } as const;
 }
 
+export function resetsIntent(value?: string) {
+  return !!value && /^(?:恢复默认|使用默认|reset)$/iu.test(value);
+}
+
 /** Standalone assignments change conversation state, never the shared workspace.
  * Do not suppress ordinary requests that include a task alongside a preference. */
 export function sessionSettingOnly(prompt: string) {
@@ -204,10 +208,10 @@ export function activeIntents(store: Store, owner: string, project: string, ctx?
     if (!session.has(key)) session.set(key, item);
   }
   for (const item of [...session.values()].reverse()) {
-    if (item && !/^(?:恢复默认|使用默认|reset)$/iu.test(item.text)) put(item);
+    if (item && !resetsIntent(item.text)) put(item);
   }
   if (turn) {
-    if (/^(?:恢复默认|使用默认|reset)$/iu.test(turn.text)) {
+    if (resetsIntent(turn.text)) {
       const key = memoryRuleKey(turn.title);
       active.delete(key);
       const prior = readProjectIntents(store, owner, project).entries.find(

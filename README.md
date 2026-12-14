@@ -155,6 +155,8 @@ pnpm package:backend
 
 通用任务可运行 `pnpm eval:memory-tasks`。它在独立工程中生成发布说明、汇总报表、处理公开目录，并核对分支例外和 Git 回滚后的实际文件。可按[评测说明](evals/agent/README.md)分发独立盲测题包。
 
+真实模型的记忆评测见[主报告](docs/memory/2026-12-14-memory-model.md)、[三模型补充报告](docs/memory/2026-12-14-memory-multimodel.md)和[优化后的复测](docs/memory/2026-12-14-memory-followup.md)。报告按任务分开记录完成率、同一路径重复读取失败和 token 用量。
+
 Agent 长任务建议中的进度追问、重复恢复和排队租约缺陷已修复。源码及实际打包宿主的 18 份隔离捕获与适用范围见 [F01–F03 证据记录](docs/goal-request-recovery-20261115.md)；这些检查不代表整款游戏的视听还原已通过。
 
 多参考源的后续修复现在按真实评估子集派工，并保留其余来源的待评估导航；显式角色归属适用于嵌套 index/boot 模块；长摘要后部来源可以经原生工具回读。[F04–F06 证据记录](docs/reference-scope-ownership-20261115.md)保留三个原反例和源码/打包28份实际边界捕获，未将局部修复视为整款游戏验收。

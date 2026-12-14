@@ -11,7 +11,8 @@ const schema = z
 
 export type StartupStrategy = import('./memory-intent.ts').IntentContext & {
   guided?: boolean;
-  onDependencyDrift?: () => void;
+  failureMode?: import('./memory-failure-hints.ts').FailureHintMode;
+  onDependencyDrift?: (paths: string[]) => void;
   compare?: { intent: string; record: (a: Reference[], b: Reference[]) => void };
 };
 type Reference = { id: string; revision: number };

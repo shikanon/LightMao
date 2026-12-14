@@ -286,6 +286,14 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
   assert.equal((await query({ id: n.id })).memories.use, 'reference');
 });
 
+test('mixed assignments exclude the execution request from the evidence and the saved value', () => {
+  const text = '  请记住：输出通道 = EAST，并生成公告';
+  const rule = parseProjectMemoryCorrection(text)!;
+  assert.equal(rule.current, 'EAST');
+  assert.equal(text.slice(rule.start, rule.end), '请记住：输出通道 = EAST');
+  assert.equal(parseProjectMemoryCorrection(text + '，取消记忆'), undefined);
+});
+
 test('current checks revalidate Markdown dependencies without hiding source files or draft work', async (t) => {
   const { root, files } = await fixture(t);
   const path = 'memory/decisions/export.md';
@@ -321,7 +329,9 @@ test('identical previews in one turn are compacted only after rechecking the cur
   const read = async (raw: object) =>
     JSON.parse(((await tool.execute('call', raw)).content[0] as { text: string }).text);
   assert.equal((await read({ query: '打包' })).memories.length, 1);
+  await read({ query: '无关问题' });
   assert.equal((await read({ query: '打包' })).unchanged, true);
+  assert.equal((await read({ query: '打包' })).memories.length, 1);
   await note('打包完成', '打包完成后再次核对总数。');
   assert.equal((await read({ query: '打包' })).memories.length, 2);
   for (let i = 0; i < 2; i++) assert.equal((await read({ id: n.id })).memories.id, n.id);

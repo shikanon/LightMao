@@ -29,6 +29,13 @@ export function parseProjectMemoryCorrection(text: string): ProjectMemoryCorrect
   // A labelled background note may accompany a correction for review. A
   // second directive, quote or qualification is not unambiguous evidence.
   if (tail && (!change || !background.test(tail) || ambiguousBackground.test(tail))) return;
+  // Never persist an execution request as part of an assigned value.
+  // A clearly separated task can follow a complete, explicit assignment.
+  const mixed = trimmed.match(/^((?:请记住|项目记忆|Remember)\s*[:：]\s*[^，,。；;=：:]{1,60}\s*[=：:]\s*[\p{L}\p{N}_./+@-]{1,100})[，,；;。]\s*(?:并且?|再|然后|同时|请|and\s+|then\s+)?(?:请)?(?:写入|生成|修改|创建|更新|保存到|导出|读取|检查|write\b|generate\b|edit\b)/iu);
+  if (mixed) {
+    if (/撤销|勿记|不要记|别记|取消|作废|无效|do not remember|forget/iu.test(trimmed)) return;
+    return parseProjectMemoryCorrection(text.slice(0, start + mixed[1].length));
+  }
   const remember = trimmed.match(/^(?:请记住|项目记忆|Remember)\s*[:：]\s*(.+)$/iu)?.[1];
   const transition =
     change?.match(/^(.{1,100}?)\s*从\s*(.+?)\s*(?:改为|改成|更正为)\s*(.+)$/u) ??

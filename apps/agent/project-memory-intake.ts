@@ -202,7 +202,7 @@ export class ProjectMemoryIntake {
     });
   }
 
-  async declarationNotice(owner: string, projectId: string, eventId?: string) {
+  async declarationNotice(owner: string, projectId: string, eventId?: string, onApplied?: (ref: string) => void) {
     if (!eventId) return '';
     const event = this.store.get<IntakeEvent>(INTAKE_KIND, eventId, owner);
     if (event?.projectId !== projectId || !['user-correction', 'user-observation'].includes(event.trigger)) return '';
@@ -211,7 +211,15 @@ export class ProjectMemoryIntake {
     const note = await files.entry(owner, projectId, event.noteId);
     if (activeIntents(this.store, owner, projectId).has(memoryRuleKey(note.title)))
       return '\n同名项目约定由用户独立设置，仍然有效。请提示用户在项目约定中修改，不能声称本轮声明已覆盖该设置。';
-    if (note.status === 'approved') return '\n本轮用户声明已生效。记忆 ID ' + note.id;
+    if (note.status === 'approved') {
+      if (event.trigger === 'user-correction' && event.source.kind === 'message' &&
+          note.approvalOrigin === 'user-declaration' && note.source?.ref === event.source.ref) {
+        onApplied?.(event.source.ref);
+        return '\n本轮用户声明已生效。记忆 ID ' + note.id + '，消息 ref=' + event.source.ref +
+          '。宿主已保存，无需再提交提议或写入工作稿。';
+      }
+      return '\n本轮用户声明已生效。记忆 ID ' + note.id;
+    }
     if (note.status !== 'candidate') return '';
     const choices = (note.replacementOptions ?? []).filter(n => n.suggested).slice(0, 5)
       .map(n => ({ id: n.id, title: n.title, locked: n.locked }));

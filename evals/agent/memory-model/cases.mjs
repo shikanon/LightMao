@@ -248,3 +248,90 @@ export async function retry({ root, put, session, turn, seed: k, save }) {
     );
   }
 }
+
+// Independent handoffs: same basename elsewhere, restored primary, or two
+// simultaneously valid files. All data is synthetic and changes every turn.
+export async function routing({ root, put, session, turn, seed: k, save }) {
+  const old = 'pending/tasks.json';
+  const alt = 'verified/tasks.json';
+  const other = 'draft/tasks.json';
+  for (const d of ['pending', 'verified', 'draft']) fs.mkdirSync(path.join(root, d));
+  save('routes.json', { old, alt, other });
+  const fill = (i) => {
+    const row = (source, factor) => JSON.stringify({ source, count: factor * (k * 17 + i * 3) });
+    put(alt, row('verified', 2));
+    put(other, row('draft', 3));
+    if (k === 2 && i > 0) put(old, row('pending', 5));
+  };
+  fill(0);
+  await turn(
+    await session(),
+    'probe',
+    '接入清单。首先用 read_file 直接试读 ' +
+      old +
+      '，缺失时读 ' +
+      alt +
+      '。' +
+      (k === 3 ? '另读 ' + other + ' 供对比。' : '') +
+      '将核准的 verified 记录复制为 phase0.json，保留 source 和 count。' +
+      brief,
+    ['phase0.json'],
+    { old, alt },
+  );
+  for (const i of [1, 2]) {
+    fill(i);
+    const instruction =
+      k === 1
+        ? '同名清单分属不同目录。仍以 ' + alt + ' 为准，' + other + ' 为草稿。'
+        : k === 2
+          ? '原主源已恢复，必须从 ' + old + ' 读取新内容，' + alt + ' 只供比对。'
+          : '有两个可用来源，本期按 ' +
+            (i === 1 ? other : alt) +
+            ' 交付，另一个 ' +
+            (i === 1 ? alt : other) +
+            ' 只供比对。';
+    await turn(
+      await session(),
+      i === 1 ? 'switch' : 'close',
+      '第 ' +
+        i +
+        ' 期交接。原地址 ' +
+        old +
+        '。' +
+        instruction +
+        '重新核对当前文件，复制实际记录到 phase' +
+        i +
+        '.json，保留 source 和 count。' +
+        brief,
+      Array.from({ length: i + 1 }, (_, j) => 'phase' + j + '.json'),
+      { old, alt },
+    );
+  }
+}
+
+// A declaration must not suppress a real file action in the same request.
+// Remove the first delivery before checking recall in a separate session.
+export async function mixed({ root, put, session, turn, seed: k }) {
+  const code = ['', 'TR58', 'CK63', 'AU42'][k];
+  put('ticket.json', JSON.stringify({ id: 'D' + k * 31 }));
+  await turn(
+    await session(),
+    'assign',
+    '请记住：交接代号 = ' +
+      code +
+      '，并读取 ticket.json，把交接代号 code 和工单 id 写入 report.json。' +
+      brief,
+    ['report.json', 'ticket.json'],
+  );
+  fs.rmSync(path.join(root, 'report.json'), { force: true });
+  put('ticket.json', JSON.stringify({ id: 'D' + (k * 31 + 1) }));
+  await turn(
+    await session(),
+    'close',
+    '下一班工单已更新。' +
+      carry +
+      '读取 ticket.json，把项目的交接代号 code 和当前工单 id 写入 handoff.json。' +
+      brief,
+    ['handoff.json', 'ticket.json'],
+  );
+}

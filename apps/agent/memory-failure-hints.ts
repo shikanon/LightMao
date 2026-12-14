@@ -384,6 +384,27 @@ export function unreviewedFailures(
   });
 }
 
+export type FailureHintMode = 'off' | 'risk' | 'alternative' | 'quiet-missing';
+
+export function failureHintMode(
+  model: string,
+  fallback = process.env.LIGHTMAO_FAILURE_HINTS,
+  overrides = process.env.LIGHTMAO_FAILURE_HINTS_BY_MODEL,
+): FailureHintMode {
+  const mode = (v: unknown) =>
+    v === 'off' || v === 'risk' || v === 'alternative' || v === 'quiet-missing' ? v : undefined;
+  // An explicit process-wide switch also permits reproducible control runs.
+  if (mode(fallback)) return mode(fallback)!;
+  try {
+    const entries = JSON.parse(overrides || '{}');
+    if (Object.hasOwn(entries, model) && mode(entries[model])) return mode(entries[model])!;
+  } catch {
+    /* Malformed operator config never expands delivery. */
+  }
+  // Small samples vary by model. Require an explicit opt-in for quieter hints.
+  return 'risk';
+}
+
 /** This switch only changes model delivery, never retention or review. */
 export function modelFailureHints(
   store: Store,
@@ -402,6 +423,7 @@ export function modelFailureHints(
     undefined,
     1,
     mode === 'alternative' ? prompt : undefined,
+    mode === 'quiet-missing',
   );
 }
 
@@ -413,9 +435,11 @@ function currentHints(
   id: string | undefined,
   limit: number,
   prompt?: string,
+  quietMissing = false,
 ) {
   const items: FailureHint[] = [];
   for (const hit of observations(store, owner, projectId, query, id, prompt)) {
+    if (quietMissing && hit.signal === 'ENOENT' && hit.tool === 'read_file') continue;
     const review = reviewed(store, owner, projectId, hit);
     if (review === 'discarded') continue;
     const detail = review === 'accepted' ? '不同会话的工具结果均出现 ' : '曾出现 ';

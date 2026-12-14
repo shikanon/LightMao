@@ -1,6 +1,6 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { Session } from '../../packages/shared/types.ts';
-import { parseLocalIntent } from './memory-intent.ts';
+import { parseLocalIntent, resetsIntent } from './memory-intent.ts';
 
 /** Label historical instructions on the model wire only. Keep the user's
  * original text, message ids, checkpoint and transcript intact. */
@@ -34,7 +34,9 @@ export function projectLocalIntentHistory(
       ? '父会话的局部约定，不继承到此分支'
       : intent.scope === 'turn'
         ? '仅适用于原轮次，已失效'
-        : '较早的会话约定，以本轮有效约定为准，未列出时按名称查询 project_memory';
+        : resetsIntent(intent.text)
+          ? '此操作已撤销会话覆盖。恢复默认是操作，不能填入业务字段。取本轮生效值，缺失时按名称查 project_memory'
+          : '较早的会话约定，以本轮有效约定为准，未列出时按名称查询 project_memory';
     const marked = '【历史记录 · ' + label + '】\n' + text;
     return { ...m, content: first?.type === 'text' ? [{ ...first, text: marked }] : marked };
   });

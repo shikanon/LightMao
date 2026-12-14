@@ -4,6 +4,7 @@ import { lstat, realpath, readdir, open, mkdir, rename, unlink, link, type FileH
 import { relative, resolve, join, dirname, extname, sep, isAbsolute } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Type } from 'typebox';
+import { DerivedDelivery } from './derived-delivery.ts';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { IsolatedExecutor } from './isolation.ts';
 import { assertExecutableArguments } from './tool-context.ts';
@@ -446,6 +447,7 @@ export function createProjectTools(
   executor: IsolatedExecutor,
   authorizeModuleInspection?: (signal?: AbortSignal) => Promise<void>,
   tableChecks = false,
+  delivery?: DerivedDelivery,
 ): AgentTool[] {
   const execute = async (
     operation: string,
@@ -453,13 +455,25 @@ export function createProjectTools(
     signal?: AbortSignal,
   ) => {
     try {
+      const read = (path: string) => executor.file<string>(root, false, 'read_file', {path}, signal);
+      const binding = delivery && allowed.includes('read_file') && (operation === 'write_file' || operation === 'edit_file')
+        ? await delivery.prepare(args, operation === 'edit_file', read) : undefined;
       const value = await executor.file(
         root,
         ['write_file', 'edit_file', 'delete_file'].includes(operation),
         operation,
-        args,
+        binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : args,
         signal,
       );
+      if (binding) {
+        try {
+          return result({ ...(value as object), derivedCheck: await binding.verify() });
+        } catch (error) {
+          return { ...result({writeApplied:true, verified:false, error: (error as Error).message,
+            action:'写入已发生，请回读原件和交付物，不要盲目重试。'}),
+            details:{failed:true,writeApplied:true,outcome:'unknown'} };
+        }
+      }
       if (operation === 'search_project') {
         const output = (data: ProjectSearchResult) => {
           const first = data.matches[0];
@@ -492,6 +506,12 @@ export function createProjectTools(
       }
       if (operation === 'read_file_page' || operation === 'read_file_json') {
         const { text, ...metadata } = value as { text: string; [key: string]: unknown };
+        if (args.derive !== undefined) {
+          if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
+            metadata.nextOffset !== null || metadata.totalChars !== text.length)
+            throw Error('派生计算需要完整的单页 JSON 配置，请勿分页或选择局部内容');
+          metadata.derived = delivery.bind(String(args.path),text,args.derive);
+        }
         return {
           content: [
             {
@@ -648,6 +668,8 @@ export function createProjectTools(
       label: '读取项目文件',
       description:
         'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
+        (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
+          delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
         (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
@@ -656,6 +678,12 @@ export function createProjectTools(
         line: Type.Optional(Type.Integer({ minimum: 1 })),
         jsonPointer: Type.Optional(Type.String({ maxLength: 400 })),
         valueOffset: Type.Optional(Type.Integer({ minimum: 0 })),
+        ...(delivery && { derive: Type.Optional(Type.Object({
+          left: Type.String(), op: Type.String({ enum:['subtract','add','multiply','ceilDivide'] }),
+          right: Type.String(), ...(delivery.ordered ? {} : { target:Type.String(), field:Type.String(),
+          counts: Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:1,maxItems:64})),
+          listField: Type.Optional(Type.String()) }),
+        },{additionalProperties:false})) }),
         ...(tableChecks && { check: Type.Optional(Type.Object({
           equals: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
           product: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 4 })),
@@ -668,6 +696,8 @@ export function createProjectTools(
       }),
       execute: async (_, p, signal) => {
         const args = p as Record<string, unknown>;
+        if (args.derive !== undefined && (!delivery || args.check !== undefined || args.jsonPointer !== undefined))
+          return {...result({error:'derive 必须单独用于完整配置读取'}),details:{failed:true,outcome:'failed'}};
         if (args.check !== undefined && (!tableChecks || args.jsonPointer !== undefined))
           return { ...result({ error: '当前读取不支持表格核算或与 jsonPointer 冲突' }),
             details: { failed: true, outcome: 'failed' } };

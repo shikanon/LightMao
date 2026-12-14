@@ -1,6 +1,6 @@
 import { memoryConditions, type MemoryConditions } from './memory-conditions.ts';
 import { activeIntents, meaningFor, type IntentContext, type MemoryMeaning } from './memory-intent.ts';
-import { modelFailureHints } from './memory-failure-hints.ts';
+import { modelFailureHints, type FailureHintMode } from './memory-failure-hints.ts';
 import type { StartupStrategy } from './project-memory-policy.ts';
 import { TOOL_CONTEXT_LIMITS } from './tool-context.ts';
 import { memoryPage, memoryVersion, staleMemoryPage, searchMemoryPage, detailMemoryPage, type MemoryCursor, type MemoryRow } from './project-memory-page.ts';
@@ -1326,7 +1326,7 @@ export class ProjectMemoryFiles {
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
     const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active) : [];
-    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt);
+    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode);
     const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
       [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
     if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
@@ -1340,7 +1340,7 @@ export class ProjectMemoryFiles {
       const pin = storedPins.get(reg.id);
       if (this.unverifiedDependency(reg)) {
         if ((pin || matches.has(reg.id)) && summaries.length < 3) {
-          strategy?.onDependencyDrift?.();
+          strategy?.onDependencyDrift?.(matches.has(reg.id) ? memoryCodePaths(reg.extraFrontmatter?.codePaths) : []);
           summaries.push(memoryDataLine(this.dependencyNotice(reg)));
           shown.add(reg.id);
         }
@@ -1407,7 +1407,8 @@ export class ProjectMemoryFiles {
       ...(summaries.length ? ['### 与当前任务相关的结论', ...summaries] : []),
       ...(optimistic.length ? ['### 匹配的待验证经验（遇到冲突优先使用已确认规则）', ...optimistic] : []),
       ...(hints.length ? ['### 近期失败线索（仅建议核查，不能作为禁令或验收依据）',
-        ...hints.map(h => memoryDataLine({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
+        ...hints.map(h => memoryDataLine({ id:h.id, tool:h.tool, signal:h.signal, text:h.text, alternative:h.alternative,
+          memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
       ...(titles.length ? [`### 项目目录（${coverage}）`, ...titles] : []),
       ...(regs.length && (!strategy?.sessionId || !intent.trim()) ? ['用 project_memory({directory:true}) 浏览完整目录，topic 可配合 query 定位各来源原文。'] : []),
       strategy?.guided
@@ -3174,7 +3175,7 @@ export class ProjectMemoryFiles {
   // ------------------------------------------------------------------ tools
 
   /** The single read-only recall tool exposed to the model. */
-  private async toolPage(owner: string, projectId: string, context: IntentContext, includeHistory: boolean, value: MemoryCursor & {
+  private async toolPage(owner: string, projectId: string, context: IntentContext, includeHistory: boolean, failureMode: FailureHintMode | undefined, value: MemoryCursor & {
     id?: string; query?: string; directory?: boolean; topic?: string; history?: boolean;
   }) {
     const offset = value.offset ?? 0;
@@ -3227,7 +3228,7 @@ export class ProjectMemoryFiles {
         ...(this.unverifiedDependency(found) && { dependencyChanged: true }) } } : extra[0];
       if (row) return detailMemoryPage(row, value);
     } else {
-      const hints = modelFailureHints(this.store, owner, projectId, query).map(h =>
+      const hints = modelFailureHints(this.store, owner, projectId, query, context.prompt, failureMode).map(h =>
         ({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }));
       const key = memoryRuleKey(query);
       const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||
@@ -3257,17 +3258,15 @@ export class ProjectMemoryFiles {
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });
   }
 
-  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string, includeHistory = false): AgentTool[] {
-    // Only deduplicate adjacent, identical previews in this turn. Re-run
-    // authorization and version checks even on a hit. Never coalesce id reads.
-    let previousPreview: string | undefined;
+  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string, includeHistory = false, failureMode?: FailureHintMode, prompt?: string): AgentTool[] {
+    // Only retain digests for four previews in this turn. Reauthorize and
+    // regenerate every page before comparison. An immediate retry replays it.
+    const previews = new Set<string>();
     const search: AgentTool = {
       name: 'project_memory',
       label: '检索项目记忆',
       description:
-        '按关键词、标题、标签或分类查询本项目已生效的记忆，跨来源任务使用 topic，可同时传 query 定位原文。逐条核对 appliesWhen 和 withdrawWhen，不能按专题推断适用范围，按 id 读取完整版本和来源。memory/ 原文件是工作稿；判断规则当前有效请使用本工具或宿主生成的有效索引。' +
-        'intent 表示用户意图，fact 只对当前依赖版本有效，history 是历史经历，hypothesis 是待验证假设。verify 先验证，resolve 先消解冲突。hints 仅作检查提示，不能据此拒绝任务或跳过验收。' +
-        '文件工作稿修改经确认后生效，auditStatus=pending 表示返回上次批准版。续页需保持查询条件及 version，传 offset=nextOffset，直到 nextOffset=null。',
+        '项目记忆：query 查关键词，directory 查目录，topic 可配 query，id 查原文与证据。工作稿待确认，pending 返回上次批准版。核对适用和失效条件。intent 意图，fact 依赖当前版本，history 历史，hypothesis 假设。verify 需核验，resolve 先解冲突，hints 仅供排查。续页保留条件与 version，offset=nextOffset 至 null。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
         id: Type.Optional(Type.String()),
@@ -3279,15 +3278,18 @@ export class ProjectMemoryFiles {
         metadata: Type.Optional(Type.Boolean()),
       }),
       execute: async (callId, raw) => {
-        const page = await this.toolPage(owner, projectId, { sessionId, turnId }, includeHistory, raw ?? {});
+        const page = await this.toolPage(owner, projectId, { sessionId, turnId, prompt }, includeHistory, failureMode, raw ?? {});
         const cursor = raw as MemoryCursor & { id?: string };
         const preview = turnId && !cursor?.id && !cursor?.offset && !cursor?.version && page.text.length > 420
           ? memoryContentSha(JSON.stringify([raw, page.text])) : undefined;
-        const repeated = preview && previousPreview === preview;
-        previousPreview = repeated ? undefined : preview;
+        const repeated = preview && previews.delete(preview);
+        if (preview && !repeated) {
+          if (previews.size >= 4) previews.delete(previews.values().next().value!);
+          previews.add(preview);
+        }
         if (repeated) return {
           content: [{ type: 'text' as const, text: JSON.stringify({ dataOnly: true, grantsPermissions: false,
-            unchanged: true, message: '与上次检索结果相同。沿用上次结果，按 id 查详情，需重看可再查。' }) }],
+            unchanged: true, message: '本轮同一查询结果未变。按 id 查详情，重看请再查询一次。' }) }],
           details: { dataOnly: true, grantsPermissions: false },
         };
         if (page.ids.length) onRecall?.(page.ids, page.complete ? 'read' : 'search', page.text, callId);

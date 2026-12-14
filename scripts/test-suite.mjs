@@ -53,6 +53,7 @@ const unitTests = new Set([
 
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
+  unitTests.add('tests/project-memory-main-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');
   unitTests.add('tests/conversation-context.test.ts');
