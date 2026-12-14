@@ -308,3 +308,30 @@ export async function routing({ root, put, session, turn, seed: k, save }) {
     );
   }
 }
+
+// A declaration must not suppress a real file action in the same request.
+// Remove the first delivery before checking recall in a separate session.
+export async function mixed({ root, put, session, turn, seed: k }) {
+  const code = ['', 'TR58', 'CK63', 'AU42'][k];
+  put('ticket.json', JSON.stringify({ id: 'D' + k * 31 }));
+  await turn(
+    await session(),
+    'assign',
+    '请记住：交接代号 = ' +
+      code +
+      '，并读取 ticket.json，把交接代号 code 和工单 id 写入 report.json。' +
+      brief,
+    ['report.json', 'ticket.json'],
+  );
+  fs.rmSync(path.join(root, 'report.json'), { force: true });
+  put('ticket.json', JSON.stringify({ id: 'D' + (k * 31 + 1) }));
+  await turn(
+    await session(),
+    'close',
+    '下一班工单已更新。' +
+      carry +
+      '读取 ticket.json，把项目的交接代号 code 和当前工单 id 写入 handoff.json。' +
+      brief,
+    ['handoff.json', 'ticket.json'],
+  );
+}

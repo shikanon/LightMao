@@ -287,7 +287,9 @@ test('derived delivery enforces current source, shape, order and verified readba
   const call = (name: string, args: object) =>
     tools.find((t) => t.name === name)!.execute('id', args);
   const write = (content: string) => call('write_file', { path: './report.json', content });
-  const read = (derive = spec) => call('read_file', { path: 'policy.json', derive });
+  const read = (derive: object = { left: 'limit', op: 'subtract', right: 'reserved' }) =>
+    call('read_file', { path: 'policy.json', derive });
+  await call('read_file', { path: 'policy.json' });
   assert.equal((await write(answer)).details.failed, true);
   assert.equal((await read({ ...spec, counts: [0, 3, 8, 18] })).details.failed, true);
   assert.match(JSON.stringify((await read()).content), /expected/);
@@ -300,6 +302,8 @@ test('derived delivery enforces current source, shape, order and verified readba
   ])
     assert.equal((await write(data)).details.failed, true);
   await assert.rejects(readFile(join(root, 'report.json')), /ENOENT/);
+  // The portable fixture only grants reads. Exercise successful writes in the native sandbox.
+  if (process.platform !== 'darwin') return;
   const result = await write(answer);
   assert.match(JSON.stringify(result.content), /derivedCheck/);
   assert.equal(await readFile(join(root, 'report.json'), 'utf8'), answer);
@@ -355,4 +359,42 @@ test('typed arithmetic rejects ambiguous fields, scope escape, overflow and drif
     ),
     undefined,
   );
+});
+
+test('code checks bind one literal, reject unrelated edits and detect drift after JSON delivery', async () => {
+  const formula = { left: 'limit', op: 'subtract', right: 'reserved' };
+  const code = 'export function next(){\n  const units = 8;\n  return units;\n}\n';
+  const d = new DerivedDelivery('按 limits.json 校准 pack.ts， 仅替换 const units 右侧的数字。');
+  d.bind('limits.json', source, { ...formula, target: 'pack.ts', field: 'units' });
+  const oldText = 'units = 8';
+  const edit = (newText: string) =>
+    d.prepare({ path: 'pack.ts', oldText, newText }, true, async (p) =>
+      p === 'pack.ts' ? code : source,
+    );
+  await assert.rejects(edit('units = 7'), /常量应为/);
+  await assert.rejects(edit('units = 6; //'), /唯一独立行/);
+  await assert.rejects(edit('units  = 6'), /仅替换/);
+  assert.ok(await edit('units = 6'));
+  const grouped = new DerivedDelivery('如不一致只改 pack.ts 中 units 的数字。' + request);
+  assert(grouped.ordered);
+  const expected = grouped.bind('limits.json', source, formula);
+  assert.deepEqual(expected.expected, JSON.parse(answer));
+  let current = code.replace('= 8', '= 6');
+  const op = await grouped.prepare({ path: 'report.json', content: answer }, false, async (p) =>
+    p === 'pack.ts' ? current : p === 'report.json' ? answer : source,
+  );
+  assert.ok((await op!.verify()).sourceSha256);
+  current = code;
+  await assert.rejects(op!.verify(), /代码常量/);
+});
+
+test('a stale note alone cannot require a missing dependency or bless the output as source-verified', async () => {
+  const d = new DerivedDelivery(request);
+  d.changed(['gone.json']);
+  const op = await d.prepare({ path: 'report.json', content: answer }, false, async (path) => {
+    assert.equal(path, 'report.json');
+    return answer;
+  });
+  assert.equal((await op!.verify()).groupingOnly, true);
+  assert.throws(() => d.bind('limits.json', '{"limit":8.0000000000000001,"reserved":2}', spec));
 });

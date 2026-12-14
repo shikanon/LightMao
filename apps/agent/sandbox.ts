@@ -506,6 +506,9 @@ export function createProjectTools(
       }
       if (operation === 'read_file_page' || operation === 'read_file_json') {
         const { text, ...metadata } = value as { text: string; [key: string]: unknown };
+        if (delivery && operation === 'read_file_page' && metadata.offset === 0 &&
+            metadata.nextOffset === null && metadata.totalChars === text.length)
+          delivery.observe(String(args.path),text);
         if (args.derive !== undefined) {
           if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
             metadata.nextOffset !== null || metadata.totalChars !== text.length)
@@ -668,7 +671,8 @@ export function createProjectTools(
       label: '读取项目文件',
       description:
         'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
-        (delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON path. Optional listField[i]=ceil(counts[i]/field). Checks those fields when written.' : '') +
+        (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
+          delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
         (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
@@ -679,9 +683,9 @@ export function createProjectTools(
         valueOffset: Type.Optional(Type.Integer({ minimum: 0 })),
         ...(delivery && { derive: Type.Optional(Type.Object({
           left: Type.String(), op: Type.String({ enum:['subtract','add','multiply','ceilDivide'] }),
-          right: Type.String(), target:Type.String(), field:Type.String(),
+          right: Type.String(), ...(delivery.ordered ? {} : { target:Type.String(), field:Type.String(),
           counts: Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:1,maxItems:64})),
-          listField: Type.Optional(Type.String()),
+          listField: Type.Optional(Type.String()) }),
         },{additionalProperties:false})) }),
         ...(tableChecks && { check: Type.Optional(Type.Object({
           equals: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),

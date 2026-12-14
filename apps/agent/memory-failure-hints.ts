@@ -401,10 +401,7 @@ export function failureHintMode(
   } catch {
     /* Malformed operator config never expands delivery. */
   }
-  // Narrow, exact-ID profiles. Only suppress missing-read hints, never
-  // permission failures or other signals. Other models retain risk mode.
-  if (model === 'deepseek-v4-1-flash-261017' || model === 'doubao-seed-2-1-lite-260915')
-    return 'quiet-missing';
+  // Small samples vary by model. Require an explicit opt-in for quieter hints.
   return 'risk';
 }
 

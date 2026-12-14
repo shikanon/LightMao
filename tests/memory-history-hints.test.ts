@@ -344,10 +344,12 @@ import { failureHintMode } from '../apps/agent/memory-failure-hints.ts';
 test('failure profiles are exact, bounded, consistent on startup and search, and independent of human review', async (t) => {
   const { store, receipt, search, files } = await setup(t);
   const model = 'deepseek-v4-1-flash-261017';
-  assert.equal(failureHintMode(model, '', ''), 'quiet-missing');
-  assert.equal(failureHintMode(model + '-custom', '', ''), 'risk');
+  const overrides = JSON.stringify({ [model]: 'quiet-missing' });
+  assert.equal(failureHintMode(model, '', ''), 'risk');
+  assert.equal(failureHintMode(model, '', overrides), 'quiet-missing');
+  assert.equal(failureHintMode(model + '-custom', '', overrides), 'risk');
   assert.equal(failureHintMode('glm-5-3-flash-260828', '', ''), 'risk');
-  assert.equal(failureHintMode(model, 'risk', ''), 'risk');
+  assert.equal(failureHintMode(model, 'risk', overrides), 'risk');
   assert.equal(failureHintMode('mine', '', '{"mine":"alternative"}'), 'alternative');
   assert.equal(failureHintMode('mine', '', '{bad'), 'risk');
   receipt('one');

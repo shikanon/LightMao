@@ -3961,7 +3961,8 @@ export async function createLocalAgent(options: AgentOptions) {
             (goal
               ? `当前持久目标：${JSON.stringify({ objective: goal.objective, evidencePolicy: goal.evidencePolicy, ...(gameTeamActive ? { visualMinScore: goal.visualMinScore ?? 70 } : {}), round: goal.rounds + 1 })}。持续执行，不设累计步数、轮次、token或分钟上限；每轮保留原目标与约束并核对证据。有新调查信息或可执行探索就继续；真实计划失效/无效循环时纠偏。只有真实验收通过才提交complete_goal，积分耗尽、用户停止或真实权限/未知结果需处理时保存状态。`
               : '') +
-            (delivery ? '从配置计算 JSON 交付字段时用 read_file 读取现行 JSON 配置并在参数中传 derive（left、right 为源字段名，op 为运算，target 为 JSON 输出路径，field 为结果字段）。可用容量应扣除保留量（subtract），按实际规则核对。分组时传 counts 原序和 listField，原样采用 derived.expected，零项为零，不额外添加样例。核对后直接交付。' : '') +
+            (delivery?.ordered ? '读取实际 JSON 配置，read_file 参数 derive 仅填 left、op、right，表示用两个源键计算每组可用容量（扣除占用用 subtract）。宿主按用户数量自动计算数组，采用 derived.expected。' :
+              delivery ? '从配置计算交付字段时可在 read_file 读取 JSON 源文件时传 derive，left、right 是源字段名，op 是运算，target 是要写入的另一个文件，field 是目标 JSON 字段或 JS/TS 的 const 名。' : '') +
             (tableChecks && allowed.includes('read_file')
               ? '对 CSV 或 JSON 行数组汇总、转换时，用 read_file 的 check 按实际列名核算，使用返回的 total/groups，勿心算。批量转换后可对比行数与 digest。' : '') +
             (declarationOnly ? '本轮项目声明已由宿主保存生效，只简短确认。' : settingOnly ? '本轮只有会话约定变更，宿主已按会话记录。只简短确认，不改写任何文件或历史交付物。' : '') +
@@ -6441,6 +6442,16 @@ export async function createLocalAgent(options: AgentOptions) {
               }
             },
             transformContext: async (messages) => {
+              // A recorded standalone setting needs no replay of historical file
+              // operations. Keep the full transcript for the next ordinary turn.
+              if (settingOnly) {
+                const system = getCurrentSystemMessage(messages);
+                const current = messages.findLast(m => m.role === 'user');
+                if (system && current) {
+                  history.skipMeasurement();
+                  return [system, current];
+                }
+              }
               if (progressReport && goal) {
                 history.skipMeasurement();
                 return mainProgressContext(

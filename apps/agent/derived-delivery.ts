@@ -15,7 +15,7 @@ export const deriveSpec = z
       .string()
       .min(1)
       .max(240)
-      .regex(/\.json$/iu),
+      .regex(/\.(?:json|[cm]?[jt]s)$/iu),
     field: key,
     counts: z.array(integer.nonnegative()).min(1).max(64).optional(),
     listField: key.optional(),
@@ -35,11 +35,15 @@ function normalized(path: string) {
     name.includes('\0')
   )
     throw Error('派生计算需要项目相对路径');
+  if (/^(?:memory\/|MEMORY\.md$)/iu.test(name)) throw Error('不能把记忆文件当作当前交付依据');
   return process.platform === 'linux' ? name : name.normalize('NFC').toLowerCase();
 }
 function object(text: string): Record<string, unknown> {
   selectJsonSourceRange(text, '');
-  const value = JSON.parse(text);
+  // JSON.parse alone rounds some fractional literals to a safe integer.
+  const value = JSON.parse(text, (_key, v, context?: { source?: string }) =>
+    typeof v === 'number' && context?.source && !/^-?\d+$/u.test(context.source) ? null : v,
+  );
   if (!value || Array.isArray(value) || typeof value !== 'object') throw Error('需提供 JSON 对象');
   return value;
 }
@@ -83,7 +87,7 @@ export function deriveFields(text: string, spec: Spec) {
 // Use only a single, unambiguous sequence explicitly present in the request.
 // A missing or ambiguous sequence never supplies implicit test cases.
 function requestedCounts(prompt: string) {
-  const matches = [...prompt.matchAll(/(?<![\w.+-])\d+(?:\s*、\s*\d+){1,63}(?![\w.、])/gu)];
+  const matches = [...prompt.matchAll(/(?<![\w.+、-])\d+(?:\s*、\s*\d+){1,63}(?![\w.、])/gu)];
   if (matches.length !== 1 || !/各占|分别|按输入|依次|对应|每组/u.test(prompt)) return;
   const counts = matches[0][0].split('、').map(Number);
   return counts.every(Number.isSafeInteger) ? counts : undefined;
@@ -106,7 +110,17 @@ function orderedGroups(prompt: string, counts?: number[]) {
   if (!fields || files.length !== 1 || fields[1] === fields[2]) return;
   const target = files[0][1];
   if (target.includes('..') || target.startsWith('/')) return;
-  return { target: normalized(target), field: fields[1], listField: fields[2], counts };
+  const code = [
+    ...prompt.matchAll(/(?:^|[^\w./-])([\w./-]+\.[cm]?[jt]s)\s*中\s*(\w+)\s*的数字/giu),
+  ];
+  const codePath =
+    code.length === 1 &&
+    code[0][2] === fields[1] &&
+    !code[0][1].includes('..') &&
+    !code[0][1].startsWith('/')
+      ? code[0][1]
+      : undefined;
+  return { target, field: fields[1], listField: fields[2], counts, codePath };
 }
 
 export function needsDerivation(prompt: string) {
@@ -126,6 +140,23 @@ function check(text: string, fields: ReturnType<typeof deriveFields>) {
   }
 }
 
+// A textual contract for one integer literal. Never evaluate project code.
+function literal(text: string, field: string) {
+  if (!/^[A-Za-z_]\w*$/u.test(field)) throw Error('常量名称无效');
+  const matches = [
+    ...text.matchAll(
+      /^[ \t]*(?:export\s+)?const[ \t]+(\w+)[ \t]*=[ \t]*(-?(?:0|[1-9]\d*))[ \t]*;[ \t]*\r?$/gmu,
+    ),
+  ].filter((m) => m[1] === field);
+  if (matches.length !== 1) throw Error('需要唯一独立行 const ' + field + ' = 整数;');
+  const m = matches[0];
+  const at = m.index! + m[0].lastIndexOf(m[2]);
+  return {
+    value: Number(m[2]),
+    replace: (n: number) => text.slice(0, at) + n + text.slice(at + m[2].length),
+  };
+}
+
 /** One tool pool, one turn. Only a complete authorized read can bind a source.
  * The formula checks specific fields, never authorizes an operation or claims
  * that the whole task passed. No executing user expressions or generated code. */
@@ -134,9 +165,15 @@ export class DerivedDelivery {
   private readonly counts;
   private readonly groups;
   private readonly sources = new Set<string>();
+  private readonly observed = new Map<string, string[]>();
+  private readonly constantOnly;
+  get ordered() {
+    return !!this.groups;
+  }
   constructor(prompt: string) {
     this.counts = requestedCounts(prompt);
     this.groups = orderedGroups(prompt, this.counts);
+    this.constantOnly = /(?:仅替换|只改|仅修改)[^。；\n]{0,90}数字/u.test(prompt);
   }
 
   // Called only for a matching host-approved memory with drift. The path
@@ -147,35 +184,59 @@ export class DerivedDelivery {
         /\.json$/iu.test(path) &&
         !path.includes('..') &&
         !path.startsWith('/') &&
-        !path.includes(':')
+        !path.includes(':') &&
+        !/^memory\//iu.test(path) &&
+        !path.includes('\0')
       )
         this.sources.add(normalized(path));
     }
   }
 
+  // A historical path is only a hint. Require a binding for a changed
+  // dependency only after a complete authorized read confirms usable keys.
+  observe(path: string, text: string) {
+    if (!this.groups || !/\.json$/iu.test(path)) return;
+    try {
+      const name = normalized(path);
+      if (this.sources.size !== 1 || !this.sources.has(name)) return;
+      this.observed.delete(name);
+      const fields = Object.entries(object(text))
+        .filter(([, v]) => Number.isSafeInteger(v))
+        .map(([k]) => k);
+      if (fields.length >= 2) this.observed.set(name, fields);
+    } catch {
+      /* An ordinary file read must still return its original data. */
+    }
+  }
+
   bind(path: string, text: string, raw: unknown) {
-    const spec = deriveSpec.parse(raw);
+    const group = this.groups;
+    // In a single ordered delivery the request already fixes both field
+    // names and every test input. The model only needs to select a formula.
+    const input =
+      group && raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? {
+            target: group.target,
+            field: group.field,
+            listField: group.listField,
+            counts: group.counts,
+            ...raw,
+          }
+        : raw;
+    const spec = deriveSpec.parse(input);
     const target = normalized(spec.target);
     if (!/\.json$/iu.test(path) || normalized(path) === target)
-      throw Error('使用不同的 JSON 来源文件和交付文件');
+      throw Error('读取现行 JSON 来源，target 必须是另一个交付文件');
     if (this.counts && spec.counts && JSON.stringify(spec.counts) !== JSON.stringify(this.counts))
       throw Error('按原请求数量与次序核算 ' + JSON.stringify(this.counts));
-    if (this.groups?.target === target) {
-      if (this.sources.size === 1 && !this.sources.has(normalized(path)))
-        throw Error('该输入并非当前关联源。请重新核对来源，不能用历史输出替代当前配置。');
-      if (
-        spec.field !== this.groups.field ||
-        spec.listField !== this.groups.listField ||
-        !spec.counts
-      )
+    if (group && normalized(group.target) === target) {
+      if (spec.field !== group.field || spec.listField !== group.listField)
         throw Error(
-          '派生结果需包含数值字段 ' +
-            this.groups.field +
-            ' 与数组字段 ' +
-            this.groups.listField +
-            '，counts 按用户输入。',
+          '省略 target、field、listField 和 counts。只传 derive 的 left、op、right 核算每组容量。',
         );
     }
+    if (!/\.json$/iu.test(target) && (spec.counts || !/^[A-Za-z_]\w*$/u.test(spec.field)))
+      throw Error('代码目标只核对一个整数常量');
     const expected = deriveFields(text, spec);
     if (this.targets.size >= 8 && !this.targets.has(target))
       throw Error('本轮派生文件数量已达上限');
@@ -186,19 +247,41 @@ export class DerivedDelivery {
   async prepare(args: Record<string, unknown>, edit: boolean, read: Read) {
     if ((!this.targets.size && !this.groups) || typeof args.path !== 'string') return;
     const path = args.path;
+    if (!/\.(?:json|[cm]?[jt]s)$/iu.test(path) || /^(?:\.\/)?memory\//iu.test(path)) return;
     const key = normalized(path);
     const proof = this.targets.get(key);
-    const groups = this.groups?.target === key ? this.groups : undefined;
+    const groups = this.groups && normalized(this.groups.target) === key ? this.groups : undefined;
     if (!proof && !groups) return;
-    if (!proof && groups && this.sources.size === 1 && !this.sources.has(key))
+    if (!proof && groups && this.observed.size === 1 && !this.observed.has(key)) {
+      const [source] = this.observed.keys();
       throw Error(
-        '关联配置已变化，先对现行 JSON 用 read_file.derive 绑定目标、结果字段和原序 counts，再写入。',
+        '当前配置已变化。请 read_file 读取现行 JSON 并在 derive 中只传 left、op、right 计算每组容量，自动核对数组。已读配置 ' +
+          source +
+          '，可用字段 ' +
+          JSON.stringify(this.observed.get(source)).slice(0, 240),
       );
-    const validate = (text: string) => {
+    }
+    const code = !/\.json$/iu.test(key);
+    const validate = async (
+      text: string,
+      fields: ReturnType<typeof deriveFields>,
+      previous?: string,
+    ) => {
+      if (code && proof) {
+        const field = proof.spec.field;
+        const value = fields[field] as number;
+        if (literal(text, field).value !== value) throw Error('常量应为 ' + field + ' = ' + value);
+        if (this.constantOnly && (!previous || literal(previous, field).replace(value) !== text))
+          throw Error('请用 edit_file 仅替换常量数字，保留其他原文。');
+        return;
+      }
+      check(text, fields);
       if (!groups) return;
       const data = object(text);
       const size = data[groups.field];
       if (!Number.isSafeInteger(size) || Number(size) <= 0) throw Error('分组大小必须为正整数');
+      if (groups.codePath && literal(await read(groups.codePath), groups.field).value !== size)
+        throw Error('交付值与当前代码常量不一致，请先核对现行来源并校准代码');
       check(text, {
         [groups.listField]: groups.counts.map((n) => number(ceil(BigInt(n), BigInt(Number(size))))),
       });
@@ -212,8 +295,9 @@ export class DerivedDelivery {
     };
     let content = args.content;
     let beforeSha: string | undefined;
+    let before: string | undefined;
     if (edit) {
-      const before = await read(path);
+      before = await read(path);
       beforeSha = hash(before);
       if (args.expectedSha256 && args.expectedSha256 !== beforeSha)
         throw Error('交付文件已变化，请重新读取');
@@ -223,15 +307,13 @@ export class DerivedDelivery {
       );
     }
     if (typeof content !== 'string') throw Error('缺少交付内容');
-    validate(content);
-    check(content, await current());
+    await validate(content, await current(), before);
     return {
       beforeSha,
       verify: async () => {
         const actual = await read(path);
         const fields = await current();
-        validate(actual);
-        check(actual, fields);
+        await validate(actual, fields, before);
         if (actual !== content) throw Error('落盘内容与本次写入有差异，需复核');
         return proof
           ? { source: proof.path, sourceSha256: proof.sha256, verifiedFields: Object.keys(fields) }

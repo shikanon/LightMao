@@ -12,7 +12,7 @@ import * as cases from './cases.mjs';
 
 const [flag, job, seed, mode = 'auto', requestedModel] = process.argv.slice(2);
 assert.equal(flag, '--live', 'Real provider usage requires --live');
-assert(['retry', 'rollback', 'ledger', 'release', 'routing'].includes(job));
+assert(['retry', 'rollback', 'ledger', 'release', 'routing', 'mixed'].includes(job));
 assert(['1', '2', '3'].includes(seed));
 assert(['off', 'risk', 'alternative', 'auto', 'quiet-missing'].includes(mode));
 if (mode === 'auto') delete process.env.LIGHTMAO_FAILURE_HINTS;
