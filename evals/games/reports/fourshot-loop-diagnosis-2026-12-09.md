@@ -56,6 +56,6 @@
 ## 证据来源
 
 - <a id="source-1"></a> [cite:1] [诊断证据数据](fourshot-loop-diagnosis-evidence-2026-12-09.json)：原始轮次索引、验证过的工具区间、实际用量、回放结果和同模型对照。
-- <a id="source-2"></a> [cite:2] [原六题回归](game-generation-watchdog-regression-2026-12-09.md) · [固定样本定义](evals/games/cases.json)。
-- <a id="source-3"></a> [cite:3] [LightMao 上下文准备](apps/agent/server.ts#L4706) · [空间与归档策略](apps/agent/tool-context.ts#L3114) · [源码范围索引](apps/agent/source-page-context.ts#L58) · [读取工具](apps/agent/sandbox.ts#L567)。
+- <a id="source-2"></a> [cite:2] [原六题回归](game-generation-watchdog-regression-2026-12-09.md) · [固定样本定义](../cases.json)。
+- <a id="source-3"></a> [cite:3] [LightMao 上下文准备](../../../apps/agent/server.ts#L4706) · [空间与归档策略](../../../apps/agent/tool-context.ts#L3114) · [源码范围索引](../../../apps/agent/source-page-context.ts#L58) · [读取工具](../../../apps/agent/sandbox.ts#L567)。
 - <a id="source-4"></a> [cite:4] [FreeHand 0.1.3](https://pypi.org/project/freehand-ai/0.1.3/) · [Pi Coding Agent 1.4.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.4.0) · [Pi Agent Core 循环](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/agent/src/agent-loop.ts#L175-L331)。

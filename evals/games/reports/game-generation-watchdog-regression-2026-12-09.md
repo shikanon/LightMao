@@ -43,8 +43,8 @@
 
 - <a id="source-1"></a> [cite:1] [本轮回执与证据](game-generation-watchdog-evidence-2026-12-09/results.json)：工具时序、检查点、源码哈希、独立结果、验证日志哈希和视觉模型输入图哈希。
 - <a id="source-2"></a> [cite:2] [旧基线报告](game-generation-regression-2026-12-09.md)及[基线数据](game-generation-regression-evidence-2026-12-09/results.json)。
-- <a id="source-3"></a> [cite:3] [检查器](apps/agent/act-loop-watchdog.ts)、[宿主集成测试](tests/act-loop-watchdog-native.test.ts)、[检查规则测试](tests/act-loop-watchdog.test.ts)和[基线 Goal 用例](tests/goal-scoped-main-native.test.ts)。
-- <a id="source-4"></a> [cite:4] [复跑命令](evals/games/README.md)及[固定上游版本和样例](evals/games/cases.json)。
+- <a id="source-3"></a> [cite:3] [检查器](../../../apps/agent/act-loop-watchdog.ts)、[宿主集成测试](../../../tests/act-loop-watchdog-native.test.ts)、[检查规则测试](../../../tests/act-loop-watchdog.test.ts)和[基线 Goal 用例](../../../tests/goal-scoped-main-native.test.ts)。
+- <a id="source-4"></a> [cite:4] [复跑命令](../README.md)及[固定上游版本和样例](../cases.json)。
 - <a id="source-5"></a> [cite:5] [CEGame-Bench Godot 样例及原评测器](https://github.com/ZexDong/CEGame/tree/03732acf0e4716348aa5d5f0ed268737bafb23dd/godot/samples)。
 - <a id="source-6"></a> [cite:6] [GameDevBench 原仓库及评测器](https://github.com/waynchi/gamedevbench/tree/54589a477d6c1a15255707a861db6b01126797aa)。
-- <a id="source-7"></a> [cite:7] [GameAnything-Bench 官方评测流程](https://github.com/AetherLabsAI/GameAnything-Bench/blob/dbabd54f77bf09f5ccd7c5c5478c159498c95fe6/README.md)及[本地实景探针](evals/games/capture.gd)。
+- <a id="source-7"></a> [cite:7] [GameAnything-Bench 官方评测流程](https://github.com/AetherLabsAI/GameAnything-Bench/blob/dbabd54f77bf09f5ccd7c5c5478c159498c95fe6/README.md)及[本地实景探针](../capture.gd)。

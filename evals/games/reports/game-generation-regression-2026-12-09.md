@@ -6,7 +6,7 @@
 
 ## 1. 抽测结果
 
-固定[三套上游版本和题号](evals/games/cases.json)，每套选两题。实际运行 LightMao 本地 Agent、方舟 `deepseek-v4-1-flash-261017` 和项目的 Godot 专家团。模型每次可发多个工具调用；表里的请求数是主模型请求数。24/36 次是**同一次试验中的多个原生 Act**，每个 Act 仍受 12 轮限制。CEGame 和 GameDevBench 还各跑了一次独立的单 Act 对照；GameAnything 在同一试验内记录了第一个 Act 的停点。开发耗时不含输入图预处理、独立判分或视觉审阅。
+固定[三套上游版本和题号](../cases.json)，每套选两题。实际运行 LightMao 本地 Agent、方舟 `deepseek-v4-1-flash-261017` 和项目的 Godot 专家团。模型每次可发多个工具调用；表里的请求数是主模型请求数。24/36 次是**同一次试验中的多个原生 Act**，每个 Act 仍受 12 轮限制。CEGame 和 GameDevBench 还各跑了一次独立的单 Act 对照；GameAnything 在同一试验内记录了第一个 Act 的停点。开发耗时不含输入图预处理、独立判分或视觉审阅。
 
 | 样本 | 单 Act / 续跑请求数 | 续跑开发耗时及变化 | 独立结果 |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@
 
 | 框架、核对范围 | 是否有同类的固定轮数设置 | 如何收口 |
 | --- | --- | --- |
-| **LightMao 当前 Act** | [主 Agent `finishTurn`](apps/agent/server.ts#L7289) 在没有持久 Goal 时计数。第 12 轮已执行当轮工具；若回复仍要求工具，宿主不再请求下一轮并[标记失败](apps/agent/server.ts#L8456)。正好第 12 轮已给出最终回答则可正常完成。连续两次输出截断也有单独停点。 | 有持久 Goal 的运行走独立进度和验收策略，不能按 12 轮解释；本次测的是普通 Act。 |
+| **LightMao 当前 Act** | [主 Agent `finishTurn`](../../../apps/agent/server.ts#L7289) 在没有持久 Goal 时计数。第 12 轮已执行当轮工具；若回复仍要求工具，宿主不再请求下一轮并[标记失败](../../../apps/agent/server.ts#L8456)。正好第 12 轮已给出最终回答则可正常完成。连续两次输出截断也有单独停点。 | 有持久 Goal 的运行走独立进度和验收策略，不能按 12 轮解释；本次测的是普通 Act。 |
 | **Microsoft FreeHand 0.1.3** | 有 `max_turns`。此前对测用的 `-p` 无界面模式走运行时默认 **1000** 轮；交互会话显式设 `None`，不设实际固定轮数。 | 还可设 `max_cost_usd`，默认未设。无工具的最终回复、取消、工具超时与重试是分开的退出或恢复机制。[版本包](https://pypi.org/project/freehand-ai/0.1.3/)内核对了 `freehand/runtime/agent.py` 的 `DEFAULT_CONFIG`、`run_turn`，以及 `freehand/session.py` 的 `new_config` 和 `cli.py` 的 `-p` 入口。 |
 | **OpenAI Codex CLI 0.174.0** | 核对[这版公开主循环](https://github.com/openai/codex/blob/2d42293d1d32079068f1e4ed8aa70fdbf146ec01/codex-rs/core/src/session/turn.rs#L558)与[配置参考](https://developers.openai.com/codex/config-reference/)，未发现普通 `exec` 与 LightMao 类似的默认低轮数硬上限。 | 根据是否有后续工具或输入推进，可取消，处理预算耗尽、上下文压缩及停止钩子。OpenAI 的[工程说明](https://openai.com/index/unrolling-the-codex-agent-loop/)也区分用户回合和内部循环；公开 CLI 结论不外推到托管端限制。 |
 | **Pi Agent Core 1.4.0** | [Pi 原生循环](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/agent/src/agent-loop.ts#L175-L331)没有默认 `maxTurns`。这是 LightMao 当前实际依赖的版本。 | 有工具结果、排队输入或宿主要求时继续；无后续则自然结束。宿主可用 `finishTurn` 结束、用 `prepareNextTurn` 更新上下文，并接受取消。Pi CLI 的[自动压缩](https://github.com/earendil-works/pi/blob/4a080252f06caf63a525d7873c5d94d3c23887e0/packages/coding-agent/docs/compaction.md)是上下文管理。LightMao 的 12 来自宿主策略。 |
@@ -51,4 +51,4 @@
 3. **固定题目做三组对照。** A：现有 12 硬停；B：只把单 Act 的轮数放宽；C：第 12 轮做进展检查。B、C 在同一外层请求、花费与时间预算内跑，三组固定模型、提示、专家团、工具和原工程，并记录多次独立试验。留意首个有意义改动和第一次独立引擎验证发生在第几轮，同时比较官方通过率、零改动率、重复工具次数、每个通过任务的成本及小任务 P50/P95 延迟。24/36 次人工续跑给出了候选基线，不能代替这项单 Act 对照。
 4. **把失败点做成回归门槛。** CEGame 候选至少有实质改动并能跑关键轨迹，再用有效 D1–D6 总分比较；弹丸和 IK 必须得到真实 `VALIDATION_PASSED`；开放题需要 `ACCESS.md`、可到达的题目场景及相应玩法证据。桥题至少实际执行两次「升桥—船通过—落桥」并记录状态。视觉审阅辅助观察呈现，单帧不替代行为测试。
 
-复跑入口见[公开游戏回归样本使用说明](evals/games/README.md)。本次新增入口的六题枚举、脚本语法和项目 TypeScript 检查通过，专家团作用域、现有基准中继及 Godot 启动证据相关的 12 项自动测试通过。产品的 Act 上限保持现状，本报告给出的是变更建议和验证标准。
+复跑入口见[公开游戏回归样本使用说明](../README.md)。本次新增入口的六题枚举、脚本语法和项目 TypeScript 检查通过，专家团作用域、现有基准中继及 Godot 启动证据相关的 12 项自动测试通过。产品的 Act 上限保持现状，本报告给出的是变更建议和验证标准。
