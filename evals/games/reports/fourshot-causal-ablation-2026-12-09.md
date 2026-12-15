@@ -34,6 +34,6 @@
 
 - <a id="source-1"></a> [cite:1] [本次单变量试验数据](fourshot-causal-ablation-evidence-2026-12-09.json)，包含三个原请求哈希、改动组定义和逐次工具选择。
 - <a id="source-2"></a> [cite:2] [上次诊断](fourshot-loop-diagnosis-2026-12-09.md) · [原始运行与同模型 CLI 对照证据](fourshot-loop-diagnosis-evidence-2026-12-09.json)。
-- <a id="source-3"></a> [cite:3] LightMao [文件分页实现](apps/agent/file-worker.ts#L111) · [按参数选择完整读或分页](apps/agent/sandbox.ts#L567) · [结果摘录](apps/agent/tool-context.ts#L2246) · [历史保留分支](apps/agent/tool-context.ts#L3114)。
+- <a id="source-3"></a> [cite:3] LightMao [文件分页实现](../../../apps/agent/file-worker.ts#L111) · [按参数选择完整读或分页](../../../apps/agent/sandbox.ts#L567) · [结果摘录](../../../apps/agent/tool-context.ts#L2246) · [历史保留分支](../../../apps/agent/tool-context.ts#L3114)。
 - <a id="source-4"></a> [cite:4] [Pi Coding Agent 1.4.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent/v/1.4.0)，安装包 `dist/core/tools/read.js` 和 `truncate.js`。
 - <a id="source-5"></a> [cite:5] [FreeHand 0.1.3](https://pypi.org/project/freehand-ai/0.1.3/) 发布包的会话和工具实现 · [FreeHand 系统指令](https://github.com/microsoft/FreeHand/blob/67dfee3a8c7e3b4bb0359d8b9a77fc909db0c3e9/src/freehand/prompt.md)。

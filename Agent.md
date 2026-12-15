@@ -4,3 +4,4 @@
 
 - 历史构建文件（如 `release/` 目录下的旧版本打包产物）最多保留最近 2 个版本，超出的旧版本可直接删除；历史 trace 数据同样只保留最近 2 个版本对应的数据，更早的可清理。否则长期堆积会占用大量硬盘资源。
 - 本地测试验证需要保留的生成工程、游戏素材、截图、日志、回执和评估产物，统一放在 `~/Downloads/LightMao-verification/`，每次单独建目录。手动验证先运行 `node scripts/verification-output.mjs <验证名称>` 取得目录，再把它用于输出路径。普通开发数据和 Git 跟踪的测试代码仍按原目录管理。
+- 要提交到仓库的评测/复盘报告及配套证据不要放在仓库根目录：游戏类统一放 `evals/games/reports/`，Agent、模型与记忆类放 `evals/agent/reports/`，用日期前缀命名并在对应 `README.md` 登记链接；报告内引用代码或用例时使用相对报告目录的路径。一次性诊断、截图和原始回执优先放 `~/Downloads/LightMao-verification/`，不要长期堆在根目录或 `docs/`。
