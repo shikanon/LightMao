@@ -31,6 +31,7 @@ const unitTests = new Set([
   'tests/tool-output-guard.test.ts',
   'tests/tool-working-set.test.ts',
   'tests/memory-execution.test.ts',
+  'tests/memory-dream.test.ts',
   'tests/project-memory-intent.test.ts',
   'tests/memory-history-hints.test.ts',
   'tests/project-memory-intake.test.ts',
@@ -57,6 +58,7 @@ const unitTests = new Set([
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
   unitTests.add('tests/project-memory-main-native.test.ts');
+  unitTests.add('tests/memory-dream-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');
   unitTests.add('tests/conversation-context.test.ts');

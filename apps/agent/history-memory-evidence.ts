@@ -21,7 +21,7 @@ export function readHistoryEvidence(
 ) {
   if (source.kind !== 'message') return readMemoryEvidence(store, owner, project, source);
   const row = store.db.prepare(`
-    SELECT json_extract(m.value,'$.text') AS text,
+    SELECT json_extract(m.value,'$.text') AS text, json_extract(m.value,'$.role') AS role,
       CASE WHEN json_extract(m.value,'$.role')='assistant' THEN (
         SELECT json_extract(u.value,'$.text') FROM json_each(s.data,'$.messages') u
         WHERE u.key<m.key AND json_extract(u.value,'$.role')='user'
@@ -31,7 +31,8 @@ export function readHistoryEvidence(
     WHERE s.kind='session' AND s.owner=? AND s.id=? AND json_extract(s.data,'$.projectId')=?
       AND json_extract(m.value,'$.id')=? AND json_extract(m.value,'$.role') IN ('user','assistant')
       AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0
-  `).get(owner, source.sessionId, project, source.ref) as { text?: string; prompt?: string } | undefined;
+  `).get(owner, source.sessionId, project, source.ref) as { text?: string; prompt?: string; role?: string } | undefined;
+  if (source.role && source.role !== row?.role) return;
   if (typeof row?.text !== 'string' || isLocalIntent(row.text) ||
       (typeof row.prompt === 'string' && isLocalIntent(row.prompt))) return;
   return row.text;

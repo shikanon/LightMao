@@ -67,6 +67,8 @@ type DreamSummary = {
   examined: number;
   verified: number;
   called: number;
+  reviews?: number;
+  rejected?: number;
   candidates: number;
   duplicated: number;
   invalid: number;
@@ -704,13 +706,13 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       {writable && (
         <details aria-label="模型离线纠错整合">
           <summary>离线纠错{cands.some((c) => c.status === 'pending') && ' · 待确认'}</summary>
-          <p>模型提出建议，确认后写入。</p>
+          <p>模型提出建议并另行复核，每篇至多两次计费请求，确认后写入。</p>
           <button className="button secondary small-button" disabled={busy} onClick={runDreamLlm}>
             模型离线整合纠错
           </button>
           {dreamSummary && (
             <p role="status">
-              核验 {dreamSummary.verified}/{dreamSummary.examined} 条，模型调用 {dreamSummary.called} 次，新增候选{' '}
+              核验 {dreamSummary.verified}/{dreamSummary.examined} 条，生成 {dreamSummary.called} 次，独立复核 {dreamSummary.reviews ?? 0} 次，过滤 {dreamSummary.rejected ?? 0} 条，新增候选{' '}
               {dreamSummary.candidates} 条，去重 {dreamSummary.duplicated} 条，无效 {dreamSummary.invalid} 条
               {dreamSummary.model ? `（${dreamSummary.model}）` : ''}。
               {dreamSummary.errors.length > 0 && ` 错误：${dreamSummary.errors.map((e) => e.message).join('；')}`}

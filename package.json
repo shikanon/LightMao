@@ -66,6 +66,8 @@
     "test:all": "node scripts/build-runtime.mjs && node scripts/test-suite.mjs --tier all --concurrency=8",
     "eval:goal": "node --import tsx evals/agent/goal/run.mjs",
     "eval:goal-reviewer": "node --import tsx evals/agent/goal/reviewer.mjs",
+    "eval:dream-tasks": "node --import tsx evals/agent/dream/run.mjs",
+    "eval:dream": "node --import tsx evals/agent/dream/probe.mjs --strict",
     "eval:memory": "node --import tsx evals/agent/memory-sequence.mjs",
     "eval:memory-tasks": "node --import tsx evals/agent/memory-tasks.mjs",
     "test:core": "node scripts/test-suite.mjs --tier core --concurrency=4",

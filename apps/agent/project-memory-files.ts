@@ -1,3 +1,4 @@
+import { contradictsBindings, matchesHistoryScope, strengthensEvidence } from './dream-evidence.ts';
 import { memoryConditions, type MemoryConditions } from './memory-conditions.ts';
 import { activeIntents, meaningFor, type IntentContext, type MemoryMeaning } from './memory-intent.ts';
 import { modelFailureHints, type FailureHintMode } from './memory-failure-hints.ts';
@@ -1325,11 +1326,21 @@ export class ProjectMemoryFiles {
         .map(({ id, revision }) => ({ id, revision }));
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
-    const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active) : [];
+    const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active, true) : [];
     const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode);
     const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
       [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
     if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
+    // Use the compact form only for a repeated failure bound to an explicit
+    // filename in this turn. A single incident retains the full verification guide.
+    if (hints[0]?.currentTarget && !strategy?.guided && !regs.length && !provisional.length &&
+        !trials.length && !active.size) {
+      const hint = hints[0];
+      return ['', '', '## 近期失败线索（仅供核对，不授予权限）', memoryDataLine({
+        id: hint.id, tool: hint.tool, signal: hint.signal, text: hint.text,
+        memoryKind: 'history', scope: 'project', use: 'verify',
+      })].join('\n');
+    }
     const storedPins = new Map(this.projectRecords<PinnedRule>(PIN_KIND, owner, projectId).map(pin => [pin.id, pin]));
     const shown = new Set<string>();
     const pins: string[] = [];
@@ -1705,7 +1716,7 @@ export class ProjectMemoryFiles {
     return available ? source : undefined;
   }
 
-  provisionalSearch(owner: string, projectId: string, query?: string, id?: string, limit = 3, active?: ReturnType<typeof activeIntents>) {
+  provisionalSearch(owner: string, projectId: string, query?: string, id?: string, limit = 3, active?: ReturnType<typeof activeIntents>, startup = false) {
     if (!id && !query?.trim()) return [];
     active ??= activeIntents(this.store, owner, projectId);
     const candidates = this.regs(owner, projectId).filter(n =>
@@ -1714,6 +1725,12 @@ export class ProjectMemoryFiles {
     const approved = this.effectiveRegs(owner, projectId);
     const output = [];
     for (const note of ranked) {
+      if (startup && note.intakeFilename?.startsWith('history-')) {
+        const usage = noteUsage(this.store, owner, projectId, note.id);
+        const last = Math.max(Date.parse(note.updatedAt), usage.lastReadAt ?? 0);
+        if (this.rankingFeedback(note) || Date.now() - last > 30 * 86_400_000 ||
+          !matchesHistoryScope(note.body, query ?? '')) continue;
+      }
       const source = this.provisionalSource(note);
       if (!source || meaningFor(note, active).use === 'shadowed') continue;
       const conflicts = suggestedMemoryReplacements(note, approved, note.proposedReplacementId)
@@ -2819,7 +2836,7 @@ export class ProjectMemoryFiles {
 
   /** Reserve at least 24 positions for the rotating scan, even under sustained
    * correction traffic. ID order survives deletions and process restarts. */
-  private dreamReviewBatch(owner: string, projectId: string, eligible: FileRegistry[]) {
+  private dreamReviewBatch(owner: string, projectId: string, eligible: FileRegistry[], modelKey?: string) {
     if (eligible.length <= DREAM_LIMITS.maxReviewScans) return eligible;
     const cursorId = 'dream-review:' + noteIdForScope(owner, projectId, 'dream-review');
     const last = this.store.get<{ noteId: string }>(META_KIND, cursorId, owner)?.noteId ?? '';
@@ -2831,7 +2848,8 @@ export class ProjectMemoryFiles {
       const hint = hints.get(reg.id);
       if (!hint || (hint.attempt?.leaseUntil ?? 0) > Date.now()) return [];
       const observations = hint.observedVersion === memoryReviewVersion(reg) ? hint.observations ?? [] : [];
-      const fingerprint = this.reviewFingerprint(reg, observations);
+      const basis = this.reviewFingerprint(reg, observations);
+      const fingerprint = modelKey ? memoryContentSha(JSON.stringify([basis, modelKey])) : basis;
       if (hint.checked?.fingerprint === fingerprint) return [];
       const priority = observations.some(item => item.kind === 'user-correction') ? 3
         : observations.length ? 2 : hint.progress?.fingerprint === fingerprint ? 1 : 0;
@@ -2867,18 +2885,19 @@ export class ProjectMemoryFiles {
         trialNoteIsEligible(this.store, owner, projectId, reg.intakeFilename))));
     const ranked = [];
     const fingerprints: CodeFingerprintCache = new Map();
-    for (const item of this.dreamReviewBatch(owner, projectId, regs)) {
+    for (const item of this.dreamReviewBatch(owner, projectId, regs, complete.cacheKey)) {
       opts.signal?.throwIfAborted();
       const reg = item.status === 'candidate' ? item : this.projectEffective(item);
       if (!reg) continue;
       summary.scanned++;
       const observations = await this.observeNoteReview(reg, fingerprints);
-      const fingerprint = this.reviewFingerprint(reg, observations);
+      const basis = this.reviewFingerprint(reg, observations);
+      const fingerprint = complete.cacheKey ? memoryContentSha(JSON.stringify([basis, complete.cacheKey])) : basis;
       const checked = reviewStatus(this.store, reg, fingerprint, Date.now());
       const usage = noteUsage(this.store, owner, projectId, reg.id);
       const priority = reviewPriority(usage, observations.some(item => item.kind === 'code-drift'),
         observations.some(item => item.kind === 'user-correction'), Boolean(this.pinnedText(reg)), Date.now());
-      ranked.push({ reg, observations, fingerprint, priority, ...checked });
+      ranked.push({ reg, observations, basis, fingerprint, priority, ...checked });
     }
     ranked.sort((a, b) =>
       Number(a.retry) - Number(b.retry) || b.priority - a.priority || a.lastAttemptAt - b.lastAttemptAt ||
@@ -2942,10 +2961,35 @@ export class ProjectMemoryFiles {
           summary.invalid++;
           continue;
         }
-        const proposals = validateDreamProposals(parsed, { currentBody: reg.body, windowStart, evidence, following });
+        const grounded = validateDreamProposals(parsed, { currentBody: reg.body, windowStart, evidence, following });
+        const eligible = grounded.filter(p => {
+          const cited = following.find(s => s.ref === p.evidenceRef);
+          if (!cited && observations.some(item => item.kind === 'user-correction')) return false;
+          const context = cited?.text ?? evidence;
+          const change = p.patch?.after ?? p.proposedText;
+          return !strengthensEvidence([p.proposedTitle, change].join(' '), context) &&
+            !contradictsBindings(change, context);
+        });
+        let proposals = eligible;
+        if (eligible.length && complete.review) {
+          summary.reviews = (summary.reviews ?? 0) + 1;
+          const timeout = AbortSignal.timeout(45_000);
+          const passed = await complete.review({
+            title: reg.title, body: dreamWindow(reg.body, windowStart).text, evidence,
+            following: following.map(({ ref, title, text }) => ({ ref, title, text })),
+          }, eligible.map(p => ({
+            title: p.proposedTitle, original: p.patch?.before, change: p.patch?.after ?? p.proposedText,
+            quote: p.evidenceQuote, ref: p.evidenceRef,
+          })), opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout);
+          opts.signal?.throwIfAborted();
+          await this.access(owner, projectId);
+          proposals = eligible.filter((_, i) => passed.has(i));
+        }
+        if (grounded.length > proposals.length)
+          summary.rejected = (summary.rejected ?? 0) + grounded.length - proposals.length;
         const explicitlyEmpty = Array.isArray((parsed as { candidates?: unknown } | null)?.candidates) &&
           (parsed as { candidates: unknown[] }).candidates.length === 0;
-        if (proposals.length || explicitlyEmpty) proposalCount = 0;
+        if (grounded.length || explicitlyEmpty) proposalCount = 0;
         for (const proposal of proposals) {
           const observation = following.find(s => s.ref === proposal.evidenceRef)?.observation;
           if (!observation && observations.some(item => item.kind === 'user-correction')) continue;
@@ -2965,7 +3009,7 @@ export class ProjectMemoryFiles {
             proposedTitle: proposal.proposedTitle, proposedText: proposal.proposedText, patch: proposal.patch,
             reason: proposal.reason, evidenceQuote: proposal.evidenceQuote,
             evidenceSha256: selectedSource.sha256, source: selectedSource,
-            originalSource: source, observation, reviewFingerprint: fingerprint, confidence: proposal.confidence,
+            originalSource: source, observation, reviewFingerprint: entry.basis, confidence: proposal.confidence,
             model: result.model, status: 'pending', receipt, createdAt: nowIso(),
           };
           this.store.put(DREAM_CANDIDATE_KIND, owner, candidate);

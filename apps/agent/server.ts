@@ -1768,12 +1768,13 @@ export async function createLocalAgent(options: AgentOptions) {
       const owner=actor(req).id; const project=await projects.requireAccess(id,owner,write);
       return { owner, root: project.root };
     },{
+      idle: () => !closing && running.size === 0,
       dreamComplete: async (req) => {
         const token = tokenOf(req);
         const owner = actor(req).id;
-        return input => personal.run(owner, undefined, async () => {
+        return personal.run(owner, undefined, async () => {
           const bootstrap = await cloud<CloudBootstrap>('/api/bootstrap', token);
-          return createGatewayDreamComplete({ apiUrl: options.apiUrl, token, bootstrap })(input);
+          return createGatewayDreamComplete({ apiUrl: options.apiUrl, token, bootstrap });
         });
       },
     });

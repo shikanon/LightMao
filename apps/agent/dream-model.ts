@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { reviewedDreamModel } from './dream-evidence.ts';
 import type { CloudBootstrap } from '../../packages/shared/types.ts';
 import {
   agentModelRoleHeaders,
@@ -11,7 +13,7 @@ import type { DreamComplete, DreamCompleteInput } from './project-dream-candidat
 /**
  * Real host-side model call for the offline dream step. It reuses the same
  * gateway routing, expected-model headers and request budget as the rest of the
- * host. It is only invoked from an explicit, write-authorized human action;
+ * host. It requires a write-authorized request or opt-in idle budget;
  * its output is always treated as untrusted candidate data.
  */
 export function createGatewayDreamComplete(deps: {
@@ -20,69 +22,82 @@ export function createGatewayDreamComplete(deps: {
   bootstrap: CloudBootstrap;
   defaultSignal?: AbortSignal;
 }): DreamComplete {
-  return async (input: DreamCompleteInput) => {
-    const review = modelForAgentRole(deps.bootstrap, 'review');
-    const model = gatewayAgentModel(deps.apiUrl, deps.bootstrap, 'review');
-    const payload = finalModelRequestPayload(
-      {
-        model: review.modelId,
-        messages: [
-          { role: 'system', content: input.system },
-          { role: 'user', content: input.prompt },
-        ],
-        temperature: 0,
-        max_tokens: 2400,
-      },
-      model,
-    );
-    const signal = AbortSignal.any([
-      AbortSignal.timeout(60_000),
-      ...(input.signal ? [input.signal] : []),
-      ...(deps.defaultSignal ? [deps.defaultSignal] : []),
-    ]);
-    const response = await gatewayFetch({ backend: deps.apiUrl, signal })(
-      deps.apiUrl + '/api/v1/chat/completions',
-      {
-        method: 'POST',
-        redirect: 'error',
-        signal,
-        body: JSON.stringify(payload),
-        headers: {
-          authorization: 'Bearer ' + deps.token,
-          'content-type': 'application/json',
-          'x-lightmao-expected-model': encodeURIComponent(review.modelId),
-          'x-lightmao-expected-model-revision': String(review.revision || 0),
-          ...agentModelRoleHeaders(deps.bootstrap, 'review'),
+  const review = modelForAgentRole(deps.bootstrap, 'review');
+  // Bind both generation and verification to the caller's personal routing context.
+  return reviewedDreamModel(
+    AsyncLocalStorage.bind(async (input: DreamCompleteInput) => {
+      const model = gatewayAgentModel(deps.apiUrl, deps.bootstrap, 'review');
+      const payload = finalModelRequestPayload(
+        {
+          // The gateway accepts its chat alias; role headers bind the physical model.
+          model: 'doubao',
+          response_format: { type: 'json_object' },
+          reasoning_effort: 'none',
+          messages: [
+            { role: 'system', content: input.system },
+            { role: 'user', content: input.prompt },
+          ],
+          temperature: 0,
+          max_tokens: 2400,
         },
-      },
-    );
-    const text = await response.text();
-    if (!response.ok) {
-      let message = '离线整合模型调用失败';
-      try {
-        const body = JSON.parse(text) as { error?: { message?: string } | string };
-        message = typeof body.error === 'string' ? body.error : body.error?.message || message;
-      } catch {
-        /* keep default */
+        model,
+      );
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(60_000),
+        ...(input.signal ? [input.signal] : []),
+        ...(deps.defaultSignal ? [deps.defaultSignal] : []),
+      ]);
+      const response = await gatewayFetch({ backend: deps.apiUrl, signal })(
+        deps.apiUrl + '/api/v1/chat/completions',
+        {
+          method: 'POST',
+          redirect: 'error',
+          signal,
+          body: JSON.stringify(payload),
+          headers: {
+            authorization: 'Bearer ' + deps.token,
+            'content-type': 'application/json',
+            'x-lightmao-expected-model': encodeURIComponent(review.modelId),
+            'x-lightmao-expected-model-revision': String(review.revision || 0),
+            ...agentModelRoleHeaders(deps.bootstrap, 'review'),
+          },
+        },
+      );
+      const text = await response.text();
+      if (!response.ok) {
+        let message = '离线整合模型调用失败';
+        try {
+          const body = JSON.parse(text) as { error?: { message?: string } | string };
+          message = typeof body.error === 'string' ? body.error : body.error?.message || message;
+        } catch {
+          /* keep default */
+        }
+        throw Object.assign(new Error(message), { statusCode: response.status });
       }
-      throw Object.assign(new Error(message), { statusCode: response.status });
-    }
-    const json = JSON.parse(text) as {
-      choices?: { message?: { content?: unknown } }[];
-      model?: string;
-    };
-    const content = json.choices?.[0]?.message?.content;
-    const out =
-      typeof content === 'string'
-        ? content
-        : Array.isArray(content)
+      const json = JSON.parse(text) as {
+        usage?: { total_tokens?: number };
+        choices?: { message?: { content?: unknown } }[];
+        model?: string;
+      };
+      const content = json.choices?.[0]?.message?.content;
+      const out =
+        typeof content === 'string'
           ? content
-              .map((part) =>
-                typeof part === 'string' ? part : ((part as { text?: string })?.text ?? ''),
-              )
-              .join('')
-          : '';
-    if (!out.trim()) throw new Error('离线整合模型返回为空');
-    return { text: out, model: json.model || review.modelId };
-  };
+          : Array.isArray(content)
+            ? content
+                .map((part) =>
+                  typeof part === 'string' ? part : ((part as { text?: string })?.text ?? ''),
+                )
+                .join('')
+            : '';
+      if (!out.trim()) throw new Error('离线整合模型返回为空');
+      return { text: out, model: json.model || review.modelId, tokens: json.usage?.total_tokens };
+    }),
+    JSON.stringify([
+      'review-v2',
+      review.modelId,
+      review.revision ?? 0,
+      deps.bootstrap.agentModelRouting?.revision,
+    ]),
+  );
 }
