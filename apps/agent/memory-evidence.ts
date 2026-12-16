@@ -13,6 +13,8 @@ import { bindSubagentMemory, SubagentMemoryService } from './subagent-memory.ts'
 export type MemoryEvidenceSource = {
   kind: 'message' | 'tool' | 'child';
   sessionId: string;
+  /** Bound at collection for new cross-session evidence. */
+  role?: 'user' | 'assistant';
   ref: string;
   quote: string;
   sha256: string;

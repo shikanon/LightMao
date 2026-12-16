@@ -21,6 +21,7 @@ import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
+import { useIdleDream } from './features/useIdleDream';
 import { Workbench } from './features/Workbench';
 import { Assets } from './features/Assets';
 import { Schedules } from './features/Schedules';
@@ -284,6 +285,11 @@ function WorkspaceApp() {
     }
   }, [select, acceptSession]);
 
+  useIdleDream(
+    cloud?.user.id,
+    local?.sessions.find(s => s.id === activeSessionId && !s.archivedAt)?.projectId,
+    local?.sessions.some(s => !!s.activeRunId),
+  );
   const observedPetRuns = useRef<typeof local>(undefined);
   useEffect(() => {
     const previous = observedPetRuns.current;

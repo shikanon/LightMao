@@ -97,6 +97,20 @@ CLI 参考：[Codex 非交互模式](https://developers.openai.com/codex/noninte
 
 [实验主报告](../../docs/memory/2026-12-14-memory-model.md)和[多模型补充报告](../../docs/memory/2026-12-14-memory-multimodel.md)保留历史版本的原始结果。[最新复测](../../docs/memory/2026-12-14-memory-followup.md)列出运行矩阵、失败明细与复现命令。运行 `node --test evals/agent/memory-model/grade.test.mjs` 可离线核对评分规则。只有显式传入 `--live` 才会调用付费模型。
 
+## Dream 复盘与迁移
+
+[2026-12-16 实验报告](reports/2026-12-16-dream.md)和[逐题计量](reports/2026-12-16-dream.csv)分别记录旧版、本地复盘、模型归纳和人工参考。使用合成任务，按交付结果、重复失败、错误沿用和总 token 成本判分。
+
+```bash
+pnpm eval:dream
+pnpm eval:dream-tasks --dry-run
+# 本地 OpenAI 兼容服务须提供 /v1/models、/v1/chat/completions 和 usage
+DREAM_TEST_PORT=18471 DREAM_TEACHER_PORT=18472 pnpm eval:dream-tasks --local qwen3-1.7b-q8 qwen3-0.6b-q8 12
+node evals/agent/dream/summarize.mjs /path/to/report.json
+```
+
+前两条命令不推理。最后一条只接受完整的真实调用回执。评测默认比较实验短提示，传入 `DREAM_HINT_MODE=risk` 可测产品默认行为。指定 `--live 执行模型 归纳模型 任务族数` 会读取本机方舟配置并计费。模型接收测试材料，原始回执只保存在独立验证目录。新增任务时在 [tasks.mjs](dream/tasks.mjs) 提供两种口径、同一输入下两个可区分的答案，再检查版本切换用例。反例写在 [cases.jsonl](dream/cases.jsonl)。
+
 ## 跨会话记忆
 
 ```bash

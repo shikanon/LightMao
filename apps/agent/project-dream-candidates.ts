@@ -57,14 +57,19 @@ export type DreamCompleteInput = {
   signal?: AbortSignal;
 };
 
-export type DreamCompleteResult = { text: string; model?: string };
-export type DreamComplete = (input: DreamCompleteInput) => Promise<DreamCompleteResult>;
+export type DreamCompleteResult = { text: string; model?: string; tokens?: number };
+export type DreamComplete = ((input: DreamCompleteInput) => Promise<DreamCompleteResult>) & {
+  cacheKey?: string;
+  review?: (context: unknown, claims: unknown[], signal?: AbortSignal) => Promise<Set<number>>;
+};
 
 export type DreamGenerationSummary = {
   scanned: number;
   examined: number;
   verified: number;
   called: number;
+  reviews?: number;
+  rejected?: number;
   candidates: number;
   duplicated: number;
   invalid: number;

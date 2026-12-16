@@ -1,3 +1,4 @@
+import { idleSettingsChanged, type IdleReview } from './useIdleDream';
 import { useEffect, useState } from 'react';
 import type { HistorySnapshot } from '../../../agent/memory-history-learning';
 import type { UserMemoryPreferences } from '../../../agent/memory-preferences';
@@ -14,11 +15,36 @@ export function MemoryLearningSettings({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [batches, setBatches] = useState<HistorySnapshot[]>([]);
+  const [idle, setIdle] = useState<IdleReview>();
+  const idlePath = base + '/idle-review';
+  const historyPath = base + '/history-snapshots';
+  useEffect(() => {
+    if (!expanded || !writable) return;
+    const c = new AbortController();
+    const refresh = (event?: Event) => {
+      if (event)
+        void api<HistorySnapshot[]>(historyPath, { signal: c.signal })
+          .then(setBatches)
+          .catch((e) => {
+            if (!c.signal.aborted) setError(e.message);
+          });
+      void api<IdleReview>(idlePath, { signal: c.signal })
+        .then(setIdle)
+        .catch((e) => {
+          if (!c.signal.aborted) setError(e.message);
+        });
+    };
+    refresh();
+    window.addEventListener('lightmao:idle-review-done', refresh);
+    return () => {
+      c.abort();
+      window.removeEventListener('lightmao:idle-review-done', refresh);
+    };
+  }, [idlePath, historyPath, expanded, writable]);
   const [preferences, setPreferences] = useState<UserMemoryPreferences>();
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const historyPath = base + '/history-snapshots';
   const prefPath = '/local/memory/preferences';
   useEffect(() => {
     if (!expanded) return;
@@ -50,9 +76,16 @@ export function MemoryLearningSettings({
   }
   function generate(useModel: boolean) {
     return act(async () => {
-      const result = await post<{ scanned: number; findings: number }>(historyPath, { useModel });
+      const result = await post<{ scanned: number; findings: number; rejected?: number }>(
+        historyPath,
+        { useModel },
+      );
       setBatches(await api<HistorySnapshot[]>(historyPath));
-      return `新扫描 ${result.scanned} 个会话，本批发现 ${result.findings} 项。`;
+      onChange();
+      return (
+        `新扫描 ${result.scanned} 个会话，本批发现 ${result.findings} 项。` +
+        (result.rejected ? '复核过滤 ' + result.rejected + ' 项。' : '')
+      );
     });
   }
   function decide(id: string, decision: 'accept' | 'discard') {
@@ -69,13 +102,61 @@ export function MemoryLearningSettings({
       {expanded && (
         <>
           <h3>跨会话复盘</h3>
+          {writable && idle && (
+            <fieldset disabled={busy}>
+              <legend>空闲时使用模型归纳历史（计费）</legend>
+              <p>
+                打开应用并选中本项目时，空闲后可将历史消息、工具结果节选和笔记发给当前审阅模型。每批至多两次请求。经验只作待核验参考，可随时撤回。
+              </p>
+              <label>
+                每日上限{' '}
+                <select
+                  value={idle.dailyRuns}
+                  onChange={(event) => {
+                    const dailyRuns = Number(event.target.value);
+                    void act(async () => {
+                      setIdle(await post<IdleReview>(idlePath, { dailyRuns }));
+                      window.dispatchEvent(new Event(idleSettingsChanged));
+                      return dailyRuns ? '已启用空闲复盘。' : '已关闭空闲复盘。';
+                    });
+                  }}
+                >
+                  <option value={0}>关闭</option>
+                  {[1, 2, 3].map((n) => (
+                    <option value={n} key={n}>
+                      {n} 批
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p>
+                今日（UTC）已用 {idle.runs} 批，{idle.calls} 次请求，已计量 {idle.tokens} token
+                {idle.unknown > 0 && '，另有 ' + idle.unknown + ' 次用量未知'}。
+              </p>
+              {idle.lastResult && (
+                <p>
+                  最近一次
+                  {idle.lastResult === 'ok'
+                    ? '发现 ' +
+                      (idle.lastFindings ?? 0) +
+                      ' 项，过滤 ' +
+                      (idle.lastRejected ?? 0) +
+                      ' 项'
+                    : idle.lastResult === 'running'
+                      ? '正在处理'
+                      : '未完成'}
+                  。
+                </p>
+              )}
+            </fieldset>
+          )}
           {writable && (
             <>
               <button disabled={busy} onClick={() => void generate(false)}>
                 扫描重复问题
               </button>{' '}
               <button disabled={busy} onClick={() => void generate(true)}>
-                使用模型归纳历史（计费）
+                使用模型归纳历史（最多两次计费请求）
               </button>
             </>
           )}
@@ -99,10 +180,20 @@ export function MemoryLearningSettings({
                   <li key={i}>
                     <strong>{finding.title}</strong>
                     <p>{finding.claim}</p>
+                    {finding.appliesWhen && (
+                      <dl>
+                        <dt>适用条件</dt>
+                        <dd>{finding.appliesWhen}</dd>
+                        <dt>核验方法</dt>
+                        <dd>{finding.verifyWith}</dd>
+                        <dt>停用条件</dt>
+                        <dd>{finding.withdrawWhen}</dd>
+                      </dl>
+                    )}
                     {finding.sources.map((source, j) => (
                       <details key={j}>
                         <summary>
-                          会话 {source.sessionId} · {source.kind}
+                          会话 {source.sessionId} · {source.role ?? source.kind}
                         </summary>
                         <blockquote>{source.quote}</blockquote>
                       </details>

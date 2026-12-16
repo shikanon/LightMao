@@ -40,7 +40,7 @@ async function setup(t: TestContext) {
       projectId: scope,
       updatedAt: '2026-12-01',
       messages: [
-        { id: 'reply-' + id, role: 'assistant', text: '运行 pnpm generate 再检查共享类型。' },
+        { id: 'reply-' + id, role: 'user', text: '运行 pnpm generate 再检查共享类型。' },
       ],
     });
     const ref = 'ref-' + id;

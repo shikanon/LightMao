@@ -1,3 +1,4 @@
+import { idleBudget, idleDream } from './dream-idle.ts';
 import type { FastifyInstance } from 'fastify';
 import type { Store } from '../../packages/shared/store.ts';
 import { z } from 'zod';
@@ -23,11 +24,48 @@ export function memoryHistoryRoutes(
     reply.header('Cache-Control', 'no-store');
     return listFailureHints(store, owner, id);
   });
-  app.post<{ Params: { id: string; hint: string } }>(hints + '/:hint', async req => {
+  app.post<{ Params: { id: string; hint: string } }>(hints + '/:hint', async (req) => {
     const { id, hint } = req.params;
     const { owner } = await authorize(req, id, true);
-    z.object({ decision: z.literal('discard') }).strict().parse(req.body);
+    z.object({ decision: z.literal('discard') })
+      .strict()
+      .parse(req.body);
     return discardFailureHint(store, owner, id, hint);
+  });
+  const budget = '/local/projects/:id/memory/idle-review';
+  app.get<{ Params: { id: string } }>(budget, async (req, reply) => {
+    const { id } = req.params;
+    const { owner } = await authorize(req, id, false);
+    reply.header('Cache-Control', 'no-store');
+    return idleBudget(store, owner, id);
+  });
+  app.post<{ Params: { id: string } }>(budget, async (req) => {
+    const { id } = req.params;
+    const { owner } = await authorize(req, id, true);
+    const { dailyRuns } = z
+      .object({ dailyRuns: z.number().int().min(0).max(3) })
+      .strict()
+      .parse(req.body);
+    return idleBudget(store, owner, id, dailyRuns);
+  });
+  app.post<{ Params: { id: string } }>(budget + '/tick', async (req) => {
+    const { id } = req.params;
+    const auth = await authorize(req, id, true);
+    if (!deps.idle || !deps.dreamComplete) return { ran: false };
+    const result = await idleDream(
+      store,
+      auth.owner,
+      id,
+      auth.root,
+      deps.idle,
+      async () => {
+        const live = await authorize(req, id, true);
+        if (live.owner !== auth.owner || live.root !== auth.root)
+          throw Object.assign(Error('项目授权已变化'), { statusCode: 409 });
+      },
+      async () => deps.dreamComplete!(req, auth),
+    );
+    return { ran: !!result };
   });
   const path = '/local/projects/:id/memory/history-snapshots';
   app.get<{ Params: { id: string } }>(path, async (req, reply) => {

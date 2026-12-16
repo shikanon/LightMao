@@ -204,7 +204,7 @@ function tracedTools(store: Store, owner: string, trace: string, names: string[]
   ).all(owner, trace, JSON.stringify(names), start, end) as { ref: string }[];
 }
 
-function changePath(receipt: MemoryToolReceipt) {
+export function changePath(receipt: MemoryToolReceipt) {
   const { detail, args, resultDetails } = receipt;
   const mutation = sourceMutationReceipt(detail.sourceMutation);
   if (receipt.failed || !mutation || !['write_file', 'edit_file'].includes(detail.name) ||

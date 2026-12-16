@@ -10,6 +10,7 @@ import type { DreamComplete } from './project-dream-candidates.ts';
 export type ProjectMemoryAuth = { owner: string; root: string };
 
 export type ProjectMemoryRouteDeps = {
+  idle?: () => boolean;
   /** Build the real host-side model caller for an authorized request. */
   dreamComplete?: (
     req: FastifyRequest,

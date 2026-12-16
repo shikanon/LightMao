@@ -4,6 +4,7 @@ import { memoryToolReceipt, type MemoryToolReceipt } from './project-memory-rece
 
 export type FailureHint = {
   alternative?: string;
+  currentTarget?: string;
   id: string;
   title: string;
   text: string;
@@ -384,7 +385,7 @@ export function unreviewedFailures(
   });
 }
 
-export type FailureHintMode = 'off' | 'risk' | 'alternative' | 'quiet-missing';
+export type FailureHintMode = 'off' | 'risk' | 'alternative' | 'quiet-missing' | 'compact';
 
 export function failureHintMode(
   model: string,
@@ -392,7 +393,9 @@ export function failureHintMode(
   overrides = process.env.LIGHTMAO_FAILURE_HINTS_BY_MODEL,
 ): FailureHintMode {
   const mode = (v: unknown) =>
-    v === 'off' || v === 'risk' || v === 'alternative' || v === 'quiet-missing' ? v : undefined;
+    v === 'off' || v === 'risk' || v === 'alternative' || v === 'quiet-missing' || v === 'compact'
+      ? v
+      : undefined;
   // An explicit process-wide switch also permits reproducible control runs.
   if (mode(fallback)) return mode(fallback)!;
   try {
@@ -424,6 +427,7 @@ export function modelFailureHints(
     1,
     mode === 'alternative' ? prompt : undefined,
     mode === 'quiet-missing',
+    mode === 'compact' ? prompt : undefined,
   );
 }
 
@@ -436,6 +440,7 @@ function currentHints(
   limit: number,
   prompt?: string,
   quietMissing = false,
+  currentRequest = '',
 ) {
   const items: FailureHint[] = [];
   for (const hit of observations(store, owner, projectId, query, id, prompt)) {
@@ -443,24 +448,49 @@ function currentHints(
     const review = reviewed(store, owner, projectId, hit);
     if (review === 'discarded') continue;
     const detail = review === 'accepted' ? '不同会话的工具结果均出现 ' : '曾出现 ';
+    // Disambiguate two files in a new request without copying any historical
+    // path or arbitrary command. Only quote a literal from this turn.
+    const files =
+      currentRequest &&
+      review === 'accepted' &&
+      hit.tool === 'read_file' &&
+      hit.signal === 'ENOENT' &&
+      !/禁止|不要|不许|仅允许|只读|已恢复|已修复|私密|敏感|密码|令牌|凭据|重建|恢复了|\b(?:never|except|only|avoid|restored|secret|private|token|password)\b/iu.test(
+        currentRequest,
+      )
+        ? [
+            ...new Set(
+              currentRequest.match(
+                /(?<![a-zA-Z0-9_.\/~-])[a-zA-Z0-9_-][a-zA-Z0-9_.\/-]{0,150}\.[a-zA-Z][a-zA-Z0-9]{0,9}(?![a-zA-Z0-9_.\/-])/gu,
+              ) ?? [],
+            ),
+          ]
+        : [];
+    const named =
+      files.length === 2 && files.every((path) => candidateTarget('read_file', { path }))
+        ? files.find((name) => name === hit.target)
+        : undefined;
     items.push({
       id: hit.id,
       tool: hit.tool,
       signal: hit.signal,
       title: '近期失败 · ' + hit.signal,
       ...(hit.alternative && { alternative: hit.alternative }),
+      ...(named && !hit.alternative && { currentTarget: named }),
       text:
-        hit.tool +
-        ' ' +
-        detail +
-        hit.signal +
-        '。' +
-        (hit.alternative
-          ? '同次操作随后成功读取 alternative，优先核对其当前内容，不能据此认定来源权威。'
-          : hit.signal === 'ENOENT'
-            ? '若无恢复迹象，优先核对其他已知可用来源，勿重复探测目标路径。'
-            : hintText(hit.signal)) +
-        '仅作排查线索，不排除原方案。',
+        named && !hit.alternative
+          ? named + ' 不同会话的工具结果均出现 ENOENT。无恢复证据时优先核对当前请求中的其他来源。'
+          : hit.tool +
+            ' ' +
+            detail +
+            hit.signal +
+            '。' +
+            (hit.alternative
+              ? '同次操作随后成功读取 alternative，优先核对其当前内容，不能据此认定来源权威。'
+              : hit.signal === 'ENOENT'
+                ? '若无恢复迹象，优先核对其他已知可用来源，勿重复探测目标路径。'
+                : hintText(hit.signal)) +
+            '仅作排查线索，不排除原方案。',
       expiresAt: new Date(hit.expiresAt).toISOString(),
       status: 'hint',
       priority: 'check-only',
