@@ -1,3 +1,4 @@
+import { markImpactCorrection } from './memory-impact.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ChatMessage } from '../../packages/shared/types.ts';
 import { memoryContentSha, readMemoryEvidence, type MemoryEvidenceSource } from './memory-evidence.ts';
@@ -69,6 +70,7 @@ export function observeCitedCorrection(store: Store, owner: string, projectId: s
   });
   if (candidates.length !== 1) return;
   const note = candidates[0];
+  markImpactCorrection(store, owner, projectId, sessionId, prev.runId, note.id);
   writeRankingSignal(store, owner, { id: note.id, projectId, version: note.liveSha, action: 'demote',
     reason: text, source: { kind: 'message', sessionId, ref: message.id, sha256: memoryContentSha(message.text), quote: message.text } });
 }

@@ -1,0 +1,60 @@
+export const impactFeedback = ['helped', 'avoided', 'wrong', 'rework', 'neutral'] as const;
+export type ImpactFeedback = (typeof impactFeedback)[number];
+export type ImpactCost = {
+  controlRun: string;
+  toolsSaved: number;
+  tokensSaved: number | null;
+  possibleAvoidance: boolean;
+};
+export type ExperienceExposure = {
+  lesson: string;
+  kind: 'note' | 'trial' | 'hint';
+  version: string;
+  revision?: number;
+  cited: boolean;
+  verified: boolean;
+  contradicted: boolean;
+  corrected: boolean;
+  repeated: boolean;
+  cost: ImpactCost | null;
+  feedback: ImpactFeedback[];
+  feedbackRevision: number;
+};
+export type ImpactRow = ExperienceExposure & {
+  runId: string;
+  sessionId: string;
+  startedAt: string;
+  branch: boolean;
+  status: import('./types.ts').RunStatus;
+  goalAccepted: boolean | null;
+  model: string | null;
+  tools: number;
+  toolErrors: number;
+  tokens: number | null;
+};
+export type ImpactReport = {
+  rows: ImpactRow[];
+  next: number | null;
+  versions: {
+    version: string;
+    revision?: number;
+    runs: number;
+    cited: number;
+    verified: number;
+    contradicted: number;
+    helped: number;
+    avoided: number;
+    wrong: number;
+    rework: number;
+    neutral: number;
+    unrated: number;
+    corrected: number;
+    repeated: number;
+    possibleAvoidance: number;
+    toolPairs: number;
+    toolsSaved: number;
+    tokenPairs: number;
+    tokensSaved: number;
+    review: boolean;
+  }[];
+};

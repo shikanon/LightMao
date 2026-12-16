@@ -1,3 +1,4 @@
+import { MemoryImpactPanel } from './MemoryImpactPanel';
 import { ProjectMemoryTrialsPanel } from './ProjectMemoryTrialsPanel';
 import { MemoryLearningSettings } from './MemoryLearningSettings';
 import { useEffect, useRef, useState } from 'react';
@@ -309,6 +310,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   return (
     <section aria-label="项目经验">
       <ProjectMemoryPolicy key={'rules-' + base} base={base} writable={writable} refresh={() => R(n => n + 1)} />
+      <MemoryImpactPanel key={'impact-' + base} base={base} writable={writable} />
       <ProjectMemoryTopics key={base} base={base} revision={rev} select={S} />
       <details>
         <summary>如何添加经验</summary>
@@ -540,6 +542,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
             按运行计数，工具命中 {entry.usage.recallCount} 次，进入模型请求 {entry.usage.deliveryCount == null ? '未记录' : entry.usage.deliveryCount + ' 次'}，
             完整回读 {entry.usage.readCount} 次，答案引用 {entry.usage.citationCount ?? 0} 次。
           </small>}
+          <MemoryImpactPanel key={base + "/" + entry.id} base={base} lesson={entry.id} writable={writable} />
           {entry.reason && <p>审阅记录：{entry.reason}</p>}
           <MemoryReviewEvidence
             key={entry.id + ':' + entry.revision}

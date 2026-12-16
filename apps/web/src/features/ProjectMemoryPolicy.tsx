@@ -1,3 +1,4 @@
+import { MemoryImpactPanel } from './MemoryImpactPanel';
 import { useEffect, useState } from 'react';
 import { api, post } from '../api';
 import type { FailureHint } from '../../../agent/memory-failure-hints';
@@ -169,6 +170,7 @@ export function ProjectMemoryPolicy({
         <article key={h.id}>
           <strong>{h.title}</strong>
           <p>{h.text}</p>
+          <MemoryImpactPanel key={base + "/" + h.id} base={base} lesson={h.id} writable={writable} />
           <div className="memory-policy-actions">
             <small>仅提醒核查 · {new Date(h.expiresAt).toLocaleString()} 失效</small>
             {writable && (

@@ -111,6 +111,10 @@ node evals/agent/dream/summarize.mjs /path/to/report.json
 
 前两条命令不推理。最后一条只接受完整的真实调用回执。评测默认比较实验短提示，传入 `DREAM_HINT_MODE=risk` 可测产品默认行为。指定 `--live 执行模型 归纳模型 任务族数` 会读取本机方舟配置并计费。模型接收测试材料，原始回执只保存在独立验证目录。新增任务时在 [tasks.mjs](dream/tasks.mjs) 提供两种口径、同一输入下两个可区分的答案，再检查版本切换用例。反例写在 [cases.jsonl](dream/cases.jsonl)。
 
+## 经验实际收益反馈
+
+[2026-12-16 Qwen4 实验报告](reports/2026-12-16-memory-impact.md)包含[24 对开关记录](reports/2026-12-16-memory-impact.csv)和[144 次 Dream 交付](reports/2026-12-16-memory-impact-dream.csv)。[配对脚本](dream/impact.mjs)只访问本机推理服务，核对逐条投递、重犯旧错和工具与 token 差额。报告内附复现命令。
+
 ## 跨会话记忆
 
 ```bash

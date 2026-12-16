@@ -62,6 +62,7 @@ export const TOOL_CONTEXT_JSON = Object.freeze({
  * JSON, including direct SQL, other connections and rollback. Invalid JSON has
  * null fields; receipt readers separately fail closed on its indexed validity. */
 export const CONTEXT_READ_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS records_memory_impact_v1 ON records(owner,${RECORD_CONTEXT_JSON.projectId},json_extract(data,'$.matchKey')) WHERE kind='memory-impact-run-v1';
   CREATE INDEX IF NOT EXISTS ${SESSION_CONTEXT_INDEX} ON records(owner,id,${RECORD_CONTEXT_JSON.id},${RECORD_CONTEXT_JSON.projectId},${RECORD_CONTEXT_JSON.activeRunId},${RECORD_CONTEXT_JSON.revision},${RECORD_CONTEXT_JSON.messages}) WHERE kind='session';
   CREATE INDEX IF NOT EXISTS ${MEASUREMENT_CONTEXT_INDEX} ON records(owner,json_valid(data),${RECORD_CONTEXT_JSON.projectId},${RECORD_CONTEXT_JSON.sessionId},${RECORD_CONTEXT_JSON.modelKey},${RECORD_CONTEXT_JSON.modelRevision}) WHERE kind='conversation-measurement-v3';
   CREATE INDEX IF NOT EXISTS ${MEMORY_CONTEXT_INDEX} ON records(owner,json_valid(data),${RECORD_CONTEXT_JSON.projectId},${RECORD_CONTEXT_JSON.mode},${RECORD_CONTEXT_JSON.sourceHead},${RECORD_CONTEXT_JSON.sourceCount} DESC) WHERE kind='conversation-memory';

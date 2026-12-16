@@ -1,3 +1,5 @@
+import { ToolContextArchive } from '../apps/agent/tool-context.ts';
+import type { ImpactReport } from '../packages/shared/memory-impact.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -188,6 +190,8 @@ test(
     assert.deepEqual(usage?.cited, [citation[1]]);
     assert.deepEqual(usage?.delivered, [citation[1]]);
     await writeFile(join(project.root, 'ssr-notes.txt'), rule + '\n');
+    await turn(symptom);
+    const withoutLesson = latestRun!.id;
     const sourceRun = await turn(sourcePrompt);
     assert.equal(sourceRun.length, 3, 'one source read, one proposal, then the final response');
     assert.equal(submitted.length, 1);
@@ -213,6 +217,43 @@ test(
     assert.equal(latestRun!.text, rule + ' [memory:' + note.id + ']');
     const used = local.store.get<{shown: string[]; recalled: string[]; cited: string[]}>('project-memory-usage', latestRun!.id, login.user.id);
     assert(used?.shown.includes(note.id)); assert.deepEqual(used!.recalled, []); assert.deepEqual(used!.cited, [note.id]);
+    const impact = '/local/projects/' + project.id + '/memory/impact';
+    const report = async () => {
+      const res = await local.app.inject({ method: 'GET', url: impact + '?lesson=' + note.id, headers });
+      assert.equal(res.statusCode, 200, res.body);
+      assert.equal(res.headers['cache-control'], 'no-store');
+      return res.json<ImpactReport>();
+    };
+    const measured = (await report()).rows[0];
+    assert.equal(measured.runId, latestRun!.id);
+    assert.equal(measured.cited, true);
+    assert.equal(measured.tokens, 110);
+    assert.equal(measured.tools, 0);
+    assert.equal(measured.cost?.controlRun, withoutLesson);
+    assert.equal(measured.cost.tokensSaved, 0);
+    assert.equal(measured.cost.toolsSaved, 0);
+    assert.deepEqual(measured.feedback, []);
+    const feedback = { lesson: note.id, version: measured.version, feedbackRevision: 0, feedback: ['helped','avoided'] };
+    for (const invalid of [{ ...feedback, feedback: ['helped','neutral'] }, { ...feedback, tokens: 0 }]) {
+      const rejected = await local.app.inject({ method: 'POST', url: impact + '/' + measured.runId, headers, payload: invalid });
+      assert.equal(rejected.statusCode, 400);
+    }
+    await post(impact + '/' + measured.runId, feedback);
+    assert.equal((await report()).versions[0].helped, 1);
+    const stale = await local.app.inject({ method: 'POST', url: impact + '/' + measured.runId, headers, payload: feedback });
+    assert.equal(stale.statusCode, 409);
+    await post(impact + '/' + measured.runId, { ...feedback, feedbackRevision: 1, feedback: [] });
+    assert.equal((await report()).versions[0].helped, 0);
+    new ToolContextArchive(local.store).save(
+      { ownerId: login.user.id, projectId: project.id, sessionId: measured.sessionId, runId: measured.runId },
+      { id: 'missing-in-parent', name: 'read_file', arguments: { path: 'wire-missing.txt' } },
+      { content: [{ type: 'text', text: 'ENOENT' }], details: {} }, true, new Date().toISOString());
+    const hintRequest = await turn('核对 wire-missing.txt 是否恢复。');
+    assert.match(hintRequest[0], /ENOENT/);
+    const recent = await local.app.inject({method:'GET',url:impact,headers});
+    const hintRow = recent.json<ImpactReport>().rows.find(r => r.runId === latestRun!.id && r.kind === 'hint');
+    assert.ok(hintRow);
+    assert.equal(hintRow.tokens, 110);
     await turn('只读检查当前构建安排。', undefined, 'plan');
     assert.deepEqual(toolsOnWire.at(-1), planTools, 'project memory cannot add a host grant');
 
