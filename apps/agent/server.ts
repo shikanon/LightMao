@@ -342,6 +342,7 @@ import { capabilityLoader } from './capability-loader.ts';
 import { failureHintMode } from './memory-failure-hints.ts';
 import { ProposalGuard, simpleDeclaration } from './memory-turn.ts';
 import { checkCurrentSources, memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
+import { MemoryImpact } from './memory-impact.ts';
 import { MemoryDelivery } from './project-memory-delivery.ts';
 import { capabilityIntent, projectMemoryIntent } from './capability-context.ts';
 import { gameReferenceRequired, initialGoalReviewInterval } from './game-reference-policy.ts';
@@ -3328,6 +3329,7 @@ export async function createLocalAgent(options: AgentOptions) {
         payload: { messageId: s.messages.at(-1)?.id, text: input.prompt, assetIds: input.assetIds },
       });
       emit(run.id, userId, 'run.started', { mode: input.mode });
+      const impact = new MemoryImpact(store, userId, run, s, goal);
       let goalObserver: GoalObserver | undefined;
       let acceptanceInProgress = false;
       control.assertAmend = () => {
@@ -3372,9 +3374,13 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const mainMemory = new ProjectMemoryFiles(store, project.root);
           const memoryTrials = new ProjectMemoryTrials(store, mainMemory);
-          const memoryDelivery = new MemoryDelivery((ids, access, phase) => {
-            try { memoryIntake.recordRecall(userId, project.id, run.id, ids, access, phase); }
-            catch (error) { app.log.warn(error); }
+          const memoryDelivery = new MemoryDelivery((ids, access, phase, projection) => {
+            try {
+              memoryIntake.recordRecall(userId, project.id, run.id, ids, access, phase);
+              // The system envelope escapes the project's JSON lines. Fingerprint the original
+              // project section only after MemoryDelivery has matched the entire wire envelope.
+              impact.record(ids, access, phase, access === 'shown' ? projectMemoryIndex : projection);
+            } catch (error) { impact.invalidate(); app.log.warn(error); }
           });
           if (goal) {
             goalObserver = new GoalObserver({
@@ -6704,7 +6710,11 @@ export async function createLocalAgent(options: AgentOptions) {
               userId,
               run.id,
               arkStream(agentToken, {
-                onFinalRequest: payload => memoryDelivery.observe(payload),
+                onAttempt: () => impact.attempt(),
+                onFinalRequest: payload => {
+                  impact.request(requestModelConfig.modelId, requestModelConfig.revision);
+                  memoryDelivery.observe(payload);
+                },
                 outputLimitScope: () => {
                   if (progressReport || run.workMode !== 'goal') return;
                   const current = goal && workflows.goal(userId, s.id);
@@ -7698,6 +7708,7 @@ export async function createLocalAgent(options: AgentOptions) {
           control.controller.signal.addEventListener('abort', () => agent.abort(), { once: true });
           agent.subscribe(async (event) => {
             if (event.type === 'message_end' && event.message.role === 'assistant') {
+              impact.response(event.message.usage?.totalTokens);
               const rawText = event.message.content
                 .filter((p) => p.type === 'text')
                 .map((p) => (p as { text: string }).text)
@@ -7878,6 +7889,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
               run.toolCount = (run.toolCount || 0) + 1;
               run.toolErrorCount = (run.toolErrorCount || 0) + Number(event.isError);
+              if (detail.isError || event.isError || event.result.details?.failed === true ||
+                  event.result.details?.outcome === 'failed') {
+                try { impact.failure(detail.id, !!event.isError); }
+                catch (error) { impact.invalidate(); app.log.warn(error); }
+              }
               run.toolContext!.originalChars += detail.originalChars;
               run.toolContext!.retainedChars += detail.retainedChars;
               store.put('run', userId, run);
@@ -8861,6 +8877,8 @@ export async function createLocalAgent(options: AgentOptions) {
             workflows.finishRun(userId, run, goalFailureFromRun(run, closing));
             if (run.status === 'completed')
               memoryIntake.recordCitations(userId, project.id, run.id, run.text);
+            try { impact.finish(); }
+            catch (error) { app.log.warn(error, '经验反馈未保存'); }
           });
           if (project.access === 'write' && ![...running.values()].some((control) =>
             control.run.id !== run.id && control.run.projectId === project.id))

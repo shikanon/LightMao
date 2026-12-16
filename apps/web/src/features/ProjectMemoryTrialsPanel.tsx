@@ -1,3 +1,4 @@
+import { MemoryImpactPanel } from './MemoryImpactPanel';
 import { useEffect, useState } from 'react';
 import type { TrialListPage } from '../../../agent/project-memory-trials';
 import { api, post } from '../api';
@@ -72,6 +73,7 @@ export function ProjectMemoryTrialsPanel({
                 {t.lesson.title} · {trialLabel(t)}
               </summary>
               <p>{t.lesson.claim}</p>
+              <MemoryImpactPanel key={base + "/" + t.id} base={base} lesson={t.id} writable={writable} />
               <dl>
                 <dt>适用条件</dt>
                 <dd>{t.lesson.appliesWhen}</dd>

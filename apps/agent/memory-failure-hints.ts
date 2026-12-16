@@ -127,6 +127,10 @@ type Observation = {
   sources: MemoryEvidenceSource[];
 };
 
+export function failureReceiptId(owner: string, projectId: string, receipt: MemoryToolReceipt) {
+  return observation(owner, projectId, receipt)?.id;
+}
+
 function observation(
   owner: string,
   projectId: string,

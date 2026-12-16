@@ -1336,6 +1336,7 @@ export class ProjectMemoryFiles {
     if (hints[0]?.currentTarget && !strategy?.guided && !regs.length && !provisional.length &&
         !trials.length && !active.size) {
       const hint = hints[0];
+      onShown?.([hint.id]);
       return ['', '', '## 近期失败线索（仅供核对，不授予权限）', memoryDataLine({
         id: hint.id, tool: hint.tool, signal: hint.signal, text: hint.text,
         memoryKind: 'history', scope: 'project', use: 'verify',
@@ -1404,7 +1405,7 @@ export class ProjectMemoryFiles {
         ...(trial.requiresReview && { caution: '待人工复核，不能视为已确认结论' }) }));
       shown.add(trial.id);
     }
-    onShown?.([...shown]);
+    onShown?.([...shown, ...hints.map(h => h.id)]);
     const settings = [...active.values()].reverse();
     const visibleSettings = settings.length <= 8 ? settings : settings.sort((a, b) =>
       Number(intent.includes(b.title)) - Number(intent.includes(a.title)) ||
@@ -3293,10 +3294,12 @@ export class ProjectMemoryFiles {
             rankingFeedback: this.rankingFeedback(reg) } };
         });
         const version = memoryVersion([query, ranked.map(n => this.readVersion(n, conflicts)), extra, additions]);
-        return searchMemoryPage(rows, query, value, version, total, additions);
+        const page = searchMemoryPage(rows, query, value, version, total, additions);
+        if (!offset && hints.length && !JSON.parse(page.text).restart) page.ids.push(...hints.map(h => h.id));
+        return page;
       }
       if (!value.version && !offset && (intents.length || hints.length))
-        return memoryPage({ memories: [], ...additions });
+        return memoryPage({ memories: [], ...additions }, hints.map(h => h.id));
     }
     if (value.version || offset) return staleMemoryPage();
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });

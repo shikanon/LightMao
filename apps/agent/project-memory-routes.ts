@@ -1,3 +1,5 @@
+import { impactFeedback } from '../../packages/shared/memory-impact.ts';
+import { readImpact, recentImpact, setImpactFeedback } from './memory-impact.ts';
 import { listProjectMemoryTrials, pauseProjectMemoryTrial, resumeProjectMemoryTrial } from './project-memory-trials.ts';
 import { readProjectIntents, saveProjectIntents } from './memory-intent.ts';
 import { memoryHistoryRoutes } from './memory-history-routes.ts';
@@ -40,6 +42,26 @@ export function projectMemoryRoutes(
       })
       .parse(req.query);
     return service(auth).list(auth.owner, p, q.query, q.offset, 25, q.scope);
+  });
+
+  const lesson = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+  app.get<{ Params: { id: string } }>(path + '/impact', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { owner } = await authorize(req, req.params.id, false);
+    const q = z.object({ lesson: lesson.optional(), offset: z.coerce.number().int().nonnegative().default(0) }).strict().parse(req.query);
+    return q.lesson ? readImpact(store, owner, req.params.id, q.lesson, q.offset)
+      : recentImpact(store, owner, req.params.id, q.offset);
+  });
+  app.post<{ Params: { id: string; run: string } }>(path + '/impact/:run', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { owner } = await authorize(req, req.params.id, true);
+    const input = z.object({
+      lesson, version: z.string().regex(/^[a-f0-9]{64}$/),
+      feedbackRevision: z.number().int().nonnegative(),
+      feedback: z.array(z.enum(impactFeedback)).max(4).refine(v =>
+        new Set(v).size === v.length && (!v.includes('neutral') || v.length === 1)),
+    }).strict().parse(req.body);
+    return setImpactFeedback(store, owner, req.params.id, req.params.run, input);
   });
 
   app.get<{ Params: { id: string } }>(path + '/settings', async (req, reply) => {
