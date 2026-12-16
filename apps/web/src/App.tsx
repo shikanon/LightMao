@@ -1,5 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { PanelLeft, PanelLeftClose, ArrowRight, X, Settings2, Search } from 'lucide-react';
+import {
+  PanelLeft,
+  PanelLeftClose,
+  ArrowRight,
+  X,
+  Settings2,
+  Search,
+  Eye,
+  EyeOff,
+  Mail,
+  LockKeyhole,
+  UserRound,
+} from 'lucide-react';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -692,30 +704,30 @@ function WorkspaceApp() {
 function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string }) {
   const [register, setRegister] = useState(false),
     [busy, setBusy] = useState(false),
-    [message, setMessage] = useState(error);
+    [message, setMessage] = useState(error),
+    [visible, setVisible] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const developer = window.lightmaoDesktop?.profile === 'developer';
   return (
-    <div className="login-page">
+    <main className="login-page">
       <section className="login-intro">
         <Logo />
         <div>
           <h1>
-            每一个世界，
+            让每一个想法，
             <br />
-            从一个想法开始。
+            轻盈地成为现实。
           </h1>
-          <p>
-            把创意、代码与素材放在一起。
-            <br />用 LightMao 整理资料、开发项目、推进任务。
+          <p lang="en">
+            <em>Bring ideas to life, effortlessly.</em>
           </p>
         </div>
-        <img src="/assets/forest.png" alt="阳光穿过森林，旅人走向一座古老的拱门" />
       </section>
-      <section className="login-form">
+      <section className="login-form" aria-labelledby="login-title">
         <div>
           <div className="login-heading">
-            <h2>
-              {developer ? '登录开发者账号' : register ? '创建你的工作空间' : '欢迎回到 LightMao'}
+            <h2 id="login-title">
+              {developer ? '登录开发者账号' : register ? '创建 LightMao 账号' : '欢迎回到 LightMao'}
             </h2>
             {!developer && hasBackendSettings() && (
               <button
@@ -729,10 +741,13 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               </button>
             )}
           </div>
-          <p>{register ? '创建账户以开始使用 LightMao' : '登录以继续你的项目与会话'}</p>
+          <p>{register ? '注册后即可开始你的第一个项目' : '登录以继续你的项目与对话'}</p>
           <form
+            ref={form}
+            aria-busy={busy}
             onSubmit={(e) => {
               e.preventDefault();
+              if (busy) return;
               setBusy(true);
               setMessage('');
               const data = Object.fromEntries(new FormData(e.currentTarget));
@@ -749,42 +764,87 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
             }}
           >
             {register && (
-              <label>
-                称呼
-                <input name="name" required placeholder="如何称呼你" autoComplete="name" />
-              </label>
+              <div className="login-field">
+                <label htmlFor="login-name">称呼</label>
+                <div>
+                  <UserRound size={17} aria-hidden="true" />
+                  <input
+                    id="login-name"
+                    name="name"
+                    required
+                    maxLength={60}
+                    pattern=".*\S.*"
+                    placeholder="如何称呼你"
+                    autoComplete="name"
+                  />
+                </div>
+              </div>
             )}
-            <label>
-              邮箱
-              <input
-                name="email"
-                defaultValue={developer ? 'demo@lightmao.local' : undefined}
-                readOnly={developer}
-                type="email"
-                required
-                placeholder="you@example.com"
-                autoComplete="email"
-              />
-            </label>
-            <label>
-              密码
-              <input
-                name="password"
-                type="password"
-                required
-                minLength={register ? 12 : 1}
-                placeholder={register ? '至少 12 个字符' : '输入密码'}
-                autoComplete={register ? 'new-password' : 'current-password'}
-              />
-            </label>
+            <div className="login-field">
+              <label htmlFor="login-email">邮箱</label>
+              <div>
+                <Mail size={17} aria-hidden="true" />
+                <input
+                  id="login-email"
+                  name="email"
+                  defaultValue={developer ? 'demo@lightmao.local' : undefined}
+                  readOnly={developer}
+                  type="email"
+                  required
+                  maxLength={register ? 200 : undefined}
+                  placeholder="you@example.com"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                />
+              </div>
+            </div>
+            <div className="login-field">
+              {register && <small id="password-length">12 至 200 个字符</small>}
+              <label htmlFor="login-password">密码</label>
+              <div>
+                <LockKeyhole size={17} aria-hidden="true" />
+                <input
+                  key={register ? 'new' : 'current'}
+                  id="login-password"
+                  name="password"
+                  type={visible ? 'text' : 'password'}
+                  required
+                  minLength={register ? 12 : 1}
+                  maxLength={200}
+                  placeholder={register ? '设置密码' : '输入密码'}
+                  aria-describedby={register ? 'password-length' : undefined}
+                  autoComplete={register ? 'new-password' : 'current-password'}
+                  spellCheck={false}
+                  autoCapitalize="none"
+                />
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label={visible ? '隐藏密码' : '显示密码'}
+                  onClick={() => setVisible(!visible)}
+                >
+                  {visible ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+            </div>
             {message && (
               <p className="inline-error" role="alert">
                 {message}
               </p>
             )}
             <button className="button primary full" disabled={busy}>
-              {busy ? <Spinner /> : register ? '创建账号' : '登录'}
-              <ArrowRight size={17} />
+              {busy ? (
+                <>
+                  <Spinner />
+                  {register ? '正在创建账号…' : '正在登录…'}
+                </>
+              ) : (
+                <>
+                  {register ? '创建账号' : '登录'}
+                  <ArrowRight size={17} aria-hidden="true" />
+                </>
+              )}
             </button>
           </form>
           {developer ? (
@@ -799,12 +859,24 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               返回个人空间
             </button>
           ) : (
-            <button className="text-button" onClick={() => setRegister(!register)}>
-              {register ? '已有账号？返回登录' : '还没有账号？注册'}
+            <button
+              className="text-button"
+              type="button"
+              disabled={busy}
+              aria-label={register ? '已有账号？返回登录' : '还没有账号？注册'}
+              onClick={() => {
+                setMessage('');
+                setVisible(false);
+                setRegister(!register);
+                requestAnimationFrame(() => form.current?.querySelector('input')?.focus());
+              }}
+            >
+              {register ? '已有账号？' : '还没有账号？'}
+              <strong>{register ? '返回登录' : '注册'}</strong>
             </button>
           )}
         </div>
       </section>
-    </div>
+    </main>
   );
 }
