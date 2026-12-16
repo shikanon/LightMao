@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit';
 import { auditPackage } from './audit-package.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64');
@@ -45,6 +46,19 @@ try {
   await cp(runtime, app, { recursive: true });
   const exe = join(app, 'LightMao.exe');
   await rename(join(app, 'electron.exe'), exe);
+  const binary = NtExecutable.from(await readFile(exe));
+  const resources = NtExecutableResource.from(binary);
+  const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
+  if (groups.length !== 1) throw Error('Expected one Electron icon group');
+  const icon = Data.IconFile.from(await readFile('apps/desktop/icon.ico'));
+  Resource.IconGroupEntry.replaceIconsForResource(
+    resources.entries,
+    groups[0].id,
+    groups[0].lang,
+    icon.icons.map((item) => item.data),
+  );
+  resources.outputResource(binary);
+  await writeFile(exe, new Uint8Array(binary.generate()));
   await rm(join(app, 'resources', 'default_app.asar'), { force: true });
   for (const logo of ['lightmao-logo-45.png', 'lightmao-logo-coral.png'])
     await cp(join('apps/web/src/assets', logo), join(app, 'resources', logo));

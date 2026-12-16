@@ -889,7 +889,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
   await material.selectOption('peach-light');
   await checkMark(previewMark, coralLogo);
   await checkLogo(blueLogo, currentMark);
-  await option('剪影猫').check();
+  await option('月弧').check();
   await checkMark(previewMark, silhouetteLogo);
   await option('浅蓝轻喵').check();
   await checkMark(previewMark, blueLogo);

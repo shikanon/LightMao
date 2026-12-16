@@ -189,8 +189,7 @@
         .media-job-card,
         .asset-slot-panel,
         .skill-resource-preview,
-        .backend-setup > section,
-        .login-form
+        .backend-setup > section
       ) {
       background-color: var(--page-surface);
       border-color: var(--page-border);

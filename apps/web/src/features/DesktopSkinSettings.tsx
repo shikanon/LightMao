@@ -21,7 +21,7 @@ const presetIds = Object.keys(skinPresets) as SkinPalette[];
 const artworkIds = presetIds.filter((id) => id !== 'default');
 const initialStrength = 76;
 const logoNames: Record<BuiltInLogo, string> = {
-  'lightmao-silhouette': '剪影猫',
+  'lightmao-silhouette': '月弧',
   lightmao: '浅蓝轻喵',
   'lightmao-coral': '珊瑚轻喵',
 };

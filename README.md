@@ -1,5 +1,8 @@
 # LightMao
 
+**让每一个想法，轻盈地成为现实。**\
+*Bring ideas to life, effortlessly.*
+
 LightMao 是通用桌面 Agent 工作台。你可以在同一个项目里整理资料、分析问题、撰写文档、编写程序，也可以把需要重复的工作设为定时任务。
 
 工作台支持恢复和分叉会话、Plan / Goal、插件与技能、资料空间和执行记录。游戏开发由可选专家团提供专用技能、Sub-Agent 协作、素材制作和试玩工具。工作台由 Electron 桌面端和本地 Pi Agent 组成。独立管理站和工作台共用 Fastify 云端 API。
