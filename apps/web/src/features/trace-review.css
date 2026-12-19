@@ -18,7 +18,7 @@
   gap: 10px;
   cursor: pointer;
   list-style: none;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .trace-review-check > summary::before {
   content: '›';
@@ -31,7 +31,7 @@
   flex: 1;
 }
 .trace-review-check summary span {
-  font-size: 11px;
+  font-size: var(--type-caption);
   white-space: nowrap;
   color: var(--muted);
 }
@@ -48,7 +48,7 @@
   border-top: 1px solid var(--line);
   padding-top: 8px;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .trace-review-finding p {
   margin: 0 0 5px;
@@ -64,11 +64,11 @@
   gap: 6px 14px;
 }
 .trace-review-finding button {
-  font-size: 11px;
+  font-size: var(--type-caption);
   margin-top: 7px;
 }
 .trace-review-snapshot {
-  font-size: 10px;
+  font-size: var(--type-caption);
   color: var(--muted);
   line-height: 1.6;
 }
@@ -77,7 +77,7 @@
   color: #987027;
 }
 .trace-review-limits {
-  font-size: 11px;
+  font-size: var(--type-caption);
   color: var(--muted);
   margin: 10px 0;
 }
@@ -93,10 +93,10 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .trace-location button {
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .trace-event.located {
   border-radius: 6px;

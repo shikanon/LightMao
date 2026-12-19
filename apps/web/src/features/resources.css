@@ -12,7 +12,7 @@
 }
 .resource-hub .library-page h1 { font-weight: 650; }
 .user-library .page-heading p {
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .builtin-toolbar, .builtin-file, .builtin-open, .bookmarks-toggle {
   display: flex;
@@ -20,7 +20,7 @@
   gap: 10px;
 }
 .builtin-open small {
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--muted);
   font-weight: 400;
 }
@@ -35,7 +35,7 @@
   padding-inline: 9px;
   margin-left: auto;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--type-caption);
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--page-subtle);
@@ -46,7 +46,7 @@
 }
 .bookmarks-toggle {
   flex: none;
-  font-size: 12px;
+  font-size: var(--type-caption);
   gap: 5px;
   padding: 6px;
   color: var(--muted);
@@ -62,7 +62,7 @@
   padding-block: 8px;
   color: var(--text);
   text-align: left;
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .builtin-open svg {
   color: var(--muted);
@@ -96,7 +96,7 @@
 }
 .topic-swatches span {
   text-align: center;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .topic-swatches i {
   display: block;

@@ -1,5 +1,6 @@
 {
   "default": { "name": "默认外观", "palette": "default", "artwork": "none", "opacity": 0 },
+  "monochrome-dark": { "name": "黑底白字", "palette": "monochrome-dark", "artwork": "none", "opacity": 0 },
   "peach-light": {
     "name": "蜜桃微光",
     "palette": "peach-light",

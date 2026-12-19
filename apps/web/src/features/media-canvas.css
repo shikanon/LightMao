@@ -52,7 +52,7 @@
   top: 11px;
   left: 13px;
   color: var(--canvas-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
   pointer-events: none;
 }
 .canvas-stage {
@@ -100,7 +100,7 @@
   min-width: 0;
   padding-bottom: 5px;
   color: var(--canvas-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
   cursor: move;
 }
 .canvas-object-label > span {
@@ -114,7 +114,7 @@
 }
 .canvas-object-label > small {
   margin-inline-start: auto;
-  font-size: 10px;
+  font-size: var(--type-compact);
   font-variant-numeric: tabular-nums;
 }
 .canvas-object.is-selected .canvas-object-label {
@@ -148,7 +148,7 @@
   padding: 2px 4px;
   background: color-mix(in srgb, var(--media-backdrop) 75%, transparent);
   color: white;
-  font: 10px/1.25 system-ui;
+  font: var(--type-compact)/1.25 system-ui;
   pointer-events: none;
 }
 .canvas-object-media {
@@ -206,7 +206,7 @@
   justify-items: center;
   gap: 5px;
   color: inherit;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-play-mark {
   z-index: 2;
@@ -328,7 +328,7 @@
 }
 .canvas-inline-tools > strong {
   padding-inline: 4px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--canvas-text);
 }
 .canvas-inline-tools > label {
@@ -337,11 +337,11 @@
   flex-wrap: wrap;
   gap: 6px;
   color: var(--canvas-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-inline-tools :is(input[type='range'], select) {
   max-width: 99px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .canvas-selection-tools > .canvas-inline-confirm,
 .canvas-inline-prompt-row > .canvas-inline-confirm {
@@ -441,7 +441,7 @@
   border: 0;
   background: transparent;
   color: var(--canvas-text);
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .canvas-inline-references {
   overflow: auto;
@@ -455,12 +455,12 @@
   align-items: center;
   gap: 5px;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-inline-prompt > small,
 .canvas-inline-error {
   padding: 3px 6px;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-inline-error {
   color: #a32a32;
@@ -478,7 +478,7 @@
   border: 1px dashed var(--page-border);
   border-radius: 5px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-pending-card > span[title] {
   overflow: auto;
@@ -509,7 +509,7 @@
 .canvas-batch-tools small {
   padding-inline: 6px;
   color: var(--canvas-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-marquee {
   position: absolute;
@@ -530,7 +530,7 @@
   padding: 0 7px;
   border-radius: 6px;
   color: var(--canvas-text);
-  font-size: 11px;
+  font-size: var(--type-caption);
   white-space: nowrap;
 }
 .canvas-icon {
@@ -578,7 +578,7 @@
 }
 .canvas-empty h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--type-section);
   font-weight: 650;
 }
 .canvas-empty button {
@@ -596,7 +596,7 @@
   border-radius: 7px;
   border: 1px solid transparent;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .canvas-primary {
   background: var(--canvas-accent);
@@ -619,7 +619,7 @@
   bottom: 65px;
   max-width: calc(100% - 24px);
   pointer-events: none;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .canvas-status.has-message {
   padding: 8px 10px;
@@ -667,11 +667,11 @@
 .canvas-dialog header small,
 .canvas-dialog footer > span {
   color: var(--canvas-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .canvas-dialog h2 {
   margin: 2px 0 0;
-  font-size: 15px;
+  font-size: var(--type-section);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -718,7 +718,7 @@
 }
 .canvas-inspector legend,
 .canvas-inspector label {
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .canvas-inspector legend {
   padding-inline: 4px;
@@ -742,7 +742,7 @@
 .canvas-dialog-error {
   margin: 8px 16px 0;
   color: #9f3030;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .canvas-attachment-action {
   display: inline-flex;
@@ -811,7 +811,7 @@
   gap: 12px;
   padding: 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .media-file-pane > header strong {
   overflow: hidden;
@@ -844,11 +844,11 @@
   align-items: center;
   gap: 6px;
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .conversation-media-group h3 span {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--type-caption);
   font-weight: 400;
 }
 .conversation-media-grid {
@@ -938,7 +938,7 @@
   justify-content: space-between;
   padding: 4px 9px;
   text-align: left;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .conversation-media-grid figcaption span {
   overflow: hidden;
@@ -953,7 +953,7 @@
   gap: 5px;
   align-items: center;
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .conversation-media-placeholder {
   display: grid;
@@ -961,7 +961,7 @@
   gap: 4px;
   padding: 14px 8px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .conversation-media-grid.video .conversation-media-placeholder {
   color: white;
@@ -997,7 +997,7 @@
 }
 .canvas-effect-options p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--canvas-muted);
   line-height: 1.6;
 }

@@ -18,6 +18,6 @@
 .pet-preview-card h1 {
   margin: 0;
   color: var(--text);
-  font-size: 22px;
+  font-size: var(--type-title);
   font-weight: 650;
 }

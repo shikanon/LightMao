@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
 import { hasDesktopActions } from '../desktop';
@@ -8,6 +7,21 @@ import './agent-model-select.css';
 export function AgentModelSelect({ running }: { running: boolean }) {
   const w = useWorkspace();
   const [saving, setSaving] = useState(false);
+  const [hovering, setHovering] = useState(false);
+  const disabled = running || saving;
+  const personal = w.local.personalModel?.enabled;
+  useEffect(() => {
+    if (!hovering) return;
+    if (disabled || personal) {
+      setHovering(false);
+      return;
+    }
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) setHovering(false);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [hovering, disabled, personal]);
   if (w.local.personalModel?.enabled)
     return (
       <button
@@ -16,7 +30,6 @@ export function AgentModelSelect({ running }: { running: boolean }) {
         onClick={() => w.setPage('settings')}
       >
         <span className="selection-label">{w.local.personalModel.modelId}</span>
-        <ChevronDown size={14} />
       </button>
     );
   const routing = w.cloud.agentModelRouting;
@@ -36,6 +49,13 @@ export function AgentModelSelect({ running }: { running: boolean }) {
   const modelValue = current ? 'fixed:' + current.modelId : 'ark';
   const value = modelsOnly ? modelValue : modeValue;
   const suffix = w.cloud.model.enabled ? '' : ' · 已停用';
+  const options = models.map((model) => ({ value: 'fixed:' + model.modelId, label: model.label }));
+  if (!modelsOnly && routing) options.unshift({ value: 'smart', label: '智能选择' });
+  if (includeConfigured)
+    options.unshift({
+      value: 'ark',
+      label: (!modelsOnly && routing ? '默认 · ' : '') + (configured.label || configured.modelId),
+    });
   const title = !w.cloud.arkConfigured
     ? '模型服务尚未配置，请联系管理员。'
     : routing?.mode === 'smart'
@@ -69,7 +89,19 @@ export function AgentModelSelect({ running }: { running: boolean }) {
     }
   }
   return (
-    <label className="model-select current-model" title={title}>
+    <div
+      className="model-select current-model"
+      onPointerEnter={(event) => {
+        if (
+          event.pointerType === 'mouse' &&
+          !disabled &&
+          CSS.supports('appearance: base-select') &&
+          !event.currentTarget.querySelector('select:open')
+        )
+          setHovering(true);
+      }}
+      onPointerLeave={() => setHovering(false)}
+    >
       {modelsOnly && (
         <span className="selection-label" aria-hidden="true">
           {current?.label || main.label || main.modelId}
@@ -78,26 +110,45 @@ export function AgentModelSelect({ running }: { running: boolean }) {
       )}
       <select
         aria-label="模型模式"
+        aria-description={title}
         value={value}
+        onPointerDown={() => setHovering(false)}
+        onKeyDown={() => setHovering(false)}
         onChange={(e) => void choose(e.target.value)}
-        disabled={running || saving}
+        disabled={disabled}
       >
-        {includeConfigured && (
-          <option value="ark">
-            {!modelsOnly && routing ? '默认 · ' : ''}
-            {configured.label || configured.modelId}
-            {suffix}
-          </option>
-        )}
-        {!modelsOnly && routing && <option value="smart">智能选择{suffix}</option>}
-        {models.map((model) => (
-          <option key={model.modelId} value={'fixed:' + model.modelId}>
-            {model.label}
+        {options.map((item) => (
+          <option key={item.value} value={item.value}>
+            {item.label}
             {suffix}
           </option>
         ))}
       </select>
-      <ChevronDown size={12} aria-hidden="true" />
-    </label>
+      {hovering && !disabled && (
+        <div
+          className="model-hover-menu"
+          role="listbox"
+          aria-label="选择模型"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {options.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              role="option"
+              tabIndex={-1}
+              aria-selected={item.value === value}
+              onClick={() => {
+                setHovering(false);
+                if (item.value !== value) void choose(item.value);
+              }}
+            >
+              {item.label}
+              {suffix}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

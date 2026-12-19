@@ -1,72 +1,21 @@
-.slash-composer-input {
-  position: relative;
+.has-task-hint textarea {
+  field-sizing: content;
+  min-width: 0;
 }
-.slash-command-menu {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 0;
-  right: 0;
-  max-width: 480px;
-  z-index: 35;
-  padding: 7px;
-  border: 1px solid var(--page-border);
-  border-radius: 14px;
-  background: var(--page-surface);
-  color: var(--text);
-  box-shadow: 0 10px 35px #35354b20;
+.has-task-hint textarea::placeholder {
+  opacity: 0.62;
 }
-.slash-command-heading,
-.slash-command-footer {
-  padding: 5px 9px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.slash-command-menu [role='option'] {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  width: 100%;
-  text-align: left;
-  padding: 10px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  cursor: pointer;
-  color: inherit;
-}
-.slash-command-menu [role='option']:hover,
-.slash-command-menu [aria-selected='true'] {
+.composer-add-menu[role='dialog']:not(:hover) button:focus,
+.slash-command-menu [role='option'][aria-selected='true'] {
   background: var(--accent-soft);
 }
 .slash-command-menu [aria-disabled='true'] {
   color: var(--muted);
 }
-.slash-command-menu .slash-command-copy {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-.slash-command-menu strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-.slash-command-menu small {
-  color: var(--muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.slash-command-menu kbd {
-  font: 12px system-ui;
-  color: var(--muted);
-}
 .slash-command-empty {
   margin: 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .slash-mode-pill {
   display: inline-flex;
@@ -80,7 +29,7 @@
   white-space: nowrap;
 }
 .slash-mode-pill strong {
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 600;
 }
 .slash-mode-pill button {
@@ -93,7 +42,7 @@
   color: inherit;
   background: transparent;
   cursor: pointer;
-  font-size: 16px;
+  font-size: var(--type-section);
 }
 .slash-mode-pill button:hover {
   background: var(--accent-soft);
@@ -104,7 +53,7 @@
   border: 1px solid var(--line);
   border-radius: 9px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .goal-supervision summary {
   display: flex;
@@ -115,7 +64,7 @@
 .goal-supervision summary time {
   margin-left: auto;
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--type-caption);
 }
 .goal-supervision p {
   margin: 8px 0 0;
@@ -123,7 +72,7 @@
 }
 .goal-supervision .supervision-scope {
   color: var(--muted);
-  font-size: 10px;
+  font-size: var(--type-caption);
 }
 .goal-supervision ul {
   margin: 7px 0 0;
@@ -132,7 +81,7 @@
 }
 .plan-confirm-description {
   margin-bottom: 9px;
-  font-size: 11px;
+  font-size: var(--type-caption);
   color: var(--muted);
 }
 .goal-supervisor-message {
@@ -140,7 +89,7 @@
 }
 .goal-supervisor-process {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
   border-bottom: 1px solid var(--line);
 }
 .goal-supervisor-process summary {
@@ -151,17 +100,12 @@
   cursor: pointer;
 }
 .goal-supervisor-process summary strong {
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 500;
   color: var(--muted);
 }
 .goal-supervisor-process summary > span {
-  font-size: 10px;
-  color: var(--muted);
-}
-.goal-supervisor-process time {
-  margin-left: auto;
-  font-size: 10px;
+  font-size: var(--type-caption);
   color: var(--muted);
 }
 .goal-supervisor-process .goal-supervisor-chevron {
@@ -190,12 +134,4 @@
   padding: 8px;
   background: var(--page-subtle);
   border-radius: 7px;
-}
-@media (max-width: 600px) {
-  .slash-command-menu {
-    max-width: none;
-  }
-  .slash-command-footer {
-    font-size: 10px;
-  }
 }

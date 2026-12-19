@@ -1,3 +1,47 @@
+.composer-add-trigger {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.composer-add-hint {
+  position: absolute;
+  z-index: 37;
+  left: 0;
+  bottom: calc(100% + 6px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 11px;
+  border-radius: 999px;
+  background: #1c1e20;
+  color: #fff;
+  font-size: var(--type-caption);
+  font-weight: 400;
+  line-height: 20px;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px #0002, 0 0 0 1px #ffffff14;
+  pointer-events: none;
+  visibility: hidden;
+}
+.composer-add-hint kbd {
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: #ffffff38;
+  color: inherit;
+  min-width: 23px;
+  height: 19px;
+  font: 500 var(--type-compact)/1 system-ui;
+}
+.composer-add:focus-visible + .composer-add-hint {
+  visibility: visible;
+}
+@media (hover: hover) {
+  .composer-add:hover + .composer-add-hint {
+    visibility: visible;
+    transition: visibility 0s 200ms;
+  }
+}
 .composer-toolbar .composer-add {
   border-radius: 50%;
 }
@@ -22,13 +66,13 @@
   background: var(--page-surface);
   color: var(--text);
   box-shadow: 0 5px 22px color-mix(in srgb, var(--text) 9%, transparent);
-  font-size: 13px;
+  font-size: var(--type-ui);
   text-align: left;
 }
 .composer-add-heading {
   padding: 4px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 18px;
 }
 .composer-add-menu [role='group'] {
@@ -46,7 +90,7 @@
   border-radius: 11px;
   text-align: left;
 }
-.composer-add-menu button:is(:hover, :focus-visible),
+.composer-add-menu button:enabled:is(:hover, :focus-visible),
 .composer-add-menu:not(:hover) > button:focus {
   background: var(--page-subtle);
 }
@@ -70,8 +114,17 @@
 }
 .composer-add-menu small {
   flex: 1 1 0;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: color-mix(in srgb, var(--muted) 82%, var(--page-surface));
+}
+.composer-add-menu button:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.composer-add-menu .skill-unavailable {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
 }
 .composer-add-menu kbd,
 .composer-add-menu .add-check {
@@ -79,7 +132,7 @@
   margin-left: auto;
 }
 .composer-add-menu kbd {
-  font: 11px/17px system-ui;
+  font: var(--type-compact)/17px system-ui;
   padding: 0 6px;
   border-radius: 9px;
   background: color-mix(in srgb, var(--text) 8%, transparent);

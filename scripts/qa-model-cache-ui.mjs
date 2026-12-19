@@ -90,6 +90,8 @@ try {
     await page.getByRole('button', { name: '停止运行', exact: true }).waitFor({ state: 'hidden' });
     const trace = page.getByRole('region', { name: '执行记录', exact: true }).last();
     await trace.locator('.execution-toggle').click();
+    assert.equal(await trace.getByText(label, { exact: true }).isVisible(), false);
+    await trace.locator('.trace-notes summary').click();
     await trace.getByText(label, { exact: true }).waitFor();
   }
   assert.equal(calls, 3);
