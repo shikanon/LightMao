@@ -1,3 +1,4 @@
+import { silentWav } from './qa-audio-sample.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -75,6 +76,15 @@ try {
   await page.reload();
   await nav.waitFor();
   const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
+  if (process.platform === 'win32') {
+    const input = page.getByLabel('添加对话附件', { exact: true });
+    const attachment = page.locator('.conversation-attachment');
+    await input.setInputFiles({ name: 'sample.wav', mimeType: 'audio/wav', buffer: silentWav() });
+    await attachment.getByText('已添加', { exact: true }).waitFor();
+    await button('移除附件 sample.wav').click();
+    await attachment.waitFor({ state: 'detached' });
+    console.log('Verified Windows composer upload and audio processing without external FFmpeg');
+  }
   const draft = '请检查项目目录并概括当前进度。';
   await composer.fill(draft);
   await button('切换预览面板').click();

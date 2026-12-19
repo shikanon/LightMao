@@ -119,6 +119,7 @@
   },
   "devDependencies": {
     "@electron/packager": "20.2.0",
+    "@ffmpeg/core": "0.12.10",
     "@types/ali-oss": "6.23.4",
     "@types/node": "^24.10.0",
     "@types/react": "^19.2.0",
