@@ -62,6 +62,47 @@ function elapsed(start?: string, end?: string) {
   return `用时 ${seconds < 1 ? '不到 1 秒' : seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
 }
 
+export function isQuotaError(text?: string) {
+  return (
+    !!text &&
+    /^(?:402\s*[:：]?\s*)?["']?(?:TOKEN_QUOTA_EXHAUSTED|(?:对话)?猫粮(?:已)?(?:用完|用尽|不足)(?:，请前往设置购买套餐)?[。！]?)["']?$/.test(
+      text.trim(),
+    )
+  );
+}
+
+function toolName(start: RunEvent) {
+  return String(start.data.label || toolLabels[String(start.data.name)] || start.data.name);
+}
+
+function toolGroups(events: RunEvent[]) {
+  const results = new Map(
+    events.filter((e) => e.type === 'tool.finished').map((e) => [e.data.toolCallId, e]),
+  );
+  type Step = { start: RunEvent; end?: RunEvent };
+  const groups: Step[][] = [];
+  for (const start of events) {
+    if (start.type !== 'tool.started') continue;
+    const end = results.get(start.data.toolCallId);
+    const group = groups.at(-1);
+    const prev = group?.[0];
+    if (
+      group &&
+      prev?.end &&
+      !prev.end.data.isError &&
+      end &&
+      !end.data.isError &&
+      start.data.name === prev.start.data.name &&
+      toolName(start) === toolName(prev.start)
+    ) {
+      group.push({ start, end });
+    } else {
+      groups.push([{ start, end }]);
+    }
+  }
+  return groups;
+}
+
 export function ExecutionTrace({
   runId,
   activity,
@@ -106,6 +147,11 @@ export function ExecutionTrace({
   }, [runId, open, !!liveEvents]);
   const events = liveEvents || saved;
   const starts = events.filter((e) => e.type === 'tool.started');
+  const notes = events.filter((e) =>
+    ['context.loaded', 'progress.message', 'model.usage'].includes(e.type),
+  );
+  const toolContext = activity?.toolContext;
+  const compressed = toolContext && toolContext.originalChars > toolContext.retainedChars;
   const count = running ? starts.length : (activity?.toolCount ?? starts.length);
   const errors = running
     ? events.filter((e) => e.type === 'tool.finished' && e.data.isError).length
@@ -121,10 +167,12 @@ export function ExecutionTrace({
         onClick={onToggle}
       >
         {running ? <Spinner /> : <Clock3 size={14} />}
-        <span className="execution-title">{running ? '正在执行' : elapsed(start, activity?.endedAt)}</span>
+        <span className="execution-title">
+          {running ? '正在执行' : elapsed(start, activity?.endedAt)}
+        </span>
         <span className="execution-pills">
           {running && start && <small className="execution-pill">{elapsed(start)}</small>}
-          {count > 0 && <small className="execution-pill">{count} 项工具</small>}
+          {count > 0 && <small className="execution-pill">{count} 次操作</small>}
           {(errors > 0 || failed) && (
             <small className="execution-pill execution-warning">
               {errors ? `${errors} 项失败` : '未完成'}
@@ -146,39 +194,57 @@ export function ExecutionTrace({
             </p>
           ) : (
             <>
-              {events
-                .filter((e) =>
-                  ['context.loaded', 'progress.message', 'tool.started', 'model.usage'].includes(
-                    e.type,
-                  ),
-                )
-                .map((e) => {
-                  if (e.type === 'progress.message')
-                    return (
-                      <div className="trace-progress" key={e.id}>
-                        <ReactMarkdown>{String(e.data.text)}</ReactMarkdown>
-                      </div>
-                    );
-                  if (e.type === 'context.loaded')
-                    return (
-                      <p key={e.id} className="trace-context">
-                        <FileText size={14} /> 已载入项目上下文
-                        {(e.data.skills as string[] | undefined)?.length
-                          ? ` · ${(e.data.skills as string[]).join('、')}`
-                          : ''}
-                      </p>
-                    );
-                  if (e.type === 'model.usage')
-                    return (
-                      <p key={e.id} className="trace-context">
-                        模型缓存：{promptCacheLabel(e.data)}
-                      </p>
-                    );
-                  const end = events.find(
-                    (x) => x.type === 'tool.finished' && x.data.toolCallId === e.data.toolCallId,
-                  );
-                  return <ToolStep key={e.id} start={e} end={end} running={running} />;
-                })}
+              {toolGroups(events).map((group) => {
+                const first = group[0];
+                if (group.length === 1)
+                  return <ToolStep key={first.start.id} {...first} running={running} />;
+                return (
+                  <details key={first.start.id} className="trace-repeat">
+                    <summary>
+                      <Check size={13} />
+                      {toolName(first.start)} × {group.length}
+                      <ChevronRight size={13} />
+                    </summary>
+                    {group.map((step) => (
+                      <ToolStep key={step.start.id} {...step} running={running} />
+                    ))}
+                  </details>
+                );
+              })}
+              {(notes.length > 0 || compressed) && (
+                <details className="trace-notes">
+                  <summary>过程说明与模型用量</summary>
+                  {notes.map((e) => {
+                    if (e.type === 'progress.message')
+                      return (
+                        <div className="trace-progress" key={e.id}>
+                          <ReactMarkdown>{String(e.data.text)}</ReactMarkdown>
+                        </div>
+                      );
+                    if (e.type === 'context.loaded')
+                      return (
+                        <p key={e.id} className="trace-context">
+                          <FileText size={14} /> 已载入项目上下文
+                          {(e.data.skills as string[] | undefined)?.length
+                            ? ` · ${(e.data.skills as string[]).join('、')}`
+                            : ''}
+                        </p>
+                      );
+                    if (e.type === 'model.usage')
+                      return (
+                        <p key={e.id} className="trace-context">
+                          模型缓存：{promptCacheLabel(e.data)}
+                        </p>
+                      );
+                  })}
+                  {compressed && (
+                    <p className="trace-storage-note">
+                      工具记录从 {toolContext.originalChars.toLocaleString()} 字符精简至{' '}
+                      {toolContext.retainedChars.toLocaleString()} 字符。
+                    </p>
+                  )}
+                </details>
+              )}
               {events.some((e) => e.type === 'context.compacting') &&
                 !events.some((e) => e.type === 'context.compacted') && (
                   <p className="trace-context">
@@ -204,17 +270,9 @@ export function ExecutionTrace({
                 </div>
               )}
               {!events.length && !running && <p className="muted">这次运行没有工具记录。</p>}
-              {activity?.error && <p className="execution-warning">{activity.error}</p>}
-              <p className="trace-storage-note">
-                主对话仅接收工具摘要；原始输入与输出按需加载。
-                {activity?.toolContext &&
-                  activity.toolContext.originalChars > activity.toolContext.retainedChars && (
-                    <span>
-                      本轮工具记录：{activity.toolContext.originalChars.toLocaleString()} →{' '}
-                      {activity.toolContext.retainedChars.toLocaleString()} 字符
-                    </span>
-                  )}
-              </p>
+              {activity?.error && !isQuotaError(activity.error) && (
+                <p className="execution-warning">{activity.error}</p>
+              )}
             </>
           )}
         </div>
@@ -246,7 +304,7 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
   useEffect(() => {
     if (open && detail) void load(0);
   }, [open, detail?.id, detail?.sha256]);
-  const name = String(start.data.label || toolLabels[String(start.data.name)] || start.data.name);
+  const name = toolName(start);
   const bad = !!end?.data.isError;
   return (
     <div className={`trace-tool ${open ? 'open' : ''}`}>
@@ -269,8 +327,12 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
             <Clock3 size={13} />
           )}
         </span>
-        <strong>{name}</strong>
-        <small>{end ? (bad ? '失败' : '完成') : running ? '执行中' : '结果未确认'}</small>
+        <span className="trace-tool-name">{name}</span>
+        {(!end || bad) && (
+          <small className={bad ? 'execution-warning' : ''}>
+            {bad ? '失败' : running ? '执行中' : '结果未确认'}
+          </small>
+        )}
         <ChevronRight size={13} />
       </button>
       {open && (
@@ -356,6 +418,7 @@ export function SampleExecution({ open, onToggle }: { open: boolean; onToggle: (
 // V0.1 demo replies embedded raw JSON in their answer. Keep the saved original intact,
 // while displaying a concise result; the original tool payload remains in the trace.
 export function visibleAnswer(text: string, mode: string) {
+  if (isQuotaError(text)) return '本次任务因猫粮用尽而停止。';
   if (mode !== 'demo' || !text.startsWith('### 项目上下文已就绪') || !text.includes('```json'))
     return text;
   const context =

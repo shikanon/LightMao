@@ -27,7 +27,7 @@
   border-radius: 9px;
   background: var(--start-tile);
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-ui);
   width: min(62%, 265px);
   margin-right: auto;
   height: 29px;
@@ -61,7 +61,7 @@
   overflow: auto;
   scrollbar-width: thin;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .workspace-start-body {
   margin: clamp(16px, min(23cqh, calc(100cqh - 490px)), 220px) auto 32px;
@@ -121,7 +121,7 @@
 .workspace-start-menu small {
   margin-left: auto;
   color: var(--start-subtle);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .workspace-suggestions button,
 .workspace-start-menu button {
@@ -133,7 +133,7 @@
   gap: 6px;
   text-align: left;
   color: var(--text);
-  font-size: 13px;
+  font-size: var(--type-ui);
   border-radius: 9px;
 }
 .workspace-suggestions button[aria-selected='true'] {
@@ -179,15 +179,16 @@
   border-radius: 13px;
   font: inherit;
 }
-.workspace-open-trigger svg:last-child {
-  margin-left: auto;
-  color: var(--start-subtle);
-}
-.workspace-open-trigger[aria-expanded='true'] svg:last-child {
-  transform: rotate(180deg);
+/* Keep the gap between the trigger and the popup inside the hover target. */
+.workspace-open-trigger[aria-expanded='true']::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 4px;
+  z-index: 3;
 }
 .workspace-start h3 {
-  font-size: 13px;
+  font-size: var(--type-ui);
   font-weight: 500;
   color: var(--muted);
   margin: 0;
@@ -200,7 +201,7 @@
   border-radius: 10px;
   width: 100%;
   padding: 6px 26px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   color: var(--text);
   text-align: left;
 }
@@ -210,7 +211,7 @@
 }
 .workspace-recent small {
   display: block;
-  font-size: 12px;
+  font-size: var(--type-caption);
   margin-top: 3px;
   color: var(--start-subtle);
 }

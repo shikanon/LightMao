@@ -44,7 +44,30 @@ function validateAppearance(value) {
   )
     throw new Error('界面皮肤无效');
   const { selected, custom } = value;
-  if (custom === undefined && selected !== 'custom') return { selected };
+  const result = { selected };
+  if (value.logoColor !== undefined) {
+    if (!['auto', 'orange', 'blue'].includes(value.logoColor)) throw new Error('Logo 颜色无效');
+    if (value.logoColor !== 'auto') result.logoColor = value.logoColor;
+  }
+  if (value.fontColors !== undefined) {
+    const colors = value.fontColors;
+    if (!colors || typeof colors !== 'object' || Array.isArray(colors))
+      throw new Error('字体颜色配置无效');
+    const fonts = {};
+    for (const [id, group] of Object.entries(colors)) {
+      if (
+        (!Object.hasOwn(presets, id) && id !== 'custom') ||
+        !group ||
+        ['heading', 'text', 'muted'].some(
+          (key) => typeof group[key] !== 'string' || !/^#[a-f0-9]{6}$/i.test(group[key]),
+        )
+      )
+        throw new Error('字体颜色无效');
+      fonts[id] = { heading: group.heading, text: group.text, muted: group.muted };
+    }
+    if (Object.keys(fonts).length) result.fontColors = fonts;
+  }
+  if (custom === undefined && selected !== 'custom') return result;
   if (
     !custom ||
     typeof custom.name !== 'string' ||
@@ -63,7 +86,7 @@ function validateAppearance(value) {
   )
     throw new Error('专属皮肤配置无效');
   return {
-    selected,
+    ...result,
     custom: {
       name: custom.name.trim(),
       palette: custom.palette,
@@ -79,7 +102,8 @@ function validateAppearance(value) {
 function readAppearance({ appearance, skin, workspaceBackground }) {
   if (appearance) {
     try {
-      const { selected, custom } = validateAppearance(appearance);
+      const validated = validateAppearance(appearance);
+      const { selected, custom } = validated;
       // Earlier builds generated this profile when migrating a standalone wallpaper.
       if (
         custom?.name === '月下剑影 · 原有配色' &&
@@ -87,9 +111,11 @@ function readAppearance({ appearance, skin, workspaceBackground }) {
         custom.artwork === moonlit &&
         custom.palette !== moonlit &&
         custom.opacity === 24
-      )
-        return { selected: selected === 'custom' ? moonlit : selected };
-      return custom ? { selected, custom } : { selected };
+      ) {
+        delete validated.custom;
+        return { ...validated, selected: selected === 'custom' ? moonlit : selected };
+      }
+      return validated;
     } catch {}
   }
   if (workspaceBackground === moonlit) return { selected: moonlit };

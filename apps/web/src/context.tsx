@@ -18,6 +18,7 @@ export type Page =
   | 'settings';
 export interface WorkspaceContext {
   cloud: CloudBootstrap;
+  catFood?: CatFoodBalance;
   local: LocalBootstrap;
   skills: SkillSummary[];
   session?: SessionView;
@@ -27,6 +28,7 @@ export interface WorkspaceContext {
   activeSessionId: string;
   page: Page;
   setPage: (p: Page, resourceSource?: 'official' | 'user') => void;
+  openBilling: () => void;
   openSession: (id: string, messageId?: string) => void;
   refresh: () => Promise<void>;
   notify: (s: string) => void;
@@ -34,6 +36,11 @@ export interface WorkspaceContext {
   newSession: (projectId?: string) => Promise<void>;
   creatingSession: boolean;
   logout: () => void;
+}
+export interface CatFoodBalance {
+  remaining: number | null;
+  total?: number;
+  checkedFor?: string;
 }
 export const Workspace = createContext<WorkspaceContext | null>(null);
 export const useWorkspace = () => {

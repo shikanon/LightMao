@@ -15,10 +15,22 @@ import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Native Electron uses its isolated QA profile;
 // no installed Chrome profile, OS sleep, or login startup setting is changed.
 const require = createRequire(import.meta.url);
-const { readAppearance } = require('../apps/desktop/appearance.cjs');
+const { readAppearance, validateAppearance } = require('../apps/desktop/appearance.cjs');
 const checkAppearance = process.argv.includes('--appearance');
 const moonlitPreset = 'moonlit-swordswoman';
 if (checkAppearance) {
+  const fonts = { heading: '#171717', text: '#305070', muted: '#666666' };
+  const styled = { selected: 'default', fontColors: { default: fonts } };
+  assert.deepEqual(readAppearance({ appearance: styled }), styled);
+  for (const logoColor of ['orange', 'blue']) {
+    const value = { ...styled, logoColor };
+    assert.deepEqual(readAppearance({ appearance: value }), value);
+  }
+  assert.deepEqual(validateAppearance({ ...styled, logoColor: 'auto' }), styled);
+  assert.throws(() => validateAppearance({ ...styled, logoColor: 'other' }), /Logo 颜色/);
+  assert.throws(() => validateAppearance({
+    ...styled, fontColors: { default: { ...fonts, text: 'url(example)' } },
+  }), /字体颜色/);
   const duplicate = {
     name: '月下剑影 · 原有配色',
     palette: 'snow-garden',
@@ -263,7 +275,7 @@ async function checkWindowColors(palette, workspace) {
     assert.match(edge[1], /linear-gradient/);
     assert.equal(edge[2], 'none');
   }
-  for (const part of ['.main-area', '.page-scroll', '.workbench', '.composer', '.welcome .suggestions', '.preview-tabs']) {
+  for (const part of ['.main-area', '.page-scroll', '.workbench', '.composer', '.preview-tabs']) {
     for (const node of await window.locator(part).all()) {
       if (await node.isVisible())
         assert.equal(await paint(node, 'backgroundColor'), workspace, palette + part);
@@ -385,16 +397,35 @@ async function checkWorkspace() {
   await search.waitFor({ state: 'hidden' });
   record('Brand search switches sessions, remains available with sidebar collapsed and supports Ctrl+K');
   {
-    const suggestions = window.getByRole('group', { name: '快捷任务' });
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
-    await suggestions.waitFor();
-    assert.deepEqual(await suggestions.getByRole('button').allTextContents(), ['梳理项目', '整理资料', '制定计划']);
-    for (const action of await suggestions.getByRole('button').all()) {
-      await action.click();
-      assert.equal(await editor.inputValue(), await action.getAttribute('title'));
-      assert(await editor.evaluate((node) => node === document.activeElement));
-      await editor.fill('');
-    }
+    const hint = window.locator('.has-task-hint textarea');
+    await hint.waitFor();
+    assert.equal(await window.locator('.suggestions, .task-hint-key').count(), 0);
+    const initialHint = await editor.getAttribute('placeholder');
+    await until(async () => (await editor.getAttribute('placeholder')) !== initialHint, 'Empty draft did not rotate');
+    const placeholder = await editor.getAttribute('placeholder');
+    const suggested = placeholder.replace(/（按\sTab\s填\u2060?入）$/, '');
+    assert.notEqual(suggested, placeholder);
+    assert([
+      '阅读项目说明和目录，概括项目目标、结构和下一步。',
+      '按主题整理现有资料，列出要点和对应的来源文件。',
+      '根据项目现状，拟一份包含步骤和验收标准的工作计划。',
+    ].includes(suggested));
+    assert(await editor.evaluate((node) => Number(getComputedStyle(node, '::placeholder').opacity) < 1));
+    assert.equal(await editor.inputValue(), '');
+    await editor.press('Tab');
+    assert.equal(await editor.inputValue(), suggested);
+    assert(await hint.isHidden());
+    assert(await editor.evaluate((node) => node === document.activeElement && node.selectionStart === node.value.length));
+    await delay(5200);
+    assert.equal(await editor.inputValue(), suggested);
+    await editor.fill('');
+    await hint.waitFor();
+    assert.equal(await editor.getAttribute('placeholder'), placeholder);
+    await editor.press('Escape');
+    await hint.waitFor({ state: 'hidden' });
+    await editor.press('Tab');
+    assert.equal(await editor.inputValue(), '');
     await editor.fill('第一行');
     await editor.press('Shift+Enter');
     await editor.pressSequentially('2');
@@ -403,7 +434,7 @@ async function checkWorkspace() {
     assert.equal(await editor.inputValue(), '');
     assert.equal(await window.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
     await window.getByRole('combobox', { name: '模型模式', exact: true }).waitFor();
-    record('Quick tasks and multiline input work; team selection stays in project settings');
+    record('Task hints rotate while empty, stay paused for drafts and insert only the task on Tab');
   }
   const openHistory = async () => {
     await button('打开命令面板').click();
@@ -501,6 +532,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
   await checkMark(currentMark, blueLogo);
   for (const [name, expected] of [
     ['默认外观', silhouetteLogo],
+    ['黑底白字', silhouetteLogo],
     ['蜜桃微光', coralLogo],
     ['蓝脉冲', coralLogo],
     ['雪庭', blueLogo],
@@ -597,7 +629,34 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
       const model = workbench.getByRole('combobox', { name: '模型模式' });
+      const modelLabel = workbench.locator('.current-model .selection-label');
+      const accountName = window.locator('.sidebar-account-text');
+      const addHint = workbench.locator('.composer-add-hint');
+      assert.equal(await paint(modelLabel, 'fontSize'), '13px');
+      assert.equal(await paint(accountName, 'fontSize'), await paint(modelLabel, 'fontSize'));
+      assert.equal(await paint(accountName, 'fontWeight'), await paint(modelLabel, 'fontWeight'));
+      assert.equal(await paint(addHint, 'fontSize'), '12px');
+      assert.equal(await paint(addHint, 'fontWeight'), '400');
+      assert.equal(await paint(workbench.locator('.composer textarea'), 'fontSize'), '14px');
       const before = await model.inputValue();
+      const hoverMenu = workbench.getByRole('listbox', { name: '选择模型' });
+      const editor = workbench.locator('.composer textarea').first();
+      assert.equal(await workbench.locator('.current-model > svg').count(), 0);
+      await editor.focus();
+      await model.hover();
+      await hoverMenu.waitFor();
+      assert(await editor.evaluate((node) => node === document.activeElement));
+      assert.deepEqual(
+        await hoverMenu.getByRole('option').allTextContents(),
+        await model.locator('option').allTextContents(),
+      );
+      const box = await model.boundingBox();
+      await window.mouse.move(box.x + box.width / 2, box.y - 3);
+      assert(await hoverMenu.isVisible());
+      await hoverMenu.getByRole('option').first().hover();
+      await window.mouse.move(box.x - 12, box.y + box.height / 2);
+      await hoverMenu.waitFor({ state: 'hidden' });
+      assert.equal(await model.inputValue(), before);
       await model.click();
       await workbench.locator('.current-model select:open').waitFor();
       assert.equal(await paint(model, 'appearance'), 'base-select');
@@ -650,7 +709,16 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       assert.equal(await choices.count(), 0);
       if (id === 'peach-light')
         await start.screenshot({ path: join(artifacts, 'workspace-closed.png') });
-      await open.click();
+      assert.equal(await open.locator('svg').count(), 1);
+      await open.hover();
+      await choices.waitFor();
+      const triggerBox = await open.boundingBox();
+      await window.mouse.move(triggerBox.x + triggerBox.width / 2, triggerBox.y + triggerBox.height + 2);
+      assert(await choices.isVisible());
+      await choices.getByRole('button').first().hover();
+      await lookup.hover();
+      await choices.waitFor({ state: 'hidden' });
+      await open.hover();
       await choices.waitFor();
       const names = await choices.getByRole('button').allTextContents();
       assert.equal(await choices.locator('svg').count(), 0);
@@ -668,8 +736,14 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       await lookup.click();
       assert.equal(await choices.count(), 0);
       await start.getByRole('listbox').waitFor();
-      await lookup.fill('画布');
-      await lookup.press('Enter');
+      if (id === 'peach-light') {
+        await lookup.press('Escape');
+        await open.hover();
+        await choices.getByRole('button', { name: '画布', exact: true }).click();
+      } else {
+        await lookup.fill('画布');
+        await lookup.press('Enter');
+      }
       const emptyCanvas = workbench.locator('.canvas-empty');
       await emptyCanvas.getByRole('heading', { name: '拖入图片或视频' }).waitFor();
       assert.equal(await emptyCanvas.locator('svg:not(button svg)').count(), 0);
@@ -812,7 +886,10 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       assert.equal(await draft.inputValue(), '保留未发送的草稿');
       await draft.fill('');
       await add.click();
-      const choices = picker.getByRole('checkbox');
+      const skillGroup = picker.getByRole('group', { name: '技能', exact: true });
+      const listed = await skillGroup.locator('button span').allTextContents();
+      for (const skill of api.store.list('skill', owner)) assert(listed.includes(skill.name), skill.name);
+      const choices = picker.getByRole('checkbox', { disabled: false });
       const chips = workbench.locator('.context-chips button');
       await choices.first().check();
       await choices.last().check();
@@ -1126,6 +1203,48 @@ async function checkRestoredSkin() {
   await window.locator('html:not([data-lightmao-skin]):not([data-lightmao-artwork])').waitFor();
   await checkAppliedLogo(silhouetteLogo);
   await checkWindowColors('default', 'rgb(255, 255, 255)');
+  const logoInk = async (ink) => {
+    await window.waitForFunction((value) => {
+      const logo = document.querySelector('.skin-option[data-active="true"] .logo-mark');
+      return logo && getComputedStyle(logo).filter.includes('#cat-' + value);
+    }, ink);
+  };
+  await logoInk('black');
+  for (const [label, ink] of [['官方橙', 'orange'], ['蓝色', 'blue'], ['跟随皮肤', 'black']]) {
+    await option(label).click();
+    await logoInk(ink);
+  }
+  const fontField = (key) => window.locator('#font-' + key);
+  for (const [key, hex] of Object.entries({ heading: '#171717', text: '#262626', muted: '#666666' }))
+    assert.equal(await fontField(key).inputValue(), hex);
+  await option('黑底白字').click();
+  await window.locator('html[data-lightmao-skin="monochrome-dark"]:not([data-lightmao-artwork])').waitFor();
+  assert.equal(await paint(window.locator('.page-scroll'), 'backgroundColor'), 'rgb(0, 0, 0)');
+  assert.equal(await fontField('text').inputValue(), '#FFFFFF');
+  await checkWindowColors('monochrome-dark', 'rgb(0, 0, 0)');
+  await logoInk('white');
+  await option('默认外观').click();
+  await window.locator('html:not([data-lightmao-skin])').waitFor();
+  await fontField('text').fill('#FFF');
+  assert(await button('应用字体颜色').isDisabled());
+  await fontField('text').fill('#FFFFFF');
+  assert(await button('应用字体颜色').isDisabled());
+  await fontField('text').fill('123456');
+  assert.deepEqual(await window.locator('.font-sample').allTextContents(), Array(3).fill('预览文字效果'));
+  assert.equal(await paint(window.locator('#font-text + .font-sample'), 'color'), 'rgb(18, 52, 86)');
+  await button('应用字体颜色').click();
+  await window.getByText('字体颜色已保存并应用。').waitFor();
+  assert.equal(await paint(window.locator('html'), 'color'), 'rgb(18, 52, 86)');
+  await option('蓝脉冲').click();
+  await window.locator('html[data-lightmao-skin="blue-pulse"]').waitFor();
+  assert.equal(await fontField('text').inputValue(), '#E3F0FC');
+  await option('默认外观').click();
+  await window.locator('html:not([data-lightmao-skin])').waitFor();
+  assert.equal(await fontField('text').inputValue(), '#123456');
+  await button('恢复默认').click();
+  await window.getByText('已恢复当前皮肤的默认字体颜色。').waitFor();
+  assert.equal(await fontField('text').inputValue(), '#262626');
+  record('Neutral palette, font color validation, preview, per-skin persistence and reset');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();
   await button('编辑专属皮肤').click();

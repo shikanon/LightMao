@@ -7,7 +7,7 @@
   overflow-wrap: anywhere;
 }
 .modal:has(> .project-settings) > header h2 {
-  font-size: 17px;
+  font-size: var(--type-section);
 }
 .project-settings {
   --tools-muted: var(--muted);
@@ -37,7 +37,7 @@
 .project-settings summary {
   cursor: pointer;
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 2;
 }
 .project-settings-facts summary > span + span {
@@ -50,11 +50,11 @@
   color: var(--muted);
   margin-top: 8px;
   overflow-wrap: anywhere;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .project-settings-worktree {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -69,7 +69,7 @@
   margin-top: 10px;
 }
 .project-settings section[aria-label='项目经验'] {
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.7;
   color: var(--text);
 }

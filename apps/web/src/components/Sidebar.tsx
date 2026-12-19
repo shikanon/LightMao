@@ -8,9 +8,7 @@ import {
   Clock3,
   Plus,
   Settings,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   Folder,
   FolderOpen,
   PanelLeftClose,
@@ -38,6 +36,42 @@ const nav: { id: Page; label: string; icon: LucideIcon }[] = [
   { id: 'plugins', label: '工具', icon: Wrench },
   { id: 'assets', label: '资源', icon: Archive },
 ];
+
+function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () => void }) {
+  const { catFood } = useWorkspace();
+  const remaining = catFood?.remaining;
+  const amount = remaining === null ? '不限量' : remaining?.toLocaleString('zh-CN') ?? '—';
+  const label = remaining === undefined ? '猫粮余额暂不可用' : `剩余猫粮 ${amount}`;
+  const percent = typeof remaining === 'number' && catFood?.total
+    ? Math.min(100, remaining / catFood.total * 100) : undefined;
+  const low = remaining === 0 || (percent !== undefined && percent <= 10);
+  return (
+    <>
+      <button
+        type="button"
+        className={`cat-food-button${low ? ' low' : ''}`}
+        aria-label={`${label}，查看套餐`}
+        onPointerEnter={hideMenu}
+        onFocus={hideMenu}
+        onClick={onOpen}
+      >
+        <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"
+            strokeWidth="2" opacity={percent === undefined ? 0.55 : 0.2} />
+          {percent !== undefined && percent > 0 && (
+            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"
+              strokeWidth="2" pathLength="100" strokeDasharray={`${percent} 100`}
+              strokeLinecap="round" transform="rotate(-90 12 12)" />
+          )}
+          <rect x="8.5" y="8.5" width="7" height="7" rx="1.5"
+            fill="currentColor" opacity="0.8" transform="rotate(45 12 12)" />
+        </svg>
+      </button>
+      <span className="cat-food-hint" role="tooltip">{label}</span>
+    </>
+  );
+}
+
 export function Sidebar({ close, controls, settings }: {
   close: () => void;
   controls?: ReactElement;
@@ -46,10 +80,11 @@ export function Sidebar({ close, controls, settings }: {
   const w = useWorkspace(),
     [modal, setModal] = useState(false),
     [collapsed, setCollapsed] = useState<string[]>([]),
-    [accountOpen, setAccountOpen] = useState(false),
+    [accountMode, setAccountMode] = useState<'hover' | 'manual' | null>(null),
     [configuredProjectId, setConfiguredProjectId] = useState<string>(),
     [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLButtonElement }>(),
     [managedSession, setManagedSession] = useState<SessionSummary>();
+  const accountOpen = accountMode !== null;
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null);
   const nativeFileMenu = !!window.lightmaoDesktop?.onFileMenuAction;
@@ -61,10 +96,7 @@ export function Sidebar({ close, controls, settings }: {
       <span className="avatar" aria-hidden="true">
         {w.cloud.user.name.slice(0, 1)}
       </span>
-      <span className="sidebar-account-text">
-        <strong>{w.cloud.user.name}</strong>
-        <small>{developer ? '开发者空间' : '个人工作空间'}</small>
-      </span>
+      <strong className="sidebar-account-text">{w.cloud.user.name}</strong>
     </>
   );
   const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
@@ -87,10 +119,18 @@ export function Sidebar({ close, controls, settings }: {
   useEffect(() => {
     if (!accountOpen) return;
     const dismiss = (event: PointerEvent) => {
-      if (!accountRoot.current?.contains(event.target as Node)) setAccountOpen(false);
+      if (!accountRoot.current?.contains(event.target as Node)) setAccountMode(null);
+    };
+    // Hovering leaves focus in the workspace, so Escape can originate outside the sidebar.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) setAccountMode(null);
     };
     window.addEventListener('pointerdown', dismiss);
-    return () => window.removeEventListener('pointerdown', dismiss);
+    window.addEventListener('keydown', escape);
+    return () => {
+      window.removeEventListener('pointerdown', dismiss);
+      window.removeEventListener('keydown', escape);
+    };
   }, [accountOpen]);
 
   const closeModal = useCallback(() => setModal(false), []);
@@ -102,12 +142,12 @@ export function Sidebar({ close, controls, settings }: {
   }, [projectMenu]);
   const openProjectMenu = (id: string, trigger: HTMLButtonElement, point?: { x: number; y: number }) => {
     const rect = trigger.getBoundingClientRect();
-    setAccountOpen(false);
+    setAccountMode(null);
     setProjectMenu({ id, trigger, x: point?.x ?? rect.left + 8, y: point?.y ?? rect.bottom + 4 });
   };
   const navigate = (page: Page) => {
     if (accountOpen) accountButton.current?.focus({ preventScroll: true });
-    setAccountOpen(false);
+    setAccountMode(null);
     w.setPage(page);
     close();
   };
@@ -159,7 +199,7 @@ export function Sidebar({ close, controls, settings }: {
         )
           return;
         if (accountOpen) {
-          setAccountOpen(false);
+          setAccountMode(null);
           accountButton.current?.focus();
         } else {
           close();
@@ -265,7 +305,6 @@ export function Sidebar({ close, controls, settings }: {
                     )
                   }
                 >
-                  {isClosed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
                   {isClosed ? <Folder size={16} /> : <FolderOpen size={16} />}
                   <span>{p.name}</span>
                   {p.access === 'read' && <em className="project-badge">只读</em>}
@@ -327,7 +366,16 @@ export function Sidebar({ close, controls, settings }: {
       </div>
       <footer className="sidebar-bottom">
         <DesktopUpdate />
-        <div className="account-wrap" ref={accountRoot}>
+        <div
+          className="account-wrap"
+          ref={accountRoot}
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse' && accountMode === 'hover') setAccountMode(null);
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setAccountMode(null);
+          }}
+        >
           {nativeFileMenu && !canSwitch ? (
             <div className="account" title={w.cloud.user.name}>
               {identity}
@@ -341,16 +389,19 @@ export function Sidebar({ close, controls, settings }: {
                 aria-label={`${w.cloud.user.name}，账户菜单`}
                 aria-expanded={accountOpen}
                 aria-controls="sidebar-account-menu"
-                title={canSwitch ? '切换账号与设置' : '账户菜单'}
-                onClick={() => setAccountOpen((open) => !open)}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === 'mouse' && !projectMenu && !accountOpen)
+                    setAccountMode('hover');
+                }}
+                onClick={() => setAccountMode((mode) => (mode === 'manual' ? null : 'manual'))}
               >
                 {identity}
-                <ChevronUp className="account-chevron" size={13} aria-hidden="true" />
               </button>
               <div
                 id="sidebar-account-menu"
                 className="sidebar-popover account-menu"
                 hidden={!accountOpen}
+                onFocus={() => setAccountMode('manual')}
                 role="group"
                 aria-label="账户操作"
               >
@@ -386,6 +437,13 @@ export function Sidebar({ close, controls, settings }: {
               </div>
             </>
           )}
+          <CatFoodButton
+            hideMenu={() => setAccountMode(null)}
+            onOpen={() => {
+              w.openBilling();
+              close();
+            }}
+          />
         </div>
       </footer>
       {projectMenu && menuProject && (

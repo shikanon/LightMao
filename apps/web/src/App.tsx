@@ -28,7 +28,8 @@ import {
   currentAuthUser,
   ApiError,
 } from './api';
-import { Workspace, type Page } from './context';
+import { Workspace, type CatFoodBalance, type Page } from './context';
+import type { BillingOverview } from '../../../packages/shared/account';
 import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
@@ -111,6 +112,49 @@ export function App() {
   }
   return <WorkspaceApp />;
 }
+function useCatFood(owner: string | undefined, activeRuns: string, checkedFor?: string) {
+  const [balance, setBalance] = useState<CatFoodBalance & { owner: string }>();
+  useEffect(() => {
+    if (!owner) {
+      setBalance(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    let pending = false;
+    const refresh = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      try {
+        const { remainingTokens, current } = await api<BillingOverview>('/api/account/billing', { signal });
+        if (signal.aborted) return;
+        if (remainingTokens !== null && !Number.isFinite(remainingTokens)) {
+          setBalance(undefined);
+          return;
+        }
+        // Extra grants contribute to the balance but have no published starting amount.
+        const total = current?.tokens && current.remaining === remainingTokens ? current.tokens : undefined;
+        setBalance({ owner, remaining: remainingTokens, total, checkedFor });
+      } catch {
+        if (!signal.aborted) setBalance(undefined);
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, activeRuns ? 15_000 : 60_000);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [owner, activeRuns, checkedFor]);
+  return balance?.owner === owner ? balance : undefined;
+}
+
 function WorkspaceApp() {
   const [cloud, setCloud] = useState<CloudBootstrap>(),
     [local, setLocal] = useState<LocalBootstrap>(),
@@ -501,6 +545,16 @@ function WorkspaceApp() {
       setLoading(false);
     }
   };
+  const session =
+    sessionData && sessionData.owner === cloud?.user.id && sessionData.value.id === activeSessionId
+      ? sessionData.value
+      : undefined;
+  const failedMessage = session?.status === 'failed' ? session.messages.at(-1) : undefined;
+  const catFood = useCatFood(
+    settingsOpen ? undefined : cloud?.user.id,
+    local?.sessions.flatMap((s) => s.activeRunId ? [s.activeRunId] : []).sort().join(',') ?? '',
+    failedMessage?.runId || failedMessage?.id,
+  );
   if (loading)
     return (
       <div className="loading-screen">
@@ -510,10 +564,6 @@ function WorkspaceApp() {
       </div>
     );
   if (!cloud || !local) return <Login error={error} onLogin={finishLogin} />;
-  const session =
-    sessionData?.owner === cloud.user.id && sessionData.value.id === activeSessionId
-      ? sessionData.value
-      : undefined;
   const controlsInTitlebar = sidebarCollapsed || settingsOpen;
   const sidebarButton = (
     <button
@@ -549,6 +599,7 @@ function WorkspaceApp() {
     <Workspace.Provider
       value={{
         cloud,
+        catFood,
         local,
         skills: [...cloud.skills, ...(local.skills || [])],
         session,
@@ -558,6 +609,10 @@ function WorkspaceApp() {
         activeSessionId,
         page,
         setPage: setPageRoute,
+        openBilling: () => {
+          setSettingsSection('plan');
+          setPageRoute('settings');
+        },
         openSession,
         refresh,
         notify,

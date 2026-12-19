@@ -1,10 +1,13 @@
 import { useCallback, useState, type CSSProperties } from 'react';
-import { Check, ImageUp, Paintbrush, Pencil, Plus } from 'lucide-react';
+import { Check, ImageUp, Paintbrush, Pencil, Plus, RotateCcw } from 'lucide-react';
 import { builtInLogos, type BuiltInLogo } from '../../../desktop/skin-logo.mjs';
 import { LogoMark } from '../components/UI';
 import {
   bluePulsePortrait,
   currentAppearance,
+  defaultFontColors,
+  defaultFontSurface,
+  type FontColors,
   selectedProfile,
   skinArtwork,
   skinArtStyles,
@@ -18,7 +21,7 @@ import { hasDesktopActions, saveDesktopAppearance } from '../desktop';
 import './desktop-skin-settings.css';
 
 const presetIds = Object.keys(skinPresets) as SkinPalette[];
-const artworkIds = presetIds.filter((id) => id !== 'default');
+const artworkIds = Object.keys(skinArtwork) as (keyof typeof skinArtwork)[];
 const initialStrength = 76;
 const logoNames: Record<BuiltInLogo, string> = {
   'lightmao-silhouette': '月弧',
@@ -29,7 +32,11 @@ const logoNames: Record<BuiltInLogo, string> = {
 function SkinThumbnail({ profile }: { profile: SkinProfile }) {
   if (profile.artwork === 'none')
     return (
-      <span className="skin-thumbnail skin-thumbnail-default" aria-hidden="true">
+      <span
+        className="skin-thumbnail skin-thumbnail-default"
+        data-palette={profile.palette}
+        aria-hidden="true"
+      >
         <span />
         <span />
       </span>
@@ -89,6 +96,134 @@ async function readImage(file: File, kind: 'background' | 'logo') {
   });
 }
 
+function luminance(hex: string) {
+  const [r, g, b] = [1, 3, 5].map((start) => {
+    const v = parseInt(hex.slice(start, start + 2), 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+const colorFields = [
+  ['heading', '标题'],
+  ['text', '正文'],
+  ['muted', '辅助文字'],
+] as const;
+
+function FontColorSettings({
+  appearance,
+  locked,
+  save,
+}: {
+  appearance: DesktopAppearance;
+  locked: boolean;
+  save: (next: DesktopAppearance, message: string) => Promise<void>;
+}) {
+  const defaults = defaultFontColors();
+  const { selected, fontColors } = appearance;
+  const current = fontColors?.[selected] ?? defaults;
+  const [draft, setDraft] = useState<FontColors>();
+  const colors = draft ?? current;
+  const valid = (value: string) => /^#[0-9a-f]{6}$/i.test(value);
+  const invalid = colorFields.some(([key]) => !valid(colors[key]));
+  const dirty = colorFields.some(
+    ([key]) => colors[key].toLowerCase() !== current[key].toLowerCase(),
+  );
+  const surface = luminance(defaultFontSurface());
+  const faint = invalid
+    ? []
+    : colorFields
+        .filter(([key]) => {
+          const ink = luminance(colors[key]);
+          return (Math.max(ink, surface) + 0.05) / (Math.min(ink, surface) + 0.05) < 3;
+        })
+        .map(([, label]) => label);
+  const preview = (key: keyof FontColors) => (valid(colors[key]) ? colors[key] : current[key]);
+  const update = (key: keyof FontColors, value: string) => {
+    const hex = value.replace(/^#/, '').toUpperCase();
+    setDraft({ ...colors, [key]: '#' + hex });
+  };
+  function apply(reset: boolean) {
+    const next = { ...fontColors };
+    if (reset) delete next[selected];
+    else next[selected] = colors;
+    void save(
+      { ...appearance, fontColors: next },
+      reset ? '已恢复当前皮肤的默认字体颜色。' : '字体颜色已保存并应用。',
+    );
+  }
+  return (
+    <section className="font-settings" aria-labelledby="font-section-title">
+      <div className="font-heading-row">
+        <h2 id="font-section-title">字体颜色</h2>
+        <div className="font-actions">
+          <button
+            type="button"
+            className="font-reset"
+            disabled={locked || (!fontColors?.[selected] && !draft)}
+            onClick={() => (fontColors?.[selected] ? apply(true) : setDraft(undefined))}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            恢复默认
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            aria-label="应用字体颜色"
+            disabled={locked || invalid || !!faint.length || !dirty}
+            onClick={() => apply(false)}
+          >
+            应用
+          </button>
+        </div>
+      </div>
+      <div className="font-fields">
+        {colorFields.map(([key, label]) => (
+          <div key={key}>
+            <label htmlFor={'font-' + key}>{label}</label>
+            <div className="font-input">
+              <input
+                type="color"
+                aria-label={label + '选色器'}
+                value={preview(key)}
+                disabled={locked}
+                onChange={(e) => update(key, e.target.value)}
+              />
+              <input
+                id={'font-' + key}
+                type="text"
+                title={label + ' HEX 色号'}
+                spellCheck={false}
+                maxLength={7}
+                aria-invalid={!valid(colors[key])}
+                disabled={locked}
+                value={colors[key].toUpperCase()}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => update(key, e.target.value)}
+              />
+              <span className="font-sample" data-font={key} style={{ color: preview(key) }}>
+                预览文字效果
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+      <>
+        {invalid && (
+          <span role="alert" className="inline-error">
+            请输入六位色号，例如 #262626。
+          </span>
+        )}
+        {faint.length > 0 && (
+          <span role="alert" className="inline-error">
+            {faint.join('、')}与背景太接近，请换一种颜色。
+          </span>
+        )}
+      </>
+    </section>
+  );
+}
+
 export function DesktopSkinSettings() {
   const [appearance, setAppearance] = useState(currentAppearance);
   const [draft, setDraft] = useState<SkinProfile>();
@@ -100,12 +235,13 @@ export function DesktopSkinSettings() {
   const [busy, setBusy] = useState(false);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState('');
   const custom = appearance.custom;
+  const profile = selectedProfile(appearance);
 
   function edit(change: Partial<SkinProfile>) {
     setDraft((previous) => previous && { ...previous, ...change });
-    setSaved(false);
+    setSaved('');
     setError('');
   }
 
@@ -115,7 +251,7 @@ export function DesktopSkinSettings() {
     if (!file) return;
     setReading(true);
     setError('');
-    setSaved(false);
+    setSaved('');
     try {
       const image = await readImage(file, kind);
       if (kind === 'logo') edit({ logo: 'personal', logoImage: image });
@@ -127,17 +263,22 @@ export function DesktopSkinSettings() {
     }
   }
 
-  async function save(value: DesktopAppearance, showSuccess = false) {
+  async function save(value: DesktopAppearance, message = '') {
     setError('');
-    setSaved(false);
+    setSaved('');
     setBusy(true);
     try {
-      const next = await saveDesktopAppearance(value);
+      const merged = { ...appearance, ...value };
+      if (value.custom?.palette !== appearance.custom?.palette && merged.fontColors) {
+        merged.fontColors = { ...merged.fontColors };
+        delete merged.fontColors.custom;
+      }
+      const next = await saveDesktopAppearance(merged);
       setAppearance(next);
       setDraft(undefined);
-      setSaved(showSuccess);
+      setSaved(message);
     } catch {
-      setError('皮肤保存失败，请检查图片或重试。');
+      setError('外观设置保存失败，请重试。');
     } finally {
       setBusy(false);
     }
@@ -146,7 +287,7 @@ export function DesktopSkinSettings() {
   const locked = busy || reading;
   function openEditor() {
     setError('');
-    setSaved(false);
+    setSaved('');
     setDraft(
       custom ?? { ...selectedProfile(appearance), name: '我的皮肤', opacity: initialStrength },
     );
@@ -223,6 +364,29 @@ export function DesktopSkinSettings() {
           </span>
         </button>
       </div>
+      {(!profile.logo || profile.logo === 'lightmao-silhouette') && (
+        <fieldset className="logo-colors" disabled={locked}>
+          <legend>Logo 颜色</legend>
+          {([['auto', '跟随皮肤'], ['orange', '官方橙'], ['blue', '蓝色']] as const).map(([value, label]) => (
+            <label key={value}>
+              <input
+                type="radio"
+                name="logo-color"
+                checked={(appearance.logoColor ?? 'auto') === value}
+                onChange={() => void save({ ...appearance, logoColor: value })}
+              />
+              <LogoMark size={24} color={value} />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <FontColorSettings
+        key={appearance.selected + JSON.stringify(appearance.fontColors?.[appearance.selected])}
+        appearance={appearance}
+        locked={locked}
+        save={save}
+      />
       {draft && (
         <dialog
           ref={showEditor}
@@ -240,7 +404,7 @@ export function DesktopSkinSettings() {
             onSubmit={(event) => {
               event.preventDefault();
               if (!locked && draft.name.trim())
-                void save({ selected: 'custom', custom: draft }, true);
+                void save({ selected: 'custom', custom: draft }, '专属皮肤已保存并应用。');
             }}
           >
             <header className="skin-editor-heading">
@@ -427,7 +591,7 @@ export function DesktopSkinSettings() {
       )}
       {saved && (
         <p className="skin-saved" role="status">
-          专属皮肤已保存并应用。
+          {saved}
         </p>
       )}
       {error && !draft && (

@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import {
   Activity,
   Aperture,
-  ChevronDown,
   FileText,
   Folder,
   FolderOpen,
@@ -51,7 +50,7 @@ export function WorkspaceStart({
   openTab: (path: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [popup, setPopup] = useState<'search' | 'open'>();
+  const [popup, setPopup] = useState<'search' | 'hover' | 'open'>();
   const [cursor, setCursor] = useState(0);
   const [error, setError] = useState('');
   const list = useRef<HTMLDivElement>(null);
@@ -155,6 +154,16 @@ export function WorkspaceStart({
     }
   }
   const searching = popup === 'search';
+  const menuOpen = popup === 'hover' || popup === 'open';
+  useEffect(() => {
+    // A hover preview leaves keyboard focus in the previous pane.
+    if (popup !== 'hover') return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) setPopup(undefined);
+    };
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [popup]);
   const active = Math.min(cursor, results.length - 1);
   useEffect(() => {
     if (searching) list.current?.children[active]?.scrollIntoView({ block: 'nearest' });
@@ -186,7 +195,9 @@ export function WorkspaceStart({
             value={query}
             onFocus={() => setPopup('search')}
             onClick={() => setPopup('search')}
-            onBlur={() => setPopup(undefined)}
+            onBlur={() => {
+              if (searching) setPopup(undefined);
+            }}
             onChange={(event) => {
               setError('');
               setPopup('search');
@@ -236,6 +247,9 @@ export function WorkspaceStart({
         </div>
         <div
           className="workspace-open"
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'mouse' && popup === 'hover') setPopup(undefined);
+          }}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setPopup(undefined);
           }}
@@ -256,16 +270,25 @@ export function WorkspaceStart({
             type="button"
             ref={openButton}
             className="workspace-open-trigger"
-            aria-controls={popup === 'open' ? menuId : undefined}
-            aria-expanded={popup === 'open'}
+            aria-controls={menuOpen ? menuId : undefined}
+            aria-expanded={menuOpen}
+            onPointerEnter={(event) => {
+              if (event.pointerType === 'mouse' && !popup) setPopup('hover');
+            }}
             onClick={() => setPopup(popup === 'open' ? undefined : 'open')}
           >
             <FolderOpen size={16} aria-hidden />
             打开
-            <ChevronDown size={15} aria-hidden />
           </button>
-          {popup === 'open' && (
-            <div className="workspace-start-menu" ref={menu} id={menuId} role="group" aria-label="打开方式">
+          {menuOpen && (
+            <div
+              className="workspace-start-menu"
+              ref={menu}
+              id={menuId}
+              role="group"
+              aria-label="打开方式"
+              onFocus={() => setPopup('open')}
+            >
               {tools.map((item) => (
                 <button type="button" key={item.id} onClick={item.open}>
                   {item.title}

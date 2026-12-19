@@ -2,6 +2,14 @@
   box-sizing: border-box;
 }
 
+:root[data-lightmao-skin='monochrome-dark'] {
+  --pet-toolbar-surface: #141414;
+  --pet-toolbar-border: #393939;
+  --pet-toolbar-text: #ffffff;
+  --pet-toolbar-hover: #292929;
+  --pet-toolbar-grip: #b8b8b8;
+}
+
 :root[data-lightmao-skin='blue-pulse'] {
   --pet-toolbar-surface: #101e30;
   --pet-toolbar-border: #2c506b;

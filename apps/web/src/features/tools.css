@@ -38,7 +38,7 @@
   justify-content: center;
   gap: 7px;
   color: var(--tools-muted);
-  font-size: 13px;
+  font-size: var(--type-ui);
   font-weight: 550;
 }
 .tool-tabs > button:focus-visible {
@@ -96,7 +96,7 @@
   padding-block: 20px 28px;
 }
 .team-hint {
-  font-size: 13px;
+  font-size: var(--type-ui);
   color: var(--tools-muted);
   margin-bottom: 14px;
 }
@@ -135,13 +135,13 @@
 }
 .expert-team-card h2 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--type-section);
   line-height: 1.4;
 }
 .expert-team-member-body > p,
 .expert-members-error {
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.6;
 }
 .expert-team-members {
@@ -156,7 +156,7 @@
   padding: 10px var(--team-inset);
   cursor: pointer;
   list-style: none;
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .expert-team-members > summary::-webkit-details-marker,
 .expert-member-tools > summary::-webkit-details-marker {
@@ -186,7 +186,7 @@
 }
 .expert-team-members > summary > span:last-child {
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .expert-team-members > summary svg,
 .expert-member-state > svg {
@@ -236,14 +236,14 @@
   display: grid;
   gap: 2px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--type-ui);
   overflow-wrap: anywhere;
 }
 .expert-member-identity strong {
   font-weight: 550;
 }
 .expert-member-identity small {
-  font-size: 11px;
+  font-size: var(--type-caption);
   color: var(--tools-muted);
 }
 .expert-member-tools .code-tags {
@@ -265,7 +265,7 @@
   gap: 5px 7px;
   min-width: 0;
   color: var(--tools-muted, var(--muted));
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.5;
 }
 .capability-scope-badge {
@@ -279,7 +279,7 @@
   border-radius: 5px;
   background: var(--page-subtle);
   color: var(--text);
-  font-size: 11px;
+  font-size: var(--type-caption);
   line-height: 1.5;
   vertical-align: middle;
   overflow-wrap: anywhere;
@@ -317,7 +317,7 @@
   align-items: center;
   gap: 6px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .capability-list-controls {
   display: flex;
@@ -334,7 +334,7 @@
   border-radius: 7px;
   background-color: var(--page-surface);
   color: var(--tools-ink);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .capability-scope-filter:hover {
   border-color: var(--accent);
@@ -356,7 +356,7 @@
 .plugin-scope-groups p {
   margin: 6px 0 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .plugin-scope-groups code,
 .expert-member-tools code {
@@ -376,7 +376,7 @@
 }
 .plugins-page .tool-tabs > button {
   min-height: 54px;
-  font-size: 15px;
+  font-size: var(--type-ui);
 }
 .plugins-page > .tool-tab-panel {
   width: 100%;
@@ -407,7 +407,7 @@
   padding: 0;
   outline: none;
   color: var(--tools-ink);
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .catalog-toolbar .searchbox input::placeholder,
 .catalog-toolbar .searchbox button {
@@ -416,7 +416,7 @@
 .tool-center .searchbox button {
   flex: none;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .capability-groups {
   display: grid;
@@ -432,7 +432,7 @@
   min-height: 32px;
   cursor: pointer;
   list-style: none;
-  font-size: 14px;
+  font-size: var(--type-section);
   font-weight: 600;
   color: var(--tools-ink);
 }
@@ -448,7 +448,7 @@
 }
 .capability-group > summary::before {
   order: 1;
-  font-size: 12px;
+  font-size: var(--type-caption);
   font-weight: 400;
   color: var(--tools-muted);
 }
@@ -460,7 +460,7 @@
 }
 .capability-group > summary span {
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
@@ -523,7 +523,7 @@
 }
 .capability-card h2 {
   color: var(--tools-ink);
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 650;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -534,7 +534,7 @@
   overflow: hidden;
   margin-top: 4px;
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -545,7 +545,7 @@
   padding: 2px 6px;
   background: var(--page-subtle);
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .tools-page .status.green,
 .capability-card .status.green,
@@ -565,7 +565,7 @@
   min-height: 36px;
   gap: 5px;
   padding: 5px 9px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   white-space: nowrap;
 }
 .capability-configure svg {
@@ -582,13 +582,13 @@
   color: var(--text);
 }
 .capability-setting-row strong {
-  font-size: 13px;
+  font-size: var(--type-ui);
   font-weight: 650;
 }
 .capability-setting-row p,
 .capability-config-note {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.6;
 }
 .capability-setting-row p {
@@ -612,7 +612,7 @@
   padding: 9px 0;
   border-top: 1px solid var(--line);
   color: var(--text);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .capability-config-details > summary {
   padding-block: 5px;
@@ -659,13 +659,13 @@
 }
 .tools-page .empty h3 {
   color: var(--tools-ink);
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 650;
 }
 .tools-page .empty p {
   max-width: 52ch;
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   overflow-wrap: anywhere;
 }
 .mcp-section .mcp-toolbar {
@@ -691,7 +691,7 @@
   width: min(100%, 255px);
   min-height: 36px;
   padding-block: 5px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -705,7 +705,7 @@
   border-radius: 6px;
   background: #fff5e9;
   color: #895926;
-  font-size: 12px;
+  font-size: var(--type-caption);
   overflow-wrap: anywhere;
 }
 @container (max-width: 790px) {
@@ -830,7 +830,7 @@
   padding: 0;
   background: transparent;
   color: var(--tools-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .plugins-page .plugin-row .status > i {
   display: block;

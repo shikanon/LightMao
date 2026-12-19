@@ -1,5 +1,6 @@
 {
-  "default": { "color": "#eff2f7", "symbolColor": "#242632" },
+  "default": { "color": "#f7f7f7", "symbolColor": "#262626" },
+  "monochrome-dark": { "color": "#101010", "symbolColor": "#ffffff" },
   "peach-light": { "color": "#faeade", "symbolColor": "#432d2b" },
   "blue-pulse": { "color": "#101e30", "symbolColor": "#e3f0fc" },
   "snow-garden": { "color": "#e5edeb", "symbolColor": "#24373f" },

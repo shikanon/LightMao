@@ -39,7 +39,7 @@
   box-shadow: none;
   outline: none;
   padding: 7px 0;
-  font-size: 14px;
+  font-size: var(--type-body);
   color: var(--text);
 }
 .command-palette-input kbd {
@@ -47,7 +47,7 @@
   border-radius: 5px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: var(--type-compact);
 }
 .command-palette-list {
   overflow-y: auto;
@@ -77,7 +77,7 @@
   gap: 5px;
   padding: 6px 10px;
   border-radius: 7px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--muted);
 }
 .command-scopes button:last-child {
@@ -119,7 +119,7 @@
 }
 .command-palette-group-title,
 .command-palette-hint {
-  font-size: 11px;
+  font-size: var(--type-caption);
   color: var(--muted);
 }
 .command-palette-group-title {
@@ -132,7 +132,7 @@
   padding: 10px 12px;
   border-radius: 8px;
   text-align: left;
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .command-palette-row.active {
   color: var(--accent);
@@ -150,7 +150,7 @@
 }
 .command-snippet {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -168,7 +168,7 @@
 }
 .command-palette-empty {
   padding: 26px 12px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   text-align: center;
   overflow-wrap: anywhere;
   color: var(--muted);
