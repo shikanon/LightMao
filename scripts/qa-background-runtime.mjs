@@ -1,3 +1,4 @@
+import { silentWav } from './qa-audio-sample.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -186,30 +187,6 @@ const button = (name) => window.getByRole('button', { name, exact: true });
 const paint = (element, property) =>
   element.evaluate((node, key) => getComputedStyle(node)[key], property);
 async function prepareAudioPreview(projectId, wav) {
-  // Windows Agent restricts external processes. Prepare only our generated silence
-  // in the test harness, then exercise the real preview endpoint and player.
-  if (process.platform === 'win32') {
-    const { createHash, randomUUID } = await import('node:crypto');
-    const { execFileSync } = await import('node:child_process');
-    const mp3 = execFileSync(process.env.LIGHTMAO_FFMPEG_PATH || 'ffmpeg.exe', [
-      '-v', 'error', '-f', 'wav', '-i', 'pipe:0', '-ar', '44100', '-f', 'mp3', 'pipe:1',
-    ], { input: wav, windowsHide: true });
-    const hash = (value) => createHash('sha256').update(value).digest('hex');
-    const id = randomUUID();
-    const directory = join(dir, 'reference-media', hash(owner), id);
-    await mkdir(directory, { recursive: true });
-    await writeFile(join(directory, 'preview.mp3'), mp3);
-    const local = new Store(join(dir, 'local.sqlite'));
-    try {
-      local.put('reference-media', owner, {
-        id, ownerId: owner, projectId, name: 'sample.mp3', mime: 'audio/mpeg',
-        bytes: mp3.length, sha256: hash(mp3), status: 'ready', hasAudio: true,
-        durationSeconds: 1, createdAt: new Date().toISOString(), frames: [], audios: [],
-      });
-    } finally { local.close(); }
-    console.log('Windows audio UI test uses a pre-encoded preview without Agent transcoding');
-    return id;
-  }
   return window.evaluate(async ({ projectId, samples }) => {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(samples)], { type: 'audio/wav' }), 'sample.wav');
@@ -224,23 +201,19 @@ async function prepareAudioPreview(projectId, wav) {
   }, { projectId, samples: [...wav] });
 }
 async function checkAudioSkin(id) {
-  // Generate a one-second silent WAV.
-  const wav = Buffer.alloc(44 + 16000);
-  wav.write('RIFF');
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write('WAVEfmt ', 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24);
-  wav.writeUInt32LE(16000, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write('data', 36);
-  wav.writeUInt32LE(wav.length - 44, 40);
+  const wav = silentWav();
   const project = (await request('/local/bootstrap')).projects.find((p) => p.name === '星露秘境');
   const reference = await prepareAudioPreview(project.id, wav);
   try {
+    await until(async () => {
+      const item = await request('/local/references/' + reference);
+      if (item.status === 'failed' || item.status === 'interrupted') throw Error(item.error);
+      if (item.status !== 'ready') return false;
+      assert.equal(item.mime, 'audio/mpeg');
+      assert.equal(item.audios.length, 1);
+      assert.equal(item.audios[0].durationSeconds, 1);
+      return true;
+    }, 'Audio upload did not finish');
     await button('素材').click();
     const audio = window.locator('.reference-panel audio[controls]');
     await audio.waitFor();

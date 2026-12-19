@@ -91,6 +91,9 @@ importers:
       '@electron/packager':
         specifier: 20.2.0
         version: 20.2.0
+      '@ffmpeg/core':
+        specifier: 0.12.10
+        version: 0.12.10
       '@types/ali-oss':
         specifier: 6.23.4
         version: 6.23.4
@@ -630,6 +633,10 @@ packages:
 
   '@fastify/static@9.3.0':
     resolution: {integrity: sha512-9YMYRpCOtMBrqKYWcqiw7ykOrn4D0jogHpJrFS0KGeSuOwzKMM5/mjj7B0CFLVoQ6htqKYw//Zs7APn9DBq05w==}
+
+  '@ffmpeg/core@0.12.10':
+    resolution: {integrity: sha512-dzNplnn2Nxle2c2i2rrDhqcB19q9cglCkWnoMTDN9Q9l3PvdjZWd1HfSPjCNWc/p8Q3CT+Es9fWOR0UhAeYQZA==}
+    engines: {node: '>=16.x'}
 
   '@google/genai@2.21.0':
     resolution: {integrity: sha512-+PDtco2/Z0ONdzCGekCoCT+O1VJS9xJQNN4XzQpXG/t3El/SWWMkCWlFRO1KmivOHPa4Q0VjUYu1HBKCZ/v33Q==}
@@ -2832,6 +2839,8 @@ snapshots:
       fastify-plugin: 6.0.1
       fastq: 1.20.3
       glob: 13.0.6
+
+  '@ffmpeg/core@0.12.10': {}
 
   '@google/genai@2.21.0':
     dependencies:

@@ -1,3 +1,5 @@
+import { transcodeAudio } from './windows-audio.ts';
+import { inspectPcm16Wav } from '../../packages/shared/wav.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   loadRequiredRuleReferenceEvidence, type RequiredRuleReferenceCandidate,
@@ -1069,7 +1071,10 @@ export class ReferenceMediaService {
   ) {
     await this.readiness;
     if (this.closing) fail(503, '资料服务正在退出');
-    if (!this.binary) fail(503, '当前安装缺少媒体解码器，请配置LIGHTMAO_FFMPEG_PATH');
+    const useWindowsAudio = process.platform === 'win32' &&
+      (/^audio\//i.test(mime) || /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|aiff?|weba)$/i.test(name));
+    if (!useWindowsAudio && !this.binary)
+      fail(503, '当前安装缺少媒体解码器，请配置LIGHTMAO_FFMPEG_PATH');
     await this.projects.requireAccess(project, owner);
     if (intentId) {
       z.uuid().parse(intentId);
@@ -1134,7 +1139,7 @@ export class ReferenceMediaService {
       const controller = new AbortController(),
         control = { controller, done: Promise.resolve() };
       this.active.set(id, control);
-      control.done = this.prepare(owner, id, controller.signal).finally(() =>
+      control.done = this.prepare(owner, id, controller.signal, useWindowsAudio).finally(() =>
         this.active.delete(id),
       );
       void control.done.catch(() => {});
@@ -1148,10 +1153,33 @@ export class ReferenceMediaService {
     if (!s.isFile() || s.size > 256 * 1024 * 1024) fail(400, '用户选择的参考文件无效');
     return this.upload(owner, project, basename(path), 'video/quicktime', createReadStream(path));
   }
-  private async prepare(owner: string, id: string, signal: AbortSignal) {
+  private async prepare(owner: string, id: string, signal: AbortSignal, useWindowsAudio: boolean) {
     let item = this.get(owner, id),
       folder = this.folder(owner, id);
     try {
+      if (useWindowsAudio) {
+        const source = await this.readOriginalForWindow(owner, item, signal);
+        const { preview, duration, samples } = await transcodeAudio(source, signal);
+        await writeFile(join(folder, 'preview.mp3'), preview, { flag: 'wx', signal });
+        for (const [index, sample] of samples.entries()) {
+          const bytes = Buffer.from(sample.bytes);
+          const { durationSeconds } = inspectPcm16Wav(bytes, 1_000_000, 30, {
+            channels: 1, sampleRate: 16000, mismatch: '音频片段格式有误',
+          });
+          const audioId = 'audio-' + index;
+          await writeFile(join(folder, audioId + '.wav'), bytes, { flag: 'wx', signal });
+          item.audios.push({
+            id: audioId, offsetSeconds: sample.offset, durationSeconds,
+            bytes: bytes.length, sha256: hash(bytes),
+          });
+        }
+        signal.throwIfAborted();
+        this.save(owner, {
+          ...item, status: 'ready', mime: 'audio/mpeg', hasAudio: true,
+          hasVideo: false, durationSeconds: duration,
+        });
+        return;
+      }
       const info = await probeMedia(this.executor, this.binary!, folder, 'original', signal);
       item = { ...item, ...info };
       if (info.hasVideo) {
