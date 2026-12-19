@@ -2,6 +2,8 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/verify-desktop-b862976b]
 
 permissions:
   contents: read
