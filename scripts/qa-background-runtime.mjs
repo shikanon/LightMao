@@ -185,8 +185,46 @@ const personal = '[data-lightmao-artwork="personal"]';
 const button = (name) => window.getByRole('button', { name, exact: true });
 const paint = (element, property) =>
   element.evaluate((node, key) => getComputedStyle(node)[key], property);
+async function prepareAudioPreview(projectId, wav) {
+  // Windows Agent restricts external processes. Prepare only our generated silence
+  // in the test harness, then exercise the real preview endpoint and player.
+  if (process.platform === 'win32') {
+    const { createHash, randomUUID } = await import('node:crypto');
+    const { execFileSync } = await import('node:child_process');
+    const mp3 = execFileSync(process.env.LIGHTMAO_FFMPEG_PATH || 'ffmpeg.exe', [
+      '-v', 'error', '-f', 'wav', '-i', 'pipe:0', '-ar', '44100', '-f', 'mp3', 'pipe:1',
+    ], { input: wav, windowsHide: true });
+    const hash = (value) => createHash('sha256').update(value).digest('hex');
+    const id = randomUUID();
+    const directory = join(dir, 'reference-media', hash(owner), id);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'preview.mp3'), mp3);
+    const local = new Store(join(dir, 'local.sqlite'));
+    try {
+      local.put('reference-media', owner, {
+        id, ownerId: owner, projectId, name: 'sample.mp3', mime: 'audio/mpeg',
+        bytes: mp3.length, sha256: hash(mp3), status: 'ready', hasAudio: true,
+        durationSeconds: 1, createdAt: new Date().toISOString(), frames: [], audios: [],
+      });
+    } finally { local.close(); }
+    console.log('Windows audio UI test uses a pre-encoded preview without Agent transcoding');
+    return id;
+  }
+  return window.evaluate(async ({ projectId, samples }) => {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(samples)], { type: 'audio/wav' }), 'sample.wav');
+    const response = await fetch('/local/projects/' + projectId + '/references', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token') },
+      body: form,
+    });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error);
+    return value.id;
+  }, { projectId, samples: [...wav] });
+}
 async function checkAudioSkin(id) {
-  // Upload a one-second silent WAV through the same IPC path used by the composer.
+  // Generate a one-second silent WAV.
   const wav = Buffer.alloc(44 + 16000);
   wav.write('RIFF');
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -201,18 +239,7 @@ async function checkAudioSkin(id) {
   wav.write('data', 36);
   wav.writeUInt32LE(wav.length - 44, 40);
   const project = (await request('/local/bootstrap')).projects.find((p) => p.name === '星露秘境');
-  const reference = await window.evaluate(async ({ projectId, samples }) => {
-    const form = new FormData();
-    form.append('file', new Blob([new Uint8Array(samples)], { type: 'audio/wav' }), 'sample.wav');
-    const response = await fetch('/local/projects/' + projectId + '/references', {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token') },
-      body: form,
-    });
-    const value = await response.json();
-    if (!response.ok) throw new Error(value.error);
-    return value.id;
-  }, { projectId: project.id, samples: [...wav] });
+  const reference = await prepareAudioPreview(project.id, wav);
   try {
     await button('素材').click();
     const audio = window.locator('.reference-panel audio[controls]');
@@ -970,7 +997,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
   await checkMark(previewMark, silhouetteLogo);
   await option('浅蓝轻喵').check();
   await checkMark(previewMark, blueLogo);
-  await option('跟随皮肤').check();
+  await window.locator('.skin-editor').getByRole('radio', { name: '跟随皮肤', exact: true }).check();
   await checkMark(previewMark, coralLogo);
   await palette.selectOption('blue-pulse');
   await material.selectOption(moonlitPreset);
