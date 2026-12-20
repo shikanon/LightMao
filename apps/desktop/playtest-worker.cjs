@@ -953,6 +953,33 @@ async function handle(input) {
       },
     };
   }
+  // Internal, disposable regression preview. Never accepts a key, duration or script
+  // from the game or the caller. Formal playtests use the audited action path.
+  if (input.op === 'probe_frame' && !monitor) {
+    const capture = await capturePage();
+    const small = capture.resize({ width: 96, height: 54, quality: 'good' });
+    return { pixels: small.toBitmap().toString('base64'), errors: errors.slice(0, 3) };
+  }
+  if (input.op === 'probe_forward' && !monitor) {
+    const frames = [];
+    win.webContents.focus();
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W' });
+    try {
+      for (const ms of [900, 900, 900]) {
+        await new Promise((done) => setTimeout(done, ms));
+        const observation = await observe();
+        const capture = await capturePage();
+        frames.push({
+          state: observation.gameState,
+          pixels: capture.resize({ width: 96, height: 54, quality: 'good' }).toBitmap().toString('base64'),
+          errors: errors.slice(0, 3),
+        });
+      }
+    } finally {
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'W' });
+    }
+    return frames;
+  }
   if (input.op === 'screenshot') {
     if (input.observationId !== undefined && input.observationId !== lastObservationId)
       throw rpcFailure('stale-observation');

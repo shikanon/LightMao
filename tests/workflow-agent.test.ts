@@ -108,7 +108,10 @@ test(
       const cloud = (
         await api.app.inject({ method: 'GET', url: '/api/bootstrap', headers })
       ).json<CloudBootstrap>();
-      skillId = cloud.skills[0].id;
+      // The first global skill may be unavailable in an expert-team session.
+      const gameSkill = cloud.skills.find(skill => skill.enabled && skill.slug === 'browser-game-loop');
+      assert(gameSkill);
+      skillId = gameSkill.id;
       await api.app.inject({
         method: 'PATCH',
         url: '/api/plugins/writer',

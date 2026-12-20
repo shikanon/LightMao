@@ -448,6 +448,7 @@ export function createProjectTools(
   authorizeModuleInspection?: (signal?: AbortSignal) => Promise<void>,
   tableChecks = false,
   delivery?: DerivedDelivery,
+  checkWrite?: import('./game-write-check.ts').GameWriteCheck,
 ): AgentTool[] {
   const execute = async (
     operation: string,
@@ -458,13 +459,15 @@ export function createProjectTools(
       const read = (path: string) => executor.file<string>(root, false, 'read_file', {path}, signal);
       const binding = delivery && allowed.includes('read_file') && (operation === 'write_file' || operation === 'edit_file')
         ? await delivery.prepare(args, operation === 'edit_file', read) : undefined;
-      const value = await executor.file(
-        root,
-        ['write_file', 'edit_file', 'delete_file'].includes(operation),
-        operation,
-        binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : args,
-        signal,
+      const mutation = ['write_file', 'edit_file', 'delete_file'].includes(operation);
+      const workerArgs = binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : { ...args };
+      let checked: Awaited<ReturnType<NonNullable<typeof checkWrite>>>;
+      const raw = await executor.file(
+        root, mutation, operation, workerArgs, signal,
+        mutation && checkWrite ? async () => { checked = await checkWrite(operation, workerArgs, signal); } : undefined,
       );
+      checked?.applied();
+      const value = checked ? { ...(raw as object), visualCheck: checked.evidence } : raw;
       if (binding) {
         try {
           return result({ ...(value as object), derivedCheck: await binding.verify() });

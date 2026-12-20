@@ -19,7 +19,7 @@ export function createFrontendEngineTools(input: {
   return [{
     name: 'prepare_frontend_engine',
     label: '准备本地Three.js引擎',
-    description: 'Import pinned Three.js 0.187.0, OrbitControls and GLTFLoader as one offline ESM library into a NEW outputDir. No game code or acceptance. Import returned three.mjs; author gameplay, scene, assets and input, then actually playtest and compare. Never overwrites different or partial files.' +
+    description: 'Import pinned Three.js 0.187.0, OrbitControls, GLTFLoader, Reflector, Water, createReflectiveWater, createTileMaterial and bakeBounceLight as one offline ESM library into a NEW outputDir. No game code or acceptance. Import returned three.mjs; author gameplay, scene, assets and input, then actually playtest and compare. Never overwrites different or partial files.' +
       (directories ? ' outputDir must be inside an assigned directory: ' + JSON.stringify(directories) : ''),
     parameters: Type.Object({
       engine: Type.Literal('threejs'), outputDir: Type.String({ minLength: 1, maxLength: 300 }),
@@ -39,14 +39,14 @@ export function createFrontendEngineTools(input: {
         content: [{ type: 'text', text: JSON.stringify({
           ...receipt as object, protocol: manifest.protocol, engine: value.engine,
           version: manifest.version, path: value.outputDir + '/three.mjs',
-          sha256: manifest.files[0].sha256, addons: manifest.addons,
+          sha256: manifest.files[0].sha256, addons: manifest.addons, helpers: manifest.helpers,
           ...(manifest.surface ? { moduleSurface: { protocol: manifest.surface.protocol,
             namesSha256: manifest.surface.namesSha256, exports: manifest.surface.names.length,
             inspection: 'inspect_module_links authenticates the complete project library SHA and emitted exports; no API or execution acceptance' } } : {}),
           remaining: ['实现真实3D场景和玩法', '接入生成资源与音频', '真实输入试玩', '独立原片视觉与音频比较'],
           grantsAcceptance: false,
         }) }],
-        details: { engine: value.engine, version: manifest.version, grantsAcceptance: false },
+        details: { reused: (receipt as { reused?: boolean }).reused, engine: value.engine, version: manifest.version, grantsAcceptance: false },
       };
     },
   }];

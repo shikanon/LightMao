@@ -1,3 +1,4 @@
+import { inspectFrames, probePreview, type ProbeFrame } from './game-visual-probe.ts';
 import { currentPersonal, personalReview } from './personal-model.ts';
 import { createServer, type Server } from 'node:http';
 import { recordPlaytestInput } from './execution-observation.ts';
@@ -1783,11 +1784,17 @@ export class PlaytestService {
       throw error;
     }
   }
-  private async servePreview(
-    record: Omit<Preview, 'url' | 'expiresAt' | 'active' | 'lastUsedAt'>,
-    claim?: string,
-  ) {
-    const { id, ownerId: owner, snapshot, entry, folder } = record;
+  async probeCandidate(folder: string, snapshot: EngineSnapshot, entry: string, signal: AbortSignal) {
+    const { server, url } = await this.listenPreview(randomUUID(), folder, entry, snapshot);
+    try {
+      return await probePreview(url, join(folder, 'browser-profile'), signal, this.electronPath);
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  }
+
+  private async listenPreview(id: string, folder: string, entry: string, snapshot: EngineSnapshot) {
     const token = randomBytes(24).toString('hex'),
       prefix = '/' + token + '/',
       files = new Map(snapshot.files.map((f) => [f.path, f]));
@@ -1848,6 +1855,15 @@ export class PlaytestService {
     });
     const urlPath = entry.split('/').map(encodeURIComponent).join('/');
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}${prefix}${urlPath}`;
+    return { server, url };
+  }
+
+  private async servePreview(
+    record: Omit<Preview, 'url' | 'expiresAt' | 'active' | 'lastUsedAt'>,
+    claim?: string,
+  ) {
+    const { id, ownerId: owner, snapshot, entry, folder } = record;
+    const { server, url } = await this.listenPreview(id, folder, entry, snapshot);
     const saved: Preview = {
       ...record,
       url,
@@ -2437,7 +2453,8 @@ export class PlaytestService {
     };
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      executionRoot = (await this.projects.requireAccess(job.projectId, owner)).root;
+      const activeProject = await this.projects.requireAccess(job.projectId, owner);
+      executionRoot = activeProject.root;
       executionStart = await beginPlaytestExecutionBoundary({
         store: this.store, executor: this.executor, root: executionRoot, owner, job,
         context: executionContext, signal: combined,
@@ -2880,6 +2897,13 @@ export class PlaytestService {
           captureSha256: job.screenshotSha256,
           capturedAt: now(),
         });
+      if (activeProject.engine === 'Three.js') {
+        const initial = await driver.request<ProbeFrame>('probe_frame');
+        await new Promise(resolve => setTimeout(resolve, 350));
+        const report = inspectFrames([initial, await driver.request<ProbeFrame>('probe_frame')]);
+        trace.push({ visualCheck: report });
+        if (report.status === 'failed') throw Error(report.issues.join('；') + report.errors.join(' '));
+      }
       verifyAssertions(job, observation.gameState);
       if (
         !done ||

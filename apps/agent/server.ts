@@ -32,6 +32,9 @@ import {
   createHash,
 } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { GameActRecovery } from './game-act-recovery.ts';
+import { sourceOnlyCheck } from './game-source-check.ts';
+import { gameWriteCheck } from './game-write-check.ts';
 import { captureSourceMutationTool } from './source-mutation.ts';
 import {
   ActLoopWatchdog, actLoopCheckInterval, actLoopObservation,
@@ -3344,6 +3347,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const pendingEffects = new Set<string>();
       control.promise = (async () => {
         let stoppedForTruncation = false;
+        let stoppedForVisualCheck: string | undefined;
         let stoppedForLoop: ActLoopCheckpoint | undefined;
         let reportFailureDiagnostic: string | undefined;
         try {
@@ -3548,6 +3552,27 @@ export async function createLocalAgent(options: AgentOptions) {
           let turns = 0,
             truncatedOutputs = 0;
           const actLoop = goal ? undefined : new ActLoopWatchdog(loopCheckInterval);
+          const recovery = gameTeamActive && !goal && workMode === 'act' ? new GameActRecovery() : undefined;
+          const engineReuses = new Set<string>();
+          const checkThree = gameTeamActive && project.engine === 'Three.js' && workMode !== 'plan' &&
+            allowed.includes('read_file') && allowed.includes('write_file');
+          const reportCheck = (problem?: string) => recovery?.report(problem);
+          const canProbe = allowed.includes('run_browser_playtest') && process.platform !== 'win32';
+          const visualCheck = !checkThree ? undefined : !canProbe
+            ? sourceOnlyCheck(executor, project.root, reportCheck)
+            : gameWriteCheck({
+              executor, root: project.root, probe: playtests.probeCandidate.bind(playtests),
+              authorize: async signal => {
+                signal.throwIfAborted();
+                const current = await runBootstrap(agentToken);
+                await projects.requireAccess(project.id, userId, true, project.root);
+                const pauses = projects.capabilityPauses(userId, project.id);
+                if (!['workspace', 'writer', 'playtest'].every(id => !capabilityPaused(pauses, 'plugins', id) &&
+                    current.plugins.some(p => p.id === id && p.installed && p.enabled)))
+                  fail(403, '试玩或写入授权已改变，候选修改未提交');
+              },
+              report: reportCheck,
+            });
           const actLoopEvidence = new Map<string, ActLoopStamp | undefined>();
           let handoffGoal: AgentGoal | undefined;
           let progressReport: 'interval' | 'completion-candidate' | undefined;
@@ -4314,7 +4339,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 plugin.installed && plugin.enabled && plugin.tools.includes('inspect_module_links')))
                 fail(403, '模块检查所需项目读取插件已停用');
               await projects.requireAccess(project.id, userId, false, project.root);
-            }, tableChecks, delivery),
+            }, tableChecks, delivery, visualCheck),
             ...createConversationAttachmentTools({
               service: attachmentService,
               ownerId: userId,
@@ -4809,7 +4834,7 @@ export async function createLocalAgent(options: AgentOptions) {
           function selectTools() {
             if (settingOnly) return [];
             const availableTools = loader.select();
-            return !goal && !gameTeamActive && workMode !== 'plan' && planFailures >= 2
+            return recovery?.skipPlan || (!goal && !gameTeamActive && workMode !== 'plan' && planFailures >= 2)
               ? availableTools.filter(tool => tool.name !== 'update_plan') : availableTools;
           }
           let subagentIntakeResult: SubagentIntakeResult | undefined;
@@ -6633,6 +6658,15 @@ export async function createLocalAgent(options: AgentOptions) {
               // Source retention was initially selected before refreshed policy
               // and tool declarations. Reallocate that pool against the actual
               // final fixed context so it cannot defeat history compaction.
+              if (recovery?.hint || checkThree)
+                messages = refreshSystemSections(messages, {
+                  gameActRecovery: [
+                    checkThree && (canProbe
+                      ? '写入后核对 visualCheck。仅检查启动和可识别的前进路径，不能证明作品符合视觉目标。按用户目标实测输入、对照画面，修复后重试。'
+                      : '仅做脚本语法检查，不能宣称运行正常。需要试玩时用 request_capability 请求缺少的能力或说明平台限制。'),
+                    recovery?.hint,
+                  ].filter(Boolean).join('\n'),
+                });
               const system = getCurrentSystemMessage(messages);
               const currentUser = messages.findLast(message => message.role === 'user');
               const fixedRequestBytes = contextSegments([
@@ -7465,9 +7499,12 @@ export async function createLocalAgent(options: AgentOptions) {
             afterToolCall: async ({ toolCall, args, result, isError }) => {
               isError =
                 isError || (result.details as { failed?: boolean } | undefined)?.failed === true;
+              if (recovery && toolCall.name === 'prepare_frontend_engine' && !isError &&
+                  (result.details as { reused?: boolean })?.reused) engineReuses.add(toolCall.id);
               if (actLoop)
                 actLoopEvidence.set(toolCall.id, mcpNames.has(toolCall.name)
-                  ? undefined : actLoopObservation(toolCall.name, args, result, isError));
+                  ? undefined : actLoopObservation(toolCall.name,
+                    recovery && toolCall.name === 'list_files' ? { path: (args as { path?: string })?.path || '.' } : args, result, isError));
               // Save completed effects even when cancellation arrived during execution.
               const detail = toolArchive.save(
                 scope,
@@ -7730,8 +7767,26 @@ export async function createLocalAgent(options: AgentOptions) {
                 return [result?.isError
                   ? actLoopObservation(call.name, call.arguments, result, true) : undefined];
               });
+              const early = recovery?.observe(message.content.flatMap(call => {
+                if (call.type !== 'toolCall') return [];
+                const result = results.get(call.id);
+                const failed = result?.isError || !!(result?.details as { failed?: boolean })?.failed;
+                const failedWrite = failed && ['edit_file', 'write_file', 'prepare_frontend_engine'].includes(call.name);
+                const stamp = failedWrite
+                  ? { tool: call.name, sha256: goalDigest([call.name, call.arguments, result?.content]) }
+                  : actLoopEvidence.get(call.id);
+                return [{ name: call.name, stamp, failed, reused: engineReuses.has(call.id) }];
+              }));
               actLoopEvidence.clear();
-              const checkpoint = actLoop.finishTurn(stamps);
+              engineReuses.clear();
+              const decision = recovery?.finish(message.stopReason === 'stop' && !stamps.length);
+              if (decision === 'retry') return { action: 'continue' };
+              if (decision) {
+                stoppedForVisualCheck = decision;
+                return { action: 'end' };
+              }
+              const normal = actLoop.finishTurn(stamps);
+              const checkpoint = early?.decision === 'stop' ? early : normal ?? early;
               if (!checkpoint) return;
               traces.append(userId, run.id, {
                 kind: 'act.loop.checkpoint',
@@ -8854,6 +8909,10 @@ export async function createLocalAgent(options: AgentOptions) {
           } else if (stoppedForTruncation) {
             run.status = 'failed';
             run.error = '连续两次模型输出被截断，已停止重复请求。请增大模型输出预算或将文件拆分后继续；截断的写入未执行。';
+          } else if (stoppedForVisualCheck) {
+            run.status = 'failed';
+            run.text = '';
+            run.error = stoppedForVisualCheck;
           } else if (stoppedForLoop) {
             run.status = 'interrupted';
             run.stopReason = 'repeated-tool-loop';
