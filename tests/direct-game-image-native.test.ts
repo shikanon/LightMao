@@ -236,7 +236,11 @@ test('production Main and isolated child advertise authorized pixel tools and tr
         assert.equal(response.statusCode, 200, response.body); return response.json();
       };
       await call('GET', '/local/bootstrap');
-      const project = await call('POST', '/local/projects', { name: 'Unpaid pixel scope fixture', engine: 'Web' });
+      // Subagent collaboration in this fixture belongs to the explicitly
+      // selected team. Ordinary visual review must not grant delegation.
+      const project = await call('POST', '/local/projects', {
+        name: 'Unpaid pixel scope fixture', engine: 'Web', expertTeamId: 'game-canvas-2d',
+      });
       const session = await call('POST', '/local/sessions', { projectId: project.id });
       let mainRequests = 0, childRequests = 0;
       const seen: { role: string; shas: string[] }[] = [];

@@ -4,7 +4,7 @@ import { useWorkspace } from '../context';
 import { hasDesktopActions } from '../desktop';
 import './agent-model-select.css';
 
-export function AgentModelSelect({ running }: { running: boolean }) {
+export function AgentModelSelect({ running, visionHint }: { running: boolean; visionHint?: string }) {
   const w = useWorkspace();
   const [saving, setSaving] = useState(false);
   const [hovering, setHovering] = useState(false);
@@ -26,7 +26,7 @@ export function AgentModelSelect({ running }: { running: boolean }) {
     return (
       <button
         className="model-select current-model"
-        title="自定义 Responses API · 前往设置"
+        title={['自定义 Responses API · 前往设置', visionHint].filter(Boolean).join('\n')}
         onClick={() => w.setPage('settings')}
       >
         <span className="selection-label">{w.local.personalModel.modelId}</span>
@@ -110,7 +110,8 @@ export function AgentModelSelect({ running }: { running: boolean }) {
       )}
       <select
         aria-label="模型模式"
-        aria-description={title}
+        aria-description={[title, visionHint].filter(Boolean).join('\n')}
+        title={hovering ? undefined : visionHint}
         value={value}
         onPointerDown={() => setHovering(false)}
         onKeyDown={() => setHovering(false)}
@@ -147,6 +148,7 @@ export function AgentModelSelect({ running }: { running: boolean }) {
               {suffix}
             </button>
           ))}
+          {visionHint && <p className="model-vision-hint" aria-hidden="true">{visionHint}</p>}
         </div>
       )}
     </div>

@@ -182,6 +182,16 @@ async function main() {
         root,
         args as { path: string; base64: string; sha256: string; mime: string },
       );
+    else if (operation === 'replace_visual_artifact') {
+      if (!args.expectedSha256) throw Error('作品替换缺少原始文件哈希');
+      value = await importProjectAsset(
+        root,
+        args as { path: string; base64: string; sha256: string; mime: string },
+        undefined,
+        args.expectedSha256,
+        true,
+      );
+    }
     else if (operation === 'replace_slot_asset') {
       if (!args.expectedSha256) throw Error('槽位替换缺少原始文件哈希');
       value = await importProjectAsset(

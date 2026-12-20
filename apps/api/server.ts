@@ -60,6 +60,7 @@ import {
   catalog,
   defaultSkills,
   gameAssetChromaGridSkill,
+  gameVisualReviewSkill,
   upgradeSkills,
   sampleDesign,
 } from '../../packages/shared/catalog.ts';
@@ -534,8 +535,9 @@ export async function createApi(options: ApiOptions) {
       ...gameDevelopmentSkills.map((skill) => [skill.id, 'v5'] as const),
       ['reference-game-replication', 'v4'],
       [gameAssetChromaGridSkill.id, 'v6'],
+      [gameVisualReviewSkill.id, 'v7'],
     ]);
-    for (const version of ['v3', 'v4', 'v5', 'v6']) {
+    for (const version of ['v3', 'v4', 'v5', 'v6', 'v7']) {
       const id = user.id + ':game-workflow-' + version;
       if (store.get('skill-upgrade', id, user.id)) continue;
       store.db.exec('BEGIN IMMEDIATE');

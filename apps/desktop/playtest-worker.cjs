@@ -714,17 +714,26 @@ async function handle(input) {
         height: Math.max(240, Math.min(1920, Number(requestedViewport.height) || 760)),
       };
     const partition = session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
+    partition.on('will-download', (event) => event.preventDefault());
     partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
     partition.setPermissionCheckHandler(() => false);
-    partition.webRequest.onBeforeRequest((details, callback) =>
+    partition.webRequest.onBeforeRequest((details, callback) => {
+      // Root-relative build assets resolve beside the selected entry page.
+      // Keep navigation and the independent resource-scope header unchanged.
+      if (!monitor && input.visualAssets === true && input.resourceScope &&
+          details.method === 'GET' && !['mainFrame', 'subFrame'].includes(details.resourceType) &&
+          details.url.startsWith(url.origin + '/') && !details.url.startsWith(prefix)) {
+        const path = details.url.slice(url.origin.length + 1);
+        return callback({ redirectURL: new URL('.', url).href + path });
+      }
       callback({
         cancel:
           !details.url.startsWith(prefix) &&
           !details.url.startsWith('data:') &&
           !details.url.startsWith('blob:') &&
           details.url !== 'about:blank',
-      }),
-    );
+      });
+    });
     if (!monitor && input.resourceScope !== undefined) {
       if (typeof input.resourceScope !== 'string' || !/^[a-f0-9]{48}$/.test(input.resourceScope))
         throw Error('Invalid playtest resource scope');
@@ -979,6 +988,28 @@ async function handle(input) {
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'W' });
     }
     return frames;
+  }
+  // Visual reviews use the measured browser viewport but need a bounded
+  // transport image even on a HiDPI display. Only send genuine captured pixels.
+  if (input.op === 'visual_capture' && !monitor) {
+    if (input.observationId !== lastObservationId) throw rpcFailure('stale-observation');
+    const before = await viewportReceipt();
+    requireGameViewport(before);
+    const capture = await capturePage();
+    const viewport = await viewportReceipt(capture.toPNG(), before);
+    requireGameViewport(viewport);
+    const { width, height } = viewport.capture;
+    const scale = Math.min(1, 1280 / Math.max(width, height));
+    const image = capture.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'best',
+    });
+    return {
+      base64: image.toPNG().toString('base64'),
+      errors: errors.slice(0, 4).map(error => error.slice(0, 400)),
+      viewport,
+    };
   }
   if (input.op === 'screenshot') {
     if (input.observationId !== undefined && input.observationId !== lastObservationId)

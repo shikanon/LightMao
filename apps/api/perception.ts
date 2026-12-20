@@ -1,3 +1,4 @@
+import { verifyVisualVerdict, visualReviewPrompt, type VisualBrief } from '../../packages/shared/visual-review-protocol.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -224,6 +225,7 @@ export function perceptionSystemPrompt(
   context?: AssetPromptReviewContext,
   audioReview?: AudioFidelityReviewContext,
   motionReview?: VideoMotionReviewContext,
+  visual?: VisualBrief,
 ) {
   const structure = {
     summary: '',
@@ -254,6 +256,7 @@ export function perceptionSystemPrompt(
         '。单帧无法证明操作成功、连续动画或音频质量，列入unknowns；不能为达到目标阈值提高分数。' +
         visualRubricGuidance
       : '本任务不是视觉评分，不输出scores；遵守当前视觉/音频的实际证据范围。');
+  if (visual) return ordinary + visualReviewPrompt;
   if (manifest.some((evidence) => evidence.kind === 'video')) {
     if (motionReview && (purpose !== 'vision' || context || audioReview))
       throw Error('动作审阅须为独立双视频vision任务');
@@ -548,6 +551,11 @@ export function validatePerceptionOutput(
     normalizeVideoMotionResult(result.videoMotionReview, job.inputManifest, normalizationNotes);
   } else if (result.videoMotionReview !== undefined)
     throw Error('普通视频观察不能由模型输出增加动作审阅');
+  if (job.visualReview) {
+    if (job.purpose !== 'vision' || !result.visualReview || result.scores !== undefined)
+      throw Error('独立视觉评审缺少可核验结论');
+    verifyVisualVerdict(job.visualReview, result.visualReview, [...ids]);
+  } else if (result.visualReview !== undefined) throw Error('普通观察不能提交视觉评审');
   let visualScore: number | undefined;
   if (job.purpose === 'score') {
     const scores = result.scores || [];
@@ -1242,6 +1250,10 @@ export class PerceptionService {
           contextSha256: digest(input.audioFidelityReview),
         },
       } : {}),
+      ...(input.visualReview ? { visualReview: {
+        version: input.visualReview.version, mode: input.visualReview.mode,
+        count: input.visualReview.criteria.length, contextSha256: digest(input.visualReview),
+      } } : {}),
       ...(input.videoMotionReview ? {
         videoMotionReview: {
           version: input.videoMotionReview.version, contextSha256: digest(input.videoMotionReview),
@@ -1418,6 +1430,7 @@ export class PerceptionService {
         input.assetPromptReview,
         input.audioFidelityReview,
         input.videoMotionReview,
+        input.visualReview,
       );
       const content: Record<string, unknown>[] = [
         {
@@ -1431,6 +1444,7 @@ export class PerceptionService {
             ...(input.assetPromptReview ? { assetPromptReview: input.assetPromptReview } : {}),
             ...(input.audioFidelityReview ? { audioFidelityReview: input.audioFidelityReview } : {}),
             ...(input.videoMotionReview ? { videoMotionReview: input.videoMotionReview } : {}),
+            ...(input.visualReview ? { visualReview: input.visualReview } : {}),
           }),
         },
       ];
@@ -1621,6 +1635,7 @@ export class PerceptionService {
         throw Error('生成提示词审阅响应未完整结束；原文与费用已保留，未重试。');
       if (input.audioFidelityReview && finishReason !== 'stop')
         throw Error('音频保真审阅响应未完整结束；原文与费用已保留，未重试。');
+      if (input.visualReview && finishReason !== 'stop') throw Error('视觉评审未完整结束，保留原文，不自动重试');
       if (input.videoMotionReview && finishReason !== 'stop')
         throw Error('动作审阅响应未完整结束；原文与费用已保留，未重试。');
       const checked = validatePerceptionOutput(job, rawText, evidenceLabels);

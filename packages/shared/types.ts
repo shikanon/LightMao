@@ -80,6 +80,8 @@ export interface GoalEvidence {
   sourceVersion?: string;
   environmentVersion?: string;
   engine?: 'browser' | 'godot';
+  /** Host-only binding of the actual file's visible evidence and user selection. */
+  visualReview?: { id: string; digest: string };
   assessment?: import('./long-horizon.ts').GoalAssessmentObservation;
   replay?: import('./playtest-replay-evidence.ts').PlaytestReplayEvidence;
   eventObservation?: import('./event-plan.ts').EventObservationReceipt;
@@ -1202,6 +1204,7 @@ export interface LocalBootstrap {
   schedules: Schedule[];
   skills?: SkillSummary[];
   runtime: {
+    visualReviews?: boolean;
     framework: string;
     sandbox: string;
     online: boolean;

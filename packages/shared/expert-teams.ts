@@ -83,6 +83,7 @@ const gameSkills = new Set([
   'character-ultimate-alpha',
   'batch-game-icons',
   'game-asset-chroma-grid',
+  'game-visual-review',
   'playtest-observation',
   'game-feature-brief',
   'asset-handoff-sheet',
@@ -231,8 +232,8 @@ export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | nul
       return [
         {
           ...plugin,
-          description: '理解当前项目所选的录屏、图片和音频。',
-          capabilities: ['读取和分析所选参考媒体与附件'],
+          description: '理解项目录屏、图片和音频，隔离渲染本地作品，使用独立视觉模型审阅并比较候选，模型调用会消耗额度。',
+          capabilities: ['分析已选媒体与附件', '采集作品并独立评审', '比较候选与记录偏好，应用候选另需写入权限'],
           tools,
         },
       ];

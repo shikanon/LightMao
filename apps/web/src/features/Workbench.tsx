@@ -47,6 +47,7 @@ import type {
   RunActivity,
   AgentPlan,
 } from '../../../../packages/shared/types';
+import { useVisualReviews } from './useVisualReviews';
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
@@ -298,6 +299,7 @@ export function Workbench({
     project?.access === 'revoked' ||
     !!s?.archivedAt ||
     !!w.sessionError;
+  const visual = useVisualReviews(runEvents, unavailable);
   const [fork, setFork] = useState<{ messageId?: string }>(),
     [manage, setManage] = useState(false),
     [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -812,6 +814,7 @@ export function Workbench({
             )}
           </div>
           <div>
+            {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
               className="icon-button session-actions-fallback"
@@ -1062,7 +1065,7 @@ export function Workbench({
                   <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
-                <span className="mode-label">执行中</span>
+                <span className="mode-label">{visual.request ? '等待确认' : '执行中'}</span>
               </div>
               <div className="assistant-body">
                 <ExecutionTrace
@@ -1072,6 +1075,7 @@ export function Workbench({
                   onToggle={() => toggleRun(s.activeRunId!)}
                   liveEvents={runEvents}
                   liveText={streamText}
+                  waitingForPreference={!!visual.request}
                 />
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
@@ -1096,6 +1100,7 @@ export function Workbench({
           </button>
         )}
         <div className="composer-region">
+          {visual.request}
           {w.local.runtime.subAgents && !(preview && tab === 'collaboration') && (
             <SubagentsPanel
               key={`subagents-${s.id}`}
@@ -1265,7 +1270,7 @@ export function Workbench({
             <div className="composer-toolbar">
               <ComposerAddMenu key={s.id} slash={slash} />
               <SlashModePill composer={slash} />
-              <AgentModelSelect running={!!s.activeRunId} />
+              <AgentModelSelect running={!!s.activeRunId} visionHint={visual.visionHint} />
               {s.activeRunId ? (
                 <button
                   className="send-button stop"
@@ -1572,6 +1577,7 @@ export function Workbench({
           )}
         </div>
       </aside>
+      {visual.dialog}
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
       {showProjectSettings && parentProject && (

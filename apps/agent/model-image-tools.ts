@@ -31,6 +31,8 @@ export function modelImageToolPayload<T>(
     if (!object(schema) || schema.type !== 'object' || !object(schema.properties) ||
         !Array.isArray(schema.required) || typeof fn.description !== 'string') return tool;
     const props = schema.properties;
+    if (fn.name === 'inspect_visual_frame' && fn.description.startsWith('读取隔离采集的作品像素') &&
+        Object.keys(props).length===2 && props.artifactId && props.frameId) return [];
     if (fn.name === 'inspect_reference_frame' && fn.description.startsWith(referencePixelReadDescription) &&
         object(props.referenceId) && props.referenceId.type === 'string' && props.referenceId.format === 'uuid' &&
         object(props.frameId) && props.frameId.type === 'string' &&

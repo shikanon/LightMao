@@ -84,6 +84,8 @@ function failureTarget(args: unknown) {
 const writes = new Set([
   'write_file',
   'edit_file',
+  'delete_file',
+  'promote_visual_candidate',
   'import_generated_asset',
   'import_reference_frame',
   'prepare_game_asset',

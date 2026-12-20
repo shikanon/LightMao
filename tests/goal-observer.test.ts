@@ -127,6 +127,27 @@ test('generic errors distinguish tool, target and underlying cause, with a retry
     assert.equal(retry.action, 'continue');
   }));
 
+for (const name of ['promote_visual_candidate', 'delete_file']) {
+  test(name + ' refreshes the real source and invalidates evidence without external drift', () =>
+    fixture(async ({ observer, workflows, source, cloud }) => {
+      await observer.after('run_browser_playtest', {}, true, undefined, [
+        { kind: 'playtest', ref: 'prior-version', sha256: source.snapshot().sha256 },
+      ]);
+      const previous = workflows.goal(owner, session)!.runtime!;
+      assert.equal(previous.verifiedEvidence.length, 1);
+      const args = { path: 'ui.gd', action: 'promote', reviewId: 'result' };
+      assert.equal((await observer.before(name, args, cloud)).allowed, true);
+      if (name === 'delete_file') delete source.files[args.path];
+      else source.files[args.path] = 'verified candidate';
+      const { goal } = await observer.after(name, args, true, undefined);
+      assert.equal(goal.runtime!.sourceVersion, source.snapshot().sha256);
+      assert.notEqual(goal.runtime!.sourceVersion, previous.sourceVersion);
+      assert.deepEqual(goal.runtime!.verifiedEvidence, []);
+      assert.equal(goal.completion, undefined);
+      assert.equal((await observer.before('read_file', { path: 'main.gd' }, cloud)).allowed, true);
+    }));
+}
+
 test('documentation writes update actual source identity without clearing playtest stagnation or failures', () =>
   fixture(async ({ observer, workflows, source, cloud }) => {
     await observer.after('run_browser_playtest', {}, true, undefined, [

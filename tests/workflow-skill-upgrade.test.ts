@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createApi } from '../apps/api/server.ts';
 import { createSkillReader } from '../apps/agent/skill-tools.ts';
 import type { LocalSkills } from '../apps/agent/skills.ts';
-import { gameAssetChromaGridSkill, upgradeSkills } from '../packages/shared/catalog.ts';
+import { gameAssetChromaGridSkill, gameVisualReviewSkill, upgradeSkills } from '../packages/shared/catalog.ts';
 import type { CloudBootstrap, Skill } from '../packages/shared/types.ts';
 import { parseSkill } from '../packages/skills/format.ts';
 
@@ -206,7 +206,7 @@ test('fresh accounts receive one enabled copy of each asset workflow and current
     const response = await api.app.inject({ method: 'GET', url: '/api/bootstrap', headers });
     assert.equal(response.statusCode, 200, response.body);
     const bootstrap = response.json();
-    for (const source of [...additions, gameAssetChromaGridSkill]) {
+    for (const source of [...additions, gameAssetChromaGridSkill, gameVisualReviewSkill]) {
       const skills = bootstrap.skills.filter((skill: Skill) => skill.name === source.name);
       assert.equal(skills.length, 1);
       assert.equal(skills[0].enabled, true);
@@ -297,6 +297,70 @@ test('v6 backfills the chroma and grid skill once and LightMao honors its enable
     });
     assert.equal(removed.statusCode, 200, removed.body);
     assert(!(await bootstrap()).skills.some((entry) => entry.slug === slug));
+  } finally {
+    await api.app.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('v7 adds a game-only visual review skill once, retaining edits and user choices', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-skill-v7-'));
+  const api = await createApi({ dataDir: dir, demo: true });
+  try {
+    const { user, token } = (
+      await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
+    ).json();
+    const owner = user.id;
+    const headers = { authorization: 'Bearer ' + token };
+    const marker = owner + ':game-workflow-v7';
+    const { slug } = gameVisualReviewSkill;
+    const copies = async () => {
+      const response = await api.app.inject({ url: '/api/bootstrap', headers });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json<CloudBootstrap>().skills.filter((s) => s.slug === slug);
+    };
+    const [seeded] = await copies();
+    api.store.remove('skill', seeded.id, owner);
+    api.store.remove('skill-upgrade', marker, owner);
+    assert(api.store.get('skill-upgrade', owner + ':game-workflow-v6', owner));
+    const previous = api.store.list<Skill>('skill', owner);
+
+    const entries = await copies();
+    assert.equal(entries.length, 1);
+    const [skill] = entries;
+    assert.equal(skill.enabled, true);
+    assert.equal(skill.format, 'agent-skill');
+    assert(!Object.hasOwn(skill, 'content'));
+    for (const old of previous) assert.deepEqual(api.store.get('skill', old.id, owner), old);
+
+    const url = '/api/skills/' + skill.id;
+    const patch = (payload: object) => api.app.inject({ method: 'PATCH', url, headers, payload });
+    const reader = createSkillReader(entries, {} as LocalSkills, owner, async () =>
+      (await api.app.inject({ url, headers })).json<Skill>(),
+    );
+    const read = () => reader.execute('visual-skill', { skillId: skill.id });
+    const [part] = (await read()).content;
+    assert.equal(part.type, 'text');
+    const { text, nextOffset } = JSON.parse(part.text).data;
+    assert.equal(parseSkill(text, slug).description, skill.description);
+    assert.equal(nextOffset, null);
+    assert.equal(text, gameVisualReviewSkill.content);
+    assert.match(text, /compare_visual_candidates/);
+    assert.match(text, /不授予写入或验收权限/);
+    assert.equal((await patch({ scope: { kind: 'global' } })).statusCode, 400);
+    for (const enabled of [false, true]) {
+      assert.equal((await patch({ enabled })).statusCode, 200);
+      assert.deepEqual((await copies()).map((s) => [s.id, s.enabled]), [[skill.id, enabled]]);
+      assert.equal(Boolean((await read()).details?.failed), !enabled);
+    }
+
+    const edited = text + '\n检查我的关卡指引。';
+    assert.equal((await patch({ content: edited, enabled: false })).statusCode, 200);
+    api.store.remove('skill-upgrade', marker, owner);
+    assert.deepEqual((await copies()).map((s) => [s.id, s.enabled]), [[skill.id, false]]);
+    assert.equal(api.store.get<Skill>('skill', skill.id, owner)?.content, edited);
+    assert.equal((await api.app.inject({ method: 'DELETE', url, headers })).statusCode, 200);
+    assert.deepEqual(await copies(), []);
   } finally {
     await api.app.close();
     await rm(dir, { recursive: true, force: true });
