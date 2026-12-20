@@ -1,3 +1,4 @@
+import { computerNames } from '../../packages/shared/computer-use.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -20,6 +21,7 @@ export function capabilityLoader(
   } = {},
 ) {
   const groups: Record<string, string[]> = {
+    ...(pool.some(t => t.name === 'computer_session') ? { computer: computerNames } : {}),
     code: ['search_project', 'inspect_module_links', 'read_game_version', 'search_web_guidance', 'read_web_guidance'],
     progress: ['record_progress'],
     project: ['write_file', 'edit_file', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
@@ -103,6 +105,8 @@ export function capabilityLoader(
     for (const group of options.loadedGroups || [])
       load(group);
     if (codeIntent) load('code');
+    if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|browser)\b/i.test(intent))
+      load('computer');
     if (
       options.goal ||
       /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(
@@ -201,10 +205,18 @@ export function capabilityLoader(
   function select() {
     const names = new Set([...loaded].flatMap((g) => groups[g]));
     if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
-    return project([
+    const selected = project([
       ...pool.filter((t) => !deferred.has(t.name) || names.has(t.name)),
       ...(!planning && groupNames.length ? [loader] : []),
     ]);
+    // Keep the four declarations together. The gateway accepts 64 tools.
+    if (selected.length > 64 && selected.some(t => computerNames.includes(t.name))) {
+      const fixed = selected.filter(t => !t.name.startsWith('mcp_'));
+      if (fixed.length > 64) return selected.filter(t => !computerNames.includes(t.name));
+      let free = 64 - fixed.length;
+      return selected.filter(t => !t.name.startsWith('mcp_') || free-- > 0);
+    }
+    return selected;
   }
   return { select, loadedGroups: () => [...loaded] };
 }

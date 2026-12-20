@@ -1,3 +1,6 @@
+import { computerNames } from '../../packages/shared/computer-use.ts';
+import { ComputerSession, archivedComputerArgs, redactComputerCalls } from './computer/tools.ts';
+import type { ComputerHost } from './computer/host.ts';
 import { memoryReferenceData } from './memory-reference-data.ts';
 import { projectLocalIntentHistory } from './memory-history-projection.ts';
 import { ProjectMemoryTrials } from './project-memory-trials.ts';
@@ -453,6 +456,7 @@ const scheduleSchema = z.object({
   enabled: z.boolean(),
 });
 export interface AgentOptions {
+  computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
   dataDir: string;
   apiUrl: string;
@@ -3331,6 +3335,7 @@ export async function createLocalAgent(options: AgentOptions) {
       emit(run.id, userId, 'run.started', { mode: input.mode });
       const impact = new MemoryImpact(store, userId, run, s, goal);
       let goalObserver: GoalObserver | undefined;
+      let computer: ComputerSession | undefined;
       let acceptanceInProgress = false;
       control.assertAmend = () => {
         if (acceptanceInProgress)
@@ -3483,6 +3488,34 @@ export async function createLocalAgent(options: AgentOptions) {
             ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
             ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
           ].slice(0, 64);
+          const computerGuide = skills.find(sk => sk.origin === 'cloud' && sk.slug === 'computer-use');
+          if (options.computerHost && computerGuide && !expertTeamId && !occurrence && !input.boardTask &&
+              !input.goalId && workMode !== 'plan' && project.access === 'write' &&
+              computerNames.every(name => allowed.includes(name))) {
+            computer = new ComputerSession({
+              host: options.computerHost, run: run.id, signal: control.controller.signal,
+              stop: () => control.controller.abort(),
+              modelCanSee: () => !!control.agent?.state.model.input.includes('image'),
+              validate: async () => {
+                const current = await runBootstrap(agentToken);
+                const fresh = await projects.requireAccess(project.id, userId, true, s.worktree?.path);
+                const pauses = projects.capabilityPauses(userId, project.id);
+                if (control.controller.signal.aborted || fresh.revision !== project.revision ||
+                    fresh.root !== project.root || collaboration.leases.list(userId, project.id).length ||
+                    capabilityPaused(pauses, 'plugins', 'computer-use') ||
+                    !current.plugins.some(p => p.id === 'computer-use' && p.enabled && p.installed &&
+                      computerNames.every(n => p.tools.includes(n))) ||
+                    !current.skills.some(sk => sk.id === computerGuide.id && sk.sha256 === computerGuide.sha256 &&
+                      skillAvailable(sk, project.id, null, pauses)))
+                  fail(403, '电脑操作授权或任务范围已改变');
+              },
+            });
+          } else {
+            for (const name of computerNames) {
+              const index = allowed.indexOf(name);
+              if (index >= 0) allowed.splice(index, 1);
+            }
+          }
           run.discoveredSkillIds = skills.map((skill) => skill.id);
           const refs = await Promise.all(
             (input.assetIds || []).map((id) =>
@@ -4270,6 +4303,7 @@ export async function createLocalAgent(options: AgentOptions) {
               { path: 'docs/game-contract.json' }, control.controller.signal),
           }) : undefined;
           const pool: AgentTool[] = [
+            ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
               bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope },
@@ -4747,6 +4781,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const loader = capabilityLoader(
             pool,
             capabilityIntent({ prompt: input.prompt, goal }) +
+              (computer && computerGuide && input.skillIds?.includes(computerGuide.id) ? ' computer-use' : '') +
               (selectedReferences.length || input.assetIds?.length ? ' 参考录屏 附件 感知' : '') +
               (goal && goal.evidencePolicy !== 'artifact' ? ' game' : '') +
               (collaboration.plan(userId, s.id) ? ' 协作' : ''),
@@ -4910,7 +4945,7 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const normalizeMainContext = (messages: AgentMessage[], sourceByteLimit?: number, requestProjection = false) => {
             const source = goalObserver?.currentSource();
-            return toolArchive.normalize(messages, scope, contextRunIds, {
+            return toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
               purpose: 'main',
               requestProjection,
               contextWindowTokens: requestModelConfig.contextWindowTokens,
@@ -6704,7 +6739,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   /* Expired or previous-run evidence remains a text reference. */
                 }
               }
-              return prepared;
+              return computer?.project(prepared) ?? prepared;
             },
             streamFn: traces.wrap(
               userId,
@@ -6748,8 +6783,16 @@ export async function createLocalAgent(options: AgentOptions) {
               history.measurementHooks(() => !progressReport),
               () => progressReport ? undefined : currentHostToolAvailability,
             ),
-            beforeToolCall: async ({ toolCall, args }) => {
+            beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
               control.controller.signal.throwIfAborted();
+              // Never dispatch a pre-planned sibling action during or after a
+              // handoff. The next decision must use the post-resume observation.
+              if (computer) {
+                const handoff = assistantMessage.content.find(part => part.type === 'toolCall' &&
+                  part.name === 'computer_session' && part.arguments.action === 'handoff');
+                if (handoff?.type === 'toolCall' && handoff.id !== toolCall.id)
+                  return { block: true, reason: '人工接管需单独执行。请根据接管后的新状态重新判断。' };
+              }
               try { assertRequestGoal(); }
               catch (error) {
                 traces.append(userId, run.id, {
@@ -7096,7 +7139,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
               }
               const changesState =
-                mcpNames.has(toolCall.name) ||
+                computerNames.includes(toolCall.name) || mcpNames.has(toolCall.name) ||
                 [
                   'write_file',
                   'edit_file',
@@ -7428,11 +7471,11 @@ export async function createLocalAgent(options: AgentOptions) {
               // Save completed effects even when cancellation arrived during execution.
               const detail = toolArchive.save(
                 scope,
-                { ...toolCall, arguments: args as Record<string, unknown> },
+                { ...toolCall, arguments: archivedComputerArgs(toolCall.name, args) },
                 result,
                 isError,
                 now(),
-                toolCall.arguments,
+                archivedComputerArgs(toolCall.name, toolCall.arguments),
                 toolOutputGuardPolicy({
                   modelId: requestModelConfig.modelId,
                   contextWindowTokens: requestModelConfig.contextWindowTokens,
@@ -7771,13 +7814,14 @@ export async function createLocalAgent(options: AgentOptions) {
               store.put('run', userId, run);
             }
             if (event.type === 'tool_execution_start') {
-              inputs.set(event.toolCallId, event.args);
+              const archivedArgs = archivedComputerArgs(event.toolName, event.args);
+              inputs.set(event.toolCallId, archivedArgs);
               const detail = toolArchive.begin(
                 scope,
                 {
                   id: event.toolCallId,
                   name: event.toolName,
-                  arguments: event.args as Record<string, unknown>,
+                  arguments: archivedArgs,
                 },
                 now(),
               );
@@ -7785,7 +7829,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 label: mcpTools.find((t) => t.name === event.toolName)?.label,
                 toolCallId: event.toolCallId,
                 name: event.toolName,
-                args: compactArguments(event.args),
+                args: compactArguments(archivedArgs),
                 detail,
               });
             }
@@ -8852,6 +8896,7 @@ export async function createLocalAgent(options: AgentOptions) {
             run.text = '最终核验未通过，目标尚未完成。';
           }
         } finally {
+          await computer?.close().catch(() => {});
           run.endedAt = now();
           s.activeRunId = undefined;
           s.status = run.status;
