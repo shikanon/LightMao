@@ -1,3 +1,4 @@
+import { buildComputerDriver } from './build-computer-driver.mjs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
@@ -79,3 +80,4 @@ await build({
   target: 'node24',
   logLevel: 'silent',
 });
+await buildComputerDriver();

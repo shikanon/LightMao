@@ -67,6 +67,7 @@ import { skillSummary } from '../../packages/skills/format.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import { bundledGameSkill } from '../../packages/shared/expert-teams.ts';
 import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
+import { computerSkill } from '../../packages/shared/computer-use.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
 import { seedFrontendMediaSkill } from './frontend-skill-migration.ts';
@@ -719,6 +720,14 @@ export async function createApi(options: ApiOptions) {
     migration: string,
     previousBodies: Record<string, string>,
   ) {
+    seedStockSkills(user, migration, previousBodies, gameDevelopmentSkills);
+  }
+  function seedStockSkills(
+    user: User,
+    migration: string,
+    previousBodies: Record<string, string | string[]>,
+    stock: readonly Skill[],
+  ) {
     const id = user.id + ':' + migration;
     if (store.get('skill-upgrade', id, user.id)) return;
     const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -727,12 +736,13 @@ export async function createApi(options: ApiOptions) {
       if (!store.get('skill-upgrade', id, user.id)) {
         const changed: { id: string; before: string; after: string; revision: number }[] = [];
         for (const current of store.list<Skill>('skill', user.id)) {
-          const next = gameDevelopmentSkills.find((candidate) => candidate.name === current.name);
+          const next = stock.find((candidate) => candidate.name === current.name);
+          const previous = next && previousBodies[next.id];
           if (
-            !next ||
+            !next || !previous ||
             current.format !== 'agent-skill' ||
             (current.slug && current.slug !== next.slug) ||
-            digest(current.content) !== previousBodies[next.id]
+            !(Array.isArray(previous) ? previous : [previous]).includes(digest(current.content))
           )
             continue;
           const revision = (current.revision || 0) + 1;
@@ -744,7 +754,7 @@ export async function createApi(options: ApiOptions) {
           });
           changed.push({
             id: current.id,
-            before: previousBodies[next.id],
+            before: digest(current.content),
             after: digest(next.content),
             revision,
           });
@@ -780,6 +790,22 @@ export async function createApi(options: ApiOptions) {
     } catch (error) { store.db.exec('ROLLBACK'); throw error; }
   }
   async function seed(user: User) {
+    // Migrate existing accounts exactly once. Later user edits, pauses and deletions win.
+    if (!store.get('computer-use-v1', user.id, user.id)) {
+      if ((store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id)) &&
+          !store.list<Skill>('skill', user.id).some(s => s.slug === computerSkill.slug))
+        store.put('skill', user.id, { ...computerSkill, id: randomUUID(), updatedAt: now() });
+      store.put('computer-use-v1', user.id, { id: user.id });
+    }
+    seedStockSkills(user, 'computer-handoff-v1', {
+      'computer-use': [
+        '813bf27e5f45963bb52ce2ee2269e5ae3d919135ea670f10e7927bf48657aca8',
+        '5c3a1fe769ad83a4356a630ee3ea3f253fc9c32084d19425ee0989929ce3f7bf',
+      ],
+    }, [computerSkill]);
+    seedStockSkills(user, 'computer-download-v1', {
+      'computer-use': 'a1ed05aa02d1eef72d0c554ccc2b305cdfc8dad0767e49cfddfbfdaf9213f529',
+    }, [computerSkill]);
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);

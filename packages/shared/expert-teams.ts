@@ -151,6 +151,7 @@ export function capabilityInScope(
 }
 
 export function skillInScope(skill: ScopedSkill, projectId: string, team: ExpertTeamId | null) {
+  if (team && (skill.slug || skill.id) === 'computer-use') return false;
   if (bundledGameSkill(skill) && isGameExpertTeam(team)) {
     if (team === gameExpertTeam.id) return true;
     const route = bundledSkillRoute(skill);
@@ -210,6 +211,7 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
 }
 
 export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
+  if (team) plugins = plugins.filter(plugin => plugin.id !== 'computer-use');
   if (team === gameExpertTeam.id) return plugins;
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);

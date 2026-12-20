@@ -1,3 +1,4 @@
+import { computerNames } from '../../packages/shared/computer-use.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { StreamFunction } from '@earendil-works/pi-ai';
 import {
@@ -95,6 +96,10 @@ export class TraceService {
     const obj = value as Record<string, unknown>,
       result: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(obj)) {
+      if (key === 'arguments' && typeof obj.name === 'string' && computerNames.includes(obj.name)) {
+        result[key] = '[private computer arguments]';
+        continue;
+      }
       if (
         /^(authorization|cookie|set-cookie|api[_-]?key|password|token|secret|access[_-]?token|refresh[_-]?token|reasoning_content|thinking|thought_signature)$/i.test(
           key,
@@ -490,7 +495,8 @@ export class TraceService {
             spanId,
             parentSpanId: id,
             status: 'running',
-            payload: wire,
+            payload: context.messages.some(m => m.role === 'toolResult' && computerNames.includes(m.toolName))
+              ? { privateComputerView: true, model: model.id } : wire,
           });
           return wire;
         },
@@ -534,7 +540,8 @@ export class TraceService {
               name: '本地Provider上下文（无HTTP请求）',
               spanId,
               parentSpanId: id,
-              payload: { model: model.id, messages: context.messages },
+              payload: context.messages.some(m => m.role === 'toolResult' && computerNames.includes(m.toolName))
+                ? { privateComputerView: true, model: model.id } : { model: model.id, messages: context.messages },
             });
           this.append(owner, id, {
             kind: 'model.attempt.finished',

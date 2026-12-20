@@ -91,6 +91,9 @@ try {
   await removeEditorCaches(join(source, 'node_modules'));
   const staged = await auditPackage(source, { sourceTree: true });
   if (
+    !existsSync(join(source, 'dist/runtime/computer-use/agent-desktop')) ||
+    !existsSync(join(source, 'dist/runtime/computer-use/agent-desktop-macos-helper')) ||
+    !existsSync(join(source, 'apps/desktop/notices/agent-desktop-LICENSE.txt')) ||
     !existsSync(join(source, 'dist/agent/index.js')) ||
     !existsSync(join(source, 'dist/runtime/file-worker.cjs')) ||
     !existsSync(join(source, 'dist/runtime/project-fingerprint-worker.cjs'))
