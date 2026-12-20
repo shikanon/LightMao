@@ -165,7 +165,7 @@ async function main() {
         args.path!,
         args.content!,
         undefined,
-        args.createOnly === true ? null : undefined,
+        args.createOnly === true ? null : args.expectedSha256,
       );
     else if (operation === 'edit_file')
       value = args.edits !== undefined ? await editProjectFileBatch(root, args) : await editProjectFile(

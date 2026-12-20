@@ -18,7 +18,12 @@ export const frontendDevelopmentSkills: Skill[] = [
     `# 纯前端游戏实现
 先核对实际project.engine和冻结契约。Web使用HTML/Canvas 2D；Three.js使用真正WebGL 3D场景、相机、灯光及真实输入，执行族仍是web。不要把Three.js项目实现为纯Canvas游戏或播放参考视频。
 
-Three.js依赖由prepare_frontend_engine({engine:"threejs",outputDir:"当前授权范围内的新目录"})提供。返回three.mjs同时导出Three核心、OrbitControls和GLTFLoader，使用相对ESM路径导入；保留清单、版本、MIT license和SHA。库安装不创建场景或玩法。不得复制CDN脚本，也不运行导入package.json的脚本。
+Three.js依赖由prepare_frontend_engine({engine:"threejs",outputDir:"当前授权范围内的新目录"})提供。返回three.mjs同时导出Three核心、OrbitControls、GLTFLoader、Water和Reflector，使用相对ESM路径导入；保留清单、版本、MIT license和SHA。库安装不创建场景或玩法。不得复制CDN脚本，也不运行导入package.json的脚本。
+仅在当前引擎回执列出 helpers 时按需使用：
+- createReflectiveWater(new PlaneGeometry(w,h),{waterColor:0x146568}) 已水平放置。每帧累加 water.material.uniforms.time.value，设置 water.material.uniforms.eye.value.copy(camera.position)，避免多个反射平面互相渲染。
+- createTileMaterial({color:0x87bab5,repeat:8,roughness:0.42}) 生成含法线和粗糙度贴图的 MeshStandardMaterial。灯光应照亮材质。
+- 对静止 PlaneGeometry 网格，在变换确定后调用 mesh.material.lightMap=bakeBounceLight(mesh,[{position:[0,3,0],normal:[0,-1,0],area:4,intensity:3,color:0xffdda0}],{size:32,occluders:[]})，再设 material.needsUpdate=true。各接收面使用独立材质。输入为世界坐标下已受光的漫反射面片，返回 UV0 单次反弹辐照度贴图。仅初始化时计算，遮挡网格用简化代理，切换 lightMapIntensity 对照效果。不声称完整全局光追。
+第一人称可行走场景请发布 phase=playing、x、z 与 W 前进动作，入口前方预留足够空间。启用试玩插件后，主 Agent 修改会先在隔离副本检查连续帧及可用的移动反馈。若候选被拒绝，基于保留的文件修复；已写入的初稿则直接编辑原稿。回执 visualCheck 不替代正式试玩。
 宿主在首次Three.js自动分派前通过实际授权工具准备共享库，回执sourceDependency绑定版本、importPath、文件SHA和冻结基线。默认vendor/three/three.mjs；已有字节完全一致的完整库复用原路径，不覆盖不同或部分库。Main及角色以实际回执核对相对导入，不要在冻结后才安装一个子任务看不到的共享库。已有分派不会补装或重建旧基线。
 角色只写当前writePaths；共享库是只读依赖。只有文件写权的角色无需安装，也不能写vendor或相邻模块；旧的目录授权角色仍可在自身目录使用实际工具。Gameplay模块保持纯逻辑，渲染/输入公开冻结接口，主Agent接唯一入口。
 
