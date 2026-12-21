@@ -3318,13 +3318,21 @@ export class ProjectMemoryFiles {
         '项目记忆：query 查关键词，directory 查目录，topic 可配 query，id 查原文与证据。工作稿待确认，pending 返回上次批准版。核对适用和失效条件。intent 意图，fact 依赖当前版本，history 历史，hypothesis 假设。verify 需核验，resolve 先解冲突，hints 仅供排查。续页保留条件与 version，offset=nextOffset 至 null。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
-        id: Type.Optional(Type.String()),
+        id: Type.Optional(Type.String({ minLength: 1, pattern: '\\S' })),
         directory: Type.Optional(Type.Boolean()),
         ...(includeHistory && { history: Type.Optional(Type.Boolean({ description: '仅按 id 追溯旧版时使用，含续页。' })) }),
         topic: Type.Optional(Type.String({ maxLength: 80 })),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-        version: Type.Optional(Type.String({ maxLength: 64 })),
+        version: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         metadata: Type.Optional(Type.Boolean()),
+      }, {
+        additionalProperties: false,
+        if: { required: ['offset'], properties: { offset: { minimum: 1 } } },
+        then: { required: ['version'] },
+        dependencies: {
+          id: { properties: { topic: false, directory: { const: false } } },
+          ...(includeHistory && { history: { if: { properties: { history: { const: true } } }, then: { required: ['id'] } } }),
+        },
       }),
       execute: async (callId, raw) => {
         const page = await this.toolPage(owner, projectId, { sessionId, turnId, prompt }, includeHistory, failureMode, raw ?? {});

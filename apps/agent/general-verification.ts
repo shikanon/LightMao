@@ -246,7 +246,9 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
     if (check !== 'static') {
       if (!requested.includes(check))
         return finish(unavailable('未收到用户直接运行该项目脚本的明确要求。'));
-      if (!previous || previous.prompt !== prompt || previous.sha256 !== expectedSourceSha256)
+      if (!expectedSourceSha256 || !previous)
+        return finish({ ...stale, reason: '请先执行 static，再将其 sourceSha256 原样传入 expectedSourceSha256。' });
+      if (previous.prompt !== prompt || previous.sha256 !== expectedSourceSha256)
         return finish(stale);
       // A shell-style chain grants the second script conditionally. The
       // model cannot reorder it or reuse a pass from a different snapshot.
@@ -366,7 +368,11 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
         check: Type.Union([Type.Literal('static'), Type.Literal('build'), Type.Literal('test')]),
         expectedSourceSha256: Type.Optional(Type.String({ pattern: '^[0-9a-f]{64}$' })),
       },
-      { additionalProperties: false },
+      {
+        additionalProperties: false,
+        if: { properties: { check: { enum: ['test', 'build'] } } },
+        then: { required: ['expectedSourceSha256'] },
+      },
     ),
     execute: async (id, raw, signal = new AbortController().signal) => {
       const input = form.parse(raw);

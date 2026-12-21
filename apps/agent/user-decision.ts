@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Type } from 'typebox';
+import { nonblank } from './workflow-contract.ts';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
@@ -60,8 +61,8 @@ export class UserDecisions {
         '仅在已穷尽可行路径，确需用户决定取舍时，单独调用并等待选择。先推进不受影响的工作。只询问具体偏好，不索取敏感信息，不代替权限、登录或付费确认。',
       parameters: Type.Object(
         {
-          question: Type.String({ minLength: 1, maxLength: 240 }),
-          options: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), {
+          question: nonblank(240),
+          options: Type.Array(nonblank(120), {
             minItems: 2,
             maxItems: 4,
             uniqueItems: true,

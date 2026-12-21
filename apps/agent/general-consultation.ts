@@ -1,4 +1,5 @@
 import { Type } from 'typebox';
+import { nonblank } from './workflow-contract.ts';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
@@ -66,8 +67,8 @@ export function createConsultation(options: {
           ]),
           { minItems: 1, maxItems: 2, uniqueItems: true },
         ),
-        question: Type.String({ minLength: 1, maxLength: 500 }),
-        evidence: Type.String({ minLength: 1, maxLength: 1200 }),
+        question: nonblank(500),
+        evidence: nonblank(1200),
       },
       { additionalProperties: false },
     ),

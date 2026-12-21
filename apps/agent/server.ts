@@ -248,6 +248,7 @@ import { createEngineTools } from './engine-tools.ts';
 import { ConversationContext, sessionHistoryReader, contextSegments } from './conversation-context.ts';
 import { currentGoalPlan, currentGoalTasks, recordHandoff } from './goal-tracking.ts';
 import { nativeGoalReviewProjection } from './goal-review-application.ts';
+import { withWorkflowContract } from './workflow-contract.ts';
 import { WorkflowService, workflowTools, goalOptions } from './workflows.ts';
 import { generalRequestWorkMode } from '../../packages/shared/general-request-mode.ts';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../packages/shared/game-request-mode.ts';
@@ -3102,6 +3103,10 @@ export async function createLocalAgent(options: AgentOptions) {
       });
       const runBootstrap = async (credential: string) =>
         scopeBootstrap(await cloud<CloudBootstrap>('/api/bootstrap', credential));
+      // An amendment cannot introduce a skill on the running Main. Reject
+      // the scope conflict before looking up credentials or the skill catalog.
+      if (input.goalAmendmentScope && input.skillIds?.length && s.activeRunId && running.has(s.activeRunId))
+        fail(409, '活动目标的局部约束修订不能更换技能。');
       const admittedSkillToken = input.skillIds?.length
         ? decrypt((await deviceCredential(userId, token)).encrypted) : undefined;
       if (admittedSkillToken) {
@@ -4523,7 +4528,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
-              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress },
+              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress, requestGoal: goal },
             ),
             ...createProjectTools(project.root, allowed, executor, async (signal) => {
               const current = await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal);
@@ -5942,7 +5947,7 @@ export async function createLocalAgent(options: AgentOptions) {
               if (goal?.evidencePolicy === 'playtest') {
                 const system = getCurrentSystemMessage(messages);
                 if (system) {
-                  const saved = store.get<AgentPlan>('agent-plan', s.id, userId);
+                  const saved = planProgress?.read();
                   const latestProbe = latestGoalProbe;
                   const currentSource = goalObserver?.currentSource();
                   preparingStage = 'playtest-observation';
@@ -6005,7 +6010,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     validationProgress,
                     rollingProgress: JSON.stringify({
                       note: '这是持久计划和已有操作索引。步骤标记是Agent自报，实际证据来自执行回执。沿待办继续，已理解的资料无需重复分析。',
-                      steps: saved?.steps?.filter((v) => v.status !== 'completed').slice(0, 4),
+                      steps: saved?.steps.filter(v => v.status === 'in_progress' || v.status === 'pending').slice(0, 4),
                       verifiedReplay,
                       captureDwellGaps,
                       audioComparison,
@@ -6566,6 +6571,10 @@ export async function createLocalAgent(options: AgentOptions) {
                       }
                     : tool,
                 );
+              // refreshRequestGoal has authenticated any local amendment. Project
+              // its requirements before both SDK validation and wire budgeting.
+              if (goal && (goal.contractVersion ?? 1) > 1)
+                currentTools = currentTools.map(tool => withWorkflowContract(tool, goal));
               // Pi composes tool declarations before prepareRequest. This host phase
               // changes the executable set later. Preserve the order of surviving declarations.
               const toolChanges = getToolStateChanges(

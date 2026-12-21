@@ -30,22 +30,21 @@ export function planToolSteps(
         );
     }
     if (plain && step.status === 'completed') return { ...step, status: 'reported' };
-    // The game tool uses its own explicit evidence schema for every action.
-    if (
-      !gameTeamActive &&
-      step.action &&
-      step.target?.path &&
-      step.expectedEvidence === undefined
-    ) {
-      const reuse = old?.action === step.action && old.target?.path === step.target.path;
+    // Retain omitted prerequisites even when the model repeats the evidence
+    // address. Never turn a pinned file check into a path-only check.
+    if (!gameTeamActive && step.action && step.target?.path) {
+      const prior = old?.action === step.action && old.target?.path === step.target.path
+        ? old : undefined;
+      const expected = step.expectedEvidence ?? prior?.expectedEvidence ?? [
+        { kind: 'file' as const, ref: step.target.path },
+      ];
       return {
         ...step,
-        expectedEvidence: (reuse && old.expectedEvidence) || [
-          { kind: 'file', ref: step.target.path },
-        ],
-        ...(reuse && old.dependsOn && step.dependsOn === undefined
-          ? { dependsOn: old.dependsOn }
-          : {}),
+        expectedEvidence: expected.map(item => {
+          const pinned = prior?.expectedEvidence?.find(e => e.kind === item.kind && e.ref === item.ref && e.sha256);
+          return pinned && item.sha256 === undefined ? { ...item, sha256: pinned.sha256 } : item;
+        }),
+        ...(prior?.dependsOn && step.dependsOn === undefined ? { dependsOn: prior.dependsOn } : {}),
       };
     }
     return step;
