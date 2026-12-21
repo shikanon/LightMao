@@ -25,7 +25,7 @@ const sources = () => Promise.all([
   'tests/source-mutation-main-native.test.ts',
 ].map(async path => ({ path, sha256: sha(await readFile(path)) })));
 
-test('ordinary native Main retires original source observations after real private-source CAS and rollback', {
+test('native Act Main with explicit collaboration scope retires original source observations after real private-source CAS and rollback', {
   skip: process.platform !== 'darwin', timeout: 90000,
 }, async () => {
   const root = await mkdtemp('/tmp/lm-source-mutation-main-'), wires: any[] = [],
@@ -144,7 +144,7 @@ test('ordinary native Main retires original source observations after real priva
     })).statusCode, 200);
     await local.app.inject({ url: '/local/bootstrap', headers });
     project = (await local.app.inject({ method: 'POST', url: '/local/projects', headers,
-      payload: { name: '普通Main宿主源码写入诊断', engine: '通用' } })).json<Project>();
+      payload: { name: '协作Main宿主源码写入诊断', engine: 'Web' } })).json<Project>();
     await mkdir(join(project.root, 'gameplay'));
     await writeFile(join(project.root, 'index.js'), 'import { unit } from "./gameplay/units/index.js";\n');
     await writeFile(join(project.root, 'gameplay/state.json'), configBefore);
@@ -152,13 +152,16 @@ test('ordinary native Main retires original source observations after real priva
       payload: { projectId: project.id } })).json<SessionView>();
     const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
       payload: { prompt: '用协作子任务修改模块，主Agent读源码并核验合并、回滚；核对原始目录与JSON观察。',
-        mode: 'ark', workMode: 'act' } });
+        // Installing the plugin alone cannot grant collaboration to an ordinary project.
+        mode: 'ark', workMode: 'act', expertTeamChoice: 'game-canvas-2d' } });
     assert.equal(started.statusCode, 200, started.body); run = started.json<Run>();
     const deadline = Date.now() + 65000;
     while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', run.id, owner)?.status === 'running')
       await delay(25);
     assert.deepEqual(errors, []); run = local.store.get<Run>('run', run.id, owner)!;
     assert.equal(run.status, 'completed', run.error);
+    assert.equal(run.expertTeamId, 'game-canvas-2d');
+    assert.equal(run.workMode, 'act');
     assert.equal(run.goalId, undefined); assert.equal(mainRequests, 12); assert.equal(childRequests, 3);
     assert.equal(await readFile(join(project.root, 'gameplay/state.json'), 'utf8'), configBefore);
     await assert.rejects(readFile(join(project.root, 'gameplay/units/index.js')), { code: 'ENOENT' });

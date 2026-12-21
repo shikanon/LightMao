@@ -10,7 +10,8 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import type { Session, Run } from '../packages/shared/types.ts';
 import { seedConversation } from './fixtures/conversation.ts';
-import { ConversationContext, CONTEXT_POLICY } from '../apps/agent/conversation-context.ts';
+import { Type } from 'typebox';
+import { ConversationContext, CONTEXT_POLICY, contextSegments } from '../apps/agent/conversation-context.ts';
 import { SessionService } from '../apps/agent/sessions.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
@@ -674,6 +675,40 @@ test('actual Pi summarizes long conversation separately, preserves raw checkpoin
       `/local/sessions/${session.id}/history?runId=${seeded[0].runId}&query=${encodeURIComponent(f.marker)}&limit=4000`,
     );
     assert(checkpoint.found && checkpoint.text.includes(f.marker));
+  } finally {
+    await f.close();
+  }
+});
+
+test('large fixed tool descriptions defer tiny verified history updates only below the hard byte budget', async () => {
+  const f = await fixture();
+  try {
+    await f.budget(32768);
+    const session = await f.create();
+    seedConversation(f.local.store, f.owner, session.id, 8, 1800, f.marker);
+    const initial = await f.send(session.id, 'KEEP_TINY_TAIL 不写文件。');
+    assert.equal(initial.status, 'completed', initial.error);
+    const limit = initial.historyContext!.workingByteBudgetBytes!;
+    const count = f.summaries().length;
+    assert(count > 0);
+    const { context, messages } = f.context(session.id);
+    const model = { modelId: 'deepseek-v4-1-flash-261017', contextWindowTokens: 32768, maxOutputTokens: 8192 };
+    const tools = [{ name: 'sample_tool', description: '', parameters: Type.Object({}) }];
+    const baseline = await context.prepare(messages, model, { tools });
+    const size = (m: AgentMessage[]) => contextSegments(m, tools).reduce((n, s) => n + s.bytes, 0);
+    assert(JSON.stringify(baseline).includes('KEEP_TINY_TAIL'));
+
+    tools[0].description = 'x'.repeat(limit - size(baseline));
+    const exact = await context.prepare(messages, model, { tools });
+    assert.equal(size(exact), limit);
+    assert.equal(f.summaries().length, count);
+    assert.deepEqual(exact, baseline);
+
+    tools[0].description += 'x';
+    const compacted = await context.prepare(messages, model, { tools });
+    assert(size(compacted) <= limit);
+    assert(f.summaries().length > count);
+    assert(!JSON.stringify(compacted).includes('KEEP_TINY_TAIL'));
   } finally {
     await f.close();
   }

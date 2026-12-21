@@ -10,12 +10,12 @@ import type { EngineSnapshot } from '../apps/agent/engine-snapshot.ts';
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const pool = ['read_file', 'search_project', 'write_file'].map((name) => ({ name })) as AgentTool[];
-test('source search is demand loaded for coding and readonly Plan, never grants a disabled plugin, and leaves ordinary chat small', async () => {
+test('source search stays available for ordinary and read-only turns without granting disabled plugins', async () => {
   const plain = capabilityLoader(pool, '检查完整历史', false);
-  assert(!plain.select().some((tool) => tool.name === 'search_project'));
+  assert(plain.select().some((tool) => tool.name === 'search_project'));
   for (const prompt of ['检查历史目标后继续，不写文件。', '保留会话，不修改原始工程。'])
     assert(
-      !capabilityLoader(pool, prompt, false)
+      capabilityLoader(pool, prompt, false)
         .select()
         .some((tool) => tool.name === 'search_project'),
     );

@@ -1,3 +1,5 @@
+import { FileEdits, type FileChangeHooks } from './file-change-journal.ts';
+import { maxProjectPatchBytes } from './project-patch.ts';
 import { textPageLimit } from './read-page-limit.ts';
 import { constants, realpathSync } from 'node:fs';
 import { recordWorkerFileMutation, recordWorkerDirectoryMutation } from './source-mutation.ts';
@@ -134,16 +136,18 @@ export async function readProjectFile(
   path: string,
   signal?: AbortSignal,
   maxBytes = maxProjectTextBytes,
+  strictText = false,
 ) {
   signal?.throwIfAborted();
   const destination = await projectPath(root, path);
   const file = await open(destination, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await file.stat();
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)
-      throw new Error(maxBytes === maxPagedProjectTextBytes
+    if (!stat.isFile() || stat.nlink !== 1) denied('只允许访问普通文件，不允许硬链接');
+    if (stat.size > maxBytes)
+      throw Object.assign(new Error(maxBytes === maxPagedProjectTextBytes
         ? '只允许分页读取 512 KiB 以内的普通文件'
-        : '只允许读取 128 KB 以内的普通文件');
+        : '只允许读取 128 KB 以内的普通文件'), {code:'FILE_TOO_LARGE'});
     const bytes = Buffer.alloc(stat.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -156,7 +160,10 @@ export async function readProjectFile(
     if (offset !== bytes.length || after.size !== stat.size ||
       after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs)
       throw Error('读取期间文件变化，请按当前版本重新读取');
-    return bytes.toString('utf8');
+    const text = bytes.toString('utf8');
+    if (strictText && (text.includes('\0') || !Buffer.from(text).equals(bytes)))
+      throw Object.assign(Error('只能修改有效的 UTF-8 文本文件'), { code: 'NOT_TEXT' });
+    return text;
   } finally {
     await file.close();
   }
@@ -332,6 +339,7 @@ export async function deleteProjectFile(
       const destination = await projectPath(canonical, path);
       const stat = await lstat(destination);
       if (stat.isSymbolicLink()) denied('不允许删除符号链接');
+      if (stat.nlink !== 1 && stat.isFile()) denied('不允许删除硬链接');
       if (!stat.isFile())
         throw Object.assign(new Error('delete_file 仅删除普通文件；目录请在宿主/终端处理'), {
           statusCode: 400,
@@ -464,23 +472,73 @@ export function createProjectTools(
   tableChecks = false,
   delivery?: DerivedDelivery,
   checkWrite?: import('./game-write-check.ts').GameWriteCheck,
+  hooks?: FileChangeHooks,
 ): AgentTool[] {
+  const edits = hooks && allowed.includes('read_file') ? new FileEdits(root, executor, hooks) : undefined;
+  // A missing optional diagnostic cannot undo an already committed write.
+  async function inspectWrittenModule(path: string, signal?: AbortSignal) {
+    try {
+      await authorizeModuleInspection?.(signal);
+      return await executor.file<import('./module-link-analysis.ts').ModuleLinkReport>(
+        root, false, 'inspect_module_links', { path }, signal);
+    } catch (error) {
+      const code = (error as {code?:string}).code;
+      return {
+        protocolVersion: 'module-links-v1', status: 'unknown',
+        reason: signal?.aborted ? 'inspection_cancelled'
+          : code && /^[A-Z_]{1,80}$/u.test(code) ? code : 'inspection_unavailable',
+      } as const;
+    }
+  }
   const execute = async (
     operation: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    id?: string,
   ) => {
     try {
+      if (operation === 'apply_patch') {
+        if (!edits || !id || delivery || checkWrite) throw Error('当前任务请使用 edit_file 或 write_file');
+        const value = await edits.patch(id, String(args.patch), signal);
+        const modules = value.applied.filter(f => f.sha256 && moduleSourceExtension.test(f.path));
+        if (!modules.length || !allowed.includes('inspect_module_links')) return result(value);
+        const moduleChecks = [];
+        // Bound optional diagnostics. Always identify files that still need a dedicated check.
+        for (const {path,sha256} of modules.slice(0,3)) {
+          const report = await inspectWrittenModule(path,signal);
+          if (!('files' in report) || !report.files.some(f => f.path === path && f.sha256 === sha256)) {
+            moduleChecks.push({path,status:'unknown'});
+            continue;
+          }
+          const issue = report.diagnostics[0];
+          moduleChecks.push({path,status:report.status, ...(issue && {line:issue.line,
+            column:issue.column,kind:issue.kind,requested:issue.requested})});
+        }
+        return result({...value, moduleChecks, uncheckedModules: modules.slice(3).map(f => f.path)});
+      }
       const read = (path: string) => executor.file<string>(root, false, 'read_file', {path}, signal);
       const binding = delivery && allowed.includes('read_file') && (operation === 'write_file' || operation === 'edit_file')
         ? await delivery.prepare(args, operation === 'edit_file', read) : undefined;
       const mutation = ['write_file', 'edit_file', 'delete_file'].includes(operation);
-      const workerArgs = binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : { ...args };
+      const workerArgs: Record<string, unknown> = binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : { ...args };
       let checked: Awaited<ReturnType<NonNullable<typeof checkWrite>>>;
+      let committed: ((callId: string) => void) | undefined;
       const raw = await executor.file(
         root, mutation, operation, workerArgs, signal,
-        mutation && checkWrite ? async () => { checked = await checkWrite(operation, workerArgs, signal); } : undefined,
+        mutation && (checkWrite || hooks) ? async () => {
+          if (checkWrite) checked = await checkWrite(operation, workerArgs, signal);
+          if (edits) {
+            const guard = await edits.prepareSingle(operation, workerArgs, signal);
+            committed = guard?.committed;
+            return guard?.expectedVersion;
+          }
+          if (hooks) {
+            if (operation === 'write_file' && !workerArgs.expectedSha256) workerArgs.createOnly = true;
+            await hooks.authorize([String(workerArgs.path)], operation, signal);
+          }
+        } : undefined,
       );
+      if (id) committed?.(id);
       checked?.applied();
       const value = checked ? { ...(raw as object), visualCheck: checked.evidence } : raw;
       if (binding) {
@@ -524,6 +582,7 @@ export function createProjectTools(
       }
       if (operation === 'read_file_page' || operation === 'read_file_json') {
         const { text, ...metadata } = value as { text: string; [key: string]: unknown };
+        if (typeof metadata.sha256 === 'string') edits?.noteRead(String(metadata.path), metadata.sha256);
         if (args.derive !== undefined) {
           if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
             metadata.nextOffset !== null || metadata.totalChars !== text.length)
@@ -574,20 +633,7 @@ export function createProjectTools(
         };
       if (['write_file', 'edit_file'].includes(operation) && typeof args.path === 'string' &&
           moduleSourceExtension.test(args.path) && allowed.includes('inspect_module_links')) {
-        // The write has already returned successfully. A separate readonly
-        // diagnostic timeout/cancellation must not turn it into a failed write.
-        let moduleLinks: unknown;
-        try {
-          await authorizeModuleInspection?.(signal);
-          moduleLinks = await executor.file(root, false, 'inspect_module_links', { path: args.path }, signal);
-        } catch (error) {
-          const code = (error as { code?: string }).code;
-          moduleLinks = {
-            protocolVersion: 'module-links-v1', status: 'unknown',
-            reason: signal?.aborted ? 'inspection_cancelled'
-              : code && /^[A-Z_]{1,80}$/u.test(code) ? code : 'inspection_unavailable',
-          };
-        }
+        const moduleLinks = await inspectWrittenModule(args.path, signal);
         return result({ ...(value as object), moduleLinks });
       }
       return result(value);
@@ -751,27 +797,42 @@ export function createProjectTools(
       },
     },
     {
+      name: 'apply_patch',
+      label: '应用文件补丁',
+      description: 'Prefer one patch for multiple regions/files (16 paths max). Read first. Use unique exact lines:\n' +
+        '*** Begin Patch\n*** Update File: src/a.ts\n@@\n context\n-old\n+new\n*** Add File: b.txt\n+content\n*** End Patch\n' +
+        'Each hunk starts @@; space for context. *** Delete File: path only on request. *** Move to: dest after Update File. Re-read on conflict.',
+      parameters: Type.Object({ patch: Type.String({ minLength: 1, maxLength: maxProjectPatchBytes }) },
+        { additionalProperties: false }),
+      executionMode: 'sequential',
+      execute: async (id, p, signal) => {
+        assertExecutableArguments(p);
+        return execute('apply_patch', p as Record<string, unknown>, signal, id);
+      },
+    },
+    {
       name: 'write_file',
       label: '写入项目文件',
-      description: '写入项目内文本文件，自动创建缺少的父目录。只在用户要求创建或修改文件时使用。',
+      description: '仅按用户要求写入。新建用 createOnly:true，自动建父目录。整文件覆盖先 read_file，局部改用 edit_file。',
       parameters: Type.Object(
         {
           path: Type.String(),
-          createOnly: Type.Optional(Type.Boolean({
-            description: 'Atomically create a new file. Fails if the path already exists.',
+          expectedSha256: Type.Optional(Type.String({
+            pattern: '^[a-f0-9]{64}$',
           })),
+          createOnly: Type.Optional(Type.Boolean()),
           content: Type.String({
             maxLength: maxProjectTextBytes,
-            description:
-              `Write a complete module of up to ${maxProjectTextBytes} UTF-8 bytes. Split HTML/CSS/logic/rendering into separate files. For an existing file prefer exact edit_file changes.`,
+            description: `Complete file up to ${maxProjectTextBytes} UTF-8 bytes. Split large modules.`,
           }),
         },
         { additionalProperties: false },
       ),
       executionMode: 'sequential',
-      execute: async (_, p, signal) => {
+      execute: async (id, p, signal) => {
         assertExecutableArguments(p);
-        const value = p as { path: string; content: string };
+        const value = p as { path: string; content: string; expectedSha256?: string; createOnly?: boolean };
+        if (value.createOnly && value.expectedSha256) throw Error('新建文件不能指定已有版本');
         if (Buffer.byteLength(value.content) > maxProjectTextBytes)
           return {
             content: [
@@ -795,7 +856,7 @@ export function createProjectTools(
             ],
             details: { failed: true },
           };
-        return execute('write_file', p as Record<string, unknown>, signal);
+        return execute('write_file', p as Record<string, unknown>, signal, id);
       },
     },
     {
@@ -803,7 +864,7 @@ export function createProjectTools(
       label: '精确编辑项目文件',
       executionMode: 'sequential',
       description:
-        'Replace one unique exact oldText with newText. Alternatively use edits:[{oldText,newText},...] with expectedSha256 from the current read for 1–8 non-overlapping unique anchors in the same file, all from that original version, with total old/new text each <=32000 chars. All checks finish before one write; any failure leaves the file unchanged. Never mix edits with top-level oldText/newText. Focused execution retains its declared single-fragment form. Never use archived excerpts as whole-file content.',
+        'Replace unique exact oldText with newText, OR pass edits and current expectedSha256 for 1–8 unique non-overlapping replacements in one original file (old/new totals each <=32000 chars). All or none.',
       parameters: Type.Object({
         path: Type.String(),
         oldText: Type.Optional(Type.String({ minLength: 1, maxLength: 8000 })),
@@ -821,7 +882,7 @@ export function createProjectTools(
             not: { anyOf: [{ required: ['oldText'] }, { required: ['newText'] }] } },
         ],
       }),
-      execute: async (_, p, signal) => execute('edit_file', p as Record<string, unknown>, signal),
+      execute: async (id, p, signal) => execute('edit_file', p as Record<string, unknown>, signal, id),
     },
     {
       name: 'delete_file',
@@ -833,9 +894,9 @@ export function createProjectTools(
         expectedSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       }, { additionalProperties: false }),
       executionMode: 'sequential',
-      execute: async (_, p, signal) => {
+      execute: async (id, p, signal) => {
         assertExecutableArguments(p);
-        return execute('delete_file', p as Record<string, unknown>, signal);
+        return execute('delete_file', p as Record<string, unknown>, signal, id);
       },
     },
     {
@@ -859,5 +920,6 @@ export function createProjectTools(
       },
     },
   ];
-  return all.filter((t) => allowed.includes(t.name));
+  return all.filter((t) => allowed.includes(t.name) && (t.name !== 'apply_patch' ||
+    (edits && !checkWrite && !delivery && ['write_file', 'edit_file', 'delete_file'].every(n => allowed.includes(n)))));
 }

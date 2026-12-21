@@ -1,3 +1,5 @@
+import { patchPaths } from './project-patch.ts';
+import type { TextChange } from '../../packages/shared/file-changes.ts';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
@@ -18,6 +20,7 @@ const tools = z.enum([
   'write_file',
   'edit_file',
   'delete_file',
+  'apply_patch',
   'promote_visual_candidate',
   'complete_goal',
 ]);
@@ -26,6 +29,7 @@ const mutations = new Set<Tool>([
   'write_file',
   'edit_file',
   'delete_file',
+  'apply_patch',
   'promote_visual_candidate',
 ]);
 const reasons = z.enum([
@@ -119,6 +123,7 @@ type Observation = {
   ref: string;
   callId: string;
   dispatched: boolean;
+  patchFiles?: TextChange[];
   source?: { files: { path: string; sha256: string }[] };
 };
 type ActDecision = { action: 'continue' | 'end'; reason: string };
@@ -146,8 +151,8 @@ function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolea
   if (tool === 'complete_goal') return 'evidence';
   if (!dispatched) return 'arguments';
   if (/ENOENT|PROJECT_DIRECTORY_MISSING|文件不存在/u.test(text)) return 'missing';
-  if (/EEXIST/u.test(text)) return 'conflict';
-  if (/原文片段|唯一上下文/u.test(text)) return 'anchor';
+  if (/EEXIST|目标已存在|文件已存在/u.test(text)) return 'conflict';
+  if (/原文片段|唯一上下文|补丁原文|上下文不唯一|匹配多处|无法匹配/u.test(text)) return 'anchor';
   if (/文件版本已变化|文件已变化/u.test(text)) return 'stale';
   return 'failed';
 }
@@ -331,10 +336,26 @@ export class ExecutionFeedback {
   }
 
   async observe(input: Observation, read?: FileCheck) {
+    if (input.name !== 'apply_patch') return this.observePath(input, read);
+    let paths: string[];
+    try { paths = patchPaths(record(input.args).patch as string); }
+    catch { return this.observePath(input, read); }
+    let problem;
+    for (const path of paths) {
+      const file = input.patchFiles?.find(f => f.path === path);
+      const observed = await this.observePath(input, read, path, file?.after);
+      if (observed) problem = observed;
+    }
+    return problem;
+  }
+
+  private async observePath(input: Observation, read?: FileCheck, patchPath?: string, after?: string | null) {
     const parsed = tools.safeParse(input.name);
     if (!parsed.success || !sha.safeParse(input.ref).success || !this.current()) return;
     const tool = parsed.data;
-    const args = record(input.args),
+    const args: Record<string, unknown> = patchPath
+      ? {...record(input.args), path: patchPath, ...(typeof after === 'string' ? {content:after} : {})}
+      : record(input.args),
       path = pathOf(args),
       target = path && digest(path);
     const raw = input.result.content.find((p) => p.type === 'text')?.text ?? '';
@@ -354,7 +375,7 @@ export class ExecutionFeedback {
               e.protocol === 'project-file-effects-v1' &&
               (tool === 'promote_visual_candidate'
                 ? ['write_file', 'replace_visual_artifact'].includes(e.operation)
-                : e.operation === tool) &&
+                : e.operation === (tool === 'apply_patch' ? 'commit_text_changes' : tool)) &&
               path &&
               e.paths.includes(path),
           )
@@ -365,9 +386,9 @@ export class ExecutionFeedback {
     const required = !!path && mutations.has(tool) && requested(this.instruction, path);
     const runtime = this.scope.goal()?.runtime;
     const intended =
-      tool === 'write_file' && typeof args.content === 'string' ? digest(args.content) : undefined;
+      (tool === 'write_file' || tool === 'apply_patch') && typeof args.content === 'string' ? digest(args.content) : undefined;
     const invalidContent = () => {
-      if (tool !== 'write_file' || !path || typeof args.content !== 'string') return;
+      if ((tool !== 'write_file' && tool !== 'apply_patch') || !path || typeof args.content !== 'string') return;
       if (/\.json$/i.test(path) && jsonRequired(this.instruction, path)) {
         try {
           JSON.parse(args.content.replace(/^\uFEFF/, ''));
@@ -421,7 +442,8 @@ export class ExecutionFeedback {
       }
     }
     if (mutations.has(tool) && path) {
-      if (effect?.outcome !== 'completed') return issue('unknown');
+      if (effect?.outcome !== 'completed' || (tool === 'apply_patch' && after === undefined))
+        return issue('unknown');
       this.issues = this.issues.filter((i) => i.target !== target);
       this.refused = 0;
       this.repeatedInvalid = 0;
@@ -437,7 +459,10 @@ export class ExecutionFeedback {
           ? tableProblem(this.instruction, path, payload.tableShape)
           : invalidContent();
       if (problem) return issue(problem);
-      if (record(payload.moduleLinks).status === 'faults') return issue('module');
+      if (record(payload.moduleLinks).status === 'faults' ||
+          (tool === 'apply_patch' && Array.isArray(payload.moduleChecks) &&
+            payload.moduleChecks.some(item => record(item).path === path && record(item).status === 'faults')))
+        return issue('module');
     } else {
       const oldCount = this.issues.length;
       const file = record(details.inspection);
@@ -508,6 +533,16 @@ export class ExecutionFeedback {
   // Recheck actual target bytes at the point of refusal. Never prohibit a
   // retry because a path string or an older diagnostic merely looks similar.
   async before(name: string, args: unknown, read: FileCheck) {
+    if (name === 'apply_patch') {
+      for (const path of patchPaths(record(args).patch as string)) {
+        const problem = await this.beforePath(name, {...record(args), path}, read);
+        if (problem) return problem;
+      }
+      return;
+    }
+    return this.beforePath(name, args, read);
+  }
+  private async beforePath(name: string, args: unknown, read: FileCheck) {
     const tool = tools.safeParse(name);
     const path = pathOf(args);
     if (!tool.success || !mutations.has(tool.data) || !path || !this.current()) return;
