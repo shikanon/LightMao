@@ -216,12 +216,21 @@ test('custom Responses image input sends a selected preview with text only when 
       (m: any) => m.role === 'user' && JSON.stringify(m.content).includes(prompt),
     );
     assert.ok(user);
-    if (revision === 1) {
+    // Native decoding requires the macOS-only isolated executor. On other
+    // hosts verify explicit failure for every image and continued text delivery.
+    const decoded = revision === 1 && process.platform === 'darwin';
+    if (revision === 1 && !decoded) {
+      for (const id of assetIds)
+        assert(JSON.stringify(user).includes('附件 ' + id + ' 未能读取图片'));
+    } else {
+      assert(!JSON.stringify(user).includes('未能读取图片'));
+    }
+    if (decoded) {
       assert.equal(user.content.filter((part: any) => part.type === 'input_image').length, 8);
       assert(JSON.stringify(input).length > 258000);
     }
     const preview = /data:image\/jpeg;base64,/;
-    assert.equal(preview.test(JSON.stringify(user)), revision === 1);
-    assert.equal(preview.test(JSON.stringify(input)), revision === 1);
+    assert.equal(preview.test(JSON.stringify(user)), decoded);
+    assert.equal(preview.test(JSON.stringify(input)), decoded);
   }
 });
