@@ -122,6 +122,27 @@ class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }>
 const isGoalSupervisorMessage = (message: { role: string; origin?: unknown }) =>
   message.role === 'user' && message.origin === 'goal-supervisor';
 
+// Replace only host placeholders. Keep partial answers and diagnostics intact.
+function runNotice(status: Session['status'], answer: string) {
+  const text = answer.trim();
+  if (status === 'cancelled') {
+    if (text === '运行已停止，进度已保留。') return;
+    return { line: '运行已停止，进度已保留。', replace: !text || text === '运行已停止。' };
+  }
+  if (status === 'interrupted') {
+    if (/(?:可从已保存上下文|可指定新的方向|发送消息即可)继续。$/.test(text)) return;
+    const restart = text === '宿主退出导致本轮中断；原目标与已保存进度保留，重启后核对并重新推理。';
+    return {
+      line: restart ? '运行已中断，进度已保留。发送消息即可继续。' : '运行已中断，发送消息即可继续。',
+      replace: !text || restart || text === '运行已中断。',
+    };
+  }
+  if (status === 'failed') {
+    if (text.endsWith('请重试。')) return;
+    return { line: '执行失败，可以重试。', replace: !text || /^(运行|执行)失败。?$/.test(text) };
+  }
+}
+
 function CopyButton({ text, label = '复制', className = 'text-button' }: { text: string; label?: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -752,6 +773,10 @@ export function Workbench({
   // A positive balance from before the failed run cannot dismiss its warning.
   const quotaBlocked = !!quotaRun &&
     (w.catFood?.checkedFor !== quotaRun || w.catFood.remaining === 0);
+  const lastReply = lastMessage?.role === 'assistant' ? lastMessage : undefined;
+  const notice = s && !s.activeRunId && !quotaRun ? runNotice(s.status, lastReply?.text ?? '') : undefined;
+  const answerText = (message: Session['messages'][number]) =>
+    message === lastReply && notice?.replace ? notice.line : visibleAnswer(message.text, message.mode);
   const roundNumbers = new Map(
     (s?.messages || [])
       .filter((message) => message.role === 'assistant')
@@ -1005,7 +1030,8 @@ export function Workbench({
                             ? <button type="button" className="text-button inline-media-link" onClick={() => openFile(path)}>{children}</button>
                             : <a href={href}>{children}</a>;
                         },
-                      }}>{visibleAnswer(m.text, m.mode)}</Markdown>
+                      }}>{answerText(m)}</Markdown>
+                      {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
                       <div className="message-actions">
@@ -1088,14 +1114,8 @@ export function Workbench({
               </div>
             </div>
           )}
-          {!quotaRun && ['failed', 'interrupted', 'cancelled'].includes(s.status) && (
-            <div className="run-notice">
-              {s.status === 'failed'
-                ? '执行失败，可重试'
-                : s.status === 'interrupted'
-                  ? '运行中断，发送消息可继续'
-                  : '已停止，进度已保留'}
-            </div>
+          {!lastReply && notice && (
+            <div className="assistant-body"><p>{notice.line}</p></div>
           )}
           <div />
         </div>

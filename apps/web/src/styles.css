@@ -1787,15 +1787,6 @@ kbd {
   color: var(--muted);
   padding: 0 0 22px;
 }
-.run-notice {
-  background: var(--notice-surface);
-  color: var(--notice-ink);
-  font-size: var(--type-caption);
-  line-height: 1.7;
-  padding: 12px 14px;
-  border-radius: 6px;
-  margin-left: 41px;
-}
 .preview-panel {
   width: 44%;
   max-width: 640px;
