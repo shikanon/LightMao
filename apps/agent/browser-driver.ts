@@ -68,6 +68,8 @@ export class BrowserDriver {
   >();
   private closed = false;
   private exited = false;
+  // GUI Electron on Windows sees EOF on stdin even with a pipe attached.
+  private readonly ipc = process.platform === 'win32';
   private confirmedInputs = 0;
   readonly done: Promise<unknown>;
   constructor(profile: string, electronPath?: string, runtimeDirectory = import.meta.dirname) {
@@ -80,18 +82,25 @@ export class BrowserDriver {
       ...(/^electron(?:\.exe)?$/i.test(basename(executable)) ? [main] : []),
       '--lightmao-playtest-worker',
       '--lightmao-playtest-profile=' + profile,
+      // Fractional desktop scaling rounds Electron's content bounds on Windows.
+      // Keep the isolated renderer's CSS viewport and captured pixels identical.
+      ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
     ];
     const env: NodeJS.ProcessEnv = { PATH: '/usr/bin:/bin', LANG: 'zh_CN.UTF-8' };
+    if (this.ipc) Object.assign(env, {
+      SystemRoot: process.env.SystemRoot, PATH: process.env.SystemRoot + '\\System32',
+      TEMP: profile, TMP: profile, LOCALAPPDATA: profile, APPDATA: profile, USERPROFILE: profile,
+    });
     for (const name of ['HOME', 'TMPDIR', 'USER', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR'])
       if (process.env[name]) env[name] = process.env[name];
     this.child = spawn(executable, args, {
       env,
-      stdio: ['pipe', 'pipe', 'pipe'],
+      stdio: this.ipc ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
       cwd: resolve('.'),
-    });
+    }) as ChildProcessWithoutNullStreams; // stdin/out/err are all pipes, including with the extra IPC fd.
     this.done = once(this.child, 'exit').catch(() => {});
-    const lines = createInterface({ input: this.child.stdout });
-    lines.on('line', (line) => {
+    const receive = (line: string) => {
       if (line.length > 8 * 1024 * 1024) return;
       let data;
       try {
@@ -119,7 +128,11 @@ export class BrowserDriver {
           }),
         );
       }
-    });
+    };
+    if (this.ipc) {
+      this.child.stdout.resume();
+      this.child.on('message', line => { if (typeof line === 'string') receive(line); });
+    } else createInterface({ input: this.child.stdout }).on('line', receive);
     this.child.stderr.resume();
     const failed = () => {
       this.exited = true;
@@ -160,7 +173,9 @@ export class BrowserDriver {
         reject(this.transportFailure('浏览器观察/动作超过时限', id, op, 'rpc-timeout'));
       }, 20000);
       this.pending.set(id, { resolve, reject, timer, operation: op });
-      this.child.stdin.write(JSON.stringify({ id, op, ...args }) + '\n');
+      const request = JSON.stringify({ id, op, ...args });
+      if (this.ipc) this.child.send(request);
+      else this.child.stdin.write(request + '\n');
     });
   }
   init(
@@ -251,6 +266,7 @@ export class BrowserDriver {
       return;
     }
     this.closed = true;
+    if (this.ipc && this.child.connected) this.child.disconnect();
     this.child.stdin.end();
     const timer = setTimeout(() => {
       if (this.child.exitCode === null) this.child.kill('SIGTERM');

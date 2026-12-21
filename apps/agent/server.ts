@@ -5063,6 +5063,7 @@ export async function createLocalAgent(options: AgentOptions) {
           let assetHandoffCallId: string | undefined;
           const assetHandoffPreparations = new Set<string>();
           let rebasePlanReady = false;
+          let capabilityLoadingDeclared = false;
           let activeActionDecision: MainActionDecision | undefined;
           let requestPreparation: MainPreparationRecord[] = [];
           let dependencyCalibration: PlanDependencyCalibration | undefined;
@@ -6575,6 +6576,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // its requirements before both SDK validation and wire budgeting.
               if (goal && (goal.contractVersion ?? 1) > 1)
                 currentTools = currentTools.map(tool => withWorkflowContract(tool, goal));
+              capabilityLoadingDeclared = currentTools.some(tool => tool.name === 'load_capabilities');
               // Pi composes tool declarations before prepareRequest. This host phase
               // changes the executable set later. Preserve the order of surviving declarations.
               const toolChanges = getToolStateChanges(
@@ -8230,6 +8232,15 @@ export async function createLocalAgent(options: AgentOptions) {
                     contractHash: automaticContractState!.contractHash,
                     ...contractBlock,
                   });
+                } else if (!staleRequest && capabilityLoadingDeclared) {
+                  const group = loader.recoverMissingTool(event.toolName);
+                  if (group) {
+                    resultPart.text = `本次调用未执行。已按需加载 ${group} 组。请核对下一轮工具清单和用户意图，仅在确有需要且获授权时重新调用 ${event.toolName}。` +
+                      (group === 'project' ? '查询已有地址不代表同意新建文件或发布。' : '');
+                    event.result.details = { ...event.result.details, group,
+                      code: 'CAPABILITY_LOADED_FOR_NEXT_TURN', notExecuted: true,
+                      not_executed: true, outcome: 'not_executed' };
+                  }
                 }
               }
               let sameBatchDuplicate = false;

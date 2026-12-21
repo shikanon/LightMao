@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { resolve, join, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
+import { platform } from 'node:process';
 import type { IsolatedExecutor } from './isolation.ts';
 import { observeContainerDuration } from './media-container-duration.ts';
 
@@ -13,6 +14,8 @@ export async function captureMediaFile(
   target: string,
   signal: AbortSignal,
 ) {
+  if (platform === 'win32')
+    return executor.captureWindowsMedia(root, path, target, signal);
   const source = await readFile(resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs'));
   const process = await executor.spawn(
     executor.executable,

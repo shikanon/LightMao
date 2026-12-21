@@ -292,7 +292,12 @@ export class VisualArtifacts {
   ) {
     const { executor, store, dataDir, root, ownerId, projectId, sessionId } = this.options;
     await this.authorized(!!change, signal);
-    if (!(await executor.ready()).available)
+    const status = await executor.ready();
+    // Windows can stage a read-only web snapshot for the sandboxed Electron
+    // renderer. Converters that spawn external programs still require OS isolation.
+    const windowsPreview = process.platform === 'win32' && status.projectFiles &&
+      !status.available && !/\.pptx$/i.test(input.path);
+    if (!status.available && !windowsPreview)
       throw Error('当前环境不支持工程隔离，视觉输出尚未验证');
     const scratch = await mkdtemp(join(await realpath(dataDir), 'visual-work-')),
       stage = join(scratch, 'project');
@@ -300,7 +305,8 @@ export class VisualArtifacts {
     try {
       const snapshot = await executor.exclusive(root, async () => {
         await this.authorized(!!change, signal);
-        return captureEngineSnapshot(executor, root, stage, 20000, signal, 'web');
+        return windowsPreview ? executor.captureWindowsWeb(root, stage, signal)
+          : captureEngineSnapshot(executor, root, stage, 20000, signal, 'web');
       });
       if (base && base.artifact.sourceSha256 !== snapshot.sha256) throw stale();
       const source = async (path: string) => {
