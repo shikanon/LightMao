@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ParentPort } from '../desktop-rpc.ts';
-import { ComputerError } from './target.ts';
+import { ComputerError, type Rect } from './target.ts';
 
 export type Approval = { target: string; detail: string } & (
   | { kind: 'open' | 'action' | 'screenshot'; permission?: 'accessibility' | 'screen' }
@@ -10,11 +10,18 @@ export type Approval = { target: string; detail: string } & (
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
 export interface ComputerHost {
   chooseFile(run: string, file: FileRequest, signal: AbortSignal): Promise<string | undefined>;
-  ask(run: string, request: Approval, signal: AbortSignal, stop: () => void): Promise<boolean>;
+  ask(
+    run: string,
+    request: Approval,
+    signal: AbortSignal,
+    stop: () => void,
+    fullAccess?: boolean,
+  ): Promise<boolean>;
   preview(
     run: string,
     png: Buffer,
     signal: AbortSignal,
+    clip?: Rect,
   ): Promise<{ data: string; width: number; height: number }>;
   end(run: string): void;
 }
@@ -31,7 +38,10 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
   });
   function send(
     run: string,
-    body: { approval: Approval } | { png: Buffer } | { file: FileRequest },
+    body:
+      | { approval: Approval; fullAccess: boolean }
+      | { png: Buffer; clip?: Rect }
+      | { file: FileRequest },
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
@@ -67,12 +77,12 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
       const path = await send(run, { file }, signal);
       return typeof path === 'string' && path ? path : undefined;
     },
-    async ask(run, approval, signal, stop) {
+    async ask(run, approval, signal, stop, fullAccess = false) {
       stops.set(run, stop);
-      return (await send(run, { approval }, signal)) === true;
+      return (await send(run, { approval, fullAccess }, signal)) === true;
     },
-    async preview(run, png, signal) {
-      const value = (await send(run, { png }, signal)) as {
+    async preview(run, png, signal, clip) {
+      const value = (await send(run, { png, clip }, signal)) as {
         data: string;
         width: number;
         height: number;

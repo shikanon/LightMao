@@ -7,6 +7,8 @@ import {
   type Target,
   type Action,
   type Snapshot,
+  type Rect,
+  ChromePageUnavailable,
   ComputerError,
   safeLine,
   stale,
@@ -67,18 +69,38 @@ function run(file: string, args: string[], home: string, signal: AbortSignal, st
     child.stdin?.end(stdin);
   });
 }
+export class NativeInputRejected extends ComputerError {}
+
+export function driverError(
+  command: string,
+  error:
+    | {
+        code?: string;
+        disposition?: { delivery?: string; retry?: string };
+      }
+    | undefined,
+) {
+  const code = safeLine(String(error?.code || 'FAILED'), 56);
+  const hint =
+    code === 'POLICY_DENIED'
+      ? '后台方式不支持此动作，重新观察后核对是否需要前台操作。'
+      : command === 'mouse-click'
+        ? '坐标可能被遮挡。请用 computer_observe({}) 重新定位，优先使用对应控件的 ref。'
+        : '请重新观察并核对目标控件及系统权限。';
+  // A failed read after a successful action says nothing about input delivery.
+  if (
+    ['press', 'scroll', 'drag', 'set-value', 'click', 'mouse-click'].includes(command) &&
+    error?.disposition?.delivery === 'not_delivered' &&
+    error.disposition.retry === 'safe'
+  )
+    return new NativeInputRejected('动作未发送。' + code + ' ' + hint);
+  return new ComputerError(code + ' ' + hint);
+}
+
 async function call(home: string, args: string[], signal: AbortSignal, input?: string) {
   const raw = await run(binary, [...args, '--session', 'lightmao'], home, signal, input);
   const res = JSON.parse(raw);
-  if (!res.ok) {
-    const code = safeLine(String(res.error?.code || 'FAILED'), 56);
-    throw new ComputerError(
-      code +
-        (code === 'POLICY_DENIED'
-          ? ' 后台方式不支持此动作，需用户同意前台操作。'
-          : ' 请核对目标窗口及系统权限。'),
-    );
-  }
+  if (!res.ok) throw driverError(args[0], res.error);
   return res.data;
 }
 
@@ -137,7 +159,9 @@ export async function nativeTarget(app: string, id: string | undefined, signal: 
     const list = await windows(home, app, signal);
     if (!list.length)
       throw new ComputerError('没有找到该应用的可见窗口。请打开应用并检查辅助功能授权。');
-    if (!id && list.length > 1)
+    // A tab can detach into another window. Offer fresh candidates without
+    // silently binding the old request to a different window.
+    if (id ? !list.some((item) => item.id === id) : list.length > 1)
       return {
         windows: list
           .slice(0, 24)
@@ -161,30 +185,100 @@ interface Node {
   states?: string[];
   children?: Node[];
   available_actions?: string[];
-  bounds?: { width: number; height: number };
+  bounds?: { width: number; height: number; x?: number; y?: number };
 }
+// macOS Chrome exposes the tab strip as radio buttons. Match only the selected
+// position, without reading tab names or confusing in-page controls with tabs.
+export function chromeTabIndex(tree: Node) {
+  let count = 0;
+  const selected: number[] = [];
+  function visit(node: Node, inStrip: boolean) {
+    if (node.role === 'webarea') return;
+    if (inStrip && node.role === 'radiobutton') {
+      if (node.states?.includes('selected')) selected.push(count);
+      count++;
+    }
+    for (const child of node.children || []) visit(child, inStrip || node.role === 'tablist');
+  }
+  visit(tree, false);
+  return selected.length === 1 ? selected[0] : undefined;
+}
+
 // A Chrome window also exposes its omnibox, profile and unrelated tab titles.
 // Only project the page subtree. Never fall back to the shell while navigating.
 export function chromePage(tree: Node): Node {
   const pages: Node[] = [];
   function visit(node: Node) {
-    if (node.role === 'webarea') pages.push(node);
-    else node.children?.forEach(visit);
+    if (node.role === 'webarea') {
+      if (
+        !node.states?.includes('offscreen') &&
+        node.bounds?.width !== 0 &&
+        node.bounds?.height !== 0
+      )
+        pages.push(node);
+      return;
+    }
+    node.children?.forEach(visit);
   }
   visit(tree);
-  if (pages.length !== 1) throw new ComputerError('请让 Chrome 窗口只显示一个网页并等待加载。');
+  if (pages.length !== 1) throw new ChromePageUnavailable(pages.length ? 'ambiguous' : 'loading');
   return pages[0];
 }
+
+export function chromeViewport(page: Node, window: Rect): Rect | undefined {
+  const b = page.bounds;
+  if (!b || b.x === undefined || b.y === undefined) return;
+  const x = Math.max(0, Math.ceil(b.x - window.x));
+  const y = Math.max(0, Math.ceil(b.y - window.y));
+  const width = Math.floor(Math.min(window.width, b.x - window.x + b.width)) - x;
+  const height = Math.floor(Math.min(window.height, b.y - window.y + b.height)) - y;
+  if (width > 0 && height > 0) return { x, y, width, height };
+}
+const privateNode = (n: Node) =>
+  /password|secure|密码|验证码|passcode|one.time.code/i.test(
+    [n.role, n.name, ...(n.states || [])].join(' '),
+  );
+const offscreen = (n: Node) =>
+  n.states?.includes('offscreen') || n.bounds?.width === 0 || n.bounds?.height === 0;
+
+// Chrome often puts a label in a plain group containing a single text node.
+function plainText(node?: Node) {
+  if (!node || node.ref_id || privateNode(node) || offscreen(node)) return;
+  const leaf = node.role === 'group' && node.children?.length === 1 ? node.children[0] : node;
+  if (leaf.role === 'statictext' && !leaf.ref_id && !privateNode(leaf) && !offscreen(leaf))
+    return leaf;
+}
+
+function groupLabel(node: Node) {
+  if (
+    node.role !== 'group' ||
+    node.name ||
+    !node.ref_id ||
+    !node.available_actions?.includes('Click') ||
+    !node.children ||
+    node.children.length > 5
+  )
+    return;
+  const parts: string[] = [];
+  for (const child of node.children) {
+    if (child.role === 'image' && !child.name && !child.ref_id) continue;
+    const text = plainText(child)?.name?.trim();
+    if (!text) return;
+    parts.push(text);
+  }
+  return parts.join(' ');
+}
+
 export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
   const lines: string[] = [],
+    outside: string[] = [],
     fingerprint: string[] = [],
     refs = new Map<string, string>(),
     focused = new Set<string>();
-  function visit(n: Node, depth: number) {
+  const timers = new Set<Node>();
+  function visit(n: Node, depth: number, labelled = false) {
     if (depth > 32) return;
-    const secure = /password|secure|密码|验证码|passcode|one.time.code/i.test(
-      [n.role, n.name, ...(n.states || [])].join(' '),
-    );
+    const secure = privateNode(n);
     const fields = [
       n.role,
       page && n.role === 'webarea' && n.name ? windowTitle('Google Chrome', n.name) : n.name,
@@ -196,25 +290,77 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
       400,
     );
     const ref = !secure && n.ref_id && /^@s[a-z0-9]+:e\d+$/.test(n.ref_id) ? n.ref_id : '';
-    // Retain the full stale-view check even for hidden and abbreviated rows.
-    fingerprint.push(JSON.stringify([depth, ref.split(':')[1], line, n.bounds]));
-    const hidden =
-      page && (n.states?.includes('offscreen') || n.bounds?.width === 0 || n.bounds?.height === 0);
+    // Only the digits of a labelled, non-interactive countdown may tick between
+    // observations. Keep bounds, state, controls and all other page content pinned.
+    const tick =
+      timers.has(n) &&
+      /^(?:\d{1,3}:)?\d{1,2}:[0-5]\d$/.test(n.name || '') &&
+      (!n.value || n.value === n.name) &&
+      !n.available_actions?.includes('Click');
+    fingerprint.push(
+      JSON.stringify([
+        depth,
+        ref.split(':')[1],
+        tick ? [n.role, n.states, n.available_actions] : line,
+        n.bounds,
+      ]),
+    );
+    // Chrome clips scrolled-out rows at the viewport edge to a one-point
+    // rectangle on macOS, sometimes without setting AXOffscreen.
+    const clipped =
+      page &&
+      n.bounds?.height === 1 &&
+      tree.bounds?.y !== undefined &&
+      (n.bounds.y === tree.bounds.y || n.bounds.y === tree.bounds.y + tree.bounds.height - 1);
+    const hidden = page && (offscreen(n) || clipped);
+    if (
+      hidden &&
+      n.role === 'statictext' &&
+      !secure &&
+      !n.ref_id &&
+      (n.states?.includes('offscreen') || clipped) &&
+      n.bounds?.width &&
+      n.name?.trim()
+    )
+      outside.push(safeLine(n.name.trim(), 400));
+    const label = page && !hidden && !secure ? groupLabel(n) : undefined;
     if (!hidden) {
+      if (label) fields[1] = label;
       // Approval cards need the control name, not the driver's action list.
       if (ref) refs.set(ref, safeLine(fields.slice(0, 3).filter(Boolean).join(' '), 400));
       if (ref && n.states?.includes('focused')) focused.add(ref);
-      if (!page || ref || n.name || n.value || secure) {
+      if (!labelled && (!page || ref || n.name || n.value || secure)) {
+        if (
+          page &&
+          fields[3] === 'collapsed' &&
+          ['statictext', 'group', 'image', 'webarea'].includes(n.role)
+        )
+          fields[3] = '';
         const row = page ? safeLine(fields.filter(Boolean).join(' '), 400) : line;
         lines.push(' '.repeat(page ? Math.min(depth, 5) : depth) + (ref ? ref + ' ' : '') + row);
       }
     }
-    if (!secure) for (const ch of n.children || []) visit(ch, depth + 1);
+    if (!secure && n.children) {
+      for (const [index, ch] of n.children.entries()) {
+        if (
+          page &&
+          !n.ref_id &&
+          /^(倒计时|剩余时间|countdown|time (?:left|remaining))\s*[:：]?$/i.test(
+            plainText(n.children[index - 1])?.name?.trim() || '',
+          )
+        ) {
+          const timer = plainText(ch);
+          if (timer) timers.add(timer);
+        }
+        visit(ch, depth + 1, labelled || !!label);
+      }
+    }
   }
   visit(tree, 0);
   const text = lines.join('\n');
   return {
     tree: text,
+    ...(outside.length ? { offscreenText: outside.join('\n') } : {}),
     refs,
     focused,
     identity: digest(scope + JSON.stringify(fingerprint)),
@@ -222,6 +368,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
 }
 
 class MacWindow implements Target {
+  private tabIndex?: number;
   get download() {
     return this.window.app_name === 'Google Chrome' ? ('native' as const) : undefined;
   }
@@ -258,13 +405,25 @@ class MacWindow implements Target {
       signal,
     );
     if (data.window?.id !== w.id) throw stale();
+    if (!chrome) {
+      this.window = w;
+      return nativeTree(data.tree, identity(w));
+    }
+    const tab = chromeTabIndex(data.tree);
+    if (this.tabIndex !== undefined && tab !== this.tabIndex)
+      throw new ChromePageUnavailable('tab-changed');
+    const page = chromePage(data.tree);
+    const viewport = chromeViewport(page, w.bounds);
+    if (!viewport) throw new ChromePageUnavailable('loading');
+    this.tabIndex = tab;
     this.window = w;
-    return nativeTree(chrome ? chromePage(data.tree) : data.tree, identity(w), chrome);
+    return { ...nativeTree(page, identity(w), true), viewport };
   }
   async capture(signal: AbortSignal) {
     const status = await nativePermissions(signal);
     if (status.screenRecording !== 'granted') throw new ComputerError(status.guidance!);
     const w = await this.check(signal);
+    if (identity(w) !== identity(this.window)) throw stale();
     // On macOS, w-N is CGWindowID N. Omit shadows so window points map to pixels.
     const file = join(this.home, 'window.png');
     try {

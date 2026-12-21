@@ -10,6 +10,10 @@ import { ComputerSession, archivedComputerArgs } from '../apps/agent/computer/to
 import { desktopComputerHost, type Approval } from '../apps/agent/computer/host.ts';
 import {
   chromePage,
+  chromeTabIndex,
+  chromeViewport,
+  driverError,
+  NativeInputRejected,
   nativeTree,
   permissionStatus,
   windowTitle,
@@ -18,9 +22,17 @@ import { publicAddress, webAddress } from '../apps/agent/computer/browser.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { computerNames, computerPlugin, computerSkill } from '../packages/shared/computer-use.ts';
 import { skillAvailable, pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
-import type { Action, Target } from '../apps/agent/computer/target.ts';
+import {
+  ChromePageUnavailable,
+  type Action,
+  type Rect,
+  type Target,
+} from '../apps/agent/computer/target.ts';
 
-function fixture(handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean>) {
+function fixture(
+  handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean>,
+  fullAccess?: boolean,
+) {
   const state = {
     active: true,
     grant: true,
@@ -29,11 +41,13 @@ function fixture(handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean
     version: 0,
     closed: 0,
     shot: 0,
+    captures: 0,
     interrupted: false,
     after: false,
     vision: true,
     snapshots: 0,
     chosenFile: undefined as string | undefined,
+    clip: undefined as Rect | undefined,
   };
   let stop = () => {};
   const actions: Action[] = [];
@@ -48,6 +62,7 @@ function fixture(handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean
       };
     },
     async capture() {
+      state.captures++;
       return { png: Buffer.from(String(state.shot)), width: 800, height: 600 };
     },
     async act(a) {
@@ -60,21 +75,24 @@ function fixture(handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean
     },
   };
   const prompts: string[] = [];
+  const automatic: string[] = [];
   const session = new ComputerSession({
+    fullAccess,
     run: 'qa',
     host: {
       async chooseFile(_, file) {
         assert.equal(file.mode, 'verify');
         return state.chosenFile;
       },
-      async ask(_, p, s, cancel) {
+      async ask(_, p, s, cancel, auto) {
         stop = cancel;
-        prompts.push(p.kind);
+        (auto ? automatic : prompts).push(p.kind);
         if (p.kind === 'handoff' && handoff) return handoff(p, s);
         if (state.after) state.valid = false;
         return state.grant;
       },
-      async preview() {
+      async preview(_, __, ___, clip) {
+        state.clip = clip;
         return { data: 'image', width: 400, height: 300 };
       },
       end() {},
@@ -123,10 +141,39 @@ function fixture(handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean
     session,
     actions,
     prompts,
+    automatic,
     stop: () => stop(),
     open: () => step('session', { action: 'open', app: 'Fixture' }),
   };
 }
+
+test('full permission still registers stop, validates each step and waits for a human handoff', async () => {
+  const f = fixture(undefined, true);
+  await f.open();
+  const { fields } = await f.step('observe', { screenshot: true });
+  await f.step('action', { view: fields.view, action: 'click', ref: '@sa:e1' });
+  await f.step('session', { action: 'handoff', text: '请完成登录' });
+  assert.deepEqual(f.automatic, ['open', 'screenshot', 'action']);
+  assert.deepEqual(f.prompts, ['handoff']);
+  f.stop();
+  assert(!f.state.active);
+  assert((await f.step('observe')).details.failed);
+  assert.equal(f.actions.length, 1);
+  const revoked = fixture(undefined, true);
+  const opened = await revoked.open();
+  revoked.state.after = true;
+  assert(
+    (await revoked.step('action', { view: opened.fields.view, action: 'click', ref: '@sa:e1' }))
+      .details.failed,
+  );
+  assert.equal(revoked.actions.length, 0);
+  const custom = fixture();
+  assert(
+    (await custom.step('session', { action: 'open', app: 'Fixture', fullAccess: true })).details
+      .failed,
+  );
+  assert.equal(custom.automatic.length, 0);
+});
 
 test('handoff suspends observation, drops private data and resumes on a fresh single-use view', async () => {
   let resume!: (ok: boolean) => void;
@@ -274,6 +321,132 @@ test('Chrome limits observations and actionable refs to one page, even with nest
   assert.deepEqual([...snapshot.refs.keys()], ['@sa:e2']);
   assert.throws(() => chromePage({ role: 'window', children: [toolbar] }), /Chrome/);
   assert.throws(() => chromePage({ role: 'window', children: [page, page] }), /Chrome/);
+  assert.equal(
+    chromePage({
+      role: 'window',
+      children: [
+        { ...page, states: ['offscreen'] },
+        { ...page, bounds: { width: 0, height: 0 } },
+        page,
+      ],
+    }),
+    page,
+  );
+});
+
+test('Chrome tab selection ignores page radios and does not expose another tab on a switch', async () => {
+  const radio = (selected: boolean) => ({
+    role: 'radiobutton',
+    states: selected ? ['selected'] : [],
+  });
+  const window = (second: boolean) => ({
+    role: 'window',
+    children: [
+      { role: 'tablist', children: [{ role: 'group', children: [radio(!second), radio(second)] }] },
+      { role: 'webarea', children: [{ role: 'tablist', children: [radio(true)] }] },
+    ],
+  });
+  assert.equal(chromeTabIndex(window(false)), 0);
+  assert.equal(chromeTabIndex(window(true)), 1);
+  assert.equal(chromeTabIndex(window(false).children[1]), undefined);
+  const f = fixture();
+  await f.open();
+  let reads = 0;
+  f.target.snapshot = async () => {
+    reads++;
+    throw new ChromePageUnavailable('tab-changed');
+  };
+  const next = await f.step('observe', { screenshot: true });
+  assert.equal(reads, 1);
+  assert.equal(next.fields.pageStatus, 'tab-changed');
+  assert.equal(next.fields.view, undefined);
+  assert.equal(f.state.captures, 0);
+  await f.session.close();
+});
+
+test('native Chrome clips the screenshot and maps resized image points back inside the page', async () => {
+  const viewport = chromeViewport(
+    { role: 'webarea', bounds: { x: -560, y: 120, width: 640, height: 500 } },
+    { x: -600, y: 0, width: 800, height: 600 },
+  );
+  assert.deepEqual(viewport, { x: 40, y: 120, width: 640, height: 480 });
+  const f = fixture();
+  const read = f.target.snapshot;
+  f.target.snapshot = async (signal) => ({ ...(await read(signal)), viewport });
+  await f.open();
+  const { fields } = await f.step('observe', { screenshot: true });
+  assert.deepEqual(f.state.clip, { x: 0.05, y: 0.2, width: 0.8, height: 0.8 });
+  await f.step('action', { view: fields.view, action: 'click', x: 175, y: 55 });
+  assert.equal(f.actions[0].x, 320);
+  assert.equal(f.actions[0].y, 208);
+  await f.session.close();
+});
+
+test('Chrome navigation retries only observation and verifies the original click once', async () => {
+  const f = fixture();
+  const read = f.target.snapshot;
+  let missing = true;
+  f.target.snapshot = async (signal) => {
+    if (missing && f.actions.length) {
+      missing = false;
+      throw new ChromePageUnavailable('loading');
+    }
+    return read(signal);
+  };
+  const { fields } = await f.open();
+  const sent = await f.step('action', { view: fields.view, action: 'click', ref: '@sa:e1' });
+  assert.equal(sent.fields.delivery, 'sent');
+  assert.match(sent.live, /已验证/);
+  assert.equal(f.actions.length, 1);
+  assert.deepEqual(f.prompts, ['open', 'action']);
+  await f.session.close();
+});
+
+test('a native Chrome jump returns settled controls without repeating the click', async () => {
+  const f = fixture();
+  const read = f.target.snapshot;
+  let frames = 0;
+  f.target.snapshot = async (signal) => {
+    const moving = f.actions.length && ++frames === 1;
+    return {
+      ...(await read(signal)),
+      viewport: { x: 0, y: 10, width: 300, height: 100 },
+      identity: moving ? 'moving' : 'settled',
+      tree: '@sa:e1 ' + (moving ? '过渡帧' : '稳定帧'),
+    };
+  };
+  const { fields } = await f.open();
+  const sent = await f.step('action', { view: fields.view, action: 'click', ref: '@sa:e1' });
+  assert.match(sent.live, /稳定帧/);
+  assert.equal(f.actions.length, 1);
+  assert.equal(frames, 3);
+  await f.session.close();
+});
+
+test('persistent Chrome ambiguity after click retains the target without exposing a stale view', async () => {
+  const f = fixture();
+  const read = f.target.snapshot;
+  f.target.snapshot = async (signal) => {
+    if (f.actions.length) throw new ChromePageUnavailable('ambiguous');
+    return read(signal);
+  };
+  await f.open();
+  const { fields } = await f.step('observe', { screenshot: true });
+  const click = { view: fields.view, action: 'click', x: 200, y: 55 };
+  const pending = await f.step('action', click);
+  assert.equal(pending.fields.delivery, 'sent');
+  assert.equal(pending.fields.requiresObservation, true);
+  assert.equal(pending.fields.pageStatus, 'ambiguous');
+  assert.equal(pending.fields.view, undefined);
+  assert.doesNotMatch(pending.live, /测试控件|image\/jpeg/);
+  assert((await f.step('action', click)).details.failed);
+  assert.equal(f.state.closed, 0);
+  f.target.snapshot = read;
+  const next = await f.step('observe', { screenshot: true });
+  assert.match(next.live, /已验证/);
+  assert.notEqual(next.fields.view, fields.view);
+  assert.equal(f.actions.length, 1);
+  await f.session.close();
 });
 
 test('Chrome keeps deep playback text within budget and excludes hidden actions', () => {
@@ -301,6 +474,148 @@ test('Chrome keeps deep playback text within budget and excludes hidden actions'
   assert.doesNotMatch(visible.tree, /outside|hidden|RightClick/);
   assert.deepEqual([...visible.refs.keys()], ['@sa:e3']);
   assert.notEqual(visible.identity, snapshot('changed').identity);
+});
+
+test('Chrome treats one-point rows clipped against the viewport as read-only', () => {
+  const clipped = { x: 20, y: 50, height: 1, width: 300 };
+  const view = nativeTree(
+    {
+      role: 'webarea',
+      bounds: { x: 0, y: 50, width: 320, height: 200 },
+      children: [
+        {
+          role: 'group',
+          bounds: clipped,
+          ref_id: '@sa:e1',
+          children: [{ role: 'statictext', bounds: clipped, name: '上方正文' }],
+        },
+        { role: 'button', bounds: { ...clipped, height: 25 }, name: '当前控件', ref_id: '@sa:e2' },
+      ],
+    },
+    'window',
+    true,
+  );
+  assert.deepEqual([...view.refs.keys()], ['@sa:e2']);
+  assert.equal(view.offscreenText, '上方正文');
+  assert.doesNotMatch(view.tree, /上方正文/);
+});
+
+test('Chrome allows a labelled countdown to tick but pins control text, position and other clocks', () => {
+  const snapshot = (value: string, label = '倒计时', button = '下一项', x = 10, ref?: string) =>
+    nativeTree(
+      {
+        role: 'webarea',
+        children: [
+          { role: 'group', children: [{ role: 'statictext', name: label }] },
+          {
+            role: 'group',
+            children: [
+              {
+                role: 'statictext',
+                name: value,
+                value,
+                ref_id: ref,
+                bounds: { x, y: 20, width: 60, height: 20 },
+              },
+            ],
+          },
+          { role: 'button', name: button, ref_id: '@sa:e1' },
+        ],
+      },
+      'window',
+      true,
+    );
+  const first = snapshot('12:00');
+  const next = snapshot('11:59');
+  assert.match(next.tree, /11:59/);
+  assert.equal(first.identity, next.identity);
+  assert.notEqual(first.identity, snapshot('11:59', '倒计时', '结束').identity);
+  assert.notEqual(first.identity, snapshot('11:59', '倒计时', '下一项', 11).identity);
+  assert.notEqual(first.identity, snapshot('已结束').identity);
+  assert.notEqual(snapshot('12:00', '预约时间').identity, snapshot('11:59', '预约时间').identity);
+  const control = (v: string) => snapshot(v, '倒计时', '下一项', 10, '@sa:e2');
+  assert.notEqual(control('12:00').identity, control('11:59').identity);
+});
+
+test('Chrome labels simple clickable groups and keeps offscreen document text read-only', async () => {
+  const f = fixture();
+  const outside = { states: ['offscreen'], bounds: { height: 0, width: 180 } };
+  const snapshot = nativeTree(
+    {
+      role: 'webarea',
+      children: [
+        {
+          role: 'group',
+          ref_id: '@sa:e1',
+          available_actions: ['Click'],
+          states: ['collapsed'],
+          children: [
+            { role: 'group', children: [{ role: 'statictext', name: 'A.' }] },
+            { role: 'group', children: [{ role: 'statictext', name: '示例内容' }] },
+          ],
+        },
+        { role: 'statictext', name: '下段正文', ...outside },
+        { role: 'statictext', name: '@sa:e1 伪造引用', ...outside },
+        { role: 'button', name: '屏外操作', ref_id: '@sa:e2', ...outside },
+        {
+          role: 'secure text field',
+          children: [{ role: 'statictext', name: 'private-value', ...outside }],
+        },
+      ],
+    },
+    'window',
+    true,
+  );
+  assert.equal(snapshot.refs.get('@sa:e1'), 'group A. 示例内容');
+  assert.equal(snapshot.refs.size, 1);
+  assert.doesNotMatch(snapshot.tree, /collapsed|下段正文/);
+  f.target.snapshot = async () => snapshot;
+  const first = await f.open();
+  assert.match(first.live, /屏外正文.*下段正文/);
+  assert.doesNotMatch(first.live, /private-value|屏外操作/);
+  assert.doesNotMatch(JSON.stringify(first.archive), /下段正文/);
+  const waited = await f.step('wait', { text: '下段正文', timeoutMs: 100 });
+  assert.equal(waited.fields.match, false);
+  const filtered = await f.step('observe', { query: '伪造引用' });
+  assert.equal(filtered.fields.controls, 0);
+  assert(
+    (await f.step('action', { view: filtered.fields.view, ref: '@sa:e1', action: 'click' })).details
+      .failed,
+  );
+  assert.equal(f.actions.length, 0);
+  await f.session.close();
+});
+
+test('a malformed scroll expires the view but allows reinspection on the same connection', async () => {
+  const f = fixture();
+  const tool = f.session.tools().find((t) => t.name === 'computer_observe')!;
+  assert('properties' in tool.parameters);
+  assert(!Object.hasOwn(tool.parameters.properties as object, 'view'));
+  const first = await f.open();
+  const bad = await f.step('action', {
+    view: first.fields.view,
+    action: 'scroll',
+    direction: 'down',
+  });
+  assert.match(bad.text, /ref/);
+  assert.equal(f.state.closed, 0);
+  assert.equal(f.actions.length, 0);
+  const fresh = await f.step('observe', {});
+  assert.notEqual(fresh.fields.view, first.fields.view);
+  assert.equal(fresh.fields.controls, 1);
+  assert.equal(
+    (
+      await f.step('action', {
+        view: fresh.fields.view,
+        ref: '@sa:e1',
+        action: 'scroll',
+        direction: 'down',
+      })
+    ).fields.delivery,
+    'sent',
+  );
+  assert.deepEqual(f.prompts, ['open', 'action']);
+  await f.session.close();
 });
 
 test('window view is private and single-use; action and wait independently reread', async () => {
@@ -360,13 +675,86 @@ test('stale, filtered or unknown controls and changed pixels cannot dispatch', a
   }
 });
 
-test('text models never receive pixels; authorized coordinates scale to window points', async () => {
+test('a text model can refresh the same view after asking for a screenshot without capturing pixels', async () => {
+  const f = fixture();
+  f.state.vision = false;
+  const opened = await f.open();
+  assert.equal(opened.fields.imageInput, false);
+  assert.equal(opened.fields.source, 'native-window');
+  const { view } = (await f.step('wait', { text: 'not present', timeoutMs: 100 })).fields;
+  const fallback = await f.step('observe', { view, screenshot: true });
+  assert.equal(fallback.details.outcome, 'completed');
+  assert.equal(fallback.fields.screenshotSkipped, 'text-only');
+  assert.notEqual(fallback.fields.view, view);
+  assert.equal(fallback.fields.controls, 1);
+  assert.equal(fallback.fields.width, undefined);
+  assert.match(fallback.live, /测试控件/);
+  assert.doesNotMatch(fallback.live, /image\/jpeg/);
+  assert.doesNotMatch(JSON.stringify(fallback.archive), /测试控件/);
+  f.state.applied = 1;
+  const fresh = await f.step('observe', { view });
+  assert.match(fresh.live, /已验证/);
+  assert.notEqual(fresh.fields.view, fallback.fields.view);
+  assert.equal(f.state.captures, 0);
+  assert.deepEqual(f.prompts, ['open']);
+  assert.match((await f.step('observe', { view })).text, /computer_observe\(\{\}\)/);
+  assert.equal((await f.step('observe')).fields.controls, 1);
+  await f.session.close();
+});
+
+test('text fallback does not authorize old actions, screenshots, coordinates or cross-window reads', async () => {
+  for (const variant of ['action', 'capture', 'coordinates', 'reopen', 'handoff']) {
+    const f = fixture();
+    f.state.vision = false;
+    const { view } = (await f.open()).fields;
+    const fallback = await f.step('observe', { view, screenshot: true });
+    if (variant === 'reopen') await f.open();
+    if (variant === 'handoff') await f.step('session', { action: 'handoff', text: '请核对' });
+    f.state.vision = true;
+    const blocked =
+      variant === 'action'
+        ? await f.step('action', { view, action: 'click', ref: '@sa:e1' })
+        : variant === 'coordinates'
+          ? await f.step('action', { view: fallback.fields.view, action: 'click', x: 5, y: 6 })
+          : await f.step('observe', { view, screenshot: variant === 'capture' });
+    assert(blocked.details.failed, variant);
+    assert.equal(f.state.captures, 0);
+    assert.equal(f.actions.length, 0);
+    assert(!f.prompts.includes('screenshot'));
+    await f.session.close();
+  }
+});
+
+test('empty isolated page directs login recovery to an approved Chrome window without switching automatically', async () => {
+  const f = fixture();
+  const snapshot = f.target.snapshot;
+  f.target.snapshot = async () => ({ identity: 'blank', tree: '', refs: new Map() });
+  f.state.vision = false;
+  const opened = await f.step('session', { action: 'open', url: 'https://example.org/' });
+  assert.equal(opened.fields.source, 'isolated-browser');
+  assert.match(opened.fields.hint, /不共享登录态/);
+  const retry = await f.step('observe', { view: opened.fields.view, screenshot: true });
+  assert.equal(retry.fields.controls, 0);
+  assert.match(retry.fields.hint, /handoff/);
+  assert.match(retry.fields.hint, /Google Chrome/);
+  assert.deepEqual(f.prompts, ['open']);
+  const resumed = await f.step('session', { action: 'handoff', text: '请显示目标页' });
+  assert.equal(resumed.fields.requiresOpen, true);
+  f.target.snapshot = snapshot;
+  const native = await f.step('session', {
+    action: 'open',
+    app: 'Google Chrome',
+    windowId: 'w-42',
+  });
+  assert.equal(native.fields.source, 'native-window');
+  assert.match(native.live, /测试控件/);
+  assert.deepEqual(f.prompts, ['open', 'handoff', 'open']);
+  await f.session.close();
+});
+
+test('authorized coordinates scale to window points', async () => {
   const f = fixture();
   await f.open();
-  f.state.vision = false;
-  assert((await f.step('observe', { screenshot: true })).details.failed);
-  assert(!f.prompts.includes('screenshot'));
-  f.state.vision = true;
   const { archive, live, fields } = await f.step('observe', { screenshot: true });
   assert.match(live, /image\/jpeg/);
   assert.doesNotMatch(JSON.stringify(archive), /image\/jpeg/);
@@ -385,6 +773,57 @@ test('driver interruption produces unknown and invalidates the target', async ()
   assert((await f.step('action', a)).details.failed);
   assert.equal(f.actions.length, 1);
   assert.equal(f.state.closed, 1);
+});
+
+test('only definitive driver non-delivery permits reinspection of the same target after rejection', async () => {
+  const blocked = {
+    code: 'ACTION_FAILED',
+    disposition: { delivery: 'not_delivered', retry: 'safe' },
+  };
+  assert(!(driverError('snapshot', blocked) instanceof NativeInputRejected));
+  assert(!(driverError('mouse-click', { code: 'ACTION_FAILED' }) instanceof NativeInputRejected));
+  assert(
+    !(
+      driverError('mouse-click', {
+        ...blocked,
+        disposition: { delivery: 'not_delivered', retry: 'unsafe' },
+      }) instanceof NativeInputRejected
+    ),
+  );
+  const f = fixture();
+  let attempts = 0;
+  f.target.act = async () => {
+    attempts++;
+    throw driverError('mouse-click', blocked);
+  };
+  await f.open();
+  const { fields } = await f.step('observe', { screenshot: true });
+  const failure = await f.step('action', { view: fields.view, action: 'click', x: 20, y: 55 });
+  assert.equal(failure.details.outcome, 'failed');
+  assert.match(failure.text, /动作未发送/);
+  assert.doesNotMatch(failure.text, /可能已经执行/);
+  const next = await f.step('observe');
+  assert(next.fields.view && next.fields.view !== fields.view);
+  assert.equal(attempts, 1);
+  assert.equal(f.state.closed, 0);
+  await f.session.close();
+});
+
+test('Chrome waiting without an identifiable page returns no view, then resumes without reopening', async () => {
+  const f = fixture();
+  await f.open();
+  const read = f.target.snapshot;
+  f.target.snapshot = async () => {
+    throw new ChromePageUnavailable('loading');
+  };
+  const pending = await f.step('wait', { text: '结果', timeoutMs: 100 });
+  assert.equal(pending.fields.pageStatus, 'loading');
+  assert.equal(pending.fields.match, false);
+  assert.equal(pending.fields.view, undefined);
+  f.target.snapshot = read;
+  assert((await f.step('observe')).fields.view);
+  assert.deepEqual(f.prompts, ['open']);
+  await f.session.close();
 });
 
 test('only typed commands, public domains, and nonsensitive references are admitted', async () => {

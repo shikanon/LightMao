@@ -1,11 +1,24 @@
 const { app, BrowserWindow, dialog, globalShortcut, nativeImage, screen } = require('electron');
-const { showRequest } = require('./computer-request.cjs');
-const { join, basename } = require('node:path');
+const { showRequest, permissions } = require('./computer-request.cjs');
+const { join, basename, parse } = require('node:path');
+const { existsSync } = require('node:fs');
 
 const shortcut = 'CommandOrControl+Shift+Escape';
-function preview(bytes) {
+function preview(bytes, clip) {
   let image = nativeImage.createFromBuffer(Buffer.from(bytes));
   if (image.isEmpty()) return;
+  // The private driver reports the page in fractions of the window so Retina
+  // and non-Retina captures use the same coordinate space.
+  if (clip) {
+    const { width, height } = image.getSize();
+    const x = Math.round(clip.x * width);
+    const y = Math.round(clip.y * height);
+    const w = Math.round(clip.width * width);
+    const h = Math.round(clip.height * height);
+    if (!(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= width && y + h <= height)) return;
+    image = image.crop({ x, y, width: w, height: h });
+    if (image.isEmpty()) return;
+  }
   for (let edge = 1280; edge >= 400; edge -= 160) {
     const { width, height } = image.getSize();
     if (Math.max(width, height) > edge)
@@ -64,15 +77,29 @@ function installComputerUse(child) {
       });
   }
   async function selectFile(a, file) {
-    if (a.nextFile !== file.mode || a.busy) return false;
+    if (!a.nextFile || a.nextFile.mode !== file.mode || a.busy) return false;
+    const { automatic } = a.nextFile;
     a.nextFile = undefined;
     a.busy = true;
     try {
       if (file.mode === 'save') {
+        const directory = app.getPath('downloads');
+        const name = basename(file.name);
+        if (automatic) {
+          // The agent validates the extension and publishes via a no-clobber
+          // hard link. Only test exact candidate names, never list Downloads.
+          const parts = parse(name);
+          for (let i = 0; i <= 100; i++) {
+            const candidate = i ? parts.name + ' (' + i + ')' + parts.ext : name;
+            if (Buffer.byteLength(candidate) > 240) break;
+            const path = join(directory, candidate);
+            if (!existsSync(path)) return path;
+          }
+        }
         const { canceled, filePath } = await dialog.showSaveDialog({
           title: '保存浏览器下载',
           message: '选择新文件名。LightMao 不会替换已有文件。',
-          defaultPath: join(app.getPath('downloads'), basename(file.name)),
+          defaultPath: join(directory, name),
           buttonLabel: '保存',
         });
         return active === a && !canceled ? filePath : null;
@@ -92,7 +119,7 @@ function installComputerUse(child) {
   async function request(message) {
     const { run, approval, png, file } = message;
     if (active && active.run !== run) return false;
-    if (png) return active?.bar && !active.busy ? preview(png) : false;
+    if (png) return active?.bar && !active.busy ? preview(png, message.clip) : false;
     if (file) return active ? selectFile(active, file) : false;
     if (
       !approval ||
@@ -110,20 +137,31 @@ function installComputerUse(child) {
       };
     }
     const a = active;
-    a.busy = a.waiting = true;
-    a.bar?.hide();
+    // Only the agent utility process supplies the account policy. Keep ownership,
+    // the stop shortcut and the file request sequence identical in both modes.
+    const automatic =
+      message.fullAccess === true &&
+      !pause &&
+      (!approval.permission || permissions()[approval.permission] === true);
+    a.busy = true;
+    a.waiting = !automatic;
+    if (!automatic) a.bar?.hide();
     a.nextFile = undefined;
     try {
-      const yes = await showRequest(approval, {
-        signal: a.controller.signal,
-        shortcut: a.registered,
-      });
+      const yes =
+        automatic ||
+        (await showRequest(approval, {
+          signal: a.controller.signal,
+          shortcut: a.registered,
+          fullAccess: message.fullAccess === true,
+        }));
       if (!yes || active !== a) {
         if (pause && active === a) end(true);
         return false;
       }
-      if (approval.kind === 'download') a.nextFile = approval.native ? 'verify' : 'save';
-      if (!pause || approval.resume === 'window') indicator(a);
+      if (approval.kind === 'download')
+        a.nextFile = { mode: approval.native ? 'verify' : 'save', automatic };
+      if ((!automatic || !a.bar) && (!pause || approval.resume === 'window')) indicator(a);
       return true;
     } finally {
       a.busy = a.waiting = false;

@@ -54,17 +54,16 @@ ipcRenderer.once('computer:show', (_, data) => {
   el('target').textContent = target || '';
   const next = {
     window: '继续后会重新读取原窗口，请先收起敏感信息。',
-    unbound: '继续后如需读取窗口，会再次征求你的同意。',
-    browser: '后台网页已关闭。请在自己的浏览器打开目标页，继续后重新确认窗口。',
+    unbound: '继续后会按当前权限连接目标窗口，请先收起敏感信息。',
+    browser: '后台网页已关闭。请在自己的浏览器打开目标页，继续后会重新连接窗口。',
   };
   el('detail').textContent = {
     open: permission
-      ? '当前模型将看到窗口列表或目标窗口的控件文字。截图和操作会单独询问。'
+      ? '当前模型将看到窗口列表或目标窗口的控件文字。' +
+        (data.fullAccess ? '开启系统权限后，按全部权限自动执行。' : '截图和操作会单独询问。')
       : detail,
     action: detail,
-    screenshot: permission
-      ? '截图包含整个目标窗口。请先收起密码、验证码等敏感信息。'
-      : '只截取独立网页当前可见区域。请先收起敏感信息。',
+    screenshot: '仅截取目标窗口或网页可见区域。请先收起密码、验证码等敏感信息。',
     download:
       detail +
       '\n' +

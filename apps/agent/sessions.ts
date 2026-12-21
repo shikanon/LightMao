@@ -334,7 +334,12 @@ export class SessionService {
   patch(
     owner: string,
     id: string,
-    input: { title?: string; pinned?: boolean; archived?: boolean },
+    input: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      expertTeamChoice?: Session['expertTeamChoice'];
+    },
   ) {
     const session = this.get(id, owner);
     if (session.activeRunId) fail(409, '会话正在运行，请先停止或等待完成', 'SESSION_BUSY');
@@ -342,7 +347,10 @@ export class SessionService {
       ...session,
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
-      ...(input.archived !== undefined ? { archivedAt: input.archived ? now() : undefined } : {}),
+      ...(input.archived !== undefined
+        ? { archivedAt: input.archived ? session.archivedAt ?? now() : undefined }
+        : {}),
+      ...(input.expertTeamChoice !== undefined ? { expertTeamChoice: input.expertTeamChoice } : {}),
       revision: (session.revision || 0) + 1,
       updatedAt: now(),
     };

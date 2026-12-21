@@ -55,6 +55,8 @@ const unitTests = new Set([
   'tests/project-memory-search.test.ts',
   'tests/memory-history-dedup.test.ts',
   'tests/desktop-rpc.test.ts',
+  'tests/computer-use.test.ts',
+  'tests/run-steering.test.ts',
   'tests/desktop-update.test.ts',
   'tests/publications.test.ts',
   'tests/resource-boards.test.ts',

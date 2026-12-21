@@ -85,6 +85,30 @@ test('Main discovers global, project and team capabilities only in the configure
     const other = await post<Project>('/local/projects', { name: 'B', engine: 'Web' });
     const session = await post<Session>('/local/sessions', { projectId: project.id });
     const following = await post<Session>('/local/sessions', { projectId: other.id });
+    const pinned = await post<Session>('/local/sessions', {
+      projectId: project.id, expertTeamChoice: 'game-threejs-3d',
+    });
+    assert.equal(pinned.expertTeamChoice, 'game-threejs-3d');
+    const mismatchCreate = await local.app.inject({
+      method: 'POST', url: '/local/sessions', headers,
+      payload: { projectId: project.id, expertTeamChoice: 'game-godot' },
+    });
+    assert.equal(mismatchCreate.statusCode, 400);
+    assert.equal(mismatchCreate.json().code, 'EXPERT_TEAM_ENGINE_MISMATCH');
+    const unpinned = await post<Session>(
+      `/local/sessions/${pinned.id}`, { expertTeamChoice: 'project' }, 'PATCH',
+    );
+    assert.equal(unpinned.expertTeamChoice, 'project');
+    const mismatchPatch = await local.app.inject({
+      method: 'PATCH', url: `/local/sessions/${pinned.id}`, headers,
+      payload: { expertTeamChoice: 'game-godot' },
+    });
+    assert.equal(mismatchPatch.statusCode, 400);
+    assert.equal(mismatchPatch.json().code, 'EXPERT_TEAM_ENGINE_MISMATCH');
+    const cleared = await post<Session>(
+      `/local/sessions/${pinned.id}`, { expertTeamChoice: 'none' }, 'PATCH',
+    );
+    assert.equal(cleared.expertTeamChoice, 'none');
     const { skills: stock } = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
     const bundled = stock.find((skill) => skill.slug === 'frontend-game-development');
     assert(bundled);
@@ -210,12 +234,20 @@ test('Main discovers global, project and team capabilities only in the configure
     await post(`/local/projects/${other.id}`, { expertTeamId: gameExpertTeam.id }, 'PATCH');
     const inherited = await turn(following.id, 'project');
     assert.equal(inherited.run.expertTeamId, gameExpertTeam.id);
-    assert(capture(inherited.index).includes(skills[0].id) && capture(inherited.index).includes(skills[2].id));
+    // Workbench isolation: only the workbench roster and this project's own
+    // capabilities are admitted; user-global capabilities are hidden.
+    assert(!capture(inherited.index).includes(skills[0].id));
+    assert(capture(inherited.index).includes(skills[2].id));
     assert(!capture(inherited.index).includes(skills[1].id));
-    assert(hasTool(inherited.index, connections[0]) && hasTool(inherited.index, connections[2]));
+    assert(!hasTool(inherited.index, connections[0]));
+    assert(hasTool(inherited.index, connections[2]));
     assert(!hasTool(inherited.index, connections[1]));
     const override = await turn(following.id, 'none');
     assert.equal(override.run.expertTeamId, null);
+    // Opting out of the workbench restores the global + project behavior.
+    assert(capture(override.index).includes(skills[0].id));
+    assert(!capture(override.index).includes(skills[2].id));
+    assert(hasTool(override.index, connections[0]));
     assert(!hasTool(override.index, connections[2]));
     for (const skill of [bundled, visual]) {
       const blocked = await local.app.inject({
@@ -260,11 +292,14 @@ test('Main discovers global, project and team capabilities only in the configure
     assert.equal(pausedPick.statusCode, 400, pausedPick.body);
 
     const unaffected = await turn(following.id, 'project');
-    assert(unaffected.run.discoveredSkillIds?.includes(skills[0].id));
+    // Project A's pauses must not leak into project B; global capabilities
+    // stay hidden there by workbench isolation while the roster remains.
+    assert(!unaffected.run.discoveredSkillIds?.includes(skills[0].id));
     assert(unaffected.run.discoveredSkillIds?.includes(skills[2].id));
     assert(unaffected.run.discoveredSkillIds?.includes(visual.id));
     assert(hasNamedTool(unaffected.index, 'search_web_guidance'));
-    assert(hasTool(unaffected.index, connections[0]) && hasTool(unaffected.index, connections[2]));
+    assert(!hasTool(unaffected.index, connections[0]));
+    assert(hasTool(unaffected.index, connections[2]));
 
     await post(`/api/skills/${skills[0].id}`, { enabled: false }, 'PATCH');
     for (const [kind, id] of settings) await setPause(kind, id, false);
@@ -328,7 +363,7 @@ test('Main discovers global, project and team capabilities only in the configure
     ] as const) {
       const mismatch = await local.app.inject({ method: 'POST', url, headers, payload });
       assert.equal(mismatch.statusCode, 400, mismatch.body);
-      assert.match(mismatch.body, /所选游戏制作专家团与项目引擎不匹配/);
+      assert.match(mismatch.body, /所选游戏制作工作台与项目引擎不匹配/);
     }
   } finally {
     await local.app.close();

@@ -2288,31 +2288,19 @@ kbd {
     font-size: var(--type-ui);
     min-width: 0;
   }
-  & .model-select select {
-    field-sizing: content;
-    font-size: inherit;
+  & .composer-toolbar .model-select svg {
+    flex-shrink: 0;
   }
-  & .selection-label {
+  & .model-select .selection-label {
     color: var(--text);
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  /* Make the entire model label open the picker. */
-  & .model-select .selection-label + select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    max-width: none;
-    height: 100%;
-    opacity: 0;
-  }
-  & .model-select:has(select:focus-visible) {
-    outline: 2px solid var(--accent);
-  }
-  & .composer-toolbar .model-select:has(select:open),
-  & .composer-toolbar .model-select:hover,
+  & .welcome .suggestions > button:hover,
+  & .composer-toolbar .model-trigger:has(+ .model-picker:popover-open),
+  & .composer-toolbar .model-select:not(.model-trigger):hover,
   & .composer-toolbar .icon-button:hover {
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
@@ -3376,6 +3364,22 @@ td {
   gap: 10px;
   min-width: 0;
 }
+.session-archive-policy,
+.session-archive-policy label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.session-archive-policy {
+  margin-bottom: 16px;
+}
+.session-archive-policy label {
+  color: var(--text);
+}
+.session-archive-policy select,
 .session-history-filters select {
   min-width: 0;
   max-width: 180px;

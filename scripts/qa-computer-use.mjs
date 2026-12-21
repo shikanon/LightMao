@@ -17,6 +17,9 @@ import { BrowserPage } from '../apps/agent/computer/browser.ts';
 import { nativeTarget } from '../apps/agent/computer/native.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 import { Store } from '../packages/shared/store.ts';
+import { COZE_TURBO_261215, DEEPSEEK_FLASH_261214 } from '../packages/shared/model-budget.ts';
+const custom = process.argv.includes('--custom');
+const visionModel = process.argv.includes('--deepseek') ? DEEPSEEK_FLASH_261214 : COZE_TURBO_261215;
 const root = await mkdtemp(join(tmpdir(), 'lm-computer-qa-'));
 const out = await qaArtifactDirectory('computer-use');
 let chromeWindow;
@@ -34,6 +37,7 @@ const pass = (step) => {
 };
 let turn = 0,
   failed,
+  chromeView,
   skillId;
 const upstream = createServer(async (req, res) => {
   const chunks = [];
@@ -90,8 +94,16 @@ const upstream = createServer(async (req, res) => {
         args = { screenshot: true };
         break;
       case 5:
+        assert.equal(body.model, visionModel);
+        assert.equal(body.reasoning_effort, 'max');
+        assert.equal(body.thinking.type, 'enabled');
+        // The skill itself explains screenshotSkipped. Check the live tool receipt only.
+        assert(
+          text.includes('"imageInput":true') && !text.includes('screenshotSkipped'),
+          text.slice(0, 300),
+        );
         assert(wire.includes('data:image/jpeg;base64,'), 'image missing ' + latest.slice(0, 300));
-        pass('bounded image in model input');
+        pass('bounded image and maximum effort in model input for ' + visionModel);
         name = 'computer_wait';
         args = { text: '已验证', timeoutMs: 1200 };
         break;
@@ -129,12 +141,59 @@ const upstream = createServer(async (req, res) => {
         args = { action: 'open', app: 'Google Chrome', windowId: chromeWindow };
         break;
       case 13:
+        assert(view && text.includes('坐标测试') && text.includes('嵌套页面'), text.slice(0, 350));
+        name = 'computer_observe';
+        args = { view, screenshot: true };
+        break;
+      case 14: {
+        assert(view && wire.includes('data:image/jpeg;base64,'), text.slice(0, 320));
+        const width = Number(text.match(/"width":(\d+)/)?.[1]);
+        const height = Number(text.match(/"height":(\d+)/)?.[1]);
+        assert(
+          Math.abs(width / height - 1280 / 720) < 0.04,
+          'unexpected page crop ' + width + 'x' + height,
+        );
+        name = 'computer_action';
+        args = { action: 'click', view, x: 400, y: 55 };
+        break;
+      }
+      case 15:
+        assert(
+          view && text.includes('"delivery":"sent"') && text.includes('点击次数1'),
+          text.slice(0, 360),
+        );
+        pass('Chrome page crop and one verified click at (400,55) with nested frame');
+        break;
+      case 16:
+        name = 'computer_session';
+        args = { action: 'open', app: 'Google Chrome', windowId: chromeWindow };
+        break;
+      case 17:
         assert(view && latest.includes('下载测试文件'), 'no Chrome link ' + latest.slice(0, 260));
+        assert(text.includes('"source":"native-window"') && text.includes('"imageInput":false'));
+        name = 'computer_wait';
+        args = { text: '不存在的控件', timeoutMs: 100 };
+        break;
+      case 18:
+        assert(view && text.includes('"match":false'));
+        chromeView = view;
+        name = 'computer_observe';
+        args = { view, screenshot: true };
+        break;
+      case 19:
+        assert(view && view !== chromeView && text.includes('"screenshotSkipped":"text-only"'));
+        assert(text.includes('下载测试文件') && !wire.includes('data:image/jpeg;base64,'));
+        name = 'computer_observe';
+        args = { view: chromeView };
+        break;
+      case 20:
+        assert(view && view !== chromeView && text.includes('下载测试文件'));
+        pass('text-only Chrome observation recovers from screenshot and old-view read');
         name = 'computer_action';
         args = { action: 'download', view, ref: text.match(/(@s\w+:e\d+) link 下载测试文件/)?.[1] };
         assert(args.ref, 'missing link reference');
         break;
-      case 14:
+      case 21:
         assert(
           latest.includes('user-selected') &&
             latest.includes(createHash('sha256').update(csv).digest('hex')),
@@ -228,7 +287,7 @@ try {
   api = await createApi({
     dataDir,
     demo: true,
-    modelId: 'doubao-seed-2-1-pro-260915',
+    modelId: visionModel,
     arkKey: 'qa-only',
     arkBase: 'http://127.0.0.1:' + upstream.address().port,
   });
@@ -252,6 +311,41 @@ try {
   });
   const page = await app.firstWindow();
   await page.getByRole('navigation', { name: '主导航' }).waitFor({ timeout: 20000 });
+  const picker = page.getByRole('button', { name: /^选择模型/ });
+  const depth = page.getByRole('slider', { name: '思考深度' });
+  assert.equal(await depth.isVisible(), false);
+  assert.equal(await picker.locator('.model-effort').innerText(), '高');
+  assert.equal(
+    await picker.evaluate((el) => getComputedStyle(el).backgroundColor),
+    'rgba(0, 0, 0, 0)',
+  );
+  await picker.click();
+  await depth.waitFor({ timeout: 5000 });
+  assert.equal(await depth.getAttribute('aria-valuetext'), '高');
+  const modelPanel = page.getByRole('dialog', { name: '模型与思考深度' });
+  assert.deepEqual(await modelPanel.getByRole('button').allInnerTexts(), [
+    '关闭',
+    '低',
+    '高',
+    '最高',
+  ]);
+  await modelPanel.getByRole('button', { name: '低', exact: true }).click();
+  await page
+    .locator('.reasoning-slider input[aria-disabled="false"][aria-valuetext="低"]')
+    .waitFor({ timeout: 5000 });
+  assert.equal(await picker.locator('.model-effort').innerText(), '低');
+  const saved = page.waitForResponse(
+    (r) => r.url().endsWith('/api/model-selection') && r.request().method() === 'PATCH',
+  );
+  await depth.press('End');
+  assert.equal((await saved).status(), 200);
+  await page
+    .locator('.reasoning-slider input:enabled[aria-disabled="false"][aria-valuetext="最高"]')
+    .waitFor({ timeout: 5000 });
+  await page.keyboard.press('Escape');
+  await depth.waitFor({ state: 'hidden' });
+  assert.equal(await picker.locator('.model-effort').innerText(), '最高');
+  pass('collapsed model shows the saved effort and hides the slider');
   const call = (url, payload) =>
     page.evaluate(
       async ({ url, payload }) => {
@@ -268,6 +362,18 @@ try {
       },
       { url, payload },
     );
+  const auth = await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} });
+  assert.equal((await call('/api/permissions')).mode, 'full');
+  if (custom) {
+    const configured = await api.app.inject({
+      method: 'PATCH',
+      url: '/api/permissions',
+      headers: { authorization: 'Bearer ' + auth.json().token },
+      payload: { mode: 'custom', revision: 0 },
+    });
+    assert.equal(configured.statusCode, 200);
+    assert.equal((await call('/api/permissions')).mode, 'custom');
+  }
   skillId = (await call('/api/bootstrap')).skills.find((s) => s.slug === 'computer-use').id;
   const initial = await call('/local/bootstrap');
   const session = await call('/local/sessions', {
@@ -306,10 +412,10 @@ try {
         .find((w) => !w.isClosed() && w.url().includes('computer-request.html'));
       if (w) {
         await w.locator('body[data-kind="' + kind + '"]').waitFor({ timeout: 3500 });
-        if (chromeWindow && ['open', 'download'].includes(kind)) {
+        if (chromeWindow && ['open', 'download', 'screenshot', 'action'].includes(kind)) {
           const title = await w.locator('#target').textContent();
           assert(title.includes(chromeWindow) && title.startsWith('Google Chrome'));
-          if (kind === 'download') assert(title.includes(browserName));
+          if (kind !== 'open') assert(title.includes(browserName));
         } else if (['open', 'action', 'screenshot'].includes(kind))
           assert((await w.locator('#target').textContent()).startsWith(targetName));
         await delay(160);
@@ -345,14 +451,20 @@ try {
     prompt: '电脑操作，检查本机测试窗口。',
   });
   let events;
-  for (const kind of ['open', 'action', 'action', 'screenshot']) {
-    const w = await panel(kind);
-    await w.screenshot({ path: join(out, kind + '.png') });
-    if (kind === 'open')
-      assert.equal(await waitForWindow(targetName, fixture.pid, 'LightMao QA'), fixtureWindow);
-    await respond(w, '#allow');
-  }
+  if (custom)
+    for (const kind of ['open', 'action', 'action', 'screenshot']) {
+      const w = await panel(kind);
+      await w.screenshot({ path: join(out, kind + '.png') });
+      if (kind === 'open')
+        assert.equal(await waitForWindow(targetName, fixture.pid, 'LightMao QA'), fixtureWindow);
+      await respond(w, '#allow');
+    }
   const handoff = await panel('handoff');
+  pass(
+    custom
+      ? 'custom mode requests approval for open, actions and screenshot'
+      : 'default full mode reaches handoff with zero permission clicks',
+  );
   await handoff.screenshot({ path: join(out, 'handoff.png') });
   assert.equal(turn, 7);
   // Simulate the user's action in our disposable window, independently of the
@@ -391,7 +503,7 @@ try {
     workMode: 'act',
     prompt: '电脑操作，读取测试窗口并等待我接管。',
   });
-  await respond(await panel('open'), '#allow');
+  if (custom) await respond(await panel('open'), '#allow');
   for (let i = 0; i < 100 && turn < 11 && !failed; i++) await delay(100);
   if (failed) throw failed;
   assert.equal(turn, 11);
@@ -435,7 +547,13 @@ try {
     chromiumSandbox: true,
     args: ['--force-renderer-accessibility', '--mute-audio'],
   });
-  const page2 = await chrome.newPage({ acceptDownloads: true });
+  const context = await chrome.newContext({
+    acceptDownloads: true,
+    viewport: { width: 1280, height: 720 },
+  });
+  const other = await context.newPage();
+  await other.setContent('<title>Other test tab</title>');
+  const page2 = await context.newPage();
   await page2.route('https://fixture.test/**', (r) =>
     r.fulfill(
       r.request().url().endsWith('/sample.csv')
@@ -446,7 +564,10 @@ try {
           }
         : {
             contentType: 'text/html; charset=utf-8',
-            body: '<title>' + browserName + '</title><a href="/sample.csv">下载测试文件</a>',
+            body: `<title>${browserName}</title><a href="/sample.csv">下载测试文件</a>
+            <button style="position:absolute;left:340px;top:22px;width:160px;height:80px"
+              onclick="this.innerText='点击次数'+(++window.hits)">坐标测试</button>
+            <script>window.hits=0</script><iframe style="position:absolute;top:160px;left:50px" srcdoc="<button>嵌套页面</button>"></iframe>`,
           },
     ),
   );
@@ -458,6 +579,23 @@ try {
   await cdp.detach();
   chromeWindow = await waitForWindow('Google Chrome', pid, browserName);
   assert(chromeWindow, 'no matching test Chrome window');
+  const vision = await call('/local/sessions/' + session.id + '/runs', {
+    mode: 'ark',
+    workMode: 'act',
+    skillIds: [skillId],
+    prompt: '电脑操作，点击测试窗口中的坐标测试按钮一次并核验。',
+  });
+  if (custom)
+    for (const kind of ['open', 'screenshot', 'action']) await respond(await panel(kind), '#allow');
+  for (let i = 0; i < 150; i++) {
+    events = await call('/local/runs/' + vision.id + '/events');
+    if (events.some((e) => e.type === 'run.finished')) break;
+    await delay(150);
+  }
+  if (failed) throw failed;
+  assert.equal(turn, 16);
+  assert.equal(events.at(-1).data.status, 'completed');
+  assert.equal(await page2.evaluate(() => window.hits), 1);
   // Playwright saves the exact Chrome event, simulating the user's file choice.
   // The actual UI approval, private IPC, AX click, file validation and model receipt run normally.
   await app.evaluate(({ dialog }, path) => {
@@ -471,25 +609,36 @@ try {
       return { canceled: false, filePaths: [path] };
     };
   }, testFile);
+  // Replay a text-only model asking for pixels and then reading the old view.
+  // Only the local fixture API and synthetic upstream are used.
+  const switched = await api.app.inject({
+    method: 'PATCH',
+    url: '/api/admin/model',
+    headers: { authorization: 'Bearer ' + auth.json().token },
+    payload: { modelId: 'fixture-text-only', revision: 0 },
+  });
+  assert.equal(switched.statusCode, 200);
+  const saving = page2
+    .waitForEvent('download', { timeout: 25000 })
+    .then((file) => file.saveAs(testFile));
+  saving.catch(() => {});
   const fourth = await call('/local/sessions/' + session.id + '/runs', {
     mode: 'ark',
     workMode: 'act',
     skillIds: [skillId],
     prompt: '电脑操作，仅下载测试窗口中的测试文件。',
   });
-  await respond(await panel('open'), '#allow');
-  const question = await panel('download');
-  assert.match(await question.locator('#detail').innerText(), /链接「下载测试文件」/);
-  await question.screenshot({ path: join(out, 'download.png') });
-  await question.keyboard.press('2');
-  assert.equal(await question.locator('#stop').getAttribute('aria-checked'), 'true');
-  await question.keyboard.press('1');
-  assert.equal(await question.locator('#allow').getAttribute('aria-checked'), 'true');
-  const saving = page2
-    .waitForEvent('download', { timeout: 12000 })
-    .then((file) => file.saveAs(testFile));
-  saving.catch(() => {});
-  await respond(question);
+  if (custom) {
+    await respond(await panel('open'), '#allow');
+    const question = await panel('download');
+    assert.match(await question.locator('#detail').innerText(), /链接「下载测试文件」/);
+    await question.screenshot({ path: join(out, 'download.png') });
+    await question.keyboard.press('2');
+    assert.equal(await question.locator('#stop').getAttribute('aria-checked'), 'true');
+    await question.keyboard.press('1');
+    assert.equal(await question.locator('#allow').getAttribute('aria-checked'), 'true');
+    await respond(question);
+  }
   await saving;
   await app.evaluate(() => {
     globalThis.fixtureSaved();
@@ -501,7 +650,7 @@ try {
     await delay(150);
   }
   if (failed) throw failed;
-  assert.equal(turn, 15);
+  assert.equal(turn, 22);
   assert.equal(events.at(-1).data.status, 'completed');
   assert.equal(await readFile(testFile, 'utf8'), csv);
   assert(!JSON.stringify(events).includes(testFile));

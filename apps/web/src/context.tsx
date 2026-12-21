@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { ExpertTeamChoice } from '../../../packages/shared/expert-teams';
 import type {
   CloudBootstrap,
   LocalBootstrap,
@@ -33,7 +34,7 @@ export interface WorkspaceContext {
   refresh: () => Promise<void>;
   notify: (s: string) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
-  newSession: (projectId?: string) => Promise<void>;
+  newSession: (projectId?: string, expertTeamChoice?: ExpertTeamChoice) => Promise<void>;
   creatingSession: boolean;
   logout: () => void;
 }

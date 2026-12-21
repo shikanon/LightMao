@@ -4,7 +4,49 @@ import type { SessionPage, SessionSummary } from '../../../../packages/shared/ty
 import { useWorkspace } from '../context';
 import { api } from '../api';
 import { SearchBox, Empty, Spinner, Status, formatTime } from '../components/UI';
-import { ManageSessionDialog } from './SessionActions';
+import { archiveNotice, ManageSessionDialog } from './SessionActions';
+
+function ArchivePolicy({ hours }: { hours: number }) {
+  const w = useWorkspace();
+  const [draft, setDraft] = useState(hours);
+  const [saving, setSaving] = useState(false);
+  const options = new Map([[24, '24 小时'], [72, '3 天'], [168, '7 天'], [720, '30 天'], [0, '不自动清理']]);
+  if (!options.has(hours)) options.set(hours, hours + ' 小时');
+  async function save() {
+    setSaving(true);
+    try {
+      await w.perform(async () => {
+        await api('/local/maintenance/archive/retention', {
+          method: 'PUT',
+          body: JSON.stringify({ archivedSessionHours: draft }),
+        });
+        await w.refresh();
+      }, '归档保留时间已更新');
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <div className="session-archive-policy">
+      <label>
+        归档保留时间
+        <select value={draft} disabled={saving} onChange={(e) => setDraft(Number(e.target.value))}>
+          {[...options].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      {hours !== draft && (
+        <button className="button primary small-button" disabled={saving} onClick={() => void save()}>
+          保存
+        </button>
+      )}
+      <span>
+        {hours !== draft
+          ? draft ? '适用于本机当前账号的所有项目，已到期的会话将在保存后清理。' : '保存后，本机当前账号的所有项目将停止自动清理归档会话。'
+          : hours ? '到期后自动清理。置顶、运行中或仍被分支和任务依赖的会话暂时保留。' : '已关闭归档自动清理。'}
+      </span>
+    </div>
+  );
+}
 
 const statusLabels: Record<string, string> = {
   running: '运行中',
@@ -81,6 +123,20 @@ export function Sessions({
       });
     return () => controller.abort();
   }, [params, revision, externalRevision]);
+  useEffect(() => {
+    const hours = w.local.archivedSessionHours;
+    if (!hours || managed || !items.some((item) => item.archivedAt && !item.pinned)) return;
+    const timer = setInterval(async () => {
+      if (!items.some((item) => item.archivedAt && !item.pinned &&
+          Date.parse(item.archivedAt) + hours * 3_600_000 <= Date.now())) return;
+      const query = new URLSearchParams(params);
+      query.set('limit', '1');
+      const current = generation.current;
+      const counts = await api<SessionPage>('/local/sessions?' + query).catch(() => undefined);
+      if (current === generation.current && counts && counts.total !== total) void reload();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [items, managed, params, total, reload, w.local.archivedSessionHours]);
   async function loadMore() {
     if (!cursor || pending.current) return;
     pending.current = true;
@@ -157,6 +213,9 @@ export function Sessions({
             <SearchBox value={query} onChange={setQuery} placeholder="搜索会话名称或消息…" />
           </div>
         </div>
+        {state === 'archived' && w.local.archivedSessionHours !== undefined && (
+          <ArchivePolicy key={w.local.archivedSessionHours} hours={w.local.archivedSessionHours} />
+        )}
         {error && (
           <div className="session-history-error" role="alert">
             <p>{error}</p>
@@ -207,7 +266,9 @@ export function Sessions({
                             分支
                           </span>
                         )}
-                        <time>{formatTime(item.updatedAt)}</time>
+                        {item.archivedAt ? (
+                          <span>{archiveNotice(item, w.local.archivedSessionHours)}</span>
+                        ) : <time>{formatTime(item.updatedAt)}</time>}
                       </span>
                       {item.preview && (
                         <span className="session-history-preview">

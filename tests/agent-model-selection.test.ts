@@ -18,8 +18,10 @@ import {
   smartAgentModels,
   subagentModelRole,
 } from '../packages/shared/agent-model-routing.ts';
-import { DEFAULT_AGENT_MODEL, DEFAULT_VISION_MODEL } from '../packages/shared/model-budget.ts';
-import { KIMI_K3_1_PRO_MODEL_ID } from '../packages/shared/model-protocol.ts';
+import {
+  COZE_TURBO_261215, DEEPSEEK_FLASH_261214, DEFAULT_AGENT_MODEL, DEFAULT_VISION_MODEL,
+} from '../packages/shared/model-budget.ts';
+import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID } from '../packages/shared/model-protocol.ts';
 import type { CloudBootstrap } from '../packages/shared/types.ts';
 
 const main = {
@@ -267,6 +269,35 @@ test('account-scoped model choice CAS rejects stale or arbitrary routes before b
     const reset = await setImage('auto', 3);
     assert.equal(reset.statusCode, 200, reset.body);
     assert.equal(reset.json().roles.main.imageInput, undefined);
+    const patchChoice = async (payload: object, status = 200) => {
+      const response = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers, payload });
+      assert.equal(response.statusCode, status, response.body);
+      return response.json();
+    };
+    assert.deepEqual(fixed.json().reasoning.levels, ['low', 'high', 'max']);
+    await patchChoice({ modelId: KIMI_K3_1_PRO_MODEL_ID, reasoningEffort: 'none', revision: 4 }, 400);
+    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'low', revision: 4 }, 409);
+    const coze = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 4 });
+    assert.deepEqual(coze.reasoning.levels, ['none', 'low', 'high', 'max']);
+    assert.equal(coze.reasoning.effort, 'high');
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'ultra', revision: 5 }, 400);
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'none', revision: 5 });
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'low', revision: 5 }, 409);
+    const deepseek = await patchChoice({ mode: 'fixed', modelId: DEEPSEEK_FLASH_261214, revision: 6 });
+    assert.equal(deepseek.reasoning.effort, 'high');
+    await patchChoice({ modelId: DEEPSEEK_FLASH_261214, reasoningEffort: 'max', revision: 7 });
+    assert.equal((await readChoice(headers)).reasoning.effort, 'max');
+    const restored = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 8 });
+    assert.equal(restored.reasoning.effort, 'none');
+    const glm = await patchChoice({ mode: 'fixed', modelId: GLM_5_4_MODEL_ID, revision: 9 });
+    assert.deepEqual(glm.reasoning.levels, ['low', 'high', 'max']);
+    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'none', revision: 10 }, 400);
+    await patchChoice({ mode: 'smart', revision: 10 });
+    const smartDepth = await patchChoice({ modelId: DEFAULT_AGENT_MODEL, reasoningEffort: 'low', revision: 11 });
+    assert.equal(smartDepth.mode, 'smart');
+    assert.equal(smartDepth.roles.art.modelId, KIMI_K3_1_PRO_MODEL_ID);
+    assert.equal((await readChoice(otherHeaders)).revision, 1);
+    assert.deepEqual(api.store.get('config', 'model', 'system'), original);
   } finally {
     await api.app.close();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

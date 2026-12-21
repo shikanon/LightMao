@@ -233,10 +233,10 @@ export function CommandPalette({
       },
       {
         id: 'expert-teams',
-        label: '专家团',
-        hint: '团队与成员',
+        label: '工作台',
+        hint: '工作台与能力',
         icon: <UsersRound size={15} />,
-        keywords: 'expert teams 专家团 团队 工具',
+        keywords: 'expert teams 工作台 专家团 团队 工具',
       },
       {
         id: 'assets',

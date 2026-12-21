@@ -5,6 +5,8 @@ import {
 } from './model-protocol.ts';
 
 export const DEFAULT_AGENT_MODEL = 'deepseek-v4-1-flash-261017';
+export const DEEPSEEK_FLASH_261214 = 'deepseek-v4-1-flash-261214';
+export const COZE_TURBO_261215 = 'coze-2-2-turbo-261215';
 export const DEFAULT_VISION_MODEL = 'doubao-seed-evolving';
 export const MAX_CONFIGURED_OUTPUT = 1_024_000;
 export type ImageInputMode = 'auto' | 'on' | 'off';
@@ -71,7 +73,7 @@ const profiles: Record<string, { label: string; context: number; output: number;
       limit: 256_000,
     },
     [DEFAULT_AGENT_MODEL]: {
-      label: 'DeepSeek V4.1 Flash',
+      label: 'DeepSeek V4.1 Flash · 261017',
       context: 1_024_000,
       output: 128_000,
       limit: 384_000,

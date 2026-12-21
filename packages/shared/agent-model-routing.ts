@@ -1,7 +1,15 @@
-import type { AgentModelRole, AgentModelRouting, CloudBootstrap, ModelConfig } from './types.ts';
+import type {
+  AgentModelRole,
+  AgentModelRouting,
+  AgentReasoningEffort,
+  CloudBootstrap,
+  ModelConfig,
+} from './types.ts';
 import {
   DEFAULT_AGENT_MODEL,
   DEFAULT_VISION_MODEL,
+  COZE_TURBO_261215,
+  DEEPSEEK_FLASH_261214,
   modelDefaults,
   workingContextWindow,
   workingOutputTokenBudget,
@@ -14,11 +22,26 @@ export const selectableAgentModelIds = [
   KIMI_K3_1_PRO_MODEL_ID,
   DEFAULT_VISION_MODEL,
   GLM_5_4_MODEL_ID,
-  'deepseek-v4-1-flash-261214',
+  COZE_TURBO_261215,
+  DEEPSEEK_FLASH_261214,
   'deepseek-v4-1-flash-economy-261214',
-  'coze-2-2-turbo-261215',
   'doubao-seed-2-2-turbo-261215',
 ] as const;
+// Ark Chat API, https://docs.volcengine.com/docs/ark/deep-thinking
+// Expose distinct behaviors only. Several accepted aliases map to the same level.
+export function mainReasoning(
+  modelId: string,
+  preferred?: AgentReasoningEffort,
+): AgentModelRouting['reasoning'] {
+  if (!selectableAgentModelIds.some((id) => id === modelId)) return;
+  const alwaysOn = modelId === KIMI_K3_1_PRO_MODEL_ID || modelId === GLM_5_4_MODEL_ID;
+  const levels: AgentReasoningEffort[] = alwaysOn
+    ? ['low', 'high', 'max']
+    : ['none', 'low', 'high', 'max'];
+  // Preserve LightMao's existing Seed Evolving default until the user changes it.
+  const initial = alwaysOn ? 'max' : modelId === DEFAULT_VISION_MODEL ? 'none' : 'high';
+  return { modelId, levels, effort: preferred && levels.includes(preferred) ? preferred : initial };
+}
 /** An explicit, inspectable policy, not a claim that the combination is optimal. */
 export const smartAgentModels: Record<AgentModelRole, string> = {
   main: DEFAULT_AGENT_MODEL,
@@ -80,7 +103,10 @@ export function subagentModelRole(role: {
   if (['gameplay', 'framework', 'programmer', 'architect'].includes(role.id)) return 'coding';
   if (role.kind === 'reviewer' || ['auditor', 'reviewer', 'player'].includes(role.id))
     return 'review';
-  if (role.kind === 'implementer' && role.capabilities?.some((cap) => cap === 'image' || cap === 'video'))
+  if (
+    role.kind === 'implementer' &&
+    role.capabilities?.some((cap) => cap === 'image' || cap === 'video')
+  )
     return 'art';
   return 'main';
 }
@@ -92,7 +118,8 @@ export function agentModelRoleHeaders(
     ? {
         'X-Lightmao-Agent-Role': role,
         ...(backend.agentModelRouting.taskModelId
-          ? { 'X-Lightmao-Task-Model': backend.agentModelRouting.taskModelId } : {}),
+          ? { 'X-Lightmao-Task-Model': backend.agentModelRouting.taskModelId }
+          : {}),
         'X-Lightmao-Expected-Selection-Revision': String(backend.agentModelRouting.revision),
       }
     : {};

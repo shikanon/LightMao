@@ -79,7 +79,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
     scoped.filter(
       ({ plugin: p, global, expertTeam }) =>
         (filter === 'all' || p.installed === (filter === 'installed')) &&
-        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作专家团' : ''}`
+        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作工作台' : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -226,7 +226,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 .map((team) => ({
                   scope: expertScope(team.id),
                   tools: builtinPluginToolsByScope(detail.plugin, team.id).expertTeam,
-                  hint: '插件启用后，选用该专家团时主 Agent 才能发现。',
+                  hint: '插件启用后，选用该工作台时主 Agent 才能发现。',
                 })),
             ]
               .filter(({ tools }) => tools.length)

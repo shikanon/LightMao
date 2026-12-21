@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import type { Store } from '../../packages/shared/store.ts';
-import type { ModelConfig, User } from '../../packages/shared/types.ts';
+import type { AgentModelRouting, ModelConfig, User } from '../../packages/shared/types.ts';
 import {
   agentModelRouting,
+  mainReasoning,
   selectableAgentModelIds,
 } from '../../packages/shared/agent-model-routing.ts';
 
@@ -27,25 +28,46 @@ const selection = z.discriminatedUnion('mode', [
     })
     .strict(),
 ]);
+const effort = z.enum(['none', 'low', 'high', 'max']);
+const preferences = z.partialRecord(z.enum(selectableAgentModelIds), effort);
+const change = z.union([
+  selection,
+  z
+    .object({
+      modelId: z.enum(selectableAgentModelIds),
+      reasoningEffort: effort,
+      revision: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+type Stored = { id: string; selection: unknown; efforts?: unknown };
 export class AgentModelSelectionService {
   constructor(
     private store: Store,
     private model: () => ModelConfig,
   ) {}
-  read(owner: string) {
-    const stored =
-      this.store.get<{ id: string; selection: unknown }>('agent-model-selection', owner, owner) ||
+  private stored(owner: string) {
+    return (
+      this.store.get<Stored>('agent-model-selection', owner, owner) ||
       // Read the earlier single-row representation only for its actual owner.
-      this.store.get<{ id: string; selection: unknown }>('agent-model-selection', 'current', owner);
+      this.store.get<Stored>('agent-model-selection', 'current', owner)
+    );
+  }
+  read(owner: string): AgentModelRouting {
+    const stored = this.stored(owner);
     const imageInputs = this.store.get<{
       id: string;
       values: Record<string, z.infer<typeof imageMode>>;
     }>('model-image-inputs', owner, owner)?.values;
-    return agentModelRouting(
+    const routing = agentModelRouting(
       this.model(),
-      stored ? selection.parse(stored.selection) : undefined,
-      imageInputs,
+      stored ? selection.parse(stored.selection) : undefined, imageInputs,
     );
+    const id = routing.roles.main.modelId;
+    const efforts = preferences.parse(stored?.efforts ?? {});
+    const known = selectableAgentModelIds.find((model) => model === id);
+    if (known) routing.reasoning = mainReasoning(known, efforts[known]);
+    return routing;
   }
   // Bootstrap and inference must agree even if two lanes select different models.
   forRequest(owner: string, taskModel: unknown) {
@@ -68,7 +90,7 @@ export class AgentModelSelectionService {
     app.get('/api/model-selection', async (req) => this.read(actor(req).id));
     app.patch('/api/model-selection', async (req) => {
       const owner = actor(req).id,
-        input = z.union([selection, imageSetting]).parse(req.body);
+        input = z.union([change, imageSetting]).parse(req.body);
       this.store.db.exec('BEGIN IMMEDIATE');
       try {
         const current = this.read(owner);
@@ -76,7 +98,7 @@ export class AgentModelSelectionService {
           throw Object.assign(Error('模型选择已变化，请刷新后再选择；当前请求未改变设置'), {
             statusCode: 409,
           });
-        if (input.mode === 'image-input') {
+        if ('mode' in input && input.mode === 'image-input') {
           if (
             ![...selectableAgentModelIds, current.configuredModel.modelId].includes(input.modelId)
           )
@@ -89,21 +111,30 @@ export class AgentModelSelectionService {
             values: Object.fromEntries(values),
           });
         }
-        const next =
-          input.mode === 'image-input'
-            ? {
-                mode: current.mode,
-                ...(current.mode === 'fixed' ? { modelId: current.modelId } : {}),
-              }
-            : input;
+        const efforts = preferences.parse(this.stored(owner)?.efforts ?? {});
+        let next;
+        if ('reasoningEffort' in input) {
+          if (input.modelId !== current.roles.main.modelId)
+            throw Object.assign(Error('当前模型已切换，请重新选择思考深度'), { statusCode: 409 });
+          if (!current.reasoning?.levels.includes(input.reasoningEffort))
+            throw Object.assign(Error('当前模型不支持该思考深度'), { statusCode: 400 });
+          efforts[input.modelId] = input.reasoningEffort;
+          next =
+            current.mode === 'fixed'
+              ? { mode: current.mode, modelId: current.modelId }
+              : { mode: current.mode };
+        } else next = input.mode === 'image-input' ? {mode:current.mode,...(current.mode==='fixed'?{modelId:current.modelId}:{})} : input;
         this.store.put('agent-model-selection', owner, {
           id: owner,
           selection: { ...next, revision: input.revision + 1 },
+          efforts,
         });
         audit(
           owner,
           'agent-model-selection.update',
-          input.mode === 'image-input'
+          'reasoningEffort' in input
+            ? input.modelId + ':' + input.reasoningEffort
+            : input.mode === 'image-input'
             ? input.modelId + ':' + input.imageInput
             : input.mode + (input.mode === 'fixed' ? ':' + input.modelId : ''),
         );

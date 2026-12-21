@@ -524,7 +524,7 @@ test(
             skillIds: ['missing-skill'],
           });
           assert.equal(rejected.statusCode, 400);
-          assert.match(rejected.json().error, /所选技能已停用、不存在或不适用于当前项目与专家团/);
+          assert.match(rejected.json().error, /所选技能已停用、不存在或不适用于当前项目与工作台/);
           assert.equal(requests.length, after);
         },
       );

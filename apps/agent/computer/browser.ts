@@ -13,8 +13,9 @@ import {
 } from './target.ts';
 
 export function webAddress(raw: string) {
-  const url = new URL(raw);
+  const url = URL.parse(raw);
   if (
+    !url ||
     url.protocol !== 'https:' ||
     url.username ||
     url.password ||
@@ -97,7 +98,9 @@ async function serveRoute(
 }
 
 export async function browserTarget(url: URL, signal: AbortSignal) {
-  const addresses = await lookup(url.hostname, { family: 4, all: true });
+  const addresses = await lookup(url.hostname, { family: 4, all: true }).catch(() => {
+    throw new ComputerError('独立 Chrome 无法解析站点域名，请核对网址和网络。');
+  });
   if (!addresses.length || !addresses.every((a) => publicAddress(a.address)))
     throw new ComputerError('禁止访问本机或专用网络。');
   const { chromium } = await import('playwright-core');
@@ -147,7 +150,13 @@ export async function browserTarget(url: URL, signal: AbortSignal) {
     context.on('page', (p) => {
       if (p !== page) void p.close().catch(() => {});
     });
-    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 18000 });
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 18000 }).catch(() => {
+      signal.throwIfAborted();
+      // Playwright exceptions may contain the full URL, including sign-in parameters.
+      throw new ComputerError(
+        '独立 Chrome 加载失败。只允许同源访问，不共享登录态。若需登录或跨站跳转，请用 handoff 请用户在 Chrome 显示目标页，确认后改用 open 传 app="Google Chrome"。不要重复打开同一网址。',
+      );
+    });
     signal.throwIfAborted();
     return target;
   } catch (error) {

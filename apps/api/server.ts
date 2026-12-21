@@ -74,6 +74,7 @@ import { frontendDevelopmentSkills } from '../../packages/shared/frontend-develo
 import { seedFrontendMediaSkill } from './frontend-skill-migration.ts';
 import {
   DEFAULT_AGENT_MODEL,
+  COZE_TURBO_261215,
   DEFAULT_VISION_MODEL,
   MAX_CONFIGURED_OUTPUT,
   goalSummaryVisibleLimit,
@@ -808,6 +809,12 @@ export async function createApi(options: ApiOptions) {
     seedStockSkills(user, 'computer-download-v1', {
       'computer-use': 'a1ed05aa02d1eef72d0c554ccc2b305cdfc8dad0767e49cfddfbfdaf9213f529',
     }, [computerSkill]);
+    seedStockSkills(user, 'computer-observe-v1', {
+      'computer-use': '833b9c8b8ce5849b81bf799669e7e91df52058b23047178975ed2975d5f06a4b',
+    }, [computerSkill]);
+    seedStockSkills(user, 'computer-auto-v1', {
+      'computer-use': 'c09ef5d0caa97c32a762aecaaeaf455766e6b86807e33e10b0622f32aa6191a3',
+    }, [computerSkill]);
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);
@@ -1266,7 +1273,7 @@ export async function createApi(options: ApiOptions) {
     const s = store.get<Skill>('skill', req.params.id, actor(req).id);
     if (!s) return fail(404, '技能不存在');
     const { revision, ...change } = skillPatchSchema.parse(req.body);
-    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的专家团范围固定');
+    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的工作台范围固定');
     if (revision !== undefined && revision !== (s.revision || 0))
       fail(409, '技能已被修改，请重新打开编辑');
     const next = { ...s, ...change, revision: (s.revision || 0) + 1, updatedAt: now() };
@@ -1343,7 +1350,9 @@ export async function createApi(options: ApiOptions) {
       ),
       thinking: {
         type:
-          cfg.modelId.startsWith('deepseek-') && input.reasoning_effort !== 'none'
+          (cfg.modelId.startsWith('deepseek-') || cfg.modelId === COZE_TURBO_261215 ||
+            (cfg.modelId === DEFAULT_VISION_MODEL && input.reasoning_effort !== undefined)) &&
+          input.reasoning_effort !== 'none'
             ? 'enabled'
             : 'disabled',
       },

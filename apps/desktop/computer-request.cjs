@@ -14,7 +14,7 @@ function permissions() {
 
 // The only source of answers is this local, sandboxed window. Neither the
 // workbench renderer nor an inspected web page has a channel to approve.
-function showRequest(approval, { signal, shortcut, onCreate } = {}) {
+function showRequest(approval, { signal, shortcut, onCreate, fullAccess } = {}) {
   if (signal?.aborted) return Promise.resolve(false);
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const width = Math.min(464, area.width - 32);
@@ -92,6 +92,7 @@ function showRequest(approval, { signal, shortcut, onCreate } = {}) {
         if (settled) return;
         contents.send('computer:show', {
           ...approval,
+          fullAccess,
           shortcut,
           permissions: guide ? permissions() : null,
         });
@@ -114,4 +115,4 @@ function showComputerPermissions() {
     settings = undefined;
   });
 }
-module.exports = { showRequest, showComputerPermissions };
+module.exports = { showRequest, showComputerPermissions, permissions };

@@ -46,7 +46,7 @@ export function CapabilityScopeFields({
           <CapabilityScopeBadge scope={scope} projects={projects} />
         </CapabilityScopeRow>
         <p className="form-hint">
-          内置技能的安装范围固定。选用该专家团时，主 Agent 才能发现已启用的技能。
+          内置技能的安装范围固定。选用该工作台时，主 Agent 才能发现已启用的技能。
         </p>
       </div>
     );
@@ -84,7 +84,7 @@ export function CapabilityScopeFields({
             ? '启用后，主 Agent 可在所有项目中发现。'
             : kind === 'project'
               ? '启用后，主 Agent 只在所选项目中发现。'
-              : '启用后，只有选用指定专家团，主 Agent 才能发现。'}
+              : '启用后，只有选用指定工作台，主 Agent 才能发现。'}
         </small>
       </label>
       {kind === 'project' && (
@@ -115,7 +115,7 @@ export function CapabilityScopeFields({
       )}
       {kind === 'expert-team' && (
         <label>
-          安装到专家团
+          安装到工作台
           <select name="scopeExpertTeamId" value={teamId} onChange={(event) => {
             const team = expertTeamById(event.target.value);
             if (!team) return;

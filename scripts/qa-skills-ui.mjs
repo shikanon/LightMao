@@ -91,7 +91,7 @@ async function navigate(label) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true')
     await toggle.click();
-  const tool = ['插件', '技能', '专家团'].includes(label);
+  const tool = ['插件', '技能', '工作台'].includes(label);
   await page
     .getByRole('navigation', { name: '主导航' })
     .getByRole('button', { name: tool ? '工具' : label, exact: true })
@@ -196,23 +196,19 @@ try {
     assert(await tools.locator(selector).first().evaluate((row) => row.scrollWidth <= row.clientWidth));
   };
   await checkTextCatalog('.capability-card');
-  await navigate('专家团');
-  const canvasTeam = '游戏制作专家团 · Canvas 2D';
-  const threeTeam = '游戏制作专家团 · Three.js 3D';
-  const godotTeam = '游戏制作专家团 · Godot';
+  await navigate('工作台');
+  const canvasTeam = '游戏制作工作台 · Canvas 2D';
+  const threeTeam = '游戏制作工作台 · Three.js 3D';
+  const godotTeam = '游戏制作工作台 · Godot';
   const teamCard = page.getByRole('article', { name: threeTeam, exact: true });
   for (const name of [canvasTeam, threeTeam, godotTeam])
     await page.getByRole('heading', { name, exact: true }).waitFor();
-  await teamCard.getByRole('button', { name: '管理项目默认值', exact: true }).click();
-  await page
-    .locator('.projects-page')
-    .getByRole('button', { name: '新建项目', exact: true })
-    .click();
+  await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   const projectDialog = page.getByRole('dialog');
   const projectType = projectDialog.getByLabel('项目类型', { exact: true });
-  const projectDefaultTeam = projectDialog.getByLabel(/默认专家团/);
+  const projectDefaultTeam = projectDialog.getByLabel(/默认工作台/);
   assert.equal(await projectType.inputValue(), '通用');
-  assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用专家团']);
+  assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用工作台']);
   for (const [engine, id, name] of [
     ['Web', 'game-canvas-2d', canvasTeam],
     ['Godot', 'game-godot', godotTeam],
@@ -220,23 +216,23 @@ try {
   ]) {
     await projectType.selectOption(engine);
     assert.equal(await projectDefaultTeam.inputValue(), id);
-    assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用专家团', name]);
+    assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用工作台', name]);
   }
-  await projectDialog.getByLabel('项目名称', { exact: true }).fill('专家团界面验证');
+  await projectDialog.getByLabel('项目名称', { exact: true }).fill('工作台界面验证');
   await projectDialog.getByRole('button', { name: '创建并开始', exact: true }).click();
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
   await contextPicker.waitFor();
   assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
   await shot('game-team-workspace');
-  assert.equal(await page.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('combobox', { name: '工作台', exact: true }).count(), 0);
   await contextPicker.click();
   await page.getByRole('dialog').getByText('关卡设计', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
-  const projectCapabilities = page.getByRole('dialog', { name: '专家团界面验证 · 项目配置' });
+  const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
   async function setProjectTeam(value) {
     await openProjectSettings();
-    await projectCapabilities.getByLabel(/默认专家团/).selectOption(value);
+    await projectCapabilities.getByLabel(/默认工作台/).selectOption(value);
     await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
     await projectCapabilities.waitFor({ state: 'hidden' });
   }
@@ -294,11 +290,11 @@ try {
   }
   record('Sidebar opens the named project in place by right-click, keyboard or the project menu');
   async function openProjectSettings() {
-    await sidebar.getByRole('button', { name: '项目操作：专家团界面验证', exact: true }).click();
+    await sidebar.getByRole('button', { name: '项目操作：工作台界面验证', exact: true }).click();
     await page.getByRole('menuitem', { name: '配置', exact: true }).click();
   }
   await openProjectSettings();
-  assert.equal(await projectCapabilities.getByLabel(/默认专家团/).inputValue(), 'game-threejs-3d');
+  assert.equal(await projectCapabilities.getByLabel(/默认工作台/).inputValue(), 'game-threejs-3d');
   await projectCapabilities.getByLabel('项目简介', { exact: true }).fill('项目配置保存验证');
   await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
   await projectCapabilities.waitFor({ state: 'hidden' });
@@ -348,7 +344,7 @@ try {
   const builtin = page.getByRole('article').filter({
     has: page.getByRole('heading', { name: '纯前端游戏引擎', exact: true }),
   });
-  const teamLabel = `专家团：${threeTeam}`;
+  const teamLabel = `工作台：${threeTeam}`;
   const scopeFilter = () => page.getByRole('combobox', { name: '按安装范围筛选', exact: true });
   await builtin.getByText('已启用', { exact: true }).waitFor();
   assert.equal(await builtin.locator('.capability-scope-badge').count(), 0);
@@ -407,21 +403,21 @@ try {
   await page.getByRole('button', { name: '添加 MCP 连接', exact: true }).click();
   const mcpDialog = page.getByRole('dialog');
   const mcpScope = mcpDialog.getByRole('combobox', { name: /安装范围/ });
-  assert.deepEqual(await mcpScope.locator('option').allTextContents(), ['全局', '项目', '专家团']);
+  assert.deepEqual(await mcpScope.locator('option').allTextContents(), ['全局', '项目', '工作台']);
   await mcpScope.selectOption('project');
   const target = mcpDialog.getByRole('combobox', { name: /安装到项目/ });
-  assert.equal(await target.locator('option:checked').innerText(), '专家团界面验证');
+  assert.equal(await target.locator('option:checked').innerText(), '工作台界面验证');
   await mcpScope.selectOption('expert-team');
   assert.equal(await mcpDialog.getByRole('combobox', { name: /安装到项目/ }).count(), 0);
-  const mcpTeam = mcpDialog.getByLabel(/安装到专家团/);
+  const mcpTeam = mcpDialog.getByLabel(/安装到工作台/);
   assert.deepEqual(await mcpTeam.locator('option').allTextContents(), [canvasTeam, threeTeam, godotTeam]);
   await mcpTeam.selectOption('game-threejs-3d');
-  await mcpDialog.getByLabel('连接名称', { exact: true }).fill('团内工具连接');
+  await mcpDialog.getByLabel('连接名称', { exact: true }).fill('工作台工具连接');
   await mcpDialog.getByLabel('MCP 连接方式', { exact: true }).selectOption('http');
   await mcpDialog.getByLabel(/服务地址/).fill('https://tools.example.com/mcp');
   await mcpDialog.getByRole('button', { name: '添加连接', exact: true }).click();
   const mcpRow = page.getByRole('article').filter({
-    has: page.getByRole('heading', { name: '团内工具连接', exact: true }),
+    has: page.getByRole('heading', { name: '工作台工具连接', exact: true }),
   });
   await mcpRow.getByText('待探测', { exact: true }).waitFor();
   assert.equal(await mcpRow.getByRole('button').count(), 1);
@@ -430,30 +426,33 @@ try {
   await configDialog().getByText(teamLabel, { exact: true }).waitFor();
   await shot('mcp-configuration');
   await configDialog().getByRole('button', { name: '关闭', exact: true }).click();
-  await navigate('专家团');
-  const builtinRoster = teamCard
-    .locator('details.expert-team-members')
-    .filter({ hasText: '内置工具' });
-  await builtinRoster.locator(':scope > summary').click();
-  await builtinRoster.getByText('纯前端游戏引擎', { exact: true }).click();
-  await builtinRoster.getByText('prepare_frontend_engine', { exact: true }).waitFor();
-  assert.equal(await builtinRoster.getByText('search_web_guidance', { exact: true }).count(), 0);
-  await builtinRoster.locator(':scope > summary').click();
-  const mcpRoster = teamCard
-    .locator('details.expert-team-members')
-    .filter({ hasText: '管理团内 MCP' });
-  await mcpRoster.locator(':scope > summary').click();
-  const rosterMember = mcpRoster.getByRole('listitem').filter({ hasText: '团内工具连接' });
+  await navigate('工作台');
+  const openTeamDetail = async (teamName) => {
+    const card = page.getByRole('article', { name: teamName, exact: true });
+    await card.locator('.workbench-more-button').click();
+    const dialog = page.getByRole('dialog', { name: teamName, exact: true });
+    await dialog.waitFor();
+    return dialog;
+  };
+  const threeDetail = await openTeamDetail(threeTeam);
+  await threeDetail.getByText('纯前端游戏引擎', { exact: true }).waitFor();
+  await threeDetail.getByText('prepare_frontend_engine', { exact: true }).waitFor();
+  assert.equal(await threeDetail.getByText('search_web_guidance', { exact: true }).count(), 0);
+  const rosterMember = threeDetail
+    .locator('.workbench-tool-group')
+    .filter({ hasText: '工作台工具连接' });
   await rosterMember.getByText('待探测', { exact: true }).waitFor();
+  let currentDetail = threeDetail;
   for (const name of [canvasTeam, godotTeam]) {
-    const otherRoster = page.getByRole('article', { name, exact: true })
-      .locator('details.expert-team-members').filter({ hasText: '管理团内 MCP' });
-    await otherRoster.locator(':scope > summary').click();
-    await otherRoster.getByText('暂无 MCP 连接', { exact: true }).waitFor();
+    await currentDetail.getByRole('button', { name: '关闭对话框', exact: true }).click();
+    currentDetail = await openTeamDetail(name);
+    await currentDetail.getByText('暂无 MCP 连接', { exact: true }).waitFor();
   }
+  await currentDetail.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await page.locator('.toast').waitFor({ state: 'hidden' });
-  await shot('expert-team-roster');
-  await mcpRoster.getByRole('button', { name: '管理团内 MCP', exact: true }).click();
+  const manageDetail = await openTeamDetail(threeTeam);
+  await shot('expert-team-detail');
+  await manageDetail.getByRole('button', { name: '管理 MCP', exact: true }).click();
   await mcpRow.waitFor();
   assert.equal(await scopeFilter().inputValue(), 'expert-team');
   await configButton(mcpRow).click();
@@ -529,7 +528,7 @@ try {
       .getByRole('combobox', { name: /安装到项目/ })
       .locator('option:checked')
       .innerText(),
-    '专家团界面验证',
+    '工作台界面验证',
   );
   await modal.getByRole('button', { name: '保存配置', exact: true }).click();
   await cloudRow.getByText('已停用', { exact: true }).waitFor();
@@ -836,7 +835,7 @@ try {
   await marketDownload.click();
   const activate = modal.getByRole('checkbox', { name: /安装后启用/ });
   assert.equal(await activate.isChecked(), false);
-  const marketTeam = modal.getByLabel(/安装到专家团/);
+  const marketTeam = modal.getByLabel(/安装到工作台/);
   assert.notEqual(await marketTeam.inputValue(), 'game-development');
   await marketTeam.selectOption('game-godot');
   await modal.getByRole('button', { name: '确认安装', exact: true }).click();

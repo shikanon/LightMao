@@ -3,7 +3,7 @@ import type { Page } from '../context';
 export const toolSections = [
   { id: 'plugins', label: '插件' },
   { id: 'skills', label: '技能' },
-  { id: 'expert-teams', label: '专家团' },
+  { id: 'expert-teams', label: '工作台' },
 ] as const satisfies readonly { id: Page; label: string }[];
 
 export function isToolPage(page: Page): page is (typeof toolSections)[number]['id'] {

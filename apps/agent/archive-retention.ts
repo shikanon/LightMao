@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { RECORD_CONTEXT_JSON } from '../../packages/shared/store.ts';
 
 /**
  * Retention / garbage collection for the local archive.
@@ -14,7 +15,8 @@ import type { DatabaseSync } from 'node:sqlite';
  *     earlier auto-cleanup design);
  *   - preview (dry run) before any destructive operation;
  *   - bounded batches and a persisted report for every apply;
- *   - per-owner opt-in automatic sweeps, defaulting to OFF;
+ *   - opt-in sweeps for general history, independent of the short recovery
+ *     window for sessions explicitly archived by their owner;
  *   - FTS index rows are removed by the records DELETE triggers.
  *
  * Memory notes / goals / experience records are never touched.
@@ -28,13 +30,15 @@ export const SYSTEM_OWNER = '__system__';
 export type RetentionConfig = {
   id: string;
   owner: string;
-  /** Master switch for the idle automatic sweep. Manual preview/apply work regardless. */
+  /** Recovery period after explicit archive. Zero disables archive expiry. */
+  archivedSessionHours: number;
+  /** Opt-in idle sweep of general history, independent of explicit archives. */
   enabled: boolean;
   /** Delete tool-payload blobs whose tool-detail is older than this many days. */
   payloadDays: number;
   /** Delete whole old session records (and their tool archives) after this many days. */
   sessionDays: number;
-  /** Hard protection window: nothing younger than this is ever deleted. */
+  /** Minimum age for the general history and payload sweep. */
   minAgeDays: number;
   /** Whether old sessions themselves are removed (payload GC runs independently). */
   purgeSessions: boolean;
@@ -45,6 +49,7 @@ export type RetentionConfig = {
 
 export const DEFAULT_RETENTION = Object.freeze({
   enabled: false,
+  archivedSessionHours: 24,
   payloadDays: 120,
   sessionDays: 365,
   minAgeDays: 14,
@@ -78,6 +83,7 @@ export function normalizeRetentionConfig(
     id: configIdForOwner(owner),
     owner,
     enabled: typeof input?.enabled === 'boolean' ? input.enabled : DEFAULT_RETENTION.enabled,
+    archivedSessionHours: num(input?.archivedSessionHours, DEFAULT_RETENTION.archivedSessionHours, 0, 87600),
     payloadDays: num(input?.payloadDays, DEFAULT_RETENTION.payloadDays, RETENTION_LIMITS.minDays, RETENTION_LIMITS.maxDays),
     sessionDays: num(input?.sessionDays, DEFAULT_RETENTION.sessionDays, RETENTION_LIMITS.minDays, RETENTION_LIMITS.maxDays),
     minAgeDays: num(input?.minAgeDays, DEFAULT_RETENTION.minAgeDays, RETENTION_LIMITS.minMinAgeDays, RETENTION_LIMITS.maxDays),
@@ -94,9 +100,13 @@ export function getRetentionConfig(db: DatabaseSync, owner: string): RetentionCo
     .get(RETENTION_CONFIG_KIND, configIdForOwner(owner), owner) as { data: string } | undefined;
   if (!row) return normalizeRetentionConfig(owner);
   try {
-    return normalizeRetentionConfig(owner, JSON.parse(row.data));
+    const raw = JSON.parse(row.data);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        ('archivedSessionHours' in raw && !Number.isSafeInteger(raw.archivedSessionHours)))
+      return normalizeRetentionConfig(owner, { archivedSessionHours: 0 });
+    return normalizeRetentionConfig(owner, raw);
   } catch {
-    return normalizeRetentionConfig(owner);
+    return normalizeRetentionConfig(owner, { archivedSessionHours: 0 });
   }
 }
 
@@ -173,6 +183,7 @@ const PROTECTED_SESSION_NOT_EXISTS = `
 
 const OLD_SESSION = `
   COALESCE(json_extract(s.data,'$.updatedAt'), json_extract(s.data,'$.createdAt')) < ?
+  AND json_extract(s.data,'$.archivedAt') IS NULL
   AND NOT ${PROTECTED_SESSION}
   AND NOT EXISTS (
     SELECT 1 FROM protected_ancestors a
@@ -282,7 +293,7 @@ export type GcReport = {
   id: string;
   owner: string;
   at: string;
-  mode: 'apply';
+  mode: 'apply' | 'archived';
   cutoff: { payload: string; session: string };
   deletedPayloads: number;
   freedPayloadBytes: number;
@@ -301,6 +312,120 @@ function chunk<T>(items: T[], size: number): T[][] {
   return out;
 }
 
+function newReport(
+  owner: string, nowMs: number, mode: GcReport['mode'], cutoff: GcReport['cutoff'],
+): GcReport {
+  return {
+    id: randomUUID(),
+    owner,
+    at: new Date(nowMs).toISOString(),
+    mode,
+    cutoff,
+    deletedPayloads: 0,
+    freedPayloadBytes: 0,
+    deletedSessions: 0,
+    deletedSessionBytes: 0,
+    deletedToolDetails: 0,
+    deletedSessionPayloads: 0,
+    freedSessionPayloadBytes: 0,
+    remainingPayloadCandidates: 0,
+    batches: 0,
+  };
+}
+
+function saveReport(db: DatabaseSync, report: GcReport) {
+  db.prepare(
+    `INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
+     ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE records.owner=excluded.owner`,
+  ).run(GC_REPORT_KIND, report.id, report.owner, JSON.stringify(report));
+}
+
+type SessionRow = { id: string; bytes: number };
+
+// Both policies use the same owner-scoped cascade, in the transaction that
+// selected the sessions. Project files, memory, and immutable audit records stay intact.
+function sessionCleanup(db: DatabaseSync, report: GcReport) {
+  const { owner } = report;
+  const details = db.prepare(
+    `SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND ${RECORD_CONTEXT_JSON.sessionId}=?`,
+  );
+  const payload = db.prepare(
+    "DELETE FROM records WHERE kind='tool-payload' AND owner=? AND id=? RETURNING octet_length(data) AS bytes",
+  );
+  const remove = db.prepare('DELETE FROM records WHERE kind=? AND owner=? AND id=?');
+  return (session: SessionRow) => {
+    for (const detail of details.all(owner, session.id)) {
+      const deleted = payload.get(owner, detail.id);
+      if (deleted) {
+        report.deletedSessionPayloads++;
+        report.freedSessionPayloadBytes += Number(deleted.bytes);
+      }
+      remove.run('tool-detail', owner, detail.id);
+      report.deletedToolDetails++;
+    }
+    remove.run('session', owner, session.id);
+    report.deletedSessions++;
+    report.deletedSessionBytes += session.bytes;
+  };
+}
+
+const archivedAt = RECORD_CONTEXT_JSON.archivedAt;
+const HOUR = 3_600_000;
+
+/** Explicitly archived chats have their own clock, including for accounts
+ * without a maintenance config. Only read the partial index on idle ticks. */
+export function sweepArchivedSessions(db: DatabaseSync, nowMs = Date.now()): GcReport[] {
+  const owners = db.prepare(
+    `SELECT DISTINCT owner FROM records INDEXED BY records_archived_sessions_v1
+     WHERE kind='session' AND ${archivedAt} IS NOT NULL AND ${archivedAt} <= ?`,
+  ).all(new Date(nowMs - HOUR).toISOString());
+  if (!owners.length) return [];
+  const reports: GcReport[] = [];
+  // A surviving child needs the original session to validate its inherited
+  // history. Removing leaves first also handles a whole archived fork tree.
+  const candidates = db.prepare(`
+    SELECT s.id, octet_length(s.data) AS bytes FROM records s INDEXED BY records_archived_sessions_v1
+    WHERE s.kind='session' AND s.owner=? AND ${archivedAt} IS NOT NULL AND ${archivedAt} <= ?
+      AND strftime('%Y-%m-%dT%H:%M:%fZ',${archivedAt}) = ${archivedAt}
+      AND NOT ${PROTECTED_SESSION}
+      AND NOT EXISTS (
+        SELECT 1 FROM records child INDEXED BY records_session_parent_v1
+        WHERE child.kind='session' AND child.owner=s.owner
+          AND ${RECORD_CONTEXT_JSON.parentId} IS NOT NULL AND ${RECORD_CONTEXT_JSON.parentId}=s.id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM records link INDEXED BY records_session_links_v1 WHERE link.owner=s.owner
+          AND link.kind IN ('board-lane','run','agent-goal')
+          AND ${RECORD_CONTEXT_JSON.sessionId}=s.id
+          AND (link.kind='board-lane' OR json_extract(link.data,'$.status')
+               IN ('running','queued','active','reviewing','waiting_permission'))
+      )
+    ORDER BY ${archivedAt}, s.id LIMIT ?`);
+  for (const row of owners) {
+    const owner = String(row.owner);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const { archivedSessionHours, batchLimit } = getRetentionConfig(db, owner);
+      if (archivedSessionHours) {
+        const cutoff = new Date(nowMs - archivedSessionHours * HOUR).toISOString();
+        const rows = candidates.all(owner, cutoff, Math.min(batchLimit, 50)) as SessionRow[];
+        if (rows.length) {
+          const report = newReport(owner, nowMs, 'archived', { payload: cutoff, session: cutoff });
+          rows.forEach(sessionCleanup(db, report));
+          report.batches = 1;
+          saveReport(db, report);
+          reports.push(report);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  return reports;
+}
+
 /**
  * Delete expired archives in bounded batches. Re-checks the age predicate at
  * delete time so a record created after the plan can never be removed.
@@ -317,22 +442,7 @@ export function applyRetention(
   const archiveProtectionCutoff = isoCutoff(0, cfg.minAgeDays, nowMs);
   const maxRows = Math.min(opts.maxRows ?? cfg.batchLimit, RETENTION_LIMITS.maxBatch);
 
-  const report: GcReport = {
-    id: randomUUID(),
-    owner,
-    at: new Date(nowMs).toISOString(),
-    mode: 'apply',
-    cutoff: { payload: payloadCutoff, session: sessionCutoff },
-    deletedPayloads: 0,
-    freedPayloadBytes: 0,
-    deletedSessions: 0,
-    deletedSessionBytes: 0,
-    deletedToolDetails: 0,
-    deletedSessionPayloads: 0,
-    freedSessionPayloadBytes: 0,
-    remainingPayloadCandidates: 0,
-    batches: 0,
-  };
+  const report = newReport(owner, nowMs, 'apply', { payload: payloadCutoff, session: sessionCutoff });
 
   // ---- 1) Expired standalone tool-payload blobs -------------------------
   const selectPayloadIds = db.prepare(
@@ -372,48 +482,22 @@ export function applyRetention(
   if (cfg.purgeSessions) {
     const selectSessions = db.prepare(
       `${FORK_RUNS}
-       SELECT rowid AS rid, id, length(data) AS bytes FROM records s
+       SELECT id, length(data) AS bytes FROM records s
        WHERE s.kind='session' AND s.owner=?
          AND ${OLD_SESSION}
        ORDER BY rowid LIMIT ?`,
     );
-    const detailIds = db.prepare(
-      `SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.sessionId')=?`,
-    );
-    const payloadByDetail = db.prepare(
-      `SELECT rowid AS rid, octet_length(data) AS bytes FROM records WHERE kind='tool-payload' AND owner=? AND id=?`,
-    );
-    const deleteByRowid = db.prepare(`DELETE FROM records WHERE kind=? AND rowid=? AND owner=?`);
+    const removeSession = sessionCleanup(db, report);
     let sessionGuard = 0;
     while (report.deletedSessions < maxRows && sessionGuard++ < 1000) {
       opts.signal?.throwIfAborted();
-      let sessions: { rid: number; id: string; bytes: number }[];
+      let sessions: SessionRow[];
       db.exec('BEGIN IMMEDIATE');
       try {
         sessions = selectSessions.all(
           owner, owner, sessionCutoff, archiveProtectionCutoff, Math.min(200, maxRows - report.deletedSessions),
         ) as typeof sessions;
-        for (const s of sessions) {
-          const details = detailIds.all(owner, s.id) as { id: string }[];
-          for (const d of details) {
-            const payloads = payloadByDetail.all(owner, d.id) as { rid: number; bytes: number }[];
-            for (const p of payloads) {
-              deleteByRowid.run('tool-payload', p.rid, owner);
-              report.deletedSessionPayloads++;
-              report.freedSessionPayloadBytes += p.bytes;
-            }
-            const dr = db.prepare(
-              `SELECT rowid AS rid FROM records WHERE kind='tool-detail' AND id=? AND owner=?`,
-            ).get(d.id, owner) as { rid: number } | undefined;
-            if (dr) {
-              deleteByRowid.run('tool-detail', dr.rid, owner);
-              report.deletedToolDetails++;
-            }
-          }
-          deleteByRowid.run('session', s.rid, owner);
-          report.deletedSessions++;
-          report.deletedSessionBytes += s.bytes;
-        }
+        for (const session of sessions) removeSession(session);
         db.exec('COMMIT');
       } catch (error) {
         db.exec('ROLLBACK');
@@ -436,10 +520,7 @@ export function applyRetention(
       .get(owner, owner, payloadCutoff)?.n ?? 0,
   );
 
-  db.prepare(
-    `INSERT INTO records(kind,id,owner,data) VALUES(?,?,?,?)
-     ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data WHERE records.owner=excluded.owner`,
-  ).run(GC_REPORT_KIND, report.id, owner, JSON.stringify(report));
+  saveReport(db, report);
   return report;
 }
 

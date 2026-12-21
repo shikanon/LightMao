@@ -22,7 +22,7 @@ import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { arkStream, gatewayModel } from '../apps/agent/provider.ts';
 import { directImageReadResult, readArchivedDirectImage } from '../apps/agent/direct-image-read.ts';
 import { finalModelRequestBudget } from '../apps/agent/model-request-budget.ts';
-import { DEFAULT_AGENT_MODEL, modelImageInput } from '../packages/shared/model-budget.ts';
+import { COZE_TURBO_261215, DEFAULT_AGENT_MODEL, DEEPSEEK_FLASH_261214, modelImageInput } from '../packages/shared/model-budget.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import { generationImageDimensions } from '../packages/shared/generation-layers.ts';
 import type { Asset, GenerationJob, PlaytestJob, Run } from '../packages/shared/types.ts';
