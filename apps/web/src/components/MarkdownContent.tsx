@@ -1,7 +1,36 @@
 import { memo, useState, isValidElement, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Options } from 'react-markdown';
+import { gfmTable } from 'micromark-extension-gfm-table';
+import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
+import type {} from 'remark-parse';
+import type { Plugin } from 'unified';
 import { Check, Copy } from 'lucide-react';
 import { copyText } from '../clipboard';
+
+// Enable just tables so ordinary text and project links keep their existing semantics.
+const remarkTables: Plugin = function () {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push(gfmTable());
+  (data.fromMarkdownExtensions ??= []).push(gfmTableFromMarkdown());
+};
+
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  return (
+    <div className="md-table-scroll" tabIndex={0} role="region" aria-label="表格">
+      <table>{children}</table>
+    </div>
+  );
+}
+
+export const Markdown = memo(function Markdown({ components, ...props }: Omit<Options, 'remarkPlugins'>) {
+  return (
+    <ReactMarkdown
+      {...props}
+      remarkPlugins={[remarkTables]}
+      components={{ table: MarkdownTable, ...components }}
+    />
+  );
+});
 
 function extractText(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
@@ -51,13 +80,13 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 export const MarkdownContent = memo(function MarkdownContent({ children }: { children: string }) {
   return (
     <div className="md-content">
-      <ReactMarkdown
+      <Markdown
         components={{
           pre: ({ children: node }) => <CodeBlock>{node}</CodeBlock>,
         }}
       >
         {children}
-      </ReactMarkdown>
+      </Markdown>
     </div>
   );
 });

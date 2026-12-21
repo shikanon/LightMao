@@ -849,6 +849,118 @@ kbd {
 .trace-raw-heading span:last-child {
   font-family: ui-monospace, monospace;
 }
+.trace-tool-detail .trace-notice {
+  margin: 0 0 10px;
+  font-size: var(--type-ui);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.trace-source {
+  min-width: 0;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--page-surface);
+  color: var(--text);
+  overflow: hidden;
+}
+.trace-source > header,
+.trace-source button,
+.trace-switch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.trace-source > header {
+  padding: 6px 10px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.trace-source > header strong {
+  color: var(--heading);
+  font: 600 var(--type-ui) Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.trace-source > header span {
+  margin-right: auto;
+}
+.trace-source button,
+.trace-switch {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+.trace-source button:is(:hover, [aria-pressed="true"]),
+.trace-switch:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.trace-switch {
+  margin: 4px 0;
+  padding-inline: 0;
+}
+:root .assistant-body .trace-tool-detail .trace-source > pre {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  max-height: min(46vh, 420px);
+  overflow: auto;
+  padding: 12px 0;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  tab-size: 2;
+  font: var(--type-ui)/1.7 Consolas, 'SFMono-Regular', monospace;
+  background: var(--page-surface);
+  color: var(--text);
+}
+.trace-source .trace-line-numbers {
+  position: sticky;
+  left: 0;
+  flex: none;
+  padding: 0 12px;
+  text-align: right;
+  color: var(--muted);
+  background: var(--page-surface);
+  border-right: 1px solid var(--line);
+  user-select: none;
+}
+.assistant-body .trace-source > pre > code {
+  padding: 0 14px;
+  font: inherit;
+  white-space: inherit;
+  background: transparent;
+}
+:root .assistant-body .trace-tool-detail .trace-source > pre.is-wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root:is([data-lightmao-skin='blue-pulse'], [data-lightmao-skin='monochrome-dark']) .trace-source {
+  --trace-keyword: #e2adff;
+  --trace-title: #8ecbff;
+  --trace-string: #83e4be;
+  --trace-number: #ffbd82;
+}
+.trace-source :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
+  color: var(--trace-keyword, #84369b);
+}
+.trace-source :is(.hljs-title, .hljs-name, .hljs-attr, .hljs-built_in) {
+  color: var(--trace-title, #175bb0);
+}
+.trace-source :is(.hljs-string, .hljs-regexp, .hljs-attribute) {
+  color: var(--trace-string, #087054);
+}
+.trace-source :is(.hljs-number, .hljs-variable, .hljs-type) {
+  color: var(--trace-number, #994913);
+}
+.trace-source .hljs-comment {
+  color: var(--muted);
+  font-style: italic;
+}
 .trace-raw {
   white-space: pre-wrap;
   word-break: break-all;
@@ -1905,6 +2017,41 @@ kbd {
 .markdown-file ul,
 .markdown-file ol {
   padding-left: 18px;
+}
+.md-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.8em 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.md-table-scroll table {
+  margin: 0;
+  font-size: inherit;
+  line-height: 1.6;
+  white-space: normal;
+}
+.md-table-scroll :is(th, td) {
+  min-width: 6em;
+  max-width: 32em;
+  padding: 0.55em 0.85em;
+  font-size: inherit;
+  color: var(--text);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-inline-end: 1px solid var(--line);
+}
+.md-table-scroll th {
+  font-weight: 600;
+  color: var(--heading);
+  background: var(--page-subtle);
+}
+.md-table-scroll tr > :last-child {
+  border-inline-end: 0;
+}
+.md-table-scroll tbody tr:last-child td {
+  border-bottom: 0;
 }
 .preview-file-name {
   display: flex;

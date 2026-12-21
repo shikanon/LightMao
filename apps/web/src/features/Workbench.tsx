@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo, Component, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
 import { hasDesktopActions, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   GitBranch,
@@ -32,7 +32,8 @@ import {
   Minimize2,
   SlidersHorizontal,
 } from 'lucide-react';
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import { defaultUrlTransform } from 'react-markdown';
+import { Markdown } from '../components/MarkdownContent';
 import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
@@ -85,7 +86,6 @@ import { generalRequestWorkMode } from '../../../../packages/shared/general-requ
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
 import { isGameExpertTeam, resolveExpertTeam } from '../../../../packages/shared/expert-teams';
 import { composerSkills } from './slash-composer';
-const Markdown = memo(ReactMarkdown);
 // Keep the shortcut together when a narrow composer wraps the placeholder.
 const taskHintSuffix = '（按\u00a0Tab\u00a0填\u2060入）';
 const generalTasks = [
