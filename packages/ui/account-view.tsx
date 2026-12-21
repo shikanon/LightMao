@@ -3,7 +3,8 @@ import { api, currentAuthUser } from './api';
 import { formatTime, Spinner } from './UI';
 import type { BillingRefund, BillingRefundMode } from '../shared/account';
 
-export const number = (value: number) => value.toLocaleString('zh-CN');
+export const number = (value: number) =>
+  value.toLocaleString('zh-CN', { maximumFractionDigits: 8 });
 const yuan = new Intl.NumberFormat('zh-CN', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,

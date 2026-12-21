@@ -204,8 +204,9 @@ type LayerRecoveryResult = {
 const layerRecoveryIntentKind = 'generation-layer-recovery-intent',
   layerRecoveryResultKind = 'generation-layer-recovery-result';
 export interface GenerationOptions {
+  accounting?: import('./billing.ts').BillingService;
   arkKey?: string;
-  generationKey?: (kind:'image'|'video')=>string|undefined;
+  generationKey?: (kind: 'image' | 'video') => string | undefined;
   arkBase?: string;
   voiceKey?: string;
   voiceEndpoint?: string;
@@ -790,6 +791,7 @@ export class GenerationService {
     const config = this.route(input.kind);
     if (!config.enabled || (input.kind === 'audio' ? !this.options.voiceKey : !this.generationKey(input.kind)))
       fail(503, '对应生成模型尚未配置或已停用');
+    this.options.accounting?.begin(owner, config.modelId);
     if (input.layerDecomposition && !layerModels.has(config.modelId))
       fail(400, '当前配置的图片模型不支持Seedream图层拆分，未提交付费请求');
     if (input.additionalReferenceAssetIds && !this.supportsMultipleImageReferences())
@@ -1420,12 +1422,14 @@ export class GenerationService {
           this.save({ ...job, status: 'failed', error: sizeError });
           return;
         }
+        const priceRevision = this.options.accounting?.begin(job.ownerId, job.model);
         // Persist before any provider POST. Unknown submissions never re-enter this branch.
         job = this.save({ ...job, status: 'submitting' });
         usage = {
           id: job.id,
           userId: job.ownerId,
           model: job.model,
+          priceRevision,
           capability: job.kind === 'audio' ? 'audio-generation' : job.kind,
           status: 'running',
           durationMs: 0,
@@ -1500,7 +1504,11 @@ export class GenerationService {
             if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw Error('图片响应不是有效Base64');
             usage.status = 'completed';
             usage.totalTokens = result.usage?.total_tokens;
-            job = await this.cache(job, Buffer.from(encoded, 'base64'));
+            const bytes = Buffer.from(encoded, 'base64');
+            const { width, height } = generationImageDimensions(bytes);
+            usage.imagePixels = [width * height];
+            usage.referenceCount = Array.isArray(reference) ? reference.length : reference ? 1 : 0;
+            job = await this.cache(job, bytes);
           }
         } else if (job.kind === 'audio') {
           if (!this.options.voiceKey)
@@ -1516,7 +1524,8 @@ export class GenerationService {
           usage.status = 'completed';
           usage.upstreamStatus = sound.upstreamStatus;
           usage.audioSeconds = sound.metadata.originalDurationSeconds;
-          this.store.put('usage', 'system', usage);
+          if (this.options.accounting) this.options.accounting.recordUsage(usage);
+          else this.store.put('usage', 'system', usage);
           job = await this.cache({ ...job, audioOutput: sound.metadata }, sound.bytes);
         } else {
           const content: unknown[] = [{ type: 'text', text: job.input.prompt }];
@@ -1560,7 +1569,12 @@ export class GenerationService {
             id: z.string(),
             status: z.enum(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'expired']),
             content: z.object({ video_url: z.string().optional() }).optional(),
-            usage: z.object({ total_tokens: z.number().int().nonnegative().optional() }).optional(),
+            usage: z
+              .object({
+                completion_tokens: z.number().int().nonnegative().optional(),
+                total_tokens: z.number().int().nonnegative().optional(),
+              })
+              .optional(),
           })
           .parse(raw);
         if (result.id !== job.upstreamTaskId) throw Error('上游返回了不同任务ID');
@@ -1579,7 +1593,11 @@ export class GenerationService {
           return;
         }
         if (result.status === 'succeeded') {
-          if (usage) usage.status = 'completed';
+          if (usage) {
+            usage.status = 'completed';
+            usage.completionTokens = result.usage?.completion_tokens;
+            usage.totalTokens = result.usage?.total_tokens ?? usage.completionTokens;
+          }
           if (!result.content?.video_url) throw Error('视频完成但未返回产物地址');
           job = this.save({ ...job, sourceUrl: result.content.video_url, status: 'ingesting' });
           job = await this.cache(job, await this.download(job, controller));
@@ -1619,7 +1637,19 @@ export class GenerationService {
       }
       const current = this.owned(job.ownerId, job.id);
       usage ||= this.store.get<Usage>('usage', job.id);
-      if (usage && current.status === 'completed') usage.status = 'completed';
+      if (usage && current.status === 'completed') {
+        usage.status = 'completed';
+        if (current.layers?.length) {
+          usage.layered = true;
+          usage.referenceCount = current.input.referenceAssetId
+            ? 1 + (current.input.additionalReferenceAssetIds?.length ?? 0)
+            : 0;
+          usage.imagePixels = current.layers.map((l) => {
+            const [w, h] = (l.size ?? '').split('x').map(Number);
+            return w * h;
+          });
+        }
+      }
     } catch (error) {
       const status = (error as { upstreamStatus?: number }).upstreamStatus;
       const rejected = status && !(error as { submissionUncertain?: boolean }).submissionUncertain;
@@ -1629,7 +1659,9 @@ export class GenerationService {
       const current = this.owned(job.ownerId, job.id);
       const providerError = (error as { providerError?: string }).providerError;
       const firstProviderError = current.firstProviderError || providerError;
-      if (current.status === 'submitting')
+      if (current.status === 'created') {
+        this.save({ ...current, status: 'failed', error: (error as Error).message.slice(0, 1600) });
+      } else if (current.status === 'submitting')
         this.save({
           ...current,
           ...(firstProviderError ? { firstProviderError } : {}),
@@ -1669,7 +1701,13 @@ export class GenerationService {
       this.controllers.delete(controller);
       if (usage) {
         usage.durationMs = Date.now() - Date.parse(usage.at);
-        this.store.put('usage', 'system', usage);
+        if (
+          this.options.accounting &&
+          usage.status === 'completed' &&
+          !(job.input.layerDecomposition && !usage.imagePixels)
+        )
+          this.options.accounting.recordUsage(usage);
+        else if (!usage.charge) this.store.put('usage', 'system', usage);
       }
     }
   }

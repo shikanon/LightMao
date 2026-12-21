@@ -14,7 +14,7 @@ export const monthWindow = (ms: number) => {
 };
 
 /** WeChat Pay amounts use fen; 5 fen = ¥0.05. */
-export const catFoodUnitPriceFen = 5;
+export const defaultFoodPerYuan = 20;
 
 export interface BillingProduct {
   id: string;
@@ -66,6 +66,8 @@ export interface TokenPlan {
 }
 
 export interface BillingOverview {
+  foodPerYuan: number;
+  priceRevision: number;
   wechatEnabled: boolean;
   products: BillingOffer[];
   current: TokenPlan;
@@ -113,6 +115,7 @@ export interface TokenDay {
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface AccountUsage {
+  deductedFood?: number;
   today: string;
   days: TokenDay[];
   tokensBeforeWindow: number;

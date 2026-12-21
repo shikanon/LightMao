@@ -1,3 +1,5 @@
+import { PriceCatalog, bookInput, publishInput } from './pricing.ts';
+import { scale, amount, quote } from '../../packages/shared/pricing.ts';
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -6,7 +8,7 @@ import type { AdminPage, Usage, User } from '../../packages/shared/types.ts';
 import {
   billingCampaignScopes,
   billingRefundModes,
-  catFoodUnitPriceFen,
+  defaultFoodPerYuan,
   dayMs,
   monthWindow,
   type AdminBillingOrder,
@@ -65,7 +67,7 @@ const productsSchema = z
   .max(20)
   .refine((items) => new Set(items.map((item) => item.id)).size === items.length);
 
-const listPrice = (tokens: number) => tokens * catFoodUnitPriceFen;
+const listPrice = (tokens: number) => (tokens * 100) / defaultFoodPerYuan;
 const tiers = (
   period: 'week' | 'month',
   days: number,
@@ -129,7 +131,12 @@ interface StoredOrder extends BillingOrder {
   refunded?: true;
   refund?: BillingRefund & { providerId?: string };
 }
+// Old grants contain whole food. New balances retain their exact fixed-point
+// residual; the numeric projection keeps existing clients compatible.
+const unitsOf = (n: number, exact?: string) =>
+  exact === undefined ? BigInt(n) * scale : BigInt(exact);
 interface Grant extends TokenPlan {
+  remainingUnits?: string;
   id: string;
   kind: BillingProduct['kind'];
   tokens: number;
@@ -168,6 +175,7 @@ const publicPlan = ({ name, tokens, remaining, startsAt, endsAt }: TokenPlan): T
 });
 
 export class BillingService {
+  readonly prices: PriceCatalog;
   readonly payment?: WechatPay;
   private readonly refunds?: BillingOptions['refunds'];
   private readonly clock: () => number;
@@ -183,6 +191,7 @@ export class BillingService {
     this.payment = options.payment;
     this.refunds = options.refunds;
     this.clock = options.clock || Date.now;
+    this.prices = new PriceCatalog(store, this.clock);
     this.freeMonthlyTokens = options.freeMonthlyTokens;
     this.products = productsSchema.parse(options.products ?? defaultProducts);
     for (const id of options.testAccounts ?? []) {
@@ -209,6 +218,10 @@ export class BillingService {
             ...grant,
             tokens,
             remaining: grant.remaining + (tokens - grant.tokens),
+            remainingUnits: String(
+              unitsOf(grant.remaining, grant.remainingUnits) +
+                BigInt(tokens - grant.tokens) * scale,
+            ),
           });
         }
         return;
@@ -246,7 +259,12 @@ export class BillingService {
     );
     const month = monthWindow(at);
     const freeId = `${owner}:${month.start}`;
-    const spent = this.store.get<{ used: number }>('billing-month', freeId, owner)?.used || 0;
+    const monthRecord = this.store.get<{ used: number; usedUnits?: string }>(
+      'billing-month',
+      freeId,
+      owner,
+    );
+    const spent = unitsOf(monthRecord?.used ?? 0, monthRecord?.usedUnits);
     const testAccount = all.some((grant) => grant.source === 'test');
     const freeTokens = testAccount ? 0 : (this.freeMonthlyTokens ?? null);
     const current: TokenPlan = paidPlan || {
@@ -256,7 +274,8 @@ export class BillingService {
           ? '免费套餐'
           : '基础服务',
       tokens: freeTokens,
-      remaining: freeTokens === null ? null : Math.max(0, freeTokens - spent),
+      remaining:
+        freeTokens === null ? null : Math.max(0, amount(BigInt(freeTokens) * scale - spent)),
       ...(!testAccount && this.freeMonthlyTokens !== undefined && { endsAt: month.renewsAt }),
     };
     const credits = all.filter(
@@ -295,6 +314,7 @@ export class BillingService {
     const firstPurchaseAvailable = !this.hasPaid(owner);
     const firstOrder = firstPurchaseAvailable ? this.firstPending(owner) : undefined;
     const campaigns = this.activeCampaigns(now);
+    const pricing = this.prices.read();
     const orders = this.store.db
       .prepare(
         `
@@ -304,8 +324,10 @@ export class BillingService {
       .all(owner) as { data: string }[];
     return {
       wechatEnabled: !!this.payment,
+      foodPerYuan: pricing.foodPerYuan,
+      priceRevision: pricing.revision,
       products: this.products.map((product) =>
-        this.offer(product, firstPurchaseAvailable, campaigns),
+        this.offer(this.reprice(product, pricing.foodPerYuan), firstPurchaseAvailable, campaigns),
       ),
       current: publicPlan(current),
       next: all
@@ -324,47 +346,98 @@ export class BillingService {
   assertQuota(owner: string) {
     if (!this.metered(owner)) return;
     if (this.ledger(owner, this.clock()).remainingTokens === 0)
-      fail(402, '对话猫粮已用完，请前往设置购买套餐。', 'TOKEN_QUOTA_EXHAUSTED');
+      fail(402, '猫粮已用完，请前往设置购买套餐。', 'TOKEN_QUOTA_EXHAUSTED');
   }
 
-  /** Persist provider usage and corresponding balance changes atomically. */
-  recordChatUsage(usage: Usage) {
-    if (
-      !this.metered(usage.userId) ||
-      !Number.isSafeInteger(usage.totalTokens) ||
-      usage.totalTokens! <= 0 ||
-      !Number.isFinite(Date.parse(usage.at))
-    ) {
-      this.store.put('usage', 'system', usage);
-      return;
-    }
-    this.transaction(() => {
-      if (this.store.get<Usage>('usage', usage.id, 'system')?.status !== 'running') return;
-      const owner = usage.userId;
-      const { current, paidPlan, freeId, spent, credits } = this.ledger(
-        owner,
-        Date.parse(usage.at),
+  private reprice(product: BillingProduct, rate: number) {
+    if (rate === defaultFoodPerYuan) return product;
+    const fen = (product.tokens * 100) / rate;
+    if (!Number.isSafeInteger(fen) || fen < 1 || fen > 2500000)
+      return fail(
+        400,
+        '兑换比例无法将套餐 ' + product.name + ' 精确换算为有效的人民币分，请调整比例。',
       );
-      let left = usage.totalTokens!;
-      const fromPlan = Math.min(left, current.remaining ?? 0);
-      if (fromPlan) {
-        if (paidPlan) {
-          this.store.put(grantKind, owner, {
-            ...paidPlan,
-            remaining: paidPlan.remaining - fromPlan,
+    return { ...product, priceFen: fen };
+  }
+
+  publishPrices(raw: unknown, actor: string) {
+    const input = publishInput.parse(raw);
+    for (const product of this.products) this.reprice(product, input.book.foodPerYuan);
+    return this.transaction(() => this.prices.publish(input, actor));
+  }
+
+  // Pin the revision before submitting to the provider, including async jobs.
+  begin(owner: string, model: string) {
+    this.assertQuota(owner);
+    const book = this.prices.read();
+    if (this.payment && this.metered(owner) && !book.models.some((row) => row.model === model))
+      return fail(503, '当前模型尚未配置人民币价格，请联系管理员。', 'MODEL_PRICE_MISSING');
+    return book.revision;
+  }
+
+  /** Persist the provider receipt, immutable price reference and debit atomically. */
+  recordUsage(usage: Usage) {
+    this.transaction(() => {
+      const saved = this.store.get<Usage>('usage', usage.id, 'system');
+      if (
+        !saved ||
+        saved.userId !== usage.userId ||
+        saved.model !== usage.model ||
+        saved.capability !== usage.capability ||
+        saved.charge ||
+        !(
+          ['running', 'submitted'].includes(saved.status) ||
+          (saved.priceRevision &&
+            saved.capability === 'image' &&
+            usage.layered &&
+            ['completed', 'interrupted'].includes(saved.status))
+        )
+      )
+        return;
+      const owner = saved.userId;
+      const book = this.prices.read(saved.priceRevision);
+      const { charge, units } = quote(book, book.revision, { ...usage, at: saved.at });
+      if (units > 0n && this.metered(owner) && Number.isFinite(Date.parse(saved.at))) {
+        const { current, paidPlan, freeId, spent, credits } = this.ledger(
+          owner,
+          Date.parse(saved.at),
+        );
+        let left = units;
+        const take = (available: bigint) => {
+          const n = available > left ? left : available > 0n ? available : 0n;
+          left -= n;
+          return n;
+        };
+        const debit = (grant: Grant) => {
+          const balance = unitsOf(grant.remaining, grant.remainingUnits);
+          const remaining = balance - take(balance);
+          this.store.put<Grant>(grantKind, owner, {
+            ...grant,
+            remaining: amount(remaining),
+            remainingUnits: String(remaining),
           });
-        } else {
-          this.store.put('billing-month', owner, { id: freeId, used: spent + fromPlan });
+        };
+        if (paidPlan) debit(paidPlan);
+        else if (current.tokens) {
+          const used = spent + take(BigInt(current.tokens) * scale - spent);
+          this.store.put('billing-month', owner, {
+            id: freeId,
+            used: amount(used),
+            usedUnits: String(used),
+          });
         }
-        left -= fromPlan;
+        for (const grant of credits) {
+          if (!left) break;
+          debit(grant);
+        }
+        charge.deducted = amount(units - left);
       }
-      for (const grant of credits) {
-        if (!left) break;
-        const used = Math.min(left, grant.remaining);
-        this.store.put(grantKind, owner, { ...grant, remaining: grant.remaining - used });
-        left -= used;
-      }
-      this.store.put('usage', 'system', usage);
+      this.store.put('usage', 'system', {
+        ...usage,
+        at: saved.at,
+        priceRevision: book.revision,
+        charge,
+      });
     });
   }
 
@@ -485,9 +558,10 @@ export class BillingService {
 
   create(owner: string, productKey: string, expectedFen?: number): Promise<BillingOrder> {
     const payment = this.payment || fail(503, '当前服务未开通微信支付');
-    const product = this.products.find((item) => item.id === productKey) || fail(404, '套餐已下架');
+    const listed = this.products.find((item) => item.id === productKey) || fail(404, '套餐已下架');
     const now = this.clock();
     const order = this.transaction(() => {
+      const product = this.reprice(listed, this.prices.read().foodPerYuan);
       const isFirst = !this.hasPaid(owner);
       const first = isFirst ? this.firstPending(owner) : undefined;
       if (
@@ -820,7 +894,11 @@ export class BillingService {
         if (refund.mode === 'reclaim') {
           const grant = this.store.get<Grant>(grantKind, id, order.userId);
           if (grant && grant.remaining > 0 && (!grant.endsAt || grant.endsAt > updatedAt)) {
-            this.store.put<Grant>(grantKind, order.userId, { ...grant, remaining: 0 });
+            this.store.put<Grant>(grantKind, order.userId, {
+              ...grant,
+              remaining: 0,
+              remainingUnits: '0',
+            });
             updated.reclaimedTokens = grant.remaining;
           }
         }
@@ -895,6 +973,16 @@ export function registerBillingRoutes(
   );
   app.post<{ Params: { id: string } }>('/api/account/billing/orders/:id/cancel', async (req) =>
     billing.cancel(actor(req).id, orderId.parse(req.params.id)),
+  );
+  app.get('/api/admin/billing/prices', async () => billing.prices.history());
+  app.get<{ Params: { revision: string } }>('/api/admin/billing/prices/:revision', async (req) =>
+    billing.prices.read(z.coerce.number().int().positive().parse(req.params.revision)),
+  );
+  app.post('/api/admin/billing/prices', async (req, reply) =>
+    reply.code(201).send(billing.publishPrices(req.body, actor(req).id)),
+  );
+  app.post('/api/admin/billing/prices/preview', async (req) =>
+    billing.prices.preview(bookInput.parse(req.body)),
   );
   app.get('/api/admin/billing/campaigns', async () => billing.listCampaigns());
   app.post('/api/admin/billing/campaigns', async (req, reply) =>

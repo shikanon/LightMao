@@ -653,6 +653,7 @@ for (const base64 of [false, true])
         const usage = f.api().store.get<any>('usage', job.id);
         assert.equal(usage.status, 'completed');
         assert.equal(usage.totalTokens, 111);
+        assert.equal(usage.charge.food, 9);
         assert.equal(usage.completionTokens, 111);
         const stored = f.api().store.get<any>('generation', job.id, f.owner);
         assert(stored.layerResponseSha256);
@@ -763,6 +764,7 @@ test(
         111,
         'billing is rehydrated from the saved provider receipt',
       );
+      assert.equal(f.api().store.get<any>('usage', start.id).charge.food, 9);
     } finally {
       await f.close();
     }
