@@ -476,7 +476,7 @@ test('read, write, plan, direct image input and independent upload use distinct 
   assert.equal(selected('制作网页', false), true);
   const direct = pool.find((t) => t.name === 'inspect_visual_frame')!;
   const raw = { tools: [{ type: 'function', function: direct }] };
-  assert.ok(!modelImageInput(DEFAULT_AGENT_MODEL) && modelImageInput(DEFAULT_VISION_MODEL));
+  assert.ok(modelImageInput(DEFAULT_AGENT_MODEL) && modelImageInput(DEFAULT_VISION_MODEL));
   assert.equal(
     modelImageToolPayload(raw, { provider: 'lightmao:main', input: ['text'] }).tools.length,
     0,

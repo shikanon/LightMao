@@ -96,6 +96,33 @@ try {
       .waitFor();
     await page.mouse.move(0, 0);
   }
+  const openSettings = async () => {
+    await page.getByRole('button', { name: /，账户菜单$/ }).click();
+    await button('设置').click();
+  };
+  const imageMode = page.getByLabel('原生图片输入');
+  await openSettings();
+  assert.equal(await imageMode.inputValue(), 'auto');
+  const imageRow = imageMode.locator('..');
+  await imageRow.getByText(/当前开启/).waitFor();
+  const change = async (value) => {
+    const updated = page.waitForResponse(
+      (r) => r.url().endsWith('/api/model-selection') && r.request().method() === 'PATCH',
+    );
+    await imageMode.selectOption(value);
+    assert.equal((await updated).status(), 200);
+    await page.waitForFunction(
+      () => !document.querySelector('[aria-label="原生图片输入"]')?.disabled,
+    );
+  };
+  await change('off');
+  await imageRow.getByText(/当前关闭/).waitFor();
+  await page.reload();
+  await openSettings();
+  assert.equal(await imageMode.inputValue(), 'off');
+  await change('auto');
+  await imageRow.getByText(/当前开启/).waitFor();
+  await page.reload();
   const sample = await context.newPage();
   const frames = [];
   let mobile;

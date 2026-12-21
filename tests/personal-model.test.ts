@@ -3,6 +3,8 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:http';
 import type { PersonalModel, LocalBootstrap, Run } from '../packages/shared/types.ts';
+import { randomBytes } from 'node:crypto';
+import { encodePng } from '../packages/shared/rgba-png.ts';
 import { DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
 import { fixture } from './helpers/task-board.ts';
 
@@ -102,7 +104,8 @@ test('personal Responses model persists locally and keeps the official gateway a
   const { settings, received, baseUrl, apiKey } = await personalService(t);
   const save = (revision: number, settings: unknown) =>
     good<PersonalModel>(route, { revision, settings }, 'PATCH');
-  const saved = await save(0, settings);
+  const saved = await save(0, { ...settings, imageInput: 'on' });
+  assert.equal(saved.imageInput, 'on');
   assert.equal(saved.baseUrl, baseUrl);
   assert(!JSON.stringify(saved).includes(apiKey));
   const member = await api.app.inject({
@@ -169,4 +172,56 @@ test('personal Responses model persists locally and keeps the official gateway a
   assert.equal(paused.enabled, false);
   assert.equal(paused.configured, true);
   assert.equal((await save(2, null)).configured, false);
+});
+
+test('custom Responses image input sends a selected preview with text only when enabled', async (t) => {
+  const { api, headers, good, sessionId } = await fixture(t, undefined, false);
+  const { settings, received } = await personalService(t);
+  const assetIds: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const form = new FormData();
+    const png = encodePng({ width: 184, height: 184, data: randomBytes(184 * 184 * 4) });
+    form.append('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'selected.png');
+    const uploaded = await fetch(api.app.listeningOrigin + '/api/assets', {
+      method: 'POST',
+      headers,
+      body: form,
+    });
+    assert.equal(uploaded.status, 200);
+    const asset = (await uploaded.json()) as { id: string };
+    assetIds.push(asset.id);
+  }
+  for (const [revision, imageInput] of ['auto', 'on', 'on', 'on', 'off'].entries()) {
+    await good(
+      '/local/personal-model',
+      { revision, settings: { ...settings, imageInput, contextWindowTokens: 258000 } },
+      'PATCH',
+    );
+    const prompt =
+      (revision === 2 ? 'Do not upload. ' : '') + 'Describe the selected image ' + revision;
+    const start = received.length;
+    let run = await good<Run>('/local/sessions/' + sessionId + '/runs', {
+      mode: 'ark',
+      prompt,
+      assetIds: revision === 3 ? [] : assetIds,
+    });
+    const deadline = Date.now() + 15000;
+    while (run.status === 'running' && Date.now() < deadline) {
+      await delay(35);
+      run = await good<Run>('/local/runs/' + run.id);
+    }
+    assert.equal(run.status, 'completed', run.error);
+    const input = received[start].body.input;
+    const user = input.find(
+      (m: any) => m.role === 'user' && JSON.stringify(m.content).includes(prompt),
+    );
+    assert.ok(user);
+    if (revision === 1) {
+      assert.equal(user.content.filter((part: any) => part.type === 'input_image').length, 8);
+      assert(JSON.stringify(input).length > 258000);
+    }
+    const preview = /data:image\/jpeg;base64,/;
+    assert.equal(preview.test(JSON.stringify(user)), revision === 1);
+    assert.equal(preview.test(JSON.stringify(input)), revision === 1);
+  }
 });

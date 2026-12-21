@@ -1320,6 +1320,9 @@ export async function createApi(options: ApiOptions) {
     const input = role
       ? recompositionRequestSchema.refine(oneOutputLimit, outputMessage).parse(req.body)
       : chatRequestSchema.strip().refine(oneOutputLimit, outputMessage).parse(req.body);
+    if (!role && selection.roles[requestedRole].imageInput === 'off' && input.messages.some(m =>
+      Array.isArray(m.content) && m.content.some(p => p?.type === 'image_url' || p?.type === 'input_image')))
+      return fail(409, '此模型已关闭原生图片输入，请刷新模型设置。');
     if (role)
       checkRecompositionMessages(recompositionRequestSchema.parse(input).messages, cfg.contextWindowTokens);
     let upstreamBody: Record<string, unknown> = {

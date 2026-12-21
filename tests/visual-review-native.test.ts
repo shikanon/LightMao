@@ -194,6 +194,7 @@ test(
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
     const base = 'http://127.0.0.1:' + (upstream.address() as { port: number }).port;
     const api = await createApi({
+      modelId: 'deepseek-v4-pro-ga-260813', contextWindowTokens: 258000,
       dataDir: dir,
       demo: true,
       arkKey: 'fixture',

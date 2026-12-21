@@ -35,6 +35,7 @@ import { EventEmitter } from 'node:events';
 import { VisualRun } from './visual-review.ts';
 import { VisualArtifacts } from './visual-artifacts.ts';
 import { createVisualReviewTools } from './visual-review-tools.ts';
+import { nativeImageContext } from './native-image-context.ts';
 import { noVisualUpload, wantsVisualVerification } from './visual-quality.ts';
 import { ReviewHistory, registerVisualReviewRoutes } from './visual-review-history.ts';
 import { ExecutionFeedback } from './execution-feedback.ts';
@@ -1823,7 +1824,7 @@ export async function createLocalAgent(options: AgentOptions) {
         cloud<CloudBootstrap>('/api/bootstrap', tokenOf(req)));
       const pauses = projects.capabilityPauses(scope.ownerId, scope.projectId);
       return {
-        directVision: modelImageInput(modelForAgentRole(latest, 'main').modelId),
+        directVision: modelImageInput(modelForAgentRole(latest, 'main')),
         available: ['perception', 'workspace'].every(id => !capabilityPaused(pauses, 'plugins', id) &&
           latest.plugins.some(p => p.id === id && p.installed && p.enabled &&
             (id !== 'perception' || p.tools.includes('review_visual_output')))),
@@ -2385,7 +2386,7 @@ export async function createLocalAgent(options: AgentOptions) {
               root: project.root, runs: ids, allowed, context: playtestContext } } : {}),
           }) : undefined,
           canReadPixels: async () => modelImageInput(modelForAgentRole(
-            await cloud<CloudBootstrap>('/api/bootstrap', token, signal), subagentModelRole(task.role)).modelId),
+            await cloud<CloudBootstrap>('/api/bootstrap', token, signal), subagentModelRole(task.role))),
           samplePixels: (bytes, requestSignal) => attachmentService.samplePixels({
             ownerId: owner, projectId: task.projectId, sessionId: task.id, runId: attemptId, token,
           }, bytes, requestSignal),
@@ -2419,7 +2420,7 @@ export async function createLocalAgent(options: AgentOptions) {
           sessionId: task.id,
           runId: attemptId,
           canReadPixels: async () => modelImageInput(modelForAgentRole(
-            await cloud<CloudBootstrap>('/api/bootstrap', token, signal), subagentModelRole(task.role)).modelId),
+            await cloud<CloudBootstrap>('/api/bootstrap', token, signal), subagentModelRole(task.role))),
           token,
           allowed,
           assetIds,
@@ -4147,7 +4148,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 writable: allowed.includes('edit_file') && project.access === 'write',
                 authorize: visualAuthority,
                 canReadPixels: async () => !!control.agent?.state.model.input.includes('image') &&
-                  modelImageInput(modelForAgentRole(await runBootstrap(agentToken), 'main').modelId),
+                  modelImageInput(modelForAgentRole(await runBootstrap(agentToken), 'main')),
                 onWait: reviewId => emit(run.id, userId, 'visual.preference_requested', { reviewId }),
               }) : undefined;
           const visualRequired = () => !progressReport && workMode !== 'plan' &&
@@ -4466,7 +4467,7 @@ export async function createLocalAgent(options: AgentOptions) {
               sessionId: s.id,
               runId: run.id,
               canReadPixels: async () => modelImageInput(modelForAgentRole(
-                await cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal), 'main').modelId),
+                await cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal), 'main')),
               assetIds: new Set(s.messages.flatMap((m) => m.assetIds || [])),
               readMotionReference: (selection, signal) => {
                 if (!referenceIds.includes(selection.referenceId)) throw Error('动作对照的原片未在当前会话明确引用');
@@ -4717,7 +4718,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
               }) : undefined,
               canReadPixels: async () => modelImageInput(modelForAgentRole(
-                await cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal), 'main').modelId),
+                await cloud<CloudBootstrap>('/api/bootstrap', agentToken, control.controller.signal), 'main')),
               samplePixels: (bytes, requestSignal) => attachmentService.samplePixels({
                 ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id, token: agentToken,
               }, bytes, requestSignal),
@@ -4964,6 +4965,9 @@ export async function createLocalAgent(options: AgentOptions) {
           let automaticContractState: GameContractGateInput['automatic'];
           let automaticContractPrerequisite: boolean | undefined;
           let automaticContractSourceVersion: string | undefined;
+          const projectImages = nativeImageContext(run.id, refs, asset =>
+            attachmentService.readPixels({ ...scope, token: agentToken }, asset.id,
+              control.controller.signal, asset.sha256), control.controller.signal);
           let requestModelConfig = bootstrap.model;
           let preparedExecutionFocus: GoalExecutionFocus | undefined;
           let preparedSourceIntegration: SourceIntegrationFocus | undefined;
@@ -6797,7 +6801,10 @@ export async function createLocalAgent(options: AgentOptions) {
               ], budgetTools).reduce((sum, segment) => sum + segment.bytes, 0);
               const sourceByteLimit = mainSourceByteLimit(fixedRequestBytes, requestModelConfig);
               messages = normalizeMainContext(messages, sourceByteLimit, true);
-              if (!visualRun || noVisualUpload(visualTarget().objective))
+              const sendImages = !progressReport && modelImageInput(requestModelConfig) &&
+                !noVisualUpload(input.prompt) && !noVisualUpload(visualTarget().objective);
+              messages = await projectImages(messages, sendImages);
+              if (!visualRun)
                 messages = messages.map(m => m.role === 'toolResult' && m.toolName === 'inspect_visual_frame'
                   ? { ...m, content: m.content.filter(part => part.type !== 'image') } : m);
               traces.append(userId, run.id, {
@@ -6811,7 +6818,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 tools: budgetTools,
                 retainedContext: toolArchive.currentContext(messages),
               });
-              // Actual captures are understood by the dedicated vision route. Main reasoning stays text-only.
+              // Independent playtest observations remain separate from user attachments.
               for (const message of prepared.toReversed()) {
                 if (message.role !== 'toolResult') continue;
                 const ref = (message.details as { archiveRef?: string })?.archiveRef;

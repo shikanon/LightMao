@@ -784,7 +784,7 @@ export class ConversationAttachmentService {
         await writeFile(join(folder, 'original'), source, { mode: 0o600 });
         let bytes = Buffer.alloc(0),
           output = '';
-        for (const size of byteLimit === 768000 ? [1536, 1024, 640] : [1024, 768, 512, 384, 256]) {
+        for (const size of byteLimit === 768000 ? [1536, 1024, 640] : [1024, 768, 512, 384, 256, 192, 128]) {
           output = 'sample-' + randomUUID() + '.jpg';
           const cropFilter = referenceCrop
             ? `crop=${referenceCrop.width}:${referenceCrop.height}:${referenceCrop.x}:${referenceCrop.y}:exact=1,`
