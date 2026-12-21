@@ -399,6 +399,31 @@ try {
   workflowModes = true;
   showPlan = true;
   const quotaSession = '**/local/sessions/' + a.id;
+  for (const [status, text, paragraphs] of [
+    ['cancelled', '运行已停止。', ['运行已停止，进度已保留。']],
+    ['cancelled', '已写入草稿。', ['已写入草稿。', '运行已停止，进度已保留。']],
+    ['interrupted', '本地服务曾退出，运行已中断；可从已保存上下文继续。',
+      ['本地服务曾退出，运行已中断；可从已保存上下文继续。']],
+    ['failed', '文件写入失败。', ['文件写入失败。', '执行失败，可以重试。']],
+  ]) {
+    await page.route(quotaSession, async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      session.status = status;
+      session.messages.push({
+        id: randomUUID(), role: 'assistant', mode: 'ark', text, at: new Date().toISOString(),
+      });
+      await route.fulfill({ response, json: session });
+    });
+    await page.reload();
+    await usable();
+    const body = page.locator('.message.assistant .assistant-body').last();
+    await body.getByText(paragraphs.at(-1), { exact: true }).waitFor();
+    assert.deepEqual(await body.locator(':scope > p').allTextContents(), paragraphs);
+    assert.equal(await page.locator('.run-notice').count(), 0);
+    await page.unroute(quotaSession);
+  }
+  mark('Run outcomes use reply paragraphs and preserve partial answers without duplicate banners');
   const billing = '**/api/account/billing';
   let remainingTokens = 0;
   await page.route(billing, (route) => route.fulfill({ json: { remainingTokens } }));
