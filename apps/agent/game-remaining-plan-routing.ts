@@ -57,7 +57,7 @@ export function gameRemainingPlanRouting(input: {
     new Set(p.steps.map((s) => s?.id)).size !== p.steps.length ||
     p.steps.filter((s) => s?.status === 'in_progress').length > 1 ||
     p.steps.some((s) => !object(s) || typeof s.id !== 'string' || !/^[\w-]{1,60}$/u.test(s.id) ||
-      !['pending', 'in_progress', 'completed'].includes(s.status) ||
+      !['pending', 'in_progress', 'reported', 'completed'].includes(s.status) ||
       typeof s.text !== 'string' || !s.text.trim() || s.text.length > 400 ||
       typeof s.acceptance !== 'string' || !s.acceptance.trim() || s.acceptance.length > 600 ||
       (s.editTarget !== undefined && (!object(s.editTarget) || !path(s.editTarget.path) ||
@@ -72,7 +72,7 @@ export function gameRemainingPlanRouting(input: {
   const files = new Set(input.sourcePaths);
   const targets: GameRemainingPlanRouting['targets'] = [];
   for (const step of p.steps) {
-    if (step.action) {
+    if (step.action || step.status === 'reported') {
       const { completion: _receipt, ...intent } = step;
       if (!planStepInput.safeParse(intent).success) return;
     }

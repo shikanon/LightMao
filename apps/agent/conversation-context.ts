@@ -92,6 +92,10 @@ export const CONTEXT_POLICY = {
   // per-request transport guards, not conversation or Goal execution limits.
   gatewayMessages: 300,
   messageReserve: 4,
+  // Spend at most this fraction on an extended verbatim tail. Two or
+  // fewer recent rounds still use the existing tight-window fallback.
+  recentHistoryRatio: 0.16,
+  maxRecentRounds: 8,
   softBytes: 1500000,
   hardBytes: 1900000,
   batches: 4,
@@ -2122,9 +2126,26 @@ export class ConversationContext {
       let target: Source[] | undefined;
       let preferred: Source[] | undefined;
       let feasible: Source[] | undefined;
-      // Keep recent rounds when possible; a very large current request may need
-      // every prior completed round in the summary. Never cut a live tool group.
-      for (let keep = Math.min(2, boundaries.length - 1); keep >= 0; keep--) {
+      // Extend the tail only at complete user/assistant boundaries. Charge
+      // each historical message once, excluding fixed and live request data.
+      let recent = Math.min(2, boundaries.length - 1);
+      let end = this.anchor(raw, undefined);
+      let room = Math.floor(Math.min(hard, workingByteBudget) * CONTEXT_POLICY.recentHistoryRatio);
+      const limit = Math.min(CONTEXT_POLICY.maxRecentRounds, boundaries.length - 1);
+      for (let keep = 1; limit > 2 && keep <= limit && end >= 0; keep++) {
+        const count = boundaries[boundaries.length - keep - 1];
+        if (count <= (memory?.sourceIds.length || 0)) break;
+        const next = sources[count];
+        if (next?.role !== 'user') break;
+        const start = this.anchor(raw, next);
+        if (start < 0 || start >= end) break;
+        const round = raw.slice(start, end).filter(m => m.role !== 'system' && !retainedContext.has(m));
+        room -= contextSegments(round).reduce((sum, segment) => sum + segment.bytes, 0);
+        if (room < 0) break;
+        recent = Math.max(recent, keep);
+        end = start;
+      }
+      for (let keep = recent; keep >= 0; keep--) {
         const count = boundaries[boundaries.length - keep - 1];
         if (!count || count <= (memory?.sourceIds.length || 0)) continue;
         const prefix = sources.slice(0, count),
@@ -2134,8 +2155,19 @@ export class ConversationContext {
         const head = getCurrentSystemMessage(raw),
           tail = [...(head ? [head] : []), ...this.projectedTail(raw, at, retainedContext)];
         const memoryAllowance = this.window <= 16384 ? 2800 : this.window < 65536 ? 6000 : 13000;
-        const footprint = estimate(segments(tail), undefined, imageOverhead).tokens + memoryAllowance;
-        const tailBytes = segments(tail).reduce((n, segment) => n + segment.bytes, 0);
+        const tailSegments = segments(tail);
+        const footprint = estimate(tailSegments, undefined, imageOverhead).tokens + memoryAllowance;
+        const tailBytes = tailSegments.reduce((n, segment) => n + segment.bytes, 0);
+        if (
+          footprint <= Math.floor(hard * 0.55) &&
+          tailBytes + memoryAllowance < softByteBudget / 2 &&
+          tail.length + 1 <= messageBudget
+        ) {
+          target = prefix;
+          break;
+        }
+        // Longer tails must never consume fallback space for a large live group.
+        if (keep > 2) continue;
         // The usual allowance chooses a comfortable prefix; it cannot prove
         // that a shorter actual summary will not fit. Measure the minimum
         // serialized envelope with the exact prefix and fixed current data.
@@ -2162,14 +2194,6 @@ export class ConversationContext {
           tail.length + 1 <= messageBudget
         )
           preferred ||= prefix;
-        if (
-          footprint <= Math.floor(hard * 0.55) &&
-          tailBytes + memoryAllowance < softByteBudget / 2 &&
-          tail.length + 1 <= messageBudget
-        ) {
-          target = prefix;
-          break;
-        }
       }
       target ||= preferred || feasible;
       if (!target && hardExceeded)

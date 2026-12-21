@@ -31,7 +31,7 @@ const step = z
   .object({
     id: text(128),
     text: text(1200),
-    status: z.enum(['pending', 'in_progress', 'completed']),
+    status: z.enum(['pending', 'in_progress', 'reported', 'completed']),
     acceptance: text(1200),
   })
   .strict();
@@ -353,7 +353,7 @@ contract.acceptanceAnchors保留原验收大纲，来源由acceptanceAnchorProve
 普通测试或断言失败表示需要诊断，不自动证明代码回归、环境损坏或缺少授权。先让主Agent核对实际断言、结束条件与阶段：要求“过程中曾出现”和“结束时仍满足”是不同判据，终态值不能凭空代表历史过程。不要把缺少验证记录或本轮尚未写入当作needs_user；这些是原目标内的继续工作。只能引用本快照实际出现的任务ID，未核实的旧ID不得猜成最新失败任务。
 needs_user必须同时给出可审计blockingBasis：permission为{"kind":"permission","requestId":"hostExecution.pendingCapabilityRequests里真实的ID"}；external_receipt为{"kind":"external_receipt","status":"pending或unknown"}且须与hostExecution.externalReceipts相同，先查原回执而非重发；exclusive_user_decision为{"kind":"exclusive_user_decision","pointer":"/conversation/N或/contract/userConstraints/N","quote":"逐字引用用户明确保留决定权或尚待提供的信息"}。conversation引用必须是role=user，不能引用assistant。引用原目标的一般制作要求不能证明需要用户重新批准；普通实现取舍应由主Agent在原授权内自行尝试。没有真实依据时选择change_strategy并给出已有授权内的具体核验动作；不能为了满足格式编造请求、指针、引用或阻塞依据。blockingBasis只是一项待宿主核验的模型主张，不扩张授权。
 未出现在此快照中的产物或操作是“未核实”，不等于“确定不存在”；不能把你无权读取工具明细当成主Agent从未执行。若多轮仍在确认同一尺寸、查同一任务、改步骤名称或制作辅助检查页面，而用户的核心交付物没有推进，应识别局部循环并给出不同的实现顺序。${withTeam ? '只有原目标要求可玩游戏时，才建议先形成可玩的核心入口并实际运行，再迭代剩余美术；此时辅助页面能打开、更多素材提交或计划更新不能代替游戏试玩。单项素材目标应先展示并对照对应原片素材，不扩大成整款游戏。' : ''}新尝试须改变具体假设或动作，不能把上一轮建议换词重复。
-你不能执行行动、授权、修改用户约束、停止/恢复进程、标记Goal完成。completion_candidate只是建议父进程重新执行原有独立验收，不代表验收通过。只有快照提供candidate时才可使用此action，candidateId必须逐字等于快照candidate.id；不能认可主干对话里其它或过期候选。主干里没有足够依据时明确unknown/missingEvidence，计划completed也是自报。
+你不能执行行动、授权、修改用户约束、停止/恢复进程、标记Goal完成。completion_candidate只是建议父进程重新执行原有独立验收，不代表验收通过。只有快照提供candidate时才可使用此action，candidateId必须逐字等于快照candidate.id；不能认可主干对话里其它或过期候选。主干里没有足够依据时明确unknown/missingEvidence，计划的 reported 和 completed 状态本身均不能证明验收通过。
 仅输出一个JSON对象，不要Markdown/代码块/前后说明。每次必须包含action、summary、newAttempts、completionAssessment，不得增加其它字段。action只能是continue、change_strategy、completion_candidate、needs_user之一。completionAssessment固定包含status、explanation、missingEvidence；status只能是not_ready、candidate、unknown之一。
 普通继续的完整示例（省略不适用的可选字段）：
 {"action":"continue","summary":"主干有新进展，仍需核验原目标。","newAttempts":[],"completionAssessment":{"status":"not_ready","explanation":"尚未提交当前版本的完成候选。","missingEvidence":["当前产物的实际验收"]}}

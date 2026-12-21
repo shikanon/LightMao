@@ -1,5 +1,6 @@
 import { goalAlignmentPolicy } from './goal-alignment.ts';
-import { readHandoff, trackPlan } from './goal-tracking.ts';
+import { planToolSteps, planProgressHint } from './plan-progress.ts';
+import { currentGoalPlan, readHandoff, trackPlan } from './goal-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { gameStageState } from './game-stage-state.ts';
 import { functionalSliceReadAuthorityCurrent } from './game-functional-slice-read-focus.ts';
@@ -95,7 +96,6 @@ import type {
 } from '../../packages/shared/goal-supervision.ts';
 import {
   type AgentPlan,
-  type PlanStep,
   type AgentGoal,
   type CapabilityRequest,
   type GoalEvidence,
@@ -2580,7 +2580,7 @@ export class WorkflowService {
       plan.projectId !== goal.projectId ||
       plan.contractHash !== goal.contractHash || plan.revision !== runtime.strategyRevision ||
       plan.window !== Math.floor(Math.max(0, goal.rounds - 1) / 4) + 1 ||
-      !plan.steps.some((step) => step.status !== 'completed' && step.acceptance.trim()) ||
+      !plan.steps.some((step) => step.status !== 'completed' && step.status !== 'reported' && step.acceptance.trim()) ||
       (goal.status === 'reviewing'
         ? supervision.status !== 'pending' ||
           !['interval', 'main-ended'].includes(supervision.pendingReason || '') ||
@@ -3639,6 +3639,26 @@ export class WorkflowService {
         .filter((v) => v.sessionId === session && v.state === 'pending'),
     };
   }
+  /** Ordinary Act plans belong to this tool instance only. A continuous
+   * Goal may resume its own plan across runs under the same contract. */
+  planProgress(owner: string, session: string, project: string, runId?: string) {
+    let revision: number | undefined;
+    const read = () => {
+      const plan = this.store.get<AgentPlan>('agent-plan', session, owner);
+      if (!plan || plan.sessionId !== session || plan.projectId !== project) return;
+      const goal = this.goal(owner, session);
+      if (goal?.status === 'active') {
+        if (runId && goal.currentRunId !== runId) return;
+        return currentGoalPlan(goal, plan);
+      }
+      if (!plan.goalId && plan.revision === revision) return plan;
+    };
+    return {
+      read,
+      remember(plan: AgentPlan) { revision = plan.revision; },
+      hint: () => planProgressHint(read()),
+    };
+  }
   private readonly planProofs = new WeakMap<object, { revision?: number; evidence: GoalEvidence[] }>();
   /** Only the installed host verifier can supply fresh evidence, never tool arguments. */
   async planWithVerification(
@@ -3655,7 +3675,7 @@ export class WorkflowService {
     for (const step of input.steps) {
       const old = previous?.steps.find(s => s.id === step.id);
       if (step.status !== 'completed') continue;
-      if (!step.expectedEvidence?.length) fail(409, `步骤 ${step.id} 完成前须提供 action、target、expectedEvidence`);
+      if (!step.expectedEvidence?.length) fail(409, `步骤 ${step.id} 完成前须提供 action、target、expectedEvidence。请先保留 pending 或 in_progress，取得对应证据再提交，勿原样重试`);
       // A same-source receipt binds a past observation, not the current status
       // of its original task/parent media. Reuse its address, never its proof.
       const original = old?.status === 'completed' &&
@@ -3700,7 +3720,7 @@ export class WorkflowService {
         ? { ...supplied, objective: goal.objective }
         : raw,
     );
-    if (planning && input.steps.some((v) => v.status === 'completed'))
+    if (planning && input.steps.some((v) => v.status === 'completed' || v.status === 'reported'))
       fail(400, 'Plan 模式不能将尚未执行的步骤标为已完成');
     const previous = this.store.get<AgentPlan>('agent-plan', session, owner);
     const proof = proofToken && this.planProofs.get(proofToken);
@@ -4523,7 +4543,9 @@ export function workflowTools(
   planning: boolean,
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?: { purpose: 'plan-step' }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, goalInScope = true }: { gameTeamActive?: boolean; goalInScope?: boolean } = {},
+  { gameTeamActive = true, goalInScope = true, planProgress = service.planProgress(owner, session, project) }: {
+    gameTeamActive?: boolean; goalInScope?: boolean; planProgress?: ReturnType<WorkflowService['planProgress']>;
+  } = {},
 ): AgentTool[] {
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -4539,13 +4561,17 @@ export function workflowTools(
         return result({ error: e instanceof Error ? e.message : '工作流操作失败' }, true);
       }
     };
+  const planStatus = planning ? Type.Enum(['pending', 'in_progress'])
+    : Type.Enum(['pending', 'in_progress', 'reported', 'completed']);
+  const progressRule = planning ? 'Planning only. Use pending or in_progress.' :
+    'Use reported for finished text-only steps (unverified, cannot satisfy dependencies). Only use completed with verifiable evidence. Keep IDs and acceptance criteria stable.';
   const tools: AgentTool[] = [
     {
       name: 'update_plan',
       label: '更新实施计划',
       executionMode: 'sequential',
       description:
-        'Save action/target/dependsOn/expectedEvidence; text/acceptance explain. Files:path; edit/assemble:symbol/contextPaths; assemble:assetPaths; playtest/validate:engine. Godot same-input playtest adds target.replayOf/replayRecipeSha256/sourceVersion (recipe from read_playtest_log); host schedules exact replay, checks both original command sequences before completed. Input match does not verify media. assess:kind/scope. visual frames=specified pairs; whole-game=default scored stage samples, minScore only here (omitted=observation). audio=whole-game/full reference track; pin sourceVersion/referenceId/referenceVersion to schedule list_references(audio_fidelity), expectedEvidence:audio-assessment. Missing/partial/unknown reviews keep phase incomplete; complete ref is original audioAssessmentRef, freshly audited before completion. motion=phases + original referenceId/referenceVersion/motionContextSha256; ref=original dual-video jobId. matched=six matched criteria, declared phases visible on both sides of each; omit decision=diagnosis, preserve revise/uncertain. observe:event/local-event + sourceVersion/referenceId/referenceVersion/eventPacket:{playtestId,videoClipId,inventorySha256,eventEvidence}; expectedEvidence:[{kind:event-observation,ref:inventorySha256,sha256:inventorySha256}]. Use original four-side packet address, read all result pages. Host rereads same jobs before observation delivery completion; no correspondence/onset/sync/game acceptance or progress. Exact archived videos/windows/current source; no narrower substitute or whole-game/full-motion/sync claim. ref=file path/original task ID. Check dependencies; host calibrates source/scope/reference/threshold before completed, failure keeps plan. editTarget=legacy. Goal objective optional/immutable; checkpoint every 3–4 rounds with global acceptance; new constraints need current contractHash.',
+        progressRule + ' Save action/target/dependsOn/expectedEvidence; text/acceptance explain. Files:path; edit/assemble:symbol/contextPaths; assemble:assetPaths; playtest/validate:engine. Godot same-input playtest adds target.replayOf/replayRecipeSha256/sourceVersion (recipe from read_playtest_log); host schedules exact replay, checks both original command sequences before completed. Input match does not verify media. assess:kind/scope. visual frames=specified pairs; whole-game=default scored stage samples, minScore only here (omitted=observation). audio=whole-game/full reference track; pin sourceVersion/referenceId/referenceVersion to schedule list_references(audio_fidelity), expectedEvidence:audio-assessment. Missing/partial/unknown reviews keep phase incomplete; complete ref is original audioAssessmentRef, freshly audited before completion. motion=phases + original referenceId/referenceVersion/motionContextSha256; ref=original dual-video jobId. matched=six matched criteria, declared phases visible on both sides of each; omit decision=diagnosis, preserve revise/uncertain. observe:event/local-event + sourceVersion/referenceId/referenceVersion/eventPacket:{playtestId,videoClipId,inventorySha256,eventEvidence}; expectedEvidence:[{kind:event-observation,ref:inventorySha256,sha256:inventorySha256}]. Use original four-side packet address, read all result pages. Host rereads same jobs before observation delivery completion; no correspondence/onset/sync/game acceptance or progress. Exact archived videos/windows/current source; no narrower substitute or whole-game/full-motion/sync claim. ref=file path/original task ID. Check dependencies; host calibrates source/scope/reference/threshold before completed, failure keeps plan. editTarget=legacy. Goal objective optional/immutable; checkpoint every 3–4 rounds with global acceptance; new constraints need current contractHash.',
       parameters: Type.Object({
         objective: Type.Optional(Type.String({ maxLength: 4000 })),
         contractHash: Type.Optional(Type.String({ maxLength: 64 })),
@@ -4553,7 +4579,7 @@ export function workflowTools(
           Type.Object({
             id: Type.String(),
             text: Type.String(),
-            status: Type.Enum(['pending', 'in_progress', 'completed']),
+            status: planStatus,
             acceptance: Type.String(),
             action: Type.Optional(Type.Enum(planActions)),
             target: Type.Optional(Type.Object({
@@ -4611,7 +4637,15 @@ export function workflowTools(
           { minItems: 1, maxItems: 12 },
         ),
       }),
-      execute: safely((args) => service.planWithVerification(owner, session, project, args, planning, verify)),
+      execute: safely(async (args) => {
+        const current = planning ? undefined : planProgress.read();
+        const previous = current && (args.objective === undefined || args.objective.trim() === current.objective) &&
+          (!args.contractHash || args.contractHash === current.contractHash) ? current : undefined;
+        const steps = planToolSteps(args.steps, previous, gameTeamActive);
+        const saved = await service.planWithVerification(owner, session, project, { ...args, steps }, planning, verify);
+        planProgress.remember(saved);
+        return saved;
+      }),
     },
     {
       name: 'discover_capabilities',
@@ -4660,14 +4694,15 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'For multi-step planning only. Do not backfill plans for routine checks. Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. Completed requires current verified file evidence. For other work omit action, target, dependsOn and expectedEvidence.';
+      'For multi-step planning only. Do not backfill plans for routine checks. Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. For other work omit action, target, dependsOn and expectedEvidence. ' +
+      progressRule;
     planTool.parameters = Type.Object({
       objective: Type.Optional(Type.String({ maxLength: 4000 })),
       contractHash: Type.Optional(Type.String({ maxLength: 64 })),
       steps: Type.Array(Type.Object({
         id: Type.String(),
         text: Type.String(),
-        status: Type.Enum(['pending', 'in_progress', 'completed']),
+        status: planStatus,
         acceptance: Type.String(),
         action: Type.Optional(Type.Enum(['read', 'edit', 'create'])),
         expectedEvidence: Type.Optional(Type.Array(Type.Object({
@@ -4679,15 +4714,6 @@ export function workflowTools(
         dependsOn: Type.Optional(Type.Array(Type.String(), { maxItems: 11, uniqueItems: true })),
       }, { additionalProperties: false }), { minItems: 1, maxItems: 12 }),
     }, { additionalProperties: false });
-    planTool.execute = safely((args) => {
-      // An expected file address is not a proof. Completion still invokes
-      // planWithVerification, which re-reads and binds the current evidence.
-      const steps = args.steps.map((step: PlanStep) =>
-        step.action && step.target?.path && step.expectedEvidence === undefined
-          ? { ...step, expectedEvidence: [{ kind: 'file', ref: step.target.path }] }
-          : step);
-      return service.planWithVerification(owner, session, project, { ...args, steps }, planning, verify);
-    });
   }
   if (!goalInScope) tools.shift();
   if (!planning) {

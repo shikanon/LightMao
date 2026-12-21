@@ -97,6 +97,10 @@ CLI 参考：[Codex 非交互模式](https://developers.openai.com/codex/noninte
 
 [实验主报告](../../docs/memory/2026-12-14-memory-model.md)和[多模型补充报告](../../docs/memory/2026-12-14-memory-multimodel.md)保留历史版本的原始结果。[最新复测](../../docs/memory/2026-12-14-memory-followup.md)列出运行矩阵、失败明细与复现命令。运行 `node --test evals/agent/memory-model/grade.test.mjs` 可离线核对评分规则。只有显式传入 `--live` 才会调用付费模型。
 
+## 计划与上下文
+
+[2026-12-21 计划更新与压缩回归](reports/2026-12-21-plan-context.md)复现了文字步骤反复要求证据的问题，覆盖短会话、压缩后连续更新、文件核验与目标隔离。模型响应使用本地固定输入。
+
 ## Dream 复盘与迁移
 
 [2026-12-16 实验报告](reports/2026-12-16-dream.md)和[逐题计量](reports/2026-12-16-dream.csv)分别记录旧版、本地复盘、模型归纳和人工参考。使用合成任务，按交付结果、重复失败、错误沿用和总 token 成本判分。

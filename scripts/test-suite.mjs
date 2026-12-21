@@ -29,6 +29,7 @@ const unitTests = new Set([
   'tests/model-routing.test.ts',
   'tests/model-protocol.test.ts',
   'tests/workflows.test.ts',
+  'tests/structured-plan.test.ts',
   'tests/workflow-agent.test.ts',
   'tests/goal-supervision.test.ts',
   'tests/goal-tracking-alignment.test.ts',

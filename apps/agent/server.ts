@@ -3316,6 +3316,7 @@ export async function createLocalAgent(options: AgentOptions) {
       s.updatedAt = now();
       if (s.title === '新会话') s.title = input.prompt.slice(0, 24);
       let declarationId: string | undefined;
+      let approvedPlan: AgentPlan | undefined;
       try {
         sessions.start(userId, s, run, () => {
           if (input.boardTask) board.started(userId, input.boardTask, run);
@@ -3337,6 +3338,7 @@ export async function createLocalAgent(options: AgentOptions) {
               current.revision !== approval.planRevision
             )
               fail(409, '计划确认已执行或计划已变化');
+            approvedPlan = current;
             store.put('plan-execution', userId, { ...approval, runId: run.id });
           }
         });
@@ -4509,6 +4511,9 @@ export async function createLocalAgent(options: AgentOptions) {
             readContract: () => executor.file<string>(project.root, false, 'read_file',
               { path: 'docs/game-contract.json' }, control.controller.signal),
           }) : undefined;
+          const planProgress = goalInScope && workMode !== 'plan'
+            ? workflows.planProgress(userId, s.id, project.id, run.id) : undefined;
+          if (approvedPlan) planProgress?.remember(approvedPlan);
           const pool: AgentTool[] = [
             ...(canCheck && !goal && !input.boardTask && !occurrence && !input.planApprovalId
               ? [decisions.tool(userId,run.id,control.controller.signal,(type,data)=>emit(run.id,userId,type,data))] : []),
@@ -4518,7 +4523,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
-              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope },
+              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress },
             ),
             ...createProjectTools(project.root, allowed, executor, async (signal) => {
               const current = await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal);
@@ -6863,7 +6868,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 acceptance && acceptanceGuidance(visualTarget().objective),
                 consultation && (goal || feedback?.hint()) &&
                   '有关键方案分歧或重复受阻时，可按需加载 consultation 并行咨询规划、排障或评审角色，逐条核实建议。需本人决定或授权时明确说明卡点和选项，不能用推测替用户作决定。'].filter(Boolean).join('\n');
-              if (executionFeedback) messages = refreshSystemSections(messages, { executionFeedback });
+              if (executionFeedback || planProgress) messages = refreshSystemSections(messages, {
+                executionFeedback,
+                planProgress: !progressReport && !settingOnly ? planProgress?.hint() || '' : '',
+              });
               const system = getCurrentSystemMessage(messages);
               const currentUser = messages.findLast(message => message.role === 'user');
               const fixedRequestBytes = contextSegments([
