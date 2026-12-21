@@ -6,6 +6,7 @@ import type {
   ImpactRow,
 } from '../../packages/shared/memory-impact.ts';
 import { memoryContentSha } from './memory-evidence.ts';
+import { FileRepairLearning } from './memory-file-repairs.ts';
 import { failureReceiptId } from './memory-failure-hints.ts';
 import { memoryToolReceipt } from './project-memory-receipts.ts';
 import type { MemoryAccess } from './project-memory-usage.ts';
@@ -65,6 +66,7 @@ export class MemoryImpact {
   private prepared = new Map<string, Snapshot | null>();
   private delivered = new Set<string>();
   private early = new Set<string>();
+  private repairs?: FileRepairLearning;
   private failures = new Set<string>();
   private repeats = new Set<string>();
   private requests = 0;
@@ -101,6 +103,8 @@ export class MemoryImpact {
       !run.referenceIds?.length &&
       !!run.prompt.trim();
     this.projectRevision = session.projectRevision;
+    if (!this.branch && this.projectRevision !== undefined)
+      this.repairs = new FileRepairLearning(store, owner, run, this.projectRevision);
     this.promptHash = digest([owner, run.projectId, run.prompt]);
     this.contractHash = goal?.contractHash;
   }
@@ -162,6 +166,17 @@ export class MemoryImpact {
       }
     }
   }
+  private markFailure(id?: string) {
+    if (!id) return;
+    this.failures.add(id);
+    if (this.delivered.has(id)) this.repeats.add(id);
+  }
+  visualCheck(artifact: import('./visual-artifacts.ts').VisualArtifact) {
+    for (const id of this.repairs?.capture(artifact) ?? []) this.markFailure(id);
+  }
+  fileCheck(ref: string, issue?: Parameters<FileRepairLearning['observe']>[1]) {
+    this.markFailure(this.repairs?.observe(ref, issue));
+  }
   failure(ref: string, counted = true) {
     if (!counted) this.hiddenErrors++;
     const r = this.run;
@@ -177,10 +192,7 @@ export class MemoryImpact {
       this.invalidate();
       return;
     }
-    const id = failureReceiptId(this.owner, r.projectId, receipt);
-    if (!id) return;
-    this.failures.add(id);
-    if (this.delivered.has(id)) this.repeats.add(id);
+    this.markFailure(failureReceiptId(this.owner, r.projectId, receipt));
   }
   invalidate() {
     this.incomplete = true;
@@ -195,6 +207,7 @@ export class MemoryImpact {
       this.store.get(kind, r.id, this.owner)
     )
       return;
+    this.repairs?.finish();
     const usage = this.usage();
     const items: ExperienceExposure[] = [];
     for (const lesson of usage?.delivered ?? []) {

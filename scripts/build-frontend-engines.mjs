@@ -11,7 +11,7 @@ const output = 'dist/runtime/frontend/threejs';
 await mkdir(output, { recursive: true });
 const result = await build({
   stdin: {
-    contents: "export * from 'three'; export { OrbitControls } from 'three/addons/controls/OrbitControls.js'; export { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';",
+    contents: "export * from 'three'; export { OrbitControls } from 'three/addons/controls/OrbitControls.js'; export { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'; export { Reflector } from 'three/addons/objects/Reflector.js'; export { Water } from 'three/addons/objects/Water.js'; export * from './packages/shared/three-lighting.mjs';",
     resolveDir: process.cwd(), sourcefile: 'lightmao-three-entry.mjs',
   },
   bundle: true, platform: 'browser', format: 'esm', target: 'es2022',
@@ -32,7 +32,8 @@ const sha = data => createHash('sha256').update(data).digest('hex');
 const manifest = {
   protocol: 'lightmao-frontend-runtime-v1', engine: 'threejs', version,
   upstream: 'https://github.com/mrdoob/three.js', license: 'MIT',
-  entry: 'three.mjs', addons: ['OrbitControls', 'GLTFLoader'],
+  entry: 'three.mjs', addons: ['OrbitControls', 'GLTFLoader', 'Reflector', 'Water'],
+  helpers: ['createReflectiveWater', 'createTileMaterial', 'bakeBounceLight'],
   surface: {
     protocol: 'packaged-esm-surface-v1', engine: 'threejs', version,
     sha256: sha(files[0].data), bytes: files[0].data.length,

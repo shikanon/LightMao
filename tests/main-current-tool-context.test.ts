@@ -91,9 +91,12 @@ test('native Main retains its exact current operation index across historical pr
       objective, contractHash: goal.contractHash,
       steps: [{ id: 'write', text: objective, acceptance: '真实写入，不宣称游戏验收', status: 'in_progress' }],
     });
+    // goalId belongs to host continuations. The public API takes an authenticated
+    // intent, otherwise a repeated full objective is a new contract amendment.
     const run = await call('POST', '/local/sessions/' + session.id + '/runs', {
-      prompt: objective, mode: 'ark', workMode: 'goal', goalId: goal.id,
+      prompt: objective, mode: 'ark', workMode: 'goal', goalIntent: 'continue',
     });
+    assert.equal(run.goalId, goal.id);
     const deadline = Date.now() + 20000;
     let saved: Run;
     do {
@@ -112,6 +115,7 @@ test('native Main retains its exact current operation index across historical pr
     assert.deepEqual(JSON.parse(payload.text).arguments, write);
     assert.equal(await readFile(join(project.root, write.path), 'utf8'), write.content);
     assert.deepEqual(local.store.get('conversation-memory', memory.id, owner), originalMemory);
+    assert.equal(local.workflows.goal(owner, session.id)!.contractHash, goal.contractHash);
     assert.notEqual(local.workflows.goal(owner, session.id)!.status, 'completed');
     const next = wires[2], text = JSON.stringify(next.messages);
     const indices = next.messages.filter((m: any) => m.role === 'assistant' &&

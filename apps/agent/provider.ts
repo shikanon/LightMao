@@ -33,6 +33,7 @@ export function gatewayModel(
   maxOutputTokens?: number,
   modelId = DEFAULT_AGENT_MODEL,
   revision?: number,
+  imageInput?: ModelConfig['imageInput'],
 ): Model<'openai-completions'> {
   const defaults = modelDefaults(modelId);
   const protocol = modelProtocolProfile(modelId);
@@ -52,7 +53,7 @@ export function gatewayModel(
     // Pi clamps undeclared extended levels to high before payload adaptation.
     // Exact Ark profiles support max; declare it so that setting survives.
     ...(protocol ? { thinkingLevelMap: { xhigh: 'max', max: 'max' } } : {}),
-    input: modelImageInput(modelId) ? ['text', 'image'] : ['text'],
+    input: modelImageInput({ modelId, imageInput }) ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens: workingOutputTokenBudget(contextWindow, maxOutputTokens, modelId),
@@ -77,6 +78,7 @@ export function gatewayAgentModel(
     cfg.maxOutputTokens,
     cfg.modelId,
     cfg.revision || 0,
+    cfg.imageInput,
   );
   return { ...model, headers: { ...model.headers, ...agentModelRoleHeaders(backend, role) } };
 }

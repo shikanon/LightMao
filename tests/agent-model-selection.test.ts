@@ -242,31 +242,58 @@ test('account-scoped model choice CAS rejects stale or arbitrary routes before b
     assert.equal((await readChoice(otherHeaders)).modelId, DEFAULT_VISION_MODEL);
     assert.equal((await readChoice(otherHeaders)).revision, 1);
     assert.equal((await readChoice(headers)).modelId, KIMI_K3_1_PRO_MODEL_ID);
+    const setImage = (imageInput: string, revision: number, modelId = KIMI_K3_1_PRO_MODEL_ID) =>
+      api.app.inject({
+        method: 'PATCH', url: '/api/model-selection', headers,
+        payload: { mode: 'image-input', modelId, imageInput, revision },
+      });
+    const disabled = await setImage('off', 2);
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    assert.equal(disabled.json().mode, 'fixed');
+    assert.equal(disabled.json().roles.main.imageInput, 'off');
+    assert.equal((await setImage('on', 2)).statusCode, 409);
+    assert.equal((await setImage('on', 3, 'bad-route')).statusCode, 409);
+    assert.equal((await readChoice(otherHeaders)).imageInputs, undefined);
+    assert.equal((await readChoice(headers)).roles.art.imageInput, 'off');
+    const beforeBlocked = requests.length;
+    const blocked = await api.app.inject({
+      method: 'POST', url: '/api/v1/chat/completions',
+      headers: { ...headers, 'x-lightmao-task-model': KIMI_K3_1_PRO_MODEL_ID },
+      payload: {
+        model: 'doubao',
+        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] }],
+      },
+    });
+    assert.equal(blocked.statusCode, 409, blocked.body);
+    assert.equal(requests.length, beforeBlocked);
+    const reset = await setImage('auto', 3);
+    assert.equal(reset.statusCode, 200, reset.body);
+    assert.equal(reset.json().roles.main.imageInput, undefined);
     const patchChoice = async (payload: object, status = 200) => {
       const response = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers, payload });
       assert.equal(response.statusCode, status, response.body);
       return response.json();
     };
     assert.deepEqual(fixed.json().reasoning.levels, ['low', 'high', 'max']);
-    await patchChoice({ modelId: KIMI_K3_1_PRO_MODEL_ID, reasoningEffort: 'none', revision: 2 }, 400);
-    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'low', revision: 2 }, 409);
-    const coze = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 2 });
+    await patchChoice({ modelId: KIMI_K3_1_PRO_MODEL_ID, reasoningEffort: 'none', revision: 4 }, 400);
+    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'low', revision: 4 }, 409);
+    const coze = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 4 });
     assert.deepEqual(coze.reasoning.levels, ['none', 'low', 'high', 'max']);
     assert.equal(coze.reasoning.effort, 'high');
-    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'ultra', revision: 3 }, 400);
-    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'none', revision: 3 });
-    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'low', revision: 3 }, 409);
-    const deepseek = await patchChoice({ mode: 'fixed', modelId: DEEPSEEK_FLASH_261214, revision: 4 });
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'ultra', revision: 5 }, 400);
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'none', revision: 5 });
+    await patchChoice({ modelId: COZE_TURBO_261215, reasoningEffort: 'low', revision: 5 }, 409);
+    const deepseek = await patchChoice({ mode: 'fixed', modelId: DEEPSEEK_FLASH_261214, revision: 6 });
     assert.equal(deepseek.reasoning.effort, 'high');
-    await patchChoice({ modelId: DEEPSEEK_FLASH_261214, reasoningEffort: 'max', revision: 5 });
+    await patchChoice({ modelId: DEEPSEEK_FLASH_261214, reasoningEffort: 'max', revision: 7 });
     assert.equal((await readChoice(headers)).reasoning.effort, 'max');
-    const restored = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 6 });
+    const restored = await patchChoice({ mode: 'fixed', modelId: COZE_TURBO_261215, revision: 8 });
     assert.equal(restored.reasoning.effort, 'none');
-    const glm = await patchChoice({ mode: 'fixed', modelId: GLM_5_4_MODEL_ID, revision: 7 });
+    const glm = await patchChoice({ mode: 'fixed', modelId: GLM_5_4_MODEL_ID, revision: 9 });
     assert.deepEqual(glm.reasoning.levels, ['low', 'high', 'max']);
-    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'none', revision: 8 }, 400);
-    await patchChoice({ mode: 'smart', revision: 8 });
-    const smartDepth = await patchChoice({ modelId: DEFAULT_AGENT_MODEL, reasoningEffort: 'low', revision: 9 });
+    await patchChoice({ modelId: GLM_5_4_MODEL_ID, reasoningEffort: 'none', revision: 10 }, 400);
+    await patchChoice({ mode: 'smart', revision: 10 });
+    const smartDepth = await patchChoice({ modelId: DEFAULT_AGENT_MODEL, reasoningEffort: 'low', revision: 11 });
     assert.equal(smartDepth.mode, 'smart');
     assert.equal(smartDepth.roles.art.modelId, KIMI_K3_1_PRO_MODEL_ID);
     assert.equal((await readChoice(otherHeaders)).revision, 1);

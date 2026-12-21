@@ -223,11 +223,54 @@ try {
     'Default composer has no execution dropdown or mode pill despite historical session.workMode=plan',
   );
   await editor().fill('/');
-  await page.getByRole('listbox', { name: '选择工作方式' }).waitFor();
-  assert.equal(
-    await page.getByRole('listbox', { name: '选择工作方式' }).getByRole('option').count(),
-    2,
-  );
+  const slashMenu = page.getByRole('listbox', { name: '选择工作方式' });
+  await slashMenu.waitFor();
+  await editor().press('Alt+Enter');
+  assert.equal(await editor().inputValue(), '/\n');
+  await editor().fill('第一行替换第二行');
+  await editor().evaluate((node) => node.setSelectionRange(3, 5));
+  await editor().press('Alt+Enter');
+  assert.equal(await editor().inputValue(), '第一行\n第二行');
+  assert.equal(await editor().evaluate((node) => node.selectionStart), 4);
+  await editor().press('End');
+  await editor().press('Shift+Enter');
+  assert.equal(await editor().inputValue(), '第一行\n第二行\n');
+  assert.equal(receipt.runs.length, 0);
+  mark('Alt+Enter inserts a newline over the selection or in the command menu without sending; Shift+Enter still works');
+  await editor().fill('/');
+  await slashMenu.waitFor();
+  const names = await slashMenu.locator('button > span').allInnerTexts();
+  assert.deepEqual(names.slice(0, 3), ['上传文件', '目标', '计划模式']);
+  await page.keyboard.press('Escape');
+  const addButton = page.getByRole('button', { name: '添加技能或资料' });
+  await addButton.hover();
+  await page.getByRole('tooltip').filter({ hasText: '添加文件等内容' }).waitFor();
+  assert.equal(await page.locator('.composer-add-hint kbd').innerText(), '@');
+  await addButton.click();
+  const addMenu = page.getByRole('dialog', { name: '添加', exact: true });
+  assert.deepEqual(await addMenu.locator('button > span').allInnerTexts(), names);
+  await page.keyboard.press('Escape');
+  await editor().fill('@');
+  await slashMenu.waitFor();
+  assert.deepEqual(await slashMenu.locator('button > span').allInnerTexts(), names);
+  assert.deepEqual(await slashMenu.locator('kbd').allInnerTexts(), ['@upload', '@goal', '@plan']);
+  await editor().fill('demo@example.com');
+  assert.equal(await slashMenu.count(), 0);
+  await editor().fill('保留已有内容 @计划');
+  await editor().press('Enter');
+  assert.equal(await editor().inputValue(), '保留已有内容 ');
+  await pill('Plan').click();
+  assert.equal(receipt.runs.length, 0);
+  mark('The add tooltip and @ picker match the slash menu and preserve existing text');
+  // Removing the mode pill can leave the pointer over the model picker.
+  await page.mouse.move(1, 1);
+  await editor().fill('/上传');
+  await slashMenu.getByRole('option').filter({ hasText: '上传文件' }).waitFor();
+  const chooser = page.waitForEvent('filechooser');
+  await editor().press('Enter');
+  await (await chooser).setFiles([]);
+  assert.equal(await editor().inputValue(), '');
+  await editor().fill('/');
   await page.screenshot({ path: join(gallery, 'slash-menu.png') });
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
@@ -235,10 +278,7 @@ try {
   assert.equal(await editor().inputValue(), '');
   assert.equal(receipt.runs.length, 0);
   await editor().fill('/p');
-  assert.equal(
-    await page.getByRole('listbox', { name: '选择工作方式' }).getByRole('option').count(),
-    1,
-  );
+  assert.equal(await slashMenu.getByRole('option').first().locator('span').innerText(), '计划模式');
   await page.keyboard.press('Tab');
   assert(await pill('Plan').isVisible());
   assert.equal(receipt.runs.length, 0);
@@ -372,6 +412,163 @@ try {
   automaticAdmission = true;
   workflowModes = true;
   showPlan = true;
+  const quotaSession = '**/local/sessions/' + a.id;
+  for (const [status, text, paragraphs] of [
+    ['cancelled', '运行已停止。', ['运行已停止，进度已保留。']],
+    ['cancelled', '已写入草稿。', ['已写入草稿。', '运行已停止，进度已保留。']],
+    ['interrupted', '本地服务曾退出，运行已中断；可从已保存上下文继续。',
+      ['本地服务曾退出，运行已中断；可从已保存上下文继续。']],
+    ['failed', '文件写入失败。', ['文件写入失败。', '执行失败，可以重试。']],
+  ]) {
+    await page.route(quotaSession, async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      session.status = status;
+      session.messages.push({
+        id: randomUUID(), role: 'assistant', mode: 'ark', text, at: new Date().toISOString(),
+      });
+      await route.fulfill({ response, json: session });
+    });
+    await page.reload();
+    await usable();
+    const body = page.locator('.message.assistant .assistant-body').last();
+    await body.getByText(paragraphs.at(-1), { exact: true }).waitFor();
+    assert.deepEqual(await body.locator(':scope > p').allTextContents(), paragraphs);
+    assert.equal(await page.locator('.run-notice').count(), 0);
+    await page.unroute(quotaSession);
+  }
+  mark('Run outcomes use reply paragraphs and preserve partial answers without duplicate banners');
+  const billing = '**/api/account/billing';
+  let remainingTokens = 0;
+  await page.route(billing, (route) => route.fulfill({ json: { remainingTokens } }));
+  await page.route(quotaSession, async (route) => {
+    const response = await route.fetch();
+    const session = await response.json();
+    session.status = 'failed';
+    session.messages.push({
+      id: randomUUID(),
+      role: 'user',
+      text: '继续刚才的任务',
+      at: new Date().toISOString(),
+    });
+    session.messages.push({
+      id: randomUUID(),
+      role: 'assistant',
+      mode: 'ark',
+      text: '402 "对话猫粮已用完，请前往设置购买套餐。"',
+      at: new Date().toISOString(),
+    });
+    await route.fulfill({ response, json: session });
+  });
+  await page.reload();
+  await usable();
+  await page.getByRole('alert').filter({ hasText: '猫粮已用完，任务已停止' }).waitFor();
+  const userMessage = page.locator('.message.user').last();
+  const reply = page.locator('.message.assistant').last();
+  const savedSkin = await page.evaluate(() => {
+    const root = document.documentElement;
+    const old = root.dataset.lightmaoSkin;
+    root.dataset.lightmaoSkin = 'moonlit-swordswoman';
+    return old;
+  });
+  async function dragCopy(locator, start, end, expected) {
+    await locator.scrollIntoViewIfNeeded();
+    const points = await locator.evaluate((node, offsets) => {
+      const range = document.createRange();
+      const style = getComputedStyle(node, '::selection');
+      return {
+        fill: style.backgroundColor,
+        background: getComputedStyle(node).backgroundColor,
+        coords: offsets.map((offset) => {
+          range.setStart(node.firstChild, offset);
+          range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          return [rect.x, rect.y + rect.height / 2];
+        }),
+      };
+    }, [start, end]);
+    assert.notEqual(points.fill, points.background);
+    const [from, to] = points.coords;
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 12 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), expected);
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  }
+  const bubble = userMessage.locator('.user-bubble');
+  await dragCopy(bubble, 1, 6, '续刚才的任');
+  await dragCopy(bubble, 2, 4, '刚才');
+  await page.screenshot({ path: join(gallery, 'selected-text.png') });
+  await dragCopy(reply.locator('.assistant-body > p').last(), 2, 4, '任务');
+  await page.evaluate((skin) => {
+    window.getSelection().removeAllRanges();
+    if (skin) document.documentElement.dataset.lightmaoSkin = skin;
+    else delete document.documentElement.dataset.lightmaoSkin;
+  }, savedSkin);
+  mark('Partial user and assistant text copies with visible selection and a second drag inside the first range');
+  const revealed = (message) => message.locator('.message-actions').evaluate(
+    (node) => getComputedStyle(node).opacity === '1',
+  );
+  await page.mouse.move(1, 1);
+  assert.equal(await reply.locator('.agent-heading time').count(), 0);
+  assert(!(await revealed(userMessage)) && !(await revealed(reply)));
+  const messageHeight = () => page.locator('.messages').evaluate((node) => node.scrollHeight);
+  const initialHeight = await messageHeight();
+  for (const [message, other, label, text] of [
+    [userMessage, reply, '复制用户消息', '继续刚才的任务'],
+    [reply, userMessage, '复制回答', '本次任务因猫粮用尽而停止。'],
+  ]) {
+    await message.hover();
+    assert(await revealed(message));
+    assert(!(await revealed(other)));
+    const actions = message.locator('.message-actions');
+    await actions.locator('time.message-time').waitFor();
+    const copy = actions.getByRole('button', { name: label });
+    await copy.click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    await copy.getByText('已复制').waitFor();
+    assert.equal(await messageHeight(), initialHeight);
+    await page.screenshot({ path: join(gallery, label + '.png') });
+  }
+  await page.mouse.move(1, 1);
+  assert(!(await revealed(reply)));
+  await reply.hover();
+  await reply.getByRole('button', { name: /轮回答分叉/ }).click();
+  const point = page.getByLabel('分叉位置', { exact: true });
+  assert.equal(await point.inputValue(), (await reply.getAttribute('id')).slice('message-'.length));
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  mark('Message actions follow the timestamp, copy only the visible answer or user text, and fork at the selected reply');
+  const balance = page.getByRole('button', { name: '剩余猫粮 0，查看套餐', exact: true });
+  await balance.waitFor();
+  const hint = page.locator('.cat-food-hint');
+  assert.equal(await balance.innerText(), '');
+  assert.equal(await hint.isVisible(), false);
+  await balance.hover();
+  await hint.waitFor();
+  assert.equal(await hint.innerText(), '剩余猫粮 0');
+  assert.equal(await page.locator('#sidebar-account-menu').isVisible(), false);
+  await page.getByRole('button', { name: /账户菜单$/ }).hover();
+  await page.locator('#sidebar-account-menu').waitFor();
+  assert.equal(await hint.isVisible(), false);
+  await balance.hover();
+  await hint.waitFor();
+  await page.locator('#sidebar-account-menu').waitFor({ state: 'hidden' });
+  await page.mouse.move(1, 1);
+  await hint.waitFor({ state: 'hidden' });
+  await page.locator('.plan-card:not([open])').getByText('计划已暂停').waitFor();
+  assert.equal(await page.getByText('确认计划并开始执行', { exact: true }).count(), 0);
+  assert.equal(await page.locator('.run-notice').count(), 0);
+  remainingTokens = 100000;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('.quota-restored').waitFor();
+  await page.getByRole('button', { name: '剩余猫粮 100,000，查看套餐', exact: true }).waitFor();
+  await page.getByRole('button', { name: '确认计划并开始执行', exact: true }).waitFor();
+  assert.equal(receipt.approvals.length, 0);
+  await page.unroute(quotaSession);
+  await page.unroute(billing);
+  mark('Quota exhaustion pauses the plan until balance returns without auto-approving it');
   await page.reload();
   await usable();
   await page.getByRole('button', { name: '确认计划并开始执行', exact: true }).waitFor();

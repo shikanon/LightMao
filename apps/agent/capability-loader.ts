@@ -1,3 +1,5 @@
+import { filePolicyHint, fileToolBlocked, projectFilePolicy, type FilePolicy } from './file-policy.ts';
+import { visualTask, visualToolNames } from './visual-quality.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -5,6 +7,23 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { collaborationToolNames } from './collaboration-tools.ts';
 import { collaborationIntent } from './collaboration-policy.ts';
 import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
+
+const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
+const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'complete_goal']);
+
+/** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
+function budgetTools(selected: AgentTool[]) {
+  if (selected.length <= 64) return selected;
+  let builtin = selected.filter(tool => !tool.name.startsWith('mcp_'));
+  if (builtin.length > 64) builtin = builtin.filter(tool => !computerNames.includes(tool.name));
+  const keep = new Set(builtin.filter(tool => reserved.has(tool.name)));
+  for (const tools of [builtin, selected.filter(tool => tool.name.startsWith('mcp_'))])
+    for (const tool of tools) {
+      if (keep.size >= 64) break;
+      keep.add(tool);
+    }
+  return selected.filter(tool => keep.has(tool));
+}
 
 /** Loading declarations never grants permissions; every call still rechecks current policy. */
 export function capabilityLoader(
@@ -14,6 +33,7 @@ export function capabilityLoader(
   project: (tools: AgentTool[]) => AgentTool[] = (tools) => tools,
   options: {
     goal?: boolean;
+    filePolicy?: () => FilePolicy;
     engine?: string;
     loadedGroups?: readonly string[];
     gameTeamActive?: boolean;
@@ -22,10 +42,13 @@ export function capabilityLoader(
 ) {
   const groups: Record<string, string[]> = {
     ...(pool.some(t => t.name === 'computer_session') ? { computer: computerNames } : {}),
+    ...(pool.some(t => t.name === 'consult_specialists') ? {consultation:['consult_specialists']} : {}),
+    ...(pool.some(t => t.name === 'verify_project') ? {verification:['verify_project']} : {}),
     code: ['search_project', 'inspect_module_links', 'read_game_version', 'search_web_guidance', 'read_web_guidance'],
     progress: ['record_progress'],
-    project: ['write_file', 'edit_file', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
+    project: ['write_file', 'edit_file', 'apply_patch', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
     collaboration: collaborationToolNames,
+    ...(pool.some(t=>visualToolNames.some(name=>name===t.name)) ? {visual:[...visualToolNames]} : {}),
     perception: [
       'list_references',
       'analyze_reference',
@@ -90,6 +113,9 @@ export function capabilityLoader(
   const deferred = new Set(Object.values(groups).flat());
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
+  const initialPolicy = projectFilePolicy(intent);
+  const filePolicy = options.filePolicy ?? (() => initialPolicy);
+  const base = !planning && !options.goal && !options.gameTeamActive;
   // A preservation constraint such as "不写文件" is not a source-search request.
   // Keep positive coding/read intent in the rest of the same instruction.
   const sourceIntent = intent.replace(
@@ -105,6 +131,9 @@ export function capabilityLoader(
     for (const group of options.loadedGroups || [])
       load(group);
     if (codeIntent) load('code');
+    if (codeIntent || /编译|构建|单测|测试|语法|npm|yarn|\b(?:test|build|check|typescript)\b|\.[cm]?[jt]sx?\b/i.test(intent)) load('verification');
+    if (options.goal || /取舍|并行|会审|协作|独立评审|排障|反复|换方案|second opinion|independent review/i.test(intent)) load('consultation');
+    if (visualTask(intent)) load('visual');
     if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|browser)\b/i.test(intent))
       load('computer');
     if (
@@ -115,8 +144,8 @@ export function capabilityLoader(
     )
       load('progress');
     if (
-      !/不写|不要写|只读|仅阅读|read.?only/i.test(intent) &&
-      /创建|实现|修复|修改|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
+      filePolicy() !== 'read-only' &&
+      /(?:导出|更新|转换|\b(?:export|update|convert)\b).{0,100}\.(?:csv|tsv|json)\b|创建|实现|修复|修改|改得|改进|优化|美化|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
         intent,
       )
     )
@@ -150,10 +179,15 @@ export function capabilityLoader(
       load('perception');
     options.onLoaded?.([...loaded]);
   }
+  const projectNames = (groups.project || []).filter(name => availableNames.has(name) &&
+    !(base && baseTools.has(name)) && !fileToolBlocked(filePolicy(), name));
   const loader: AgentTool = {
     name: 'load_capabilities',
     label: '按需加载能力',
-    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.`,
+    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.` +
+      (projectNames.length
+        ? ` Use project (not code) for ${projectNames.join(', ')}. Wait for the next declaration before calling a tool. A request for an existing URL alone does not authorize creating or publishing files.`
+        : ''),
     parameters: Type.Object({
       groups: Type.Array(Type.Enum(groupNames), {
         minItems: 1,
@@ -190,9 +224,9 @@ export function capabilityLoader(
               ...(withheld.length
                 ? {
                     temporarilyWithheld: withheld,
-                    note: options.gameTeamActive === false
+                    note: filePolicyHint(filePolicy()) || (options.gameTeamActive === false
                       ? '能力已加载；当前阶段暂缓部分工具，请按当前可用工具推进。'
-                      : '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。',
+                      : '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。'),
                   }
                 : {}),
             }),
@@ -205,18 +239,31 @@ export function capabilityLoader(
   function select() {
     const names = new Set([...loaded].flatMap((g) => groups[g]));
     if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
+    const policy = planning ? 'read-only' : filePolicy();
     const selected = project([
-      ...pool.filter((t) => !deferred.has(t.name) || names.has(t.name)),
+      ...pool.filter(t => !fileToolBlocked(policy, t.name, t.executionMode) &&
+        (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
       ...(!planning && groupNames.length ? [loader] : []),
     ]);
-    // Keep the four declarations together. The gateway accepts 64 tools.
-    if (selected.length > 64 && selected.some(t => computerNames.includes(t.name))) {
-      const fixed = selected.filter(t => !t.name.startsWith('mcp_'));
-      if (fixed.length > 64) return selected.filter(t => !computerNames.includes(t.name));
-      let free = 64 - fixed.length;
-      return selected.filter(t => !t.name.startsWith('mcp_') || free-- > 0);
-    }
-    return selected;
+    return budgetTools(selected);
   }
-  return { select, loadedGroups: () => [...loaded] };
+  // An undeclared call can request a declaration, never execute or replay arguments.
+  function recoverMissingTool(name: string, requestGroups?: ReadonlySet<string>) {
+    if (planning || fileToolBlocked(filePolicy(), name) || !availableNames.has(name) ||
+        !deferred.has(name) || (base && baseTools.has(name))) return;
+    const already = [...loaded].find(group => groups[group].includes(name));
+    // Siblings in a single model response use the same declaration snapshot.
+    if (already) return requestGroups && !requestGroups.has(already) &&
+      select().some(tool => tool.name === name) ? already : undefined;
+    const group = groupNames.find(group => groups[group].includes(name));
+    if (!group) return;
+    loaded.add(group);
+    if (!select().some(tool => tool.name === name)) {
+      loaded.delete(group);
+      return;
+    }
+    options.onLoaded?.([...loaded]);
+    return group;
+  }
+  return { select, recoverMissingTool, loadedGroups: () => [...loaded] };
 }

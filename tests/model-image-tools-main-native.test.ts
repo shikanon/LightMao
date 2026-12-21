@@ -144,9 +144,12 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
         payload: { email: 'model-image-fixture@example.test', password: 'Unpaid-image-fixture-2026' } })).json();
       owner = login.user.id;
       headers = { authorization: 'Bearer ' + login.token };
+      const disabled = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers,
+        payload: { mode: 'image-input', modelId: DEFAULT_AGENT_MODEL, imageInput: 'off', revision: 0 } });
+      assert.equal(disabled.statusCode, 200, disabled.body);
       if (scenario === 'smart-art-child') {
         const selected = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers,
-          payload: { mode: 'smart', revision: 0 } });
+          payload: { mode: 'smart', revision: 1 } });
         assert.equal(selected.statusCode, 200, selected.body);
       }
       const form = new FormData();
@@ -161,8 +164,8 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
         return response.json();
       };
       await call('GET', '/local/bootstrap');
-      const project = await call('POST', '/local/projects', { name: '普通模型本地读图验证', engine: 'Web' });
-      session = await call('POST', '/local/sessions', { projectId: project.id, expertTeamChoice: 'game-development' });
+      const project = await call('POST', '/local/projects', { name: '普通模型本地读图验证', engine: 'Web', expertTeamId: 'game-canvas-2d' });
+      session = await call('POST', '/local/sessions', { projectId: project.id });
       const started = await call('POST', `/local/sessions/${session.id}/runs`, {
         mode: 'ark', workMode: 'act', assetIds: [asset.id],
         prompt: scenario === 'hot-switch'
@@ -209,6 +212,8 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
         assert.equal(declaration(main[1], 'analyze_attachment').parameters.properties.view.const, 'pixels');
         assert(declaration(main[1], 'inspect_playtest_capture').parameters.properties.captureKind.anyOf
           .some((v: any) => v.const === 'pixels'));
+        assert.equal(images(main[0]).length, 0);
+        assert.equal(images(main[1]).length, 1);
         assert.equal(images(main[2]).length, 1);
         assert.equal(images(main[3]).length, 0);
         assert.equal(storage.downloads, downloadsBeforeRejectedCall);

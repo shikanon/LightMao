@@ -10,7 +10,7 @@ import { observedDirectoryPath } from './missing-directory-observation.ts';
 export const sourceMutationDigest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const operations = new Set([
-  'write_file', 'edit_file', 'delete_file', 'import_asset', 'apply_changes', 'commit_game_asset_bundle',
+  'write_file', 'edit_file', 'delete_file', 'import_asset', 'replace_visual_artifact', 'apply_changes', 'commit_text_changes', 'commit_game_asset_bundle',
   'install_frontend_engine', 'install_canvas_animation', 'install_canvas_tiles', 'install_three_media',
   'install_web_audio_runtime', 'prepare_event_audio',
 ]);
@@ -103,7 +103,7 @@ export function workerFileMutationEffect(operation: string, args: unknown, touch
 export function dispatchedFileMutationTargets(operation: string, args: Record<string, unknown>) {
   if (!operations.has(operation)) return [];
   let candidates: unknown[];
-  if (operation === 'apply_changes') candidates = Array.isArray(args.changes)
+  if (operation === 'apply_changes' || operation === 'commit_text_changes') candidates = Array.isArray(args.changes)
     ? args.changes.map(c => object(c) ? c.path : undefined) : [];
   else if (['commit_game_asset_bundle', 'install_frontend_engine'].includes(operation))
     candidates = Array.isArray(args.files) ? args.files.map(f =>

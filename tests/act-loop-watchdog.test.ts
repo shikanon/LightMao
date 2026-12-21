@@ -9,6 +9,7 @@ import { ensureArchiveFts, searchArchiveFts } from '../apps/agent/archive-fts.ts
 import {
   actLoopCheckInterval,
   actLoopObservation,
+  invalidArgumentStamp,
   ActLoopWatchdog,
 } from '../apps/agent/act-loop-watchdog.ts';
 
@@ -31,6 +32,35 @@ function filePage(offset = 0, version = 'a', args: unknown = { path: 'src/Game.g
     false,
   );
 }
+
+test('only identical all-invalid model turns count towards the early validation stop', () => {
+  const loop = new ActLoopWatchdog();
+  const stamp = (args: object) => invalidArgumentStamp('read_file', args, [{
+    type: 'text', text: 'Validation failed for tool "read_file":\n  - offset: must be >= 0\nReceived arguments:\n' +
+      JSON.stringify(args),
+  }])!;
+  const a = stamp({ path: 'a', offset: -1 });
+  const b = stamp({ offset: -1, path: 'a' });
+  assert.equal(a.sha256, b.sha256);
+  assert.equal(invalidArgumentStamp('read_file', {}, [{ type: 'text', text: 'permission denied' }]), undefined);
+  assert.equal(loop.finishTurn([a, a, a]), undefined);
+  assert.match(loop.advice, /参数校验失败/);
+  assert.equal(loop.finishTurn([a]), undefined);
+  assert.equal(loop.finishTurn([stamp({ path: 'b', offset: -1 })]), undefined);
+  assert.equal(loop.finishTurn([a, filePage()]), undefined);
+  assert.equal(loop.advice, '');
+  assert.equal(loop.finishTurn([a]), undefined);
+  assert.equal(loop.finishTurn([b]), undefined);
+  assert.equal(loop.finishTurn([a])?.cause, 'invalid-arguments');
+});
+
+test('changing table filters on the same page is new work', () => {
+  const loop = new ActLoopWatchdog(6);
+  for (let i = 0; i < 6; i++) {
+    const page = filePage(0, 'a', { check: { equals: ['group=' + i] } });
+    assert.notEqual(loop.finishTurn([page])?.decision, 'stop');
+  }
+});
 
 test('12 and 30 are not ceilings for genuinely new source pages', () => {
   const watchdog = new ActLoopWatchdog(actLoopCheckInterval());

@@ -10,7 +10,8 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import type { Session, Run } from '../packages/shared/types.ts';
 import { seedConversation } from './fixtures/conversation.ts';
-import { ConversationContext, CONTEXT_POLICY } from '../apps/agent/conversation-context.ts';
+import { Type } from 'typebox';
+import { ConversationContext, CONTEXT_POLICY, contextSegments } from '../apps/agent/conversation-context.ts';
 import { SessionService } from '../apps/agent/sessions.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 
@@ -209,6 +210,22 @@ async function fixture() {
     } else {
       const lastUser = body.messages.findLastIndex((m) => m.role === 'user');
       const prompt = text(body.messages[lastUser]);
+      if (prompt === 'PLAN_AFTER_COMPACTION') {
+        const reports = body.messages.slice(lastUser + 1).filter(m => m.role === 'tool').length;
+        if (reports < 2) {
+          const args = { objective: '分析需求', steps: [
+            { id: 's1', text: '梳理问题', acceptance: '归纳原因', status: 'completed' },
+            { id: 's2', text: '对比方案', acceptance: '给出建议', status: reports ? 'completed' : 'in_progress' },
+          ] };
+          res.write(frame({ role: 'assistant', tool_calls: [{
+            index: 0, id: 'plan-' + reports, type: 'function',
+            function: { name: 'update_plan', arguments: JSON.stringify(args) },
+          }] }));
+          res.write(frame({}, 'tool_calls'));
+          res.end('data: [DONE]\n\n');
+          return;
+        }
+      }
       if (prompt.startsWith('RECALL_PROJECT_MEMORY ')) {
         const result = body.messages.slice(lastUser + 1).find((message) => message.role === 'tool');
         if (!result) {
@@ -663,6 +680,40 @@ test('actual Pi summarizes long conversation separately, preserves raw checkpoin
   }
 });
 
+test('large fixed tool descriptions defer tiny verified history updates only below the hard byte budget', async () => {
+  const f = await fixture();
+  try {
+    await f.budget(32768);
+    const session = await f.create();
+    seedConversation(f.local.store, f.owner, session.id, 8, 1800, f.marker);
+    const initial = await f.send(session.id, 'KEEP_TINY_TAIL 不写文件。');
+    assert.equal(initial.status, 'completed', initial.error);
+    const limit = initial.historyContext!.workingByteBudgetBytes!;
+    const count = f.summaries().length;
+    assert(count > 0);
+    const { context, messages } = f.context(session.id);
+    const model = { modelId: 'deepseek-v4-1-flash-261017', contextWindowTokens: 32768, maxOutputTokens: 8192 };
+    const tools = [{ name: 'sample_tool', description: '', parameters: Type.Object({}) }];
+    const baseline = await context.prepare(messages, model, { tools });
+    const size = (m: AgentMessage[]) => contextSegments(m, tools).reduce((n, s) => n + s.bytes, 0);
+    assert(JSON.stringify(baseline).includes('KEEP_TINY_TAIL'));
+
+    tools[0].description = 'x'.repeat(limit - size(baseline));
+    const exact = await context.prepare(messages, model, { tools });
+    assert.equal(size(exact), limit);
+    assert.equal(f.summaries().length, count);
+    assert.deepEqual(exact, baseline);
+
+    tools[0].description += 'x';
+    const compacted = await context.prepare(messages, model, { tools });
+    assert(size(compacted) <= limit);
+    assert(f.summaries().length > count);
+    assert(!JSON.stringify(compacted).includes('KEEP_TINY_TAIL'));
+  } finally {
+    await f.close();
+  }
+});
+
 test('summary timeout aborts its actual Pi gateway request once and keeps new runs blocked until its unknown result is reconciled', async () => {
   const f = await fixture();
   try {
@@ -733,6 +784,7 @@ test('a physical1M model compacts at the258k working budget, preserving raw hist
       'The1M advertised capacity must not defer working-set compaction',
     );
     assert.equal(result.historyContext!.budgetTokens, 258000);
+    assert(result.historyContext!.retainedMessages <= 4, 'large rounds cannot use the extended tail');
     assert(result.historyContext!.estimatedTokens <= result.historyContext!.inputBudgetTokens!);
     assert.equal(
       digest(
@@ -750,6 +802,28 @@ test('a physical1M model compacts at the258k working budget, preserving raw hist
       ),
     );
     assert(!finalBody.messages.some((message) => text(message).includes('LIGHTMAO_SUMMARY_V1')));
+  } finally {
+    await f.close();
+  }
+});
+
+test('after compaction a repeated plain first step allows the second step to advance on the real gateway', async () => {
+  const f = await fixture();
+  try {
+    await f.budget(1024000);
+    f.mode('handles');
+    const session = await f.create();
+    seedConversation(f.local.store, f.owner, session.id, 8, 18000, f.marker);
+    const result = await f.send(session.id, 'PLAN_AFTER_COMPACTION');
+    assert.equal(result.status, 'completed', result.error);
+    assert(f.summaries().length > 0 && result.historyContext?.summaryRef);
+    assert.equal(result.toolCount, 2);
+    assert.equal(result.toolErrorCount, 0);
+    const system = text(f.requests.at(-1)!.messages.find(m => m.role === 'system')!);
+    assert.match(system, /当前计划 r2/);
+    assert.match(system, /"s1","reported","text"/);
+    assert.match(system, /"s2","reported","text"/);
+    assert(!system.includes('梳理问题'));
   } finally {
     await f.close();
   }
@@ -807,6 +881,12 @@ test('real gateway message bounds still compact, while182 small messages fit the
     assert.equal(result.status, 'completed', result.error);
     assert(f.summaries().length > 0);
     assert(f.requests.at(-1)!.messages.length < 30);
+    assert.equal(result.historyContext!.retainedMessages, 2 * CONTEXT_POLICY.maxRecentRounds);
+    const tail = f.requests.at(-1)!.messages.map(text);
+    for (let i = 155 - CONTEXT_POLICY.maxRecentRounds; i < 155; i++) {
+      assert(tail.some(message => message.startsWith('历史请求 ' + i + ' ')));
+      assert(tail.some(message => message.startsWith('历史答复 ' + i + '：')));
+    }
     assert.equal(f.local.store.get<Session>('session', long.id, f.owner)!.messages.length, 312);
     const boundary = f.local.store
       .list<{ traceId: string; kind: string; payloadRef: string }>('trace-event', f.owner)

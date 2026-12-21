@@ -1327,7 +1327,7 @@ export class ProjectMemoryFiles {
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
     const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active, true) : [];
-    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode);
+    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode, strategy?.sessionId);
     const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
       [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
     if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
@@ -1418,7 +1418,9 @@ export class ProjectMemoryFiles {
       ...(pins.length ? ['### 项目常驻规则', ...pins] : []),
       ...(summaries.length ? ['### 与当前任务相关的结论', ...summaries] : []),
       ...(optimistic.length ? ['### 匹配的待验证经验（遇到冲突优先使用已确认规则）', ...optimistic] : []),
-      ...(hints.length ? ['### 近期失败线索（仅建议核查，不能作为禁令或验收依据）',
+      ...(hints.length ? [hints.some(h => h.signal === 'first_pass') ?
+          '### 近期验证经验（仅建议核查，不能作为禁令或验收依据）' :
+          '### 近期失败线索与修复经验（仅建议核查，不能作为禁令或验收依据）',
         ...hints.map(h => memoryDataLine({ id:h.id, tool:h.tool, signal:h.signal, text:h.text, alternative:h.alternative,
           memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
       ...(titles.length ? [`### 项目目录（${coverage}）`, ...titles] : []),
@@ -3273,7 +3275,7 @@ export class ProjectMemoryFiles {
         ...(this.unverifiedDependency(found) && { dependencyChanged: true }) } } : extra[0];
       if (row) return detailMemoryPage(row, value);
     } else {
-      const hints = modelFailureHints(this.store, owner, projectId, query, context.prompt, failureMode).map(h =>
+      const hints = modelFailureHints(this.store, owner, projectId, query, context.prompt, failureMode, context.sessionId).map(h =>
         ({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }));
       const key = memoryRuleKey(query);
       const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||
@@ -3316,13 +3318,21 @@ export class ProjectMemoryFiles {
         '项目记忆：query 查关键词，directory 查目录，topic 可配 query，id 查原文与证据。工作稿待确认，pending 返回上次批准版。核对适用和失效条件。intent 意图，fact 依赖当前版本，history 历史，hypothesis 假设。verify 需核验，resolve 先解冲突，hints 仅供排查。续页保留条件与 version，offset=nextOffset 至 null。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
-        id: Type.Optional(Type.String()),
+        id: Type.Optional(Type.String({ minLength: 1, pattern: '\\S' })),
         directory: Type.Optional(Type.Boolean()),
         ...(includeHistory && { history: Type.Optional(Type.Boolean({ description: '仅按 id 追溯旧版时使用，含续页。' })) }),
         topic: Type.Optional(Type.String({ maxLength: 80 })),
         offset: Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-        version: Type.Optional(Type.String({ maxLength: 64 })),
+        version: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         metadata: Type.Optional(Type.Boolean()),
+      }, {
+        additionalProperties: false,
+        if: { required: ['offset'], properties: { offset: { minimum: 1 } } },
+        then: { required: ['version'] },
+        dependencies: {
+          id: { properties: { topic: false, directory: { const: false } } },
+          ...(includeHistory && { history: { if: { properties: { history: { const: true } } }, then: { required: ['id'] } } }),
+        },
       }),
       execute: async (callId, raw) => {
         const page = await this.toolPage(owner, projectId, { sessionId, turnId, prompt }, includeHistory, failureMode, raw ?? {});

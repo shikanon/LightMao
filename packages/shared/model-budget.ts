@@ -1,49 +1,82 @@
-import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, modelProtocolProfile } from './model-protocol.ts';
+import {
+  GLM_5_4_MODEL_ID,
+  KIMI_K3_1_PRO_MODEL_ID,
+  modelProtocolProfile,
+} from './model-protocol.ts';
 
 export const DEFAULT_AGENT_MODEL = 'deepseek-v4-1-flash-261017';
 export const DEEPSEEK_FLASH_261214 = 'deepseek-v4-1-flash-261214';
 export const COZE_TURBO_261215 = 'coze-2-2-turbo-261215';
 export const DEFAULT_VISION_MODEL = 'doubao-seed-evolving';
 export const MAX_CONFIGURED_OUTPUT = 1_024_000;
-/** Known physical vision models. Unknown/custom IDs do not inherit support
- * from a role label or from another model's routing configuration. */
-export function modelImageInput(modelId: string) {
-  return [
-    DEFAULT_AGENT_MODEL,
-    DEEPSEEK_FLASH_261214,
-    COZE_TURBO_261215,
-    DEFAULT_VISION_MODEL,
-    KIMI_K3_1_PRO_MODEL_ID,
-    GLM_5_4_MODEL_ID,
-    'doubao-seed-2-1-pro-260915',
-    'doubao-seed-2-1-lite-260915',
-  ].includes(modelId);
+export type ImageInputMode = 'auto' | 'on' | 'off';
+
+// Exact Ark IDs from https://docs.volcengine.com/docs/ark/model-list?lang=zh
+// Visual understanding section, including older published versions. An alias
+// or a newer revision needs its own capability declaration.
+export const arkImageModels = [
+  DEFAULT_VISION_MODEL,
+  'doubao-seed-2-2-turbo-261215',
+  'coze-2-2-turbo-261215',
+  'doubao-seed-2-1-pro-260915',
+  'doubao-seed-2-1-lite-260915',
+  'doubao-seed-2-1-turbo-260628',
+  'deepseek-v4-1-flash-261214',
+  'deepseek-v4-1-flash-economy-261214',
+  GLM_5_4_MODEL_ID,
+  'doubao-seed-2-1-pro-260628',
+  'doubao-seed-2-0-lite-260428',
+  'doubao-seed-2-0-mini-260428',
+  'doubao-seed-2-0-pro-260215',
+  'doubao-seed-character-260628',
+  'glm-5-3-flash-260828',
+  KIMI_K3_1_PRO_MODEL_ID,
+  DEFAULT_AGENT_MODEL,
+  'deepseek-v4-1-flash-260910',
+  'deepseek-v4-1-flash-economy-261017',
+] as const;
+const visionIds = new Set<string>(arkImageModels);
+export function modelImageInput(model: string | { modelId: string; imageInput?: ImageInputMode }) {
+  const { modelId, imageInput = 'auto' } = typeof model === 'string' ? { modelId: model } : model;
+  return imageInput === 'auto' ? visionIds.has(modelId) : imageInput === 'on';
 }
 /** Working policy, independent of a physical model's advertised capability. */
 export const WORKING_CONTEXT_CAP_TOKENS = 258_000;
 // Matches the installed SDK's reserve for request framing/current input growth.
 export const REQUEST_CONTEXT_RESERVE_TOKENS = 4096;
-// Official Ark model list and model-specific context and output limits.
+// Official Ark model-list / DeepSeek / Seed-Evolving docs.
 // A configured ceiling is not a request to fill the whole response.
 const profiles: Record<string, { label: string; context: number; output: number; limit: number }> =
   {
-    [DEFAULT_AGENT_MODEL]: {
-      label: 'DeepSeek V4.1 Flash · 261017',
-      context: 1_024_000,
-      output: 128_000,
-      limit: 384_000,
-    },
-    [DEEPSEEK_FLASH_261214]: {
+    'deepseek-v4-1-flash-261214': {
       label: 'DeepSeek V4.1 Flash · 261214',
       context: 1_024_000,
       output: 128_000,
       limit: 384_000,
     },
-    [COZE_TURBO_261215]: {
+    'deepseek-v4-1-flash-economy-261214': {
+      label: 'DeepSeek V4.1 Flash Economy · 261214',
+      context: 1_024_000,
+      output: 128_000,
+      limit: 384_000,
+    },
+    'doubao-seed-2-2-turbo-261215': {
+      label: 'Doubao Seed 2.2 Turbo',
+      context: 1_024_000,
+      output: 8192,
+      limit: 256_000,
+    },
+    'coze-2-2-turbo-261215': {
       label: 'Coze 2.2 Turbo',
       context: 1_024_000,
-      output: 256_000,
+      output: 8192,
       limit: 256_000,
+    },
+    [DEFAULT_AGENT_MODEL]: {
+      label: 'DeepSeek V4.1 Flash · 261017',
+      context: 1_024_000,
+      output: 128_000,
+      limit: 384_000,
     },
     [DEFAULT_VISION_MODEL]: {
       label: 'Doubao Seed Evolving',

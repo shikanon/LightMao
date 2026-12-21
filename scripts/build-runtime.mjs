@@ -1,8 +1,22 @@
 import { buildComputerDriver } from './build-computer-driver.mjs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
 import './build-web-guidance.mjs';
+// Keep the single-threaded audio runtime separate from native tools. Copy
+// one WASM build only, without adding the decoder to the API or macOS bundle.
+if (process.platform === 'win32') {
+  const require = createRequire(import.meta.url);
+  const core = require.resolve('@ffmpeg/core');
+  const target = 'dist/runtime/windows-audio';
+  await mkdir(target, { recursive: true });
+  await cp('apps/agent/windows-audio-worker.cjs', join(target, 'worker.cjs'));
+  await cp(core, join(target, 'ffmpeg-core.cjs'));
+  await cp(require.resolve('@ffmpeg/core/wasm'), join(target, 'ffmpeg-core.wasm'));
+  await cp(join(dirname(core), '../../package.json'), join(target, 'ffmpeg-package.json'));
+}
 await mkdir('dist/examples', { recursive: true });
 await rm('dist/examples/godot-startrail', { recursive: true, force: true });
 await cp('examples/godot-startrail', 'dist/examples/godot-startrail', {
@@ -31,6 +45,15 @@ await build({
 await build({
   entryPoints: ['apps/agent/project-fingerprint-worker.ts'],
   outfile: 'dist/runtime/project-fingerprint-worker.cjs',
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: 'node24',
+  logLevel: 'silent',
+});
+await build({
+  entryPoints: ['apps/agent/general-verification-worker.ts'],
+  outfile: 'dist/runtime/general-verification-worker.cjs',
   bundle: true,
   platform: 'node',
   format: 'cjs',

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { invalidPageLimit } from './read-page-limit.ts';
 
 const repeatedReadTools = new Set([
   'read_file',
@@ -31,6 +32,7 @@ export function actLoopCheckInterval(value?: string | number) {
 export interface ActLoopStamp {
   tool: string;
   sha256: string;
+  invalidArguments?: true;
 }
 
 export interface ActLoopCheckpoint {
@@ -40,6 +42,7 @@ export interface ActLoopCheckpoint {
   consecutiveRepeatedTurns: number;
   requiredRepeatedTurns: number;
   repeatedTools: string[];
+  cause?: 'invalid-arguments';
 }
 
 function digest(value: unknown) {
@@ -54,6 +57,21 @@ function digest(value: unknown) {
       : item;
   });
   return createHash('sha256').update(json).digest('hex');
+}
+
+/** Only for SDK failures which skipped dispatch. Never infer nonexecution
+ * from the text of an executed tool, especially an external tool. */
+export function invalidArgumentStamp(
+  tool: string, args: unknown, content: readonly { type: string; text?: string }[],
+): ActLoopStamp | undefined {
+  if (content.length !== 1 || content[0].type !== 'text') return;
+  const text = content[0].text;
+  if (text === invalidPageLimit)
+    return { tool, invalidArguments: true, sha256: digest([tool, args, text]) };
+  if (!text?.startsWith(`Validation failed for tool "${tool}":`)) return;
+  const end = text.indexOf('\nReceived arguments:');
+  if (end < 0) return;
+  return { tool, invalidArguments: true, sha256: digest([tool, args, text.slice(0, end)]) };
 }
 
 /** A known, read-only observation. Unknown effects, polling, writes and MCP
@@ -79,7 +97,10 @@ export function actLoopObservation(
   ) {
     const page = [inspection.fileSha256, inspection.offset, inspection.end];
     if (tool === 'read_file' && typeof inspection.path === 'string')
-      return { tool, sha256: digest([tool, inspection.path, parameters?.jsonPointer, page]) };
+      return {
+        tool,
+        sha256: digest([tool, inspection.path, parameters?.jsonPointer, parameters?.check, parameters?.derive, page]),
+      };
     if (tool === 'read_tool_result' && inspection.origin === 'tool-archive')
       return { tool, sha256: digest([tool, parameters?.view ?? 'archive', page]) };
   }
@@ -112,6 +133,8 @@ export function actLoopObservation(
 export class ActLoopWatchdog {
   private readonly seen = new Map<string, number>();
   private readonly repeated = new Set<string>();
+  private previousInvalidBatch?: string;
+  private invalidTurns = 0;
   private turn = 0;
   private streak = 0;
   private readonly interval: number;
@@ -120,8 +143,27 @@ export class ActLoopWatchdog {
     this.interval = actLoopCheckInterval(interval);
   }
 
+  get advice() {
+    if (this.invalidTurns)
+      return '上一轮工具参数校验失败，调用未执行。按当前工具声明核对报错字段、范围和可选值，勿原样重试。缺少能力时改用可用工具或说明阻碍。';
+    return this.streak >= 2
+      ? '连续多轮得到相同的工具结果。定位尚未解决的条件，复用已有回执，改用能提供新证据的验证方法。'
+      : '';
+  }
+
   finishTurn(stamps: readonly (ActLoopStamp | undefined)[]): ActLoopCheckpoint | undefined {
     const turn = ++this.turn;
+    // Count model decisions, never parallel calls in a single reply. Two
+    // opportunities to correct the exact same rejected batch are enough.
+    const invalid = stamps.length && stamps.every(s => s?.invalidArguments)
+      ? digest(stamps.map(s => s!.sha256).sort()) : undefined;
+    this.invalidTurns = invalid ? (invalid === this.previousInvalidBatch ? this.invalidTurns + 1 : 1) : 0;
+    this.previousInvalidBatch = invalid;
+    if (this.invalidTurns >= 3) return {
+      turn, interval: this.interval, decision: 'stop', cause: 'invalid-arguments',
+      consecutiveRepeatedTurns: this.invalidTurns, requiredRepeatedTurns: 3,
+      repeatedTools: [...new Set(stamps.map(s => s!.tool))].sort(),
+    };
     // A write, poll or unknown outcome may invalidate every observation.
     // A mixed batch has no guaranteed ordering relative to the effect.
     const uncertain = stamps.includes(undefined);

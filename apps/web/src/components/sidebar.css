@@ -38,7 +38,7 @@
 }
 .sidebar-brand .logo {
   margin-right: auto;
-  font-size: 17px;
+  font-size: var(--type-section);
   font-weight: 700;
 }
 .sidebar .new-chat {
@@ -51,7 +51,7 @@
   border-radius: 5px;
   padding: 2px 4px;
   font: inherit;
-  font-size: 10px;
+  font-size: var(--type-compact);
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;
@@ -88,8 +88,8 @@
   border-radius: var(--rail-radius);
   color: var(--rail-secondary);
   text-align: left;
-  font-size: 13px;
-  font-weight: 520;
+  font-size: var(--type-ui);
+  font-weight: 500;
 }
 .sidebar .nav-item:hover,
 .sidebar .nav-item[aria-expanded='true'],
@@ -133,7 +133,7 @@
   padding-inline: 8px;
   border-radius: 6px;
   color: var(--rail-muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
   font-weight: 650;
   white-space: nowrap;
 }
@@ -161,7 +161,7 @@
 .sidebar-empty {
   padding: 9px 8px;
   color: var(--rail-muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.6;
 }
 .project-group + .project-group {
@@ -195,7 +195,7 @@
 .sidebar .project-name {
   padding-inline: 6px 3px;
   color: var(--rail-ink);
-  font-size: 13px;
+  font-size: var(--type-ui);
   font-weight: 620;
 }
 .project-name > svg {
@@ -228,7 +228,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
   padding: 0 8px;
   border-radius: 5px;
   text-align: left;
-  font-size: 13px;
+  font-size: var(--type-ui);
 }
 .project-context-menu > button:enabled:is(:hover, :focus) {
   background: var(--accent-soft);
@@ -239,7 +239,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 }
 .project-name > span,
 .session-item > span:first-child,
-.sidebar-account-text > * {
+.sidebar-account-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -251,7 +251,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
   padding: 2px 4px;
   background: var(--line);
   color: var(--rail-secondary);
-  font-size: 10px;
+  font-size: var(--type-compact);
   font-style: normal;
 }
 .project-badge.warn {
@@ -259,7 +259,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
   color: #784722;
 }
 .session-tree {
-  margin: 2px 0 2px 24px;
+  margin: 2px 0 2px 14px;
   padding-left: 6px;
   border-left: 1px solid var(--rail-line);
 }
@@ -270,7 +270,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
   min-height: 30px;
   padding-inline: 9px 2px;
   color: var(--rail-secondary);
-  font-size: 12px;
+  font-size: var(--type-ui);
 }
 .session-row.selected {
   position: relative;
@@ -343,48 +343,83 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 }
 .account-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--rail-line);
+}
+/* Keep the six-pixel gap above the account in the menu's hover area. */
+.account-wrap:has(> .account-menu:not([hidden]))::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 100%;
+  height: 6px;
+  z-index: 35;
 }
 .sidebar .account {
   display: flex;
   align-items: center;
-  width: 100%;
+  min-width: 0;
+  flex: 1;
   min-height: 44px;
   gap: 8px;
   padding-inline: 6px;
   border-radius: var(--rail-radius);
 }
 .sidebar .avatar {
+  flex: none;
   width: 30px;
   height: 30px;
   background: var(--accent-soft);
   color: var(--rail-accent);
 }
 .sidebar-account-text {
-  display: grid;
   flex: 1;
-  min-width: 0;
-  gap: 2px;
   text-align: left;
+  font-size: var(--type-ui);
+  font-weight: 500;
 }
-.sidebar-account-text strong {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 650;
-  text-overflow: ellipsis;
+.sidebar .cat-food-button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  color: var(--rail-secondary);
+  border-radius: var(--rail-radius);
+}
+.cat-food-hint {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  z-index: 37;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #1c1e20;
+  color: #fff;
+  box-shadow: 0 4px 14px #0002, 0 0 0 1px #ffffff14;
+  font-size: var(--type-caption);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  pointer-events: none;
+  visibility: hidden;
 }
-.sidebar-account-text small {
-  color: var(--rail-muted);
-  font-size: 11px;
+.cat-food-button:focus-visible + .cat-food-hint {
+  visibility: visible;
 }
-.account-chevron {
-  flex-shrink: 0;
-  color: var(--rail-muted);
+@media (hover: hover) {
+  .cat-food-button:hover + .cat-food-hint {
+    visibility: visible;
+  }
 }
-.sidebar .account[aria-expanded='true'] .account-chevron {
-  transform: rotate(180deg);
+.sidebar .cat-food-button:hover {
+  background: var(--rail-hover);
+  color: var(--rail-ink);
+}
+.sidebar .cat-food-button.low {
+  color: color-mix(in srgb, #f59e0b 65%, var(--rail-ink));
 }
 .sidebar-popover {
   position: absolute;

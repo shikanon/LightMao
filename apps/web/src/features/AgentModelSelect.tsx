@@ -89,7 +89,7 @@ function ReasoningSlider({
   );
 }
 
-export function AgentModelSelect({ running }: { running: boolean }) {
+export function AgentModelSelect({ running, visionHint }: { running: boolean; visionHint?: string }) {
   const w = useWorkspace();
   const picker = useId();
   const [saving, setSaving] = useState(false);
@@ -193,7 +193,7 @@ export function AgentModelSelect({ running }: { running: boolean }) {
       <button
         type="button"
         className="model-select current-model model-trigger"
-        title={title}
+        title={[title, visionHint].filter(Boolean).join('\n')} aria-description={visionHint}
         aria-label={`选择模型，${triggerLabel}${depth ? '，思考深度' + depth : ''}`}
         aria-haspopup="dialog"
         popoverTarget={picker}

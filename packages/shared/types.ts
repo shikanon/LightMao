@@ -38,7 +38,8 @@ export interface PlanExpectedEvidence {
 export interface PlanStep {
   id: string;
   text: string;
-  status: 'pending' | 'in_progress' | 'completed';
+  /** reported is unverified, and cannot satisfy a dependency. */
+  status: 'pending' | 'in_progress' | 'reported' | 'completed';
   acceptance: string;
   editTarget?: { path: string; symbol?: string; contextPaths?: string[] };
   action?: PlanAction;
@@ -80,6 +81,8 @@ export interface GoalEvidence {
   sourceVersion?: string;
   environmentVersion?: string;
   engine?: 'browser' | 'godot';
+  /** Host-only binding of the actual file's visible evidence and user selection. */
+  visualReview?: { id: string; digest: string; pages?: { id:string; digest:string }[] };
   assessment?: import('./long-horizon.ts').GoalAssessmentObservation;
   replay?: import('./playtest-replay-evidence.ts').PlaytestReplayEvidence;
   eventObservation?: import('./event-plan.ts').EventObservationReceipt;
@@ -1066,6 +1069,7 @@ export interface TaskOccurrence {
   nextAttemptAt?: string;
 }
 export interface ModelConfig {
+  imageInput?: import('./model-budget.ts').ImageInputMode;
   alias: string;
   label: string;
   modelId: string;
@@ -1078,6 +1082,7 @@ export type AgentModelRole = 'main' | 'coding' | 'art' | 'review';
 export type AgentReasoningEffort = 'none' | 'low' | 'high' | 'max';
 export interface AgentModelRouting {
   reasoning?: { modelId: string; levels: AgentReasoningEffort[]; effort: AgentReasoningEffort };
+  imageInputs?: Record<string, import('./model-budget.ts').ImageInputMode>;
   /** Request-scoped fixed selection for a board task. Never an account preference. */
   taskModelId?: string;
   mode: 'configured' | 'fixed' | 'smart';
@@ -1190,6 +1195,7 @@ export interface CloudBootstrap {
   storage?: StorageInfo;
 }
 export interface PersonalModel {
+  imageInput?: import('./model-budget.ts').ImageInputMode;
   enabled: boolean;
   configured: boolean;
   revision: number;
@@ -1207,12 +1213,14 @@ export interface LocalBootstrap {
   schedules: Schedule[];
   skills?: SkillSummary[];
   runtime: {
+    visualReviews?: boolean;
     framework: string;
     sandbox: string;
     online: boolean;
     deviceId?: string;
     workflowModes?: boolean;
     automaticGameGoals?: boolean;
+    automaticGeneralGoals?: boolean;
     gameAssetSlots?: boolean;
     previewReplacement?: boolean;
     subAgents?: boolean;

@@ -287,7 +287,7 @@ export function plannedGodotPlaytestStep(step: AgentPlan['steps'][number] | unde
 export function plannedVisualAssessmentStep(step: AgentPlan['steps'][number]) {
   if (step.action) return step.status !== 'completed' && step.action === 'assess' &&
     step.target?.kind === 'visual' && step.target.scope === 'whole-game';
-  if (step.status === 'completed') return false;
+  if (step.status === 'completed' || step.status === 'reported') return false;
   const [opening] = step.text.trim().split(/[，,。；;\n]/u, 1);
   if (
     /单帧|局部|指定帧|素材对照|\b(?:stagePairs|pairs|actualCaptureIds|referenceFrameIds)\b/iu.test(step.text) ||

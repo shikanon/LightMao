@@ -7,6 +7,20 @@ import { gameReferenceImageProductionGuide } from './reference-image-production-
 export const catalog: Plugin[] = [
   computerPlugin,
   {
+    id: 'project-verification', name: '项目技术检查', category: '运行与验证',
+    description: '在隔离副本检查语法。按用户明确指令运行受支持的 Node 测试与构建，不写回工程。',
+    version: '1.0.0', publisher:'LightMao', icon:'FolderCode', color:'blue',
+    capabilities:['检查项目源码语法', '在离线隔离环境核验明确要求的脚本'],
+    tools:['verify_project'], installed:true, enabled:true,
+  },
+  {
+    id: 'independent-consultation', name: '独立会审', category: '开发工具',
+    description: '让规划、排障和评审角色分别审阅任务摘要，每批至多请求两次审阅模型，会消耗额度。',
+    version: '1.0.0', publisher:'LightMao', icon:'Users', color:'violet',
+    capabilities:['并行只读咨询', '交叉检查方案与验收缺口'],
+    tools:['consult_specialists'], installed:false, enabled:false,
+  },
+  {
     id: 'frontend-engine', name: '纯前端游戏引擎',
     description: '本地Three.js 3D运行库与官方Web开发指南；共用浏览器预览、真实输入及导出。',
     category: '游戏引擎', version: '1.0.0', publisher: 'LightMao',
@@ -36,6 +50,14 @@ export const catalog: Plugin[] = [
       'list_references',
       'analyze_reference',
       'analyze_attachment',
+      'capture_visual_output',
+      'inspect_visual_frame',
+      'review_visual_output',
+      'create_visual_experiment',
+      'compare_visual_candidates',
+      'promote_visual_candidate',
+      'request_visual_preference',
+      'read_visual_reviews',
       'get_perception_result',
       'evaluate_game_visuals',
       'inspect_playtest_capture',
@@ -313,6 +335,45 @@ description: ${JSON.stringify(chromaGridDescription)}
 读取 \`manifest.json\`、\`qa.json\` 和 \`preview.html\`。核对逐格坐标、名称、真实 Alpha 与非空内容，在黑、白和棋盘底检查残边、误抠、跨格、裁断及动画漂移。技术结果用 \`technicalPassed\`，美术与游戏内显示分别记录。`,
 };
 
+const gameVisualSlug = 'game-visual-review';
+const gameVisualDescription =
+  '评审游戏美术与玩法可读性，对照实机画面检查角色轮廓、关卡引导、危险预警、操作反馈和风格一致性。';
+export const gameVisualReviewSkill: Skill = {
+  id: gameVisualSlug,
+  slug: gameVisualSlug,
+  name: '游戏视觉与玩法可读性评审',
+  description: gameVisualDescription,
+  category: '美术',
+  format: 'agent-skill',
+  enabled: true,
+  updatedAt: '2026-12-20T00:00:00.000Z',
+  content: `---
+name: ${gameVisualSlug}
+description: ${JSON.stringify(gameVisualDescription)}
+---
+
+# 游戏视觉与玩法可读性评审
+
+只在游戏制作专家团中使用。先确认玩家此刻要做的决定和目标画风。按游戏类型选择最影响判断的两三项，优先处理会让玩家误判的差距。
+
+## 用真实操作定位问题
+
+从目标版本的实机试玩选取初次进入、做决定、收到结果的对应画面，保留关卡、镜头、输入、时间和版本。可用时用 inspect_playtest_capture 核对指定时刻。与参考比较时对齐玩法阶段、视口和镜头距离。菜单、宣传图或单帧只能说明当下可见内容。缺少连续证据时明确列出尚未验证的反馈和时序。
+
+- 可玩区域与引导。遮住任务提示后能否认出可控主体、可交互物和下一处落点？在移动、镜头转向或小屏下核对前景遮挡、路径边界和按钮与手指的冲突。解谜游戏应保留探索空间，避免直接揭示答案。
+- 危险与状态。敌我、奖励与陷阱能否靠轮廓、纹理或动作区分？逐帧核对攻击预警出现、实际判定与安全区变化。密集特效和飘字不能遮住关键目标。策略或卡牌游戏重点检查选中、可用、费用不足与即将生效的范围。
+- 操作反馈。对照同一次输入前后，检查瞄准、命中与落空、得分与消耗、失败与重试的可见差异。把反馈发生的时刻和实际状态变化对齐。拖尾、闪光或镜头震动若遮住下一次决策，先缩短干扰，再复测。手感、延迟和音画同步需要相应的操作与时间证据。
+- 风格与空间。依用户想要的情绪和参考，检查角色、场景、特效和 HUD 是否共享形状语言与色彩规则。2D 检查像素密度、描边、层间视差和脚底接触。3D 从游玩机位检查主光如何塑造轮廓、材质如何区分可攀爬表面、接触阴影与雾是否帮助判断距离。避免用全屏泛光掩盖空间层次。
+
+## 验证一个可反驳的改动
+
+在授权范围内使用通用视觉工具。支持的网页入口或项目图片可用 capture_visual_output 采集，向 review_visual_output 提交具体玩法判据。原生引擎场景以真实试玩为准，不能把工程文件当网页渲染。收费、上传或写入须遵守当前授权。
+
+阅读 read_visual_reviews 中的已试方案和用户偏好。比如落点难辨，先用 create_visual_experiment 只降低远景的局部对比，再用 compare_visual_candidates 在同一镜头和输入下比较落点边缘与角色轮廓。若仍无法判断距离，保留失败证据，改试脚下投影或机位，并复查原先清晰的预警。工具不可用或随机场景无法对齐时说明限制，不能虚构对比结果。
+
+按“游戏状态、画面证据、可能误判、改动与复测结果”记录发现。只有两种风格都满足玩法要求且取舍取决于玩家偏好时，才用 request_visual_preference 请用户选择。视觉胜出和用户偏好均不授予写入或验收权限。对实际交付版本仍须按原有玩法目标重新试玩，保留退步项和未验证项。`,
+};
+
 export const upgradeSkills: Skill[] = [
   ...frontendDevelopmentSkills,
   ...gameDevelopmentSkills,
@@ -461,6 +522,7 @@ Canvas静态格用canvas-tiles-runtime，按name绘制；失败格不可用，bl
 ${gameAssetPreparation}`,
   },
   gameAssetChromaGridSkill,
+  gameVisualReviewSkill,
 ];
 export const defaultSkills: Skill[] = [
   computerSkill,

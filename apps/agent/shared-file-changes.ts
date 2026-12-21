@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { projectPath, readProjectFile, writeProjectFile, projectFileDigest } from './sandbox.ts';
+import { assertGameAssetHandoffFormat } from './game-asset-handoff-format.ts';
 import { resourcePath } from './resource-leases.ts';
 import { recordWorkerFileMutation } from './source-mutation.ts';
 
@@ -40,7 +41,27 @@ async function digestOrNull(root: string, path: string): Promise<string | null> 
   }
 }
 
-export async function applyFileChanges(root: string, changes: FileChange[]) {
+// A single isolated read pass for patch planning and previews. Never infer absence from an access error.
+export async function readTextBases(root: string, paths: string[]) {
+  if (!paths.length || paths.length > 16) throw Error('一次最多检查 16 个文件');
+  const values: (string | null)[] = [];
+  let bytes = 0;
+  for (const path of paths) {
+    resourcePath(path);
+    try {
+      const value = await readProjectFile(root, path, undefined, 128000, true);
+      bytes += Buffer.byteLength(JSON.stringify(value));
+      if (bytes > 512000) throw Error('原文过长，请拆分为更小的补丁');
+      values.push(value);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      values.push(null);
+    }
+  }
+  return values;
+}
+
+export async function applyFileChanges(root: string, changes: FileChange[], strictText = false) {
   if (
     !changes.length ||
     changes.length > 16 ||
@@ -58,11 +79,16 @@ export async function applyFileChanges(root: string, changes: FileChange[]) {
       (change.content !== null && Buffer.byteLength(change.content) > 128000)
     )
       throw Error('共享变更只能写入128KB内普通文件');
+    if (strictText && change.content !== null) {
+      if (change.content.includes('\0') || Buffer.from(change.content).toString('utf8') !== change.content)
+        throw Error('补丁内容必须是有效 UTF-8 文本');
+      assertGameAssetHandoffFormat(change.path, change.content);
+    }
     const actual = await digestOrNull(root, change.path);
     if (change.content === null) {
       if (change.expected === null) throw Error('不能删除不存在的文件');
       if (actual === change.expected) plan.push({ change, mode: 'delete' });
-      else if (actual === null) plan.push({ change, mode: 'alreadyDeleted' });
+      else if (actual === null && !strictText) plan.push({ change, mode: 'alreadyDeleted' });
       else throw modifyDeleteConflictError(change.path);
     } else {
       if (actual !== change.expected) throw Error(`文件版本已变化，拒绝覆盖：${change.path}`);
@@ -79,7 +105,11 @@ export async function applyFileChanges(root: string, changes: FileChange[]) {
         continue;
       }
       let before: string | null = null;
-      if (change.expected !== null) before = await readProjectFile(root, change.path);
+      if (change.expected !== null) {
+        before = await readProjectFile(root, change.path, undefined, 128000, strictText);
+        if (createHash('sha256').update(before).digest('hex') !== change.expected)
+          throw Error('文件版本已变化，请回读后重试：' + change.path);
+      }
       if (change.content === null) {
         // Re-check immediately before unlink to close the preflight race.
         if ((await digestOrNull(root, change.path)) !== change.expected)
@@ -115,11 +145,11 @@ export async function applyFileChanges(root: string, changes: FileChange[]) {
         unresolved.push(file.path);
       }
     }
-    throw Error(
+    throw Object.assign(Error(
       (e instanceof Error ? e.message : '共享变更失败') +
         (unresolved.length
           ? `；以下文件需核对：${unresolved.join(', ')}`
           : '；本次已写入的文件已回滚'),
-    );
+    ), { code: unresolved.length ? 'PARTIAL_TEXT_CHANGE' : 'CHANGE_ROLLED_BACK' });
   }
 }

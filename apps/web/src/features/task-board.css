@@ -47,7 +47,7 @@
   border-bottom: 1px solid var(--line);
 }
 .tb-toolbar h1 {
-  font-size: 22px;
+  font-size: var(--type-title);
   font-weight: 620;
   letter-spacing: -0.5px;
   white-space: nowrap;
@@ -66,7 +66,7 @@
   border-radius: 7px;
   min-width: 0;
   max-width: 40%;
-  font-size: 13px;
+  font-size: var(--type-ui);
   color: var(--muted);
 }
 .tb-project:hover,
@@ -100,7 +100,7 @@
 }
 .tb-summary {
   padding: 18px 0 10px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--muted);
   gap: clamp(14px, 3.4cqi, 44px);
 }
@@ -110,7 +110,7 @@
 }
 .tb-summary strong {
   color: var(--text);
-  font-size: 16px;
+  font-size: var(--type-section);
   font-weight: 590;
 }
 .tb-activity {
@@ -130,7 +130,7 @@
   border-radius: 9px;
   background: var(--tb-column);
   margin-bottom: 9px;
-  font-size: 11px;
+  font-size: var(--type-caption);
   color: var(--muted);
   text-align: center;
 }
@@ -189,13 +189,13 @@
   gap: 7px;
   padding: 0 14px;
   height: 38px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   font-weight: 580;
 }
 .tb-head span {
   display: inline-grid;
   place-items: center;
-  font-size: 11px;
+  font-size: var(--type-caption);
   border-radius: 6px;
   min-width: 20px;
   height: 19px;
@@ -204,7 +204,7 @@
 }
 .tb-head small {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .tb-lane {
   padding-block: 6px 17px;
@@ -220,7 +220,7 @@
 }
 .tb-lane-heading {
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--type-body);
 }
 .tb-lane-heading strong {
   font-weight: 570;
@@ -229,7 +229,7 @@
 .tb-branch,
 .tb-paused {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
   white-space: nowrap;
 }
 .tb-branch,
@@ -262,7 +262,7 @@
   gap: 5px;
   padding: 5px 7px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   border-radius: 6px;
   white-space: nowrap;
 }
@@ -279,7 +279,7 @@
 .tb-reason,
 .tb-note,
 .tb-failure {
-  font-size: 12px;
+  font-size: var(--type-caption);
   line-height: 1.65;
   overflow-wrap: anywhere;
 }
@@ -305,7 +305,7 @@
   height: 100%;
   width: 100%;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 button.tb-blank {
   display: flex;
@@ -348,7 +348,7 @@ button.tb-blank {
 .tb-card-meta,
 .tb-card-footer {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .tb-card-meta {
   white-space: nowrap;
@@ -373,7 +373,7 @@ button.tb-blank {
   overflow-wrap: anywhere;
 }
 .tb-prompt {
-  font-size: 14px;
+  font-size: var(--type-body);
   font-weight: 520;
   line-height: 1.55;
   white-space: pre-line;
@@ -389,7 +389,7 @@ button.tb-blank {
   color: var(--muted);
   border-radius: 5px;
   padding: 3px 5px;
-  font-size: 11px;
+  font-size: var(--type-caption);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -412,7 +412,7 @@ button.tb-blank {
   height: 23px;
 }
 .tb-card-footer .tb-quiet {
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .tb-more {
   margin: 8px auto 0;
@@ -423,12 +423,12 @@ button.tb-blank {
 }
 .tb-start h2 {
   margin: 24px 0 10px;
-  font-size: 18px;
+  font-size: var(--type-section);
   font-weight: 580;
 }
 .tb-start p {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--type-ui);
   line-height: 1.9;
   margin-bottom: 21px;
 }
@@ -476,7 +476,7 @@ button.tb-blank {
   background: var(--page-subtle);
   padding: 12px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.7;
@@ -485,7 +485,7 @@ button.tb-blank {
   display: grid;
   grid-template-columns: max-content 1fr;
   gap: 10px 20px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   margin-block: 18px;
   line-height: 1.6;
 }
@@ -510,13 +510,13 @@ button.tb-blank {
 }
 .modal .tb-form label {
   margin-bottom: 12px;
-  font-size: 12px;
+  font-size: var(--type-caption);
 }
 .modal .tb-form label > :is(input, select),
 .tb-session-select select {
   color: var(--text);
   padding: 8px 10px;
-  font-size: 13px;
+  font-size: var(--type-ui);
   height: 38px;
   line-height: normal;
 }
@@ -533,7 +533,7 @@ button.tb-blank {
   margin-bottom: 12px;
 }
 .tb-tabs button {
-  font-size: 12px;
+  font-size: var(--type-ui);
   padding: 0 15px;
   min-height: 32px;
   color: var(--muted);
@@ -549,7 +549,7 @@ button.tb-blank {
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   color: var(--text);
   cursor: pointer;
   margin-right: auto;
@@ -566,7 +566,7 @@ button.tb-blank {
 }
 .tb-check span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .tb-session-select {
   padding-bottom: 12px;
@@ -598,7 +598,7 @@ button.tb-blank {
 }
 .tb-editor-title {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--type-caption);
   min-height: 22px;
 }
 .tb-editor-title strong {
@@ -613,7 +613,7 @@ button.tb-blank {
   width: 100%;
   resize: vertical;
   background: transparent;
-  font-size: 13px;
+  font-size: var(--type-body);
   line-height: 1.6;
   min-height: 56px;
   box-shadow: none;
@@ -625,7 +625,7 @@ button.tb-blank {
 }
 .tb-options select {
   padding: 5px 7px;
-  font-size: 12px;
+  font-size: var(--type-caption);
   max-width: min(46%, 240px);
   text-overflow: ellipsis;
 }
@@ -643,7 +643,7 @@ button.tb-blank {
 }
 .tb-picker input {
   width: 100%;
-  font-size: 12px;
+  font-size: var(--type-ui);
   padding: 6px 9px;
 }
 .tb-picker > div {
@@ -655,7 +655,7 @@ button.tb-blank {
   overflow-y: auto;
 }
 .tb-picker button {
-  font-size: 12px;
+  font-size: var(--type-ui);
   padding: 5px 8px;
   background: var(--page-surface);
   border-radius: 6px;
@@ -668,7 +668,7 @@ button.tb-blank {
 .tb-compose-more {
   margin-top: 10px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--type-caption);
 }
 .modal .tb-submit {
   margin-top: 14px;
@@ -681,7 +681,7 @@ button.tb-blank {
     gap: 16px;
   }
   .tb-summary strong {
-    font-size: 14px;
+    font-size: var(--type-body);
   }
   .tb-activity .tb-bars {
     display: none;
@@ -690,7 +690,7 @@ button.tb-blank {
     gap: 8px;
   }
   .tb-toolbar h1 {
-    font-size: 19px;
+    font-size: var(--type-title);
   }
   .tb-cell {
     padding: 5px;
@@ -705,7 +705,7 @@ button.tb-blank {
     gap: 0;
   }
   .tb-prompt {
-    font-size: 13px;
+    font-size: var(--type-body);
   }
 }
 @container board (max-width: 625px) {
@@ -726,7 +726,7 @@ button.tb-blank {
     flex-wrap: wrap;
     padding-top: 12px;
     gap: 8px 12px;
-    font-size: 11px;
+    font-size: var(--type-caption);
   }
   .tb-summary > div {
     gap: 4px;
@@ -735,7 +735,7 @@ button.tb-blank {
     display: none;
   }
   .tb-summary strong {
-    font-size: 12px;
+    font-size: var(--type-caption);
   }
   .tb-head {
     display: none;
@@ -757,7 +757,7 @@ button.tb-blank {
   }
   .tb-mobile-title {
     display: block;
-    font-size: 12px;
+    font-size: var(--type-caption);
     padding: 5px 6px 8px;
   }
   .tb-cell {

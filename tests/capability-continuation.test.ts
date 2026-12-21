@@ -28,10 +28,10 @@ test('a reviewer suggestion about read-only game state cannot remove capabilitie
   for (const name of ['write_file', 'plan_subagents', 'delegate_subagent'])
     assert(actual.includes(name));
   assert(
-    !capabilityLoader(tools, prompt, false)
+    capabilityLoader(tools, prompt, false)
       .select()
       .some((t) => t.name === 'write_file'),
-    'negative control: the old inference really reproduced the live missing-tool defect',
+    'reading game state is not a request to make the whole project read-only',
   );
 });
 test('real user constraints remain the capability input, while restored groups still intersect current plugin authorization', () => {

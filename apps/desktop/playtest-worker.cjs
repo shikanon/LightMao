@@ -45,6 +45,82 @@ async function readMotionSample() {
     if (sample && Buffer.byteLength(JSON.stringify(sample)) <= 96 * 1024) return sample;
   } catch {}
 }
+// Serialized only for visual_capture. Keep this read-only and conservative:
+// a mixed, icon, animated or decorated label needs a human/model looking at pixels.
+function controlTextIssue(control) {
+  if (!control.matches('button,a[href],input[type=submit],input[type=button],[role=button],[role=tab]'))
+    return;
+  const box = control.getBoundingClientRect();
+  if (box.width < 4 || box.height < 4 || box.left < 0 || box.top < 0 ||
+      box.right > innerWidth || box.bottom > innerHeight) return;
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (!hit || !control.contains(hit)) return;
+
+  // Require one label, including simple nested spans. Do not return page text,
+  // attribute values, selectors or colors through the diagnostics channel.
+  const input = control.tagName === 'INPUT';
+  if (input && !control.value.trim()) return;
+  const walker = document.createTreeWalker(control, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let text, count = 0;
+  for (let n = control; n; n = walker.nextNode()) {
+    if (++count > 32) return;
+    if (n.nodeType === Node.TEXT_NODE) {
+      if (n.length > 256) return;
+      if (!n.data.trim()) continue;
+      if (text) return;
+      text = n;
+      continue;
+    }
+    if (n.matches('img,svg,canvas,video,picture,object,slot') || n.shadowRoot ||
+        n.getAnimations().length || ['::before', '::after'].some(
+          (p) => !['none', 'normal'].includes(getComputedStyle(n, p).content))) return;
+    const style = getComputedStyle(n);
+    if (style.backgroundImage !== 'none' || style.maskImage !== 'none' ||
+        style.clipPath !== 'none' || style.clip !== 'auto' ||
+        style.transform !== 'none' || style.textOverflow === 'ellipsis') return;
+  }
+  if (!text && !input) return;
+  const parent = text?.parentElement || control;
+  const style = getComputedStyle(parent);
+  if (style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0 ||
+      style.mixBlendMode !== 'normal' || style.filter !== 'none') return;
+  let rect;
+  if (text) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const lines = range.getClientRects();
+    if (lines.length > 1) return;
+    rect = lines[0];
+    if (!rect || !rect.width || !rect.height || style.visibility !== 'visible')
+      return { reason: 'control-hidden' };
+  }
+  const fill = style.webkitTextFillColor || style.color;
+  const transparent = (color) => /^rgba\(\d+, \d+, \d+, 0\)$/.test(color);
+  if (transparent(fill) || parseFloat(style.fontSize) === 0) return { reason: 'control-hidden' };
+  let background;
+  for (let node = parent, depth = 0; node && depth < 32; node = node.parentElement, depth++) {
+    const s = getComputedStyle(node);
+    if (s.opacity === '0') return { reason: 'control-hidden' };
+    if (s.backgroundImage !== 'none' || s.backgroundClip === 'text' ||
+        s.mixBlendMode !== 'normal' || s.filter !== 'none' || s.boxShadow.includes('inset')) return;
+    if (!background && !transparent(s.backgroundColor)) background = s.backgroundColor;
+    if (rect && s.display !== 'inline' && s.display !== 'contents') {
+      const bounds = node.getBoundingClientRect();
+      const clipped = (mode, a, b, start, size) =>
+        (mode === 'hidden' || mode === 'clip') &&
+        Math.min(b, start + size) - Math.max(a, start) < (b - a) * 0.7;
+      if (clipped(s.overflowX, rect.left, rect.right, bounds.left + node.clientLeft, node.clientWidth) ||
+          clipped(s.overflowY, rect.top, rect.bottom, bounds.top + node.clientTop, node.clientHeight))
+        return { reason: 'control-clipped' };
+    }
+    if (background && node.contains(control)) break;
+  }
+  // The host also checks this region of the real screenshot for painted text.
+  if (fill === background && fill.startsWith('rgb(')) {
+    const { left, top, right, bottom } = rect || box;
+    return { reason: 'control-contrast', bounds: [left, top, right, bottom] };
+  }
+}
 function installObserver() {
   if (globalThis.__lightmaoObserved) return;
   const documentIdentity = crypto.randomUUID(),
@@ -535,7 +611,20 @@ function installObserver() {
     e.dispatchEvent(new Event('input', { bubbles: true }));
     e.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  function inspectControls(id, inspect) {
+    if (!last || last.id !== id || last.url !== location.href) rejectGuard('stale-observation');
+    const findings = [];
+    for (const action of last.actions.slice(0, 48)) {
+      if (action.operation !== 'CLICK') continue;
+      const e = nodes.get(action.node);
+      if (!e?.isConnected || !visible(e) || e.disabled || action.label !== label(e)) continue;
+      const finding = inspect(e);
+      if (finding) findings.push({ id: action.id, ...finding });
+    }
+    return findings;
+  }
   globalThis.__lightmaoObserved = {
+    inspectControls,
     observe, prepare, focus, select, readGameState,
     failureReason: (error) => guardFailures.get(error) || 'observer-exception',
   };
@@ -714,17 +803,26 @@ async function handle(input) {
         height: Math.max(240, Math.min(1920, Number(requestedViewport.height) || 760)),
       };
     const partition = session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
+    partition.on('will-download', (event) => event.preventDefault());
     partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
     partition.setPermissionCheckHandler(() => false);
-    partition.webRequest.onBeforeRequest((details, callback) =>
+    partition.webRequest.onBeforeRequest((details, callback) => {
+      // Root-relative build assets resolve beside the selected entry page.
+      // Keep navigation and the independent resource-scope header unchanged.
+      if (!monitor && input.visualAssets === true && input.resourceScope &&
+          details.method === 'GET' && !['mainFrame', 'subFrame'].includes(details.resourceType) &&
+          details.url.startsWith(url.origin + '/') && !details.url.startsWith(prefix)) {
+        const path = details.url.slice(url.origin.length + 1);
+        return callback({ redirectURL: new URL('.', url).href + path });
+      }
       callback({
         cancel:
           !details.url.startsWith(prefix) &&
           !details.url.startsWith('data:') &&
           !details.url.startsWith('blob:') &&
           details.url !== 'about:blank',
-      }),
-    );
+      });
+    });
     if (!monitor && input.resourceScope !== undefined) {
       if (typeof input.resourceScope !== 'string' || !/^[a-f0-9]{48}$/.test(input.resourceScope))
         throw Error('Invalid playtest resource scope');
@@ -757,6 +855,8 @@ async function handle(input) {
       // Games require the full requested CSS viewport, including tall mobile layouts.
       // Registered monitor windows retain their existing outer-window sizing semantics.
       ...(!monitor ? { useContentSize: true, enableLargerThanScreen: true } : {}),
+      // Windows frame and menu rounding can add pixels to hidden captures at high DPI.
+      ...(!monitor && !input.visible && process.platform === 'win32' ? { frame: false } : {}),
       show: !!input.visible,
       title: 'LightMao · 游戏试玩',
       webPreferences: {
@@ -799,6 +899,7 @@ async function handle(input) {
         );
     });
     atStage('preview-load');
+    const started = process.hrtime.bigint();
     try {
       await win.loadURL(input.url, {
         extraHeaders: 'Cache-Control: no-cache, no-store\nPragma: no-cache',
@@ -806,6 +907,7 @@ async function handle(input) {
     } catch {
       throw rpcFailure('preview-load-failed');
     }
+    const loadMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
     if (motionArgument) motionDocumentId = (await readMotionSample())?.documentId;
     if (monitor) await new Promise((done) => setTimeout(done, 150));
     ready = true;
@@ -814,6 +916,7 @@ async function handle(input) {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      ...(input.visualAssets === true ? { loadMs } : {}),
       observation: await observe(),
     };
   }
@@ -953,6 +1056,65 @@ async function handle(input) {
       },
     };
   }
+  // Internal, disposable regression preview. Never accepts a key, duration or script
+  // from the game or the caller. Formal playtests use the audited action path.
+  if (input.op === 'probe_frame' && !monitor) {
+    const capture = await capturePage();
+    const small = capture.resize({ width: 96, height: 54, quality: 'good' });
+    return { pixels: small.toBitmap().toString('base64'), errors: errors.slice(0, 3) };
+  }
+  if (input.op === 'probe_forward' && !monitor) {
+    const frames = [];
+    win.webContents.focus();
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'W' });
+    try {
+      for (const ms of [900, 900, 900]) {
+        await new Promise((done) => setTimeout(done, ms));
+        const observation = await observe();
+        const capture = await capturePage();
+        frames.push({
+          state: observation.gameState,
+          pixels: capture.resize({ width: 96, height: 54, quality: 'good' }).toBitmap().toString('base64'),
+          errors: errors.slice(0, 3),
+        });
+      }
+    } finally {
+      win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'W' });
+    }
+    return frames;
+  }
+  // Visual reviews use the measured browser viewport but need a bounded
+  // transport image even on a HiDPI display. Only send genuine captured pixels.
+  if (input.op === 'visual_capture' && !monitor) {
+    if (input.observationId !== lastObservationId) throw rpcFailure('stale-observation');
+    const before = await viewportReceipt();
+    requireGameViewport(before);
+    const inspect = () => evaluate(
+      'globalThis.__lightmaoObserved.inspectControls(' + JSON.stringify(lastObservationId) +
+      ',(' + controlTextIssue.toString() + '))', 'observer-observe',
+    );
+    const issues = input.inspectControls === true ? await inspect() : [];
+    const capture = await capturePage();
+    const viewport = await viewportReceipt(capture.toPNG(), before);
+    requireGameViewport(viewport);
+    // Transient label changes while capturing cannot establish a stable defect.
+    const confirmed = issues.length ? await inspect() : [];
+    const { width, height } = viewport.capture;
+    const scale = Math.min(1, 1280 / Math.max(width, height));
+    const image = capture.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'best',
+    });
+    if (input.digestOnly === true)
+      return { sha256: createHash('sha256').update(image.toPNG()).digest('hex') };
+    return {
+      base64: image.toPNG().toString('base64'),
+      controls: issues.filter((issue) => confirmed.some((other) => isDeepStrictEqual(issue, other))),
+      errors: errors.slice(0, 4).map(error => error.slice(0, 400)),
+      viewport,
+    };
+  }
   if (input.op === 'screenshot') {
     if (input.observationId !== undefined && input.observationId !== lastObservationId)
       throw rpcFailure('stale-observation');
@@ -1024,9 +1186,13 @@ async function handle(input) {
   }
   throw rpcFailure('unsupported-command');
 }
-const lines = createInterface({ input: process.stdin });
-lines.on('line', (line) => {
-  if (line.length > 100000) return;
+const ipc = process.platform === 'win32' && typeof process.send === 'function';
+const reply = line => {
+  if (!ipc) process.stdout.write(line);
+  else if (process.connected) process.send(line);
+};
+const receive = (line) => {
+  if (typeof line !== 'string' || line.length > 100000) return;
   let input;
   try {
     input = JSON.parse(line);
@@ -1039,7 +1205,7 @@ lines.on('line', (line) => {
     atStage('command-validation');
     try {
       const result = await handle(input);
-      process.stdout.write(JSON.stringify({ id: input.id, ok: true, result }) + '\n');
+      reply(JSON.stringify({ id: input.id, ok: true, result }) + '\n');
     } catch (error) {
       const viewportFailure = /^(VIEWPORT_|CAPTURE_DIMENSIONS_UNAVAILABLE)/.test(
         error?.message || '',
@@ -1053,7 +1219,7 @@ lines.on('line', (line) => {
             error.message?.startsWith('VIEWPORT_SIZE_MISMATCH') ? 'viewport-size-mismatch' :
               'host-operation-failed');
       const outcome = input._acted ? 'unknown' : 'not_executed';
-      process.stdout.write(
+      reply(
         JSON.stringify({
           id: input.id,
           ok: false,
@@ -1075,14 +1241,22 @@ lines.on('line', (line) => {
       );
     }
   });
-});
-lines.on('close', () => {
+};
+const shutdown = () => {
   void queue.finally(() => {
     audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
     videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
     app.quit();
   });
-});
+};
+if (ipc) {
+  process.on('message', receive);
+  process.on('disconnect', shutdown);
+} else {
+  const lines = createInterface({ input: process.stdin });
+  lines.on('line', receive);
+  lines.on('close', shutdown);
+}
 app.on('before-quit', () => {
   audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
   videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');

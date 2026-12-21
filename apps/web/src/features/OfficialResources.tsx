@@ -14,7 +14,7 @@ import {
   Search,
   Text,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { Markdown } from '../components/MarkdownContent';
 import { api, patch } from '../api';
 import { Empty, Modal, SearchBox, formatSize } from '../components/UI';
 import { useWorkspace } from '../context';
@@ -278,9 +278,9 @@ function TopicDialog({
           </div>
         )}
         {topic.format === 'md' ? (
-          <ReactMarkdown disallowedElements={['img', 'a']} unwrapDisallowed>
+          <Markdown disallowedElements={['img', 'a']} unwrapDisallowed>
             {topic.content}
-          </ReactMarkdown>
+          </Markdown>
         ) : (
           <pre className="asset-code">{topic.content}</pre>
         )}

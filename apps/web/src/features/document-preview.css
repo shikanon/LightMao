@@ -13,7 +13,7 @@
   padding: 7px 12px;
   background: var(--page-surface);
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--type-ui);
   color: var(--muted);
 }
 .document-preview-toolbar > a {

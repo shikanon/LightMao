@@ -1,3 +1,4 @@
+import { textPageLimit } from './read-page-limit.ts';
 import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { WebGuidance } from './web-guidance.ts';
@@ -18,12 +19,14 @@ export function createWebGuidanceTools(input: {
       },
     },
     {
-      name: 'read_web_guidance', label: '分页读取官方Web指南',
+      name: 'read_web_guidance',
+      prepareArguments: textPageLimit.prepareArguments,
+      label: '分页读取官方Web指南',
       description: 'Retrieve one original official guide by ID, paged to 4000 characters with full-text SHA. Continue with nextOffset and expectedSha256. Preserve upstream feature refusals; never edit policy or read raw files to bypass.',
       parameters: Type.Object({
         id: Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,100}$' }),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 4000 })),
+        limit: textPageLimit.parameter,
         expectedSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
       }, { additionalProperties: false }),
       execute: async (_: string, args: unknown, signal?: AbortSignal) => {

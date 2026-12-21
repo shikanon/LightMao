@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { IsolatedExecutor, decodeSandboxArgv } from '../apps/agent/isolation.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
+import { captureMediaFile } from '../apps/agent/media-runtime.ts';
+import { createHash } from 'node:crypto';
 
 test('sandbox argv is decoded without evaluating substitutions, redirects or extra commands', () => {
   assert.deepEqual(decodeSandboxArgv("env A='one two' cmd 'a'\"'\"'b' ''"), [
@@ -256,6 +258,30 @@ test('Windows limits the bundled worker to authorized project file operations', 
   assert.deepEqual(receipt.effects.find(e => e.protocol === 'project-file-effects-v1')?.paths, [path]);
   await executor.file(root, true, 'edit_file', { path, oldText: '第一版', newText: '第二版' });
   assert.equal(await executor.file(root, false, 'read_file', { path }), '第二版');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>预览</text></svg>';
+  const media = '笔记/主界面.svg';
+  await writeFile(join(root, media), svg);
+  const snapshot = join(dir, 'snapshot');
+  const signal = new AbortController().signal;
+  const result = await captureMediaFile(executor, root, media, snapshot, signal);
+  assert.equal(result.bytes, Buffer.byteLength(svg));
+  assert.equal(result.sha256, createHash('sha256').update(svg).digest('hex'));
+  assert.equal(await readFile(join(snapshot, 'content'), 'utf8'), svg);
+  await assert.rejects(access(join(root, 'media')), { code: 'ENOENT' });
+  await assert.rejects(executor.file(root, false, 'snapshot_media_file', { path: media }),
+    { code: 'SANDBOX_UNAVAILABLE' });
+  await assert.rejects(executor.file(root, false, 'snapshot_web', {}), { code: 'SANDBOX_UNAVAILABLE' });
+  await assert.rejects(captureMediaFile(executor, root, media, join(root, 'preview'), signal),
+    { code: 'SANDBOX_UNAVAILABLE' });
+  await assert.rejects(executor.captureWindowsWeb(root, join(dir, 'blocked'), signal),
+    { code: 'ENGINE_SNAPSHOT_REJECTED' });
+  for (const invalid of ['../outside.txt', 'external/outside.txt', 'alias.txt', '.env']) {
+    await assert.rejects(captureMediaFile(executor, root, invalid, join(dir, 'blocked'), signal),
+      { code: 'PROJECT_PATH_FORBIDDEN' });
+  }
+  await assert.rejects(captureMediaFile(executor, root, media, join(dir, 'blocked'), AbortSignal.abort()),
+    { name: 'AbortError' });
+  await assert.rejects(access(join(dir, 'blocked')), { code: 'ENOENT' });
   for (const target of ['../outside.txt', 'external/outside.txt', 'alias.txt', '.env', 'NUL.txt',
     '笔记/计划.md:hidden', 'credentials /token.txt', 'C:outside.txt']) {
     await assert.rejects(executor.file(root, false, 'read_file', { path: target }),

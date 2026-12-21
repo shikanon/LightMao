@@ -1,3 +1,4 @@
+import { imageTransportOverhead } from './image-context-budget.ts';
 import { type Api, type Message, type Model, type TranscriptContext } from '@earendil-works/pi-ai';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { createHash } from 'node:crypto';
@@ -45,7 +46,7 @@ export interface FinalModelRequestBudget {
   outputTokens: number;
   requestReserveTokens: number;
   estimateSource:
-    'unobserved_utf8_upper' | 'sdk_usage_plus_additions' | 'observed_wire_plus_additions';
+    'unobserved_utf8_upper' | 'text_plus_image_reserve' | 'sdk_usage_plus_additions' | 'observed_wire_plus_additions';
   preciseTokenizer: false;
   currentTools: number;
   calibration?: { requestBodySha256: string; responseRequestId: string; actualInputTokens: number };
@@ -113,12 +114,13 @@ export function finalModelRequestBudget(
   const window = workingContextWindow(physicalId(model), model.contextWindow);
   const tools = (payload.tools ?? []) as unknown[];
   const currentToolBytes = segments(tools).reduce((n, item) => n + item.bytes, 0);
+  const overheadBytes = payload.messages.reduce((n, m) => n + imageTransportOverhead(m), 0);
   const upper =
-    frameReserve +
+    frameReserve - overheadBytes +
     segments(payload.messages).reduce((n, item) => n + item.bytes, 0) +
     currentToolBytes;
   let inputTokens = upper;
-  let source: FinalModelRequestBudget['estimateSource'] = 'unobserved_utf8_upper';
+  let source: FinalModelRequestBudget['estimateSource'] = overheadBytes ? 'text_plus_image_reserve' : 'unobserved_utf8_upper';
   if (
     context &&
     object(options.baselinePayload) &&

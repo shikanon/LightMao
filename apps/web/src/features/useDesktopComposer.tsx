@@ -83,7 +83,7 @@ if (typeof window !== 'undefined') {
   });
 }
 const mediaFile = (file: File) =>
-  /^(video|audio)\//.test(file.type) || /\.(mp4|mov|qt|webm|m4a|mp3|wav|aac|ogg)$/i.test(file.name);
+  /^(video|audio)\//.test(file.type) || /\.(mp4|mov|qt|webm|m4a|mp3|wav|aac|ogg|oga|opus|flac|aiff?|weba)$/i.test(file.name);
 const imageFile = (file: File) =>
   /^image\/(png|jpeg|webp|gif)$/.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
 const accepted = (file: File) =>

@@ -12,6 +12,17 @@ const args = process.argv.slice(2);
 const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
+  'tests/capability-loader.test.ts',
+  'tests/file-policy.test.ts',
+  'tests/project-patch.test.ts',
+  'tests/trace-diff.test.ts',
+  'tests/execution-feedback.test.ts',
+  'tests/visual-artifacts.test.ts',
+  'tests/visual-review.test.ts',
+  'tests/general-verification.test.ts',
+  'tests/general-acceptance.test.ts',
+  'tests/memory-file-repairs.test.ts',
+  'tests/game-act-recovery.test.ts',
   'tests/task-board.test.ts',
   'tests/board-worktree.test.ts',
   'tests/agent-model-selection.test.ts',
@@ -22,6 +33,9 @@ const unitTests = new Set([
   'tests/model-routing.test.ts',
   'tests/model-protocol.test.ts',
   'tests/workflows.test.ts',
+  'tests/structured-plan.test.ts',
+  'tests/workflow-tool-contracts.test.ts',
+  'tests/progress-notes.test.ts',
   'tests/workflow-agent.test.ts',
   'tests/goal-supervision.test.ts',
   'tests/goal-tracking-alignment.test.ts',
@@ -31,6 +45,8 @@ const unitTests = new Set([
   'tests/tool-output-guard.test.ts',
   'tests/tool-working-set.test.ts',
   'tests/memory-execution.test.ts',
+  'tests/markdown-tables.test.ts',
+  'tests/trace-file.test.ts',
   'tests/memory-dream.test.ts',
   'tests/memory-impact.test.ts',
   'tests/project-memory-intent.test.ts',
@@ -60,6 +76,12 @@ const unitTests = new Set([
 
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
+  unitTests.add('tests/file-changes-native.test.ts');
+  unitTests.add('tests/project-capability-recovery-native.test.ts');
+  unitTests.add('tests/execution-feedback-native.test.ts');
+  unitTests.add('tests/general-verification-native.test.ts');
+  unitTests.add('tests/general-conversation-native.test.ts');
+  unitTests.add('tests/general-verification-host-native.test.ts');
   unitTests.add('tests/project-memory-main-native.test.ts');
   unitTests.add('tests/memory-dream-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');

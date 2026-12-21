@@ -2700,21 +2700,21 @@ export class CollaborationService {
         initial,
         restored?.state.hostProgress?.tracker as unknown as SubagentProgressSnapshot | undefined,
       );
-      const assertRunning = () => {
-        signal.throwIfAborted();
-        this.assertGoalBinding(owner, task, true);
-        const liveTask = this.get(owner, project.id, id);
-        if (liveTask.status !== 'running' || liveTask.runtimeAttempt?.id !== attempt.id)
-          fail('任务已撤销或已结束，旧执行不可继续');
-        this.leases.assert(owner, id, task.leases);
-      };
-      let authorizedProject = project;
-      const assertLive = async () => {
+      const assertActiveAttempt = () => {
         signal.throwIfAborted();
         const live = this.get(owner, project.id, id);
         if (live.status !== 'running' || live.runtimeAttempt?.id !== attempt.id)
           fail('任务已撤销或已结束，旧执行不可继续');
         this.leases.assert(owner, id, live.leases);
+      };
+      const assertRunning = () => {
+        assertActiveAttempt();
+        this.assertGoalBinding(owner, task, true);
+        this.leases.assert(owner, id, task.leases);
+      };
+      let authorizedProject = project;
+      const assertLive = async () => {
+        assertActiveAttempt();
         await this.assertFrozenContract(owner, task, project.root, signal, true);
         await this.assertDependencyLive(owner, task, project.root, root, signal);
         assertRunning();
@@ -2727,7 +2727,10 @@ export class CollaborationService {
         assertRunning();
       };
       const assertTaskContextLive = async () => {
-        assertRunning();
+        // Reading the task context can be the first boundary after an amendment.
+        // Check liveness first. assertLive below authenticates the new contract
+        // before exposing any context and still rejects affected assignments.
+        assertActiveAttempt();
         const privateGrant = await this.options.projects.requireAccess(branch.id, owner, false, branch.root);
         if (recoveryDigest(privateGrant.rootIdentity) !== recoveryDigest(branch.rootIdentity))
           fail('私有任务目录身份已变化');

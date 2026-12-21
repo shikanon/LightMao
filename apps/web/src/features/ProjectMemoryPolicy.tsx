@@ -87,7 +87,7 @@ export function ProjectMemoryPolicy({
   }
   return (
     <details className="memory-policy" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>项目约定与近期失败</summary>
+      <summary>项目约定与近期经验</summary>
       <p>清理会话后，项目约定仍然有效。移除并保存后，将重新采用仍有效的同名记忆或个人偏好。</p>
       <details className="memory-policy-help">
         <summary>如何只在分支或本轮临时修改</summary>
@@ -164,7 +164,7 @@ export function ProjectMemoryPolicy({
           {dirty ? '放弃修改并重新加载' : '重新加载'}
         </button>
       )}
-      <h4>近期失败线索</h4>
+      <h4>近期检查与修复线索</h4>
       {!hints.length && data && <p>暂无需要核对的线索。</p>}
       {hints.map((h) => (
         <article key={h.id}>

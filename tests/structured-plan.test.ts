@@ -6,7 +6,8 @@ import { createHash } from 'node:crypto';
 import { Value } from 'typebox/value';
 import { Store } from '../packages/shared/store.ts';
 import { WorkflowService, planInput, workflowTools } from '../apps/agent/workflows.ts';
-import { readyPlanSteps, activePlanStep, planStepDefinitionHash } from '../apps/agent/structured-plan.ts';
+import { trackPlan } from '../apps/agent/goal-tracking.ts';
+import { readyPlanSteps, activePlanStep, planStepDefinitionHash, validPlanCompletion } from '../apps/agent/structured-plan.ts';
 import {
   plannedRepairStep, plannedRepairTarget, plannedVerificationStep, plannedBrowserPlaytestStep,
   plannedGodotPlaytestStep, plannedVisualAssessmentStep, plannedMissingMainFile,
@@ -216,4 +217,116 @@ test('mutable Goal cache cannot manufacture phase evidence; runtime evidence mus
     const accepted = await service.planWithVerification('owner', 'session', 'project', { steps: [phase] },
       false, async () => [{ ...evidence, engine: 'godot' }]);
     assert.equal(accepted.steps[0].completion?.evidence[0].engine, 'godot');
+  }));
+
+test('general update_plan records a plain status report without claiming verified completion', () =>
+  fixture(async service => {
+    const tool = workflowTools(service, 'owner', 'session', 'project', false, [], async () => [],
+      { gameTeamActive: false }).find(t => t.name === 'update_plan')!;
+    const args = { objective: '分析需求', steps: [
+      { id: 's1', text: '梳理问题', acceptance: '归纳原因', status: 'completed' },
+      { id: 's2', text: '对比方案', acceptance: '给出建议', status: 'in_progress' },
+    ] };
+    assert(Value.Check(tool.parameters, args));
+    const result = await tool.execute('call', args, new AbortController().signal);
+    const text = (result.content[0] as { text: string }).text;
+    assert.equal(result.details.failed, undefined, text);
+    const saved = service.view('owner', 'session').plan!;
+    assert.equal(saved.steps[0].status, 'reported');
+    assert.equal(saved.steps[0].completion, undefined);
+    assert.deepEqual(readyPlanSteps(saved).map(step => step.id), ['s2']);
+  }));
+
+test('reports cannot satisfy dependencies, be attached to actions, or appear in a planning-only run', () =>
+  fixture(async service => {
+    const step: PlanStep = { id: 's1', text: '梳理问题', acceptance: '归纳原因', status: 'reported' };
+    const args = { objective: '分析需求', steps: [step] };
+    assert.equal(validPlanCompletion(step), false);
+    assert(!planInput.safeParse({ ...args, steps: [step, { ...edit(), dependsOn: ['s1'] }] }).success);
+    assert(!planInput.safeParse({ ...args, steps: [{ ...edit(), status: 'reported' }] }).success);
+    assert(!planInput.safeParse({ ...args, steps: [{ ...step, editTarget: { path: 'a.ts' } }] }).success);
+    for (const gameTeamActive of [false, true]) {
+      const tool = workflowTools(service, 'owner', 'session', 'project', true, [], async () => [],
+        { gameTeamActive }).find(t => t.name === 'update_plan')!;
+      for (const status of ['reported', 'completed']) {
+        const input = { ...args, steps: [{ ...step, status }] };
+        assert(!Value.Check(tool.parameters, input));
+        const response = await tool.execute('call', input, new AbortController().signal);
+        assert(response.details.failed);
+      }
+    }
+    assert.equal(service.view('owner', 'session').plan, undefined);
+  }));
+
+test('general file status resends restore the exact target and hash, never its proof or a different run', () =>
+  fixture(async service => {
+    const context = service.planProgress('owner', 'session', 'project');
+    let file = 'first', checks = 0;
+    const tool = workflowTools(service, 'owner', 'session', 'project', false, [], async refs => {
+      checks++;
+      assert.deepEqual(refs, [{ kind: 'file', ref: 'private.ts' }]);
+      return [{ kind: 'file', ref: 'private.ts', summary: '核验产物', sha256: sha(file) }];
+    }, { gameTeamActive: false, planProgress: context }).find(t => t.name === 'update_plan')!;
+    const base = { id: 's1', text: '修改私有文件', acceptance: '校验内容', status: 'completed' };
+    const definition = { ...base, status: 'in_progress', action: 'edit', target: { path: 'private.ts' },
+      expectedEvidence: [{ kind: 'file', ref: 'private.ts', sha256: sha('first') }] };
+    const send = (step: object) => tool.execute('call',
+      { objective: '分析需求', steps: [step] }, new AbortController().signal);
+    assert(!(await send(definition)).details.failed);
+    assert(!context.hint().includes('private.ts') && !context.hint().includes(base.text));
+    assert.equal(service.planProgress('owner', 'session', 'project').hint(), '');
+    assert(!(await send(base)).details.failed);
+    const previous = service.view('owner', 'session').plan!;
+    assert.equal(previous.steps[0].completion?.evidence[0].sha256, sha('first'));
+    file = 'changed';
+    assert((await send(base)).details.failed);
+    assert((await send({ ...definition, expectedEvidence: undefined, status: 'completed' })).details.failed);
+    assert((await send({ ...base, status: 'reported' })).details.failed);
+    assert((await send({ ...base, text: '另一个任务' })).details.failed);
+    assert.equal(checks, 3);
+    assert.deepEqual(service.view('owner', 'session').plan, previous);
+    service.plan('owner', 'session', 'project', { objective: '新计划', steps: [edit()] });
+    assert.equal(context.hint(), '');
+  }));
+
+test('Goal reminders resume only the active contract and a plain report never completes the Goal', () =>
+  fixture(async (service, store) => {
+    const goal = service.create('owner', 'session', 'project', '分析需求', 'ark', { evidencePolicy: 'artifact' });
+    service.begin('owner', goal.id, 'run');
+    const tool = workflowTools(service, 'owner', 'session', 'project', false, [], async () => [],
+      { gameTeamActive: false }).find(t => t.name === 'update_plan')!;
+    const args = { steps: [
+      { id: 's1', text: '分析', acceptance: '说明原因', status: 'completed' },
+      { id: 's2', text: '评估', acceptance: '给出建议', status: 'pending' },
+    ] };
+    assert(!(await tool.execute('call', args, new AbortController().signal)).details.failed);
+    const current = service.goal('owner', 'session')!;
+    const saved = service.view('owner', 'session').plan!;
+    assert.equal(current.status, 'active');
+    assert.equal(store.list('goal-completion-candidate').length, 0);
+    const tracked = trackPlan(current, saved)!;
+    assert.equal(tracked.steps[0].receipt, 'reported');
+    assert.equal(tracked.focus?.id, 's2');
+    const context = service.planProgress('owner', 'session', 'project', 'run');
+    assert.match(context.hint(), /"s1","reported","text"/);
+    assert.equal(service.planProgress('owner', 'session', 'project', 'old-run').hint(), '');
+    store.put('agent-plan', 'owner', { ...saved, contractHash: sha('another contract') });
+    assert.equal(context.hint(), '');
+  }));
+
+test('game plans also separate prose progress from a verified stage and require explicit evidence for actions', () =>
+  fixture(async service => {
+    const [tool] = workflowTools(service, 'owner', 'session', 'project', false, [], async () => []);
+    const report = { id: 's1', text: '梳理需求', acceptance: '明确目标', status: 'completed', dependsOn: [] };
+    const send = (steps: object[]) => tool.execute('call',
+      { objective: '实现完整游戏', steps }, new AbortController().signal);
+    assert(!(await send([report, edit()])).details.failed);
+    const saved = service.view('owner', 'session').plan!;
+    assert.equal(saved.steps[0].status, 'reported');
+    assert(Value.Check(tool.parameters, { objective: saved.objective, steps: saved.steps }));
+    assert((await send([report, { ...edit(), expectedEvidence: undefined }])).details.failed);
+    const blocked = await send([report, { ...edit(), dependsOn: ['s1'] }]);
+    assert(blocked.details.failed);
+    assert.match((blocked.content[0] as { text: string }).text, /s1 仅为汇报/);
+    assert.deepEqual(service.view('owner', 'session').plan, saved);
   }));

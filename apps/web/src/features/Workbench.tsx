@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo, Component, type ReactNode } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
 import { hasDesktopActions, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   GitBranch,
+  CircleAlert,
   PanelRight,
   ChevronRight,
   Plus,
@@ -32,11 +33,12 @@ import {
   SlidersHorizontal,
   Gamepad2,
 } from 'lucide-react';
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import { defaultUrlTransform } from 'react-markdown';
+import { Markdown } from '../components/MarkdownContent';
 import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
-import { ComposerAddMenu } from './ComposerAddMenu';
+import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument } from '../../../../packages/shared/artifacts';
 import type {
@@ -47,6 +49,8 @@ import type {
   RunActivity,
   AgentPlan,
 } from '../../../../packages/shared/types';
+import { pendingDecision, UserDecision } from './UserDecision';
+import { useVisualReviews } from './useVisualReviews';
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
@@ -64,13 +68,14 @@ import { useConversationViewport } from './useConversationViewport';
 import { ConversationAttachments, ComposerShortcutHint } from './ConversationAttachments';
 import { desktopShortcutLabels } from './useDesktopShortcuts';
 import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
-import { useSlashComposer, SlashCommandMenu, SlashModePill } from './useSlashComposer';
+import { useSlashComposer, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
 import { WorkspaceStart } from './WorkspaceStart';
 import { TracePanel } from './TracePanel';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
   ExecutionTrace,
+  isQuotaError,
   SampleExecution,
   toolLabels as labels,
   visibleAnswer,
@@ -78,9 +83,22 @@ import {
 import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
+import { generalRequestWorkMode } from '../../../../packages/shared/general-request-mode';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
 import { isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
-const Markdown = memo(ReactMarkdown);
+import { composerSkills } from './slash-composer';
+// Keep the shortcut together when a narrow composer wraps the placeholder.
+const taskHintSuffix = '（按\u00a0Tab\u00a0填\u2060入）';
+const generalTasks = [
+  { icon: Files, label: '梳理项目', text: '阅读项目说明和目录，概括项目目标、结构和下一步。' },
+  { icon: FileText, label: '整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
+  { icon: Lightbulb, label: '制定计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
+];
+const gameTasks = [
+  { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
+  { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
+  { icon: Image, label: '整理素材', text: '整理这个项目的素材命名规范' },
+];
 class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }> {
   state = { failed: false };
 
@@ -105,24 +123,46 @@ class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }>
 const isGoalSupervisorMessage = (message: { role: string; origin?: unknown }) =>
   message.role === 'user' && message.origin === 'goal-supervisor';
 
-function CopyButton({ text, label = '复制', className = 'text-button' }: { text: string; label?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+// Replace only host placeholders. Keep partial answers and diagnostics intact.
+function runNotice(status: Session['status'], answer: string) {
+  const text = answer.trim();
+  if (status === 'cancelled') {
+    if (text === '运行已停止，进度已保留。') return;
+    return { line: '运行已停止，进度已保留。', replace: !text || text === '运行已停止。' };
+  }
+  if (status === 'interrupted') {
+    if (/(?:可从已保存上下文|可指定新的方向|发送消息即可)继续。$/.test(text)) return;
+    const restart = text === '宿主退出导致本轮中断；原目标与已保存进度保留，重启后核对并重新推理。';
+    return {
+      line: restart ? '运行已中断，进度已保留。发送消息即可继续。' : '运行已中断，发送消息即可继续。',
+      replace: !text || restart || text === '运行已中断。',
+    };
+  }
+  if (status === 'failed') {
+    if (text.endsWith('请重试。')) return;
+    return { line: '执行失败，可以重试。', replace: !text || /^(运行|执行)失败。?$/.test(text) };
+  }
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   return (
     <button
       type="button"
-      className={className}
       aria-label={label}
-      onClick={() => {
-        void copyText(text)
-          .then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          })
-          .catch(() => {});
-      }}
+      title={label}
+      onClick={() => void copyText(text).then(
+        () => setFeedback('已复制'),
+        () => setFeedback('复制失败'),
+      )}
     >
-      {copied ? <Check size={13} /> : <Copy size={13} />}
-      <span>{copied ? '已复制' : label}</span>
+      {feedback === '已复制' ? <Check size={13} /> : <Copy size={13} />}
+      <span aria-live="polite">{feedback || '复制'}</span>
     </button>
   );
 }
@@ -284,6 +324,8 @@ export function Workbench({
     project?.access === 'revoked' ||
     !!s?.archivedAt ||
     !!w.sessionError;
+  const visual = useVisualReviews(runEvents, unavailable);
+  const decision = pendingDecision(runEvents,s?.activeRunId);
   const [fork, setFork] = useState<{ messageId?: string }>(),
     [manage, setManage] = useState(false),
     [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -372,25 +414,8 @@ export function Workbench({
   const inputHint = s?.activeRunId
     ? 'Enter 补充指令 · Shift+Enter 换行 · 清空输入框可停止运行'
     : compact
-      ? `${desktopShortcutLabels().focus} 聚焦 · / 选模式 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
-      : undefined;
-  useEffect(() => {
-    const el = composer.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(200, Math.max(compact ? 24 : 46, el.scrollHeight))}px`;
-  }, [prompt, s?.id, compact]);
-  const slash = useSlashComposer({
-    scopeKey: conversationStateKey(conversationScope),
-    prompt,
-    setPrompt,
-    composerRef: composer,
-    supported: workflowSupported,
-    disabled: unavailable || w.creatingSession || input.restoring || !s,
-    notify: w.notify,
-  });
-  escapeSlash.current = slash.close;
-  const draftMode = slash.resolve();
+    ? `${desktopShortcutLabels().focus} 聚焦 · / 或 @ 选择命令 · Enter 发送 · Alt+Enter 或 Shift+Enter 换行\n可拖入文件或粘贴截图`
+    : undefined;
   const sessionTeamChoice = s?.expertTeamChoice ?? 'project';
   const activeTeam = resolveExpertTeam(sessionTeamChoice, project?.expertTeamId);
   const gameTeamActive = isGameExpertTeam(activeTeam);
@@ -407,15 +432,67 @@ export function Workbench({
       await w.refresh();
     }, '已恢复为项目默认工作台');
   };
-  const scopedSkills = w.skills.filter((skill) =>
-    skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
-  const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
-  const predictedMode = gameTeamActive ? gameRequestWorkMode({
+  const quickTasks = gameTeamActive ? gameTasks : generalTasks;
+  const firstTask = useMemo(
+    () => (s?.id ? Math.floor(Math.random() * quickTasks.length) : 0),
+    [s?.id, quickTasks],
+  );
+  const [taskOffset, setTaskOffset] = useState(0);
+  const [dismissedTask, setDismissedTask] = useState('');
+  const skills = useMemo(
+    () => composerSkills(w.skills, project, activeTeam),
+    [w.skills, project, activeTeam],
+  );
+  const availableSkillIds = skillIds.filter((id) =>
+    skills.some((skill) => skill.id === id && !skill.disabledReason));
+  const slash = useSlashComposer({
+    openFiles,
+    skills,
+    assets: w.cloud.assets,
+    skillIds: availableSkillIds,
+    assetIds,
+    onSkills: setSkillIds,
+    onAssets: setAssetIds,
+    scopeKey: conversationStateKey(conversationScope),
+    prompt,
+    setPrompt,
+    composerRef: composer,
+    supported: workflowSupported,
+    disabled: unavailable || w.creatingSession || input.restoring || !s,
+    notify: w.notify,
+  });
+  escapeSlash.current = slash.close;
+  const draftMode = slash.resolve();
+  const chooseWorkMode = gameTeamActive ? gameRequestWorkMode :
+    w.local.runtime.automaticGeneralGoals && !availableSkillIds.length ? generalRequestWorkMode :
+      (options: {prompt: string; workMode?: WorkMode; access: string}) => options.workMode ?? 'act';
+  const predictedMode = chooseWorkMode({
     prompt: draftMode.text,
     workMode: draftMode.explicitMode,
     access: project?.access === 'write' ? 'write' : 'read',
-  }) : draftMode.explicitMode ?? 'act';
+  });
   const workMode = slash.mode;
+  const showTaskHint =
+    compact && s && s.messages.length === 0 && !s.activeRunId && !unavailable &&
+    !w.creatingSession && !input.restoring && !prompt && !slash.composing && workMode === 'act' &&
+    !input.attachments.length && !availableSkillIds.length && !assetIds.length &&
+    dismissedTask !== s.id;
+  const taskHint = showTaskHint ? quickTasks[(firstTask + taskOffset) % quickTasks.length].text : '';
+  useEffect(() => {
+    if (!showTaskHint) return;
+    const timer = window.setInterval(() => {
+      setTaskOffset((offset) => (offset + 1) % quickTasks.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [showTaskHint, s?.id, quickTasks]);
+  useEffect(() => {
+    const el = composer.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    // Let Chromium reflow the hint when the conversation pane is resized.
+    if (taskHint && CSS.supports('field-sizing: content')) return;
+    el.style.height = `${Math.min(200, Math.max(compact ? 24 : 46, el.scrollHeight))}px`;
+  }, [prompt, s?.id, compact, taskHint]);
   const viewport = useConversationViewport({
     scope: conversationScope,
     composerRef: composer,
@@ -578,11 +655,11 @@ export function Workbench({
       w.notify('一条消息最多引用8份资料，请减少已选资料后发送。');
       return;
     }
-    const selectedMode = gameTeamActive ? gameRequestWorkMode({
+    const selectedMode = chooseWorkMode({
       prompt: text,
       workMode: explicitMode,
       access: project?.access === 'write' ? 'write' : 'read',
-    }) : explicitMode ?? 'act';
+    });
     if (selectedMode !== 'act' && !workflowSupported) {
       w.notify('当前本地 Agent 不支持 Plan / Goal，请先升级后再发送；此次指令未执行。');
       return;
@@ -596,7 +673,7 @@ export function Workbench({
         mode,
         ...(explicitMode !== undefined
           ? { workMode: explicitMode }
-          : w.local.runtime.automaticGameGoals
+          : (gameTeamActive ? w.local.runtime.automaticGameGoals : w.local.runtime.automaticGeneralGoals)
             ? {}
             : { workMode: selectedMode }),
         // Follow a workbench pinned to this session (started from the 工作台
@@ -612,7 +689,7 @@ export function Workbench({
                 ...(gameTeamActive && w.local.runtime.referenceMedia ? { visualMinScore } : {}),
               },
             }
-          : selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
+          : gameTeamActive && selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
             ? { goalOptions: automaticGameGoalOptions }
             : {}),
       });
@@ -741,6 +818,18 @@ export function Workbench({
     if (items.length > remaining) w.notify('一条消息最多添加8个附件，超出的素材未引用。');
     composer.current?.focus({ preventScroll: true });
   };
+  const lastMessage = s?.messages.at(-1);
+  const quotaRun = !s?.activeRunId && s?.status === 'failed' && lastMessage &&
+    (isQuotaError(activities[lastMessage.runId ?? '']?.error) ||
+      (lastMessage.role === 'assistant' && isQuotaError(lastMessage.text)))
+    ? lastMessage.runId || lastMessage.id : '';
+  // A positive balance from before the failed run cannot dismiss its warning.
+  const quotaBlocked = !!quotaRun &&
+    (w.catFood?.checkedFor !== quotaRun || w.catFood.remaining === 0);
+  const lastReply = lastMessage?.role === 'assistant' ? lastMessage : undefined;
+  const notice = s && !s.activeRunId && !quotaRun ? runNotice(s.status, lastReply?.text ?? '') : undefined;
+  const answerText = (message: Session['messages'][number]) =>
+    message === lastReply && notice?.replace ? notice.line : visibleAnswer(message.text, message.mode);
   const roundNumbers = new Map(
     (s?.messages || [])
       .filter((message) => message.role === 'assistant')
@@ -845,6 +934,7 @@ export function Workbench({
             })()}
           </div>
           <div>
+            {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
               className="icon-button session-actions-fallback"
@@ -915,26 +1005,14 @@ export function Workbench({
               </button>
             </div>
           )}
-          {s.messages.length === 0 ? (
+          {s.messages.length === 0 ? !compact && (
             <div className="welcome">
-              {!compact && (
-                <>
-                  <div className="welcome-mark">
-                    <LogoMark size={56} />
-                  </div>
-                  <h1>想做点什么？</h1>
-                </>
-              )}
+              <div className="welcome-mark">
+                <LogoMark size={56} />
+              </div>
+              <h1>想做点什么？</h1>
               <div className="suggestions" role="group" aria-label="快捷任务">
-                {(gameTeamActive ? [
-                  { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
-                  { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
-                  { icon: Image, label: '整理素材', text: '整理这个项目的素材命名规范' },
-                ] : [
-                  { icon: Files, label: '梳理项目', text: '阅读项目说明和目录，概括项目目标、结构和下一步。' },
-                  { icon: FileText, label: '整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
-                  { icon: Lightbulb, label: '制定计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
-                ]).map(({ icon: Icon, label, text }) => (
+                {quickTasks.map(({ icon: Icon, label, text }) => (
                   <button
                     key={text}
                     title={text}
@@ -943,7 +1021,7 @@ export function Workbench({
                       composer.current?.focus();
                     }}
                   >
-                    <Icon size={compact ? 14 : 15} />
+                    <Icon size={15} />
                     {label}
                   </button>
                 ))}
@@ -963,7 +1041,6 @@ export function Workbench({
                       <Sparkles size={13} />
                       <strong>Goal 监护建议</strong>
                       <span>查看下一步尝试</span>
-                      <time dateTime={m.at}>{formatTime(m.at)}</time>
                     </summary>
                     <div className="goal-supervisor-plan">
                       <Markdown>{m.text}</Markdown>
@@ -971,7 +1048,19 @@ export function Workbench({
                   </details>
                 ) : m.role === 'user' ? (
                   <>
-                    <div className="user-bubble">{m.text}</div>
+                    <div
+                      className="user-bubble"
+                      onMouseDown={(event) => {
+                        // A fresh drag inside an old selection should select again, not drag a text ghost.
+                        if (event.button !== 0 || event.detail !== 1 || event.shiftKey ||
+                            event.ctrlKey || event.metaKey || event.altKey) return;
+                        const selection = window.getSelection();
+                        if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true))
+                          selection.removeAllRanges();
+                      }}
+                    >
+                      {m.text}
+                    </div>
                     {m.steering && !m.steering.applied && (
                       s.activeRunId !== m.runId
                         ? <span className="message-meta">运行已结束，这条指令未送达</span>
@@ -1016,7 +1105,6 @@ export function Workbench({
                             {activities[m.runId].workMode === 'plan' ? 'Plan' : 'Goal'}
                           </span>
                         )}
-                      <time>{formatTime(m.at)}</time>
                     </div>
                     <div className="assistant-body">
                       {m.sample ? (
@@ -1049,19 +1137,10 @@ export function Workbench({
                             ? <button type="button" className="text-button inline-media-link" onClick={() => openFile(path)}>{children}</button>
                             : <a href={href}>{children}</a>;
                         },
-                      }}>{visibleAnswer(m.text, m.mode)}</Markdown>
+                      }}>{answerText(m)}</Markdown>
+                      {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
-                      <div className="message-actions">
-                        <button
-                          className="text-button"
-                          aria-label={`从第 ${roundNumbers.get(m.id)} 轮回答分叉`}
-                          onClick={() => setFork({ messageId: m.id })}
-                        >
-                          <GitBranch size={13} />
-                          从此处分叉
-                        </button>
-                      </div>
                       {m.sample && (
                         <>
                           <button className="document-link" onClick={() => openFile('关卡设计.md')}>
@@ -1104,6 +1183,26 @@ export function Workbench({
                     </div>
                   </>
                 )}
+                <div className="message-actions">
+                  <time className="message-time" dateTime={m.at}>{formatTime(m.at)}</time>
+                  {!isGoalSupervisorMessage(m) && m.text && (
+                    <CopyButton
+                      text={m.role === 'assistant' ? answerText(m) : m.text}
+                      label={m.role === 'assistant' ? '复制回答' : '复制用户消息'}
+                    />
+                  )}
+                  {m.role === 'assistant' && (
+                    <button
+                      type="button"
+                      title="从此处创建分支"
+                      aria-label={`从第 ${roundNumbers.get(m.id)} 轮回答分叉`}
+                      onClick={() => setFork({ messageId: m.id })}
+                    >
+                      <GitBranch size={13} />
+                      分支
+                    </button>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -1114,7 +1213,7 @@ export function Workbench({
                   <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
-                <span className="mode-label">执行中</span>
+                <span className="mode-label">{visual.request || decision ? '等待确认' : '执行中'}</span>
               </div>
               <div className="assistant-body">
                 <ExecutionTrace
@@ -1124,20 +1223,15 @@ export function Workbench({
                   onToggle={() => toggleRun(s.activeRunId!)}
                   liveEvents={runEvents}
                   liveText={streamText}
+                  waitingForPreference={!!visual.request}
                 />
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
               </div>
             </div>
           )}
-          {['failed', 'interrupted', 'cancelled'].includes(s.status) && (
-            <div className="run-notice">
-              {s.status === 'failed'
-                ? '执行失败，可重试'
-                : s.status === 'interrupted'
-                  ? '运行中断，发送消息可继续'
-                  : '已停止，进度已保留'}
-            </div>
+          {!lastReply && notice && (
+            <div className="assistant-body"><p>{notice.line}</p></div>
           )}
           <div />
         </div>
@@ -1148,6 +1242,8 @@ export function Workbench({
           </button>
         )}
         <div className="composer-region">
+          {visual.request}
+          {decision && <UserDecision key={decision.id} item={decision} />}
           {w.local.runtime.subAgents && !(preview && tab === 'collaboration') && (
             <SubagentsPanel
               key={`subagents-${s.id}`}
@@ -1167,13 +1263,28 @@ export function Workbench({
               key={s.id}
               sessionId={s.id}
               activeRunId={s.activeRunId}
+              quotaBlocked={quotaBlocked}
               messageCount={s.messages.length}
               onExecute={executePlan}
             />
           )}
+          {quotaBlocked && (
+            <div className="quota-stop" role="alert">
+              <CircleAlert size={19} aria-hidden="true" />
+              <div>
+                <strong>猫粮已用完，任务已停止</strong>
+                <span>补充猫粮后，发送「继续」即可恢复任务。</span>
+              </div>
+              <button type="button" onClick={w.openBilling}>查看套餐</button>
+            </div>
+          )}
+          {quotaRun && !quotaBlocked && (
+            <div className="quota-restored" role="status">猫粮已补充，发送「继续」即可恢复任务。</div>
+          )}
           {draftMode.explicitMode === undefined && predictedMode === 'goal' && (
             <p className="composer-shortcut-hint">
-              完整游戏请求默认持续执行并自动试玩，可随时暂停。
+              {gameTeamActive ? '完整游戏请求默认持续执行并自动试玩，可随时暂停。' :
+                <>将用目标模式持续执行与复验，可能增加模型用量。<button type="button" onClick={slash.remove}>改为单次执行</button></>}
             </p>
           )}
           {workMode === 'goal' && (
@@ -1244,7 +1355,7 @@ export function Workbench({
             }}
           >
             <ConversationAttachments composer={input} />
-            <div className="slash-composer-input">
+            <div className={`slash-composer-input${taskHint ? ' has-task-hint' : ''}`}>
               <SlashCommandMenu composer={slash} />
               <textarea
                 {...input.pasteProps}
@@ -1253,7 +1364,8 @@ export function Workbench({
                 ref={composer}
                 aria-label="发送消息"
                 title={inputHint}
-                aria-description={inputHint}
+                aria-description={taskHint ? `按 Tab 填入建议，按 Esc 跳过。\n${inputHint}` : inputHint}
+                aria-keyshortcuts={taskHint ? 'Tab' : undefined}
                 placeholder={
                   w.creatingSession
                     ? '正在创建会话…'
@@ -1265,22 +1377,34 @@ export function Workbench({
                           : '请先在项目管理中恢复目录授权'
                       : s.activeRunId
                         ? '补充指令，按 Enter 发送…'
-                        : workMode === 'plan'
-                          ? '描述目标，先制定计划…'
-                          : workMode === 'goal'
-                            ? '输入持续执行的目标…'
-                            : compact ? '输入任务…' : '输入任务，按 / 选模式…'
+                      : workMode === 'plan'
+                        ? '描述目标，先制定计划…'
+                        : workMode === 'goal'
+                          ? '输入持续执行的目标…'
+                          : taskHint
+                            ? taskHint + taskHintSuffix
+                            : compact ? '输入任务…' : '输入任务，按 / 或 @ 选择命令…'
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
                 onInput={(event) => noteTyping(event.nativeEvent)}
                 onBlur={() => {
                   slash.textareaProps.onBlur();
+                  setDismissedTask('');
                   typing.current = { first: 0, last: 0, signalled: 0 };
                   signalDesktopPet('typing-stop');
                 }}
                 onKeyDown={(e) => {
                   if (slash.onKeyDown(e)) return;
+                  if (taskHint && e.key === 'Escape') setDismissedTask(s.id);
+                  if (
+                    taskHint && e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey &&
+                    !e.altKey && !e.repeat && !e.currentTarget.value
+                  ) {
+                    e.preventDefault();
+                    setPrompt(taskHint);
+                    return;
+                  }
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void send();
@@ -1290,19 +1414,9 @@ export function Workbench({
               />
             </div>
             <div className="composer-toolbar">
-              <ComposerAddMenu
-                key={s.id}
-                slash={slash}
-                openFiles={openFiles}
-                skills={scopedSkills}
-                assets={w.cloud.assets}
-                skillIds={skillIds}
-                assetIds={assetIds}
-                onSkills={setSkillIds}
-                onAssets={setAssetIds}
-              />
+              <ComposerAddMenu key={s.id} slash={slash} />
               <SlashModePill composer={slash} />
-              <AgentModelSelect running={!!s.activeRunId} />
+              <AgentModelSelect running={!!s.activeRunId} visionHint={visual.visionHint} />
               {s.activeRunId && !prompt.trim() ? (
                 <button
                   key="stop"
@@ -1338,7 +1452,7 @@ export function Workbench({
           {(!compact || workMode === 'plan') && (
             <div className="composer-caption">
               <span>
-                {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Shift+Enter 换行'}
+                {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Alt+Enter 或 Shift+Enter 换行'}
               </span>
               {!compact && <ComposerShortcutHint />}
             </div>
@@ -1614,6 +1728,7 @@ export function Workbench({
           )}
         </div>
       </aside>
+      {visual.dialog}
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
       {showProjectSettings && parentProject && (

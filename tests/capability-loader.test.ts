@@ -4,6 +4,7 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 const pool = [
   'read_file',
+  'search_project',
   'write_file',
   'generate_image',
   'generate_video',
@@ -11,6 +12,61 @@ const pool = [
   'analyze_reference',
   'run_browser_playtest',
 ].map((name) => ({ name })) as AgentTool[];
+test('ordinary Act keeps authorized file operations ready without any trigger or manual load', async () => {
+  const names = ['search_project', 'write_file', 'edit_file', 'apply_patch'];
+  const tools = [...names, 'delete_file', 'prepare_frontend_engine'].map(name => ({ name })) as AgentTool[];
+  const loader = capabilityLoader(tools, '继续上次的工作', false, undefined, { gameTeamActive: false });
+  const expected = [...names, 'load_capabilities'];
+  assert.deepEqual(loader.select().map(t => t.name), expected);
+  assert.deepEqual(loader.loadedGroups(), []);
+  const load = loader.select().find(t => t.name === 'load_capabilities')!;
+  await load.execute('code', { groups: ['code'] });
+  assert.deepEqual(loader.select().map(t => t.name), expected);
+  assert.equal(loader.recoverMissingTool('write_file'), undefined);
+  const prior = new Set(loader.loadedGroups());
+  assert.equal(loader.recoverMissingTool('delete_file', prior), 'project');
+  assert.equal(loader.recoverMissingTool('delete_file', prior), 'project', 'same response, no replay');
+  assert.equal(loader.recoverMissingTool('delete_file', new Set(loader.loadedGroups())), undefined);
+});
+
+test('starter declarations fit the gateway budget even with many approved MCP tools', () => {
+  const names = ['read_file', 'write_file', 'edit_file', 'apply_patch', 'search_project'];
+  const pool = [...Array.from({ length: 70 }, (_, i) => 'mcp_test_' + i), ...names].map(name => ({ name })) as AgentTool[];
+  const tools = capabilityLoader(pool, '继续', false).select().map(t => t.name);
+  assert.equal(tools.length, 64);
+  assert(names.every(name => tools.includes(name)));
+  assert(tools.includes('load_capabilities'));
+});
+
+test('deferred specialist project writers recover on the next request even after loading code', async () => {
+  const saved: string[][] = [];
+  const loader = capabilityLoader(pool, '你可以把网页地址发给我', false, undefined, {
+    gameTeamActive: true, onLoaded: groups => saved.push(groups),
+  });
+  const load = loader.select().find(tool => tool.name === 'load_capabilities')!;
+  assert.match(load.description, /project .*write_file/);
+  await load.execute('code-only', { groups: ['code'] }, new AbortController().signal);
+  assert(!loader.select().some(tool => tool.name === 'write_file'));
+  assert.equal(loader.recoverMissingTool('write_file'), 'project');
+  assert(saved.at(-1)?.includes('project'));
+  assert(loader.select().some(tool => tool.name === 'write_file'));
+  assert.equal(loader.recoverMissingTool('write_file'), undefined);
+  assert.equal(loader.recoverMissingTool('invented_tool'), undefined);
+});
+
+test('undeclared calls cannot recover denied, withheld, planning or read-only writes', () => {
+  for (const loader of [
+    capabilityLoader(pool.filter(t => t.name !== 'write_file'), '查看', false),
+    capabilityLoader(pool, '查看', false, tools => tools.filter(t => t.name !== 'write_file')),
+    capabilityLoader(pool, '创建项目', true),
+    capabilityLoader(pool, '只读，不要写入文件', false),
+  ]) {
+    const before = loader.loadedGroups();
+    assert.equal(loader.recoverMissingTool('write_file'), undefined);
+    assert.deepEqual(loader.loadedGroups(), before);
+    assert(!loader.select().some(tool => tool.name === 'write_file'));
+  }
+});
 test('ordinary reference-game instructions expose authorized creation, vision, playtest and image skills without mistaking reference video for a video-generation request', () => {
   const names = capabilityLoader(pool, '复刻参考录屏里的游戏，保留角色与战斗风格', false)
     .select()
@@ -136,4 +192,28 @@ test('private progress notes stay deferred in plain chat, load naturally for dev
       .select()
       .some((tool) => tool.name === 'record_progress'),
   );
+});
+
+test('read-only restrictions survive manual, previous and amended groups and cannot be auto-recovered', async () => {
+  const denied = ['write_file', 'edit_file', 'apply_patch', 'delete_file', 'prepare_game_asset',
+    'prepare_frontend_engine', 'rollback_shared_changes', 'apply_subagent_changes', 'promote_visual_candidate',
+    'edit_game_asset_slot', 'propose_project_memory', 'import_generated_asset', 'import_reference_frame',
+    'computer_action', 'mcp_writable'];
+  const allow = ['search_project', 'read_file', 'mcp_passive'];
+  const tools = [...allow, ...denied].map(name =>
+    ({ name, executionMode: name === 'mcp_passive' ? 'parallel' : 'sequential' })) as AgentTool[];
+  let policy: 'normal'|'read-only' = 'normal';
+  const loader = capabilityLoader(tools, '检查项目记忆', false, undefined,
+    { loadedGroups: ['memory', 'project', 'collaboration', 'perception'], filePolicy: () => policy });
+  assert(loader.select().some(tool => tool.name === 'write_file'));
+  policy = 'read-only';
+  const load = loader.select().find(tool => tool.name === 'load_capabilities')!;
+  const reply = await load.execute('request', { groups: ['project', 'memory', 'collaboration', 'image'] });
+  const [part] = reply.content;
+  assert(part.type === 'text');
+  const result = JSON.parse(part.text);
+  assert.match(result.note, /只读/);
+  assert(denied.every(name => !result.available.includes(name)));
+  assert.deepEqual(loader.select().map(t => t.name), [...allow, 'load_capabilities']);
+  for (const name of denied) assert.equal(loader.recoverMissingTool(name), undefined);
 });

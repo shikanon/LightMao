@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Box } from 'lucide-react';
+import { modelImageInput, type ImageInputMode } from '../../../../packages/shared/model-budget';
+import { Box, ImageIcon } from 'lucide-react';
 import { useWorkspace } from '../context';
-import { patch } from '../api';
+import { ApiError, patch } from '../api';
 import { Modal, Status, Toggle } from '../components/UI';
 
 export function PersonalModelSettings() {
@@ -28,6 +29,33 @@ export function PersonalModelSettings() {
       w.notify(settings ? '模型设置已保存' : '已移除本机模型配置');
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const routing = w.cloud.agentModelRouting;
+  const active = saved.enabled ? saved : (routing?.roles.main ?? w.cloud.model);
+  async function changeImageInput(imageInput: ImageInputMode) {
+    if (!saved || busy) return;
+    if (saved.enabled) {
+      const { configured: _, revision: __, ...settings } = saved;
+      return save({ ...settings, imageInput });
+    }
+    if (!routing) return;
+    setBusy(true);
+    setError('');
+    try {
+      await patch('/api/model-selection', {
+        mode: 'image-input',
+        modelId: active.modelId,
+        imageInput,
+        revision: routing.revision,
+      });
+      await w.refresh();
+      w.notify('已保存当前模型的图片输入设置');
+    } catch (e) {
+      setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) await w.refresh();
     } finally {
       setBusy(false);
     }
@@ -69,6 +97,32 @@ export function PersonalModelSettings() {
           />
         </div>
       )}
+      {(saved.enabled || routing) && (
+        <div className="setting-row">
+          <ImageIcon size={18} />
+          <div>
+            <strong>原生图片输入</strong>
+            <p>
+              {active.modelId} · 当前{modelImageInput(active) ? '开启' : '关闭'}
+            </p>
+            <p>
+              开启后，本轮所选图片的首帧预览会随对话发送给该模型，可能增加用量。自动模式仅对已识别的视觉模型开启。
+            </p>
+          </div>
+          <select
+            aria-label="原生图片输入"
+            className="input"
+            style={{ width: 'auto', flexShrink: 0 }}
+            value={active.imageInput ?? 'auto'}
+            disabled={busy}
+            onChange={(e) => void changeImageInput(e.target.value as ImageInputMode)}
+          >
+            <option value="auto">自动</option>
+            <option value="on">开启</option>
+            <option value="off">关闭</option>
+          </select>
+        </div>
+      )}
       {!mode && issue}
       {mode === 'edit' && (
         <Modal
@@ -84,6 +138,10 @@ export function PersonalModelSettings() {
                 enabled: saved.configured ? saved.enabled : true,
                 baseUrl: data.get('baseUrl'),
                 modelId: data.get('modelId'),
+                imageInput:
+                  data.get('modelId') === saved.modelId && data.get('baseUrl') === saved.baseUrl
+                    ? saved.imageInput
+                    : 'auto',
                 apiKey: data.get('apiKey') || undefined,
                 contextWindowTokens: Number(data.get('contextWindowTokens')),
                 maxOutputTokens: Number(data.get('maxOutputTokens')),

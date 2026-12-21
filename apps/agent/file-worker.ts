@@ -3,6 +3,7 @@ import {
   listFiles,
   readProjectFile,
   maxPagedProjectTextBytes,
+  defaultReadFilePageChars,
   writeProjectFile,
   deleteProjectFile,
   importProjectAsset,
@@ -17,7 +18,7 @@ import type { ProjectSearchCursor } from './project-search.ts';
 import { snapshotSkillDirectory } from './skill-snapshot.ts';
 import { snapshotEngineProject } from './engine-snapshot.ts';
 import { createHash } from 'node:crypto';
-import { applyFileChanges, type FileChange } from './shared-file-changes.ts';
+import { applyFileChanges, readTextBases, type FileChange } from './shared-file-changes.ts';
 import { snapshotMediaFile } from './media-file-snapshot.ts';
 import { commitGameAssetBundle, verifyGameAssetReplacement, type AssetBundleFile } from './game-asset-bundle.ts';
 import { installCanvasAnimation } from './game-animation-runtime.ts';
@@ -29,7 +30,7 @@ import { installFrontendEngine } from './frontend-engine-runtime.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 import type { PackagedModuleSurface } from './frontend-module-surface.ts';
 import { checkTable } from './table-check.ts';
-import { jsonSourcePage } from './json-source-selection.ts';
+import { fitSourcePage, jsonSourcePage } from './json-source-selection.ts';
 import { missingDirectoryObservation, PROJECT_DIRECTORY_MISSING } from './missing-directory-observation.ts';
 import { startWorkerFileMutationObservation, workerFileMutationEffect, workerDirectoryMutationEffect } from './source-mutation.ts';
 import { readContractSourcePacket } from './game-contract-source-packet.ts';
@@ -40,9 +41,10 @@ async function main() {
   let requestedOperation: string | undefined, requestedPath: unknown;
   let requestedArguments: unknown, mutationPaths: ReturnType<typeof startWorkerFileMutationObservation> | undefined;
   try {
-    const { root, operation, args, writable } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+    const { root, operation, args, writable, expectedVersion } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
       root: string;
       writable?: boolean;
+      expectedVersion?: string | null;
       operation: string;
       args: {
         path?: string;
@@ -64,6 +66,7 @@ async function main() {
         expectedSha256?: string;
         expectedSourceSha256?: string;
         createOnly?: boolean;
+        paths?: string[];
         changes?: FileChange[];
         outputDir?: string;
         kind?: unknown;
@@ -83,6 +86,11 @@ async function main() {
           permissions.has('child') || permissions.has('worker') || permissions.has('addons'))
         throw Error('项目文件权限自检失败');
     }
+    if (expectedVersion !== undefined &&
+        ((expectedVersion === null && operation !== 'write_file') ||
+         (expectedVersion !== null && !/^[a-f0-9]{64}$/.test(expectedVersion)) ||
+         (args.expectedSha256 !== undefined && args.expectedSha256 !== expectedVersion)))
+      throw Error('文件版本校验不一致，未写入');
     requestedOperation = operation;
     requestedPath = args.path;
     requestedArguments = args;
@@ -100,6 +108,8 @@ async function main() {
     else if (operation === 'prepare_event_audio') value = await prepareEventAudio(root, args);
     else if (operation === 'install_web_audio_runtime') value = await installWebAudioRuntime(root, args);
     else if (operation === 'snapshot_media_file') value = await snapshotMediaFile(root, args.path!);
+    else if (operation === 'read_text_bases') value = await readTextBases(root, args.paths!);
+    else if (operation === 'commit_text_changes') value = await applyFileChanges(root, args.changes!, true);
     else if (operation === 'apply_changes') value = await applyFileChanges(root, args.changes!);
     else if (operation === 'snapshot_skill') value = await snapshotSkillDirectory(root);
     else if (operation === 'snapshot_project') value = await snapshotEngineProject(root, true, true, args.sourcePaths);
@@ -146,26 +156,27 @@ async function main() {
         offset > text.length ||
         !Number.isInteger(limit) ||
         limit < 1 ||
-        limit > 4000
+        limit > defaultReadFilePageChars
       )
         throw Error('文件分页范围无效');
-      const end = Math.min(text.length, offset + limit);
-      value = {
+      const sha256 = createHash('sha256').update(text).digest('hex');
+      const check = args.check !== undefined ? checkTable(args.path!, text, args.check) : undefined;
+      value = fitSourcePage(text, offset, Math.min(text.length, offset + limit), end => ({
         path: args.path,
         offset,
         totalChars: text.length,
         nextOffset: end < text.length ? end : null,
-        sha256: createHash('sha256').update(text).digest('hex'),
+        sha256,
         text: text.slice(offset, end),
-        ...(args.check !== undefined && { check: checkTable(args.path!, text, args.check) }),
-      };
+        ...(check && { check }),
+      }));
     } else if (operation === 'write_file')
       value = await writeProjectFile(
         root,
         args.path!,
         args.content!,
         undefined,
-        args.createOnly === true ? null : undefined,
+        args.createOnly === true || expectedVersion === null ? null : expectedVersion ?? args.expectedSha256,
       );
     else if (operation === 'edit_file')
       value = args.edits !== undefined ? await editProjectFileBatch(root, args) : await editProjectFile(
@@ -173,15 +184,25 @@ async function main() {
         args.path!,
         args.oldText!,
         args.newText!,
-        args.expectedSha256,
+        expectedVersion ?? args.expectedSha256,
       );
     else if (operation === 'delete_file')
-      value = await deleteProjectFile(root, args.path!, undefined, args.expectedSha256);
+      value = await deleteProjectFile(root, args.path!, undefined, expectedVersion ?? args.expectedSha256);
     else if (operation === 'import_asset')
       value = await importProjectAsset(
         root,
         args as { path: string; base64: string; sha256: string; mime: string },
       );
+    else if (operation === 'replace_visual_artifact') {
+      if (!args.expectedSha256) throw Error('作品替换缺少原始文件哈希');
+      value = await importProjectAsset(
+        root,
+        args as { path: string; base64: string; sha256: string; mime: string },
+        undefined,
+        args.expectedSha256,
+        true,
+      );
+    }
     else if (operation === 'replace_slot_asset') {
       if (!args.expectedSha256) throw Error('槽位替换缺少原始文件哈希');
       value = await importProjectAsset(

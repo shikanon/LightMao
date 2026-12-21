@@ -62,10 +62,10 @@ export function trackPlan(goal: AgentGoal, saved?: AgentPlan) {
       status: step.status,
       action: step.action,
       receipt:
-        step.status !== 'completed'
-          ? undefined
-          : !step.action
-            ? 'reported'
+        step.status === 'reported' || (step.status === 'completed' && !step.action)
+          ? 'reported'
+          : step.status !== 'completed'
+            ? undefined
             : validPlanCompletion(step, binding) && planDependenciesReady(step, plan.steps, binding)
               ? 'verified'
               : 'stale',

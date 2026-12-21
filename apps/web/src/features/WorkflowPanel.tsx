@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { ListChecks, Target, Pause, Play, PlugZap, ShieldCheck } from 'lucide-react';
+import { ChevronRight, ListChecks, Target, Pause, Play, PlugZap, ShieldCheck } from 'lucide-react';
 import { api, post, patch } from '../api';
 import { useWorkspace } from '../context';
 import { signalDesktopPetOnce } from '../desktop';
@@ -19,11 +19,13 @@ const goalLabels = {
 export function WorkflowPanel({
   sessionId,
   activeRunId,
+  quotaBlocked,
   messageCount,
   onExecute,
 }: {
   sessionId: string;
   activeRunId?: string;
+  quotaBlocked: boolean;
   messageCount: number;
   onExecute: (plan: AgentPlan) => Promise<void>;
 }) {
@@ -79,8 +81,14 @@ export function WorkflowPanel({
   const goal = view?.goal,
     plan = view?.plan;
   const supervision = goal?.supervision;
+  const needsApproval = !!plan && !plan.approvedAt && !activeRunId && !quotaBlocked &&
+    plan.steps.some(step => step.status === 'pending' || step.status === 'in_progress');
+  const currentStep = plan?.steps.find((step) => step.status === 'in_progress');
+  const planTitle = quotaBlocked ? '计划已暂停'
+    : activeRunId ? (w.session?.workMode === 'plan' ? '正在制定计划' : '正在执行计划')
+    : needsApproval ? '计划待确认' : '实施计划';
   const confirmation = view?.requests[0]?.id ??
-    (plan && !plan.approvedAt ? `plan:${plan.id}:${plan.revision}` : undefined) ??
+    (plan && needsApproval ? `plan:${plan.id}:${plan.revision}` : undefined) ??
     (goal && supervision?.status === 'needs_user' ? `review:${goal.id}:${supervision.lastReview?.at ?? ''}` : undefined);
   useEffect(() => {
     if (confirmation) signalDesktopPetOnce('confirm', confirmation);
@@ -233,36 +241,41 @@ export function WorkflowPanel({
         </details>
       )}
       {plan && (
-        <details className="plan-card" open={!plan.approvedAt || undefined}>
+        <details className="plan-card" open={needsApproval}>
           <summary>
             <ListChecks size={16} />
-            <strong>实施计划</strong>
+            <strong>{planTitle}</strong>
+            <small>{currentStep?.text || plan.objective}</small>
             <span>
-              {plan.steps.filter((s) => s.status === 'completed').length} / {plan.steps.length}
+              已完成 {plan.steps.filter((s) => s.status === 'completed').length}/{plan.steps.length}
+              {plan.steps.some(s => s.status === 'reported') &&
+                ` · 已汇报 ${plan.steps.filter(s => s.status === 'reported').length}`}
             </span>
+            <ChevronRight size={15} />
           </summary>
           <p>{plan.objective}</p>
           <ol>
             {plan.steps.map((step) => (
               <li key={step.id} className={`plan-${step.status}`}>
                 <span>
-                  {step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '◉' : '○'}
+                  {step.status === 'completed' ? '✓' : step.status === 'reported' ? '◇' : step.status === 'in_progress' ? '◉' : '○'}
                 </span>
                 <div>
                   {step.text}
+                  {step.status === 'reported' && <small>已汇报，尚未核验</small>}
                   <small>验收：{step.acceptance}</small>
                 </div>
               </li>
             ))}
           </ol>
-          {!plan.approvedAt && (
+          {needsApproval && (
             <>
               <p className="plan-confirm-description">
                 确认后，Agent 将按计划开始实现、运行和验证。
               </p>
               <button
                 className="button secondary small"
-                disabled={busy || !!activeRunId}
+                disabled={busy}
                 onClick={() => void act(() => onExecute(plan))}
               >
                 确认计划并开始执行

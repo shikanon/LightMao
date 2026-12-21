@@ -1,5 +1,7 @@
 import { goalAlignmentPolicy } from './goal-alignment.ts';
-import { readHandoff, trackPlan } from './goal-tracking.ts';
+import { digestField, nonblank, planId, planStepRules, requiredEvidence, withWorkflowContract } from './workflow-contract.ts';
+import { planToolSteps, planProgressHint } from './plan-progress.ts';
+import { currentGoalPlan, readHandoff, trackPlan } from './goal-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { gameStageState } from './game-stage-state.ts';
 import { functionalSliceReadAuthorityCurrent } from './game-functional-slice-read-focus.ts';
@@ -95,7 +97,6 @@ import type {
 } from '../../packages/shared/goal-supervision.ts';
 import {
   type AgentPlan,
-  type PlanStep,
   type AgentGoal,
   type CapabilityRequest,
   type GoalEvidence,
@@ -2580,7 +2581,7 @@ export class WorkflowService {
       plan.projectId !== goal.projectId ||
       plan.contractHash !== goal.contractHash || plan.revision !== runtime.strategyRevision ||
       plan.window !== Math.floor(Math.max(0, goal.rounds - 1) / 4) + 1 ||
-      !plan.steps.some((step) => step.status !== 'completed' && step.acceptance.trim()) ||
+      !plan.steps.some((step) => step.status !== 'completed' && step.status !== 'reported' && step.acceptance.trim()) ||
       (goal.status === 'reviewing'
         ? supervision.status !== 'pending' ||
           !['interval', 'main-ended'].includes(supervision.pendingReason || '') ||
@@ -3188,7 +3189,11 @@ export class WorkflowService {
       offset?: number;
       limit?: number;
     };
-    if (args.line !== undefined || args.query) return undefined;
+    // Selection offsets are relative to the JSON value. Computations require
+    // their own result even if the raw file prefix is already in context.
+    if (args.line !== undefined || args.query ||
+        (name === 'read_file' && ('jsonPointer' in args || 'check' in args || 'derive' in args)))
+      return undefined;
     const path =
       name === 'read_file' && typeof args.path === 'string'
         ? normalizeReadPath(args.path)
@@ -3639,6 +3644,26 @@ export class WorkflowService {
         .filter((v) => v.sessionId === session && v.state === 'pending'),
     };
   }
+  /** Ordinary Act plans belong to this tool instance only. A continuous
+   * Goal may resume its own plan across runs under the same contract. */
+  planProgress(owner: string, session: string, project: string, runId?: string) {
+    let revision: number | undefined;
+    const read = () => {
+      const plan = this.store.get<AgentPlan>('agent-plan', session, owner);
+      if (!plan || plan.sessionId !== session || plan.projectId !== project) return;
+      const goal = this.goal(owner, session);
+      if (goal?.status === 'active') {
+        if (runId && goal.currentRunId !== runId) return;
+        return currentGoalPlan(goal, plan);
+      }
+      if (!plan.goalId && plan.revision === revision) return plan;
+    };
+    return {
+      read,
+      remember(plan: AgentPlan) { revision = plan.revision; },
+      hint: () => planProgressHint(read()),
+    };
+  }
   private readonly planProofs = new WeakMap<object, { revision?: number; evidence: GoalEvidence[] }>();
   /** Only the installed host verifier can supply fresh evidence, never tool arguments. */
   async planWithVerification(
@@ -3646,16 +3671,19 @@ export class WorkflowService {
     verify: (evidence: { kind: string; ref: string }[], context?: { purpose: 'plan-step' }) => Promise<GoalEvidence[]>,
   ) {
     const cachedGoal = this.goal(owner, session);
-    const goal = cachedGoal ? this.canonical(owner, cachedGoal) : undefined;
+    const goal = cachedGoal?.status === 'active' ? this.canonical(owner, cachedGoal) : undefined;
     const supplied = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
     const input = planInput.parse(goal?.status === 'active' && !planning && supplied.objective === undefined
       ? { ...supplied, objective: goal.objective } : raw);
+    if (goal && (input.contractHash !== undefined || (goal.contractVersion ?? 1) > 1) &&
+        input.contractHash !== goal.contractHash)
+      fail(409, '用户约束版本已更新，请读取当前 contractHash 后重新规划');
     const previous = this.store.get<AgentPlan>('agent-plan', session, owner);
     const refs = new Map<string, { kind: string; ref: string }>();
     for (const step of input.steps) {
       const old = previous?.steps.find(s => s.id === step.id);
       if (step.status !== 'completed') continue;
-      if (!step.expectedEvidence?.length) fail(409, `步骤 ${step.id} 完成前须提供 action、target、expectedEvidence`);
+      if (!step.expectedEvidence?.length) fail(409, `步骤 ${step.id} 完成前须提供 action、target、expectedEvidence。请先保留 pending 或 in_progress，取得对应证据再提交，勿原样重试`);
       // A same-source receipt binds a past observation, not the current status
       // of its original task/parent media. Reuse its address, never its proof.
       const original = old?.status === 'completed' &&
@@ -3677,11 +3705,12 @@ export class WorkflowService {
     if (!refs.size) return this.plan(owner, session, project, raw, planning);
     if (planning) fail(400, 'Plan 模式不能将尚未执行的步骤标为已完成');
     const evidence = await verify([...refs.values()], { purpose: 'plan-step' });
-    const current = this.goal(owner, session);
-    if (goal && (!current || current.id !== goal.id || current.contractHash !== goal.contractHash ||
-      current.status !== 'active' || current.currentRunId !== goal.currentRunId ||
-      current.runtime?.sourceVersion !== goal.runtime?.sourceVersion ||
-      current.runtime?.environmentVersion !== goal.runtime?.environmentVersion))
+    const latest = this.goal(owner, session);
+    const current = latest?.status === 'active' ? latest : undefined;
+    if (current?.id !== goal?.id || current?.contractHash !== goal?.contractHash ||
+      current?.currentRunId !== goal?.currentRunId ||
+      current?.runtime?.sourceVersion !== goal?.runtime?.sourceVersion ||
+      current?.runtime?.environmentVersion !== goal?.runtime?.environmentVersion)
       fail(409, '阶段校验期间 Goal、源码或环境已变化，请刷新状态后重新校准');
     const token = {};
     this.planProofs.set(token, { revision: previous?.revision, evidence });
@@ -3700,7 +3729,7 @@ export class WorkflowService {
         ? { ...supplied, objective: goal.objective }
         : raw,
     );
-    if (planning && input.steps.some((v) => v.status === 'completed'))
+    if (planning && input.steps.some((v) => v.status === 'completed' || v.status === 'reported'))
       fail(400, 'Plan 模式不能将尚未执行的步骤标为已完成');
     const previous = this.store.get<AgentPlan>('agent-plan', session, owner);
     const proof = proofToken && this.planProofs.get(proofToken);
@@ -4372,12 +4401,8 @@ export class WorkflowService {
           fail(409, '该证据尚未经过当前运行的真实验证器检查');
       }
     }
-    if (
-      !evidence.length ||
-      (g.evidencePolicy === 'runtime' &&
-        !evidence.some((v) => v.kind === 'engine-job' || v.kind === 'playtest')) ||
-      (g.evidencePolicy === 'playtest' && !evidence.some((v) => v.kind === 'playtest'))
-    )
+    const required = requiredEvidence(g.evidencePolicy);
+    if (!evidence.length || (required.length && !evidence.some(v => required.includes(v.kind))))
       fail(409, '尚未取得目标要求的实际验收证据');
   }
   /** Only a trusted final readback may revoke a still-settling completion. */
@@ -4523,7 +4548,11 @@ export function workflowTools(
   planning: boolean,
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?: { purpose: 'plan-step' }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, goalInScope = true }: { gameTeamActive?: boolean; goalInScope?: boolean } = {},
+  { gameTeamActive = true, goalInScope = true, requestGoal, planProgress = service.planProgress(owner, session, project) }: {
+    gameTeamActive?: boolean; goalInScope?: boolean; planProgress?: ReturnType<WorkflowService['planProgress']>;
+    /** Main refreshes this object only after authenticating the amendment lineage. */
+    requestGoal?: AgentGoal;
+  } = {},
 ): AgentTool[] {
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -4539,35 +4568,50 @@ export function workflowTools(
         return result({ error: e instanceof Error ? e.message : '工作流操作失败' }, true);
       }
     };
+  const bound = goalInScope ? requestGoal ?? service.goal(owner, session) : undefined;
+  const active = bound?.status === 'active' ? bound : undefined;
+  const assertCurrentGoal = () => {
+    const latest = service.goal(owner, session);
+    const current = latest?.status === 'active' ? latest : undefined;
+    if (current?.id !== active?.id || current?.contractHash !== active?.contractHash ||
+        (current && current.projectId !== project))
+      fail(409, '目标契约已变化，须从下一次请求读取当前目标和工具后再提交');
+  };
+  const objectiveField = active && !planning ? Type.Optional(nonblank(4000)) : nonblank(4000);
+  const planStatus = planning ? Type.Enum(['pending', 'in_progress'])
+    : Type.Enum(['pending', 'in_progress', 'reported', 'completed']);
+  const progressRule = planning ? 'Planning only. Use pending or in_progress.' :
+    'Use reported for finished text-only steps (unverified, cannot satisfy dependencies). Only use completed with verifiable evidence. Keep IDs and acceptance criteria stable.';
+  const objectiveRule = active && !planning ? 'Goal objective is immutable and can be omitted.' : 'Include objective.';
   const tools: AgentTool[] = [
     {
       name: 'update_plan',
       label: '更新实施计划',
       executionMode: 'sequential',
       description:
-        'Save action/target/dependsOn/expectedEvidence; text/acceptance explain. Files:path; edit/assemble:symbol/contextPaths; assemble:assetPaths; playtest/validate:engine. Godot same-input playtest adds target.replayOf/replayRecipeSha256/sourceVersion (recipe from read_playtest_log); host schedules exact replay, checks both original command sequences before completed. Input match does not verify media. assess:kind/scope. visual frames=specified pairs; whole-game=default scored stage samples, minScore only here (omitted=observation). audio=whole-game/full reference track; pin sourceVersion/referenceId/referenceVersion to schedule list_references(audio_fidelity), expectedEvidence:audio-assessment. Missing/partial/unknown reviews keep phase incomplete; complete ref is original audioAssessmentRef, freshly audited before completion. motion=phases + original referenceId/referenceVersion/motionContextSha256; ref=original dual-video jobId. matched=six matched criteria, declared phases visible on both sides of each; omit decision=diagnosis, preserve revise/uncertain. observe:event/local-event + sourceVersion/referenceId/referenceVersion/eventPacket:{playtestId,videoClipId,inventorySha256,eventEvidence}; expectedEvidence:[{kind:event-observation,ref:inventorySha256,sha256:inventorySha256}]. Use original four-side packet address, read all result pages. Host rereads same jobs before observation delivery completion; no correspondence/onset/sync/game acceptance or progress. Exact archived videos/windows/current source; no narrower substitute or whole-game/full-motion/sync claim. ref=file path/original task ID. Check dependencies; host calibrates source/scope/reference/threshold before completed, failure keeps plan. editTarget=legacy. Goal objective optional/immutable; checkpoint every 3–4 rounds with global acceptance; new constraints need current contractHash.',
+        objectiveRule + ' ' + progressRule + ' Save action/target/dependsOn/expectedEvidence; text/acceptance explain. Files:path; edit/assemble:symbol/contextPaths; assemble:assetPaths; playtest/validate:engine. Godot same-input playtest adds target.replayOf/replayRecipeSha256/sourceVersion (recipe from read_playtest_log); host schedules exact replay, checks both original command sequences before completed. Input match does not verify media. assess:kind/scope. visual frames=specified pairs; whole-game=default scored stage samples, minScore only here (omitted=observation). audio=whole-game/full reference track; pin sourceVersion/referenceId/referenceVersion to schedule list_references(audio_fidelity), expectedEvidence:audio-assessment. Missing/partial/unknown reviews keep phase incomplete; complete ref is original audioAssessmentRef, freshly audited before completion. motion=phases + original referenceId/referenceVersion/motionContextSha256; ref=original dual-video jobId. matched=six matched criteria, declared phases visible on both sides of each; omit decision=diagnosis, preserve revise/uncertain. observe:event/local-event + sourceVersion/referenceId/referenceVersion/eventPacket:{playtestId,videoClipId,inventorySha256,eventEvidence}; expectedEvidence:[{kind:event-observation,ref:inventorySha256,sha256:inventorySha256}]. Use original four-side packet address, read all result pages. Host rereads same jobs before observation delivery completion; no correspondence/onset/sync/game acceptance or progress. Exact archived videos/windows/current source; no narrower substitute or whole-game/full-motion/sync claim. ref=file path/original task ID. Check dependencies; host calibrates source/scope/reference/threshold before completed, failure keeps plan. editTarget=legacy. Checkpoint every 3–4 rounds with global acceptance; new constraints need current contractHash.',
       parameters: Type.Object({
-        objective: Type.Optional(Type.String({ maxLength: 4000 })),
-        contractHash: Type.Optional(Type.String({ maxLength: 64 })),
+        objective: objectiveField,
+        contractHash: Type.Optional(digestField),
         steps: Type.Array(
           Type.Object({
-            id: Type.String(),
-            text: Type.String(),
-            status: Type.Enum(['pending', 'in_progress', 'completed']),
-            acceptance: Type.String(),
+            id: planId,
+            text: nonblank(400),
+            status: planStatus,
+            acceptance: nonblank(600),
             action: Type.Optional(Type.Enum(planActions)),
             target: Type.Optional(Type.Object({
-              path: Type.Optional(Type.String({ minLength: 1, maxLength: 400 })),
+              path: Type.Optional(nonblank(400)),
               symbol: Type.Optional(Type.String({ pattern: '^[A-Za-z_$][\\w$]{0,79}$' })),
-              contextPaths: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 2, uniqueItems: true })),
-              assetPaths: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 4, uniqueItems: true })),
+              contextPaths: Type.Optional(Type.Array(nonblank(400), { minItems: 1, maxItems: 2, uniqueItems: true })),
+              assetPaths: Type.Optional(Type.Array(nonblank(400), { minItems: 1, maxItems: 4, uniqueItems: true })),
               engine: Type.Optional(Type.Enum(['browser', 'godot'])),
               kind: Type.Optional(Type.Enum(['visual', 'audio', 'motion', 'event'])),
               scope: Type.Optional(Type.Enum(['whole-game', 'frames', 'phases', 'local-event'])),
               eventPacket: Type.Optional(Type.Object({
                 playtestId: Type.String({ format: 'uuid' }),
                 videoClipId: Type.String({ pattern: '^(?:video-[0-2]|native-video)$' }),
-                inventorySha256: Type.String({ pattern: '^[a-f0-9]{64}$' }),
+                inventorySha256: digestField,
                 eventEvidence: Type.Object({
                   referenceId: Type.String({ format: 'uuid' }),
                   video: Type.Object({
@@ -4583,35 +4627,52 @@ export function workflowTools(
                   audioClipId: Type.Optional(Type.String({ pattern: '^audio-[0-2]$' })),
                 }, { additionalProperties: false }),
               }, { additionalProperties: false })),
-              sourceVersion: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+              sourceVersion: Type.Optional(digestField),
               referenceId: Type.Optional(Type.String({ minLength: 1, maxLength: 180 })),
-              referenceVersion: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
-              motionContextSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+              referenceVersion: Type.Optional(digestField),
+              motionContextSha256: Type.Optional(digestField),
               replayOf: Type.Optional(Type.String({ format: 'uuid' })),
-              replayRecipeSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+              replayRecipeSha256: Type.Optional(digestField),
             }, { additionalProperties: false })),
-            dependsOn: Type.Optional(Type.Array(Type.String(), { maxItems: 11, uniqueItems: true })),
+            dependsOn: Type.Optional(Type.Array(planId, { maxItems: 11, uniqueItems: true })),
             expectedEvidence: Type.Optional(Type.Array(Type.Object({
               kind: Type.Enum(planEvidenceKinds),
-              ref: Type.Optional(Type.String({ minLength: 1, maxLength: 400 })),
-              sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+              ref: Type.Optional(nonblank(400)),
+              sha256: Type.Optional(digestField),
               minScore: Type.Optional(Type.Integer({ minimum: 0, maximum: 100 })),
               decision: Type.Optional(Type.Literal('matched')),
               phases: Type.Optional(Type.Array(Type.Enum(['context', 'windup', 'release', 'trajectory', 'impact', 'recovery']),
                 { minItems: 1, maxItems: 6, uniqueItems: true })),
             }, { additionalProperties: false }), { minItems: 1, maxItems: 8 })),
             editTarget: Type.Optional(Type.Object({
-              path: Type.String({ minLength: 1, maxLength: 400 }),
+              path: nonblank(400),
               symbol: Type.Optional(Type.String({ pattern: '^[A-Za-z_$][\\w$]{0,79}$' })),
-              contextPaths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 400 }), {
+              contextPaths: Type.Optional(Type.Array(nonblank(400), {
                 minItems: 1, maxItems: 2, uniqueItems: true,
               })),
             }, { additionalProperties: false })),
-          }),
+          }, planStepRules(true)),
           { minItems: 1, maxItems: 12 },
         ),
+      }, { additionalProperties: false }),
+      execute: safely(async (args) => {
+        assertCurrentGoal();
+        const current = planning ? undefined : planProgress.read();
+        const previous = current && (args.objective === undefined || args.objective.trim() === current.objective) &&
+          (!args.contractHash || args.contractHash === current.contractHash) ? current : undefined;
+        const steps = planToolSteps(args.steps, previous, gameTeamActive);
+        const update = { ...args, steps };
+        // Repeated ordinary progress is a no-op. Never shortcut a Goal
+        // checkpoint, a plan approval, or verification of a completed step.
+        if (!active && !planning && previous && !steps.some(s => s.status === 'completed')) {
+          const parsed = planInput.parse(update);
+          if (parsed.objective === previous.objective && parsed.contractHash === previous.contractHash &&
+              goalDigest(parsed.steps) === goalDigest(previous.steps)) return previous;
+        }
+        const saved = await service.planWithVerification(owner, session, project, update, planning, verify);
+        planProgress.remember(saved);
+        return saved;
       }),
-      execute: safely((args) => service.planWithVerification(owner, session, project, args, planning, verify)),
     },
     {
       name: 'discover_capabilities',
@@ -4637,10 +4698,11 @@ export function workflowTools(
       executionMode: 'sequential',
       description:
         'Request known plugin for user goal via UI button. No grants/execution; never ask users to list tool names.',
-      parameters: Type.Object({ pluginId: Type.String(), reason: Type.String({ maxLength: 400 }) }),
+      parameters: Type.Object({ pluginId: Type.String({ minLength: 1, pattern: '\\S' }), reason: nonblank(400) },
+        { additionalProperties: false }),
       execute: safely((raw) => {
         const args = z
-          .object({ pluginId: z.string(), reason: z.string().min(1).max(400) })
+          .object({ pluginId: z.string().trim().min(1), reason: z.string().trim().min(1).max(400) })
           .strict()
           .parse(raw);
         const plugin = plugins.find((p) => p.id === args.pluginId) || fail(400, '未知插件');
@@ -4660,39 +4722,29 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'For multi-step planning only. Do not backfill plans for routine checks. Save objective and 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. Completed requires current verified file evidence. For other work omit action, target, dependsOn and expectedEvidence.';
+      'Use for multi-step work only. Do not backfill plans for routine checks. Save 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. For other work omit action, target, dependsOn and expectedEvidence. ' +
+      objectiveRule + ' ' + progressRule;
     planTool.parameters = Type.Object({
-      objective: Type.Optional(Type.String({ maxLength: 4000 })),
-      contractHash: Type.Optional(Type.String({ maxLength: 64 })),
+      objective: objectiveField,
+      contractHash: Type.Optional(digestField),
       steps: Type.Array(Type.Object({
-        id: Type.String(),
-        text: Type.String(),
-        status: Type.Enum(['pending', 'in_progress', 'completed']),
-        acceptance: Type.String(),
+        id: planId,
+        text: nonblank(400),
+        status: planStatus,
+        acceptance: nonblank(600),
         action: Type.Optional(Type.Enum(['read', 'edit', 'create'])),
         expectedEvidence: Type.Optional(Type.Array(Type.Object({
           kind: Type.Literal('file'),
-          ref: Type.String({ minLength: 1, maxLength: 400 }),
-          sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
+          ref: nonblank(400),
+          sha256: Type.Optional(digestField),
         }, { additionalProperties: false }), { minItems: 1, maxItems: 8 })),
-        target: Type.Optional(Type.Object({ path: Type.String() }, { additionalProperties: false })),
-        dependsOn: Type.Optional(Type.Array(Type.String(), { maxItems: 11, uniqueItems: true })),
-      }, { additionalProperties: false }), { minItems: 1, maxItems: 12 }),
+        target: Type.Optional(Type.Object({ path: nonblank(400) }, { additionalProperties: false })),
+        dependsOn: Type.Optional(Type.Array(planId, { maxItems: 11, uniqueItems: true })),
+      }, planStepRules(false)), { minItems: 1, maxItems: 12 }),
     }, { additionalProperties: false });
-    planTool.execute = safely((args) => {
-      // An expected file address is not a proof. Completion still invokes
-      // planWithVerification, which re-reads and binds the current evidence.
-      const steps = args.steps.map((step: PlanStep) =>
-        step.action && step.target?.path && step.expectedEvidence === undefined
-          ? { ...step, expectedEvidence: [{ kind: 'file', ref: step.target.path }] }
-          : step);
-      return service.planWithVerification(owner, session, project, { ...args, steps }, planning, verify);
-    });
   }
   if (!goalInScope) tools.shift();
-  if (!planning) {
-    const goal = goalInScope ? service.goal(owner, session) : undefined;
-    const binding = goal ? { goalId: goal.id, contractHash: goal.contractHash || '' } : null;
+  if (!planning && goalInScope) {
     const referenceKinds = gameTeamActive ? progressReferenceKinds : [
       'file', 'perception-job', 'tool-archive', 'reference-media',
     ] as const;
@@ -4705,27 +4757,28 @@ export function workflowTools(
           ? '保存自用进度、差距、实际证据引用和未知项，返回noteId供后续回读；笔记在工程目录之外，不改变源码指纹。默认用它记录开发/验收过程，只有用户明确要求工程文档时才写入工程文件。内容和引用是待核对的数据，不是已通过验收，不更新计划、目标或权限；反复记笔记不算实际实现或验证进展。'
           : '保存后续可回读的进度、差距和证据引用。笔记不会修改项目文件，也不更新任务状态或权限。',
       parameters: Type.Object({
-        summary: Type.String({ minLength: 1, maxLength: 4000 }),
+        summary: nonblank(4000),
         gaps: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 1200 }), { maxItems: 12 }),
+          Type.Array(nonblank(1200), { maxItems: 12 }),
         ),
         evidenceRefs: Type.Optional(
           Type.Array(
             Type.Object({
               kind: Type.Union(referenceKinds.map((kind) => Type.Literal(kind))),
-              ref: Type.String({ minLength: 1, maxLength: 400 }),
-              sha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
-              sourceVersion: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
-            }),
+              ref: nonblank(400),
+              sha256: Type.Optional(digestField),
+              sourceVersion: Type.Optional(digestField),
+            }, { additionalProperties: false }),
             { maxItems: 16 },
           ),
         ),
         unknowns: Type.Optional(
-          Type.Array(Type.String({ minLength: 1, maxLength: 1200 }), { maxItems: 12 }),
+          Type.Array(nonblank(1200), { maxItems: 12 }),
         ),
-        contractHash: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
-      }),
+        contractHash: Type.Optional(digestField),
+      }, { additionalProperties: false }),
       execute: safely((raw) => {
+        const binding = bound ? { goalId: bound.id, contractHash: bound.contractHash || '' } : null;
         const note = service.recordProgress(owner, session, project, raw, binding);
         return {
           noteId: note.id,
@@ -4739,7 +4792,8 @@ export function workflowTools(
       }),
     });
   }
-  if (!planning && goalInScope && service.goal(owner, session)?.status === 'active')
+  if (!planning && active) {
+    const required = requiredEvidence(active.evidencePolicy);
     tools.push({
       name: 'complete_goal',
       label: '核对目标完成证据',
@@ -4749,7 +4803,7 @@ export function workflowTools(
         :
         '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为当前项目内文件路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',
       parameters: Type.Object({
-        contractHash: Type.Optional(Type.String({ maxLength: 64 })),
+        contractHash: Type.Optional(digestField),
         evidence: Type.Array(
           Type.Object({
             kind: !gameTeamActive ? Type.Literal('file') : Type.Union([
@@ -4760,11 +4814,13 @@ export function workflowTools(
               Type.Literal('visual-assessment'),
               Type.Literal('audio-assessment'),
             ]),
-            ref: Type.String({ maxLength: 400 }),
-          }),
-          { minItems: 1, maxItems: 8 },
+            ref: nonblank(400),
+          }, { additionalProperties: false }),
+          { minItems: 1, maxItems: 8, ...(required.length ? {
+            contains: { type: 'object', properties: { kind: { enum: required } }, required: ['kind'] },
+          } : {}) },
         ),
-      }),
+      }, { additionalProperties: false }),
       execute: safely(async (raw) => {
         const args = z
           .object({
@@ -4784,7 +4840,7 @@ export function workflowTools(
                       'visual-assessment',
                       'audio-assessment',
                     ]),
-                    ref: z.string().min(1).max(400),
+                    ref: z.string().trim().min(1).max(400),
                   })
                   .strict(),
               )
@@ -4793,6 +4849,9 @@ export function workflowTools(
           })
           .strict()
           .parse(raw);
+        assertCurrentGoal();
+        if (required.length && !args.evidence.some(item => required.includes(item.kind)))
+          fail(409, `请提交当前目标要求的实际验收证据，至少包括 ${required.join(' 或 ')}`);
         const goal = service.goal(owner, session) || fail(409, '目标不存在');
         const expectedHash = goal.contractHash;
         if (
@@ -4800,12 +4859,11 @@ export function workflowTools(
           ((goal.contractVersion || 1) > 1 && args.contractHash !== expectedHash)
         )
           fail(409, '请按当前用户约束重新核对，并提交最新contractHash');
-        return service.complete(owner, session, await verify(args.evidence), expectedHash);
+        const evidence = await verify(args.evidence);
+        assertCurrentGoal();
+        return service.complete(owner, session, evidence, expectedHash);
       }),
     });
-  return tools.filter(
-    (tool) =>
-      tool.name !== 'complete_goal' ||
-      (!planning && service.goal(owner, session)?.status === 'active'),
-  );
+  }
+  return tools.map(tool => withWorkflowContract(tool, active));
 }

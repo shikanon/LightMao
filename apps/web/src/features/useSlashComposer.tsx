@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState, type RefObject, type KeyboardEvent } from 'react';
-import { Lightbulb, Goal } from 'lucide-react';
 import {
   SLASH_COMMANDS,
-  slashQuery,
+  composerToken,
   slashSelection,
   matchingCommands,
   type SlashMode,
   type CommandMode,
+  type ComposerCommand,
+  type ComposerSources,
 } from './slash-composer';
 import './slash-composer.css';
 
-interface Options {
+interface Options extends ComposerSources {
   scopeKey: string;
   prompt: string;
   setPrompt: (value: string) => void;
@@ -32,13 +33,13 @@ export function useSlashComposer(options: Options) {
     [active, setActive] = useState(0),
     id = useId();
   const mode: SlashMode = selections.current.get(options.scopeKey)?.mode || 'act';
-  const query = slashQuery(options.prompt),
-    commands = query === undefined ? [] : matchingCommands(query);
+  const token = composerToken(options.prompt);
+  const commands = token ? matchingCommands(token.query, options) : [];
   const open =
     focused &&
     !composing &&
     !options.disabled &&
-    query !== undefined &&
+    token !== undefined &&
     dismissed !== options.scopeKey + ':' + options.prompt;
   const activeIndex = Math.min(active, Math.max(0, commands.length - 1));
   const close = () => {
@@ -55,16 +56,26 @@ export function useSlashComposer(options: Options) {
     rerender((value) => value + 1);
   };
   const focus = () => latest.current.composerRef.current?.focus({ preventScroll: true });
-  const choose = (next: CommandMode) => {
-    if (!latest.current.supported) {
-      latest.current.notify('当前本地 Agent 暂不支持 Plan / Goal，请先升级。');
-      return;
+  const choose = (item: ComposerCommand, fromSlash = true) => {
+    if (item.disabledReason) return;
+    const value = latest.current;
+    const next = item.mode;
+    if (next === 'goal' || next === 'plan') {
+      if (!value.supported) {
+        value.notify('当前本地 Agent 暂不支持 Plan / Goal，请先升级。');
+        return;
+      }
+      setMode(!fromSlash && mode === next ? 'act' : next);
+    } else if (next === 'skill' || next === 'asset') {
+      const ids = next === 'skill' ? value.skillIds : value.assetIds;
+      const select = next === 'skill' ? value.onSkills : value.onAssets;
+      select(ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id]);
+      if (!fromSlash) return;
     }
-    const parsed = slashSelection(latest.current.prompt);
-    setMode(next);
-    latest.current.setPrompt(parsed?.body || '');
+    if (fromSlash && token) value.setPrompt(value.prompt.slice(0, token.start));
     close();
-    requestAnimationFrame(focus);
+    if (next === 'upload') value.openFiles();
+    else focus();
   };
   const change = (text: string) => {
     setActive(0);
@@ -85,17 +96,15 @@ export function useSlashComposer(options: Options) {
   }, []);
   return {
     mode,
+    composing,
     open,
     commands,
+    prefix: token?.prefix ?? '/',
     activeIndex,
+    setActive,
     id,
     choose,
-    // The add menu changes the mode without consuming text as a slash command.
-    toggleMode: (next: CommandMode) => {
-      setMode(mode === next ? 'act' : next);
-      close();
-      focus();
-    },
+    addItems: () => matchingCommands('', options),
     close,
     remove: () => {
       setMode('act');
@@ -114,11 +123,11 @@ export function useSlashComposer(options: Options) {
     resolve: (): { mode: SlashMode; explicitMode?: SlashMode; text: string } => {
       const value = latest.current,
         parsed = slashSelection(value.prompt),
-        exact = /^\/(plan|goal)$/i.exec(value.prompt);
+        exact = /^[/@](plan|goal)$/i.exec(value.prompt);
       const explicitMode =
-          parsed?.mode ||
-          (exact?.[1].toLowerCase() as CommandMode | undefined) ||
-          selections.current.get(value.scopeKey)?.mode;
+        parsed?.mode ||
+        (exact?.[1].toLowerCase() as CommandMode | undefined) ||
+        selections.current.get(value.scopeKey)?.mode;
       return {
         mode: explicitMode || 'act',
         explicitMode,
@@ -152,6 +161,19 @@ export function useSlashComposer(options: Options) {
         composingRef.current
       )
         return true;
+      // Handle Alt+Enter before menu selection or submission. Native insertion preserves undo.
+      if (event.key === 'Enter' && event.altKey) {
+        event.preventDefault();
+        const field = event.currentTarget;
+        const { selectionStart: start, selectionEnd: end } = field;
+        if (start === end && field.maxLength >= 0 && field.value.length >= field.maxLength)
+          return true;
+        if (!document.execCommand('insertText', false, '\n')) {
+          field.setRangeText('\n', start, end, 'end');
+          change(field.value);
+        }
+        return true;
+      }
       if (!open) return false;
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -168,45 +190,13 @@ export function useSlashComposer(options: Options) {
       }
       if (commands.length && !event.shiftKey && ['Enter', 'Tab'].includes(event.key)) {
         event.preventDefault();
-        choose(commands[activeIndex].mode);
+        choose(commands[activeIndex]);
         return true;
       }
       return false;
     },
     supported: options.supported,
   };
-}
-export function SlashCommandMenu({ composer }: { composer: ReturnType<typeof useSlashComposer> }) {
-  if (!composer.open) return null;
-  return (
-    <div className="slash-command-menu" role="listbox" id={composer.id} aria-label="选择工作方式">
-      {composer.commands.length ? (
-        composer.commands.map((command, index) => (
-          <button
-            type="button"
-            role="option"
-            key={command.mode}
-            id={`${composer.id}-${index}`}
-            aria-selected={index === composer.activeIndex}
-            aria-disabled={!composer.supported}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => composer.choose(command.mode)}
-          >
-            {command.mode === 'plan' ? <Lightbulb size={19} /> : <Goal size={19} />}
-            <span className="slash-command-copy">
-              <strong>{command.mode === 'plan' ? '计划模式' : 'Goal'}</strong>
-              <small>
-                {composer.supported ? command.description : '当前版本暂不支持，请先升级'}
-              </small>
-            </span>
-            <kbd>{command.command}</kbd>
-          </button>
-        ))
-      ) : (
-        <p className="slash-command-empty">没有匹配的命令</p>
-      )}
-    </div>
-  );
 }
 export function SlashModePill({ composer }: { composer: ReturnType<typeof useSlashComposer> }) {
   if (composer.mode === 'act') return null;
