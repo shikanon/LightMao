@@ -1,4 +1,4 @@
-import { readPageLimit } from './read-page-limit.ts';
+import { readPageLimit, serializeReadPage } from './read-page-limit.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -52,7 +52,7 @@ export function createSkillReader(
         const selectedSkill =
           selected.find((skill) => skill.id === input.skillId) || fail(403, '这个技能未在本轮选择');
         const path = resourcePath(input.path || 'SKILL.md');
-        let result: unknown;
+        let result: ReturnType<typeof textPage> & { path: string; sha256?: string };
         if (selectedSkill.origin === 'local')
           result = await local.page(owner, selectedSkill.id, path, input, selectedSkill.sha256);
         else {
@@ -71,12 +71,12 @@ export function createSkillReader(
           content: [
             {
               type: 'text',
-              text: JSON.stringify({
+              text: serializeReadPage(result, (data) => ({
                 source: 'selected-skill-resource',
                 skillId: selectedSkill.id,
                 version: selectedSkill.sha256,
-                data: result,
-              }),
+                data,
+              })),
             },
           ],
           details: {},

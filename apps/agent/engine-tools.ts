@@ -1,4 +1,4 @@
-import { textPageLimit } from './read-page-limit.ts';
+import { serializeReadPage, textPageLimit } from './read-page-limit.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -118,7 +118,8 @@ export function createEngineTools(
             })
             .strict()
             .parse(args);
-          return result(service.logs(owner, input.jobId, input, runs));
+          const text = serializeReadPage(service.logs(owner, input.jobId, input, runs));
+          return { content: [{ type: 'text' as const, text }], details: {} };
         } catch (error) {
           return result({ error: error instanceof Error ? error.message : '日志读取失败' }, true);
         }

@@ -684,8 +684,19 @@ export function createProjectTools(
     {
       name: 'read_file',
       // Derived outputs require a complete, single-page input and bind a later write.
-      prepareArguments: (raw) =>
-        raw && typeof raw === 'object' && 'derive' in raw ? raw : textPageLimit.prepareArguments(raw),
+      prepareArguments: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const args = raw as Record<string, unknown>;
+        if (args.derive != null) return raw;
+        // Pi drops optional nulls only when that field is in this run's schema.
+        if (args.derive === null || args.check === null) {
+          const page = { ...args };
+          if (page.derive === null) delete page.derive;
+          if (page.check === null) delete page.check;
+          return textPageLimit.prepareArguments(page);
+        }
+        return textPageLimit.prepareArguments(raw);
+      },
       label: '读取项目文件',
       description:
         'Prefer omitting limit. Each page returns up to 4000 characters. Continue with offset=nextOffset until null, never advance by requested limit. Original text with offset/totalChars/sha256. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Each returned page is archived for read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +

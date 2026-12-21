@@ -23,3 +23,29 @@ export function readPageLimit<const N extends number>(maximum: N) {
 }
 
 export const textPageLimit = readPageLimit(4000);
+
+export const textPageMessageLimit = textPageLimit.maximum + 800;
+
+/** Measure the JSON that will reach the model, including escaping and any
+ * wrapper. A shortened page must publish the cursor for the visible prefix. */
+export function serializeReadPage<T extends { offset: number; text: string; nextOffset: number | null }>(
+  page: T, wrap: (value: T) => unknown = (value) => value,
+) {
+  const { text, offset } = page;
+  if (/^[\uDC00-\uDFFF]/u.test(text)) throw Error('请从上页返回的 nextOffset 开始读取');
+  const encode = (end: number) => JSON.stringify(wrap(end === text.length
+    ? page : { ...page, text: text.slice(0, end), nextOffset: offset + end }));
+  let end = text.length;
+  if (encode(end).length > textPageMessageLimit) {
+    let lo = 0, hi = end;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (encode(mid).length <= textPageMessageLimit) lo = mid;
+      else hi = mid;
+    }
+    end = lo;
+  }
+  if (/[\uD800-\uDBFF]/u.test(text.charAt(end - 1))) end--;
+  if (end === 0 && text.length) throw Error('无法返回完整字符，请省略 limit 或传入至少 2');
+  return encode(end);
+}

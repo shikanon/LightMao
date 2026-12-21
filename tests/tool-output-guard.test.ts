@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runToolCall, type AgentMessage, type AgentTool, type AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
+import { DerivedDelivery } from '../apps/agent/derived-delivery.ts';
+import { textPage } from '../packages/skills/format.ts';
+import type { SkillSummary } from '../packages/shared/types.ts';
 import { Store } from '../packages/shared/store.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
@@ -232,7 +235,7 @@ test('the real SDK caps oversized read requests before permission checks, keepin
     const archive = new ToolContextArchive(store);
     const executor = {} as IsolatedExecutor;
     const tools: AgentTool[] = [
-      ...createProjectTools('.', ['read_file', 'write_file'], executor),
+      ...createProjectTools('.', ['read_file', 'write_file'], executor, undefined, false, new DerivedDelivery('')),
       archive.reader(scope),
       archive.archiveSearcher(scope),
       sessionHistoryReader({} as SessionService, scope),
@@ -280,6 +283,11 @@ test('the real SDK caps oversized read requests before permission checks, keepin
       assert.equal(await invoke('read_file', { path: 'a', limit }), undefined);
     assert.equal(await invoke('read_file', { path: 'a', offset: -1, limit: 5000 }), undefined);
     assert.equal(await invoke('read_file', { limit: 5000 }), undefined);
+    assert.deepEqual(await invoke('read_file', { path: 'a', limit: 9999, derive: null }), { path: 'a', limit: 4000 });
+    assert.equal(await invoke('read_file', { path: 'a', limit: true, derive: null }), undefined);
+    const basic = createProjectTools('.', ['read_file'], executor)[0];
+    const plain = Object.freeze({ path: 'a', limit: 9999, derive: null, check: null });
+    assert.deepEqual(basic.prepareArguments!(plain), { path: 'a', limit: 4000 });
     assert.equal(await invoke('read_file', { path: 'a', limit: 5000, derive: {} }), undefined);
     assert.equal(tools.find(tool => tool.name === 'write_file')!.prepareArguments, undefined);
   } finally {
@@ -287,6 +295,51 @@ test('the real SDK caps oversized read requests before permission checks, keepin
     await rm(root, {recursive: true, force: true});
   }
 });
+
+for (const name of ['read_engine_log', 'read_skill_resource']) {
+  test(name + ' fits escaped JSON into each exact model page and advances to the first unread character', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'lm-read-escaped-'));
+    const store = new Store(join(root, 'host.sqlite'));
+    try {
+      const archive = new ToolContextArchive(store);
+      const jobId = 'f6a8d400-df97-4480-afbc-d58d211b4121';
+      const source = 'x=1\n'.repeat(999) + 'abc😺' + 'z\t"😺\n'.repeat(500) + 'last';
+      const log = { logs: (_owner: string, id: string, args: object) =>
+        ({ jobId: id, status: 'completed', ...textPage(Buffer.from(source), args) }) } as EngineService;
+      const skill = { page: async (_owner: string, _id: string, path: string, args: object) =>
+        ({ path, ...textPage(Buffer.from(source), args) }) } as LocalSkills;
+      const tool = name === 'read_engine_log'
+        ? createEngineTools(log, 'alice', 'p', 'r', new Set(), [name], async () => {})[0]
+        : createSkillReader([{ id: 'test', origin: 'local', sha256: sha(source) } as SkillSummary], skill,
+            'alice', async () => assert.fail('unexpected cloud read'));
+      let joined = '';
+      for (let i = 0; i < 12; i++) {
+        const raw = { ...(name === 'read_engine_log' ? { jobId } : { skillId: 'test' }), limit: 10000, offset: joined.length };
+        const call = { id: 'p' + i, name, arguments: tool.prepareArguments!(raw) };
+        const result = await tool.execute(call.id, call.arguments);
+        const detail = archive.save(scope, call, result, false, stamp, raw);
+        assert.equal(detail.exactPage, true);
+        const part = result.content[0];
+        assert(part.type === 'text');
+        assert(part.text.length <= 4800, 'oversized page would be clipped in the archive');
+        assert.equal(detail.summary, part.text);
+        const value = JSON.parse(detail.summary);
+        const page = value.data ?? value;
+        assert.equal(page.offset, joined.length);
+        assert.equal(page.totalChars, source.length);
+        assert(page.text.length > 0 && page.text.length <= 4000);
+        assert.doesNotMatch(page.text, /[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/u);
+        joined += page.text;
+        if (page.nextOffset === null) break;
+        assert.equal(page.nextOffset, joined.length);
+      }
+      assert.equal(joined, source);
+    } finally {
+      store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}
 
 test('large table checks leave room for metadata and report the exact continuation', {
   skip: process.platform !== 'darwin', timeout: 30000,
