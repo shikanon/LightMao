@@ -4647,7 +4647,7 @@ export function workflowTools(
                 minItems: 1, maxItems: 2, uniqueItems: true,
               })),
             }, { additionalProperties: false })),
-          }, planStepRules),
+          }, planStepRules(true)),
           { minItems: 1, maxItems: 12 },
         ),
       }, { additionalProperties: false }),
@@ -4736,7 +4736,7 @@ export function workflowTools(
         }, { additionalProperties: false }), { minItems: 1, maxItems: 8 })),
         target: Type.Optional(Type.Object({ path: nonblank(400) }, { additionalProperties: false })),
         dependsOn: Type.Optional(Type.Array(planId, { maxItems: 11, uniqueItems: true })),
-      }, planStepRules), { minItems: 1, maxItems: 12 }),
+      }, planStepRules(false)), { minItems: 1, maxItems: 12 }),
     }, { additionalProperties: false });
   }
   if (!goalInScope) tools.shift();

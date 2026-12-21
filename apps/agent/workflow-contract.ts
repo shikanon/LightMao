@@ -7,21 +7,39 @@ export const nonblank = (maxLength: number) =>
 export const planId = Type.String({ pattern: '^[A-Za-z0-9_-]{1,60}$' });
 export const digestField = Type.String({ pattern: '^[a-f0-9]{64}$' });
 
-export const planStepRules = {
-  additionalProperties: false,
-  // A report cannot attest to a verifiable action. Empty dependency
-  // lists from older clients are normalized before the server parses it.
-  if: { properties: { status: { const: 'reported' } }, required: ['status'] },
-  then: {
-    properties: {
-      action: false,
-      target: false,
-      editTarget: false,
-      expectedEvidence: false,
-      dependsOn: { maxItems: 0 },
+/** A complete action needs a matching target. General file actions may
+ * default the evidence address. A text-only resend can omit all three. */
+export function planStepRules(gameTeam: boolean) {
+  const target = (...required: string[]) => ({ properties: { target: { required } } });
+  return {
+    additionalProperties: false,
+    if: { required: ['action'] },
+    then: {
+      required: gameTeam ? ['target', 'expectedEvidence'] : ['target'],
+      properties: { status: { enum: ['pending', 'in_progress', 'completed'] } },
+      ...(gameTeam
+        ? {
+            if: { properties: { action: { enum: ['playtest', 'validate'] } } },
+            then: target('engine'),
+            else: {
+              if: { properties: { action: { enum: ['assess', 'observe'] } } },
+              then: target('kind', 'scope'),
+              else: target('path'),
+            },
+          }
+        : {}),
     },
-  },
-};
+    else: {
+      properties: { target: false, expectedEvidence: false, dependsOn: { maxItems: 0 } },
+      ...(gameTeam
+        ? {
+            if: { required: ['editTarget'] },
+            then: { properties: { status: { enum: ['pending', 'in_progress'] } } },
+          }
+        : {}),
+    },
+  };
+}
 
 /** Called on tool creation and again after the host authenticates an in-run
  * amendment. Only project declarations, never add tools or fill in a hash. */
