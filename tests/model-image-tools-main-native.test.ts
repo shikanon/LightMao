@@ -60,7 +60,7 @@ const images = (body: any): Buffer[] => body.messages.flatMap((message: any) =>
 const declaration = (body: any, name: string) =>
   body.tools.find((tool: any) => tool.function.name === name)?.function;
 
-for (const scenario of ['hot-switch', 'smart-art-child'] as const)
+for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as const)
   test('native Main model image declarations: ' + scenario,
     { skip: process.platform !== 'darwin', timeout: 60000 }, async t => {
       // Keep originals outside the workspace for independent, read-only audits.
@@ -145,9 +145,9 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
       owner = login.user.id;
       headers = { authorization: 'Bearer ' + login.token };
       const disabled = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers,
-        payload: { mode: 'image-input', modelId: DEFAULT_AGENT_MODEL, imageInput: 'off', revision: 0 } });
+        payload: { mode: 'image-input', modelId: DEFAULT_AGENT_MODEL, imageInput: scenario === 'smart-auto-images' ? 'auto' : 'off', revision: 0 } });
       assert.equal(disabled.statusCode, 200, disabled.body);
-      if (scenario === 'smart-art-child') {
+      if (scenario !== 'hot-switch') {
         const selected = await api.app.inject({ method: 'PATCH', url: '/api/model-selection', headers,
           payload: { mode: 'smart', revision: 1 } });
         assert.equal(selected.statusCode, 200, selected.body);
@@ -223,7 +223,9 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
         assert(JSON.stringify(main[3].messages).includes('此次未下载图像或提交感知'));
       } else {
         assert(main.every(w => w.model === DEFAULT_AGENT_MODEL));
-        assert.equal(declaration(main[0], 'analyze_attachment').parameters.properties.view.const, 'pixels');
+        const view = declaration(main[0], 'analyze_attachment').parameters.properties.view;
+        if (scenario === 'smart-auto-images') assert.equal(view.const, 'pixels');
+        else assert.equal(view, undefined);
         const child = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'child');
         assert.equal(childRequests, 2);
         assert(child.every(w => w.model === KIMI_K3_1_PRO_MODEL_ID));
