@@ -94,6 +94,7 @@ export function capabilityLoader(
   const deferred = new Set(Object.values(groups).flat());
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
+  const readOnlyIntent = /不写|不要写|只读|仅阅读|read.?only|(?:不(?:要|用|必|需要)?|禁止|别|无需)(?:修改|改写|改动|创建|新建|编辑|删除|写入)|\b(?:do not|don't) (?:write|edit|modify|create|delete)\b/i.test(intent);
   // A preservation constraint such as "不写文件" is not a source-search request.
   // Keep positive coding/read intent in the rest of the same instruction.
   const sourceIntent = intent.replace(
@@ -122,7 +123,7 @@ export function capabilityLoader(
     )
       load('progress');
     if (
-      !/不写|不要写|只读|仅阅读|read.?only/i.test(intent) &&
+      !readOnlyIntent &&
       /(?:导出|更新|转换|\b(?:export|update|convert)\b).{0,100}\.(?:csv|tsv|json)\b|创建|实现|修复|修改|改得|改进|优化|美化|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
         intent,
       )
@@ -157,10 +158,14 @@ export function capabilityLoader(
       load('perception');
     options.onLoaded?.([...loaded]);
   }
+  const projectNames = (groups.project || []).filter(name => availableNames.has(name));
   const loader: AgentTool = {
     name: 'load_capabilities',
     label: '按需加载能力',
-    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.`,
+    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.` +
+      (projectNames.length && !readOnlyIntent
+        ? ` Use project (not code) for ${projectNames.join(', ')}. Wait for the next declaration before calling a tool. A request for an existing URL alone does not authorize creating or publishing files.`
+        : ''),
     parameters: Type.Object({
       groups: Type.Array(Type.Enum(groupNames), {
         minItems: 1,
@@ -225,5 +230,19 @@ export function capabilityLoader(
     }
     return selected;
   }
-  return { select, loadedGroups: () => [...loaded] };
+  // An undeclared call can request a declaration, never execute or replay arguments.
+  function recoverMissingTool(name: string) {
+    if (planning || readOnlyIntent || !availableNames.has(name) || !deferred.has(name) ||
+        [...loaded].some(group => groups[group].includes(name))) return;
+    const group = groupNames.find(group => groups[group].includes(name));
+    if (!group) return;
+    loaded.add(group);
+    if (!select().some(tool => tool.name === name)) {
+      loaded.delete(group);
+      return;
+    }
+    options.onLoaded?.([...loaded]);
+    return group;
+  }
+  return { select, recoverMissingTool, loadedGroups: () => [...loaded] };
 }

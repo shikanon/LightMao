@@ -11,6 +11,35 @@ const pool = [
   'analyze_reference',
   'run_browser_playtest',
 ].map((name) => ({ name })) as AgentTool[];
+test('undeclared project writers recover on the next request even after loading code', async () => {
+  const saved: string[][] = [];
+  const loader = capabilityLoader(pool, '你可以把网页地址发给我', false, undefined, {
+    onLoaded: groups => saved.push(groups),
+  });
+  const load = loader.select().find(tool => tool.name === 'load_capabilities')!;
+  assert.match(load.description, /project .*write_file/);
+  await load.execute('code-only', { groups: ['code'] }, new AbortController().signal);
+  assert(!loader.select().some(tool => tool.name === 'write_file'));
+  assert.equal(loader.recoverMissingTool('write_file'), 'project');
+  assert(saved.at(-1)?.includes('project'));
+  assert(loader.select().some(tool => tool.name === 'write_file'));
+  assert.equal(loader.recoverMissingTool('write_file'), undefined);
+  assert.equal(loader.recoverMissingTool('invented_tool'), undefined);
+});
+
+test('undeclared calls cannot recover denied, withheld, planning or read-only writes', () => {
+  for (const loader of [
+    capabilityLoader(pool.filter(t => t.name !== 'write_file'), '查看', false),
+    capabilityLoader(pool, '查看', false, tools => tools.filter(t => t.name !== 'write_file')),
+    capabilityLoader(pool, '创建项目', true),
+    capabilityLoader(pool, '只读，不要写入文件', false),
+  ]) {
+    const before = loader.loadedGroups();
+    assert.equal(loader.recoverMissingTool('write_file'), undefined);
+    assert.deepEqual(loader.loadedGroups(), before);
+    assert(!loader.select().some(tool => tool.name === 'write_file'));
+  }
+});
 test('ordinary reference-game instructions expose authorized creation, vision, playtest and image skills without mistaking reference video for a video-generation request', () => {
   const names = capabilityLoader(pool, '复刻参考录屏里的游戏，保留角色与战斗风格', false)
     .select()

@@ -12,6 +12,7 @@ const args = process.argv.slice(2);
 const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
+  'tests/capability-loader.test.ts',
   'tests/execution-feedback.test.ts',
   'tests/visual-artifacts.test.ts',
   'tests/visual-review.test.ts',

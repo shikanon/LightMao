@@ -855,6 +855,8 @@ async function handle(input) {
       // Games require the full requested CSS viewport, including tall mobile layouts.
       // Registered monitor windows retain their existing outer-window sizing semantics.
       ...(!monitor ? { useContentSize: true, enableLargerThanScreen: true } : {}),
+      // Windows frame and menu rounding can add pixels to hidden captures at high DPI.
+      ...(!monitor && !input.visible && process.platform === 'win32' ? { frame: false } : {}),
       show: !!input.visible,
       title: 'LightMao · 游戏试玩',
       webPreferences: {
@@ -1184,9 +1186,13 @@ async function handle(input) {
   }
   throw rpcFailure('unsupported-command');
 }
-const lines = createInterface({ input: process.stdin });
-lines.on('line', (line) => {
-  if (line.length > 100000) return;
+const ipc = process.platform === 'win32' && typeof process.send === 'function';
+const reply = line => {
+  if (!ipc) process.stdout.write(line);
+  else if (process.connected) process.send(line);
+};
+const receive = (line) => {
+  if (typeof line !== 'string' || line.length > 100000) return;
   let input;
   try {
     input = JSON.parse(line);
@@ -1199,7 +1205,7 @@ lines.on('line', (line) => {
     atStage('command-validation');
     try {
       const result = await handle(input);
-      process.stdout.write(JSON.stringify({ id: input.id, ok: true, result }) + '\n');
+      reply(JSON.stringify({ id: input.id, ok: true, result }) + '\n');
     } catch (error) {
       const viewportFailure = /^(VIEWPORT_|CAPTURE_DIMENSIONS_UNAVAILABLE)/.test(
         error?.message || '',
@@ -1213,7 +1219,7 @@ lines.on('line', (line) => {
             error.message?.startsWith('VIEWPORT_SIZE_MISMATCH') ? 'viewport-size-mismatch' :
               'host-operation-failed');
       const outcome = input._acted ? 'unknown' : 'not_executed';
-      process.stdout.write(
+      reply(
         JSON.stringify({
           id: input.id,
           ok: false,
@@ -1235,14 +1241,22 @@ lines.on('line', (line) => {
       );
     }
   });
-});
-lines.on('close', () => {
+};
+const shutdown = () => {
   void queue.finally(() => {
     audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
     videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
     app.quit();
   });
-});
+};
+if (ipc) {
+  process.on('message', receive);
+  process.on('disconnect', shutdown);
+} else {
+  const lines = createInterface({ input: process.stdin });
+  lines.on('line', receive);
+  lines.on('close', shutdown);
+}
 app.on('before-quit', () => {
   audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
   videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
