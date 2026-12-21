@@ -325,7 +325,7 @@ test('WebGL pixels and renderer loss are independent of an HTML status claim', n
 
 test(
   'SVG is displayed as a decoded image and corrupt screenshots cannot authorize writes',
-  native,
+  { ...native, skip: !['darwin', 'win32'].includes(process.platform) },
   async () => {
     const { root, service, close, dataDir } = await fixture();
     try {

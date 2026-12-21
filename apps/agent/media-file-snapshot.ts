@@ -39,7 +39,9 @@ export async function snapshotMediaFile(root: string, path: string, maxMiB = 256
       (await realpath(source)) !== source
     )
       throw Error('媒体文件在采集时变化或被替换');
-    await output.sync();
+    // Electron denies fsync in its Windows permission worker. The host syncs
+    // the closed scratch file before publishing it in that configuration.
+    if (process.platform !== 'win32' || !process.permission) await output.sync();
     return { bytes: offset, sha256: hash.digest('hex') };
   } finally {
     await input.close();

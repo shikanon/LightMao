@@ -1,7 +1,7 @@
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, writeFile, realpath, rm } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -10,6 +10,7 @@ import { fileMutationEffect, directoryMutationEffect, sourceMutationDigest, disp
   retainThrownFileMutationEffects } from './source-mutation.ts';
 import { publishRuntimeFile } from './runtime-file.ts';
 import { gitSourcePaths } from './worktree-git.ts';
+import type { EngineSnapshot } from './engine-snapshot.ts';
 import { nativeGraphicsSandboxProfile } from './native-graphics-policy.ts';
 import { readPackagedFrontendSurfaces } from './frontend-engine-runtime.ts';
 import { PROJECT_DIRECTORY_MISSING, missingDirectoryObservation } from './missing-directory-observation.ts';
@@ -556,8 +557,59 @@ export class IsolatedExecutor {
     return this.collectJSON<T>(proc, policy, input, signal);
   }
 
+  captureWindowsMedia(root: string, path: string, target: string, signal: AbortSignal) {
+    return this.windowsSnapshot<{ bytes: number; sha256: string }>(root, target, signal,
+      'snapshot_media_file', { path });
+  }
+  async captureWindowsWeb(root: string, target: string, signal: AbortSignal) {
+    return this.windowsSnapshot<EngineSnapshot>(root, target, signal, 'snapshot_web',
+      { sourcePaths: await gitSourcePaths(root, signal) });
+  }
+  // The worker reads the project and writes only to a fresh private directory.
+  // Never pass a caller-chosen output path or a write grant on the project to it.
+  private async windowsSnapshot<T>(root: string, target: string, signal: AbortSignal,
+    operation: 'snapshot_media_file' | 'snapshot_web', args: Record<string, unknown>) {
+    signal.throwIfAborted();
+    const status = await this.ready();
+    if (process.platform !== 'win32' || !status.projectFiles || this.broker)
+      return failed(status.error || '项目文件工具不可用');
+    root = await realpath(root);
+    const base = await realpath(join(this.dataDir, 'sandbox'));
+    const outside = (path: string) => {
+      const rel = relative(root, path);
+      return isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep);
+    };
+    if (!outside(base) || !outside(await realpath(dirname(target))) || /[*,?]/.test(base))
+      return failed('预览临时目录必须位于项目之外');
+    const scratch = await mkdtemp(join(base, 'preview-'));
+    try {
+      const response = await this.windowsFile<
+        { ok: true; value: T } |
+        { ok: false; error?: string; code?: string; statusCode?: number }
+      >(root, false, operation, args, signal, scratch);
+      if (!response.ok)
+        throw Object.assign(Error(response.error || '预览采集失败'), {
+          code: response.code, statusCode: response.statusCode,
+        });
+      const stage = join(scratch, operation === 'snapshot_web' ? 'project' : 'media');
+      if (operation === 'snapshot_media_file') {
+        const file = await open(join(stage, 'content'), 'r+');
+        try {
+          await file.sync();
+        } finally {
+          await file.close();
+        }
+      }
+      signal.throwIfAborted();
+      await rename(stage, target);
+      return response.value;
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
   private async windowsFile<T>(
     root: string, writable: boolean, operation: string, args: Record<string, unknown>, signal?: AbortSignal,
+    scratch?: string,
   ) {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
@@ -566,12 +618,13 @@ export class IsolatedExecutor {
     const entry = resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs');
     const child = spawn(process.execPath, [
       '--permission', '--allow-fs-read=' + root,
-      ...(writable ? ['--allow-fs-write=' + root] : []), entry,
+      ...(writable ? ['--allow-fs-write=' + root] : []),
+      ...(scratch ? ['--allow-fs-write=' + scratch, '--allow-fs-read=' + scratch] : []), entry,
     ], {
       cwd: dirname(entry), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {
         SystemRoot: process.env.SystemRoot, ELECTRON_RUN_AS_NODE: '1',
-        NODE_NO_WARNINGS: '1', TMPDIR: root,
+        NODE_NO_WARNINGS: '1', TMPDIR: scratch ?? root,
       },
     });
     const done = new Promise<{code: number | null; signal: NodeJS.Signals | null}>((resolve, reject) => {
@@ -590,7 +643,11 @@ export class IsolatedExecutor {
       },
     };
     this.active.add(proc);
-    return this.collectJSON<T>(proc, { root, writable }, { root, operation, args, writable }, signal);
+    return this.collectJSON<T>(proc, {
+      root, writable, ...(scratch && (operation === 'snapshot_web'
+        ? { timeoutMs: 20000, outputBytes: 2 * 1024 * 1024 }
+        : { timeoutMs: 30000, outputBytes: 20000 })),
+    }, { root, operation, args, writable }, signal);
   }
 
   private async collectJSON<T>(
