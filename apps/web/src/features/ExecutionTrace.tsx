@@ -1,9 +1,32 @@
-import { useEffect, useState, lazy, Suspense } from 'react';
-import { ChevronRight, Check, X, Clock3, FileText } from 'lucide-react';
+import { memo, useEffect, useMemo, useState, lazy, Suspense } from 'react';
+import {
+  ChevronRight,
+  Check,
+  X,
+  Clock3,
+  FileText,
+  Monitor,
+  SquareTerminal,
+  Images,
+  Files,
+  FilePenLine,
+  Wrench,
+  MessageSquarePlus,
+  AlertCircle,
+} from 'lucide-react';
 import { Markdown } from '../components/MarkdownContent';
 import { api } from '../api';
 import { Spinner } from '../components/UI';
 import { promptCacheLabel } from './prompt-cache-label';
+import {
+  traceTimeline,
+  stepTitle,
+  stepState,
+  stateLabels,
+  groupTitle,
+  type TraceGroup,
+  type TraceStep,
+} from './trace-timeline';
 import { changedFileTools, fileChangePath, traceFile, type TraceFile } from './trace-file';
 const TraceChanges = lazy(() => import('./TraceChanges'));
 const TraceSource = lazy(() => import('./TraceSource'));
@@ -17,54 +40,6 @@ import type {
   ToolDetailPage,
 } from '../../../../packages/shared/types';
 
-export const toolLabels: Record<string, string> = {
-  run_godot: '在 Godot 中验证工程',
-  read_engine_log: '读取引擎日志',
-  list_files: '读取项目目录',
-  read_file: '读取项目文件',
-  inspect_project: '检查游戏项目',
-  edit_file: '精确编辑文件',
-  write_file: '写入项目文件',
-  apply_patch: '应用文件补丁',
-  delete_file: '删除项目文件',
-  asset_inventory: '整理素材清单',
-  read_tool_result: '回读执行详情',
-  read_skill_resource: '按需读取技能资源',
-  update_plan: '更新实施计划',
-  discover_capabilities: '发现可用能力',
-  request_capability: '请求启用能力',
-  complete_goal: '核对目标证据',
-  generate_image: '创建图片生成任务',
-  generate_video: '创建视频生成任务',
-  wait_media_job: '等待同一媒体任务',
-  get_media_job: '读取媒体任务状态',
-  import_generated_asset: '导入生成素材',
-  start_game_preview: '启动可玩预览',
-  run_browser_playtest: '自动试玩浏览器游戏',
-  run_godot_playtest: '自动试玩Godot原生游戏',
-  read_playtest_log: '读取试玩轨迹',
-  read_session_history: '回读会话原文',
-  load_capabilities: '按需加载已授权能力',
-  plan_subagents: '规划子 Agent 分工',
-  delegate_subagent: '分派独立子 Agent',
-  get_subagent_result: '读取待核验汇报',
-  verify_subagent_result: '核对实时状态与文件版本',
-  apply_subagent_changes: '合并已核验副本',
-  cancel_subagent: '撤销子任务并回收租约',
-  advance_subagent_window: '滚动下一组任务',
-  read_subagent_log: '回读子任务详情',
-  list_monitor_sources: '读取项目监控源',
-  capture_visual_output: '采集实际作品画面',
-  inspect_visual_frame: '检查作品画面',
-  review_visual_output: '视觉评审',
-  create_visual_experiment: '创建视觉候选版本',
-  compare_visual_candidates: '对比候选画面',
-  promote_visual_candidate: '应用候选版本',
-  read_visual_reviews: '回顾视觉评审与偏好',
-  request_visual_preference: '请求确认视觉偏好',
-  capture_ground_truth: '独立采集实时截图',
-  rollback_shared_changes: '恢复记录的配置并释放锁',
-};
 function elapsed(start?: string, end?: string) {
   if (!start) return '执行过程';
   const seconds = Math.max(
@@ -82,48 +57,6 @@ export function isQuotaError(text?: string) {
       text.trim(),
     )
   );
-}
-
-function toolName(start: RunEvent) {
-  return String(start.data.label || toolLabels[String(start.data.name)] || start.data.name);
-}
-
-type Step = { start: RunEvent; end?: RunEvent; ambiguous?: boolean };
-
-function toolGroups(events: RunEvent[]) {
-  const steps: Step[] = [];
-  const byId = new Map<unknown, Step>();
-  for (const event of events) {
-    if (event.type !== 'tool.started' && event.type !== 'tool.finished') continue;
-    const previous = byId.get(event.data.toolCallId);
-    if (event.type === 'tool.started') {
-      // A reused provider id must never attach one operation's undo to another.
-      if (previous) previous.ambiguous = true;
-      const step = { start: event, ambiguous: !!previous };
-      byId.set(event.data.toolCallId, step);
-      steps.push(step);
-    } else if (previous) previous.end = event;
-  }
-  const groups: Step[][] = [];
-  for (const step of steps) {
-    const { start, end } = step;
-    const group = groups.at(-1);
-    const prev = group?.[0];
-    if (
-      group &&
-      prev?.end &&
-      !prev.end.data.isError &&
-      end &&
-      !end.data.isError &&
-      start.data.name === prev.start.data.name &&
-      toolName(start) === toolName(prev.start)
-    ) {
-      group.push(step);
-    } else {
-      groups.push([step]);
-    }
-  }
-  return groups;
 }
 
 export function ExecutionTrace({
@@ -171,13 +104,27 @@ export function ExecutionTrace({
     return () => abort.abort();
   }, [runId, open, !!liveEvents]);
   const events = liveEvents || saved;
-  const starts = events.filter((e) => e.type === 'tool.started');
-  const notes = events.filter((e) =>
-    ['context.loaded', 'progress.message', 'model.usage'].includes(e.type),
+  const timeline = useMemo(() => traceTimeline(events), [events]);
+  const steps = useMemo(
+    () => timeline.flatMap((item) => (item.kind === 'group' ? item.steps : [])),
+    [timeline],
   );
-  const toolContext = activity?.toolContext;
-  const compressed = toolContext && toolContext.originalChars > toolContext.retainedChars;
-  const count = running ? starts.length : (activity?.toolCount ?? starts.length);
+  const active = running && steps.findLast((step) => !step.end);
+  const notes = useMemo(
+    () => events.filter((e) => e.type === 'context.loaded' || e.type === 'model.usage'),
+    [events],
+  );
+  const latest = timeline.at(-1);
+  const recent = running && !open && latest?.kind === 'group' && latest.steps.at(-1);
+  const recentState = recent && stepState(recent, running);
+  const liveTitle = waitingForPreference
+    ? '等待选择方案'
+    : active && !open
+      ? stepTitle(active)
+      : recent && recentState
+        ? ['上一步', stepTitle(recent), stateLabels[recentState]].filter(Boolean).join(' · ')
+        : '正在执行';
+  const count = running ? steps.length : Math.max(activity?.toolCount ?? 0, steps.length);
   const errors = running
     ? events.filter((e) => e.type === 'tool.finished' && e.data.isError).length
     : activity?.toolErrorCount || 0;
@@ -189,11 +136,12 @@ export function ExecutionTrace({
         className="execution-toggle"
         aria-expanded={open}
         aria-controls={`trace-${runId}`}
+        data-live={running || undefined}
         onClick={onToggle}
       >
         {running && !waitingForPreference ? <Spinner /> : <Clock3 size={14} />}
         <span className="execution-title">
-          {waitingForPreference ? '等待选择方案' : running ? '正在执行' : elapsed(start, activity?.endedAt)}
+          {running ? liveTitle : elapsed(start, activity?.endedAt)}
         </span>
         <span className="execution-pills">
           {running && start && <small className="execution-pill">{elapsed(start)}</small>}
@@ -219,57 +167,25 @@ export function ExecutionTrace({
             </p>
           ) : (
             <>
-              {toolGroups(events).map((group) => {
-                const first = group[0];
-                if (group.length === 1)
-                  return <ToolStep key={first.start.id} {...first} running={running} />;
-                return (
-                  <details key={first.start.id} className="trace-repeat">
-                    <summary>
-                      <Check size={13} />
-                      {toolName(first.start)} × {group.length}
-                      <ChevronRight size={13} />
-                    </summary>
-                    {group.map((step) => (
-                      <ToolStep key={step.start.id} {...step} running={running} />
-                    ))}
-                  </details>
-                );
-              })}
-              {(notes.length > 0 || compressed) && (
-                <details className="trace-notes">
-                  <summary>过程说明与模型用量</summary>
-                  {notes.map((e) => {
-                    if (e.type === 'progress.message')
-                      return (
-                        <div className="trace-progress" key={e.id}>
-                          <Markdown>{String(e.data.text)}</Markdown>
-                        </div>
-                      );
-                    if (e.type === 'context.loaded')
-                      return (
-                        <p key={e.id} className="trace-context">
-                          <FileText size={14} /> 已载入项目上下文
-                          {(e.data.skills as string[] | undefined)?.length
-                            ? ` · ${(e.data.skills as string[]).join('、')}`
-                            : ''}
-                        </p>
-                      );
-                    if (e.type === 'model.usage')
-                      return (
-                        <p key={e.id} className="trace-context">
-                          模型缓存：{promptCacheLabel(e.data)}
-                        </p>
-                      );
-                  })}
-                  {compressed && (
-                    <p className="trace-storage-note">
-                      工具记录从 {toolContext.originalChars.toLocaleString()} 字符精简至{' '}
-                      {toolContext.retainedChars.toLocaleString()} 字符。
-                    </p>
-                  )}
-                </details>
+              {timeline.map((item) =>
+                item.kind === 'group' ? (
+                  <OperationGroup key={item.id} group={item} running={running} />
+                ) : item.kind === 'progress' ? (
+                  <div className="trace-progress" key={item.id}>
+                    <Markdown>{item.text}</Markdown>
+                  </div>
+                ) : (
+                  <p key={item.id} className="trace-context">
+                    <MessageSquarePlus size={14} /> {item.text}
+                  </p>
+                ),
               )}
+              {running && liveText && (
+                <div className="trace-progress streaming">
+                  <Markdown>{liveText}</Markdown>
+                </div>
+              )}
+              <TraceNotes notes={notes} toolContext={activity?.toolContext} />
               {events.some((e) => e.type === 'context.compacting') &&
                 !events.some((e) => e.type === 'context.compacted') && (
                   <p className="trace-context">
@@ -289,11 +205,6 @@ export function ExecutionTrace({
                   </div>
                 ) : null;
               })()}
-              {running && liveText && (
-                <div className="trace-progress streaming">
-                  <Markdown>{liveText}</Markdown>
-                </div>
-              )}
               {!events.length && !running && <p className="muted">这次运行没有工具记录。</p>}
               {activity?.error && !isQuotaError(activity.error) && (
                 <p className="execution-warning">{activity.error}</p>
@@ -306,53 +217,157 @@ export function ExecutionTrace({
   );
 }
 
-function ToolStep({ start, end, running, ambiguous }: Step & { running: boolean }) {
+const TraceNotes = memo(function TraceNotes({
+  notes,
+  toolContext,
+}: {
+  notes: RunEvent[];
+  toolContext?: RunActivity['toolContext'];
+}) {
+  const [showNotes, setShowNotes] = useState(false);
+  const compressed = toolContext && toolContext.originalChars > toolContext.retainedChars;
+  if (!notes.length && !compressed) return null;
+  return (
+    <details className="trace-notes" onToggle={(event) => setShowNotes(event.currentTarget.open)}>
+      <summary>
+        <FileText size={14} /> 项目上下文与模型用量 <ChevronRight size={13} />
+      </summary>
+      {showNotes &&
+        notes.map((e) => {
+          if (e.type === 'context.loaded')
+            return (
+              <p key={e.id} className="trace-context">
+                <FileText size={14} /> 已载入项目上下文
+                {(e.data.skills as string[] | undefined)?.length
+                  ? ` · ${(e.data.skills as string[]).join('、')}`
+                  : ''}
+              </p>
+            );
+          if (e.type === 'model.usage')
+            return (
+              <p key={e.id} className="trace-context">
+                模型缓存：{promptCacheLabel(e.data)}
+              </p>
+            );
+        })}
+      {compressed && (
+        <p className="trace-storage-note">
+          工具记录从 {toolContext.originalChars.toLocaleString()} 字符精简至{' '}
+          {toolContext.retainedChars.toLocaleString()} 字符。
+        </p>
+      )}
+    </details>
+  );
+});
+
+const groupIcons = {
+  computer: Monitor,
+  command: SquareTerminal,
+  read: Files,
+  change: FilePenLine,
+  image: Images,
+  tool: Wrench,
+};
+
+const OperationGroup = memo(function OperationGroup({
+  group,
+  running,
+}: {
+  group: TraceGroup;
+  running: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const Icon = groupIcons[group.category];
+  const active = running && group.steps.findLast((step) => !step.end);
+  const states = group.steps.map((step) => stepState(step, running));
+  const warnings = (['failed', 'missed', 'unknown', 'skipped'] as const).flatMap((state) => {
+    const count = states.filter((value) => value === state).length;
+    return count ? [(group.steps.length > 1 ? count + ' 次' : '') + stateLabels[state]] : [];
+  });
+  return (
+    <div className="trace-group">
+      <button
+        type="button"
+        className="trace-group-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {active ? <Spinner /> : <Icon size={15} />}
+        <span className="trace-group-title">{groupTitle(group)}</span>
+        {active && (
+          <span className="trace-active">
+            {group.steps.length === 1 ? '进行中' : '当前 · ' + stepTitle(active)}
+          </span>
+        )}
+        {warnings.length > 0 && <span className="execution-warning">{warnings.join('，')}</span>}
+        <ChevronRight size={14} />
+      </button>
+      {open && (
+        <div className="trace-steps">
+          {group.steps.map((step, index) => (
+            <ToolStep key={step.start.id} step={step} state={states[index]} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+function ToolStep({ step, state }: { step: TraceStep; state: keyof typeof stateLabels }) {
+  const { start, end, ambiguous } = step;
   const [open, setOpen] = useState(false);
   const detail = (end?.data.detail || start.data.detail) as ToolDetail | undefined;
-  const name = toolName(start);
-  const bad = !!end?.data.isError;
+  const name = stepTitle(step);
+  const warning = state !== 'done' && state !== 'active';
   const uncertain = ambiguous && changedFileTools.has(String(start.data.name));
+  const seconds = end && Math.floor((Date.parse(end.at) - Date.parse(start.at)) / 1000);
   return (
     <div className={`trace-tool ${open ? 'open' : ''}`}>
       <button
+        type="button"
         className="trace-tool-toggle"
         aria-expanded={open}
-        aria-label={`${name}详情`}
         onClick={() => setOpen(!open)}
       >
-        <span className={`trace-tool-icon ${bad ? 'error' : ''}`}>
-          {end ? (
-            bad ? (
-              <X size={13} />
-            ) : (
-              <Check size={13} />
-            )
-          ) : running ? (
+        <span className={`trace-tool-icon ${warning ? 'error' : ''}`}>
+          {state === 'active' ? (
             <Spinner />
+          ) : state === 'failed' ? (
+            <X size={13} />
+          ) : warning ? (
+            <AlertCircle size={13} />
           ) : (
-            <Clock3 size={13} />
+            <Check size={13} />
           )}
         </span>
-        <span className="trace-tool-name">{name}</span>
-        {(!end || bad) && (
-          <small className={bad ? 'execution-warning' : ''}>
-            {bad ? '失败' : running ? '执行中' : '结果未确认'}
-          </small>
+        <span className="trace-tool-name" title={name}>
+          {name}
+        </span>
+        {seconds !== undefined && seconds > 0 && <small>{seconds} 秒</small>}
+        {state !== 'done' && (
+          <small className={warning ? 'execution-warning' : ''}>{stateLabels[state]}</small>
         )}
         <ChevronRight size={13} />
       </button>
-      {open && (uncertain ? (
-        <div className="trace-tool-detail">本次调用标识重复，无法可靠地关联文件变更。请核对项目文件。</div>
-      ) : detail ? (
-        <ToolArchive key={detail.id + detail.sha256} detail={detail} />
-      ) : (
-        <div className="trace-tool-detail">
-          <pre className="trace-raw">
-            {JSON.stringify(start.data.args, null, 2)}
-            {!end ? '\n尚未收到执行结果。' : ''}
-          </pre>
-        </div>
-      ))}
+      {open &&
+        (uncertain ? (
+          <div className="trace-tool-detail">
+            本次调用标识重复，无法可靠地关联文件变更。请核对项目文件。
+          </div>
+        ) : detail ? (
+          <ToolArchive key={detail.id + detail.sha256} detail={detail} />
+        ) : (
+          <div className="trace-tool-detail">
+            <pre className="trace-raw">
+              {JSON.stringify(
+                { name: start.data.name, arguments: start.data.args, result: end?.data.result },
+                null,
+                2,
+              )}
+              {!end ? '\n尚未收到执行结果。' : ''}
+            </pre>
+          </div>
+        ))}
     </div>
   );
 }
@@ -364,9 +379,13 @@ export function ToolArchive({ detail }: { detail: ToolDetail }) {
     <div className="trace-tool-detail">
       {path ? (
         <Suspense fallback={<Spinner />}>
-          <TraceChanges detail={detail} path={path}>{archive}</TraceChanges>
+          <TraceChanges detail={detail} path={path}>
+            {archive}
+          </TraceChanges>
         </Suspense>
-      ) : archive}
+      ) : (
+        archive
+      )}
     </div>
   );
 }
@@ -381,29 +400,37 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    const read = (offset: number, limit = 4000) => api<ToolDetailPage>(
-      `/local/tool-results/${detail.id}?offset=${offset}&limit=${limit}`, { signal },
-    );
+    const read = (offset: number, limit = 4000) =>
+      api<ToolDetailPage>(`/local/tool-results/${detail.id}?offset=${offset}&limit=${limit}`, {
+        signal,
+      });
     setLoading(true);
     setError('');
-    void read(request.offset, 2000).then(async current => {
-      if (!request.offset && !file) {
-        const preview = await traceFile(current, read).catch(() => undefined);
-        if (!signal.aborted) setFile(preview);
-      }
-      if (!signal.aborted) setPage(current);
-    }).catch(e => {
-      if (!signal.aborted) setError(e.message);
-    }).finally(() => {
-      if (!signal.aborted) setLoading(false);
-    });
+    void read(request.offset, 2000)
+      .then(async (current) => {
+        if (!request.offset && !file) {
+          const preview = await traceFile(current, read).catch(() => undefined);
+          if (!signal.aborted) setFile(preview);
+        }
+        if (!signal.aborted) setPage(current);
+      })
+      .catch((e) => {
+        if (!signal.aborted) setError(e.message);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
     return () => controller.abort();
   }, [request, detail.id]);
   const preview = file && !raw;
+  // Successful computer receipts repeat the JSON already in the raw archive.
+  const showSummary = !page || detail.state !== 'completed' || !detail.name.startsWith('computer_');
   return (
     <div aria-busy={loading}>
       {preview && file.notice && <p className="trace-notice">{file.notice}</p>}
-      {preview && detail.isError && !file.notice && <p className="trace-result-summary">{detail.summary}</p>}
+      {preview && detail.isError && !file.notice && (
+        <p className="trace-result-summary">{detail.summary}</p>
+      )}
       {preview && (
         <Suspense fallback={<Spinner />}>
           <TraceSource file={file} />
@@ -411,14 +438,17 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
       )}
       {file && (
         <button className="trace-switch" type="button" onClick={() => setRaw(!raw)}>
-          <ChevronRight size={13} />{raw ? '返回代码预览' : '查看原始输入与输出'}
+          <ChevronRight size={13} />
+          {raw ? '返回代码预览' : '查看原始输入与输出'}
         </button>
       )}
       {!preview && (
         <>
-          {(!loading || page) && <p className="trace-result-summary">{detail.summary}</p>}
+          {showSummary && (!loading || page) && (
+            <p className="trace-result-summary">{detail.summary}</p>
+          )}
           <div className="trace-raw-heading">
-            <span>原始输入与输出</span>
+            <span>{detail.name} · 原始输入与输出</span>
             {detail && <span title={detail.sha256}>SHA-256 {detail.sha256.slice(0, 10)}…</span>}
           </div>
           {loading && !page ? (
@@ -435,23 +465,25 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
           ) : page ? (
             <>
               <pre className="trace-raw">{page.text}</pre>
-              <div className="trace-pager">
-                <span>
-                  {page.offset + 1}–{page.offset + page.text.length} / {page.totalChars} 字符
-                </span>
-                <button
-                  disabled={loading || !page.offset}
-                  onClick={() => load({ offset: Math.max(0, page.offset - 2000) })}
-                >
-                  上一段
-                </button>
-                <button
-                  disabled={loading || page.nextOffset === null}
-                  onClick={() => load({ offset: page.nextOffset! })}
-                >
-                  下一段
-                </button>
-              </div>
+              {(page.offset > 0 || page.nextOffset !== null) && (
+                <div className="trace-pager">
+                  <span>
+                    {page.offset + 1}–{page.offset + page.text.length} / {page.totalChars} 字符
+                  </span>
+                  <button
+                    disabled={loading || !page.offset}
+                    onClick={() => load({ offset: Math.max(0, page.offset - 2000) })}
+                  >
+                    上一段
+                  </button>
+                  <button
+                    disabled={loading || page.nextOffset === null}
+                    onClick={() => load({ offset: page.nextOffset! })}
+                  >
+                    下一段
+                  </button>
+                </div>
+              )}
             </>
           ) : null}
         </>
