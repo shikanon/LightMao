@@ -2118,12 +2118,24 @@ export class ConversationContext {
         ? ['working_wire_bytes']
         : []),
     ];
-    if (
-      hardExceeded ||
-      (!deferReason &&
-        (current.tokens > soft || footprintBytes() > softByteBudget) &&
-        boundaries.length >= 3)
-    ) {
+    const historicalBytes = (start: number, end: number) => {
+      const history = raw.slice(start, end).filter(m => m.role !== 'system' && !retainedContext.has(m));
+      return contextSegments(history).reduce((sum, segment) => sum + segment.bytes, 0);
+    };
+    const softExceeded =
+      boundaries.length >= 3 && (current.tokens > soft || footprintBytes() > softByteBudget);
+    // Tool declarations can push a short follow-up over the soft limit. Only
+    // the uncovered history before the live user turn is reclaimable. Avoid
+    // another summary for at most 5% of the working budget, capped at 1 KiB.
+    if (!hardExceeded && softExceeded && !deferReason && memory) {
+      const first = sources[memory.sourceIds.length];
+      const start = first?.role === 'user' ? this.anchor(raw, first) : -1;
+      const end = this.anchor(raw, undefined);
+      if (start >= 0 && start < end &&
+          historicalBytes(start, end) <= Math.min(1024, workingByteBudget * 0.05))
+        deferReason = 'verified_memory_small_raw_tail';
+    }
+    if (hardExceeded || (!deferReason && softExceeded)) {
       let target: Source[] | undefined;
       let preferred: Source[] | undefined;
       let feasible: Source[] | undefined;
@@ -2140,8 +2152,7 @@ export class ConversationContext {
         if (next?.role !== 'user') break;
         const start = this.anchor(raw, next);
         if (start < 0 || start >= end) break;
-        const round = raw.slice(start, end).filter(m => m.role !== 'system' && !retainedContext.has(m));
-        room -= contextSegments(round).reduce((sum, segment) => sum + segment.bytes, 0);
+        room -= historicalBytes(start, end);
         if (room < 0) break;
         recent = Math.max(recent, keep);
         end = start;

@@ -18,7 +18,7 @@ import type { ProjectSearchCursor } from './project-search.ts';
 import { snapshotSkillDirectory } from './skill-snapshot.ts';
 import { snapshotEngineProject } from './engine-snapshot.ts';
 import { createHash } from 'node:crypto';
-import { applyFileChanges, type FileChange } from './shared-file-changes.ts';
+import { applyFileChanges, readTextBases, type FileChange } from './shared-file-changes.ts';
 import { snapshotMediaFile } from './media-file-snapshot.ts';
 import { commitGameAssetBundle, verifyGameAssetReplacement, type AssetBundleFile } from './game-asset-bundle.ts';
 import { installCanvasAnimation } from './game-animation-runtime.ts';
@@ -41,9 +41,10 @@ async function main() {
   let requestedOperation: string | undefined, requestedPath: unknown;
   let requestedArguments: unknown, mutationPaths: ReturnType<typeof startWorkerFileMutationObservation> | undefined;
   try {
-    const { root, operation, args, writable } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+    const { root, operation, args, writable, expectedVersion } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
       root: string;
       writable?: boolean;
+      expectedVersion?: string | null;
       operation: string;
       args: {
         path?: string;
@@ -65,6 +66,7 @@ async function main() {
         expectedSha256?: string;
         expectedSourceSha256?: string;
         createOnly?: boolean;
+        paths?: string[];
         changes?: FileChange[];
         outputDir?: string;
         kind?: unknown;
@@ -84,6 +86,11 @@ async function main() {
           permissions.has('child') || permissions.has('worker') || permissions.has('addons'))
         throw Error('项目文件权限自检失败');
     }
+    if (expectedVersion !== undefined &&
+        ((expectedVersion === null && operation !== 'write_file') ||
+         (expectedVersion !== null && !/^[a-f0-9]{64}$/.test(expectedVersion)) ||
+         (args.expectedSha256 !== undefined && args.expectedSha256 !== expectedVersion)))
+      throw Error('文件版本校验不一致，未写入');
     requestedOperation = operation;
     requestedPath = args.path;
     requestedArguments = args;
@@ -101,6 +108,8 @@ async function main() {
     else if (operation === 'prepare_event_audio') value = await prepareEventAudio(root, args);
     else if (operation === 'install_web_audio_runtime') value = await installWebAudioRuntime(root, args);
     else if (operation === 'snapshot_media_file') value = await snapshotMediaFile(root, args.path!);
+    else if (operation === 'read_text_bases') value = await readTextBases(root, args.paths!);
+    else if (operation === 'commit_text_changes') value = await applyFileChanges(root, args.changes!, true);
     else if (operation === 'apply_changes') value = await applyFileChanges(root, args.changes!);
     else if (operation === 'snapshot_skill') value = await snapshotSkillDirectory(root);
     else if (operation === 'snapshot_project') value = await snapshotEngineProject(root, true, true, args.sourcePaths);
@@ -167,7 +176,7 @@ async function main() {
         args.path!,
         args.content!,
         undefined,
-        args.createOnly === true ? null : args.expectedSha256,
+        args.createOnly === true || expectedVersion === null ? null : expectedVersion ?? args.expectedSha256,
       );
     else if (operation === 'edit_file')
       value = args.edits !== undefined ? await editProjectFileBatch(root, args) : await editProjectFile(
@@ -175,10 +184,10 @@ async function main() {
         args.path!,
         args.oldText!,
         args.newText!,
-        args.expectedSha256,
+        expectedVersion ?? args.expectedSha256,
       );
     else if (operation === 'delete_file')
-      value = await deleteProjectFile(root, args.path!, undefined, args.expectedSha256);
+      value = await deleteProjectFile(root, args.path!, undefined, expectedVersion ?? args.expectedSha256);
     else if (operation === 'import_asset')
       value = await importProjectAsset(
         root,

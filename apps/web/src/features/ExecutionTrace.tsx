@@ -4,7 +4,8 @@ import { Markdown } from '../components/MarkdownContent';
 import { api } from '../api';
 import { Spinner } from '../components/UI';
 import { promptCacheLabel } from './prompt-cache-label';
-import { traceFile, type TraceFile } from './trace-file';
+import { changedFileTools, fileChangePath, traceFile, type TraceFile } from './trace-file';
+const TraceChanges = lazy(() => import('./TraceChanges'));
 const TraceSource = lazy(() => import('./TraceSource'));
 const HistoryMemory = lazy(() =>
   import('./HistoryMemory').then((module) => ({ default: module.HistoryMemory })),
@@ -24,6 +25,8 @@ export const toolLabels: Record<string, string> = {
   inspect_project: '检查游戏项目',
   edit_file: '精确编辑文件',
   write_file: '写入项目文件',
+  apply_patch: '应用文件补丁',
+  delete_file: '删除项目文件',
   asset_inventory: '整理素材清单',
   read_tool_result: '回读执行详情',
   read_skill_resource: '按需读取技能资源',
@@ -85,15 +88,25 @@ function toolName(start: RunEvent) {
   return String(start.data.label || toolLabels[String(start.data.name)] || start.data.name);
 }
 
+type Step = { start: RunEvent; end?: RunEvent; ambiguous?: boolean };
+
 function toolGroups(events: RunEvent[]) {
-  const results = new Map(
-    events.filter((e) => e.type === 'tool.finished').map((e) => [e.data.toolCallId, e]),
-  );
-  type Step = { start: RunEvent; end?: RunEvent };
+  const steps: Step[] = [];
+  const byId = new Map<unknown, Step>();
+  for (const event of events) {
+    if (event.type !== 'tool.started' && event.type !== 'tool.finished') continue;
+    const previous = byId.get(event.data.toolCallId);
+    if (event.type === 'tool.started') {
+      // A reused provider id must never attach one operation's undo to another.
+      if (previous) previous.ambiguous = true;
+      const step = { start: event, ambiguous: !!previous };
+      byId.set(event.data.toolCallId, step);
+      steps.push(step);
+    } else if (previous) previous.end = event;
+  }
   const groups: Step[][] = [];
-  for (const start of events) {
-    if (start.type !== 'tool.started') continue;
-    const end = results.get(start.data.toolCallId);
+  for (const step of steps) {
+    const { start, end } = step;
     const group = groups.at(-1);
     const prev = group?.[0];
     if (
@@ -105,9 +118,9 @@ function toolGroups(events: RunEvent[]) {
       start.data.name === prev.start.data.name &&
       toolName(start) === toolName(prev.start)
     ) {
-      group.push({ start, end });
+      group.push(step);
     } else {
-      groups.push([{ start, end }]);
+      groups.push([step]);
     }
   }
   return groups;
@@ -293,11 +306,12 @@ export function ExecutionTrace({
   );
 }
 
-function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; running: boolean }) {
+function ToolStep({ start, end, running, ambiguous }: Step & { running: boolean }) {
   const [open, setOpen] = useState(false);
   const detail = (end?.data.detail || start.data.detail) as ToolDetail | undefined;
   const name = toolName(start);
   const bad = !!end?.data.isError;
+  const uncertain = ambiguous && changedFileTools.has(String(start.data.name));
   return (
     <div className={`trace-tool ${open ? 'open' : ''}`}>
       <button
@@ -327,7 +341,9 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
         )}
         <ChevronRight size={13} />
       </button>
-      {open && (detail ? (
+      {open && (uncertain ? (
+        <div className="trace-tool-detail">本次调用标识重复，无法可靠地关联文件变更。请核对项目文件。</div>
+      ) : detail ? (
         <ToolArchive key={detail.id + detail.sha256} detail={detail} />
       ) : (
         <div className="trace-tool-detail">
@@ -342,6 +358,20 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
 }
 
 export function ToolArchive({ detail }: { detail: ToolDetail }) {
+  const path = fileChangePath(detail);
+  const archive = <ArchiveContents detail={detail} />;
+  return (
+    <div className="trace-tool-detail">
+      {path ? (
+        <Suspense fallback={<Spinner />}>
+          <TraceChanges detail={detail} path={path}>{archive}</TraceChanges>
+        </Suspense>
+      ) : archive}
+    </div>
+  );
+}
+
+function ArchiveContents({ detail }: { detail: ToolDetail }) {
   const [page, setPage] = useState<ToolDetailPage>();
   const [file, setFile] = useState<TraceFile>();
   const [raw, setRaw] = useState(false);
@@ -371,7 +401,7 @@ export function ToolArchive({ detail }: { detail: ToolDetail }) {
   }, [request, detail.id]);
   const preview = file && !raw;
   return (
-    <div className="trace-tool-detail" aria-busy={loading}>
+    <div aria-busy={loading}>
       {preview && file.notice && <p className="trace-notice">{file.notice}</p>}
       {preview && detail.isError && !file.notice && <p className="trace-result-summary">{detail.summary}</p>}
       {preview && (

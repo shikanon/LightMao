@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { traceFile } from '../apps/web/src/features/trace-file.ts';
+import { fileChangePath, traceFile } from '../apps/web/src/features/trace-file.ts';
 import type { ToolDetailPage } from '../packages/shared/types.ts';
 
 function archive(name: string, args: object, result?: object) {
@@ -42,4 +42,26 @@ test('read and edit previews preserve source boundaries and empty replacements',
     path: 'a.js', edits: [{ oldText: 'x', newText: '' }, { oldText: 'y', newText: 'z' }],
   }, {});
   assert.deepEqual((await traceFile(edit(0), async n => edit(n)))?.blocks.map(b => b.text), ['x', '', 'y', 'z']);
+});
+
+test('failed patch and edit previews identify proposals rather than applied changes', async () => {
+  const patch = '*** Begin Patch\n*** Add File: a.txt\n+猫\n*** End Patch';
+  const proposed = archive('apply_patch', { patch });
+  const accepted = archive('apply_patch', { patch }, {});
+  assert.deepEqual((await traceFile(proposed(0), async n => proposed(n)))?.blocks,
+    [{ label: '拟应用补丁', text: patch }]);
+  assert.equal((await traceFile(accepted(0), async n => accepted(n)))?.blocks[0].label, '补丁内容');
+  const edit = archive('edit_file', { path: 'a.txt', oldText: 'cat', newText: '猫' });
+  assert.equal((await traceFile(edit(0), async n => edit(n)))?.blocks[1].label, '拟替换内容');
+});
+
+test('only completed or failed mutation tools look up changes by an encoded provider call id', () => {
+  const detail = { ...archive('apply_patch', {}, {})(0).detail, runId: 'run', toolCallId: 'call #1/?' };
+  for (const name of ['apply_patch', 'delete_file', 'edit_file', 'write_file'])
+    assert.equal(fileChangePath({ ...detail, name }), '/local/runs/run/file-changes/call%20%231%2F%3F');
+  for (const toolCallId of ['', '.', '..', '\ud800'])
+    assert.equal(fileChangePath({ ...detail, toolCallId }), undefined);
+  assert.equal(fileChangePath({ ...detail, name: 'read_file' }), undefined);
+  assert.equal(fileChangePath({ ...detail, state: 'running' }), undefined);
+  assert.equal(fileChangePath({ ...detail, state: 'failed', isError: true }), fileChangePath(detail));
 });

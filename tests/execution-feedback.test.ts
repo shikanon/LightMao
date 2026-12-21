@@ -371,3 +371,26 @@ test('known invalid content is not rewritten unchanged and explicit no-retry sti
   });
   assert.equal((await uncertain.finishAct(true, async () => sha(invalid.content)))?.action, 'end');
 });
+
+test('patch feedback verifies each requested output and keeps failed or unconfirmed files unresolved', async t => {
+  const {act} = await setup(t);
+  const request = '更新 a.json 和 b.txt。';
+  const operation = {patch:'*** Begin Patch\n*** Add File: a.json\n+{}\n*** Add File: b.txt\n+ok\n*** End Patch'};
+  const patched = committed('apply_patch',operation,{},'commit_text_changes');
+  patched.result.details.sourceMutation.effects = [
+    workerFileMutationEffect('commit_text_changes',operation,['a.json','b.txt'],{ok:true}),
+  ];
+  const patchFiles = [{path:'a.json',before:null,after:'{}\n'},{path:'b.txt',before:null,after:'ok\n'}];
+  const read = async (path: string) => sha(path === 'a.json' ? '{}\n' : 'ok\n');
+  const success = act(request);
+  await success.observe({...patched,patchFiles},read);
+  assert.equal(await success.finishAct(true,read),undefined);
+  assert.equal((await success.finishAct(true,async p => p==='b.txt'?sha('concurrent'):read(p)))?.action,'end');
+  const invalid = act(request);
+  assert.equal((await invalid.observe({...patched,patchFiles:[{...patchFiles[0],after:'{\n'},patchFiles[1]]},read))?.cause,'invalid_json');
+  assert.equal((await invalid.finishAct(true,read))?.action,'continue');
+  const uncertain = act(request);
+  await uncertain.observe(patched,read);
+  assert.equal((await uncertain.finishAct(true,read))?.action,'end');
+  assert.match((await uncertain.before('apply_patch',operation,read))!,/不能直接重放/);
+});

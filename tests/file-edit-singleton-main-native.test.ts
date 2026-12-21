@@ -117,7 +117,8 @@ for (const boundary of ['normal', 'stale-sha', 'missing-sha', 'mixed-form'] as c
     const session = (await local.app.inject({ method: 'POST', url: '/local/sessions', headers,
       payload: { projectId: project.id } })).json();
     const started = await local.app.inject({ method: 'POST', url: '/local/sessions/' + session.id + '/runs', headers,
-      payload: { prompt: '读取并精确修改 docs/game-contract.json 的高度，再回读报告实际编辑结果。',
+      payload: { prompt: '只核验一次编辑及其回执，参数校验拒绝属于预期失败，不要重试。' +
+          '读取并精确修改 docs/game-contract.json 的高度，再回读报告实际编辑结果。',
         mode: 'ark', workMode: 'act' } });
     assert.equal(started.statusCode, 200, started.body);
     const run = started.json<Run>(), deadline = Date.now() + 40000;

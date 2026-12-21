@@ -7,14 +7,16 @@ import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
-import type { Run } from '../packages/shared/types.ts';
+import type { Run, ToolDetail } from '../packages/shared/types.ts';
 
-test('project preview and next-turn writer recovery through the local agent and gateway', {
+test('project preview, stable file capabilities and write restrictions through the local agent and gateway', {
   skip: !['win32', 'darwin'].includes(process.platform), timeout: 60000,
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'lm-project-recovery-'));
   const requests: { names: string[]; messages: string }[] = [];
   const page = '<!doctype html><body style="background:linear-gradient(120deg,#114477,#abcdef);height:100vh">authorized retry</body>';
+  type Call = { id?: string; name: string; args: Record<string, unknown> };
+  const calls: Call[][] = [];
   const upstream = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -23,17 +25,16 @@ test('project preview and next-turn writer recovery through the local agent and 
       names: body.tools.map((tool: { function: { name: string } }) => tool.function.name),
       messages: JSON.stringify(body.messages),
     });
-    const call = n === 1 ? { name: 'load_capabilities', args: { groups: ['code'] } }
-      : n <= 3 ? { name: 'write_file', args: {
-        path: 'index.html', content: n === 2 ? 'must never run' : page, createOnly: true,
-      } } : undefined;
-    const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'recovery-' + n,
-      type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }
+    const batch = calls.shift();
+    const delta = batch ? { role: 'assistant', tool_calls: batch.map((call, index) => ({
+      index, id: call.id ?? ('recovery-' + n + '-' + index), type: 'function',
+      function: { name: call.name, arguments: JSON.stringify(call.args) },
+    })) }
       : { role: 'assistant', content: '已完成。' };
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const final of [false, true]) res.write('data: ' + JSON.stringify({
       id: 'local-test', object: 'chat.completion.chunk', created: 1, model: 'local-fixture',
-      choices: [{ index: 0, delta: final ? {} : delta, finish_reason: final ? call ? 'tool_calls' : 'stop' : null }],
+      choices: [{ index: 0, delta: final ? {} : delta, finish_reason: final ? batch ? 'tool_calls' : 'stop' : null }],
       ...(final ? { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } } : {}),
     }) + '\n\n');
     res.end('data: [DONE]\n\n');
@@ -69,19 +70,114 @@ test('project preview and next-turn writer recovery through the local agent and 
     assert.equal(preview.statusCode, 200);
     assert.equal(preview.headers['content-type'], 'image/svg+xml');
     assert.equal(preview.body, svg);
-    const run = await post('/local/sessions/' + session.id + '/runs', {
-      prompt: '请在当前目录放一个 index.html 入口页。', mode: 'ark', workMode: 'act', skillIds: [],
-    });
-    const current = () => local.store.get<Run>('run', run.id, login.user.id)!;
-    const deadline = Date.now() + 35000;
-    while (current().status === 'running' && Date.now() < deadline) await delay(25);
-    assert.equal(current().status, 'completed', current().error);
-    assert.equal(requests.length, 5);
-    assert(!requests[1].names.includes('write_file'));
-    assert(requests[2].names.includes('write_file'));
-    assert(requests[2].messages.includes('已按需加载 project'));
-    assert(requests[4].messages.includes('提交前已在本地采集实际输出'));
+    const act = async (prompt: string, actions: Call[][], status: 'completed' | 'failed' = 'completed') => {
+      const start = requests.length;
+      calls.push(...actions);
+      const run = await post('/local/sessions/' + session.id + '/runs', {
+        prompt, mode: 'ark', workMode: 'act', skillIds: [],
+      });
+      const current = () => local.store.get<Run>('run', run.id, login.user.id)!;
+      const deadline = Date.now() + 15000;
+      while (current().status === 'running' && Date.now() < deadline) await delay(25);
+      assert.equal(current().status, status, current().error);
+      assert.equal(calls.length, 0);
+      return { id: run.id, turns: requests.slice(start), errors: current().toolErrorCount, error: current().error };
+    };
+    const load = (group: string) => ({ name: 'load_capabilities', args: { groups: [group] } });
+    const write = (path: string, content: string, createOnly = true) =>
+      ({ name: 'write_file', args: { path, content, createOnly } });
+
+    const created = await act('请在当前目录放一个 index.html 入口页。',
+      [[load('code')], [write('index.html', page)]]);
+    assert.equal(created.errors, 0);
+    assert(created.turns.every(r => ['search_project', 'write_file', 'edit_file', 'apply_patch'].every(n => r.names.includes(n))));
+    assert(created.turns.at(-1)!.messages.includes('提交前已在本地采集实际输出'));
     assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+
+    const denied = await act('只读，不要写文件。',
+      [[load('project')], [load('memory')],
+      [write('blocked.txt', 'blocked'), write('index.html', 'must not replace', false),
+        { name: 'apply_patch', args: { patch: '*** Begin Patch\n*** Delete File: index.html\n*** End Patch' } }]]);
+    assert.equal(denied.errors, 3);
+    assert(denied.turns.every(r => !['write_file', 'edit_file', 'apply_patch', 'delete_file'].some(n => r.names.includes(n))));
+    assert(denied.turns.every(r => r.names.includes('search_project')));
+    assert.match(denied.turns.at(-1)!.messages, /用户要求只读/);
+    assert.doesNotMatch(denied.turns.at(-1)!.messages, /Tool (?:write_file|apply_patch) not found/);
+    assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+    await assert.rejects(readFile(join(project.root, 'blocked.txt')), { code: 'ENOENT' });
+
+    await act('检查目录，不需要其他操作。', [
+      [{ id: 'repeat-id', name: 'list_files', args: {} }],
+      [{ id: 'repeat-id', ...write('duplicate.txt', 'must not run') }],
+    ]);
+    await assert.rejects(readFile(join(project.root, 'duplicate.txt')), { code: 'ENOENT' });
+
+    const protectedOriginal = await act('不要修改原文件，另建副本 copy.txt。',
+      [[write('index.html', 'must not replace', false)], [write('copy.txt', 'copy')]]);
+    assert.equal(protectedOriginal.errors, 1);
+    assert(protectedOriginal.turns.every(r => r.names.includes('write_file') && !r.names.includes('edit_file')));
+    assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+    assert.equal(await readFile(join(project.root, 'copy.txt'), 'utf8'), 'copy');
+
+    const journal = (id: string, name: string) => {
+      const detail = local.store.list<ToolDetail>('tool-detail', login.user.id).find(d => d.runId === id && d.name === name)!;
+      assert(detail, name);
+      assert(!detail.isError, detail.summary);
+      const base = '/local/runs/' + id + '/file-changes/' + detail.toolCallId;
+      const query = '?detailId=' + detail.id;
+      return {
+        view: () => local.app.inject({ method: 'GET', url: base + query, headers }),
+        undo: () => local.app.inject({ method: 'POST', url: base + '/undo' + query, headers, payload: {} }),
+        base, detail,
+      };
+    };
+    const original = journal(created.id, 'write_file');
+    assert.deepEqual((await original.view()).json().files, [{ path: 'index.html', before: null, after: page }]);
+    const one = await act('请修改 copy.txt 中的 copy 为 revised。',
+      [[{name:'edit_file',args:{path:'copy.txt',oldText:'copy',newText:'revised'}}]]);
+    const single = journal(one.id, 'edit_file');
+    assert.deepEqual((await single.view()).json().files, [{path:'copy.txt',before:'copy',after:'revised'}]);
+    const patch = ['*** Begin Patch', '*** Update File: copy.txt', '@@', '-revised', '+changed',
+      '*** Add File: notes/a.txt','+added','*** End Patch'].join('\n');
+    const batch = await act('同时修改 copy.txt 并创建 notes/a.txt。',
+      [[{name:'apply_patch',args:{patch}}]]);
+    assert.equal(batch.errors, 0);
+    const multi = journal(batch.id, 'apply_patch');
+    assert.equal(multi.detail.sourceMutation?.effects[0].operation, 'commit_text_changes');
+    assert.deepEqual((await multi.view()).json().files, [
+      {path:'copy.txt',before:'revised',after:'changed'},
+      {path:'notes/a.txt',before:null,after:'added\n'},
+    ]);
+    assert.equal((await local.app.inject({url:multi.base+'?detailId='+single.detail.id,headers})).statusCode,404);
+    assert.equal((await local.app.inject({url:multi.base})).statusCode,401);
+    assert.equal((await single.undo()).statusCode,409);
+    await writeFile(join(project.root, 'notes/a.txt'),'external change');
+    assert.equal((await multi.view()).json().canUndo, false);
+    assert.equal((await multi.undo()).statusCode,409);
+    assert.equal(await readFile(join(project.root,'copy.txt'),'utf8'),'changed');
+    assert.equal(await readFile(join(project.root,'notes/a.txt'),'utf8'),'external change');
+    await writeFile(join(project.root,'notes/a.txt'),'added\n');
+    const undone = await multi.undo();
+    assert.equal(undone.statusCode,200,undone.body);
+    assert.equal(undone.json().status,'undone');
+    assert.equal((await multi.undo()).statusCode,409);
+    assert.equal((await multi.view()).json().canUndo,false);
+    await assert.rejects(readFile(join(project.root,'notes/a.txt')), {code:'ENOENT'});
+    assert.equal(await readFile(join(project.root,'copy.txt'),'utf8'),'revised');
+    assert.equal((await single.undo()).statusCode,200);
+    assert.equal(await readFile(join(project.root,'copy.txt'),'utf8'),'copy');
+
+    assert.equal((await api.app.inject({ method: 'PATCH', url: '/api/plugins/writer', headers,
+      payload: { installed: true, enabled: false } })).statusCode, 200);
+    assert.equal((await original.undo()).statusCode,403);
+    assert.equal(await readFile(join(project.root,'index.html'),'utf8'),page);
+    const disabled = await act('创建 blocked.txt', [[write('blocked.txt', 'blocked')]], 'failed');
+    assert.match(disabled.error || '', /权限/);
+    assert.equal(disabled.turns.length, 2);
+    assert.equal(disabled.errors, 1);
+    assert(disabled.turns.every(r => !r.names.includes('write_file')));
+    assert.match(disabled.turns.at(-1)!.messages, /文件创作.*未启用/);
+    await assert.rejects(readFile(join(project.root, 'blocked.txt')), { code: 'ENOENT' });
   } finally {
     await local.app.close();
     await api.app.close();

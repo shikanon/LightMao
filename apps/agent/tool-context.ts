@@ -370,7 +370,7 @@ export function summarizeToolOutput(
   isError: boolean,
   limit = TOOL_CONTEXT_LIMITS.result - 220,
 ) {
-  if (isError && ['write_file', 'edit_file', 'delete_file'].includes(name)) {
+  if (isError && ['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name)) {
     const header = `Validation failed for tool "${name}":`;
     const start = source.startsWith(header) ? header.length : -1;
     const end = source.indexOf('\nReceived arguments:', Math.max(0, start));
@@ -548,6 +548,7 @@ export function summarizeToolOutput(
       'write_file',
       'edit_file',
       'delete_file',
+      'apply_patch',
       'import_generated_asset',
       'import_reference_frame',
       'prepare_game_asset',
@@ -3479,6 +3480,13 @@ export class ToolContextArchive {
             group.exactCost += cost;
             if (detail.name === 'read_file' || page === false) group.unverifiedFilePage = true;
           } else group.otherCost += cost;
+          if (detail.name === 'apply_patch' && detail.sourceMutation) {
+            for (const effect of detail.sourceMutation.effects) {
+              if (effect.protocol !== 'project-file-effects-v1') continue;
+              for (const path of effect.paths)
+                versions.push({path, sha256: null, at: Date.parse(detail.at)});
+            }
+          }
           if (
             ['write_file', 'edit_file', 'delete_file'].includes(detail.name) &&
             ['completed', 'unknown'].includes(detail.state)

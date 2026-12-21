@@ -1,4 +1,18 @@
-import type { ToolDetailPage } from '../../../../packages/shared/types';
+import type { ToolDetail, ToolDetailPage } from '../../../../packages/shared/types';
+
+export const changedFileTools = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch']);
+
+// Tool call ids originate at the provider. Reject unusable path segments and
+// keep the ordinary archive available when a legacy id cannot be encoded.
+export function fileChangePath(detail: ToolDetail) {
+  if (!changedFileTools.has(detail.name) || detail.state === 'running' ||
+      !detail.toolCallId || /^\.{1,2}$/.test(detail.toolCallId)) return;
+  try {
+    return `/local/runs/${encodeURIComponent(detail.runId)}/file-changes/${encodeURIComponent(detail.toolCallId)}`;
+  } catch {
+    return;
+  }
+}
 
 export type TraceFile = {
   path: string;
@@ -13,7 +27,7 @@ export async function traceFile(
   next: (offset: number) => Promise<ToolDetailPage>,
 ): Promise<TraceFile | undefined> {
   const { detail, totalChars } = first;
-  if (!['read_file', 'write_file', 'edit_file'].includes(detail.name) ||
+  if (!['read_file', 'write_file', 'edit_file', 'apply_patch'].includes(detail.name) ||
       totalChars > 192 * 1024 || first.offset !== 0) return;
   let raw = first.text, offset = first.nextOffset;
   while (offset !== null) {
@@ -26,6 +40,9 @@ export async function traceFile(
   }
   if (raw.length !== totalChars) return;
   const { arguments: args, result } = JSON.parse(raw);
+  const applied = detail.state === 'completed' && !detail.isError;
+  if (detail.name === 'apply_patch' && typeof args?.patch === 'string')
+    return { path: 'apply_patch', blocks: [{ label: applied ? '补丁内容' : '拟应用补丁', text: args.patch }] };
   if (typeof args?.path !== 'string') return;
   const path = args.path;
   if (detail.name === 'read_file') {
@@ -46,7 +63,6 @@ export async function traceFile(
       '依赖检查未通过，本次未写入文件。'
     : undefined;
   if (detail.name === 'write_file' && typeof args.content === 'string') {
-    const applied = detail.state === 'completed' && !detail.isError;
     return { path, notice, blocks: [{ label: applied ? '写入内容' : '拟写入内容', text: args.content }] };
   }
   if (detail.name !== 'edit_file') return;
@@ -57,7 +73,7 @@ export async function traceFile(
     const prefix = edits.length === 1 ? '' : (i + 1) + ' · ';
     return [
       { label: prefix + '原片段', text: edit.oldText },
-      { label: prefix + '替换内容', text: edit.newText },
+      { label: prefix + (applied ? '替换内容' : '拟替换内容'), text: edit.newText },
     ];
   }) };
 }

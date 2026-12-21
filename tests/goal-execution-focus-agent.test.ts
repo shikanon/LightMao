@@ -1319,7 +1319,9 @@ onkeydown=e=>{if(e.isTrusted&&e.key==='Enter'){phase='won';publish()}};publish()
           const savedSession = local.store.get<Session>('session', session.id, owner)!;
           local.store.put('session', owner, { ...savedSession, transcript: [
             { role: 'system', content: '', sections: {
-                preflightFixedHostPolicy: 'PREFLIGHT_FIXED_HOST_POLICY\n' + 'x'.repeat(190000),
+                // expertTeamHistory drops undeclared system fields. Use a retained
+                // section so both requests carry the same fixed budget pressure.
+                sampleConversation: 'PREFLIGHT_FIXED_HOST_POLICY\n' + 'x'.repeat(190000),
               },
               timestamp: Date.now() - 1 },
             ...savedSession.transcript,
@@ -1376,6 +1378,7 @@ onkeydown=e=>{if(e.isTrusted&&e.key==='Enter'){phase='won';publish()}};publish()
           assert.equal(payload.executesTool, false);
           assert.equal(pressureWires.length, 1);
           assert.equal(pressureWires[0].tool_choice, 'required');
+          assert(JSON.stringify(pressureWires[0]).includes('PREFLIGHT_FIXED_HOST_POLICY'));
           // The subsequent broad request must still fail under the original
           // budget, without another wire, claim, edit or false game acceptance.
           assert.equal(resumed.status, 'failed');

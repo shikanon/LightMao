@@ -152,11 +152,11 @@ async function initialize(domains: string[]) {
 // The Windows runner only accepts data operations implemented by our bundled
 // worker. It is never used for shell commands, plugin code or project scripts.
 const windowsReads = new Set([
-  'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
+  'read_text_bases', 'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
   'search_project', 'inspect_project', 'inspect_module_links', 'asset_inventory',
   'fingerprint_project',
 ]);
-const windowsWrites = new Set(['write_file', 'edit_file', 'delete_file', 'import_asset']);
+const windowsWrites = new Set(['commit_text_changes', 'write_file', 'edit_file', 'delete_file', 'import_asset']);
 
 export class IsolatedExecutor {
   private sourceActivity = new Map<string, { generation: number; inFlight: number }>();
@@ -609,7 +609,7 @@ export class IsolatedExecutor {
   }
   private async windowsFile<T>(
     root: string, writable: boolean, operation: string, args: Record<string, unknown>, signal?: AbortSignal,
-    scratch?: string,
+    scratch?: string, expectedVersion?: string | null | void,
   ) {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
@@ -647,7 +647,7 @@ export class IsolatedExecutor {
       root, writable, ...(scratch && (operation === 'snapshot_web'
         ? { timeoutMs: 20000, outputBytes: 2 * 1024 * 1024 }
         : { timeoutMs: 30000, outputBytes: 20000 })),
-    }, { root, operation, args, writable }, signal);
+    }, { root, operation, args, writable, expectedVersion }, signal);
   }
 
   private async collectJSON<T>(
@@ -701,7 +701,7 @@ export class IsolatedExecutor {
     operation: string,
     args: Record<string, unknown>,
     signal?: AbortSignal,
-    beforeWrite?: () => Promise<void>,
+    beforeWrite?: () => Promise<void | string | null>,
   ): Promise<T> {
     root = realpathSync(root);
     const work = async () => {
@@ -717,7 +717,7 @@ export class IsolatedExecutor {
       signal?.throwIfAborted();
       // Recheck mutable host authorization after reaching the serialized
       // write boundary, rather than trusting a check made before queueing.
-      if (writable && beforeWrite) await beforeWrite();
+      const expectedVersion = writable && beforeWrite ? await beforeWrite() : undefined;
       const activity = writable ? this.sourceActivity.get(root) ?? { generation: 0, inFlight: 0 } : undefined;
       if (activity) {
         activity.generation++; activity.inFlight++;
@@ -741,7 +741,7 @@ export class IsolatedExecutor {
       };
       try {
         if (windows) {
-          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal);
+          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal, undefined, expectedVersion);
         } else {
           const source = await readFile(resolve(import.meta.dirname, operation === 'fingerprint_project'
             ? '../../dist/runtime/project-fingerprint-worker.cjs'
@@ -760,7 +760,7 @@ export class IsolatedExecutor {
                   ? { timeoutMs: 60000 }
                   : {}),
             },
-            { root, operation, args: workerArgs },
+            { root, operation, args: workerArgs, expectedVersion },
             signal,
             { source, extension: 'cjs' },
           );
