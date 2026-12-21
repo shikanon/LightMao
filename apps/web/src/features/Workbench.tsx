@@ -77,9 +77,9 @@ import {
   ExecutionTrace,
   isQuotaError,
   SampleExecution,
-  toolLabels as labels,
   visibleAnswer,
 } from './ExecutionTrace';
+import { toolLabels as labels } from './trace-timeline';
 import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
@@ -1223,7 +1223,7 @@ export function Workbench({
                   onToggle={() => toggleRun(s.activeRunId!)}
                   liveEvents={runEvents}
                   liveText={streamText}
-                  waitingForPreference={!!visual.request}
+                  waitingForPreference={!!visual.request || !!decision}
                 />
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}

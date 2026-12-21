@@ -16,6 +16,7 @@ const unitTests = new Set([
   'tests/file-policy.test.ts',
   'tests/project-patch.test.ts',
   'tests/trace-diff.test.ts',
+  'tests/trace-timeline.test.ts',
   'tests/execution-feedback.test.ts',
   'tests/visual-artifacts.test.ts',
   'tests/visual-review.test.ts',

@@ -143,7 +143,24 @@ export function useConversationViewport({
       if (!followingRef.current || restoring.current) return;
       cancelAnimationFrame(schedule.current);
       schedule.current = requestAnimationFrame(() => {
-        if (followingRef.current) node.scrollTop = node.scrollHeight;
+        if (!followingRef.current) return;
+        // Expanding a long trace can otherwise scroll the selected row and
+        // the start of its output completely out of view. Let onScroll switch
+        // to reading mode just as it does for a manual scroll up.
+        const selected = document.activeElement;
+        if (
+          selected?.matches(
+            '.execution-trace button[aria-expanded="true"]:not([data-live]), .trace-notes[open] > summary',
+          ) &&
+          node.contains(selected)
+        ) {
+          const offset = selected.getBoundingClientRect().top - node.getBoundingClientRect().top;
+          if (offset >= 0) {
+            node.scrollTop += Math.max(0, offset - 12);
+            return;
+          }
+        }
+        node.scrollTop = node.scrollHeight;
       });
     };
     const resize = new ResizeObserver(update),
