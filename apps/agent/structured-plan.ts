@@ -16,7 +16,7 @@ export const planEvidenceKinds = ['file', 'engine-job', 'playtest', 'media-job',
 export const planStepInput = z.object({
   id: z.string().regex(/^[\w-]{1,60}$/u),
   text: z.string().trim().min(1).max(400),
-  status: z.enum(['pending', 'in_progress', 'completed']),
+  status: z.enum(['pending', 'in_progress', 'reported', 'completed']),
   acceptance: z.string().trim().min(1).max(600),
   editTarget: z.object({
     path: planProjectPath, symbol: symbol.optional(),
@@ -59,6 +59,8 @@ export const planStepInput = z.object({
       '要求相位匹配须声明 decision:matched')).min(1).max(8).optional(),
 }).strict().superRefine((step, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+  if (step.status === 'reported' && (step.action || step.editTarget))
+    issue('reported 仅限无结构的进度汇报。可核验步骤请保留原目标，取得证据后再提交 completed');
   if (!step.action) {
     if (step.target || step.dependsOn || step.expectedEvidence)
       issue('结构化字段须同时提供 action');
@@ -136,9 +138,14 @@ export const structuredPlanInput = z.object({
     visiting.delete(id); visited.add(id); return true;
   };
   if (plan.steps.some(s => !visit(s.id))) issue('依赖必须存在且不能成环');
-  for (const step of plan.steps)
-    if (step.status !== 'pending' && (step.dependsOn || []).some(id => byId.get(id)?.status !== 'completed'))
+  for (const step of plan.steps) {
+    if (step.status === 'pending') continue;
+    const reported = step.dependsOn?.find(id => byId.get(id)?.status === 'reported');
+    if (reported)
+      issue(`步骤 ${step.id} 的前置步骤 ${reported} 仅为汇报，无法解除依赖。请保留 pending，先核验前置步骤`);
+    else if (step.dependsOn?.some(id => byId.get(id)?.status !== 'completed'))
       issue(`步骤 ${step.id} 的前置阶段尚未完成`);
+  }
 });
 
 /** Structural definitions ignore explanatory prose, so rephrasing preserves scheduling. */
@@ -199,6 +206,7 @@ export function planDependenciesReady(step: PlanStep, steps: readonly PlanStep[]
  * assessment receipts without actual scope must be re-read by the host.
  * Omitting binding is historical inspection only, never a runtime decision. */
 export function validPlanCompletion(step: PlanStep, binding?: PlanCompletionBinding): boolean {
+  if (step.status === 'reported') return false;
   if (!step.action) return !binding;
   return step.completion?.definitionHash === planStepDefinitionHash(step) &&
     !completionBindingProblems(step, binding).length &&
@@ -210,7 +218,7 @@ export function validPlanCompletion(step: PlanStep, binding?: PlanCompletionBind
 /** Shape validation uses statuses; runtime scheduling additionally requires host receipts. */
 export function readyPlanSteps(plan: AgentPlan | undefined, sourceVersion?: string, binding?: PlanCompletionBinding) {
   const current = binding || (sourceVersion ? { sourceVersion } : undefined);
-  return plan?.steps.filter(step => step.status !== 'completed' &&
+  return plan?.steps.filter(step => step.status !== 'completed' && step.status !== 'reported' &&
     planDependenciesReady(step, plan.steps, current) &&
     (!step.target?.sourceVersion || step.target.sourceVersion === sourceVersion)) || [];
 }

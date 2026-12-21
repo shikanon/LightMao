@@ -308,23 +308,23 @@ export class ProjectMemoryIntake {
         type: 'object',
         properties: {
           ...(manageTrial ? { trial: trialParameters } : {}),
-          title: { type: 'string', maxLength: 120 },
+          title: { type: 'string', minLength: 1, maxLength: 120, pattern: '\\S' },
           category: {
             type: 'string',
             enum: ['decisions', 'architecture', 'pitfalls', 'workflows', 'preferences', 'general'],
           },
-          claim: { type: 'string', maxLength: 2400 },
-          tags: { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 60 } },
+          claim: { type: 'string', minLength: 1, maxLength: 2400, pattern: '\\S' },
+          tags: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 60, pattern: '\\S' } },
           aliases: { type: 'array', description: '优先给出 3～5 个用户可能用来提问的症状词、同义说法或中英文术语。明确相关才添加。', maxItems: 5,
-            items: { type: 'string', maxLength: 60 } },
-          codePaths: { type: 'array', maxItems: 8, minItems: 1, items: { type: 'string', maxLength: 240 },
+            items: { type: 'string', minLength: 1, maxLength: 60, pattern: '\\S' } },
+          codePaths: { type: 'array', maxItems: 8, minItems: 1, items: { type: 'string', minLength: 1, maxLength: 240 },
             description: '影响结论的项目相对路径，仅限本会话已用 read_file 核对的文件。变更后自动复查。' },
-          replacesNoteId: { type: 'string', description: '建议审阅人核对并替换的旧项目规则 ID', maxLength: 128 },
+          replacesNoteId: { type: 'string', description: '建议审阅人核对并替换的旧项目规则 ID', minLength: 1, maxLength: 128 },
           source: {
             type: 'object',
             properties: {
               kind: { type: 'string', enum: ['message', 'tool'] },
-              ref: { type: 'string', maxLength: 256 },
+              ref: { type: 'string', minLength: 1, maxLength: 256 },
               quote: { type: 'string', minLength: 8, maxLength: 1200 },
               range: {
                 type: 'object',
@@ -341,7 +341,11 @@ export class ProjectMemoryIntake {
             additionalProperties: false,
           },
         },
-        ...(manageTrial ? {} : { required: ['title', 'category', 'claim', 'source'] }),
+        ...(manageTrial ? {
+          if: { required: ['trial'] },
+          then: { maxProperties: 1 },
+          else: { required: ['title', 'category', 'claim', 'source'] },
+        } : { required: ['title', 'category', 'claim', 'source'] }),
         additionalProperties: false,
       },
       execute: async (_, raw, signal) => {

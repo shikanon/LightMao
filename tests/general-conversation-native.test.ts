@@ -161,6 +161,21 @@ test(
       }
       const question = '请先让我选择周报的读者，再按我的选择回答。';
 
+      await t.test('plain progress stays visible in the next model request without evidence retries', async () => {
+        const r = await start('请分析问题，先梳理原因再给出建议。', {
+          name: 'update_plan',
+          args: { objective: '分析问题', steps: [
+            { id: 's1', text: '梳理原因', acceptance: '查清起因', status: 'completed' },
+            { id: 's2', text: '给出建议', acceptance: '对比两种方案', status: 'in_progress' },
+          ] },
+        });
+        await r.waitFor('run.finished');
+        assert.equal(r.state().status, 'completed', r.state().error);
+        assert.equal(r.state().toolErrorCount, 0, result(1));
+        assert.equal(turns.length, 2);
+        assert.match(turns[1].messages.find(m => m.role === 'system')!.content, /"s1","reported","text"/);
+        assert.doesNotMatch(result(1), /完成前须提供/);
+      });
       await t.test(
         'only a live, valid reply resumes the model, without granting permissions',
         async () => {

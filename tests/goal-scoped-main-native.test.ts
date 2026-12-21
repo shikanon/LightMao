@@ -73,6 +73,11 @@ test('ordinary authenticated running Main appends complete scoped constraints an
           assert(marker, 'actual model request must contain a normative contract');
           const policy = JSON.parse(marker[1]);
           assert.equal(policy.goalId, goalId);
+          if (count === 3 || count === 6) {
+            const declaration = body.tools.find((tool: any) => tool.function.name === 'update_plan')?.function;
+            assert(declaration?.parameters.required.includes('contractHash'));
+            assert.equal(declaration.parameters.properties.contractHash.const, policy.contractHash);
+          }
           if (count === 1) calls.push(['read_file', { path: 'gameplay/rules.js', limit: 1000 }]);
           else if (count === 2) {
             assert(body.tools.some((tool: any) => tool.function.name === 'write_file'),

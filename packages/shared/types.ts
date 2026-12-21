@@ -38,7 +38,8 @@ export interface PlanExpectedEvidence {
 export interface PlanStep {
   id: string;
   text: string;
-  status: 'pending' | 'in_progress' | 'completed';
+  /** reported is unverified, and cannot satisfy a dependency. */
+  status: 'pending' | 'in_progress' | 'reported' | 'completed';
   acceptance: string;
   editTarget?: { path: string; symbol?: string; contextPaths?: string[] };
   action?: PlanAction;
