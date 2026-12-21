@@ -7,6 +7,10 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createApi, type ApiOptions } from '../apps/api/server.ts';
 import { BillingService, billingCatalog } from '../apps/api/billing.ts';
+import { bookInput, initialPrices } from '../apps/api/pricing.ts';
+import { quote, type PriceVersion, type PriceSummary } from '../packages/shared/pricing.ts';
+import { selectableAgentModelIds } from '../packages/shared/agent-model-routing.ts';
+import { arkImageModels, DEEPSEEK_FLASH_261214 } from '../packages/shared/model-budget.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { wechatNotifyPath } from '../apps/api/wechat-pay.ts';
 import { catalog } from '../packages/shared/catalog.ts';
@@ -247,13 +251,19 @@ test('admin refunds preserve the selected credit policy and apply it once after 
   const usage: Usage = {
     id: randomUUID(),
     userId: f.member.user.id,
-    model: 'fixture',
+    model: 'deepseek-v4-1-flash-261214',
     status: 'running',
     durationMs: 0,
     at: new Date().toISOString(),
   };
   f.store.put('usage', 'system', usage);
-  ledger.recordChatUsage({ ...usage, status: 'completed', totalTokens: 400 });
+  ledger.recordUsage({
+    ...usage,
+    status: 'completed',
+    promptTokens: 10_000_000,
+    completionTokens: 0,
+    totalTokens: 10_000_000,
+  });
   ledger.grantTestCredit(f.member.user.id);
   assert.equal((await f.overview()).remainingTokens, 100_600);
 
@@ -487,13 +497,19 @@ test('six plans share a rate, demo receives 1M once and other test accounts rece
     id: randomUUID(),
     at: new Date().toISOString(),
     userId: demo.user.id,
-    model: 'fixture',
+    model: 'deepseek-v4-1-flash-261214',
     status: 'running',
     durationMs: 1,
   };
   f.store.put('usage', 'system', usage);
-  accounting.recordChatUsage({ ...usage, status: 'completed', totalTokens: 127 });
-  assert.equal((await f.overview(await login())).testTokens, 999_873);
+  accounting.recordUsage({
+    ...usage,
+    status: 'completed',
+    promptTokens: 127,
+    completionTokens: 0,
+    totalTokens: 127,
+  });
+  assert.equal((await f.overview(await login())).testTokens, 999_999.99492);
   assert.equal((await f.overview(f.other)).remainingTokens, 100_000);
   assert.equal((await f.overview(demo)).firstPurchaseAvailable, true);
 });
@@ -619,8 +635,8 @@ test('first checkout is exclusive, active discounts use the lowest price, and pe
   assert.equal((await create(f.other, 'week-1000', 2500)).statusCode, 201);
 });
 
-test('chat debits observed Token usage from the plan then recharge, and stops new work at zero', async (t) => {
-  const totals = [undefined, 60, 90, 1000];
+test('chat debits the RMB price of metered usage from the plan then recharge, and stops new work at zero', async (t) => {
+  const totals = [undefined, 2_250_000, 900_000, 25_000_000];
   const wx = wechatFixture();
   let callCount = 0;
   let requestedUsage = false;
@@ -636,17 +652,23 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
         `data: ${JSON.stringify({
           choices: [],
           usage: {
-            prompt_tokens: 80,
-            completion_tokens: 10,
+            prompt_tokens: 800_000,
+            completion_tokens: 100_000,
             total_tokens: total,
-            prompt_tokens_details: { cached_tokens: 64 },
+            prompt_tokens_details: { cached_tokens: 640_000 },
           },
         })}\n\ndata: [DONE]\n\n`,
       );
     } else {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
-        JSON.stringify({ choices: [], usage: total === undefined ? {} : { total_tokens: total } }),
+        JSON.stringify({
+          choices: [],
+          usage:
+            total === undefined
+              ? {}
+              : { total_tokens: total, prompt_tokens: total, completion_tokens: 0 },
+        }),
       );
     }
   });
@@ -683,8 +705,8 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
     });
   for (const [i, [plan, credit]] of [
     [100, 1000],
-    [40, 1000],
-    [0, 950],
+    [10, 1000],
+    [0, 987.088],
     [0, 0],
   ].entries()) {
     const response = await chat(i === 2);
@@ -694,8 +716,8 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
   }
   assert(requestedUsage);
   assert.equal(
-    f.store.list<Usage>('usage').find((u) => u.totalTokens === 90)?.cachedPromptTokens,
-    64,
+    f.store.list<Usage>('usage').find((u) => u.totalTokens === 900_000)?.cachedPromptTokens,
+    640_000,
   );
   const blocked = await chat(false);
   assert.equal(blocked.statusCode, 402, blocked.body);
@@ -703,7 +725,7 @@ test('chat debits observed Token usage from the plan then recharge, and stops ne
   assert.equal(callCount, 4);
   assert.equal((await f.overview(f.other)).remainingTokens, 100);
   const receipt = (await f.call('/api/account/usage', f.member.token)).json<AccountUsage>();
-  assert.deepEqual([receipt.totalTokens, receipt.requests, receipt.measured], [1150, 4, 3]);
+  assert.deepEqual([receipt.totalTokens, receipt.requests, receipt.measured], [28_150_000, 4, 3]);
 });
 
 test('unmetered chat preserves explicit cache misses and omits absent or invalid cache counts', async (t) => {
@@ -762,4 +784,182 @@ test('unmetered chat preserves explicit cache misses and omits absent or invalid
     );
     assert.equal(Object.hasOwn(receipt, 'cachedPromptTokens'), expected !== undefined);
   }
+});
+
+test('CNY rates cover every built-in route and charge cached prompt tokens only once', () => {
+  const at = '2026-12-01T15:00:00Z';
+  const prices = initialPrices(at);
+  const book = bookInput.parse({
+    models: prices.models,
+    foodPerYuan: prices.foodPerYuan,
+    multiplier: prices.multiplier,
+  });
+  for (const model of new Set([...selectableAgentModelIds, ...arkImageModels])) {
+    const { charge } = quote(book, 1, { model, at, promptTokens: 1000, completionTokens: 120 });
+    assert.ok(charge.food && charge.food > 0, model);
+  }
+  const model = DEEPSEEK_FLASH_261214;
+  const run = {
+    at,
+    model,
+    promptTokens: 393318,
+    cachedPromptTokens: 122368,
+    completionTokens: 9457,
+  };
+  const { charge } = quote(book, 1, run);
+  assert.equal(charge.costYuan, 0.62245072);
+  assert.equal(charge.food, 12.4490144);
+  const overridden = {
+    ...book,
+    multiplier: 3,
+    models: book.models.map((row) => (row.model === model ? { ...row, multiplier: 0.5 } : row)),
+  };
+  assert.equal(quote(overridden, 1, run).charge.food, 6.2245072);
+  assert.equal(
+    quote(book, 1, { ...run, cachedPromptTokens: 400000 }).charge.issue,
+    'missing-usage',
+  );
+  assert.equal(quote(book, 1, { at, model, totalTokens: 10000 }).charge.issue, 'missing-usage');
+  assert.equal(quote(book, 1, { ...run, model: 'unlisted' }).charge.issue, 'unknown-model');
+  assert.equal(quote(book, 1, { ...run, capability: 'image' }).charge.issue, 'unit-mismatch');
+  const schedule = { ...book, quiet: { start: '23:00', end: '06:00' } };
+  assert.equal(quote(schedule, 1, run).charge.food, 6.2245072);
+  assert.equal(quote(schedule, 1, { ...run, at: '2026-12-01T21:59:59Z' }).charge.offPeak, true);
+  assert.equal(quote(schedule, 1, { ...run, at: '2026-12-01T22:00:00Z' }).charge.offPeak, false);
+});
+
+test('tier boundaries, mixed cached audio, image layers and video or audio generation use distinct units', () => {
+  const at = '2026-12-01T15:00:00Z',
+    book = initialPrices(at);
+  const cost = (promptTokens: number) =>
+    quote(book, 1, { model: 'doubao-seed-2-0-pro-260215', at, promptTokens, completionTokens: 0 })
+      .charge.costYuan;
+  assert.equal(cost(32000), 0.1024);
+  assert.equal(cost(32001), 0.1536048);
+  assert.equal(cost(128001), 1.2288096);
+  const audio = quote(book, 1, {
+    model: 'coze-2-2-turbo-261215',
+    at,
+    promptTokens: 1000,
+    completionTokens: 10,
+    cachedPromptTokens: 300,
+    audioTokens: 400,
+    cachedAudioTokens: 100,
+  });
+  // 400 ordinary, 200 cached, 300 audio, 100 cached audio and 10 output
+  assert.equal(audio.charge.costYuan, 0.015105);
+  const image = {
+    model: 'doubao-seedream-5-0-pro-260628',
+    capability: 'image' as const,
+    at,
+    imagePixels: [2610000, 2610001],
+    referenceCount: 3,
+  };
+  assert.equal(quote(book, 1, image).charge.food, 18.8);
+  assert.equal(quote(book, 1, { ...image, layered: true }).charge.food, 9.8);
+  assert.equal(
+    quote(book, 1, {
+      model: 'doubao-seedance-2-5-260628',
+      capability: 'video',
+      at,
+      completionTokens: 10000,
+    }).charge.food,
+    14,
+  );
+  assert.equal(
+    quote(book, 1, {
+      model: 'seed-audio-1.0',
+      capability: 'audio-generation',
+      at,
+      audioSeconds: 30,
+    }).charge.food,
+    10,
+  );
+});
+
+test('only admins publish validated prices, version pinning and replay preserve immutable debits', async (t) => {
+  const f = await fixture(t, { billing: { freeMonthlyTokens: 100 } });
+  const path = '/api/admin/billing/prices',
+    token = f.admin.token;
+  const ledger = new BillingService(f.store, { freeMonthlyTokens: 100 });
+  const userId = f.member.user.id,
+    model = DEEPSEEK_FLASH_261214;
+  assert.equal((await f.call(path, f.member.token)).statusCode, 403);
+  const { current } = (await f.call(path, token)).json<{ current: PriceVersion }>();
+  const models = current.models.map((row) =>
+    row.model === model ? { ...row, rates: [{ input: 3, cached: 0.04, output: 10 }] } : row,
+  );
+  const book = { foodPerYuan: 40, multiplier: 1.5, models };
+  const draft = { book, revision: 1, note: '调价' };
+  assert.equal((await f.call(path, f.member.token, draft)).statusCode, 403);
+  for (const invalid of [
+    { multiplier: 0 },
+    { foodPerYuan: 0 },
+    { foodPerYuan: 3 },
+    { models: [] },
+    { models: book.models.slice(1) },
+    { models: [...book.models, book.models[0]] },
+    { quiet: { start: '23:00', end: '23:00' } },
+  ]) {
+    assert.equal(
+      (await f.call(path, token, { ...draft, book: { ...book, ...invalid } })).statusCode,
+      400,
+    );
+  }
+  const start = () => {
+    const u: Usage = {
+      id: randomUUID(),
+      userId,
+      model,
+      capability: 'chat',
+      at: new Date().toISOString(),
+      durationMs: 0,
+      status: 'running',
+      priceRevision: ledger.begin(userId, model),
+    };
+    f.store.put('usage', 'system', u);
+    return u;
+  };
+  const first = start();
+  assert.equal(first.priceRevision, 1);
+  const pub = await f.call(path, token, draft);
+  assert.equal(pub.statusCode, 201, pub.body);
+  assert.equal((await f.call(path, token, draft)).statusCode, 409);
+  const pinned = {
+    ...first,
+    status: 'completed' as const,
+    promptTokens: 1000000,
+    completionTokens: 0,
+  };
+  ledger.recordUsage(pinned);
+  ledger.recordUsage(pinned);
+  const read = (id: string) => f.store.get<Usage>('usage', id, 'system')?.charge;
+  assert.equal(read(first.id)?.deducted, 40);
+  const second = start();
+  assert.equal(second.priceRevision, 2);
+  ledger.recordUsage({
+    ...second,
+    status: 'completed',
+    promptTokens: 1,
+    cachedPromptTokens: 1,
+    completionTokens: 0,
+  });
+  assert.equal(read(second.id)?.deducted, 0.0000024);
+  const prev = (await f.call(path + '/preview', token, book)).json<PriceSummary[]>();
+  assert.equal(prev[0].requests, 2);
+  assert.equal(prev[0].food, 180.0000024);
+  const result = await f.overview();
+  assert.equal(result.products[0].priceFen, 250);
+  assert.equal(result.remainingTokens, 59.9999976);
+  const old = (await f.call(path + '/1', token)).json<PriceVersion>();
+  assert.equal(old.foodPerYuan, 20);
+  const restore = await f.call(path, token, {
+    book: { models: old.models, multiplier: old.multiplier, foodPerYuan: old.foodPerYuan },
+    revision: 2,
+    note: '恢复初始价',
+  });
+  assert.equal(restore.statusCode, 201);
+  assert.equal(new BillingService(f.store, {}).prices.read().revision, 3);
+  assert.equal((await f.overview()).remainingTokens, result.remainingTokens);
+  assert.deepEqual((await f.call(path + '/1', token)).json(), old);
 });

@@ -466,12 +466,19 @@ export async function createApi(options: ApiOptions) {
   const agentModels = new AgentModelSelectionService(store, model);
   agentModels.register(app, actor, audit);
   const decisions = registerDecisionRoutes(app, store, actor, {
-    ...options, get arkKey() { return credential('decision'); },
+    ...options,
+    accounting: billing,
+    get arkKey() {
+      return credential('decision');
+    },
   });
   const generations = new GenerationService(store, assets, {
     ...options,
+    accounting: billing,
     generationKey: (kind) => credential(kind),
-    get voiceKey() { return credential('voice'); },
+    get voiceKey() {
+      return credential('voice');
+    },
     pollMs: options.generationPollMs,
     authorize: (owner, kind) => {
       if (!plugins(owner).some((p) => p.id === kind + '-generation' && p.installed && p.enabled))
@@ -488,7 +495,10 @@ export async function createApi(options: ApiOptions) {
   );
   const perception = new PerceptionService(store, {
     ...options,
-    get arkKey() { return credential('perception'); },
+    accounting: billing,
+    get arkKey() {
+      return credential('perception');
+    },
     authorize: (owner) => {
       if (store.get<StoredUser>('user', owner)?.status !== 'active')
         fail(403, '当前用户不可执行感知任务');
@@ -1401,7 +1411,7 @@ export async function createApi(options: ApiOptions) {
           Math.max(50, 60050 - (Date.now() - Math.min(...recent.map((u) => Date.parse(u.at))))),
         ),
       });
-    billing.assertQuota(user.id);
+    const priceRevision = billing.begin(user.id, cfg.modelId);
     const started = Date.now();
     const id = randomUUID();
     const abort = new AbortController();
@@ -1423,6 +1433,7 @@ export async function createApi(options: ApiOptions) {
       if (!reply.raw.writableEnded) abort.abort();
     });
     const usage: Usage = {
+      priceRevision,
       capability: 'chat',
       ...(/^[-\w]{1,128}$/.test(String(req.headers['x-lightmao-trace-id'] || ''))
         ? { traceId: String(req.headers['x-lightmao-trace-id']) }
@@ -1434,7 +1445,8 @@ export async function createApi(options: ApiOptions) {
       userId: user.id,
       model: cfg.modelId,
       status: 'running',
-      ...(!role && input.reasoning_effort !== undefined && { reasoningEffort: input.reasoning_effort }),
+      ...(!role &&
+        input.reasoning_effort !== undefined && { reasoningEffort: input.reasoning_effort }),
       ...(!role &&
       (selection.mode !== 'configured' || req.headers['x-lightmao-agent-role'] !== undefined)
         ? { agentModelRole: requestedRole, modelSelectionRevision: selection.revision }
@@ -1485,7 +1497,7 @@ export async function createApi(options: ApiOptions) {
       modelActive.set(user.id, Math.max(0, (modelActive.get(user.id) || 1) - 1));
       usage.durationMs = Date.now() - started;
       try {
-        billing.recordChatUsage(usage);
+        billing.recordUsage(usage);
       } finally {
         modelSettlements.delete(settledModel);
         settleModel();

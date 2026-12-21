@@ -605,6 +605,7 @@ export function validatePerceptionOutput(
   };
 }
 interface Options {
+  accounting?: import('./billing.ts').BillingService;
   arkKey?: string;
   arkBase?: string;
   modelId?: string;
@@ -1178,6 +1179,7 @@ export class PerceptionService {
     this.options.authorize(owner);
     const route = this.route(input.purpose);
     if (!route.enabled || !this.options.arkKey) fail(503, '视觉或音频模型尚未配置或已停用');
+    this.options.accounting?.begin(owner, route.modelId);
     const manifest = this.inputManifest(input);
     if (input.videoMotionReview) {
       try { assertVideoMotionManifest(input.videoMotionReview, input, manifest); }
@@ -1343,6 +1345,7 @@ export class PerceptionService {
       id: randomUUID(),
       userId: owner,
       model: job.model,
+      priceRevision: this.options.accounting?.prices.read().revision,
       capability: input.purpose === 'audio' ? 'audio' : 'vision',
       status: 'running',
       durationMs: 0,
@@ -1422,6 +1425,7 @@ export class PerceptionService {
     };
     try {
       this.options.authorize(owner);
+      this.options.accounting?.assertQuota(owner);
       if (!this.route(input.purpose).enabled) fail(403, '感知模型已停用');
       const evidenceLabels = attachmentEvidenceLabels(job);
       const system = perceptionSystemPrompt(
@@ -1610,6 +1614,10 @@ export class PerceptionService {
           usage[dst] = u[src];
           providerUsage[src] = u[src];
         }
+      const cached = u.prompt_tokens_details?.cached_tokens;
+      if (Number.isSafeInteger(cached) && cached >= 0) usage.cachedPromptTokens = cached;
+      const audioHit = u.prompt_tokens_details?.cached_tokens_details?.audio_tokens;
+      if (Number.isSafeInteger(audioHit) && audioHit >= 0) usage.cachedAudioTokens = audioHit;
       const audioTokens = u.prompt_tokens_details?.audio_tokens;
       if (Number.isSafeInteger(audioTokens) && audioTokens >= 0) {
         usage.audioTokens = audioTokens;
@@ -1664,7 +1672,8 @@ export class PerceptionService {
         job.error = '感知响应档案未能原子化保存；原请求已保留且未重放。';
       }
       usage.durationMs = Date.now() - started;
-      this.store.put('usage', 'system', usage);
+      if (this.options.accounting) this.options.accounting.recordUsage(usage);
+      else this.store.put('usage', 'system', usage);
       this.save(owner, job);
     }
   }

@@ -129,6 +129,8 @@ export class AdminService {
       durationMs: value.durationMs,
       at: value.at,
       totalTokens: value.totalTokens,
+      charge: value.charge,
+      priceRevision: value.priceRevision,
       promptTokens: value.promptTokens,
       cachedPromptTokens: value.cachedPromptTokens,
       completionTokens: value.completionTokens,

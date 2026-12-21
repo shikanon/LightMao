@@ -184,7 +184,7 @@ test(
         JSON.stringify({
           model: body.model,
           answers: { operation: choice('DONE', ['DONE', 'BLOCKED']) },
-          usage: { input_tokens: 41, output_tokens: 0 },
+          usage: { input_tokens: 41, input_tokens_details: { cached_tokens: 10 }, output_tokens: 0 },
         }),
       );
     });
@@ -258,6 +258,7 @@ test(
       const usage = api.store.list<{
         status: string;
         totalTokens?: number;
+        charge: { deducted: number };
         promptTokens?: number;
         completionTokens?: number;
       }>('usage');
@@ -266,6 +267,7 @@ test(
         ['completed', 'completed', 'upstream_403'],
       );
       assert.equal(usage[0].totalTokens, 41);
+      assert.equal(usage[0].charge.deducted, 0.000528);
       assert.equal(usage[0].completionTokens, 0);
       assert.equal(usage[2].totalTokens, undefined);
       assert(!JSON.stringify(usage).includes('观察到胜利界面'));

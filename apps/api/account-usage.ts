@@ -18,6 +18,11 @@ export function prepareAccountUsage(store: Store) {
 }
 
 export function accountUsage(store: Store, owner: string, time = Date.now()): AccountUsage {
+  const debits = store.db
+    .prepare(
+      `SELECT sum(json_extract(data,'$.charge.deducted')) AS total FROM records WHERE ${ownerUsage}`,
+    )
+    .get(owner) as { total: number | null };
   const today = chinaDay(time);
   const firstDay = chinaDay(time - 363 * dayMs);
   const rows = store.db
@@ -76,6 +81,7 @@ export function accountUsage(store: Store, owner: string, time = Date.now()): Ac
   );
   return {
     today,
+    ...(debits.total !== null && { deductedFood: debits.total }),
     days,
     tokensBeforeWindow,
     totalTokens,

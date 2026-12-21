@@ -1100,6 +1100,12 @@ export interface Audit {
   at: string;
 }
 export interface Usage {
+  priceRevision?: number;
+  charge?: import('./pricing.ts').Charge;
+  cachedAudioTokens?: number;
+  imagePixels?: number[];
+  referenceCount?: number;
+  layered?: boolean;
   id: string;
   userId: string;
   model: string;

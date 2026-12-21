@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, ScanLine } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import {
-  catFoodUnitPriceFen,
+  defaultFoodPerYuan,
   type BillingOffer,
   type BillingOrder,
   type BillingOverview,
@@ -325,7 +325,8 @@ export function BillingSettings({ version, view }: { version: number; view: 'pla
                 <div>
                   <h3>购买猫粮</h3>
                   <p>
-                    1 猫粮 = {money(catFoodUnitPriceFen)}
+                    ¥1 = {number(data.foodPerYuan ?? defaultFoodPerYuan)} 猫粮
+                    {data.priceRevision && ` · 价格版本 v${data.priceRevision}`}
                     {firstDiscount && ` · 首充 ${discountRate(firstDiscount.payPercent)}`}
                   </p>
                 </div>

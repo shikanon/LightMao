@@ -256,6 +256,12 @@ export function UsageSettings({ version }: { version: number }) {
           </dd>
         </div>
       </dl>
+      {data?.deductedFood !== undefined && (
+        <p className="form-hint">
+          新计价启用后累计实扣 {number(data.deductedFood)} 猫粮。Token
+          是模型用量，猫粮按各模型的人民币费用换算。
+        </p>
+      )}
       {billing?.error && (
         <p className="account-hint" role="status">
           额度读取失败，请刷新

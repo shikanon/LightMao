@@ -15,6 +15,7 @@ import { useAdmin } from '../context';
 import { Credentials } from './Credentials';
 import { Publications } from './Publications';
 import { CapabilityModels } from './CapabilityModels';
+import { ModelPrices } from './ModelPrices';
 import { BillingCampaigns } from './BillingCampaigns';
 import {
   money,
@@ -61,6 +62,7 @@ const tabs = [
   '调用记录',
   '充值订单',
   '折扣活动',
+  '模型计价',
   '审计日志',
 ] as const;
 const statusName = (status: string) =>
@@ -556,6 +558,34 @@ function UsageDetails({ id, onClose }: { id: string; onClose: () => void }) {
               ['输出 tokens', data.completionTokens ?? '上游未返回'],
               ['总 tokens', data.totalTokens ?? '上游未返回'],
               ['音频 tokens', data.audioTokens ?? '上游未返回'],
+              ...(data.charge
+                ? [
+                    [
+                      '计价版本',
+                      'v' + data.charge.revision + (data.charge.offPeak ? ' · 空闲' : ' · 常规'),
+                    ],
+                    [
+                      '模型成本',
+                      data.charge.costYuan === undefined
+                        ? '无法核算'
+                        : '¥' + data.charge.costYuan.toFixed(10),
+                    ],
+                    [
+                      '换算规则',
+                      '每元 ' + data.charge.foodPerYuan + ' 猫粮 × ' + data.charge.multiplier,
+                    ],
+                    [
+                      '应扣 / 实扣猫粮',
+                      data.charge.issue
+                        ? {
+                            'missing-usage': '缺少有效计量明细',
+                            'unknown-model': '模型尚未定价',
+                            'unit-mismatch': '模型计价单位不匹配',
+                          }[data.charge.issue] + '，未扣费'
+                        : data.charge.food + ' / ' + data.charge.deducted,
+                    ],
+                  ]
+                : []),
             ].map(([label, value]) => (
               <div key={label}>
                 <dt>{label}</dt>
@@ -1136,6 +1166,7 @@ export default function Admin() {
                   <BillingOrders version={version} mutate={mutate} pending={pending} />
                 )}
                 {tab === '审计日志' && <AuditList version={version} />}
+                {tab === '模型计价' && <ModelPrices version={version} />}
                 {tab === '折扣活动' && <BillingCampaigns version={version} />}
               </section>
             </>

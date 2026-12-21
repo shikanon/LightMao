@@ -1,0 +1,114 @@
+.price-editor,
+.price-editor form,
+.rate-editor,
+.rate-editor > div {
+  min-width: 0;
+}
+.price-editor small.form-hint {
+  display: block;
+}
+.price-editor .rate-editor p {
+  margin-top: 8px;
+}
+.price-editor {
+  display: grid;
+  gap: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.price-editor fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  gap: 18px;
+}
+.price-editor section {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.price-editor :is(h2, h3, h4, p) {
+  margin: 0;
+}
+.price-editor h3 {
+  font-size: 15px;
+}
+.price-editor h4,
+.price-editor summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+.price-editor summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
+.price-editor header,
+.rate-row {
+  display: flex;
+  align-items: end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.price-editor header {
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.price-editor label {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+.price-editor label.rate-check {
+  display: flex;
+  align-items: center;
+  margin-block: 10px;
+}
+.price-editor :is(input:not([type='checkbox']), select) {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font: inherit;
+  color: var(--text);
+  background: var(--page-surface);
+  min-width: 0;
+  max-width: 100%;
+}
+.price-editor input[type='number'] {
+  width: 132px;
+}
+.price-id {
+  flex: 1 1 260px;
+}
+.rate-editor {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+.price-scroll {
+  overflow: auto;
+  max-height: 360px;
+}
+.price-scroll table {
+  font-size: 13px;
+  width: 100%;
+  border-collapse: collapse;
+}
+.price-scroll :is(th, td) {
+  text-align: right;
+  padding: 9px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.price-scroll :is(th, td):first-child {
+  text-align: left;
+}

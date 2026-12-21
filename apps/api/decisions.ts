@@ -37,6 +37,7 @@ export async function boundedJson(response: Response, limit = 2 * 1024 * 1024) {
   }
 }
 export interface DecisionOptions {
+  accounting?: import('./billing.ts').BillingService;
   arkKey?: string;
   arkBase?: string;
   decisionModelId?: string;
@@ -79,6 +80,7 @@ export function registerDecisionRoutes(
     recent.set(owner, window);
     if (recent.size > 10000)
       for (const [key, v] of recent) if (Date.now() - v.since >= 60000) recent.delete(key);
+    const priceRevision = options.accounting?.begin(owner, route.modelId);
     active.set(owner, (active.get(owner) || 0) + 1);
     const controller = new AbortController(),
       started = Date.now(),
@@ -95,6 +97,7 @@ export function registerDecisionRoutes(
       userId: owner,
       model: route.modelId,
       capability: 'decision',
+      priceRevision,
       status: 'running',
       durationMs: 0,
       at: now(),
@@ -134,6 +137,9 @@ export function registerDecisionRoutes(
           answers: z.record(z.string(), z.unknown()),
           usage: z
             .object({
+              input_tokens_details: z
+                .object({ cached_tokens: z.number().int().nonnegative().optional() })
+                .optional(),
               input_tokens: z.number().int().nonnegative().optional(),
               output_tokens: z.number().int().nonnegative().optional(),
             })
@@ -143,6 +149,7 @@ export function registerDecisionRoutes(
       if (Object.keys(input.questions).some((key) => !Object.hasOwn(result.answers, key)))
         throw Error('模型未返回全部问题');
       usage.promptTokens = result.usage?.input_tokens;
+      usage.cachedPromptTokens = result.usage?.input_tokens_details?.cached_tokens;
       usage.completionTokens = result.usage?.output_tokens;
       if (usage.promptTokens !== undefined && usage.completionTokens !== undefined)
         usage.totalTokens = usage.promptTokens + usage.completionTokens;
@@ -169,7 +176,8 @@ export function registerDecisionRoutes(
       clearTimeout(timer);
       disconnected?.removeEventListener('abort', abort);
       usage.durationMs = Date.now() - started;
-      store.put('usage', 'system', usage);
+      if (options.accounting) options.accounting.recordUsage(usage);
+      else store.put('usage', 'system', usage);
       active.set(owner, Math.max(0, (active.get(owner) || 1) - 1));
       if (!active.get(owner)) active.delete(owner);
       requests.delete(controller);

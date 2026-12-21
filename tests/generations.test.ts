@@ -504,6 +504,7 @@ test(
       assert.equal(job.asset.sha256, wavHash);
       assert.equal(job.audioOutput.originalDurationSeconds, 0.2);
       assert.equal(job.audioOutput.durationSeconds, 0.1);
+      assert.equal(api.store.get<any>('usage', job.jobId).charge.food, 1 / 15);
       assert.ok(job.audioOutput.rms > 0);
       assert.equal(job.audioOutput.providerLogId, 'voice-fixture-log');
       assert.equal(job.sourceReferenceSha256, wavHash);
@@ -832,11 +833,11 @@ test(
       );
       assert.deepEqual(
         api.store
-          .list<{ status: string; totalTokens: number }>('usage')
-          .map((v) => [v.status, v.totalTokens]),
+          .list<{ status: string; totalTokens: number; charge: { food: number } }>('usage')
+          .map((v) => [v.status, v.totalTokens, v.charge.food]),
         [
-          ['completed', 12],
-          ['completed', 27],
+          ['completed', 12, 6],
+          ['completed', 27, 0.0378],
         ],
       );
     } finally {

@@ -40,7 +40,12 @@ const nav: { id: Page; label: string; icon: LucideIcon }[] = [
 function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () => void }) {
   const { catFood } = useWorkspace();
   const remaining = catFood?.remaining;
-  const amount = remaining === null ? '不限量' : remaining?.toLocaleString('zh-CN') ?? '—';
+  const amount =
+    remaining === null
+      ? '不限量'
+      : ((remaining !== undefined && remaining > 0 && remaining < 0.001
+          ? '<0.001'
+          : remaining?.toLocaleString('zh-CN')) ?? '—');
   const label = remaining === undefined ? '猫粮余额暂不可用' : `剩余猫粮 ${amount}`;
   const percent = typeof remaining === 'number' && catFood?.total
     ? Math.min(100, remaining / catFood.total * 100) : undefined;
