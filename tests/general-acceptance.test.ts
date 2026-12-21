@@ -1,0 +1,223 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { Store } from '../packages/shared/store.ts';
+import { generalRequestWorkMode } from '../packages/shared/general-request-mode.ts';
+import { consultationAllowed, createConsultation } from '../apps/agent/general-consultation.ts';
+import { GeneralAcceptance, acceptanceGuidance } from '../apps/agent/general-acceptance.ts';
+import { UserDecisions } from '../apps/agent/user-decision.ts';
+import {
+  visualWork,
+  visualPreviewForbidden,
+  wantsVisualVerification,
+} from '../apps/agent/visual-quality.ts';
+
+async function setup(t: TestContext) {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-general-'));
+  const store = new Store(join(dir, 'local.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  return {
+    owner: 'owner',
+    project: 'project',
+    session: 'session',
+    revision: 1,
+    run: 'run',
+    store,
+    signal: new AbortController().signal,
+  };
+}
+
+test('only clear persistent requests with a writable deliverable default to Goal', () => {
+  const decide = (prompt: string) => generalRequestWorkMode({ access: 'write', prompt });
+  for (const prompt of [
+    '修复网页直到验收通过',
+    '完善并实现这个功能，测试后修复再复测',
+    'Fix the app until all tests pass',
+  ])
+    assert.equal(decide(prompt), 'goal', prompt);
+  for (const prompt of [
+    '帮我做一个网站',
+    '给我方案即可，修复项目直到完成',
+    '在浏览器创建网页直到完成',
+    '怎么修复这个项目直到完成？',
+    'Fix the app until done, do not run tests',
+  ])
+    assert.equal(decide(prompt), 'act', prompt);
+  const prompt = '修复项目直到完成';
+  assert.equal(generalRequestWorkMode({ access: 'read', prompt }), 'act');
+  assert.equal(generalRequestWorkMode({ access: 'write', prompt, workMode: 'act' }), 'act');
+  assert.equal(generalRequestWorkMode({ access: 'write', prompt, workMode: 'plan' }), 'plan');
+});
+
+test('visual requests distinguish local captures, reference obligations and prohibitions', () => {
+  for (const prompt of ['把首页按钮改得更好看', '美化官网', '做一份演示文稿', '把页面配色调亮'])
+    assert.ok(visualWork(prompt), prompt);
+  for (const prompt of [
+    '参考截图复刻官网',
+    '按附件还原网页',
+    '创建精致感更强的页面',
+    '制作幻灯片，逐页检查',
+  ])
+    assert.ok(wantsVisualVerification(prompt), prompt);
+  for (const prompt of ['创建精致感更强的页面，仅本地', '创建网页，不要视觉评审', '只分析网页截图'])
+    assert.equal(wantsVisualVerification(prompt), false, prompt);
+  assert.equal(visualPreviewForbidden('制作网页，不要上传截图做评审'), false);
+  assert.equal(visualPreviewForbidden('制作网页，不要截图'), true);
+  assert.match(acceptanceGuidance('制作演示文稿，根据 CSV 汇总并输出研究报告'), /分页.*复算.*出处/);
+});
+
+test('one-shot choices require a live matching owner and cannot grant privileges', async () => {
+  const requests = new UserDecisions(),
+    stop = new AbortController(),
+    events: string[] = [];
+  let id: unknown;
+  const tool = requests.tool('me', 'run', stop.signal, (event, data) => {
+    events.push(event);
+    id = data.id;
+  });
+  const args = { question: '先保留哪一版？', options: ['浅色', '深色'] };
+  await assert.rejects(tool.execute('0', { ...args, question: '请提供登录验证码' }));
+  const pending = tool.execute('1', args);
+  await assert.rejects(tool.execute('2', args));
+  assert.throws(() => requests.answer('other', 'run', { id, index: 1 }));
+  assert.throws(() => requests.answer('me', 'run', { id, index: 2 }));
+  requests.answer('me', 'run', { id, index: 1 });
+  assert.deepEqual((await pending).details, {
+    index: 1,
+    selection: '深色',
+    grantsPermissions: false,
+    grantsAcceptance: false,
+  });
+  assert.throws(() => requests.answer('me', 'run', { id, index: 1 }));
+  await assert.rejects(tool.execute('3', args));
+  assert.deepEqual(events, ['decision.requested', 'decision.answered']);
+  const next = tool.execute('4', { ...args, question: '采用哪个背景？' });
+  stop.abort();
+  await assert.rejects(next);
+  assert.throws(() => requests.answer('me', 'run', { id, index: 0 }));
+});
+
+test('independent consultations are scoped, budgeted, sanitized and never acceptance', async (t) => {
+  const env = await setup(t);
+  const sent: string[] = [];
+  let contract = '1',
+    started = 0;
+  const tool = createConsultation({
+    ...env,
+    target: () => ({ objective: '分析可行性', contract }),
+    authorize: async () => {},
+    complete: async ({ system, prompt }) => {
+      started++;
+      sent.push(prompt);
+      await Promise.resolve();
+      if (started !== 2 || system.includes('排障员')) throw Error('unavailable');
+      return {
+        text: JSON.stringify({
+          finding: '缺少证据',
+          nextCheck: '核查日志',
+          uncertainty: '只有截图',
+        }),
+      };
+    },
+  });
+  const args = {
+    question: '怎么检查？',
+    evidence: 'ark-' + 'a'.repeat(20),
+    roles: ['reviewer', 'investigator'],
+  };
+  const reply = await tool.execute('1', args);
+  assert.equal(started, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.ok(!sent[0].includes(args.evidence));
+  assert.match(JSON.stringify(reply.details), /reported.*unconfirmed.*"grantsAcceptance":false/);
+  await assert.rejects(tool.execute('2', args), /重新计费/);
+  contract = '2';
+  await assert.rejects(tool.execute('3', { ...args, roles: ['planner', 'planner'] }));
+  assert.equal(started, 2);
+  for (const text of ['只在本地', '禁止委派', '不允许额外调用模型', 'no delegation'])
+    assert.equal(consultationAllowed(text), false, text);
+});
+
+test('only matching host receipts survive a continuation, not source or contract changes', async (t) => {
+  const env = await setup(t);
+  let contract = 'a',
+    version = '1',
+    bad = true,
+    calls = 0;
+  const tool = {
+    execute: async (_: string, args: { check: string }) => {
+      calls++;
+      return {
+        content: [],
+        details: {
+          verification: {
+            check: args.check,
+            sourceSha256: version,
+            status: bad ? 'failed' : 'passed',
+            diagnostics: bad ? [{ path: 'module.js', message: 'syntax' }] : [],
+          },
+        },
+      };
+    },
+  } as unknown as AgentTool;
+  const opts = {
+    ...env,
+    target: () => ({ objective: '修复项目，并运行 npm test', contract }),
+    tool,
+    currentSource: async () => version,
+    report: () => {},
+  };
+  const run = new GeneralAcceptance(opts);
+  run.write('edit_file', { path: 'module.js' });
+  assert.match((await run.check())!, /语法检查失败/);
+  bad = false;
+  run.write('edit_file', { path: 'module.js' });
+  assert.match((await run.check())!, /test 未通过/);
+  await run.tool!.execute('call', { check: 'test' });
+  assert.equal(await new GeneralAcceptance(opts).check(), undefined);
+  assert.equal(calls, 3);
+  version = '2';
+  assert.match((await run.check())!, /版本已变化/);
+  contract = 'b';
+  assert.match((await run.check())!, /test 未通过/);
+  assert.equal(calls, 4);
+});
+
+test('amending the Goal preserves touched paths but never reuses a prior pass', async (t) => {
+  const env = await setup(t);
+  let contract = 'a',
+    calls = 0;
+  const tool = {
+    execute: async () => {
+      calls++;
+      return {
+        content: [],
+        details: { verification: { check: 'static', sourceSha256: '1', status: 'passed' } },
+      };
+    },
+  } as unknown as AgentTool;
+  const opts = {
+    ...env,
+    goalId: 'one',
+    target: () => ({ objective: '修复项目', contract }),
+    tool,
+    currentSource: async () => '1',
+    report: () => {},
+  };
+  const run = new GeneralAcceptance(opts);
+  run.write('edit_file', { path: 'module.js' });
+  await run.check();
+  contract = 'b';
+  const next = new GeneralAcceptance(opts);
+  assert.deepEqual(next.modifiedPaths(), ['module.js']);
+  await next.check();
+  assert.equal(calls, 2);
+  contract = 'c';
+  assert.equal(new GeneralAcceptance({ ...opts, goalId: 'other' }).required(), false);
+});

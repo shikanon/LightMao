@@ -6,6 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { BrowserInputCommand } from '../../packages/shared/browser-input-replay.ts';
+import { decodePng } from '../../packages/shared/rgba-png.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { BrowserDriver } from './browser-driver.ts';
 import { browserGameMediaType } from './browser-media-type.ts';
@@ -16,6 +17,54 @@ import { verifyVisualFormat, visualPathAllowed } from './visual-artifacts-format
 import type { VisualCaptureInput, VisualArtifact } from './visual-artifacts.ts';
 
 const allowedActions = new Set(['CLICK', 'PRESS_KEY', 'SCROLL_UP', 'SCROLL_DOWN', 'WAIT']);
+
+const controlMessages = {
+  'control-contrast': '控件文字与实色背景同色，请调整文字或背景色。',
+  'control-clipped': '控件文字被裁剪超过三成，请检查宽高和换行。',
+  'control-hidden': '控件文字已隐藏，请核对可见性和透明度。',
+};
+type ControlIssue = {
+  id: string;
+  reason: keyof typeof controlMessages;
+  bounds?: [number, number, number, number];
+};
+
+// Ancestor styles miss positioned backdrops. Only flag matching colors when
+// the captured center of the text is also flat, with a little resampling noise.
+function controlErrors(
+  issues: ControlIssue[],
+  image: Buffer,
+  viewport: { width: number; height: number },
+) {
+  let pixels: ReturnType<typeof decodePng> | undefined;
+  const confirmed = ({ reason, bounds }: ControlIssue) => {
+    if (reason !== 'control-contrast') return true;
+    if (!bounds || !bounds.every(Number.isFinite)) return false;
+    const { width, height, data } = (pixels ??= decodePng(image));
+    const [left, top, right, bottom] = bounds;
+    const dx = (right - left) * 0.12,
+      dy = (bottom - top) * 0.2;
+    const x0 = Math.ceil(((left + dx) * width) / viewport.width);
+    const x1 = Math.floor(((right - dx) * width) / viewport.width);
+    const y0 = Math.ceil(((top + dy) * height) / viewport.height);
+    const y1 = Math.floor(((bottom - dy) * height) / viewport.height);
+    if (x0 < 0 || y0 < 0 || x1 > width || y1 > height || x1 <= x0 || y1 <= y0) return false;
+    const first = 4 * (width * y0 + x0);
+    const stepX = Math.ceil((x1 - x0) / 128),
+      stepY = Math.ceil((y1 - y0) / 64);
+    for (let y = y0; y < y1; y += stepY)
+      for (let x = x0; x < x1; x += stepX) {
+        const offset = 4 * (width * y + x);
+        for (let c = 0; c < 3; c++)
+          if (Math.abs(data[offset + c] - data[first + c]) > 12) return false;
+      }
+    return true;
+  };
+  return issues
+    .filter(confirmed)
+    .slice(0, 4)
+    .map(({ id, reason }) => '[' + reason + '] ' + id + ' ' + controlMessages[reason]);
+}
 
 // Files used by static 3D engines in addition to common browser assets.
 const modelAssets = new Map([
@@ -143,7 +192,7 @@ function wrapper(pdf: boolean, page: number) {
     <body><script type="module">
     try {${draw}
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
-      document.title='ready';
+      document.title=${pdf ? "'ready:'+doc.numPages" : "'ready'"};
     } catch { document.title='failed'; }
     </script></body>`);
 }
@@ -262,15 +311,24 @@ export async function renderVisualArtifact(
           throw Error('浏览器隔离未确认，已拒绝采集');
         await wait(input.settleMs ?? 450, undefined, { signal });
         let observation = await driver.observe();
+        let pageCount: number | undefined;
         if (document) {
-          for (let i = 0; i < 80 && !['ready', 'failed'].includes(observation.title); i++) {
+          // Only our fixed PDF.js wrapper reports a count. Never infer one
+          // from an HTML project's title, slide text or file metadata.
+          for (let i = 0; i < 80 && observation.title === 'loading'; i++) {
             await wait(100, undefined, { signal });
             observation = await driver.observe();
           }
-          if (observation.title !== 'ready')
+          if (pdf) pageCount = Number(/^ready:(\d+)$/.exec(observation.title)?.[1]);
+          if (
+            pageCount === undefined
+              ? observation.title !== 'ready'
+              : !Number.isSafeInteger(pageCount) || pageCount < (input.page ?? 1)
+          )
             throw Error('作品未成功解码或指定页无法显示，未完成验证');
         }
         const sequence: BrowserInputCommand[] = [];
+        let beforeLast: string | undefined;
         for (const [step, id] of (input.actionIds || []).entries()) {
           signal.throwIfAborted();
           const action = observation.actions.find((a) => a.id === id);
@@ -278,14 +336,28 @@ export async function renderVisualArtifact(
             throw Error('当前画面没有对应的可重放动作，拒绝推断输入结果');
           const expected = replay?.[index]?.[step];
           if (replay && expected?.actionId !== id) throw Error('基线缺少原输入，无法安全复验');
+          // Compare real pixels immediately before the final observed input
+          // with the settled frame. Animation or focus alone can change pixels.
+          if (step + 1 === input.actionIds?.length)
+            beforeLast = (
+              await driver.request<{ sha256: string }>('visual_capture', {
+                observationId: observation.id,
+                digestOnly: true,
+              })
+            ).sha256;
           const after = await driver.act(observation.id, id, undefined, expected);
           sequence.push(after.receipt.command);
           await wait(input.settleMs ?? 450, undefined, { signal });
           observation = await driver.observe();
         }
         if (!observation.url.startsWith(base)) throw Error('作品已离开受限预览，采集失败');
-        const shot = await driver.request<{ base64: string; errors: string[] }>('visual_capture', {
+        const shot = await driver.request<{
+          base64: string;
+          errors: string[];
+          controls: ControlIssue[];
+        }>('visual_capture', {
           observationId: observation.id,
+          inspectControls: html,
         });
         const image = Buffer.from(shot.base64, 'base64');
         if (image.length > 12 * 1024 * 1024) throw Error('视觉截图超出单帧上限');
@@ -301,13 +373,27 @@ export async function renderVisualArtifact(
         const labels = actions
           .filter((a) => a.operation === 'CLICK' || a.operation === 'PRESS_KEY')
           .slice(0, 20);
+        const sha256 = createHash('sha256').update(image).digest('hex');
         frames.push({
           id: 'frame-' + (index + 1),
           width: image.readUInt32BE(16),
           height: image.readUInt32BE(20),
           viewport,
-          sha256: createHash('sha256').update(image).digest('hex'),
-          errors: shot.errors.map((e) => diagnostic(e, 240) || '浏览器报告运行错误'),
+          sha256,
+          ...(pageCount ? { pageCount } : {}),
+          ...(html && init.loadMs !== undefined
+            ? {
+                browser: {
+                  actions: sequence.length,
+                  loadMs: init.loadMs,
+                  ...(beforeLast ? { lastActionChanged: beforeLast !== sha256 } : {}),
+                },
+              }
+            : {}),
+          errors: [
+            ...controlErrors(shot.controls, image, viewport),
+            ...shot.errors.map((e) => '页面报错 ' + (diagnostic(e, 228) || '浏览器报告运行错误')),
+          ],
           availableActionIds: actions.map((a) => a.id),
           // Visible captions only help locate controls. They cannot authorize
           // a click, establish the resulting state, or grant acceptance.

@@ -80,7 +80,18 @@ export class ReviewHistory {
       throw Error('作品仍有未核实的差距或当前选择与交付版本不一致。');
     return { id, digest: visualHash([row, choice]) };
   }
-  verifyProof(scope: ReviewScope, proof: { id: string; digest: string }, sourceVersion: string) {
+  verifyProof(
+    scope: ReviewScope,
+    proof: { id: string; digest: string; pages?: { id: string; digest: string }[] },
+    sourceVersion: string,
+  ) {
+    for (const item of [proof, ...(proof.pages ?? [])]) this.verifyPage(scope, item, sourceVersion);
+  }
+  private verifyPage(
+    scope: ReviewScope,
+    proof: { id: string; digest: string },
+    sourceVersion: string,
+  ) {
     const row = this.get(scope, proof.id);
     if (
       this.proof(scope, proof.id).digest !== proof.digest ||

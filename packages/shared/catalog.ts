@@ -7,6 +7,20 @@ import { gameReferenceImageProductionGuide } from './reference-image-production-
 export const catalog: Plugin[] = [
   computerPlugin,
   {
+    id: 'project-verification', name: '项目技术检查', category: '运行与验证',
+    description: '在隔离副本检查语法。按用户明确指令运行受支持的 Node 测试与构建，不写回工程。',
+    version: '1.0.0', publisher:'LightMao', icon:'FolderCode', color:'blue',
+    capabilities:['检查项目源码语法', '在离线隔离环境核验明确要求的脚本'],
+    tools:['verify_project'], installed:true, enabled:true,
+  },
+  {
+    id: 'independent-consultation', name: '独立会审', category: '开发工具',
+    description: '让规划、排障和评审角色分别审阅任务摘要，每批至多请求两次审阅模型，会消耗额度。',
+    version: '1.0.0', publisher:'LightMao', icon:'Users', color:'violet',
+    capabilities:['并行只读咨询', '交叉检查方案与验收缺口'],
+    tools:['consult_specialists'], installed:false, enabled:false,
+  },
+  {
     id: 'frontend-engine', name: '纯前端游戏引擎',
     description: '本地Three.js 3D运行库与官方Web开发指南；共用浏览器预览、真实输入及导出。',
     category: '游戏引擎', version: '1.0.0', publisher: 'LightMao',

@@ -162,10 +162,14 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
       return run.assess(a.artifactId, a.criteria ?? [], a.reference, s);
     },
   );
+  const changes = Type.Array(
+    Type.Object({ oldText: short(8000), newText: Type.String({ maxLength: 32000 }) }, fixed),
+    { minItems: 1, maxItems: 8 },
+  );
   add(
     'create_visual_experiment',
     '创建视觉实验',
-    '从单版 reviewId 复制同一基线，声明假设和成功标志。仅在隔离副本修改一个源文件（每段原文必须唯一），或用已有同类型图片、PDF、PPTX 替代原件。返回候选 id，不更改工作区。',
+    '从单版 reviewId 复制同一基线，声明假设和成功标志。在隔离副本精确编辑一个源文件，或用同类型图片、PDF、PPTX 替换。HTML 可用 related 同时试改至多三个相关文件，多文件仅预览与盲评，胜出后按原文哈希逐个编辑并复验。返回候选 id，不更改工作区。',
     Type.Object(
       {
         reviewId: digest,
@@ -174,12 +178,12 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
           Type.Object(
             {
               path,
-              edits: Type.Array(
-                Type.Object(
-                  { oldText: short(8000), newText: Type.String({ maxLength: 32000 }) },
-                  fixed,
-                ),
-                { minItems: 1, maxItems: 8 },
+              edits: changes,
+              related: Type.Optional(
+                Type.Array(Type.Object({ path, edits: changes }, fixed), {
+                  minItems: 1,
+                  maxItems: 3,
+                }),
               ),
             },
             fixed,

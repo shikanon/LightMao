@@ -625,6 +625,8 @@ test(
         payload: {
           mode: 'ark',
           workMode: 'goal',
+          // Writable child roles are scoped to the explicitly selected team.
+          expertTeamChoice: 'game-development',
           prompt: objective,
           goalOptions: { evidencePolicy: 'artifact', mediaBudget: { image: 0, video: 0 } },
         },
@@ -799,6 +801,7 @@ for (const phase of ['main', 'review'] as const)
           payload: {
             mode: 'ark',
             workMode: 'goal',
+            expertTeamChoice: 'game-development',
             prompt: '本地独立调度状态验收 fixture',
             goalOptions: { evidencePolicy: 'artifact', mediaBudget: { image: 0, video: 0 } },
           },

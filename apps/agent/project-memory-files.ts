@@ -1327,7 +1327,7 @@ export class ProjectMemoryFiles {
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
     }
     const provisional = intent.trim() ? this.provisionalSearch(owner, projectId, intent, undefined, 2, active, true) : [];
-    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode);
+    const hints = modelFailureHints(this.store, owner, projectId, intent, strategy?.prompt, strategy?.failureMode, strategy?.sessionId);
     const trials = intent.trim() ? searchProjectMemoryTrials(this.store, owner, projectId, intent, undefined,
       [...effective, ...[...active.values()].map(rule => ({ id: '', title: rule.title }))], 1) : [];
     if (!regs.length && !provisional.length && !trials.length && !active.size && !hints.length) return '';
@@ -1418,7 +1418,9 @@ export class ProjectMemoryFiles {
       ...(pins.length ? ['### 项目常驻规则', ...pins] : []),
       ...(summaries.length ? ['### 与当前任务相关的结论', ...summaries] : []),
       ...(optimistic.length ? ['### 匹配的待验证经验（遇到冲突优先使用已确认规则）', ...optimistic] : []),
-      ...(hints.length ? ['### 近期失败线索（仅建议核查，不能作为禁令或验收依据）',
+      ...(hints.length ? [hints.some(h => h.signal === 'first_pass') ?
+          '### 近期验证经验（仅建议核查，不能作为禁令或验收依据）' :
+          '### 近期失败线索与修复经验（仅建议核查，不能作为禁令或验收依据）',
         ...hints.map(h => memoryDataLine({ id:h.id, tool:h.tool, signal:h.signal, text:h.text, alternative:h.alternative,
           memoryKind: 'history', scope: 'project', use: 'verify' }))] : []),
       ...(titles.length ? [`### 项目目录（${coverage}）`, ...titles] : []),
@@ -3273,7 +3275,7 @@ export class ProjectMemoryFiles {
         ...(this.unverifiedDependency(found) && { dependencyChanged: true }) } } : extra[0];
       if (row) return detailMemoryPage(row, value);
     } else {
-      const hints = modelFailureHints(this.store, owner, projectId, query, context.prompt, failureMode).map(h =>
+      const hints = modelFailureHints(this.store, owner, projectId, query, context.prompt, failureMode, context.sessionId).map(h =>
         ({ ...h, memoryKind: 'history', scope: 'project', use: 'verify' }));
       const key = memoryRuleKey(query);
       const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||

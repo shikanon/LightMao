@@ -14,7 +14,10 @@ import { projectMemoryRoutes } from './project-memory-routes.ts';
 import { archiveMaintenanceRoutes } from './archive-maintenance-routes.ts';
 import { runRetentionSweep } from './archive-retention.ts';
 import { ensureArchiveFts } from './archive-fts.ts';
-import { createGatewayDreamComplete } from './dream-model.ts';
+import { acceptanceGuidance, GeneralAcceptance } from './general-acceptance.ts';
+import { consultationAllowed, createConsultation } from './general-consultation.ts';
+import { createGeneralVerificationTool } from './general-verification.ts';
+import { createGatewayDreamComplete, createGatewayReviewComplete } from './dream-model.ts';
 import multipart from '@fastify/multipart';
 import { Agent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
 import {
@@ -32,6 +35,7 @@ import {
   createHash,
 } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { UserDecisions } from './user-decision.ts';
 import { VisualRun } from './visual-review.ts';
 import { VisualArtifacts } from './visual-artifacts.ts';
 import { createVisualReviewTools } from './visual-review-tools.ts';
@@ -245,6 +249,7 @@ import { ConversationContext, sessionHistoryReader, contextSegments } from './co
 import { currentGoalPlan, currentGoalTasks, recordHandoff } from './goal-tracking.ts';
 import { nativeGoalReviewProjection } from './goal-review-application.ts';
 import { WorkflowService, workflowTools, goalOptions } from './workflows.ts';
+import { generalRequestWorkMode } from '../../packages/shared/general-request-mode.ts';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../packages/shared/game-request-mode.ts';
 import { createMediaTools, type VisualGenerationReferences } from './media-tools.ts';
 import { GenerationBudget } from './generation-budget.ts';
@@ -1814,6 +1819,7 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     const getSession = (id: string, userId: string) => sessions.runtime(id, userId);
     const visualReviews = new ReviewHistory(store);
+    const decisions = new UserDecisions();
     registerVisualReviewRoutes(app, visualReviews, async (req, sessionId) => {
       const ownerId = actor(req).id;
       const session = getSession(sessionId, ownerId);
@@ -3212,9 +3218,10 @@ export async function createLocalAgent(options: AgentOptions) {
       }
       // Existing lifecycle/holds remain authoritative. Unqualified requests may
       // only create a Goal when no unfinished Goal is present.
-      const workMode = !gameTeamActive || (priorGoal && priorGoal.status !== 'completed')
+      const workMode = (priorGoal && priorGoal.status !== 'completed') ||
+        (!gameTeamActive && (occurrence || input.boardTask || input.planApprovalId || input.skillIds?.length))
         ? input.workMode ?? 'act'
-        : gameRequestWorkMode({
+        : (gameTeamActive ? gameRequestWorkMode : generalRequestWorkMode)({
             prompt: input.prompt, workMode: input.workMode,
             access: project.access === 'write' ? 'write' : 'read',
           });
@@ -3781,6 +3788,10 @@ export async function createLocalAgent(options: AgentOptions) {
             if (!feedback || mcpNames.has(observation.name) || observedFeedback.has(observation.callId)) return;
             observedFeedback.add(observation.callId);
             const issue = await feedback.observe({...observation, source: goalObserver?.currentSource()}, feedbackRead);
+            if (['write_file', 'edit_file', 'delete_file', 'read_file'].includes(observation.name)) {
+              try { impact.fileCheck(observation.ref, issue); }
+              catch (error) { impact.invalidate(); app.log.warn(error); }
+            }
             if (issue) traces.append(userId, run.id, {
               kind: 'execution.feedback', name: '记录本次操作未满足的条件',
               spanId: traces.toolSpan(run.id, observation.callId), parentSpanId: run.id,
@@ -4116,6 +4127,50 @@ export async function createLocalAgent(options: AgentOptions) {
               ? { contract: live.id + ':' + live.contractHash, objective: [live.objective, ...(constraints || [])].join('\n') }
               : { objective: input.prompt };
           };
+          const qualityAuthority = async (plugin: string, tool: string, signal: AbortSignal) => {
+            signal.throwIfAborted();
+            assertRequestGoal();
+            const fresh = await projects.requireAccess(project.id, userId, false, project.root);
+            const active = await runBootstrap(agentToken);
+            const pauses = projects.capabilityPauses(userId, project.id);
+            const has = (id:string, name:string) => !capabilityPaused(pauses,'plugins',id) &&
+              active.plugins.some(p => p.id === id && p.installed && p.enabled && p.tools.includes(name));
+            if (gameTeamActive || workMode === 'plan' || fresh.revision !== project.revision || fresh.root !== project.root ||
+                !has(plugin, tool) || !has('workspace','read_file'))
+              fail(403,'工程或检查权限已改变，请重新核对。');
+            signal.throwIfAborted();
+            assertRequestGoal();
+          };
+          const canCheck = !gameTeamActive && workMode !== 'plan' && !settingOnly && !progressReport;
+          const verifyAuthority = (signal:AbortSignal) => qualityAuthority('project-verification','verify_project',signal);
+          const acceptance: GeneralAcceptance | undefined = canCheck ? new GeneralAcceptance({
+            store, owner:userId, project:project.id, session:s.id, revision:project.revision || 0, goalId:goal?.id,
+            signal:control.controller.signal, target:visualTarget,
+            tool: executor.status.available && allowed.includes('verify_project') && allowed.includes('read_file')
+              ? createGeneralVerificationTool({
+                  root:project.root, executor, authorize:verifyAuthority,
+                  // Never authorize a package script from a plan, a scheduled run or model-generated handoff.
+                  modifiedPaths: () => acceptance?.modifiedPaths() ?? [],
+                  prompt: () => occurrence || input.planApprovalId || input.goalId || input.boardTask ||
+                    visualTarget().objective !== input.prompt ? '' : input.prompt,
+                }) : undefined,
+            currentSource: async () => {
+              await verifyAuthority(control.controller.signal);
+              return (await executor.file<{sha256:string}>(project.root,false,'fingerprint_project',{},control.controller.signal)).sha256;
+            },
+            report: result => traces.append(userId,run.id,{
+              kind:'project.syntax_check',name:'隔离检查当前源码语法',spanId:run.id,
+              status:result.status, payload:result,
+            }),
+          }) : undefined;
+          const consultation = canCheck && !occurrence && !input.boardTask && allowed.includes('read_file') &&
+            allowed.includes('consult_specialists') && consultationAllowed(visualTarget().objective)
+            ? createConsultation({
+                store, owner:userId, project:project.id, session:s.id, run:run.id,
+                target:visualTarget, signal:control.controller.signal,
+                authorize: signal=>qualityAuthority('independent-consultation','consult_specialists',signal),
+                complete:createGatewayReviewComplete({apiUrl:options.apiUrl,token:agentToken,bootstrap}),
+              }) : undefined;
           const visualAuthority = async (write: boolean, signal: AbortSignal) => {
             signal.throwIfAborted();
             assertRequestGoal();
@@ -4135,6 +4190,7 @@ export async function createLocalAgent(options: AgentOptions) {
             allowed.includes('read_file') && allowed.includes('review_visual_output') ?
               new VisualRun({
                 ...scope, target: visualTarget, history: visualReviews,
+                explicitReviewOnly: gameTeamActive && !goal,
                 artifacts: new VisualArtifacts({
                   ...scope, store, root: project.root, dataDir: options.dataDir, authorize: visualAuthority,
                   executor, electronPath: options.electronPath,
@@ -4150,9 +4206,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 canReadPixels: async () => !!control.agent?.state.model.input.includes('image') &&
                   modelImageInput(modelForAgentRole(await runBootstrap(agentToken), 'main')),
                 onWait: reviewId => emit(run.id, userId, 'visual.preference_requested', { reviewId }),
+                goalScope: goal ? { id:goal.id, revision:project.revision || 0 } : undefined,
+                onCapture: artifact => {
+                  try { impact.visualCheck(artifact); }
+                  catch(error) { impact.invalidate(); app.log.warn(error); }
+                },
               }) : undefined;
           const visualRequired = () => !progressReport && workMode !== 'plan' &&
-            (!goal || goal.evidencePolicy === 'artifact') && wantsVisualVerification(visualTarget().objective);
+            (!goal || goal.evidencePolicy === 'artifact') && wantsVisualVerification(visualTarget().objective, gameTeamActive && !goal);
           const unavailableReview = '本次要求视觉验收，当前缺少视觉评审或项目读取授权。请通过能力请求恢复授权后继续。';
           // One host boundary for phase submission and dependency dispatch.
           // Neither path may replace an original read with a stored receipt.
@@ -4177,6 +4238,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 let visualProofs: Awaited<ReturnType<VisualRun['check']>> = undefined;
                 if (currentGoal && !phaseOnly) {
                   if (currentGoal.evidencePolicy === 'artifact') {
+                    const unmet = await acceptance?.check();
+                    if (unmet) fail(409, unmet);
                     if (!visualRun && visualRequired()) fail(403, unavailableReview);
                     visualProofs = await visualRun?.check(evidence.filter(e => e.kind === 'file').map(e => e.ref));
                   }
@@ -4447,6 +4510,10 @@ export async function createLocalAgent(options: AgentOptions) {
               { path: 'docs/game-contract.json' }, control.controller.signal),
           }) : undefined;
           const pool: AgentTool[] = [
+            ...(canCheck && !goal && !input.boardTask && !occurrence && !input.planApprovalId
+              ? [decisions.tool(userId,run.id,control.controller.signal,(type,data)=>emit(run.id,userId,type,data))] : []),
+            ...(acceptance?.tool ? [acceptance.tool] : []),
+            ...(consultation ? [consultation] : []),
             ...(visualRun ? createVisualReviewTools(visualRun, allowed) : []),
             ...(computer?.tools() || []),
             ...workflowTools(
@@ -6792,7 +6859,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
               const reviewHint = visualRun?.hint() || (visualRequired() ? unavailableReview : '');
               if (reviewHint) messages = refreshSystemSections(messages, { visualReview: reviewHint });
-              const executionFeedback = [feedback?.hint(), actLoop?.advice].filter(Boolean).join('\n');
+              const executionFeedback = [feedback?.hint(), actLoop?.advice, acceptance?.hint(),
+                acceptance && acceptanceGuidance(visualTarget().objective),
+                consultation && (goal || feedback?.hint()) &&
+                  '有关键方案分歧或重复受阻时，可按需加载 consultation 并行咨询规划、排障或评审角色，逐条核实建议。需本人决定或授权时明确说明卡点和选项，不能用推测替用户作决定。'].filter(Boolean).join('\n');
               if (executionFeedback) messages = refreshSystemSections(messages, { executionFeedback });
               const system = getCurrentSystemMessage(messages);
               const currentUser = messages.findLast(message => message.role === 'user');
@@ -6952,6 +7022,9 @@ export async function createLocalAgent(options: AgentOptions) {
             ),
             beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
               control.controller.signal.throwIfAborted();
+              if (assistantMessage.content.some(c=>c.type==='toolCall' && c.name==='request_user_choice') &&
+                  assistantMessage.content.filter(c=>c.type==='toolCall').length !== 1)
+                return {block:true,reason:'请求用户选择必须单独执行，收到选择后再决定下一步。'};
               // Never dispatch a pre-planned sibling action during or after a
               // handoff. The next decision must use the post-resume observation.
               if (computer) {
@@ -7341,6 +7414,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   reason: '目标已按当前版本验收，后续工具不再执行；需要更改时请发送新指令',
                 };
               const runtimeTools = [
+                'request_user_choice',
                 'update_plan',
                 'record_progress',
                 'discover_capabilities',
@@ -7645,7 +7719,7 @@ export async function createLocalAgent(options: AgentOptions) {
               if (action && activeActionDecision) authorizedActionCalls.add(toolCall.id);
               if (changesState) pendingEffects.add(toolCall.id);
               if ((changesState && !['write_file','edit_file','delete_file','promote_visual_candidate'].includes(toolCall.name)) ||
-                  ['review_visual_output','compare_visual_candidates','request_visual_preference'].includes(toolCall.name))
+                  ['review_visual_output','compare_visual_candidates','request_visual_preference','consult_specialists'].includes(toolCall.name))
                 feedback?.externalDispatched();
               return undefined;
             },
@@ -7755,8 +7829,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 dispositionWork = undefined;
               }
               await observeGoalTool(toolCall.id, toolCall.name, args, result, isError, detail.summary);
-              if (!isError && !gameTeamActive && !mcpNames.has(toolCall.name))
+              if (!isError && !gameTeamActive && !mcpNames.has(toolCall.name)) {
                 visualRun?.noteWrite(toolCall.name, args);
+                acceptance?.write(toolCall.name, args);
+              }
               await recordFeedback({callId: toolCall.id, name: toolCall.name, args, result,
                 failed: isError, ref: detail.id, dispatched: true});
               const attemptedAction = activeSourceIntegration && sourceIntegrationCallId === toolCall.id
@@ -7950,6 +8026,13 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { action: 'end' };
               }
               if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size) {
+                const technical = await acceptance?.finish();
+                if (technical) {
+                  run.text = '';
+                  if (technical === 'retry') return { action:'continue' };
+                  stoppedForFeedback = technical;
+                  return { action:'end' };
+                }
                 const review = visualRun ? await visualRun.finish() : visualRequired() ? unavailableReview : undefined;
                 if (review) {
                   run.text = '';
@@ -7987,7 +8070,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // deliverable. Keep its text off the live UI and out of subsequent
           // runs until verified. Tool calls, raw traces and effects stay intact.
           const withholdResult = () => !progressReport &&
-            (!!feedback?.awaitingVerification || visualRequired() || visualRun?.requiresCheck());
+            (!!feedback?.awaitingVerification || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
           const heldReplies = new Set<AgentMessage>();
           let withholdDeltas = false;
           let heldReply: {message: AgentMessage; text: string} | undefined;
@@ -10644,7 +10727,7 @@ export async function createLocalAgent(options: AgentOptions) {
       framework: 'Pi Agent 1.4.0',
       features: {
         workflowModes: true,
-        automaticGameGoals: true,
+        automaticGameGoals: true, automaticGeneralGoals: true,
         planExecutionHandoff: true,
         goalSupervision: true,
         gameAssetSlots: true,
@@ -10752,7 +10835,7 @@ export async function createLocalAgent(options: AgentOptions) {
           online: true,
           deviceId: identity.deviceId,
           workflowModes: true,
-          automaticGameGoals: true,
+          automaticGameGoals: true, automaticGeneralGoals: true,
           planExecutionHandoff: true,
           goalSupervision: true,
           gameAssetSlots: true,
@@ -11460,6 +11543,8 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.post<{ Params: { id: string } }>('/local/runs/:id/stop', req =>
       stopRun(actor(req).id, req.params.id));
+    app.post<{ Params: { id: string } }>('/local/runs/:id/decision', req =>
+      decisions.answer(actor(req).id, req.params.id, req.body));
     async function stopRun(owner: string, runId: string) {
       const r = store.get<Run>('run', runId, owner) || fail(404, '运行不存在');
       const control = running.get(runId);

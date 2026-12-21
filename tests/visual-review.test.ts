@@ -564,3 +564,94 @@ test('review context retains late corrections and removes secrets before transpo
   assert.doesNotMatch(text, /demo_access_token|test.invalid|private/);
   assert.throws(() => safeReviewText('字符'.repeat(12001)), /24000/);
 });
+
+test('a request for every slide binds all page receipts to the final proof', async (t) => {
+  const { options, run, base, s, set } = await harness(t);
+  set('制作幻灯片，写入 deck.pdf，逐页做视觉验收。');
+  base.input = { path: 'deck.pdf', page: 1 };
+  base.frames[0].pageCount = 2;
+  const second = { ...base, id: randomUUID(), input: { path: 'deck.pdf', page: 2 } };
+  options.artifacts.get = (id) => (id === second.id ? second : base);
+  const first = await run.assess(base.id, [], undefined, s);
+  await assert.rejects(run.check(), /第 2 页/);
+  await run.assess(second.id, [], undefined, s);
+  const proof = (await run.check())!.get('deck.pdf')!;
+  assert.equal(proof.pages?.[0].id, first.reviewId);
+  options.history.verifyProof(scope, proof, base.sourceSha256);
+  const row = options.history.get(scope, first.reviewId);
+  options.history.save(scope, { ...row, visualPass: false });
+  assert.throws(() => options.history.verifyProof(scope, proof, base.sourceSha256), /差距/);
+  await assert.rejects(run.check(), /尚未核实/);
+});
+
+test('required source references cannot be omitted or substitute a project image for an attachment', async (t) => {
+  const { options, run, base, s, set, remote } = await harness(t);
+  set('按附件还原网页，写入 index.html。');
+  options.selectedAssetIds = new Set([randomUUID()]);
+  await assert.rejects(run.assess(base.id, [], undefined, s), /实际参考/);
+  await assert.rejects(run.assess(base.id, [], { artifactId: randomUUID() }, s), /实际参考/);
+  set('按附件还原网页，不要评审');
+  await assert.rejects(run.assess(base.id, [], undefined, s), /限制上传/);
+  assert.equal(remote.count().posts, 0);
+});
+
+test('a Goal resumes CSS work across a correction but only a current entry loading that file can pass', async (t) => {
+  const { options, run, base, s, set, amend } = await harness(t);
+  set('把网页按钮调亮，修改 app.css，仅本地');
+  options.goalScope = { id: 'goal', revision: 2 };
+  options.artifacts.htmlEntry = async () => 'index.html';
+  options.artifacts.capture = async () => base;
+  let linked = false;
+  options.artifacts.observed = (_id, path) => linked && path === 'app.css';
+  run.noteWrite('edit_file', { path: 'app.css' });
+  await run.capture(base.input, s);
+  await assert.rejects(run.check(), /未加载/);
+  amend();
+  const continuation = new VisualRun(options);
+  assert.ok(continuation.requiresCheck());
+  await assert.rejects(continuation.check(), /已在本地采集/);
+  linked = true;
+  await continuation.check();
+  continuation.noteWrite('delete_file', { path: 'app.css' });
+  assert.equal(new VisualRun(options).requiresCheck(), false);
+  assert.equal(
+    new VisualRun({ ...options, goalScope: { id: 'other', revision: 2 } }).requiresCheck(),
+    false,
+  );
+});
+
+test('local-only multi-page check requires each actual page without uploading', async (t) => {
+  const { options, run, base, s, set, remote } = await harness(t);
+  set('创建 PDF，写入 memo.pdf，逐页检查，仅本地');
+  base.frames[0].pageCount = 2;
+  options.artifacts.capture = async (input) => ({ ...base, input });
+  await run.capture({ path: 'memo.pdf', page: 1 }, s);
+  await assert.rejects(run.check(), /第 2 页/);
+  await run.capture({ path: 'memo.pdf', page: 2 }, s);
+  await run.check();
+  assert.equal(remote.count().posts, 0);
+});
+
+test('a corrected local page gets a final recheck even after two premature stops', async (t) => {
+  const { options, run, base, set } = await harness(t);
+  set('字再大一点，仅本地');
+  options.artifacts.capture = async () => base;
+  base.frames[0].errors = ['[control-contrast] unreadable'];
+  run.noteWrite('edit_file', { path: 'index.html' });
+  assert.equal(await run.finish(), 'retry');
+  assert.equal(await run.finish(), 'retry');
+  base.frames[0].errors = [];
+  run.noteWrite('edit_file', { path: 'index.html' });
+  assert.equal(await run.finish(), 'retry');
+  assert.equal(await run.finish(), undefined);
+});
+
+test('specialized Act keeps explicit visual gates without inheriting general aesthetic triggers', async (t) => {
+  const { options, run, set } = await harness(t);
+  options.explicitReviewOnly = true;
+  set('修改首页使画面更精致');
+  assert.equal(run.requiresCheck(), false);
+  set('创建网页并做视觉验收');
+  assert.equal(run.requiresCheck(), true);
+  await assert.rejects(run.check(), /需要视觉核验/);
+});

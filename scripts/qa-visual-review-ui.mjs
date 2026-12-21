@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
@@ -14,8 +15,60 @@ const dir = await newVerificationRun('qa-visual-review-ui');
 console.log(dir);
 let api, local, proxy, browser;
 const cancel = new AbortController();
+const turns = [];
+const model = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  turns.push(JSON.parse(Buffer.concat(chunks).toString()));
+  const ask = turns.length === 1;
+  const delta = ask
+    ? {
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'question',
+            type: 'function',
+            function: {
+              name: 'request_user_choice',
+              arguments: JSON.stringify({
+                question: '这份报告主要给谁阅读？',
+                options: ['工程团队，保留实现细节', '运营团队，突出结果和影响'],
+              }),
+            },
+          },
+        ],
+      }
+    : { role: 'assistant', content: '已记录本次阅读对象。' };
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  for (const final of [false, true])
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          id: 'qa-' + turns.length,
+          object: 'chat.completion.chunk',
+          model: turns.at(-1).model,
+          created: 1,
+          choices: [
+            {
+              index: 0,
+              delta: final ? {} : delta,
+              finish_reason: final ? (ask ? 'tool_calls' : 'stop') : null,
+            },
+          ],
+        }) +
+        '\n\n',
+    );
+  res.end('data: [DONE]\n\n');
+});
 try {
-  api = await createApi({ dataDir: join(dir, 'api'), demo: true });
+  await new Promise((done) => model.listen(0, '127.0.0.1', done));
+  api = await createApi({
+    dataDir: join(dir, 'api'),
+    demo: true,
+    arkKey: 'local-fixture',
+    arkBase: 'http://127.0.0.1:' + model.address().port + '/api/v3',
+  });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   local = await createLocalAgent({
     dataDir: join(dir, 'agent'),
@@ -334,12 +387,40 @@ try {
   assert.equal(history.preferences(scope).length, 0);
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
+  // The mode hint and the submitted mode must agree, including a one-shot override.
+  const composer = page.getByRole('textbox', { name: '发送消息' });
+  await composer.fill('创建报告文件并修改直到测试通过');
+  await button('改为单次执行').click();
+  const started = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && r.url().endsWith('/sessions/' + session.id + '/runs'),
+  );
+  await button('发送消息').click();
+  const submitted = await started;
+  assert.equal(submitted.request().postDataJSON().workMode, 'act');
+  const card = page.getByRole('region', { name: '等待你选择' });
+  await card.waitFor();
+  await page.reload();
+  await card.waitFor();
+  assert(await button('确认并继续').isDisabled());
+  await page.screenshot({ path: join(dir, 'decision-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await card.getByRole('radio').nth(1).check();
+  assert(await button('确认并继续').isEnabled());
+  assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await page.screenshot({ path: join(dir, 'decision-mobile.png'), animations: 'disabled' });
+  await button('确认并继续').click();
+  await card.waitFor({ state: 'hidden' });
+  await page.getByText('已记录本次阅读对象。', { exact: true }).first().waitFor();
+  assert.equal(turns.length, 2);
+  assert.match(JSON.stringify(turns[1].messages.filter((m) => m.role === 'tool')), /运营团队/);
   assert.deepEqual(errors, []);
-  console.log('Passed visual review UI, evidence, responsive layout and preference round-trip.');
+  console.log('Passed visual review UI, evidence, responsive layout, Act override, and preference and decision round-trips.');
 } finally {
   cancel.abort();
   await browser?.close();
   if (proxy) await new Promise((done) => proxy.close(done));
   await local?.app.close();
   await api?.app.close();
+  model.closeAllConnections();
+  model.close();
 }

@@ -1,4 +1,5 @@
 import type { Store } from '../../packages/shared/store.ts';
+import { repairHints } from './memory-file-repairs.ts';
 import { memoryContentSha, type MemoryEvidenceSource } from './memory-evidence.ts';
 import { memoryToolReceipt, type MemoryToolReceipt } from './project-memory-receipts.ts';
 
@@ -420,6 +421,7 @@ export function modelFailureHints(
   query: string,
   prompt = '',
   mode = process.env.LIGHTMAO_FAILURE_HINTS,
+  sessionId?: string,
 ) {
   if (mode === 'off' || !query.trim()) return [];
   return currentHints(
@@ -432,6 +434,7 @@ export function modelFailureHints(
     mode === 'alternative' ? prompt : undefined,
     mode === 'quiet-missing',
     mode === 'compact' ? prompt : undefined,
+    sessionId,
   );
 }
 
@@ -445,6 +448,7 @@ function currentHints(
   prompt?: string,
   quietMissing = false,
   currentRequest = '',
+  sessionId?: string,
 ) {
   const items: FailureHint[] = [];
   for (const hit of observations(store, owner, projectId, query, id, prompt)) {
@@ -503,5 +507,19 @@ function currentHints(
     });
     if (items.length >= limit) break;
   }
+  if (items.length < limit)
+    items.push(
+      ...repairHints(
+        store,
+        owner,
+        projectId,
+        query,
+        id,
+        limit - items.length,
+        targetMatch,
+        dismissed,
+        sessionId,
+      ),
+    );
   return items;
 }
