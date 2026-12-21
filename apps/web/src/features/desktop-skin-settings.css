@@ -120,7 +120,7 @@
 
 .skin-thumbnail-default > span:last-child {
   background:
-    linear-gradient(#262626, #262626) 50% 37% / 16% 18% no-repeat,
+    linear-gradient(#414141, #414141) 50% 37% / 16% 18% no-repeat,
     linear-gradient(#e5e5e5, #e5e5e5) 50% 66% / 42% 5% no-repeat,
     #fff;
 }
@@ -133,8 +133,8 @@
 }
 .skin-thumbnail-default[data-palette='monochrome-dark'] > span:last-child {
   background:
-    linear-gradient(#fff, #fff) 50% 37% / 16% 18% no-repeat,
-    linear-gradient(#b8b8b8, #b8b8b8) 50% 66% / 42% 5% no-repeat,
+    linear-gradient(#cecece, #cecece) 50% 37% / 16% 18% no-repeat,
+    linear-gradient(#a3a3a3, #a3a3a3) 50% 66% / 42% 5% no-repeat,
     #000;
 }
 
@@ -340,8 +340,6 @@
   --page-surface: #fff;
   --page-border: #e5e5e5;
   --sidebar: #f7f7f7;
-  --text: #262626;
-  --accent: #171717;
   display: grid;
   grid-template-rows: auto 1fr;
   inline-size: 100%;
@@ -360,8 +358,6 @@
   --page-surface: #fffdf9;
   --page-border: #e4c4b2;
   --sidebar: #fff3e9;
-  --text: #432d2b;
-  --accent: #95483e;
 }
 
 .skin-sample[data-palette='blue-pulse'] {
@@ -369,8 +365,6 @@
   --page-surface: #101e30;
   --page-border: #2c506b;
   --sidebar: #0b1423;
-  --text: #e3f0fc;
-  --accent: #6ddcff;
 }
 
 .skin-sample[data-palette='snow-garden'] {
@@ -378,8 +372,6 @@
   --page-surface: #fbfcfa;
   --page-border: #c4d1d7;
   --sidebar: #eef3f2;
-  --text: #24373f;
-  --accent: #365d72;
 }
 
 .skin-sample-bar {

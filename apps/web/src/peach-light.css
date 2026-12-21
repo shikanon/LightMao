@@ -1,8 +1,5 @@
 :root[data-lightmao-skin='peach-light'] {
-  --accent: #95483e;
   --accent-soft: #f6dfd2;
-  --text: #432d2b;
-  --muted: #75564b;
   --line: #ebd4c5;
   --sidebar: #fff3e9;
   --skin-paper: #fffaf5;
@@ -202,10 +199,6 @@
     ) {
     background-color: var(--accent-soft);
     color: var(--accent);
-  }
-
-  & .welcome h1 {
-    color: #53312e;
   }
 
   &

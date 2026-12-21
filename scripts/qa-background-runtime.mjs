@@ -242,8 +242,19 @@ async function checkAudioSkin(id) {
   }
 }
 async function checkWindowColors(palette, workspace) {
-  if (process.platform !== 'win32') return;
   const { color, symbolColor } = require('../apps/desktop/window-colors.json')[palette];
+  const ink = await window.locator('html').evaluate((root) => {
+    const style = getComputedStyle(root);
+    return ['heading', 'text', 'accent', 'muted'].map((key) =>
+      style.getPropertyValue('--' + key).trim().replace(/^#([a-f\d])([a-f\d])([a-f\d])$/i, '#$1$1$2$2$3$3'),
+    );
+  });
+  for (const value of ink) {
+    assert.match(value, /^#[\da-f]{6}$/i, palette);
+    assert.doesNotMatch(value, /^#(000000|ffffff)$/i, palette);
+  }
+  assert.equal(ink[1].toLowerCase(), symbolColor, palette);
+  if (process.platform !== 'win32') return;
   const rgb = (hex) => `rgb(${hex.slice(1).match(/../g).map((v) => parseInt(v, 16)).join(', ')})`;
   for (const part of ['.windows-caption', '.sidebar-holder', '.sidebar']) {
     assert.equal(await paint(window.locator(part), 'backgroundColor'), rgb(color), palette + part);
@@ -1215,12 +1226,12 @@ async function checkRestoredSkin() {
     await logoInk(ink);
   }
   const fontField = (key) => window.locator('#font-' + key);
-  for (const [key, hex] of Object.entries({ heading: '#171717', text: '#262626', muted: '#666666' }))
+  for (const [key, hex] of Object.entries({ heading: '#343434', text: '#414141', muted: '#666666' }))
     assert.equal(await fontField(key).inputValue(), hex);
   await option('黑底白字').click();
   await window.locator('html[data-lightmao-skin="monochrome-dark"]:not([data-lightmao-artwork])').waitFor();
   assert.equal(await paint(window.locator('.page-scroll'), 'backgroundColor'), 'rgb(0, 0, 0)');
-  assert.equal(await fontField('text').inputValue(), '#FFFFFF');
+  assert.equal(await fontField('text').inputValue(), '#CECECE');
   await checkWindowColors('monochrome-dark', 'rgb(0, 0, 0)');
   await logoInk('white');
   await option('默认外观').click();
@@ -1237,13 +1248,13 @@ async function checkRestoredSkin() {
   assert.equal(await paint(window.locator('html'), 'color'), 'rgb(18, 52, 86)');
   await option('蓝脉冲').click();
   await window.locator('html[data-lightmao-skin="blue-pulse"]').waitFor();
-  assert.equal(await fontField('text').inputValue(), '#E3F0FC');
+  assert.equal(await fontField('text').inputValue(), '#BFCFDF');
   await option('默认外观').click();
   await window.locator('html:not([data-lightmao-skin])').waitFor();
   assert.equal(await fontField('text').inputValue(), '#123456');
   await button('恢复默认').click();
   await window.getByText('已恢复当前皮肤的默认字体颜色。').waitFor();
-  assert.equal(await fontField('text').inputValue(), '#262626');
+  assert.equal(await fontField('text').inputValue(), '#414141');
   record('Neutral palette, font color validation, preview, per-skin persistence and reset');
   await window.getByRole('button', { name: /我的雪夜/ }).click();
   await window.locator(activeSkin + personal).waitFor();

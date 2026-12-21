@@ -10,11 +10,7 @@
   --page-subtle: var(--pulse-raised);
   --page-border: var(--pulse-edge);
   --page-on-accent: #041523;
-  --accent: #6ddcff;
-  --accent-hover: #a2eaff;
   --accent-soft: #122f49;
-  --text: #e3f0fc;
-  --muted: #9aaec6;
   --line: #1c3249;
 
   &
@@ -85,7 +81,7 @@
   }
 
   & .logo {
-    color: #eef8ff;
+    color: var(--heading);
   }
 
   & .sidebar .nav-item.active,
@@ -237,7 +233,7 @@
   }
 
   & .workbench[data-skin-view='welcome'] .preview-empty {
-    color: #a5e5ff;
+    color: var(--accent);
     position: relative;
     isolation: isolate;
   }
@@ -278,7 +274,7 @@
   }
 
   & .workbench[data-skin-view='welcome'] .preview-empty :is(h3, p, svg) {
-    color: #e3f4ff;
+    color: var(--text);
     filter: drop-shadow(0 1px 3px #020b16);
   }
 
@@ -299,10 +295,6 @@
     box-shadow:
       inset 0 0 0 1px #52c9fe73,
       0 0 30px #2298ff2c;
-  }
-
-  & .welcome h1 {
-    text-shadow: 0 0 30px #6fcdff27;
   }
 
   &
