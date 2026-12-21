@@ -143,7 +143,7 @@ test('ordinary Main receives bounded requested child log pages and rejects inval
       assert.equal(r.statusCode, 200, r.body); return r.json();
     };
     await good('/local/bootstrap');
-    project = await good('/local/projects', { name: 'Unpaid requested child page length', engine: 'Web' });
+    project = await good('/local/projects', { name: 'Unpaid requested child page length', engine: 'Web', expertTeamId: 'game-canvas-2d' });
     session = await good('/local/sessions', { projectId: project.id });
     const at = new Date().toISOString();
     task = { id: randomUUID(), parentRunId: randomUUID(), sessionId: session.id, projectId: project.id,

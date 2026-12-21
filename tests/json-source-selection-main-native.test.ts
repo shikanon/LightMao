@@ -55,7 +55,7 @@ test('ordinary native Main selects original JSON subtrees, follows their own con
       let call: [string, object] | undefined;
       if (count === 0) {
         const loader = body.tools.find((t: any) => t.function.name === 'load_capabilities')?.function;
-        assert(loader?.description.includes('project (write/edit'));
+        assert(loader?.parameters.properties.groups.items.enum.includes('project'));
         call = ['load_capabilities', { groups: ['project'] }];
       } else if (count === 1) call = ['read_file', { path: 'docs/assembly.json', jsonPointer: '/modules', limit: 4000 }];
       else if (count === 2) {
@@ -73,14 +73,14 @@ test('ordinary native Main selects original JSON subtrees, follows their own con
         call = ['edit_file', { path: p.metadata.path, oldText: script, newText: afterScript,
           expectedSha256: p.metadata.sha256 }];
       } else if (count === 4)
-        call = ['read_file', { path: 'docs/assembly.json', jsonPointer: '/assets/notes', limit: 4000 }];
+        call = ['read_file', { path: 'docs/assembly.json', jsonPointer: '/assets/notes', limit: 10000 }];
       else if (count === 5) {
         const p = page(body, 'read_file'), selection = p.metadata.jsonSelection;
         assert.equal(p.contents, manifest.slice(p.metadata.offset, p.metadata.offset + p.contents.length));
         assert.equal(selection.pointer, '/assets/notes'); assert.equal(selection.valueOffset, 0);
         assert(selection.nextValueOffset > 0); firstNotes = p.contents;
         call = ['read_file', { path: p.metadata.path, jsonPointer: selection.pointer,
-          valueOffset: selection.nextValueOffset, limit: 4000 }];
+          valueOffset: selection.nextValueOffset, limit: 10000 }];
       } else if (count === 6) {
         const p = page(body, 'read_file'), selection = p.metadata.jsonSelection;
         assert.equal(selection.nextValueOffset, null);
@@ -92,8 +92,7 @@ test('ordinary native Main selects original JSON subtrees, follows their own con
         const p = page(body, 'read_file'); assert.equal(p.contents, '"unwired"');
         stateRef = p.ref; originalStateSha = p.metadata.sha256; statePath = p.metadata.path;
         const loader = body.tools.find((t: any) => t.function.name === 'load_capabilities')?.function;
-        assert(loader?.description.includes('project (write/edit'));
-        assert(loader.parameters.properties.groups.items.anyOf.some((s: any) => s.const === 'project'));
+        assert(loader?.parameters.properties.groups.items.enum.includes('project'));
         call = ['load_capabilities', { groups: ['project'] }];
       } else if (count === 8) {
         assert(body.tools.some((t: any) => t.function.name === 'edit_file'));

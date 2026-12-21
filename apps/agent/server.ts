@@ -48,7 +48,7 @@ import { sourceOnlyCheck } from './game-source-check.ts';
 import { gameWriteCheck } from './game-write-check.ts';
 import { captureSourceMutationTool } from './source-mutation.ts';
 import {
-  ActLoopWatchdog, actLoopCheckInterval, actLoopObservation,
+  ActLoopWatchdog, actLoopCheckInterval, actLoopObservation, invalidArgumentStamp,
   type ActLoopCheckpoint, type ActLoopStamp,
 } from './act-loop-watchdog.ts';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -7072,8 +7072,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 const reason = await mainMemory.staleDraftNotice(userId, project.id, args.path);
                 if (reason) return { block: true, reason };
               }
-              const checkedArgs = toolCall.name === 'update_plan' ||
-                (toolCall.name === 'read_file' && activeExecutionFocus?.read) ||
+              // Coverage and duplicate guards must see the page actually dispatched.
+              const pageRead = toolCall.name === 'read_file' || toolCall.name === 'read_tool_result';
+              if (pageRead) assertExecutableArguments(toolCall.arguments);
+              const checkedArgs = toolCall.name === 'update_plan' || pageRead ||
                 (toolCall.name === 'edit_file' && activeExecutionFocus?.editBinding) ||
                 (toolCall.name === 'write_file' && activeExecutionFocus?.createTarget) ||
                 (toolCall.name === 'import_generated_asset' && activeAssetHandoff?.mode === 'import') ||
@@ -8015,7 +8017,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 // SDK validation failures can skip the afterToolCall hook.
                 const result = results.get(call.id);
                 return [result?.isError
-                  ? actLoopObservation(call.name, call.arguments, result, true) : undefined];
+                  ? invalidArgumentStamp(call.name, call.arguments, result.content) ??
+                    actLoopObservation(call.name, call.arguments, result, true)
+                  : undefined];
               });
               const early = recovery?.observe(message.content.flatMap(call => {
                 if (call.type !== 'toolCall') return [];
@@ -9221,7 +9225,9 @@ export async function createLocalAgent(options: AgentOptions) {
           } else if (stoppedForLoop) {
             run.status = 'interrupted';
             run.stopReason = 'repeated-tool-loop';
-            run.error = `最近 ${stoppedForLoop.consecutiveRepeatedTurns} 轮重复了已完成的工具操作，没有发现新的结果。已保留文件和会话，可指定新的方向继续。`;
+            run.error = stoppedForLoop.cause === 'invalid-arguments'
+              ? `连续 ${stoppedForLoop.consecutiveRepeatedTurns} 轮提交了相同的无效参数，${stoppedForLoop.repeatedTools.join('、')} 未执行。已停止重复请求，保留此前进度。`
+              : `最近 ${stoppedForLoop.consecutiveRepeatedTurns} 轮重复了已完成的工具操作，没有发现新的结果。已保留文件和会话，可指定新的方向继续。`;
           } else run.status = 'completed';
           if (reportFailureDiagnostic) run.text = '';
           if (closing && run.status === 'interrupted')

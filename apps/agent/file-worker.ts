@@ -3,6 +3,7 @@ import {
   listFiles,
   readProjectFile,
   maxPagedProjectTextBytes,
+  defaultReadFilePageChars,
   writeProjectFile,
   deleteProjectFile,
   importProjectAsset,
@@ -29,7 +30,7 @@ import { installFrontendEngine } from './frontend-engine-runtime.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 import type { PackagedModuleSurface } from './frontend-module-surface.ts';
 import { checkTable } from './table-check.ts';
-import { jsonSourcePage } from './json-source-selection.ts';
+import { fitSourcePage, jsonSourcePage } from './json-source-selection.ts';
 import { missingDirectoryObservation, PROJECT_DIRECTORY_MISSING } from './missing-directory-observation.ts';
 import { startWorkerFileMutationObservation, workerFileMutationEffect, workerDirectoryMutationEffect } from './source-mutation.ts';
 import { readContractSourcePacket } from './game-contract-source-packet.ts';
@@ -146,19 +147,20 @@ async function main() {
         offset > text.length ||
         !Number.isInteger(limit) ||
         limit < 1 ||
-        limit > 4000
+        limit > defaultReadFilePageChars
       )
         throw Error('文件分页范围无效');
-      const end = Math.min(text.length, offset + limit);
-      value = {
+      const sha256 = createHash('sha256').update(text).digest('hex');
+      const check = args.check !== undefined ? checkTable(args.path!, text, args.check) : undefined;
+      value = fitSourcePage(text, offset, Math.min(text.length, offset + limit), end => ({
         path: args.path,
         offset,
         totalChars: text.length,
         nextOffset: end < text.length ? end : null,
-        sha256: createHash('sha256').update(text).digest('hex'),
+        sha256,
         text: text.slice(offset, end),
-        ...(args.check !== undefined && { check: checkTable(args.path!, text, args.check) }),
-      };
+        ...(check && { check }),
+      }));
     } else if (operation === 'write_file')
       value = await writeProjectFile(
         root,

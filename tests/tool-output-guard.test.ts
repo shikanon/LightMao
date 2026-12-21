@@ -4,11 +4,20 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentMessage, AgentToolResult } from '@earendil-works/pi-agent-core';
+import { runToolCall, type AgentMessage, type AgentTool, type AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
 import { Store } from '../packages/shared/store.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
+import { createWebGuidanceTools } from '../apps/agent/web-guidance-tools.ts';
+import { createGameVersionTools } from '../apps/agent/game-version-tools.ts';
+import { createEngineTools } from '../apps/agent/engine-tools.ts';
+import { createSkillReader } from '../apps/agent/skill-tools.ts';
+import { sessionHistoryReader } from '../apps/agent/conversation-context.ts';
+import type { SessionService } from '../apps/agent/sessions.ts';
+import type { LocalSkills } from '../apps/agent/skills.ts';
+import type { EngineService } from '../apps/agent/engines.ts';
+import type { PlaytestService } from '../apps/agent/playtests.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import {
   buildToolOutputTooLargeText,
@@ -213,6 +222,94 @@ test('normalize reload preserves guard text and flags the rebuilt tool result as
   } finally {
     store.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the real SDK caps oversized read requests before permission checks, keeping the original arguments', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lm-read-sdk-'));
+  const store = new Store(join(root, 'host.sqlite'));
+  try {
+    const archive = new ToolContextArchive(store);
+    const executor = {} as IsolatedExecutor;
+    const tools: AgentTool[] = [
+      ...createProjectTools('.', ['read_file', 'write_file'], executor),
+      archive.reader(scope),
+      archive.archiveSearcher(scope),
+      sessionHistoryReader({} as SessionService, scope),
+      createSkillReader([], {} as LocalSkills, 'alice', async () => assert.fail('unexpected cloud read')),
+      ...createWebGuidanceTools({ executor, allowed: ['read_web_guidance'], authorize: async () => {} }),
+      ...createGameVersionTools({ playtests: {} as PlaytestService, owner: 'alice', project: 'p', session: 's', runs: new Set() }),
+      ...createEngineTools({} as EngineService, 'alice', 'p', 'run', new Set(), ['read_engine_log'], async () => {}),
+    ];
+    const id = 'f6a8d400-df97-4480-afbc-d58d211b4121';
+    const inputs: Record<string, ToolCall['arguments']> = {
+      read_file: { path: 'source.txt', line: 4 },
+      read_tool_result: { ref: 'a'.repeat(64), offset: 1000 },
+      read_session_history: { query: 'pending', offset: 1000 },
+      read_skill_resource: { skillId: 's', offset: 1000 },
+      read_web_guidance: { id: 'g', expectedSha256: 'b'.repeat(64) },
+      read_game_version: { playtestId: id, offset: 1000 },
+      read_engine_log: { jobId: id, offset: 1000 },
+      search_archive: { query: 'needle', cursor: 27 },
+    };
+    const invoke = async (name: string, args: ToolCall['arguments']) => {
+      const call: ToolCall = { type: 'toolCall', id: 'page-' + name, name, arguments: args };
+      let checked: unknown;
+      const outcome = await runToolCall(call, {
+        tools, assistantMessage: assistant(call), context: { messages: [], tools },
+        beforeToolCall: async ({ args }) => {
+          checked = args;
+          return { block: true, reason: 'blocked by test permission check' };
+        },
+      });
+      assert(outcome.isError);
+      return checked;
+    };
+    for (const [name, input] of Object.entries(inputs)) {
+      const max = name === 'search_archive' ? 50 : 4000;
+      for (const limit of [max + 1, '9999', 100000]) {
+        const raw = Object.freeze({ ...input, limit });
+        assert.deepEqual(await invoke(name, raw), { ...input, limit: max }, name);
+        assert.equal(raw.limit, limit);
+      }
+      assert.deepEqual(await invoke(name, input), input);
+      assert.deepEqual(await invoke(name, { ...input, limit: null }), input);
+      assert.deepEqual(await invoke(name, { ...input, limit: 7 }), { ...input, limit: 7 });
+    }
+    for (const limit of [0, -1, 4000.2, '5000x', 1e30])
+      assert.equal(await invoke('read_file', { path: 'a', limit }), undefined);
+    assert.equal(await invoke('read_file', { path: 'a', offset: -1, limit: 5000 }), undefined);
+    assert.equal(await invoke('read_file', { limit: 5000 }), undefined);
+    assert.equal(await invoke('read_file', { path: 'a', limit: 5000, derive: {} }), undefined);
+    assert.equal(tools.find(tool => tool.name === 'write_file')!.prepareArguments, undefined);
+  } finally {
+    store.close();
+    await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('large table checks leave room for metadata and report the exact continuation', {
+  skip: process.platform !== 'darwin', timeout: 30000,
+}, async () => {
+  const dir = await mkdtemp('/tmp/lm-read-checked-');
+  const executor = new IsolatedExecutor(dir);
+  try {
+    const rows = Array.from({length: 240}, (_, i) => 'label-' + (i % 30) + '-'.repeat(18));
+    const source = ['category', ...rows].join('\n');
+    await writeFile(join(dir, 'groups.csv'), source);
+    const [tool] = createProjectTools(dir, ['read_file'], executor, undefined, true);
+    const raw = { path: 'groups.csv', limit: 8000, check: { groupBy: 'category' } };
+    const page = await tool.execute('check', tool.prepareArguments!(raw));
+    const content = page.content[0];
+    assert(content.type === 'text' && content.text.length <= 4800);
+    const metadata = JSON.parse(content.text.split('\n')[0]);
+    assert.equal(metadata.check.rows, rows.length);
+    assert.equal(Object.keys(metadata.check.groups).length, 30);
+    assert(metadata.nextOffset > 0 && metadata.nextOffset < 4000);
+    assert(content.text.endsWith('\n' + source.slice(0, metadata.nextOffset) + '\n</file_contents>'));
+  } finally {
+    await executor.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
