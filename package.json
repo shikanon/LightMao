@@ -102,7 +102,10 @@
     "ali-oss": "6.23.0",
     "fastify": "5.12.7",
     "fflate": "0.8.3",
+    "lowlight": "3.3.0",
     "lucide-react": "^0.577.0",
+    "mdast-util-gfm-table": "2.0.0",
+    "micromark-extension-gfm-table": "2.1.1",
     "modern-web-guidance": "1.0.0",
     "parse5": "8.0.1",
     "pdfjs-dist": "6.5.438",
@@ -116,6 +119,7 @@
     "three": "0.187.0",
     "typebox": "^1.1.24",
     "typescript": "^5.9.3",
+    "unified": "11.0.5",
     "yaml": "2.9.1",
     "zod": "^4.1.12"
   },
@@ -133,6 +137,7 @@
     "esbuild": "^0.27.3",
     "playwright": "1.62.1",
     "prettier": "^3.9.10",
+    "remark-parse": "11.0.0",
     "resedit": "2.0.3",
     "tsx": "^4.20.6",
     "vite": "8.3.5"

@@ -38,6 +38,8 @@ const unitTests = new Set([
   'tests/tool-output-guard.test.ts',
   'tests/tool-working-set.test.ts',
   'tests/memory-execution.test.ts',
+  'tests/markdown-tables.test.ts',
+  'tests/trace-file.test.ts',
   'tests/memory-dream.test.ts',
   'tests/memory-impact.test.ts',
   'tests/project-memory-intent.test.ts',

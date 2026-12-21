@@ -19,7 +19,7 @@ import {
   Music,
   Film,
 } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { Markdown } from '../components/MarkdownContent';
 import { useWorkspace } from '../context';
 import { api, post, patch, downloadAsset, assetMediaUrl } from '../api';
 import { SearchBox, Empty, Modal, Spinner, formatSize, formatTime } from '../components/UI';
@@ -624,8 +624,8 @@ function Preview({ asset, onClose }: { asset: Asset; onClose: () => void }) {
             {content.truncated && (
               <p className="form-hint">当前显示前 64 KB，下载可查看完整内容。</p>
             )}
-            {/\.md$/i.test(asset.name) ? (
-              <ReactMarkdown>{content.text}</ReactMarkdown>
+            {/\.(md|markdown)$/i.test(asset.name) ? (
+              <Markdown>{content.text}</Markdown>
             ) : (
               <pre className="asset-code">{content.text}</pre>
             )}

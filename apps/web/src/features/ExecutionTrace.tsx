@@ -1,9 +1,11 @@
 import { useEffect, useState, lazy, Suspense } from 'react';
 import { ChevronRight, Check, X, Clock3, FileText } from 'lucide-react';
-import ReactMarkdown from 'react-markdown';
+import { Markdown } from '../components/MarkdownContent';
 import { api } from '../api';
 import { Spinner } from '../components/UI';
 import { promptCacheLabel } from './prompt-cache-label';
+import { traceFile, type TraceFile } from './trace-file';
+const TraceSource = lazy(() => import('./TraceSource'));
 const HistoryMemory = lazy(() =>
   import('./HistoryMemory').then((module) => ({ default: module.HistoryMemory })),
 );
@@ -228,7 +230,7 @@ export function ExecutionTrace({
                     if (e.type === 'progress.message')
                       return (
                         <div className="trace-progress" key={e.id}>
-                          <ReactMarkdown>{String(e.data.text)}</ReactMarkdown>
+                          <Markdown>{String(e.data.text)}</Markdown>
                         </div>
                       );
                     if (e.type === 'context.loaded')
@@ -276,7 +278,7 @@ export function ExecutionTrace({
               })()}
               {running && liveText && (
                 <div className="trace-progress streaming">
-                  <ReactMarkdown>{liveText}</ReactMarkdown>
+                  <Markdown>{liveText}</Markdown>
                 </div>
               )}
               {!events.length && !running && <p className="muted">这次运行没有工具记录。</p>}
@@ -292,28 +294,8 @@ export function ExecutionTrace({
 }
 
 function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; running: boolean }) {
-  const [open, setOpen] = useState(false),
-    [page, setPage] = useState<ToolDetailPage>(),
-    [loading, setLoading] = useState(false),
-    [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
   const detail = (end?.data.detail || start.data.detail) as ToolDetail | undefined;
-  const load = async (offset: number) => {
-    if (!detail) return;
-    setLoading(true);
-    setError('');
-    try {
-      setPage(
-        await api<ToolDetailPage>(`/local/tool-results/${detail.id}?offset=${offset}&limit=2000`),
-      );
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  };
-  useEffect(() => {
-    if (open && detail) void load(0);
-  }, [open, detail?.id, detail?.sha256]);
   const name = toolName(start);
   const bad = !!end?.data.isError;
   return (
@@ -345,9 +327,66 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
         )}
         <ChevronRight size={13} />
       </button>
-      {open && (
-        <div className="trace-tool-detail" aria-busy={loading}>
-          {detail && <p className="trace-result-summary">{detail.summary}</p>}
+      {open && (detail ? (
+        <ToolArchive key={detail.id + detail.sha256} detail={detail} />
+      ) : (
+        <div className="trace-tool-detail">
+          <pre className="trace-raw">
+            {JSON.stringify(start.data.args, null, 2)}
+            {!end ? '\n尚未收到执行结果。' : ''}
+          </pre>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ToolArchive({ detail }: { detail: ToolDetail }) {
+  const [page, setPage] = useState<ToolDetailPage>();
+  const [file, setFile] = useState<TraceFile>();
+  const [raw, setRaw] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [request, load] = useState({ offset: 0 });
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = (offset: number, limit = 4000) => api<ToolDetailPage>(
+      `/local/tool-results/${detail.id}?offset=${offset}&limit=${limit}`, { signal },
+    );
+    setLoading(true);
+    setError('');
+    void read(request.offset, 2000).then(async current => {
+      if (!request.offset && !file) {
+        const preview = await traceFile(current, read).catch(() => undefined);
+        if (!signal.aborted) setFile(preview);
+      }
+      if (!signal.aborted) setPage(current);
+    }).catch(e => {
+      if (!signal.aborted) setError(e.message);
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [request, detail.id]);
+  const preview = file && !raw;
+  return (
+    <div className="trace-tool-detail" aria-busy={loading}>
+      {preview && file.notice && <p className="trace-notice">{file.notice}</p>}
+      {preview && detail.isError && !file.notice && <p className="trace-result-summary">{detail.summary}</p>}
+      {preview && (
+        <Suspense fallback={<Spinner />}>
+          <TraceSource file={file} />
+        </Suspense>
+      )}
+      {file && (
+        <button className="trace-switch" type="button" onClick={() => setRaw(!raw)}>
+          <ChevronRight size={13} />{raw ? '返回代码预览' : '查看原始输入与输出'}
+        </button>
+      )}
+      {!preview && (
+        <>
+          {(!loading || page) && <p className="trace-result-summary">{detail.summary}</p>}
           <div className="trace-raw-heading">
             <span>原始输入与输出</span>
             {detail && <span title={detail.sha256}>SHA-256 {detail.sha256.slice(0, 10)}…</span>}
@@ -359,7 +398,7 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
           ) : error ? (
             <p role="alert" className="execution-warning">
               {error}
-              <button className="text-button" onClick={() => void load(page?.offset || 0)}>
+              <button className="text-button" onClick={() => load({ ...request })}>
                 重试
               </button>
             </p>
@@ -372,25 +411,20 @@ function ToolStep({ start, end, running }: { start: RunEvent; end?: RunEvent; ru
                 </span>
                 <button
                   disabled={loading || !page.offset}
-                  onClick={() => void load(Math.max(0, page.offset - 2000))}
+                  onClick={() => load({ offset: Math.max(0, page.offset - 2000) })}
                 >
                   上一段
                 </button>
                 <button
                   disabled={loading || page.nextOffset === null}
-                  onClick={() => void load(page.nextOffset!)}
+                  onClick={() => load({ offset: page.nextOffset! })}
                 >
                   下一段
                 </button>
               </div>
             </>
-          ) : (
-            <pre className="trace-raw">
-              {JSON.stringify(start.data.args, null, 2)}
-              {!end ? '\n尚未收到执行结果。' : ''}
-            </pre>
-          )}
-        </div>
+          ) : null}
+        </>
       )}
     </div>
   );
