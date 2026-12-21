@@ -128,7 +128,7 @@ export function ComposerShortcutHint() {
   return (
     <span
       className="composer-shortcut-hint"
-      title={`${labels.focus} 聚焦输入 · ${labels.newSession} 新会话 · Shift+Enter 换行`}
+      title={`${labels.focus} 聚焦输入 · ${labels.newSession} 新会话 · Alt+Enter 或 Shift+Enter 换行`}
     >
       可拖入文件或粘贴截图 <kbd>{labels.focus}</kbd>
     </span>

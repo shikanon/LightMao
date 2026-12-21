@@ -225,6 +225,20 @@ try {
   await editor().fill('/');
   const slashMenu = page.getByRole('listbox', { name: '选择工作方式' });
   await slashMenu.waitFor();
+  await editor().press('Alt+Enter');
+  assert.equal(await editor().inputValue(), '/\n');
+  await editor().fill('第一行替换第二行');
+  await editor().evaluate((node) => node.setSelectionRange(3, 5));
+  await editor().press('Alt+Enter');
+  assert.equal(await editor().inputValue(), '第一行\n第二行');
+  assert.equal(await editor().evaluate((node) => node.selectionStart), 4);
+  await editor().press('End');
+  await editor().press('Shift+Enter');
+  assert.equal(await editor().inputValue(), '第一行\n第二行\n');
+  assert.equal(receipt.runs.length, 0);
+  mark('Alt+Enter inserts a newline over the selection or in the command menu without sending; Shift+Enter still works');
+  await editor().fill('/');
+  await slashMenu.waitFor();
   const names = await slashMenu.locator('button > span').allInnerTexts();
   assert.deepEqual(names.slice(0, 3), ['上传文件', '目标', '计划模式']);
   await page.keyboard.press('Escape');
@@ -451,23 +465,81 @@ try {
   await page.getByRole('alert').filter({ hasText: '猫粮已用完，任务已停止' }).waitFor();
   const userMessage = page.locator('.message.user').last();
   const reply = page.locator('.message.assistant').last();
-  const userTime = userMessage.locator('time.message-time:last-child');
-  const replyTime = reply.locator('time.message-time:last-child');
+  const savedSkin = await page.evaluate(() => {
+    const root = document.documentElement;
+    const old = root.dataset.lightmaoSkin;
+    root.dataset.lightmaoSkin = 'moonlit-swordswoman';
+    return old;
+  });
+  async function dragCopy(locator, start, end, expected) {
+    await locator.scrollIntoViewIfNeeded();
+    const points = await locator.evaluate((node, offsets) => {
+      const range = document.createRange();
+      const style = getComputedStyle(node, '::selection');
+      return {
+        fill: style.backgroundColor,
+        background: getComputedStyle(node).backgroundColor,
+        coords: offsets.map((offset) => {
+          range.setStart(node.firstChild, offset);
+          range.collapse(true);
+          const rect = range.getBoundingClientRect();
+          return [rect.x, rect.y + rect.height / 2];
+        }),
+      };
+    }, [start, end]);
+    assert.notEqual(points.fill, points.background);
+    const [from, to] = points.coords;
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(...to, { steps: 12 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), expected);
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c');
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  }
+  const bubble = userMessage.locator('.user-bubble');
+  await dragCopy(bubble, 1, 6, '续刚才的任');
+  await dragCopy(bubble, 2, 4, '刚才');
+  await page.screenshot({ path: join(gallery, 'selected-text.png') });
+  await dragCopy(reply.locator('.assistant-body > p').last(), 2, 4, '任务');
+  await page.evaluate((skin) => {
+    window.getSelection().removeAllRanges();
+    if (skin) document.documentElement.dataset.lightmaoSkin = skin;
+    else delete document.documentElement.dataset.lightmaoSkin;
+  }, savedSkin);
+  mark('Partial user and assistant text copies with visible selection and a second drag inside the first range');
+  const revealed = (message) => message.locator('.message-actions').evaluate(
+    (node) => getComputedStyle(node).opacity === '1',
+  );
   await page.mouse.move(1, 1);
   assert.equal(await reply.locator('.agent-heading time').count(), 0);
-  assert(await userTime.isHidden() && await replyTime.isHidden());
+  assert(!(await revealed(userMessage)) && !(await revealed(reply)));
   const messageHeight = () => page.locator('.messages').evaluate((node) => node.scrollHeight);
   const initialHeight = await messageHeight();
-  await userMessage.locator('.user-bubble').hover();
-  await userTime.waitFor();
-  assert(await replyTime.isHidden());
-  await reply.locator('.message-actions').hover();
-  await replyTime.waitFor();
-  assert(await userTime.isHidden());
-  assert.equal(await messageHeight(), initialHeight);
+  for (const [message, other, label, text] of [
+    [userMessage, reply, '复制用户消息', '继续刚才的任务'],
+    [reply, userMessage, '复制回答', '本次任务因猫粮用尽而停止。'],
+  ]) {
+    await message.hover();
+    assert(await revealed(message));
+    assert(!(await revealed(other)));
+    const actions = message.locator('.message-actions');
+    await actions.locator('time.message-time').waitFor();
+    const copy = actions.getByRole('button', { name: label });
+    await copy.click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), text);
+    await copy.getByText('已复制').waitFor();
+    assert.equal(await messageHeight(), initialHeight);
+    await page.screenshot({ path: join(gallery, label + '.png') });
+  }
   await page.mouse.move(1, 1);
-  await replyTime.waitFor({ state: 'hidden' });
-  mark('Each message reveals its own trailing timestamp on hover without moving the conversation');
+  assert(!(await revealed(reply)));
+  await reply.hover();
+  await reply.getByRole('button', { name: /轮回答分叉/ }).click();
+  const point = page.getByLabel('分叉位置', { exact: true });
+  assert.equal(await point.inputValue(), (await reply.getAttribute('id')).slice('message-'.length));
+  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  mark('Message actions follow the timestamp, copy only the visible answer or user text, and fork at the selected reply');
   const balance = page.getByRole('button', { name: '剩余猫粮 0，查看套餐', exact: true });
   await balance.waitFor();
   const hint = page.locator('.cat-food-hint');
