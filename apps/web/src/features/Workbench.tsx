@@ -143,24 +143,25 @@ function runNotice(status: Session['status'], answer: string) {
   }
 }
 
-function CopyButton({ text, label = '复制', className = 'text-button' }: { text: string; label?: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   return (
     <button
       type="button"
-      className={className}
       aria-label={label}
-      onClick={() => {
-        void copyText(text)
-          .then(() => {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1600);
-          })
-          .catch(() => {});
-      }}
+      title={label}
+      onClick={() => void copyText(text).then(
+        () => setFeedback('已复制'),
+        () => setFeedback('复制失败'),
+      )}
     >
-      {copied ? <Check size={13} /> : <Copy size={13} />}
-      <span>{copied ? '已复制' : label}</span>
+      {feedback === '已复制' ? <Check size={13} /> : <Copy size={13} />}
+      <span aria-live="polite">{feedback || '复制'}</span>
     </button>
   );
 }
@@ -404,7 +405,7 @@ export function Workbench({
       { ...addCanvasItems(current, [forestImage], false, true), camera: undefined });
   }, [showForest, updateCanvas]);
   const inputHint = compact
-    ? `${desktopShortcutLabels().focus} 聚焦 · / 或 @ 选择命令 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
+    ? `${desktopShortcutLabels().focus} 聚焦 · / 或 @ 选择命令 · Enter 发送 · Alt+Enter 或 Shift+Enter 换行\n可拖入文件或粘贴截图`
     : undefined;
   const activeTeam = resolveExpertTeam('project', project?.expertTeamId);
   const gameTeamActive = isGameExpertTeam(activeTeam);
@@ -959,7 +960,19 @@ export function Workbench({
                   </details>
                 ) : m.role === 'user' ? (
                   <>
-                    <div className="user-bubble">{m.text}</div>
+                    <div
+                      className="user-bubble"
+                      onMouseDown={(event) => {
+                        // A fresh drag inside an old selection should select again, not drag a text ghost.
+                        if (event.button !== 0 || event.detail !== 1 || event.shiftKey ||
+                            event.ctrlKey || event.metaKey || event.altKey) return;
+                        const selection = window.getSelection();
+                        if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true))
+                          selection.removeAllRanges();
+                      }}
+                    >
+                      {m.text}
+                    </div>
                     {m.assetIds?.length ? (
                       <span className="message-meta">
                         <Paperclip size={12} />
@@ -1034,16 +1047,6 @@ export function Workbench({
                       {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
-                      <div className="message-actions">
-                        <button
-                          className="text-button"
-                          aria-label={`从第 ${roundNumbers.get(m.id)} 轮回答分叉`}
-                          onClick={() => setFork({ messageId: m.id })}
-                        >
-                          <GitBranch size={13} />
-                          从此处分叉
-                        </button>
-                      </div>
                       {m.sample && (
                         <>
                           <button className="document-link" onClick={() => openFile('关卡设计.md')}>
@@ -1086,7 +1089,26 @@ export function Workbench({
                     </div>
                   </>
                 )}
-                <time className="message-time" dateTime={m.at}>{formatTime(m.at)}</time>
+                <div className="message-actions">
+                  <time className="message-time" dateTime={m.at}>{formatTime(m.at)}</time>
+                  {!isGoalSupervisorMessage(m) && m.text && (
+                    <CopyButton
+                      text={m.role === 'assistant' ? answerText(m) : m.text}
+                      label={m.role === 'assistant' ? '复制回答' : '复制用户消息'}
+                    />
+                  )}
+                  {m.role === 'assistant' && (
+                    <button
+                      type="button"
+                      title="从此处创建分支"
+                      aria-label={`从第 ${roundNumbers.get(m.id)} 轮回答分叉`}
+                      onClick={() => setFork({ messageId: m.id })}
+                    >
+                      <GitBranch size={13} />
+                      分支
+                    </button>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -1331,7 +1353,7 @@ export function Workbench({
           {(!compact || workMode === 'plan') && (
             <div className="composer-caption">
               <span>
-                {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Shift+Enter 换行'}
+                {workMode === 'plan' ? '先制定计划，确认后开始' : 'Enter 发送 · Alt+Enter 或 Shift+Enter 换行'}
               </span>
               {!compact && <ComposerShortcutHint />}
             </div>

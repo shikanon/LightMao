@@ -1405,8 +1405,26 @@ kbd {
   border-radius: 12px 12px 3px 12px;
   padding: 14px 17px;
   line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-size: var(--type-body);
-  max-width: 480px;
+  max-width: min(480px, 100%);
+}
+/* Several skins use the selection tint as the bubble and code background. */
+.messages :is(.user-bubble, .assistant-body) {
+  user-select: text;
+  -webkit-app-region: no-drag;
+}
+.messages .user-bubble {
+  cursor: text;
+}
+.messages ::selection {
+  background-color: Highlight;
+  color: HighlightText;
+}
+.message-actions,
+.agent-heading {
+  user-select: none;
 }
 .message-meta {
   font-size: var(--type-caption);
@@ -1447,22 +1465,37 @@ kbd {
   color: var(--muted);
   white-space: nowrap;
 }
-.message-time {
-  display: block;
-  visibility: hidden;
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding-top: 4px;
   line-height: 16px;
   font-size: var(--type-caption);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
+.message.user .message-time {
+  order: 1;
+}
+.message-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  font: inherit;
+  color: inherit;
+}
+.message-actions > button:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
 @media (hover: hover) {
-  .message:hover > .message-time {
-    visibility: visible;
+  .message:not(:hover, :has(:focus-visible)) > .message-actions {
+    opacity: 0;
   }
 }
 .assistant-body,
-.message.assistant > .message-time {
+.message.assistant > .message-actions {
   padding-left: 41px;
 }
 .assistant-body {
@@ -2880,7 +2913,7 @@ kbd {
     padding: 24px 19px 15px;
   }
   .assistant-body,
-  .message.assistant > .message-time {
+  .message.assistant > .message-actions {
     padding-left: 32px;
   }
   .agent-avatar {
@@ -2946,7 +2979,7 @@ kbd {
     padding: 28px 35px;
   }
   .assistant-body,
-  .message.assistant > .message-time {
+  .message.assistant > .message-actions {
     padding-left: 41px;
   }
   .with-preview .conversation {
@@ -3029,7 +3062,7 @@ kbd {
     margin-bottom: 3px;
   }
   .assistant-body,
-  .message.assistant > .message-time {
+  .message.assistant > .message-actions {
     padding-left: 0;
   }
   .agent-heading {
@@ -3508,20 +3541,6 @@ td {
   margin-left: auto;
   font-size: var(--type-caption);
   color: var(--muted);
-}
-.message-actions {
-  display: flex;
-  margin-top: 15px;
-}
-.message-actions > button {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--type-caption);
-  color: var(--muted);
-}
-.message-actions > button:hover {
-  color: var(--accent);
 }
 .branch-note {
   flex-wrap: wrap;

@@ -492,6 +492,10 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             partition: 'persist:lightmao-' + namespace(apiBase),
           },
         });
+        win.webContents.on('context-menu', (_event, params) => {
+          if (params.isEditable || !params.selectionText || !params.editFlags.canCopy) return;
+          Menu.buildFromTemplate([{ role: 'copy', label: '复制' }]).popup({ window: win });
+        });
         windowsIcon?.syncWindowsIcon(app, win, launchIcon);
         disposeTransport = installTransport({
           session: win.webContents.session,

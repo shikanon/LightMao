@@ -161,6 +161,19 @@ export function useSlashComposer(options: Options) {
         composingRef.current
       )
         return true;
+      // Handle Alt+Enter before menu selection or submission. Native insertion preserves undo.
+      if (event.key === 'Enter' && event.altKey) {
+        event.preventDefault();
+        const field = event.currentTarget;
+        const { selectionStart: start, selectionEnd: end } = field;
+        if (start === end && field.maxLength >= 0 && field.value.length >= field.maxLength)
+          return true;
+        if (!document.execCommand('insertText', false, '\n')) {
+          field.setRangeText('\n', start, end, 'end');
+          change(field.value);
+        }
+        return true;
+      }
       if (!open) return false;
       if (event.key === 'Escape') {
         event.preventDefault();
