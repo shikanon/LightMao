@@ -1,3 +1,4 @@
+import { textPageLimit } from './read-page-limit.ts';
 import { imageTransportOverhead } from './image-context-budget.ts';
 import { createHash } from 'node:crypto';
 import { Agent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
@@ -3991,6 +3992,7 @@ export function sessionHistoryReader(
 ): AgentTool {
   return {
     name: 'read_session_history',
+    prepareArguments: textPageLimit.prepareArguments,
     label: '回读会话原文',
     description:
       'Read history only. Choose one: messageId for original, runId for final checkpoint, or index (beforeMessageId optional). ' +
@@ -4006,7 +4008,7 @@ export function sessionHistoryReader(
       } : {}),
       query: Type.Optional(Type.String({ maxLength: 200 })),
       offset: Type.Optional(Type.Integer({ minimum: 0 })),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 4000 })),
+      limit: textPageLimit.parameter,
     }, {
       additionalProperties: false,
       dependencies: {

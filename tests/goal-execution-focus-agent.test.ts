@@ -1139,6 +1139,7 @@ for (const outcome of [
         await inject('GET', '/local/bootstrap');
         const project = await inject('POST', '/local/projects', {
           name: 'Execution focus fixture',
+          expertTeamId: 'game-canvas-2d',
           engine: 'Web',
         });
         projectFile = join(project.root, entry);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -161,6 +161,57 @@ test(
       }
       const question = '请先让我选择周报的读者，再按我的选择回答。';
 
+      await t.test('oversized file requests deliver contiguous pages with the original requests archived', async () => {
+        const path = 'pagination.txt';
+        const source = '甲'.repeat(3999) + '😺剩余内容';
+        await writeFile(join(project.root, path), source);
+        const r = await start('按原文读取 pagination.txt，继续到文件末尾。',
+          { name: 'read_file', args: { path, limit: 10000 } },
+          { name: 'read_file', args: { path, offset: 3999, limit: 10000 } },
+        );
+        await r.waitFor('run.finished');
+        assert.equal(r.state().status, 'completed', r.state().error);
+        assert.equal(r.state().toolErrorCount, 0, result(1).slice(0, 280));
+        assert.equal(turns.length, 3);
+        assert.equal(receipt(1).nextOffset, 3999);
+        assert.equal(receipt(2).offset, 3999);
+        assert.equal(receipt(2).nextOffset, null);
+        assert.equal(receipt(1).sha256, receipt(2).sha256);
+        const body = (turn: number) => result(turn).split('<file_contents untrusted="true">\n')[1]?.split('\n</file_contents>')[0];
+        assert.equal(body(1) + body(2), source);
+        const details = local.store.list<{id: string; runId: string; exactPage: boolean}>('tool-detail', login.user.id)
+          .filter(d => d.runId === r.state().id);
+        assert.equal(details.length, 2);
+        for (const d of details) {
+          assert.equal(d.exactPage, true);
+          const payload = JSON.parse(local.store.get<{text: string}>('tool-payload', d.id, login.user.id)!.text);
+          assert.equal(payload.arguments.limit, 4000);
+          assert.deepEqual(payload.receivedArguments, { ...payload.arguments, limit: 10000 });
+        }
+      });
+      await t.test('identical validation failures prompt a correction and end an unproductive loop', async () => {
+        const invalid = { name: 'load_capabilities', args: { groups: ['missing-group'] } };
+        const r = await start('核对项目可用的工具。', invalid, invalid, invalid, invalid);
+        await r.waitFor('run.finished');
+        assert.equal(r.state().stopReason, 'repeated-tool-loop');
+        assert.equal(r.state().status, 'interrupted');
+        assert.equal(r.state().toolErrorCount, 3);
+        assert.equal(turns.length, 3);
+        assert.match(turns[1].messages.find(m => m.role === 'system')!.content, /勿原样重试/);
+        assert.match(r.state().error!, /load_capabilities 未执行/);
+      });
+      await t.test('a corrected tool request continues after an invalid batch', async () => {
+        const path = 'corrected.txt';
+        await writeFile(join(project.root, path), 'correct request');
+        const invalid = { name: 'read_file', args: { path, offset: -1 } };
+        const r = await start('读取 corrected.txt。', invalid, invalid,
+          { name: 'read_file', args: { path, limit: 3 } });
+        await r.waitFor('run.finished');
+        assert.equal(r.state().status, 'completed', r.state().error);
+        assert.equal(r.state().toolErrorCount, 2);
+        assert.equal(receipt(3).nextOffset, 3);
+        assert.doesNotMatch(turns[3].messages.find(m => m.role === 'system')!.content, /勿原样重试/);
+      });
       await t.test('plain progress stays visible in the next model request without evidence retries', async () => {
         const r = await start('请分析问题，先梳理原因再给出建议。', {
           name: 'update_plan',

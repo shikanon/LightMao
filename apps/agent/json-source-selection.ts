@@ -79,24 +79,37 @@ export function jsonSourcePage(text: string, raw: unknown) {
   if (args.valueOffset > totalChars)
     fail('JSON所选原文分页偏移越界', 'PROJECT_JSON_PAGE_INVALID');
   const offset = range.start + args.valueOffset;
-  let end = Math.min(range.end, offset + args.limit);
-  const render = () => ({
+  const sha256 = createHash('sha256').update(text).digest('hex');
+  return fitSourcePage(text, offset, Math.min(range.end, offset + args.limit), end => ({
     path: args.path, offset, totalChars: text.length, nextOffset: end < text.length ? end : null,
-    sha256: createHash('sha256').update(text).digest('hex'),
+    sha256,
     jsonSelection: {
       pointer: args.jsonPointer, ...range, totalChars, valueOffset: args.valueOffset,
       nextValueOffset: end < range.end ? end - range.start : null,
     } satisfies JsonSourceSelection,
     text: text.slice(offset, end),
-  });
-  // Preserve the existing exact-page envelope, including long legal paths and
-  // pointers. A shorter actual page is explicit in its continuation.
+  }));
+}
+
+/** Keep the entire original page in the model message. Long JSON pointers
+ * and table summaries consume space too. Always rebuild both cursors. */
+export function fitSourcePage<T extends { text: string }>(
+  source: string, offset: number, end: number, render: (end: number) => T,
+): T {
+  // UTF-16 cursors must never deliver an isolated surrogate to the provider.
+  const splitsPair = (at: number) =>
+    /[\uD800-\uDBFF]/u.test(source.charAt(at - 1)) && /[\uDC00-\uDFFF]/u.test(source.charAt(at));
+  if (splitsPair(offset)) throw Error('分页起点位于字符中间，请使用上一页返回的续读位置');
   while (true) {
-    const page = render(), { text: contents, ...metadata } = page;
+    if (splitsPair(end)) {
+      if (end === offset + 1) throw Error('当前字符需要两个编码单元，请省略 limit 或传入至少 2');
+      end--;
+    }
+    const page = render(end), { text: contents, ...metadata } = page;
     const length = JSON.stringify(metadata).length +
       '\n<file_contents untrusted="true">\n'.length + contents.length + '\n</file_contents>'.length;
     if (length <= jsonSourceLimits.outputChars) return page;
     end -= length - jsonSourceLimits.outputChars;
-    if (end <= offset) fail('JSON分页元数据超出原文封装范围', 'PROJECT_JSON_PAGE_INVALID');
+    if (end <= offset) fail('分页元数据超出原文封装范围', 'PROJECT_JSON_PAGE_INVALID');
   }
 }

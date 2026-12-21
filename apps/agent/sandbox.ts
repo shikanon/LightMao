@@ -1,3 +1,4 @@
+import { textPageLimit } from './read-page-limit.ts';
 import { constants, realpathSync } from 'node:fs';
 import { recordWorkerFileMutation, recordWorkerDirectoryMutation } from './source-mutation.ts';
 import { lstat, realpath, readdir, open, mkdir, rename, unlink, link, type FileHandle } from 'node:fs/promises';
@@ -37,7 +38,7 @@ export const maxPagedProjectTextBytes = 512 * 1024;
  * context projector would otherwise lossily excerpt. This matches the largest
  * certified page (TOOL_CONTEXT_LIMITS.page) and keeps the whole envelope inside
  * the exact-page projection allowance. */
-export const defaultReadFilePageChars = 4000;
+export const defaultReadFilePageChars = textPageLimit.maximum;
 const queues = new Map<string, Promise<unknown>>();
 const denied = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 403, code: 'PROJECT_PATH_FORBIDDEN' });
@@ -682,16 +683,30 @@ export function createProjectTools(
     },
     {
       name: 'read_file',
+      // Derived outputs require a complete, single-page input and bind a later write.
+      prepareArguments: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const args = raw as Record<string, unknown>;
+        if (args.derive != null) return raw;
+        // Pi drops optional nulls only when that field is in this run's schema.
+        if (args.derive === null || args.check === null) {
+          const page = { ...args };
+          if (page.derive === null) delete page.derive;
+          if (page.check === null) delete page.check;
+          return textPageLimit.prepareArguments(page);
+        }
+        return textPageLimit.prepareArguments(raw);
+      },
       label: '读取项目文件',
       description:
-        'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
+        'Prefer omitting limit. Each page returns up to 4000 characters. Continue with offset=nextOffset until null, never advance by requested limit. Original text with offset/totalChars/sha256. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Each returned page is archived for read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
         (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
           delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
         (tableChecks ? ' CSV, TSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 4000 })),
+        limit: textPageLimit.parameter,
         line: Type.Optional(Type.Integer({ minimum: 1 })),
         jsonPointer: Type.Optional(Type.String({ maxLength: 400 })),
         valueOffset: Type.Optional(Type.Integer({ minimum: 0 })),

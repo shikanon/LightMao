@@ -610,6 +610,28 @@ test('Goal planning can omit objective but explicit goal/contract changes and in
     );
   }));
 
+test('plain source coverage cannot stand in for JSON selection, table checks or derivation', () =>
+  fixture((service, store) => {
+    const goal = service.create(owner, session, project, '验证报表的统计结果', 'ark', {
+      evidencePolicy: 'playtest',
+    });
+    service.begin(owner, goal.id, 'report');
+    store.put('run', owner, main(goal, 'report'));
+    service.checkpoint(owner, goal.id, 'report', {
+      phase: 'start', sourceVersion: source, environmentVersion: environment,
+    });
+    const first = page('report.json', 0, 4000);
+    for (let i = 0; i < 9; i++) service.checkpoint(owner, goal.id, 'report', first);
+    const covered = (extra: object) => service.coveredReadPage(
+      owner, session, 'read_file', { path: 'report.json', limit: 4000, ...extra }, goalDigest('report.json'),
+    );
+    assert.equal(covered({})?.end, 4000);
+    assert.equal(covered({ jsonPointer: '/late' }), undefined);
+    assert.equal(covered({ jsonPointer: '', valueOffset: 4000 }), undefined);
+    assert.equal(covered({ check: { expectedRows: 1 } }), undefined);
+    assert.equal(covered({ derive: { left: 'a', op: 'add', right: 'b' } }), undefined);
+  }));
+
 test('legacy exact-page archives rehydrate only owner-scoped Goal coverage, verify payload hashes, and preserve recovery pointers', () =>
   fixture((service, store) => {
     const goal = service.create(owner, session, project, '继续已有源码的实际验证', 'ark', {

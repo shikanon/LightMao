@@ -69,6 +69,23 @@ test('long legal paths and pointers retain the original page envelope and the wh
   const eof = jsonSourcePage(source, { path, jsonPointer: pointer, valueOffset: range.end - range.start });
   assert.equal(eof.text, ''); assert.equal(eof.jsonSelection.nextValueOffset, null);
 });
+test('both JSON cursors stop before a surrogate pair and preserve the original character', () => {
+  const value = '甲'.repeat(3998) + '😺后';
+  const source = JSON.stringify({ label: value });
+  const page = (valueOffset: number, limit = 4000) => jsonSourcePage(source, {
+    path: 'labels.json', jsonPointer: '/label', limit, valueOffset,
+  });
+  const first = page(0);
+  assert.equal(first.jsonSelection.nextValueOffset, 3999);
+  const last = page(3999);
+  assert.equal(first.nextOffset, last.offset);
+  assert.equal(last.jsonSelection.nextValueOffset, null);
+  assert.equal(last.text, '😺后"');
+  assert.equal(first.text + last.text, JSON.stringify(value));
+  assert.throws(() => page(3999, 1), /limit/);
+  assert.throws(() => page(4000), /续读位置/);
+});
+
 test('isolated JSON file reads preserve bytes and reject mixed ranges, cancellation, hidden paths and links', {
   skip: process.platform !== 'darwin', timeout: 60000,
 }, async () => {

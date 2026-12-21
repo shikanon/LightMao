@@ -3189,7 +3189,11 @@ export class WorkflowService {
       offset?: number;
       limit?: number;
     };
-    if (args.line !== undefined || args.query) return undefined;
+    // Selection offsets are relative to the JSON value. Computations require
+    // their own result even if the raw file prefix is already in context.
+    if (args.line !== undefined || args.query ||
+        (name === 'read_file' && ('jsonPointer' in args || 'check' in args || 'derive' in args)))
+      return undefined;
     const path =
       name === 'read_file' && typeof args.path === 'string'
         ? normalizeReadPath(args.path)

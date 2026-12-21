@@ -1,3 +1,4 @@
+import { readPageLimit, serializeReadPage } from './read-page-limit.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -11,6 +12,8 @@ import {
   skillError as fail,
 } from '../../packages/skills/format.ts';
 
+const skillPageLimit = readPageLimit(SKILL_LIMITS.pageChars);
+
 export function createSkillReader(
   selected: SkillSummary[],
   local: LocalSkills,
@@ -19,6 +22,7 @@ export function createSkillReader(
 ): AgentTool {
   return {
     name: 'read_skill_resource',
+    prepareArguments: skillPageLimit.prepareArguments,
     label: '读取可用技能资源',
     description:
       'Read current discovered/user-picked skill IDs/versions for this task, SKILL.md first. Readonly <=4000 chars/page; no scripts/grants.',
@@ -26,7 +30,7 @@ export function createSkillReader(
       skillId: Type.String({ maxLength: 128 }),
       path: Type.Optional(Type.String({ maxLength: 240 })),
       offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 4 * 1024 * 1024 })),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: SKILL_LIMITS.pageChars })),
+      limit: skillPageLimit.parameter,
     }),
     execute: async (_, args, signal) => {
       try {
@@ -41,14 +45,14 @@ export function createSkillReader(
               .min(0)
               .max(4 * 1024 * 1024)
               .optional(),
-            limit: z.number().int().min(1).max(4000).optional(),
+            limit: z.number().int().min(1).max(SKILL_LIMITS.pageChars).optional(),
           })
           .strict()
           .parse(args);
         const selectedSkill =
           selected.find((skill) => skill.id === input.skillId) || fail(403, '这个技能未在本轮选择');
         const path = resourcePath(input.path || 'SKILL.md');
-        let result: unknown;
+        let result: ReturnType<typeof textPage> & { path: string; sha256?: string };
         if (selectedSkill.origin === 'local')
           result = await local.page(owner, selectedSkill.id, path, input, selectedSkill.sha256);
         else {
@@ -67,12 +71,12 @@ export function createSkillReader(
           content: [
             {
               type: 'text',
-              text: JSON.stringify({
+              text: serializeReadPage(result, (data) => ({
                 source: 'selected-skill-resource',
                 skillId: selectedSkill.id,
                 version: selectedSkill.sha256,
-                data: result,
-              }),
+                data,
+              })),
             },
           ],
           details: {},
