@@ -81,7 +81,7 @@ export interface GoalEvidence {
   environmentVersion?: string;
   engine?: 'browser' | 'godot';
   /** Host-only binding of the actual file's visible evidence and user selection. */
-  visualReview?: { id: string; digest: string };
+  visualReview?: { id: string; digest: string; pages?: { id:string; digest:string }[] };
   assessment?: import('./long-horizon.ts').GoalAssessmentObservation;
   replay?: import('./playtest-replay-evidence.ts').PlaytestReplayEvidence;
   eventObservation?: import('./event-plan.ts').EventObservationReceipt;
@@ -1214,6 +1214,7 @@ export interface LocalBootstrap {
     deviceId?: string;
     workflowModes?: boolean;
     automaticGameGoals?: boolean;
+    automaticGeneralGoals?: boolean;
     gameAssetSlots?: boolean;
     previewReplacement?: boolean;
     subAgents?: boolean;

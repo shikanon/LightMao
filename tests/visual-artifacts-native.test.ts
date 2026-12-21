@@ -11,13 +11,13 @@ import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 
 const native = { skip: process.platform !== 'darwin', timeout: 100_000 };
 const viewports = [{ width: 900, height: 500 }];
-async function evidence(work: VisualArtifacts, artifact: VisualArtifact, name: string) {
+async function evidence(work: VisualArtifacts, artifact: VisualArtifact, name: string, frame = 0) {
   const folder = process.env.LIGHTMAO_VISUAL_TEST_EVIDENCE;
   if (!folder) return;
   await mkdir(folder, { recursive: true });
   await writeFile(
     join(folder, name + '.png'),
-    await work.readFrame(artifact.id, artifact.frames[0].id),
+    await work.readFrame(artifact.id, artifact.frames[frame].id),
   );
 }
 
@@ -85,6 +85,9 @@ test(
         assert.ok(img.data[pixel] - img.data[pixel + 2] > 150);
         assert.ok(b.data[pixel + 2] - b.data[pixel] > 150);
         assert.deepEqual(after.frames[i].errors, []);
+        assert.equal(after.frames[i].browser?.actions, 1);
+        assert.equal(after.frames[i].browser?.lastActionChanged, true);
+        assert((after.frames[i].browser?.loadMs ?? -1) >= 0);
       }
       assert.equal(await readFile(join(root, 'app.css'), 'utf8'), original);
       await assert.rejects(
@@ -151,6 +154,109 @@ test(
         (await readdir(dataDir)).some((n) => n.startsWith('visual-work-')),
         false,
       );
+    } finally {
+      await close();
+    }
+  },
+);
+
+test(
+  'isolated visual checks identify unreadable action labels in the captured state',
+  native,
+  async () => {
+    const { root, service, close } = await fixture();
+    try {
+      const path = 'index.html';
+      const original = `<!doctype html><meta charset="utf-8"><title>ready:123</title><style>
+      body { background: #122033; color: white; }
+      button { display: block; margin: 6px; font: 16px sans-serif; }
+      #book { color: #122033; background: #f4c638; padding: 8px 20px; }
+      .lost { display: inline-block; opacity: 0; }
+      @media (max-width: 500px) {
+        #book { color: #f4c638; }
+        #more { overflow: hidden; white-space: nowrap; width: 40px; }
+        a { color: #122033 }
+      }
+    </style><h1>Book your place</h1>
+    <button id="book"><span>Reserve now</span></button>
+    <button id="more">Check available dates</button>
+    <button onclick="this.firstElementChild.className='lost'"><span>Hide label</span></button>
+    <a href="#more">Details</a>
+    <script>window.getComputedStyle = () => ({}); window.__lightmaoObserved = {}</script>`;
+      await writeFile(join(root, path), original);
+      const work = service();
+      const mobile = { width: 390, height: 844 };
+      const base = await work.capture({ path, viewports: [...viewports, mobile] });
+      assert.deepEqual(base.frames[0].errors, []);
+      assert.equal(base.frames[0].browser?.actions, 0);
+      assert.equal(base.frames[0].browser?.lastActionChanged, undefined);
+      assert.equal(base.frames[0].pageCount, undefined);
+      const errors = base.frames[1].errors;
+      assert.equal(errors.length, 3, JSON.stringify(errors));
+      assert.match(errors[0], /\[control-contrast\] node-1:click/);
+      assert.match(errors[1], /\[control-clipped\] node-2:click/);
+      assert.match(errors[2], /\[control-contrast\] node-4:click/);
+      assert.doesNotMatch(errors.join(' '), /Reserve now|available dates/);
+      await evidence(work, base, 'controls-desktop');
+      await evidence(work, base, 'controls-mobile-before', 1);
+      const after = await work.capture({ path, viewports, actionIds: ['node-3:click'] });
+      assert.match(after.frames[0].errors[0], /\[control-hidden\] node-3:click/);
+      assert.equal(after.frames[0].browser?.lastActionChanged, true);
+      const candidate = await work.experiment(base.id, {
+        path,
+        edits: [{ oldText: 'color: #122033;', newText: 'color: #f4c638;' }],
+      });
+      assert.match(candidate.frames[0].errors[0], /\[control-contrast\]/);
+      await assert.rejects(work.promote(candidate.id), /浏览器错误|视觉|控件/);
+      const fixed = await work.experiment(base.id, {
+        path,
+        edits: [
+          { oldText: '#book { color: #f4c638; }', newText: '#book { color: black; }' },
+          { oldText: 'width: 40px;', newText: 'width: auto;' },
+          { oldText: 'a { color: #122033 }', newText: 'a { color: white }' },
+        ],
+      });
+      assert.deepEqual(
+        fixed.frames.flatMap((f) => f.errors),
+        [],
+      );
+      await evidence(work, fixed, 'controls-mobile-after', 1);
+      assert.equal(await readFile(join(root, path), 'utf8'), original);
+    } finally {
+      await close();
+    }
+  },
+);
+
+test(
+  'decorated, intentionally shortened and icon labels need visual judgement',
+  native,
+  async () => {
+    const { root, service, close } = await fixture();
+    try {
+      const path = 'index.html';
+      await writeFile(
+        join(root, path),
+        `<style>
+      body { background: black; }
+      button { color: black; background: black; }
+      .icon::before { content: "★"; color: white; }
+      a, div { position: absolute; left: 4px; top: 150px; font: 32px sans-serif; }
+      div { width: 100%; height: 60px; background: white; pointer-events: none; }
+    </style>
+    <button hidden>Hidden</button><button disabled>Disabled</button>
+    <button class="icon"><span hidden>Star</span></button>
+    <button style="color: white; width: 50px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Long caption</button>
+    <button style="background-image: linear-gradient(white, gray)">Gradient</button>
+    <button style="text-shadow: 0 0 1px white">Shadow</button>
+    <button><span style="color:white">Nested</span></button>
+    <button><svg width="24" height="24"><circle cx="12" cy="12" r="10" fill="white"/></svg><span hidden>Play</span></button>
+    <button style="color:white">Done<span hidden>!</span></button>
+    <div></div><a style="color:black" href="#">Readable on painted sibling</a>`,
+      );
+      const visual = await service().capture({ path, viewports, actionIds: ['wait'] });
+      assert.deepEqual(visual.frames[0].errors, []);
+      assert.equal(visual.frames[0].browser?.lastActionChanged, false);
     } finally {
       await close();
     }
@@ -229,6 +335,8 @@ test(
       const work = service();
       const a = await work.capture({ path: 'logo.svg', viewports });
       assert.deepEqual(a.frames[0].errors, []);
+      assert.equal(a.frames[0].pageCount, undefined);
+      assert.equal(a.frames[0].browser, undefined);
       const b = await work.experiment(a.id, {
         path: 'logo.svg',
         edits: [{ oldText: 'teal', newText: 'blue' }],
@@ -352,6 +460,8 @@ test('PDF capture renders the requested page and rejects a non-existent page', n
     const work = service();
     for (const page of [1, 2]) {
       const a = await work.capture({ path: 'slides.pdf', page, viewports });
+      assert.equal(a.frames[0].pageCount, 2);
+      assert.equal(a.frames[0].browser, undefined);
       const img = decodePng(await work.readFrame(a.id, a.frames[0].id));
       const pixel = (Math.floor(img.height / 2) * img.width + Math.floor(img.width / 2)) * 4;
       const redMinusBlue = img.data[pixel] - img.data[pixel + 2];
@@ -422,6 +532,8 @@ test(
         path: 'deck.pptx',
         replacementPath: 'other.pptx',
       });
+      assert.equal(original.frames[0].pageCount, 1);
+      assert.equal(candidate.frames[0].pageCount, 1);
       assert.notEqual(candidate.frames[0].sha256, original.frames[0].sha256);
       await evidence(work, original, 'pptx-baseline');
       await evidence(work, candidate, 'pptx-candidate');

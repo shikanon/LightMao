@@ -11,12 +11,12 @@ import { finalModelRequestPayload } from './model-request-budget.ts';
 import type { DreamComplete, DreamCompleteInput } from './project-dream-candidates.ts';
 
 /**
- * Real host-side model call for the offline dream step. It reuses the same
+ * Host-side review call for history review and independent consultation. It reuses the same
  * gateway routing, expected-model headers and request budget as the rest of the
- * host. It requires a write-authorized request or opt-in idle budget;
+ * host. Callers must verify the relevant permission before dispatch,
  * its output is always treated as untrusted candidate data.
  */
-export function createGatewayDreamComplete(deps: {
+export function createGatewayReviewComplete(deps: {
   apiUrl: string;
   token: string;
   bootstrap: CloudBootstrap;
@@ -65,7 +65,7 @@ export function createGatewayDreamComplete(deps: {
       );
       const text = await response.text();
       if (!response.ok) {
-        let message = '离线整合模型调用失败';
+        let message = '审阅模型调用失败';
         try {
           const body = JSON.parse(text) as { error?: { message?: string } | string };
           message = typeof body.error === 'string' ? body.error : body.error?.message || message;
@@ -90,7 +90,7 @@ export function createGatewayDreamComplete(deps: {
                 )
                 .join('')
             : '';
-      if (!out.trim()) throw new Error('离线整合模型返回为空');
+      if (!out.trim()) throw new Error('审阅模型返回为空');
       return { text: out, model: json.model || review.modelId, tokens: json.usage?.total_tokens };
     }),
     JSON.stringify([
@@ -101,3 +101,5 @@ export function createGatewayDreamComplete(deps: {
     ]),
   );
 }
+
+export const createGatewayDreamComplete = createGatewayReviewComplete;

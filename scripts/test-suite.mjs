@@ -15,6 +15,9 @@ const unitTests = new Set([
   'tests/execution-feedback.test.ts',
   'tests/visual-artifacts.test.ts',
   'tests/visual-review.test.ts',
+  'tests/general-verification.test.ts',
+  'tests/general-acceptance.test.ts',
+  'tests/memory-file-repairs.test.ts',
   'tests/game-act-recovery.test.ts',
   'tests/task-board.test.ts',
   'tests/board-worktree.test.ts',
@@ -63,6 +66,9 @@ const unitTests = new Set([
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
   unitTests.add('tests/execution-feedback-native.test.ts');
+  unitTests.add('tests/general-verification-native.test.ts');
+  unitTests.add('tests/general-conversation-native.test.ts');
+  unitTests.add('tests/general-verification-host-native.test.ts');
   unitTests.add('tests/project-memory-main-native.test.ts');
   unitTests.add('tests/memory-dream-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');

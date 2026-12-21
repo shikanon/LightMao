@@ -176,7 +176,7 @@ function jsonRequired(text: string, path: string) {
 
 // Only compare an explicit, unambiguous requirement to the native worker's
 // actual snapshot. Never turn a model-supplied expectedRows into a user rule.
-function tableProblem(text: string, path: string, shape: unknown): Cause | undefined {
+export function tableProblem(text: string, path: string, shape: unknown): Cause | undefined {
   if (
     !/\.(?:csv|tsv)$/i.test(path) ||
     text.match(/\.(?:csv|tsv)\b/gi)?.length !== 1 ||

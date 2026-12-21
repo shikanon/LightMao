@@ -47,6 +47,7 @@ import type {
   RunActivity,
   AgentPlan,
 } from '../../../../packages/shared/types';
+import { pendingDecision, UserDecision } from './UserDecision';
 import { useVisualReviews } from './useVisualReviews';
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
@@ -80,6 +81,7 @@ import {
 import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
+import { generalRequestWorkMode } from '../../../../packages/shared/general-request-mode';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
 import { isGameExpertTeam, resolveExpertTeam } from '../../../../packages/shared/expert-teams';
 import { composerSkills } from './slash-composer';
@@ -300,6 +302,7 @@ export function Workbench({
     !!s?.archivedAt ||
     !!w.sessionError;
   const visual = useVisualReviews(runEvents, unavailable);
+  const decision = pendingDecision(runEvents,s?.activeRunId);
   const [fork, setFork] = useState<{ messageId?: string }>(),
     [manage, setManage] = useState(false),
     [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -415,11 +418,14 @@ export function Workbench({
   });
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
-  const predictedMode = gameTeamActive ? gameRequestWorkMode({
+  const chooseWorkMode = gameTeamActive ? gameRequestWorkMode :
+    w.local.runtime.automaticGeneralGoals && !availableSkillIds.length ? generalRequestWorkMode :
+      (options: {prompt: string; workMode?: WorkMode; access: string}) => options.workMode ?? 'act';
+  const predictedMode = chooseWorkMode({
     prompt: draftMode.text,
     workMode: draftMode.explicitMode,
     access: project?.access === 'write' ? 'write' : 'read',
-  }) : draftMode.explicitMode ?? 'act';
+  });
   const workMode = slash.mode;
   const showTaskHint =
     compact && s && s.messages.length === 0 && !s.activeRunId && !unavailable &&
@@ -576,11 +582,11 @@ export function Workbench({
       w.notify('一条消息最多引用8份资料，请减少已选资料后发送。');
       return;
     }
-    const selectedMode = gameTeamActive ? gameRequestWorkMode({
+    const selectedMode = chooseWorkMode({
       prompt: text,
       workMode: explicitMode,
       access: project?.access === 'write' ? 'write' : 'read',
-    }) : explicitMode ?? 'act';
+    });
     if (selectedMode !== 'act' && !workflowSupported) {
       w.notify('当前本地 Agent 不支持 Plan / Goal，请先升级后再发送；此次指令未执行。');
       return;
@@ -594,7 +600,7 @@ export function Workbench({
         mode,
         ...(explicitMode !== undefined
           ? { workMode: explicitMode }
-          : w.local.runtime.automaticGameGoals
+          : (gameTeamActive ? w.local.runtime.automaticGameGoals : w.local.runtime.automaticGeneralGoals)
             ? {}
             : { workMode: selectedMode }),
         // Explicitly follow the project even if an older session saved an override.
@@ -609,7 +615,7 @@ export function Workbench({
                 ...(gameTeamActive && w.local.runtime.referenceMedia ? { visualMinScore } : {}),
               },
             }
-          : selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
+          : gameTeamActive && selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
             ? { goalOptions: automaticGameGoalOptions }
             : {}),
       });
@@ -1065,7 +1071,7 @@ export function Workbench({
                   <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
-                <span className="mode-label">{visual.request ? '等待确认' : '执行中'}</span>
+                <span className="mode-label">{visual.request || decision ? '等待确认' : '执行中'}</span>
               </div>
               <div className="assistant-body">
                 <ExecutionTrace
@@ -1101,6 +1107,7 @@ export function Workbench({
         )}
         <div className="composer-region">
           {visual.request}
+          {decision && <UserDecision key={decision.id} item={decision} />}
           {w.local.runtime.subAgents && !(preview && tab === 'collaboration') && (
             <SubagentsPanel
               key={`subagents-${s.id}`}
@@ -1140,7 +1147,8 @@ export function Workbench({
           )}
           {draftMode.explicitMode === undefined && predictedMode === 'goal' && (
             <p className="composer-shortcut-hint">
-              完整游戏请求默认持续执行并自动试玩，可随时暂停。
+              {gameTeamActive ? '完整游戏请求默认持续执行并自动试玩，可随时暂停。' :
+                <>将用目标模式持续执行与复验，可能增加模型用量。<button type="button" onClick={slash.remove}>改为单次执行</button></>}
             </p>
           )}
           {workMode === 'goal' && (

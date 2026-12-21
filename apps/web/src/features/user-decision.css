@@ -1,0 +1,48 @@
+.agent-choice {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 8px;
+  font-size: var(--type-ui);
+  overflow: auto;
+  max-height: min(42vh, 390px);
+  overflow-wrap: anywhere;
+}
+.agent-choice fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.agent-choice legend {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.agent-choice label,
+.agent-choice footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 4px;
+}
+.agent-choice label {
+  cursor: pointer;
+  border-radius: 7px;
+}
+.agent-choice label:hover,
+.agent-choice label:has(input:checked) {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+.agent-choice input {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.agent-choice footer {
+  margin-top: 8px;
+  justify-content: space-between;
+  font-size: var(--type-caption);
+  color: var(--muted);
+  flex-wrap: wrap;
+}

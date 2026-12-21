@@ -41,16 +41,28 @@ export const visualCaptureInputSchema = z
   .refine((v) => !v.actionIds?.length || htmlPath.test(v.path), '仅 HTML 支持可观察输入');
 export type VisualCaptureInput = z.infer<typeof visualCaptureInputSchema>;
 
+const sourceEdit = z
+  .object({
+    path: pathSchema.refine(
+      (p) => /\.(?:html?|css|m?js|svg|json)$/i.test(p),
+      '仅支持可渲染作品源文件的精确编辑',
+    ),
+    edits: exactFileEdits,
+  })
+  .strict();
 export const visualExperimentChangeSchema = z.union([
-  z
-    .object({
-      path: pathSchema.refine(
-        (p) => /\.(?:html?|css|m?js|svg|json)$/i.test(p),
-        '仅支持可渲染作品源文件的精确编辑',
-      ),
-      edits: exactFileEdits,
-    })
-    .strict(),
+  sourceEdit
+    .extend({ related: z.array(sourceEdit).min(1).max(3).optional() })
+    .strict()
+    .refine((change) => {
+      const all = [change, ...(change.related ?? [])];
+      return (
+        new Set(all.map((c) => c.path)).size === all.length &&
+        all
+          .flatMap((c) => c.edits)
+          .reduce((sum, e) => sum + e.oldText.length + e.newText.length, 0) <= 64000
+      );
+    }, '每个路径只允许出现一次，实验总文本不能超过 64000 字符'),
   z
     .object({ path: pathSchema, replacementPath: pathSchema })
     .strict()
@@ -74,6 +86,9 @@ export interface VisualArtifact {
   baseSha256: string;
   createdAt: string;
   changePath?: string;
+  // Combined previews deliberately lack a one-file apply receipt. Main uses
+  // ordinary guarded edits and captures the actual integrated version again.
+  previewEdits?: { path: string; expectedSha256: string; candidateSha256: string }[];
   frames: Array<{
     id: string;
     sha256: string;
@@ -84,6 +99,8 @@ export interface VisualArtifact {
     untrustedControlLabels?: Record<string, string>;
     viewport: z.infer<typeof viewport>;
     webGL: boolean;
+    pageCount?: number;
+    browser?: { actions: number; lastActionChanged?: boolean; loadMs: number };
   }>;
 }
 interface Options {
@@ -109,6 +126,8 @@ interface RecordData {
   rootSha: string;
   commands: BrowserInputCommand[][];
   images: BlobRef[];
+  // Keep private dependency paths out of model-facing capture results.
+  observed?: string[];
   before?: BlobRef;
   after?: BlobRef;
   state: 'ready' | 'promoting' | 'promoted' | 'reverting' | 'reverted';
@@ -124,7 +143,7 @@ const unknown = () =>
     outcome: 'unknown',
   });
 
-/** Host-owned capture and single-file experiments. No model-supplied URL, file
+/** Host-owned capture and isolated experiments. No model-supplied URL, file
  * bytes, executable, selectors or script is accepted as rendering evidence. */
 export class VisualArtifacts {
   constructor(private readonly options: Options) {}
@@ -144,6 +163,20 @@ export class VisualArtifacts {
   }
   get(id: string): VisualArtifact {
     return this.record(id).artifact;
+  }
+  observed(id: string, path: string) {
+    return this.record(id).observed?.includes(path) ?? false;
+  }
+  async htmlEntry(signal: AbortSignal) {
+    await this.authorized(false, signal);
+    const snapshot = await this.fingerprint(this.options.root, signal);
+    await this.authorized(false, signal);
+    const entries = snapshot.files
+      .map((f) => f.path)
+      .filter((p) => htmlPath.test(p) && visualPathAllowed(p));
+    if (entries.length === 1) return entries[0];
+    if (entries.includes('index.html')) return 'index.html';
+    return undefined;
   }
   private async authorized(write: boolean, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -242,7 +275,10 @@ export class VisualArtifacts {
     const base = this.record(baseId);
     if (base.artifact.kind !== 'baseline') throw Error('实验必须从基线启动');
     const parsed = visualExperimentChangeSchema.parse(change);
-    if (!htmlPath.test(base.artifact.input.path) && parsed.path !== base.artifact.input.path)
+    if (
+      !htmlPath.test(base.artifact.input.path) &&
+      (parsed.path !== base.artifact.input.path || ('related' in parsed && parsed.related))
+    )
       throw Error('目标文件未被受控预览加载，独立作品只能替换本身');
     if ('replacementPath' in parsed && parsed.path !== base.artifact.input.path)
       throw Error('二进制替换只允许已采集的作品本身');
@@ -274,26 +310,53 @@ export class VisualArtifacts {
       };
       let before: Buffer | undefined, after: Buffer | undefined;
       let candidate = snapshot;
-      if (change) {
-        const path = change.path;
-        before = await source(path);
-        const expectedSha256 = digest(before);
-        if ('replacementPath' in change) {
-          const replacement = await source(change.replacementPath);
-          verifyVisualFormat(path, before);
-          await this.replace(stage, path, replacement, expectedSha256, signal);
-        } else {
-          if (!Buffer.from(before.toString()).equals(before))
-            throw Error('文本候选只接受 UTF-8 原文');
-          await executor.file(stage, true, 'edit_file', { ...change, expectedSha256 }, signal);
+      const changes = change
+        ? [change, ...('related' in change ? (change.related ?? []) : [])]
+        : [];
+      const previewEdits: NonNullable<VisualArtifact['previewEdits']> = [];
+      if (changes.length) {
+        for (const part of changes) {
+          const path = part.path,
+            bytes = await source(path),
+            expectedSha256 = digest(bytes);
+          if ('replacementPath' in part) {
+            const replacement = await source(part.replacementPath);
+            verifyVisualFormat(path, bytes);
+            await this.replace(stage, path, replacement, expectedSha256, signal);
+          } else {
+            if (!Buffer.from(bytes.toString()).equals(bytes))
+              throw Error('文本候选只接受 UTF-8 原文');
+            await executor.file(
+              stage,
+              true,
+              'edit_file',
+              { path, edits: part.edits, expectedSha256 },
+              signal,
+            );
+          }
+          if (changes.length === 1) before = bytes;
         }
         candidate = await this.fingerprint(stage, signal);
-        const changed = candidate.files.find((f) => f.path === path);
-        if (!changed || changed.sha256 === expectedSha256) throw Error('实验未改变目标文件');
-        const expected = snapshot.files.map((f) => (f.path === path ? changed : f));
+        const updated = new Map(candidate.files.map((f) => [f.path, f]));
+        const changedPaths = new Set(changes.map((c) => c.path));
+        const expected = snapshot.files.map((f) => {
+          if (!changedPaths.has(f.path)) return f;
+          const value = updated.get(f.path);
+          if (!value || f.sha256 === value.sha256) throw Error('实验未改变目标文件');
+          previewEdits.push({
+            path: f.path,
+            expectedSha256: f.sha256,
+            candidateSha256: value.sha256,
+          });
+          return value;
+        });
         if (digest(JSON.stringify(expected)) !== candidate.sha256)
           throw Error('实验发生了非预期的文件变化');
-        after = await verifiedArtifactBytes(join(stage, path), changed);
+        if (changes.length === 1)
+          after = await verifiedArtifactBytes(
+            join(stage, changes[0].path),
+            updated.get(changes[0].path)!,
+          );
       }
       await this.authorized(!!change, signal);
       const { frames, images, commands, observedPaths } = await renderVisualArtifact(
@@ -304,7 +367,7 @@ export class VisualArtifacts {
         signal,
         base?.commands,
       );
-      if (change && !observedPaths.has(change.path))
+      if (changes.some((part) => !observedPaths.has(part.path)))
         throw Error('候选修改的文件未被受控预览加载，拒绝将未验证的变更提升到当前版本');
       if ((await this.fingerprint(root, signal)).sha256 !== snapshot.sha256) throw stale();
       const artifact: VisualArtifact = {
@@ -312,6 +375,7 @@ export class VisualArtifacts {
         kind: change ? 'candidate' : 'baseline',
         input,
         ...(change && base ? { changePath: change.path, baseId: base.id } : {}),
+        ...(changes.length > 1 ? { previewEdits } : {}),
         sourceSha256: candidate.sha256,
         baseSha256: snapshot.sha256,
         frames,
@@ -326,6 +390,7 @@ export class VisualArtifacts {
         state: 'ready',
         commands,
         images: images.map(ref),
+        observed: [...observedPaths].filter(visualPathAllowed),
         ...(before && after ? { before: ref(before), after: ref(after) } : {}),
       };
       const folder = await this.folder(id, true);
@@ -395,6 +460,10 @@ export class VisualArtifacts {
       await this.verifyCurrent(id, signal);
       record = this.record(id);
     }
+    if (record.artifact.previewEdits)
+      throw Error(
+        '多文件对照仅在副本试验。逐文件复核原版哈希后用 edit_file 应用，再重新采集并评审集成版。',
+      );
     const { artifact, before, after } = record,
       path = artifact.changePath;
     if (artifact.kind !== 'candidate' || !before || !after || !path || !artifact.baseId)

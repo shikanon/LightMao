@@ -173,6 +173,7 @@ export class BrowserDriver {
   ) {
     return this.request<{
       pid: number;
+      loadMs?: number;
       contextIsolation: boolean;
       sandbox: boolean;
       nodeIntegration: boolean;

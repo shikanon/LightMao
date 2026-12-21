@@ -45,6 +45,82 @@ async function readMotionSample() {
     if (sample && Buffer.byteLength(JSON.stringify(sample)) <= 96 * 1024) return sample;
   } catch {}
 }
+// Serialized only for visual_capture. Keep this read-only and conservative:
+// a mixed, icon, animated or decorated label needs a human/model looking at pixels.
+function controlTextIssue(control) {
+  if (!control.matches('button,a[href],input[type=submit],input[type=button],[role=button],[role=tab]'))
+    return;
+  const box = control.getBoundingClientRect();
+  if (box.width < 4 || box.height < 4 || box.left < 0 || box.top < 0 ||
+      box.right > innerWidth || box.bottom > innerHeight) return;
+  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  if (!hit || !control.contains(hit)) return;
+
+  // Require one label, including simple nested spans. Do not return page text,
+  // attribute values, selectors or colors through the diagnostics channel.
+  const input = control.tagName === 'INPUT';
+  if (input && !control.value.trim()) return;
+  const walker = document.createTreeWalker(control, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  let text, count = 0;
+  for (let n = control; n; n = walker.nextNode()) {
+    if (++count > 32) return;
+    if (n.nodeType === Node.TEXT_NODE) {
+      if (n.length > 256) return;
+      if (!n.data.trim()) continue;
+      if (text) return;
+      text = n;
+      continue;
+    }
+    if (n.matches('img,svg,canvas,video,picture,object,slot') || n.shadowRoot ||
+        n.getAnimations().length || ['::before', '::after'].some(
+          (p) => !['none', 'normal'].includes(getComputedStyle(n, p).content))) return;
+    const style = getComputedStyle(n);
+    if (style.backgroundImage !== 'none' || style.maskImage !== 'none' ||
+        style.clipPath !== 'none' || style.clip !== 'auto' ||
+        style.transform !== 'none' || style.textOverflow === 'ellipsis') return;
+  }
+  if (!text && !input) return;
+  const parent = text?.parentElement || control;
+  const style = getComputedStyle(parent);
+  if (style.textShadow !== 'none' || parseFloat(style.webkitTextStrokeWidth) > 0 ||
+      style.mixBlendMode !== 'normal' || style.filter !== 'none') return;
+  let rect;
+  if (text) {
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    const lines = range.getClientRects();
+    if (lines.length > 1) return;
+    rect = lines[0];
+    if (!rect || !rect.width || !rect.height || style.visibility !== 'visible')
+      return { reason: 'control-hidden' };
+  }
+  const fill = style.webkitTextFillColor || style.color;
+  const transparent = (color) => /^rgba\(\d+, \d+, \d+, 0\)$/.test(color);
+  if (transparent(fill) || parseFloat(style.fontSize) === 0) return { reason: 'control-hidden' };
+  let background;
+  for (let node = parent, depth = 0; node && depth < 32; node = node.parentElement, depth++) {
+    const s = getComputedStyle(node);
+    if (s.opacity === '0') return { reason: 'control-hidden' };
+    if (s.backgroundImage !== 'none' || s.backgroundClip === 'text' ||
+        s.mixBlendMode !== 'normal' || s.filter !== 'none' || s.boxShadow.includes('inset')) return;
+    if (!background && !transparent(s.backgroundColor)) background = s.backgroundColor;
+    if (rect && s.display !== 'inline' && s.display !== 'contents') {
+      const bounds = node.getBoundingClientRect();
+      const clipped = (mode, a, b, start, size) =>
+        (mode === 'hidden' || mode === 'clip') &&
+        Math.min(b, start + size) - Math.max(a, start) < (b - a) * 0.7;
+      if (clipped(s.overflowX, rect.left, rect.right, bounds.left + node.clientLeft, node.clientWidth) ||
+          clipped(s.overflowY, rect.top, rect.bottom, bounds.top + node.clientTop, node.clientHeight))
+        return { reason: 'control-clipped' };
+    }
+    if (background && node.contains(control)) break;
+  }
+  // The host also checks this region of the real screenshot for painted text.
+  if (fill === background && fill.startsWith('rgb(')) {
+    const { left, top, right, bottom } = rect || box;
+    return { reason: 'control-contrast', bounds: [left, top, right, bottom] };
+  }
+}
 function installObserver() {
   if (globalThis.__lightmaoObserved) return;
   const documentIdentity = crypto.randomUUID(),
@@ -535,7 +611,20 @@ function installObserver() {
     e.dispatchEvent(new Event('input', { bubbles: true }));
     e.dispatchEvent(new Event('change', { bubbles: true }));
   }
+  function inspectControls(id, inspect) {
+    if (!last || last.id !== id || last.url !== location.href) rejectGuard('stale-observation');
+    const findings = [];
+    for (const action of last.actions.slice(0, 48)) {
+      if (action.operation !== 'CLICK') continue;
+      const e = nodes.get(action.node);
+      if (!e?.isConnected || !visible(e) || e.disabled || action.label !== label(e)) continue;
+      const finding = inspect(e);
+      if (finding) findings.push({ id: action.id, ...finding });
+    }
+    return findings;
+  }
   globalThis.__lightmaoObserved = {
+    inspectControls,
     observe, prepare, focus, select, readGameState,
     failureReason: (error) => guardFailures.get(error) || 'observer-exception',
   };
@@ -808,6 +897,7 @@ async function handle(input) {
         );
     });
     atStage('preview-load');
+    const started = process.hrtime.bigint();
     try {
       await win.loadURL(input.url, {
         extraHeaders: 'Cache-Control: no-cache, no-store\nPragma: no-cache',
@@ -815,6 +905,7 @@ async function handle(input) {
     } catch {
       throw rpcFailure('preview-load-failed');
     }
+    const loadMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
     if (motionArgument) motionDocumentId = (await readMotionSample())?.documentId;
     if (monitor) await new Promise((done) => setTimeout(done, 150));
     ready = true;
@@ -823,6 +914,7 @@ async function handle(input) {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      ...(input.visualAssets === true ? { loadMs } : {}),
       observation: await observe(),
     };
   }
@@ -995,9 +1087,16 @@ async function handle(input) {
     if (input.observationId !== lastObservationId) throw rpcFailure('stale-observation');
     const before = await viewportReceipt();
     requireGameViewport(before);
+    const inspect = () => evaluate(
+      'globalThis.__lightmaoObserved.inspectControls(' + JSON.stringify(lastObservationId) +
+      ',(' + controlTextIssue.toString() + '))', 'observer-observe',
+    );
+    const issues = input.inspectControls === true ? await inspect() : [];
     const capture = await capturePage();
     const viewport = await viewportReceipt(capture.toPNG(), before);
     requireGameViewport(viewport);
+    // Transient label changes while capturing cannot establish a stable defect.
+    const confirmed = issues.length ? await inspect() : [];
     const { width, height } = viewport.capture;
     const scale = Math.min(1, 1280 / Math.max(width, height));
     const image = capture.resize({
@@ -1005,8 +1104,11 @@ async function handle(input) {
       height: Math.max(1, Math.round(height * scale)),
       quality: 'best',
     });
+    if (input.digestOnly === true)
+      return { sha256: createHash('sha256').update(image.toPNG()).digest('hex') };
     return {
       base64: image.toPNG().toString('base64'),
+      controls: issues.filter((issue) => confirmed.some((other) => isDeepStrictEqual(issue, other))),
       errors: errors.slice(0, 4).map(error => error.slice(0, 400)),
       viewport,
     };
