@@ -444,7 +444,7 @@ async function api(path, token, body, method) {
 async function navigate(name) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
-  const tool = ['插件', '技能', '专家团'].includes(name);
+  const tool = ['插件', '技能', '工作台'].includes(name);
   const container = name === '定时任务' ? page.locator('.projects-caption') : page.getByRole('navigation', { name: '主导航' });
   await container
     .getByRole('button', { name: tool ? '工具' : name, exact: true }).click();

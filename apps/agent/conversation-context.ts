@@ -1727,7 +1727,11 @@ export class ConversationContext {
     }
   }
   private sources(session: Pick<Session, 'messages'>): Source[] {
-    const messages = session.messages.filter((m) => m.runId !== this.options.scope.runId);
+    // An instruction still queued at cancellation never reached the model.
+    // Keep its chat receipt without introducing it later through a summary.
+    const messages = session.messages.filter(
+      (m) => m.runId !== this.options.scope.runId && m.steering?.applied !== false,
+    );
     const ids = [...new Set(messages.filter((m) => !m.sample && m.runId).map((m) => m.runId!))];
     const outcomes = new Map<string, string>();
     for (let at = 0; at < ids.length; at += 256) {

@@ -134,6 +134,7 @@ test('maintenance retention apply requires explicit confirm and reports', async 
     assert.equal(cfgRes.statusCode, 200);
     const cfg = JSON.parse(cfgRes.body);
     assert.equal(cfg.enabled, false);
+    assert.equal(cfg.archivedSessionHours, 24);
 
     await app.inject({
       method: 'PUT', url: '/local/maintenance/archive/retention',
@@ -183,6 +184,7 @@ test('retention PUT accepts the editable UI DTO but rejects read-only echo field
       method: 'PUT', url: '/local/maintenance/archive/retention',
       payload: {
         enabled: true,
+        archivedSessionHours: 72,
         payloadDays: 45,
         sessionDays: 400,
         minAgeDays: 7,
@@ -193,11 +195,23 @@ test('retention PUT accepts the editable UI DTO but rejects read-only echo field
     assert.equal(ok.statusCode, 200, ok.body);
     const saved = JSON.parse(ok.body);
     assert.equal(saved.enabled, true);
+    assert.equal(saved.archivedSessionHours, 72);
     assert.equal(saved.payloadDays, 45);
     assert.equal(saved.sessionDays, 400);
     assert.equal(saved.minAgeDays, 7);
     assert.equal(saved.purgeSessions, true);
     assert.equal(saved.batchLimit, 500);
+    for (const hours of [-1, 0.01, 87601, '24', 0]) {
+      const response = await app.inject({
+        method: 'PUT', url: '/local/maintenance/archive/retention',
+        payload: { archivedSessionHours: hours },
+      });
+      assert.equal(response.statusCode, hours === 0 ? 200 : 400);
+      if (hours === 0) {
+        assert.equal(response.json().archivedSessionHours, 0);
+        assert.equal(response.json().sessionDays, 400);
+      }
+    }
 
     // Echoing the read-only GET fields back is rejected by the strict schema.
     const echo = await app.inject({

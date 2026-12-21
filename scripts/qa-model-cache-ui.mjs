@@ -70,6 +70,7 @@ try {
   await page.goto(`http://127.0.0.1:${proxy.address().port}/`);
   await page.locator('button.new-chat').click();
   if (modelId) {
+    await page.getByRole('button', { name: /^选择模型/ }).click();
     const selection = page.getByRole('combobox', { name: '模型模式' });
     const value = `fixed:${modelId}`;
     await selection.selectOption(value);
@@ -77,6 +78,8 @@ try {
       (selected) => document.querySelector('select[aria-label="模型模式"]')?.value === selected,
       value,
     );
+    await page.keyboard.press('Escape');
+    await selection.waitFor({ state: 'hidden' });
   }
   for (const [index, [, label]] of samples.entries()) {
     await page

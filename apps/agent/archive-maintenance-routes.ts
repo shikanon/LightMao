@@ -111,6 +111,7 @@ export function archiveMaintenanceRoutes(
     const body = z
       .object({
         enabled: z.boolean().optional(),
+        archivedSessionHours: z.number().int().min(0).max(87600).optional(),
         payloadDays: z.number().int().min(1).max(3650).optional(),
         sessionDays: z.number().int().min(1).max(3650).optional(),
         minAgeDays: z.number().int().min(0).max(3650).optional(),

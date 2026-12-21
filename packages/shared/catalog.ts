@@ -1,9 +1,11 @@
+import { computerPlugin, computerSkill } from './computer-use.ts';
 import type { Plugin, Skill } from './types.ts';
 import { gameDevelopmentSkills } from './game-development-skills.ts';
 import { frontendDevelopmentSkills } from './frontend-development-skills.ts';
 import { gameAssetSlotToolNames } from './game-asset-slots.ts';
 import { gameReferenceImageProductionGuide } from './reference-image-production-guidance.ts';
 export const catalog: Plugin[] = [
+  computerPlugin,
   {
     id: 'frontend-engine', name: '纯前端游戏引擎',
     description: '本地Three.js 3D运行库与官方Web开发指南；共用浏览器预览、真实输入及导出。',
@@ -461,6 +463,7 @@ ${gameAssetPreparation}`,
   gameAssetChromaGridSkill,
 ];
 export const defaultSkills: Skill[] = [
+  computerSkill,
   {
     id: 'level-design',
     name: '关卡设计',

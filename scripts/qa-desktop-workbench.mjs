@@ -69,18 +69,18 @@ try {
   for (const [name, selector] of [
     ['插件', '.capability-card'],
     ['技能', '.skills-page'],
-    ['专家团', '.expert-team-card'],
+    ['工作台', '.workbench-card'],
     ['定时任务', '.schedules-page'],
     ['资源', '.library-page'],
   ]) {
-    const tool = ['插件', '技能', '专家团'].includes(name);
+    const tool = ['插件', '技能', '工作台'].includes(name);
     const container = name === '定时任务' ? page.locator('.projects-caption') : nav;
     const entry = container.getByRole('button', { name: tool ? '工具' : name, exact: true });
     await entry.click();
     if (tool) {
       assert.equal(await page.locator('.tool-hub > h1').count(), 0);
       const tabs = page.getByRole('tablist', { name: '工具分类' });
-      assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['插件', '技能', '专家团']);
+      assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['插件', '技能', '工作台']);
       await tabs.getByRole('tab', { name, exact: true }).click();
     }
     await page.locator(selector).first().waitFor();

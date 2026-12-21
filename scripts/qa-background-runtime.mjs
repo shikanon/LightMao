@@ -278,7 +278,7 @@ async function quitByWindow() {
   await verifyShutdown();
 }
 async function checkWorkspace() {
-  assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
+  assert.equal(await window.locator('.model-choice option[value="demo"]').count(), 0);
   if (process.platform === 'win32') {
     const bar = window.getByRole('menubar', { name: '应用菜单' });
     const labels = ['文件', '编辑', '视图', '窗口'];
@@ -339,7 +339,7 @@ async function checkWorkspace() {
     await button('项目操作：星露秘境').click();
     await projectMenu.getByRole('menuitem', { name: '配置' }).click();
     await dialog.getByText('项目目录', { exact: true }).waitFor();
-    await dialog.getByLabel(/默认专家团/).waitFor();
+    await dialog.getByLabel(/默认工作台/).waitFor();
     assert.equal(await dialog.locator('.project-settings-facts code').isVisible(), false);
     await dialog.screenshot({ path: join(artifacts, 'settings-compact.png'), scale: 'css', animations: 'disabled' });
     await dialog.locator('summary').first().click();
@@ -401,8 +401,9 @@ async function checkWorkspace() {
     assert.equal(await editor.inputValue(), '第一行\n2');
     await editor.fill('');
     assert.equal(await editor.inputValue(), '');
-    assert.equal(await window.getByRole('combobox', { name: '专家团', exact: true }).count(), 0);
-    await window.getByRole('combobox', { name: '模型模式', exact: true }).waitFor();
+    assert.equal(await window.getByRole('combobox', { name: '工作台', exact: true }).count(), 0);
+    await window.getByRole('button', { name: /^选择模型/ }).waitFor();
+    assert.equal(await window.getByRole('slider', { name: '思考深度' }).isVisible(), false);
     record('Quick tasks and multiline input work; team selection stays in project settings');
   }
   const openHistory = async () => {
@@ -596,15 +597,17 @@ async function checkSkins({ mainNav, openHistory, pet }) {
     if (process.platform === 'win32') {
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
+      const picker = workbench.getByRole('button', { name: /^选择模型/ });
+      await picker.click();
       const model = workbench.getByRole('combobox', { name: '模型模式' });
       const before = await model.inputValue();
       await model.click();
-      await workbench.locator('.current-model select:open').waitFor();
+      await workbench.locator('.model-choice select:open').waitFor();
       assert.equal(await paint(model, 'appearance'), 'base-select');
       const options = model.locator('option');
       await options.first().waitFor();
       const labels = await options.allTextContents();
-      assert.deepEqual(labels, ['DeepSeek V4.1 Flash', 'Kimi K3.1 Pro', 'Doubao Seed Evolving', 'GLM 5.4']);
+      assert.deepEqual(labels, ['DeepSeek V4.1 Flash · 261017', 'Kimi K3.1 Pro', 'Doubao Seed Evolving', 'GLM 5.4', 'Coze 2.2 Turbo', 'DeepSeek V4.1 Flash · 261214']);
       assert.equal(await model.locator('optgroup').count(), 0);
       const first = await options.first().boundingBox();
       const last = await options.last().boundingBox();
@@ -616,7 +619,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
         clip: { x: Math.max(0, first.x - 25), y: first.y - 20, width: 315, height: trigger.y - first.y + 65 } });
       await window.keyboard.press('ArrowDown');
       await window.keyboard.press('Escape');
-      await workbench.locator('.current-model select:open').waitFor({ state: 'hidden' });
+      await workbench.locator('.model-choice select:open').waitFor({ state: 'hidden' });
       assert.equal(await model.inputValue(), before);
       if (id === moonlitPreset) {
         const second = await options.nth(1).getAttribute('value');
@@ -635,6 +638,8 @@ async function checkSkins({ mainNav, openHistory, pet }) {
         await until(async () => (await model.inputValue()) === before && await model.isEnabled(), 'Initial model did not restore');
         record('Only model names appear in the picker and keyboard selection updates the checked model');
       }
+      await picker.click();
+      await model.waitFor({ state: 'hidden' });
     }
     if (!(await workbench.locator('.preview-panel').isVisible()))
       await button('切换预览面板').click();

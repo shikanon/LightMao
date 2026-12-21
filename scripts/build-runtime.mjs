@@ -1,3 +1,4 @@
+import { buildComputerDriver } from './build-computer-driver.mjs';
 import { build } from 'esbuild';
 import { cp, mkdir, rm } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
@@ -65,3 +66,4 @@ await build({
   target: 'node24',
   logLevel: 'silent',
 });
+await buildComputerDriver();

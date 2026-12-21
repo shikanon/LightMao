@@ -55,15 +55,15 @@ export function ProjectDefaultTeamField({
   if (project && !project.expertTeamId && !team) return null;
   return (
     <label>
-      默认专家团
+      默认工作台
       <select name="expertTeamId" defaultValue={project?.expertTeamId ?? (preselect ? team?.id ?? '' : '')}>
-        <option value="">不使用专家团</option>
+        <option value="">不使用工作台</option>
         {team && <option value={team.id}>{team.name}</option>}
         {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
       <small>{team || legacy
         ? '本项目的会话统一使用此设置'
-        : '暂无适配的专家团'}</small>
+        : '暂无适配的工作台'}</small>
     </label>
   );
 }

@@ -117,6 +117,7 @@ type RetentionPlan = {
 };
 type GcReport = {
   id: string;
+  mode?: 'apply' | 'archived';
   at: string;
   deletedPayloads: number;
   freedPayloadBytes: number;
@@ -949,7 +950,7 @@ function ArchiveMaintenance({
       setCfg(next);
       setPlan(undefined);
       setConfirmApply(false);
-      setMsg(next.enabled ? '保留策略已保存，空闲时将自动清扫。' : '保留策略已保存，自动清扫已关闭。');
+      setMsg(next.enabled ? '保留策略已保存，空闲时将自动清扫。' : '已关闭旧记录自动清扫，不影响已归档会话的保留时间。');
     });
 
   const preview = () =>
@@ -976,7 +977,7 @@ function ArchiveMaintenance({
     <details style={{ marginTop: 16 }}>
       <summary>归档与清理</summary>
       <p>
-        归档原文是本地库中最大的部分。FTS5 trigram 索引是纯派生数据，可随时重建；删除/清理遵循“先预览、显式确认、最小保护窗”，默认不自动删除，且永不触碰记忆笔记。
+        这里管理工具原文和旧会话的清理，默认关闭，不会删除记忆笔记。手动归档的会话另按「历史会话 → 已归档」中的保留时间自动清理。
       </p>
 
       <h4>全文索引</h4>
@@ -1059,7 +1060,7 @@ function ArchiveMaintenance({
               />
             </label>{' '}
             <label>
-              会话保留天数
+              旧会话保留天数
               <input
                 type="number"
                 min={1}
@@ -1085,7 +1086,7 @@ function ArchiveMaintenance({
               checked={cfg.purgeSessions}
               onChange={(e) => setCfg({ ...cfg, purgeSessions: e.target.checked })}
             />{' '}
-            同时删除超期旧会话及其归档（默认关闭；置顶/运行中会话始终保护）
+            同时删除超期的未归档会话及其工具记录（默认关闭，置顶和运行中的会话保留）
           </label>
           <div>
             <button disabled={busy} onClick={saveCfg}>
@@ -1122,9 +1123,15 @@ function ArchiveMaintenance({
           <ul>
             {reports.map((r) => (
               <li key={r.id}>
-                {new Date(r.at).toLocaleString()}：payload -{r.deletedPayloads}（{formatBytes(r.freedPayloadBytes)}）
-                {r.deletedSessions ? `，会话 -${r.deletedSessions}` : ''}，批次 {r.batches}，剩余候选{' '}
-                {r.remainingPayloadCandidates}
+                {r.mode === 'archived' ? (
+                  <>{new Date(r.at).toLocaleString()} · 自动清理了 {r.deletedSessions} 个已归档会话及 {r.deletedToolDetails} 条工具记录</>
+                ) : (
+                  <>
+                    {new Date(r.at).toLocaleString()} · 工具原文 -{r.deletedPayloads}（{formatBytes(r.freedPayloadBytes)}）
+                    {r.deletedSessions ? `，会话 -${r.deletedSessions}` : ''}，批次 {r.batches}，剩余候选{' '}
+                    {r.remainingPayloadCandidates}
+                  </>
+                )}
               </li>
             ))}
           </ul>

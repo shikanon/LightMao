@@ -1,12 +1,17 @@
 import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, modelProtocolProfile } from './model-protocol.ts';
 
 export const DEFAULT_AGENT_MODEL = 'deepseek-v4-1-flash-261017';
+export const DEEPSEEK_FLASH_261214 = 'deepseek-v4-1-flash-261214';
+export const COZE_TURBO_261215 = 'coze-2-2-turbo-261215';
 export const DEFAULT_VISION_MODEL = 'doubao-seed-evolving';
 export const MAX_CONFIGURED_OUTPUT = 1_024_000;
 /** Known physical vision models. Unknown/custom IDs do not inherit support
  * from a role label or from another model's routing configuration. */
 export function modelImageInput(modelId: string) {
   return [
+    DEFAULT_AGENT_MODEL,
+    DEEPSEEK_FLASH_261214,
+    COZE_TURBO_261215,
     DEFAULT_VISION_MODEL,
     KIMI_K3_1_PRO_MODEL_ID,
     GLM_5_4_MODEL_ID,
@@ -18,15 +23,27 @@ export function modelImageInput(modelId: string) {
 export const WORKING_CONTEXT_CAP_TOKENS = 258_000;
 // Matches the installed SDK's reserve for request framing/current input growth.
 export const REQUEST_CONTEXT_RESERVE_TOKENS = 4096;
-// Official Ark model-list / DeepSeek / Seed-Evolving docs, checked 2026-11-02.
+// Official Ark model list and model-specific context and output limits.
 // A configured ceiling is not a request to fill the whole response.
 const profiles: Record<string, { label: string; context: number; output: number; limit: number }> =
   {
     [DEFAULT_AGENT_MODEL]: {
-      label: 'DeepSeek V4.1 Flash',
+      label: 'DeepSeek V4.1 Flash · 261017',
       context: 1_024_000,
       output: 128_000,
       limit: 384_000,
+    },
+    [DEEPSEEK_FLASH_261214]: {
+      label: 'DeepSeek V4.1 Flash · 261214',
+      context: 1_024_000,
+      output: 128_000,
+      limit: 384_000,
+    },
+    [COZE_TURBO_261215]: {
+      label: 'Coze 2.2 Turbo',
+      context: 1_024_000,
+      output: 256_000,
+      limit: 256_000,
     },
     [DEFAULT_VISION_MODEL]: {
       label: 'Doubao Seed Evolving',

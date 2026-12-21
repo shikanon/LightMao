@@ -14,6 +14,8 @@ export const RECORD_CONTEXT_JSON = Object.freeze({
   sessionId: jsonField('$.sessionId'),
   sourceSha256: jsonField('$.sourceSha256'),
   activeRunId: jsonField('$.activeRunId'),
+  archivedAt: jsonField('$.archivedAt'),
+  parentId: jsonField('$.parentId'),
   revision: jsonField('$.revision'),
   messages: jsonField('$.messages'),
   modelKey: jsonField('$.modelKey'),
@@ -62,6 +64,9 @@ export const TOOL_CONTEXT_JSON = Object.freeze({
  * JSON, including direct SQL, other connections and rollback. Invalid JSON has
  * null fields; receipt readers separately fail closed on its indexed validity. */
 export const CONTEXT_READ_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS records_archived_sessions_v1 ON records(${RECORD_CONTEXT_JSON.archivedAt},owner) WHERE kind='session' AND ${RECORD_CONTEXT_JSON.archivedAt} IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS records_session_parent_v1 ON records(owner,${RECORD_CONTEXT_JSON.parentId}) WHERE kind='session' AND ${RECORD_CONTEXT_JSON.parentId} IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS records_session_links_v1 ON records(owner,${RECORD_CONTEXT_JSON.sessionId}) WHERE kind IN ('board-lane','run','agent-goal');
   CREATE INDEX IF NOT EXISTS records_memory_impact_v1 ON records(owner,${RECORD_CONTEXT_JSON.projectId},json_extract(data,'$.matchKey')) WHERE kind='memory-impact-run-v1';
   CREATE INDEX IF NOT EXISTS ${SESSION_CONTEXT_INDEX} ON records(owner,id,${RECORD_CONTEXT_JSON.id},${RECORD_CONTEXT_JSON.projectId},${RECORD_CONTEXT_JSON.activeRunId},${RECORD_CONTEXT_JSON.revision},${RECORD_CONTEXT_JSON.messages}) WHERE kind='session';
   CREATE INDEX IF NOT EXISTS ${MEASUREMENT_CONTEXT_INDEX} ON records(owner,json_valid(data),${RECORD_CONTEXT_JSON.projectId},${RECORD_CONTEXT_JSON.sessionId},${RECORD_CONTEXT_JSON.modelKey},${RECORD_CONTEXT_JSON.modelRevision}) WHERE kind='conversation-measurement-v3';

@@ -218,6 +218,18 @@ try {
   await page.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await palette.getByRole('button', { name: '查看全部会话' }).click();
   await page.getByRole('button', { name: '已归档', exact: true }).waitFor();
+  const retention = page.getByRole('combobox', { name: '归档保留时间' });
+  assert.equal(await retention.inputValue(), '24');
+  await page.getByText('置顶期间保留', { exact: true }).first().waitFor();
+  await screenshot('archived-sessions');
+  for (const value of ['0', '72', '24']) {
+    await retention.selectOption(value);
+    const save = page.locator('.session-archive-policy button');
+    await save.click();
+    await save.waitFor({ state: 'hidden' });
+    assert.equal(await retention.inputValue(), value);
+  }
+  record('Archived session retention defaults to 24 hours, supports disabling and preserves pinned sessions');
   await page
     .getByRole('button', { name: '打开会话移动系统 · 方案B（已编辑）', exact: true })
     .click();

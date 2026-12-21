@@ -44,7 +44,7 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
     const wires: any[] = [], effects: any[] = [], errors: string[] = [], visible: any[] = [];
     let local!: Awaited<ReturnType<typeof createLocalAgent>>, reference: any, project: any, session: any;
     let owner = '', mainRequests = 0, childRequests = 0, mainLast = '', childLast = '', passed = false;
-    let mainSelection: any, childSelection: any, childPage: any, frameReads = 0, rejectedReadCount = 0;
+    let mainSelection: any, childSelection: any, childPage: any, frameReads = 0;
     const upstream = createServer(async (req, res) => {
       try {
         const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -68,9 +68,8 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
           visible.push({ wireSha256: wire.sha256, role: wire.role, text: content, page: p }); return p;
         };
         const declaration = body.tools.find((t: any) => t.function.name === 'inspect_reference_frame');
-        const imageRole = child || scenario === 'image-main';
-        assert.equal(!!declaration, imageRole);
-        assert.equal(body.model, imageRole ? KIMI_K3_1_PRO_MODEL_ID : DEFAULT_AGENT_MODEL);
+        assert(declaration);
+        assert.equal(body.model, child || scenario === 'image-main' ? KIMI_K3_1_PRO_MODEL_ID : DEFAULT_AGENT_MODEL);
         let call: [string, any] | undefined;
         if (child) {
           assert(count <= 6);
@@ -104,18 +103,15 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
           }
           if (count === 4) {
             const p = page(); mainSelection = p.frames[0].frameSelection;
-            rejectedReadCount = frameReads;
-            // A stale SDK call on the text Main must fail before saved-file reads,
-            // while the declaration remains absent from its actual request.
             call = ['inspect_reference_frame', mainSelection];
           }
           if (scenario === 'image-main') {
             if (count === 5) { assert.equal(images(body).length, 1); call = ['inspect_reference_frame', mainSelection]; }
             if (count === 6) assert.equal(images(body).length, 2);
           } else {
-            assert.equal(images(body).length, 0);
+            assert.equal(images(body).length, count >= 5 ? 1 : 0);
             if (count === 5) {
-              assert(toolMessage().includes('未声明图像输入')); assert.equal(frameReads, rejectedReadCount);
+              assert(toolMessage().includes('direct-image-read-v1'));
               call = ['plan_subagents', { objective: 'Read selected saved original pixels through the ordinary art role.',
                 milestones: ['Actual JPEG transport, no full-game acceptance'],
                 roles: [{ id: 'assets', name: '只读美术观察', kind: 'reviewer', capabilities: ['perception'], writePaths: [] }] }];
@@ -128,7 +124,7 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
             if (count === 8) assert.equal(local.collaboration.tasks(owner, session.id)[0].status, 'reported');
           }
         }
-        if (call && !(scenario === 'smart-art-child' && !child && count === 4))
+        if (call)
           assert(body.tools.some((t: any) => t.function.name === call![0]), call[0]);
         const id = `${wire.role}-${count}`;
         const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function',
@@ -204,7 +200,7 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
       local.references.framePixels = (...args) => { frameReads++; return read(...args); };
       await local.app.inject({ url: '/local/bootstrap', headers });
       session = (await local.app.inject({ method: 'POST', url: '/local/sessions', headers,
-        payload: { projectId: project.id } })).json();
+        payload: { projectId: project.id, expertTeamChoice: 'game-development' } })).json();
       const response = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
         payload: { mode: 'ark', workMode: 'act', referenceIds: [reference.id],
           prompt: '只读找回已选游戏录屏的保存静帧，查看实际像素；需要时分派只读美术Agent，不生成素材。' } });
@@ -216,7 +212,7 @@ for (const scenario of ['image-main', 'smart-art-child'] as const)
       assert.deepEqual(errors, []); assert.equal(final.status, 'completed', final.error);
       assert.equal(mainRequests, scenario === 'image-main' ? 6 : 8);
       assert.equal(childRequests, scenario === 'image-main' ? 0 : 6);
-      assert.equal(frameReads, 4);
+      assert.equal(frameReads, scenario === 'image-main' ? 4 : 6);
       snapshotAfter = saved(); assetsAfter = api.store.list('asset', owner);
       assert.deepEqual(snapshotAfter, snapshotBefore); assert.deepEqual(assetsAfter, assetsBefore);
       assert.equal(effects.length, 0); assert.equal(api.store.list('perception-job', owner).length, 0);

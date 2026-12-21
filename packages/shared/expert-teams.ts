@@ -2,16 +2,16 @@ import type { Plugin, SkillSummary } from './types.ts';
 
 export const gameExpertTeam = {
   id: 'game-development',
-  name: '游戏制作专家团 · 旧版兼容',
+  name: '游戏制作工作台 · 旧版兼容',
   description: '保留既有项目、会话及安装范围。',
 } as const;
 
 export const gameProductionTeams = [
-  { id: 'game-canvas-2d', engine: 'Web', name: '游戏制作专家团 · Canvas 2D',
+  { id: 'game-canvas-2d', engine: 'Web', name: '游戏制作工作台 · Canvas 2D',
     description: '用 HTML 与 Canvas 制作 2D 游戏，通过浏览器实际操作和验收。' },
-  { id: 'game-threejs-3d', engine: 'Three.js', name: '游戏制作专家团 · Three.js 3D',
+  { id: 'game-threejs-3d', engine: 'Three.js', name: '游戏制作工作台 · Three.js 3D',
     description: '用本地 Three.js 制作 3D 游戏，在浏览器中验证 WebGL 画面与实际操作。' },
-  { id: 'game-godot', engine: 'Godot', name: '游戏制作专家团 · Godot',
+  { id: 'game-godot', engine: 'Godot', name: '游戏制作工作台 · Godot',
     description: '用 Godot 制作游戏，通过已授权的本机引擎检查脚本、场景与实际试玩。' },
 ] as const;
 const expertTeams = [gameExpertTeam, ...gameProductionTeams] as const;
@@ -150,6 +150,23 @@ export function capabilityInScope(
   return true;
 }
 
+/**
+ * Runtime admission for a run. When a workbench (expert team) is active the
+ * agent is isolated to workbench-scoped plus the current project's
+ * capabilities; user-global capabilities are hidden so unrelated installed
+ * skills/MCP cannot distract it. With no workbench (`team === null`, the
+ * general / "none" path) the historical global + project behavior is kept.
+ */
+export function runCapabilityInScope(
+  scope: CapabilityScope,
+  projectId: string,
+  team: ExpertTeamId | null,
+) {
+  if (!team) return capabilityInScope(scope, projectId, null);
+  if (scope.kind === 'global') return false;
+  return capabilityInScope(scope, projectId, team);
+}
+
 export function skillInScope(skill: ScopedSkill, projectId: string, team: ExpertTeamId | null) {
   if (bundledGameSkill(skill) && isGameExpertTeam(team)) {
     if (team === gameExpertTeam.id) return true;
@@ -167,8 +184,12 @@ export function skillAvailable(
   team: ExpertTeamId | null,
   pauses?: ProjectCapabilityPauses,
 ) {
-  return skill.enabled && !capabilityPaused(pauses, 'skills', skill.id) &&
-    skillInScope(skill, projectId, team);
+  if (!skill.enabled || capabilityPaused(pauses, 'skills', skill.id) ||
+      !skillInScope(skill, projectId, team))
+    return false;
+  // Workbench isolation: while a workbench is active, user-global skills are
+  // not admitted. The general path (team === null) keeps global skills.
+  return !team || skillScope(skill).kind !== 'global';
 }
 
 const gamePlugins = new Set([
@@ -210,6 +231,7 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
 }
 
 export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
+  if (team) plugins = plugins.filter(p => p.id !== 'computer-use');
   if (team === gameExpertTeam.id) return plugins;
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);

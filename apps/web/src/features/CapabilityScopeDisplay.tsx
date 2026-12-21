@@ -11,12 +11,12 @@ export const expertScope = (expertTeamId: ExpertTeamId = gameProductionTeams[0].
 export const scopeTypes = [
   { id: 'global', label: '全局' },
   { id: 'project', label: '项目' },
-  { id: 'expert-team', label: '专家团' },
+  { id: 'expert-team', label: '工作台' },
 ] as const;
 
 export function capabilityScopeLabel(scope: CapabilityScope, projects: ScopeProjects = []) {
   if (scope.kind === 'global') return '全局';
-  if (scope.kind === 'expert-team') return `专家团：${expertTeamById(scope.expertTeamId)?.name ?? '不可用'}`;
+  if (scope.kind === 'expert-team') return `工作台：${expertTeamById(scope.expertTeamId)?.name ?? '不可用'}`;
   return `项目：${projects.find((project) => project.id === scope.projectId)?.name ?? '项目不可用'}`;
 }
 

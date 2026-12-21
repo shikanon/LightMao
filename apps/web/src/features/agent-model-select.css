@@ -1,25 +1,119 @@
-/* Chromium renders the picker in the top layer, outside the clipped composer. */
+.composer-toolbar button.model-select.model-trigger {
+  min-width: 0;
+  max-width: min(264px, 100% - 82px);
+  border: 0;
+  border-radius: 8px;
+  padding: 0 6px;
+  gap: 6px;
+  background: transparent;
+}
+.model-trigger .selection-label,
+.model-choice .selection-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-trigger .selection-label {
+  color: var(--text);
+  font-weight: 500;
+}
+.model-trigger .model-effort {
+  flex: none;
+  color: var(--muted);
+}
+.model-trigger:enabled:hover .model-effort {
+  color: var(--accent);
+}
+.composer-toolbar button.model-trigger:has(+ .model-picker:popover-open) {
+  background: var(--accent-soft);
+}
+.model-trigger:focus-visible,
+.model-choice:has(select:focus-visible),
+.reasoning-levels button:focus-visible,
+.reasoning-slider input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Leave the draft and its click target clear while adjusting the model. */
+.composer:has(.model-trigger) {
+  anchor-name: --model-composer;
+}
+.model-picker {
+  position: fixed;
+  inset: auto;
+  position-anchor: --model-composer;
+  position-area: top span-right;
+  position-try-fallbacks: flip-block;
+  justify-self: start;
+  margin: 8px 0;
+  width: min(264px, 100vw - 24px);
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--page-surface);
+  color: var(--text);
+  box-shadow: 0 6px 22px color-mix(in srgb, var(--text) 12%, transparent);
+}
+@supports not (position-area: top) {
+  .model-picker {
+    inset: auto 0 86px;
+    margin-inline: auto;
+  }
+}
+.model-choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+.model-choice:is(:hover, :has(select:open)) {
+  background: var(--page-subtle);
+}
+.model-choice svg {
+  flex: none;
+  color: var(--muted);
+}
+.model-choice:has(select:open) svg {
+  transform: rotate(180deg);
+}
+.model-choice select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
 @supports (appearance: base-select) {
-  .model-select.current-model select,
-  .current-model select::picker(select) {
+  .model-choice select,
+  .model-choice select::picker(select) {
     appearance: base-select;
   }
-  .current-model select::picker-icon {
+  .model-choice select::picker-icon {
     display: none;
   }
-  .current-model select {
+  .model-choice select {
     align-items: center;
     line-height: 1.4;
   }
-  .current-model select:disabled {
+  .model-choice select:disabled {
     cursor: default;
   }
-  .current-model select::picker(select) {
-    position-area: top span-right;
-    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
-    justify-self: start;
-    margin-block: 6px;
-    width: min(210px, 100vw - 24px);
+  .model-choice select::picker(select) {
+    position-area: top;
+    position-try-fallbacks: flip-block;
+    justify-self: anchor-center;
+    margin-block: 14px;
+    width: min(292px, 100vw - 24px);
     max-height: min(328px, 60dvh);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -33,7 +127,7 @@
     box-shadow: 0 5px 22px color-mix(in srgb, var(--text) 10%, transparent);
     font-family: inherit;
   }
-  .current-model option {
+  .model-choice option {
     display: flex;
     align-items: center;
     gap: 6px;
@@ -49,27 +143,105 @@
     overflow-wrap: anywhere;
     cursor: pointer;
   }
-  .current-model option:is(:hover, :focus-visible) {
+  .model-choice option:is(:hover, :focus-visible) {
     outline: none;
     background: var(--page-subtle);
   }
-  .current-model option:checked {
+  .model-choice option:checked {
     color: var(--accent);
     background: var(--accent-soft);
     font-weight: 600;
   }
-  .current-model option:focus-visible:not(:checked) {
+  .model-choice option:focus-visible:not(:checked) {
     box-shadow: inset 0 0 0 1px var(--accent);
   }
-  .current-model option::checkmark {
+  .model-choice option::checkmark {
     order: 1;
     margin-left: auto;
     color: var(--accent);
   }
-  .current-model > svg {
-    pointer-events: none;
-  }
-  .current-model:has(select:open) > svg {
-    transform: rotate(180deg);
-  }
+}
+
+.reasoning-slider {
+  --thumb: 16px;
+  position: relative;
+  height: 28px;
+  margin: 3px 12px 0;
+}
+.reasoning-track {
+  position: absolute;
+  inset: 12px calc(var(--thumb) / 2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-radius: 2px;
+  background: var(--line);
+}
+.reasoning-track span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.reasoning-track i {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  margin-inline: -3px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--muted) 40%, var(--line));
+}
+.reasoning-track i.filled {
+  background: var(--accent);
+}
+.reasoning-slider input[type='range'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+.reasoning-slider input::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--thumb);
+  height: var(--thumb);
+  background: var(--page-surface);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0002;
+}
+.reasoning-slider input::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--thumb);
+  height: var(--thumb);
+  background: var(--page-surface);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0002;
+}
+.reasoning-levels {
+  display: flex;
+  justify-content: space-between;
+}
+.reasoning-levels button {
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.reasoning-levels button:hover {
+  background: var(--page-subtle);
+}
+.reasoning-levels button[aria-pressed='true'] {
+  color: var(--accent);
+  font-weight: 600;
 }

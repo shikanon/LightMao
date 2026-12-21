@@ -299,6 +299,8 @@ export type EngineJobSummary = Pick<
   | 'verification'
 >;
 export interface ChatMessage {
+  /** A user instruction submitted to a live run. Applied when Pi adds it to the context. */
+  steering?: { requestId: string; applied: boolean };
   /** Host-created continuation guidance; never user-supplied authority. */
   origin?: 'goal-supervisor' | 'host-diagnostic';
   id: string;
@@ -1073,7 +1075,9 @@ export interface ModelConfig {
   maxOutputTokens?: number;
 }
 export type AgentModelRole = 'main' | 'coding' | 'art' | 'review';
+export type AgentReasoningEffort = 'none' | 'low' | 'high' | 'max';
 export interface AgentModelRouting {
+  reasoning?: { modelId: string; levels: AgentReasoningEffort[]; effort: AgentReasoningEffort };
   /** Request-scoped fixed selection for a board task. Never an account preference. */
   taskModelId?: string;
   mode: 'configured' | 'fixed' | 'smart';
@@ -1195,6 +1199,7 @@ export interface PersonalModel {
   maxOutputTokens: number;
 }
 export interface LocalBootstrap {
+  archivedSessionHours?: number;
   personalModel?: PersonalModel;
   projects: Project[];
   sessions: SessionSummary[];

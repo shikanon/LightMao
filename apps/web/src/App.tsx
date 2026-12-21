@@ -18,6 +18,7 @@ import type {
   Session,
   SessionView,
 } from '../../../packages/shared/types';
+import type { ExpertTeamChoice } from '../../../packages/shared/expert-teams';
 import {
   api,
   post,
@@ -199,6 +200,18 @@ function WorkspaceApp() {
     setSessionError('');
   }, []);
   const notify = useCallback((text: string) => setToast(text), []);
+  const clearMissingSession = useCallback((owner: string, id: string, error: unknown) => {
+    if (!(error instanceof ApiError) || error.code !== 'SESSION_NOT_FOUND' ||
+        selection.current.owner !== owner || selection.current.id !== id) return false;
+    sessionStorage.removeItem(`lightmao.active.${owner}`);
+    sessionCache.current = undefined;
+    setSessionData(undefined);
+    setSessionError('');
+    setSessionLoading(false);
+    select('', owner);
+    notify('该会话已清理或不再可用');
+    return true;
+  }, [notify, select]);
   useEffect(() => {
     const invalid = (event: Event) => {
       setToken('');
@@ -257,9 +270,9 @@ function WorkspaceApp() {
       selected = selection.current.owner === owner ? selection.current.id : '';
     const view = selected
       ? api<SessionView>(`/local/sessions/${encodeURIComponent(selected)}`)
-          .then((value) => ({ value, error: '' }))
-          .catch((error) => ({ value: undefined, error: error.message as string }))
-      : Promise.resolve({ value: undefined, error: '' });
+          .then((value) => ({ value, error: undefined }))
+          .catch((error: Error) => ({ value: undefined, error }))
+      : Promise.resolve({ value: undefined, error: undefined });
     const [c, l, detail] = await Promise.all([
       api<CloudBootstrap>('/api/bootstrap'),
       api<LocalBootstrap>(
@@ -292,10 +305,11 @@ function WorkspaceApp() {
       selection.current.id === selected &&
       selection.current.owner === c.user.id
     ) {
-      setSessionError(detail.error);
+      if (clearMissingSession(c.user.id, selected, detail.error)) return;
+      setSessionError(detail.error.message);
       setSessionLoading(false);
     }
-  }, [select, acceptSession]);
+  }, [select, acceptSession, clearMissingSession]);
 
   useIdleDream(
     cloud?.user.id,
@@ -351,12 +365,29 @@ function WorkspaceApp() {
       })
       .catch((error) => {
         if (!controller.signal.aborted && currentAuthUser() === owner) {
+          if (clearMissingSession(owner, id, error)) return;
           setSessionLoading(false);
           setSessionError(error.message);
         }
       });
     return () => controller.abort();
-  }, [activeSessionId, cloud?.user.id, acceptSession]);
+  }, [activeSessionId, cloud?.user.id, acceptSession, clearMissingSession]);
+  // An archived conversation can expire while it is open for reading.
+  const selectedArchive = sessionData?.value.id === activeSessionId && !sessionData.value.pinned
+    ? sessionData.value.archivedAt : undefined;
+  useEffect(() => {
+    const hours = local?.archivedSessionHours;
+    if (!hours || !selectedArchive || !cloud || page !== 'workspace') return;
+    const due = Date.parse(selectedArchive) + hours * 3_600_000;
+    const owner = cloud.user.id;
+    const timer = setInterval(() => {
+      if (Date.now() < due) return;
+      void api<SessionView>(`/local/sessions/${encodeURIComponent(activeSessionId)}`)
+        .then((value) => acceptSession(owner, value))
+        .catch((error) => clearMissingSession(owner, activeSessionId, error));
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [selectedArchive, activeSessionId, local?.archivedSessionHours, cloud?.user.id, page, acceptSession, clearMissingSession]);
   // The run stream closes between two queued turns. Watch just that local gap
   // until Workbench can attach to the next stream or the lane goes idle.
   const waitingForBoard =
@@ -433,7 +464,7 @@ function WorkspaceApp() {
     [notify],
   );
   const newSession = useCallback(
-    async (projectId?: string) => {
+    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice) => {
       if (!local?.runtime.online || creatingSession) return;
       const usable = local.projects.filter(
         (p) => p.status !== 'archived' && p.access !== 'revoked',
@@ -452,6 +483,7 @@ function WorkspaceApp() {
         await perform(async () => {
           const s = await post<Session>('/local/sessions', {
             projectId: selected.id,
+            ...(expertTeamChoice !== undefined ? { expertTeamChoice } : {}),
           });
           await refresh();
           openSession(s.id);

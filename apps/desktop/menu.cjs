@@ -17,6 +17,15 @@ function installApplicationMenu(onAction) {
             label: '轻喵',
             submenu: [
               item('about', '关于轻喵'),
+              ...(process.arch === 'arm64'
+                ? [
+                    {
+                      id: 'computer-permissions',
+                      label: '电脑操作权限…',
+                      click: () => require('./computer-request.cjs').showComputerPermissions(),
+                    },
+                  ]
+                : []),
               separator,
               item('services', '服务'),
               separator,

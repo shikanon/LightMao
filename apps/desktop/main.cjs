@@ -119,6 +119,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     agentChild = child;
     child.stdout.on('data', (data) => process.stdout.write(data));
     child.stderr.on('data', (data) => process.stderr.write(data));
+    require('./computer-use.cjs').installComputerUse(child);
     const rpc = connectAgent(child);
     child.once('exit', () => {
       agentChild = undefined;

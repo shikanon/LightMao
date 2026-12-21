@@ -1,3 +1,6 @@
+import { computerNames } from '../../packages/shared/computer-use.ts';
+import { ComputerSession, archivedComputerArgs, redactComputerCalls } from './computer/tools.ts';
+import type { ComputerHost } from './computer/host.ts';
 import { memoryReferenceData } from './memory-reference-data.ts';
 import { projectLocalIntentHistory } from './memory-history-projection.ts';
 import { ProjectMemoryTrials } from './project-memory-trials.ts';
@@ -9,7 +12,7 @@ import { ProjectMemoryFiles, reconcileAllProjectMemory, migrateLegacyProjectExpe
 import { ProjectMemoryIntake } from './project-memory-intake.ts';
 import { projectMemoryRoutes } from './project-memory-routes.ts';
 import { archiveMaintenanceRoutes } from './archive-maintenance-routes.ts';
-import { runRetentionSweep } from './archive-retention.ts';
+import { getRetentionConfig, runRetentionSweep, sweepArchivedSessions } from './archive-retention.ts';
 import { ensureArchiveFts } from './archive-fts.ts';
 import { createGatewayDreamComplete } from './dream-model.ts';
 import multipart from '@fastify/multipart';
@@ -42,8 +45,8 @@ import { z, ZodError } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import { sampleDesign } from '../../packages/shared/catalog.ts';
 import {
-  capabilityInScope, capabilityPaused, expertTeamMatchesEngine, isGameExpertTeam, mcpScope, pluginsInExpertScope,
-  projectCapabilityKinds, resolveExpertTeam, skillAvailable,
+  capabilityPaused, expertTeamMatchesEngine, isGameExpertTeam, mcpScope, pluginsInExpertScope,
+  projectCapabilityKinds, resolveExpertTeam, runCapabilityInScope, skillAvailable,
   type ExpertTeamChoice,
 } from '../../packages/shared/expert-teams.ts';
 import { expertTeamChoiceSchema, expertTeamIdSchema } from '../../packages/shared/capability-scope-schema.ts';
@@ -453,6 +456,7 @@ const scheduleSchema = z.object({
   enabled: z.boolean(),
 });
 export interface AgentOptions {
+  computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
   dataDir: string;
   apiUrl: string;
@@ -1166,11 +1170,17 @@ export async function createLocalAgent(options: AgentOptions) {
     };
     const events = new EventEmitter();
     events.setMaxListeners(100);
-    const running = new Map<
-      string,
-      { agent?: Agent; controller: AbortController; promise?: Promise<void>;
-        session: Session; run: Owned<Run>; activeTools: Set<string>; assertAmend?: () => void }
-    >();
+    type MainControl = {
+      agent?: Agent;
+      controller: AbortController;
+      promise?: Promise<void>;
+      session: Session;
+      run: Owned<Run>;
+      activeTools: Set<string>;
+      assertAmend?: () => void;
+      steer?: (message: AgentMessage) => void;
+    };
+    const running = new Map<string, MainControl>();
     const taskLocks = new Set<string>();
     const journal = new TaskJournal(store);
     const workflows = new WorkflowService(store);
@@ -1945,16 +1955,20 @@ export async function createLocalAgent(options: AgentOptions) {
       return projects.create(userId, input);
     }
     function createSession(userId: string, projectId: string, title = '新会话', persist = true,
-      worktree?: Session['worktree']) {
+      worktree?: Session['worktree'], expertTeamChoice?: ExpertTeamChoice) {
       const project = getProject(projectId, userId);
       if (project.status === 'archived') fail(409, '项目已归档，请先恢复项目', 'PROJECT_ARCHIVED');
       if (project.access === 'revoked') fail(403, '请先重新连接项目目录', 'PROJECT_AUTH_REQUIRED');
+      if (expertTeamChoice && expertTeamChoice !== 'project' && expertTeamChoice !== 'none'
+        && !expertTeamMatchesEngine(expertTeamChoice, project.engine))
+        fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
       const time = now();
       const session: Session = {
         id: randomUUID(),
         projectId,
         title,
         ...(worktree && { worktree }),
+        ...(expertTeamChoice !== undefined && { expertTeamChoice }),
         messages: [],
         transcript: [],
         status: 'idle',
@@ -3056,7 +3070,7 @@ export async function createLocalAgent(options: AgentOptions) {
         ? input.boundExpertTeamId
         : resolveExpertTeam(teamChoice, project.expertTeamId);
       if (!expertTeamMatchesEngine(expertTeamId, project.engine))
-        fail(400, '所选游戏制作专家团与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
+        fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
       const gameTeamActive = isGameExpertTeam(expertTeamId);
       const scopeBootstrap = (current: CloudBootstrap): CloudBootstrap => ({
         ...current,
@@ -3072,7 +3086,7 @@ export async function createLocalAgent(options: AgentOptions) {
         const available = [...current.skills, ...localSkills.list(userId)];
         if (input.skillIds!.some((id) => !available.some((skill) =>
           skill.id === id && skillAvailable(skill, project.id, expertTeamId, capabilityPauses))))
-          fail(400, '所选技能已停用、不存在或不适用于当前项目与专家团');
+          fail(400, '所选技能已停用、不存在或不适用于当前项目与工作台');
       }
       const priorGoal = workflows.goal(userId, sessionId);
       if (input.boardTask && priorGoal && ['active', 'reviewing'].includes(priorGoal.status))
@@ -3084,7 +3098,7 @@ export async function createLocalAgent(options: AgentOptions) {
           ? gameTeamActive || priorGoal?.evidencePolicy === 'artifact'
           : lastGoalRun.expertTeamId === expertTeamId);
       if (!goalInScope && (input.goalId || input.goalIntent === 'continue' || input.goalIntent === 'amend'))
-        fail(409, '继续此目标需要选择启动目标时使用的专家团。');
+        fail(409, '继续此目标需要选择启动目标时使用的工作台。');
       const requestDecision = !input.goalId && !input.boardTask && !occurrence && priorGoal &&
         (goalInScope || input.goalIntent === 'query' || input.goalIntent === 'cancel')
         ? goalRequestIntent(input.prompt, input.goalIntent) : undefined;
@@ -3197,7 +3211,7 @@ export async function createLocalAgent(options: AgentOptions) {
       if (workMode === 'goal' && !goal) {
         if (!gameTeamActive && input.goalOptions?.evidencePolicy &&
             input.goalOptions.evidencePolicy !== 'artifact')
-          fail(400, '运行或试玩验收需要选择与项目引擎对应的游戏制作专家团。');
+          fail(400, '运行或试玩验收需要选择与项目引擎对应的游戏制作工作台。');
         goal = workflows.create(
           userId,
           sessionId,
@@ -3247,14 +3261,12 @@ export async function createLocalAgent(options: AgentOptions) {
         toolErrorCount: 0,
         toolContext: { originalChars: 0, retainedChars: 0 },
       };
-      const control = { controller: new AbortController(), session: s, run, activeTools: new Set<string>() } as {
-        agent?: Agent;
-        controller: AbortController;
-        promise?: Promise<void>;
-        session: Session;
-        run: Owned<Run>;
-        activeTools: Set<string>;
-        assertAmend?: () => void;
+      // The run is visible before model/tool setup finishes. Buffer only until
+      // Pi is bound, then use its own queue so tool call/result pairs stay intact.
+      const initialInstructions: AgentMessage[] = [];
+      const control: MainControl = {
+        controller: new AbortController(), session: s, run, activeTools: new Set(),
+        steer: (message) => initialInstructions.push(message),
       };
       running.set(run.id, control);
       const incomingMessage: Session['messages'][number] = {
@@ -3331,6 +3343,7 @@ export async function createLocalAgent(options: AgentOptions) {
       emit(run.id, userId, 'run.started', { mode: input.mode });
       const impact = new MemoryImpact(store, userId, run, s, goal);
       let goalObserver: GoalObserver | undefined;
+      let computer: ComputerSession | undefined;
       let acceptanceInProgress = false;
       control.assertAmend = () => {
         if (acceptanceInProgress)
@@ -3477,12 +3490,43 @@ export async function createLocalAgent(options: AgentOptions) {
             (sk) => skillAvailable(sk, project.id, expertTeamId, capabilityPauses),
           );
           if ((input.skillIds || []).some((id) => !enabledSkills.some((s) => s.id === id)))
-            fail(400, '所选技能已停用、不存在或不适用于当前项目与专家团');
+            fail(400, '所选技能已停用、不存在或不适用于当前项目与工作台');
           // Discovery exposes bounded metadata; only the chosen skill body is read.
           const skills = [
             ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
             ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
           ].slice(0, 64);
+          const computerGuide = skills.find(sk => sk.origin === 'cloud' && sk.slug === 'computer-use');
+          if (options.computerHost && computerGuide && !expertTeamId && !occurrence && !input.boardTask &&
+              !input.goalId && workMode !== 'plan' && project.access === 'write' &&
+              computerNames.every(name => allowed.includes(name))) {
+            computer = new ComputerSession({
+              host: options.computerHost, run: run.id, signal: control.controller.signal,
+              fullAccess: bootstrap.permissions?.mode === 'full',
+              stop: () => control.controller.abort(),
+              modelCanSee: () => !!control.agent?.state.model.input.includes('image'),
+              validate: async () => {
+                const current = await runBootstrap(agentToken);
+                const fresh = await projects.requireAccess(project.id, userId, true, s.worktree?.path);
+                const pauses = projects.capabilityPauses(userId, project.id);
+                if (control.controller.signal.aborted || fresh.revision !== project.revision ||
+                    current.permissions?.mode !== bootstrap.permissions?.mode ||
+                    current.permissions?.revision !== bootstrap.permissions?.revision ||
+                    fresh.root !== project.root || collaboration.leases.list(userId, project.id).length ||
+                    capabilityPaused(pauses, 'plugins', 'computer-use') ||
+                    !current.plugins.some(p => p.id === 'computer-use' && p.enabled && p.installed &&
+                      computerNames.every(n => p.tools.includes(n))) ||
+                    !current.skills.some(sk => sk.id === computerGuide.id && sk.sha256 === computerGuide.sha256 &&
+                      skillAvailable(sk, project.id, null, pauses)))
+                  fail(403, '电脑操作授权或任务范围已改变');
+              },
+            });
+          } else {
+            for (const name of computerNames) {
+              const index = allowed.indexOf(name);
+              if (index >= 0) allowed.splice(index, 1);
+            }
+          }
           run.discoveredSkillIds = skills.map((skill) => skill.id);
           const refs = await Promise.all(
             (input.assetIds || []).map((id) =>
@@ -3578,7 +3622,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // Do not load earlier results from capabilities now paused here or
           // connections whose installation scope no longer matches this run.
           const hiddenMcpPrefixes = mcp.list(userId)
-            .filter((plugin) => !capabilityInScope(mcpScope(plugin), project.id, expertTeamId) ||
+            .filter((plugin) => !runCapabilityInScope(mcpScope(plugin), project.id, expertTeamId) ||
               capabilityPaused(capabilityPauses, 'mcp', plugin.id))
             .map((plugin) => mcpToolPrefix(plugin.id));
           const activeBuiltinTools = new Set(bootstrap.plugins
@@ -4270,6 +4314,7 @@ export async function createLocalAgent(options: AgentOptions) {
               { path: 'docs/game-contract.json' }, control.controller.signal),
           }) : undefined;
           const pool: AgentTool[] = [
+            ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
               bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope },
@@ -4747,6 +4792,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const loader = capabilityLoader(
             pool,
             capabilityIntent({ prompt: input.prompt, goal }) +
+              (computer && computerGuide && input.skillIds?.includes(computerGuide.id) ? ' computer-use' : '') +
               (selectedReferences.length || input.assetIds?.length ? ' 参考录屏 附件 感知' : '') +
               (goal && goal.evidencePolicy !== 'artifact' ? ' game' : '') +
               (collaboration.plan(userId, s.id) ? ' 协作' : ''),
@@ -4786,6 +4832,7 @@ export async function createLocalAgent(options: AgentOptions) {
           let automaticContractPrerequisite: boolean | undefined;
           let automaticContractSourceVersion: string | undefined;
           let requestModelConfig = bootstrap.model;
+          let requestReasoning = bootstrap.agentModelRouting?.reasoning;
           let preparedExecutionFocus: GoalExecutionFocus | undefined;
           let preparedSourceIntegration: SourceIntegrationFocus | undefined;
           let activeSourceIntegration: SourceIntegrationFocus | undefined;
@@ -4910,7 +4957,7 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const normalizeMainContext = (messages: AgentMessage[], sourceByteLimit?: number, requestProjection = false) => {
             const source = goalObserver?.currentSource();
-            return toolArchive.normalize(messages, scope, contextRunIds, {
+            return toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
               purpose: 'main',
               requestProjection,
               contextWindowTokens: requestModelConfig.contextWindowTokens,
@@ -4937,6 +4984,7 @@ export async function createLocalAgent(options: AgentOptions) {
             loadedCapabilityGroups: loader.loadedGroups(),
           });
           const agent: Agent = new Agent({
+            steeringMode: 'all',
             initialState: {
               // Policy is supplied once in the system sections below.
               systemPrompt: '',
@@ -4978,6 +5026,10 @@ export async function createLocalAgent(options: AgentOptions) {
                   response_format: { type: 'json_object' },
                 };
               }
+              // Apply the current main model preference before host-only requests
+              // (planning, focused verification) set their own reasoning budgets.
+              if (requestReasoning && requestReasoning.modelId === requestModelConfig.modelId)
+                payload = { ...(payload as object), reasoning_effort: requestReasoning.effort };
               const policy = goal ? workflows.runtimePolicy(userId, s.id) : undefined;
               const needsPlanRefresh = rebasePlanReady || !!policy?.needsPlanRefresh;
               const current = goal && workflows.goal(userId, s.id);
@@ -5121,7 +5173,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 current.id !== dispositionWorkScope.goalId ||
                 current.contractHash !== dispositionWorkScope.contractHash
               )
-                return;
+                return payload;
               const focused = dispositionWorkRequestPayload(payload, {
                 selected: dispositionWork,
                 scope: dispositionWorkScope,
@@ -5166,7 +5218,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   },
                 });
               }
-              return focused;
+              return focused ?? payload;
             },
             prepareRequest: async ({ context }) => {
               refreshRequestGoal();
@@ -5188,6 +5240,7 @@ export async function createLocalAgent(options: AgentOptions) {
               rebasePlanReady = false;
               const requestBackend = await runBootstrap(agentToken);
               requestModelConfig = requestBackend.model;
+              requestReasoning = requestBackend.agentModelRouting?.reasoning;
               const outputGoal = goal && !progressReport ? workflows.goal(userId, s.id) : undefined;
               const limitKey = JSON.stringify([
                 outputGoal?.id,
@@ -6704,7 +6757,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   /* Expired or previous-run evidence remains a text reference. */
                 }
               }
-              return prepared;
+              return computer?.project(prepared) ?? prepared;
             },
             streamFn: traces.wrap(
               userId,
@@ -6748,8 +6801,18 @@ export async function createLocalAgent(options: AgentOptions) {
               history.measurementHooks(() => !progressReport),
               () => progressReport ? undefined : currentHostToolAvailability,
             ),
-            beforeToolCall: async ({ toolCall, args }) => {
+            beforeToolCall: async ({ toolCall, args, assistantMessage }) => {
               control.controller.signal.throwIfAborted();
+              if (agent.hasQueuedMessages())
+                return { block: true, reason: '用户已补充指令，此步骤尚未执行。请结合新指令重新判断。' };
+              // Never dispatch a pre-planned sibling action during or after a
+              // handoff. The next decision must use the post-resume observation.
+              if (computer) {
+                const handoff = assistantMessage.content.find(part => part.type === 'toolCall' &&
+                  part.name === 'computer_session' && part.arguments.action === 'handoff');
+                if (handoff?.type === 'toolCall' && handoff.id !== toolCall.id)
+                  return { block: true, reason: '人工接管需单独执行。请根据接管后的新状态重新判断。' };
+              }
               try { assertRequestGoal(); }
               catch (error) {
                 traces.append(userId, run.id, {
@@ -7096,7 +7159,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
               }
               const changesState =
-                mcpNames.has(toolCall.name) ||
+                computerNames.includes(toolCall.name) || mcpNames.has(toolCall.name) ||
                 [
                   'write_file',
                   'edit_file',
@@ -7428,11 +7491,11 @@ export async function createLocalAgent(options: AgentOptions) {
               // Save completed effects even when cancellation arrived during execution.
               const detail = toolArchive.save(
                 scope,
-                { ...toolCall, arguments: args as Record<string, unknown> },
+                { ...toolCall, arguments: archivedComputerArgs(toolCall.name, args) },
                 result,
                 isError,
                 now(),
-                toolCall.arguments,
+                archivedComputerArgs(toolCall.name, toolCall.arguments),
                 toolOutputGuardPolicy({
                   modelId: requestModelConfig.modelId,
                   contextWindowTokens: requestModelConfig.contextWindowTokens,
@@ -7583,6 +7646,16 @@ export async function createLocalAgent(options: AgentOptions) {
             },
             finishTurn: async ({ message, toolResults }) => {
               const terminalGoal = goal && workflows.goal(userId, s.id);
+              // An older response must not end the run or switch into a
+              // report-only context before the new user messages are consumed.
+              if (agent.hasQueuedMessages() && !progressReport &&
+                  (!goal || terminalGoal?.status === 'active') &&
+                  !control.controller.signal.aborted && truncatedOutputs < 2 &&
+                  message.stopReason !== 'error' && message.stopReason !== 'aborted') {
+                turns++;
+                actLoopEvidence.clear();
+                return { action: 'continue' };
+              }
               if (!progressReport && message.stopReason === 'stop' && goal && requestGoalHash &&
                   terminalGoal?.id === goal.id && terminalGoal.status === 'active' &&
                   terminalGoal.currentRunId === run.id && terminalGoal.contractHash !== requestGoalHash) {
@@ -7705,8 +7778,19 @@ export async function createLocalAgent(options: AgentOptions) {
             },
           });
           control.agent = agent;
+          for (const message of initialInstructions.splice(0)) agent.steer(message);
+          control.steer = (message) => agent.steer(message);
           control.controller.signal.addEventListener('abort', () => agent.abort(), { once: true });
           agent.subscribe(async (event) => {
+            if (event.type === 'agent_end') control.steer = undefined;
+            if (event.type === 'message_end' && event.message.role === 'user') {
+              const id = (event.message as { lightmaoMessageId?: string }).lightmaoMessageId;
+              const received = id && id !== userMessageId && s.messages.findLast((m) => m.id === id);
+              if (received && received.steering) {
+                received.steering.applied = true;
+                emit(run.id, userId, 'instruction.applied', { messageId: id });
+              }
+            }
             if (event.type === 'message_end' && event.message.role === 'assistant') {
               impact.response(event.message.usage?.totalTokens);
               const rawText = event.message.content
@@ -7764,20 +7848,21 @@ export async function createLocalAgent(options: AgentOptions) {
                 emit(run.id, userId, 'text.started', {});
                 if (text) emit(run.id, userId, 'text.delta', { delta: text });
               }
-              if (event.message.content.some((c) => c.type === 'toolCall')) {
+              if (agent.hasQueuedMessages() || event.message.content.some((c) => c.type === 'toolCall')) {
                 if (text) emit(run.id, userId, 'progress.message', { text });
                 run.text = '';
               } else run.text = text;
               store.put('run', userId, run);
             }
             if (event.type === 'tool_execution_start') {
-              inputs.set(event.toolCallId, event.args);
+              const archivedArgs = archivedComputerArgs(event.toolName, event.args);
+              inputs.set(event.toolCallId, archivedArgs);
               const detail = toolArchive.begin(
                 scope,
                 {
                   id: event.toolCallId,
                   name: event.toolName,
-                  arguments: event.args as Record<string, unknown>,
+                  arguments: archivedArgs,
                 },
                 now(),
               );
@@ -7785,7 +7870,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 label: mcpTools.find((t) => t.name === event.toolName)?.label,
                 toolCallId: event.toolCallId,
                 name: event.toolName,
-                args: compactArguments(event.args),
+                args: compactArguments(archivedArgs),
                 detail,
               });
             }
@@ -8729,13 +8814,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 content: input.prompt,
                 timestamp: Date.now(),
                 lightmaoRunId: run.id,
-                lightmaoMessageId: s.messages.at(-1)!.id,
+                lightmaoMessageId: userMessageId,
               } as AgentMessage,
             ]);
           } catch (error) {
             if (!rejectedReport) throw error;
             promptFailure = error;
           } finally {
+            control.steer = undefined;
             // Retain original tool effects even when the handoff is rejected.
             s.transcript = normalizeMainContext(agent.state.messages);
           }
@@ -8852,6 +8938,8 @@ export async function createLocalAgent(options: AgentOptions) {
             run.text = '最终核验未通过，目标尚未完成。';
           }
         } finally {
+          control.steer = undefined;
+          await computer?.close().catch(() => {});
           run.endedAt = now();
           s.activeRunId = undefined;
           s.status = run.status;
@@ -10251,8 +10339,18 @@ export async function createLocalAgent(options: AgentOptions) {
       options.tickMs || 1000,
     );
     timer.unref();
+    function expireArchivedChats() {
+      if (closing) return;
+      try {
+        sweepArchivedSessions(store.db);
+      } catch (error) {
+        app.log.error(error, 'Archived session cleanup failed');
+      }
+    }
+    expireArchivedChats();
     let memoryReview:Promise<void>|undefined;
     const memoryTimer=setInterval(()=>{
+      expireArchivedChats();
       if(closing || running.size || memoryReview)return;
       memoryReview=reconcileAllProjectMemory(store)
         .then(() => memoryIntake.drainIdle())
@@ -10265,6 +10363,7 @@ export async function createLocalAgent(options: AgentOptions) {
     memoryTimer.unref();
     app.post('/local/native/wake', async (req) => {
       z.object({}).strict().parse(req.body);
+      expireArchivedChats();
       await tick();
       return { ok: true };
     });
@@ -10410,6 +10509,7 @@ export async function createLocalAgent(options: AgentOptions) {
         personalModel: personal.view(user.id),
         sessions: recent,
         sessionCounts: sessions.counts(user.id),
+        archivedSessionHours: getRetentionConfig(store.db, user.id).archivedSessionHours,
         schedules: store.list<Schedule>('schedule', user.id),
         skills: localSkills.list(user.id),
         runtime: {
@@ -10718,9 +10818,15 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.post('/local/sessions', async (req) => {
       const input = z
-        .object({ projectId: z.string(), title: z.string().max(100).optional() })
+        .object({
+          projectId: z.string(),
+          title: z.string().max(100).optional(),
+          expertTeamChoice: expertTeamChoiceSchema.optional(),
+        })
         .parse(req.body);
-      return sessions.view(createSession(actor(req).id, input.projectId, input.title));
+      return sessions.view(createSession(
+        actor(req).id, input.projectId, input.title, true, undefined, input.expertTeamChoice,
+      ));
     });
     app.get<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
       const owner = actor(req).id;
@@ -10728,21 +10834,28 @@ export async function createLocalAgent(options: AgentOptions) {
       if (board.pending(owner, view.id)) view.boardPending = true;
       return view;
     });
-    app.patch<{ Params: { id: string } }>('/local/sessions/:id', async (req) =>
-      sessions.patch(
-        actor(req).id,
-        req.params.id,
-        z
-          .object({
-            title: z.string().trim().min(1).max(100).optional(),
-            pinned: z.boolean().optional(),
-            archived: z.boolean().optional(),
-          })
-          .strict()
-          .refine((input) => Object.keys(input).length > 0)
-          .parse(req.body),
-      ),
-    );
+    app.patch<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
+      const owner = actor(req).id;
+      const input = z
+        .object({
+          title: z.string().trim().min(1).max(100).optional(),
+          pinned: z.boolean().optional(),
+          archived: z.boolean().optional(),
+          expertTeamChoice: expertTeamChoiceSchema.optional(),
+        })
+        .strict()
+        .refine((value) => Object.keys(value).length > 0)
+        .parse(req.body);
+      if (input.expertTeamChoice
+        && input.expertTeamChoice !== 'project'
+        && input.expertTeamChoice !== 'none') {
+        const session = getSession(req.params.id, owner);
+        const project = getProject(session.projectId, owner);
+        if (!expertTeamMatchesEngine(input.expertTeamChoice, project.engine))
+          fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
+      }
+      return sessions.patch(owner, req.params.id, input);
+    });
     app.post<{ Params: { id: string } }>('/local/sessions/:id/fork', async (req) => {
       getProject(getSession(req.params.id, actor(req).id).projectId, actor(req).id);
       return sessions.fork(
@@ -11124,6 +11237,60 @@ export async function createLocalAgent(options: AgentOptions) {
         })
         .parse(req.query);
       return toolArchive.read(actor(req).id, detail.projectId, detail.id, options);
+    });
+    app.post<{ Params: { id: string } }>('/local/runs/:id/steer', async (req) => {
+      const owner = actor(req).id;
+      const { sessionId, requestId, prompt } = z.object({
+        sessionId: z.string().min(1).max(160),
+        requestId: z.uuid(),
+        prompt: z.string().trim().min(1).max(16000),
+      }).strict().parse(req.body);
+      const runId = req.params.id;
+      const saved = store.get<Run>('run', runId, owner);
+      if (!saved || saved.sessionId !== sessionId) return fail(404, '运行不存在');
+      await projects.requireAccess(saved.projectId, owner);
+      // Recheck after the last await. Never redirect late input into a new
+      // run, even if it belongs to the same session.
+      const control = running.get(runId);
+      const session = control?.session;
+      const prior = (session || sessions.contextSources(sessionId, owner)).messages.findLast(
+        (m) => m.runId === runId && m.steering?.requestId === requestId,
+      );
+      if (prior) {
+        if (prior.text !== prompt) return fail(409, '该发送请求已使用，请重新发送。');
+        return { runId, messageId: prior.id };
+      }
+      if (!control?.steer || !session || control.run.ownerId !== owner ||
+          control.run.status !== 'running' || control.controller.signal.aborted ||
+          session.id !== sessionId || session.archivedAt || session.projectId !== saved.projectId ||
+          session.activeRunId !== runId || sessions.header(sessionId, owner).activeRunId !== runId)
+        return fail(409, '本次运行已结束或正在停止，草稿已保留。');
+      control.assertAmend?.();
+      if (saved.goalId) {
+        const current = workflows.goal(owner, sessionId);
+        if (current?.id !== saved.goalId || current.currentRunId !== runId || current.status !== 'active')
+          return fail(409, '当前目标已进入核验或暂停，草稿已保留。');
+      }
+      const message: Session['messages'][number] = {
+        id: randomUUID(), role: 'user', text: prompt, at: now(), mode: saved.mode, runId,
+        steering: { requestId, applied: false },
+      };
+      const previous = { messages: session.messages, revision: session.revision, updatedAt: session.updatedAt };
+      session.messages = [...session.messages, message];
+      session.revision = (session.revision || 0) + 1;
+      session.updatedAt = message.at;
+      try { sessions.persist(owner, session); }
+      catch (error) { Object.assign(session, previous); throw error; }
+      control.steer({
+        role: 'user', content: prompt, timestamp: Date.parse(message.at),
+        lightmaoRunId: runId, lightmaoMessageId: message.id,
+      } as AgentMessage);
+      traces.append(owner, runId, {
+        kind: 'message.user', name: '运行中补充指令', spanId: message.id, parentSpanId: runId,
+        payload: { messageId: message.id, text: prompt },
+      });
+      emit(runId, owner, 'instruction.queued', { messageId: message.id });
+      return { runId, messageId: message.id };
     });
     app.post<{ Params: { id: string } }>('/local/runs/:id/stop', req =>
       stopRun(actor(req).id, req.params.id));

@@ -12,6 +12,7 @@ import {
   planRetention,
   putRetentionConfig,
   runRetentionSweep,
+  sweepArchivedSessions,
   SYSTEM_OWNER,
 } from '../apps/agent/archive-retention.ts';
 
@@ -363,4 +364,78 @@ test('sweep state lives under the system owner and config round-trips', async ()
   } finally {
     await f.close();
   }
+});
+
+
+test('explicit archives expire at 24h independently of the opt-in history sweep and unrelated records', async t => {
+  const { store, close } = await fixture();
+  t.after(close);
+  assert.equal(getRetentionConfig(store.db, OWNER).archivedSessionHours, 24);
+  store.put('session', OWNER, { id: 'expired', archivedAt: iso(1), updatedAt: iso(0) });
+  store.put('session', OWNER, { id: 'fresh', archivedAt: iso(0), updatedAt: iso(400) });
+  seedSession(store, 'active', 500);
+  seedPayload(store, 'mine', 1, { session: 'expired' });
+  seedPayload(store, 'foreign', 1, { session: 'expired', owner: 'other' });
+  seedPayload(store, 'unrelated', 400, { session: 'active' });
+  store.put('memory-note', OWNER, { id: 'keep', sessionId: 'expired' });
+  assert.deepEqual(sweepArchivedSessions(store.db, NOW - 1), []);
+  assert.equal(runRetentionSweep(store.db, { nowMs: NOW }).reports.length, 0);
+  const [report] = sweepArchivedSessions(store.db, NOW);
+  assert.equal(report.mode, 'archived');
+  assert.equal(report.deletedSessions, 1);
+  assert.equal(report.deletedToolDetails, 1);
+  assert.equal(report.deletedSessionPayloads, 1);
+  assert(!store.get('session', 'expired', OWNER));
+  assert(!store.get('tool-detail', 'mine', OWNER));
+  assert(!store.get('tool-payload', 'mine', OWNER));
+  assert(store.get('tool-payload', 'foreign', 'other'));
+  assert(store.get('memory-note', 'keep', OWNER));
+  assert(store.get('session', 'fresh', OWNER));
+  assert(store.get('session', 'active', OWNER));
+  assert(store.get('tool-payload', 'unrelated', OWNER));
+  assert.deepEqual(sweepArchivedSessions(store.db, NOW), []);
+  assert.deepEqual(listGcReports(store.db, OWNER), [report]);
+});
+
+test('archive expiry protects live references, pinned chats, ambiguous timestamps and restored sessions', async t => {
+  const { store, close } = await fixture();
+  t.after(close);
+  for (const [id, data] of Object.entries({
+    parent: {}, pinned: { pinned: true }, running: { status: 'running' },
+    active: { activeRunId: 'run' }, queued: { status: 'queued' }, linked: {},
+    goal: {}, board: {}, malformed: { archivedAt: '0000invalid' }, restored: { archivedAt: undefined },
+  })) store.put('session', OWNER, { id, archivedAt: iso(2), ...data });
+  store.put('session', OWNER, { id: 'child', parentId: 'parent' });
+  store.put('board-lane', OWNER, { id: 'lane', sessionId: 'board' });
+  store.put('agent-goal', OWNER, { id: 'job', sessionId: 'goal', status: 'active' });
+  store.put('run', OWNER, { id: 'run', sessionId: 'linked', status: 'running' });
+  assert.deepEqual(sweepArchivedSessions(store.db, NOW), []);
+  store.remove('board-lane', 'lane', OWNER);
+  store.remove('session', 'child', OWNER);
+  store.put('agent-goal', OWNER, { id: 'job', sessionId: 'goal', status: 'completed' });
+  store.put('run', OWNER, { id: 'run', sessionId: 'linked', status: 'completed' });
+  const [report] = sweepArchivedSessions(store.db, NOW);
+  assert.equal(report.deletedSessions, 4);
+  for (const id of ['parent', 'linked', 'goal', 'board']) assert(!store.get('session', id, OWNER));
+});
+
+test('expiry respects account-specific durations, disabling, batch limits and transactional rollback', async t => {
+  const { store, close } = await fixture();
+  t.after(close);
+  putRetentionConfig(store.db, normalizeRetentionConfig('off', { archivedSessionHours: 0 }));
+  putRetentionConfig(store.db, normalizeRetentionConfig(OWNER, { archivedSessionHours: 48, batchLimit: 1 }));
+  store.put('session', 'off', { id: 'off', archivedAt: iso(300) });
+  for (const id of ['a','b']) store.put('session', OWNER, { id, archivedAt: iso(2) });
+  seedPayload(store, 'payload', 2, { session: 'a' });
+  assert.deepEqual(sweepArchivedSessions(store.db, NOW - 1), []);
+  store.db.exec("CREATE TRIGGER reject_expiry BEFORE DELETE ON records WHEN OLD.kind='session' BEGIN SELECT RAISE(ABORT, 'blocked'); END;");
+  assert.throws(() => sweepArchivedSessions(store.db, NOW), /blocked/);
+  assert(store.get('tool-payload', 'payload', OWNER));
+  assert(store.get('tool-detail', 'payload', OWNER));
+  assert.deepEqual(listGcReports(store.db, OWNER), []);
+  store.db.exec('DROP TRIGGER reject_expiry');
+  assert.equal(sweepArchivedSessions(store.db, NOW)[0].deletedSessions, 1);
+  assert.equal(sweepArchivedSessions(store.db, NOW)[0].deletedSessions, 1);
+  assert.deepEqual(sweepArchivedSessions(store.db, NOW), []);
+  assert(store.get('session', 'off', 'off'));
 });

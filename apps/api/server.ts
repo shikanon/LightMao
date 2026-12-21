@@ -67,11 +67,13 @@ import { skillSummary } from '../../packages/skills/format.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import { bundledGameSkill } from '../../packages/shared/expert-teams.ts';
 import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
+import { computerSkill } from '../../packages/shared/computer-use.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
 import { seedFrontendMediaSkill } from './frontend-skill-migration.ts';
 import {
   DEFAULT_AGENT_MODEL,
+  COZE_TURBO_261215,
   DEFAULT_VISION_MODEL,
   MAX_CONFIGURED_OUTPUT,
   goalSummaryVisibleLimit,
@@ -719,6 +721,14 @@ export async function createApi(options: ApiOptions) {
     migration: string,
     previousBodies: Record<string, string>,
   ) {
+    seedStockSkills(user, migration, previousBodies, gameDevelopmentSkills);
+  }
+  function seedStockSkills(
+    user: User,
+    migration: string,
+    previousBodies: Record<string, string | string[]>,
+    stock: readonly Skill[],
+  ) {
     const id = user.id + ':' + migration;
     if (store.get('skill-upgrade', id, user.id)) return;
     const digest = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -727,12 +737,13 @@ export async function createApi(options: ApiOptions) {
       if (!store.get('skill-upgrade', id, user.id)) {
         const changed: { id: string; before: string; after: string; revision: number }[] = [];
         for (const current of store.list<Skill>('skill', user.id)) {
-          const next = gameDevelopmentSkills.find((candidate) => candidate.name === current.name);
+          const next = stock.find((candidate) => candidate.name === current.name);
+          const previous = next && previousBodies[next.id];
           if (
-            !next ||
+            !next || !previous ||
             current.format !== 'agent-skill' ||
             (current.slug && current.slug !== next.slug) ||
-            digest(current.content) !== previousBodies[next.id]
+            !(Array.isArray(previous) ? previous : [previous]).includes(digest(current.content))
           )
             continue;
           const revision = (current.revision || 0) + 1;
@@ -744,7 +755,7 @@ export async function createApi(options: ApiOptions) {
           });
           changed.push({
             id: current.id,
-            before: previousBodies[next.id],
+            before: digest(current.content),
             after: digest(next.content),
             revision,
           });
@@ -780,6 +791,28 @@ export async function createApi(options: ApiOptions) {
     } catch (error) { store.db.exec('ROLLBACK'); throw error; }
   }
   async function seed(user: User) {
+    // Migrate existing accounts exactly once. Later user edits, pauses and deletions win.
+    if (!store.get('computer-use-v1', user.id, user.id)) {
+      if ((store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id)) &&
+          !store.list<Skill>('skill', user.id).some(s => s.slug === computerSkill.slug))
+        store.put('skill', user.id, { ...computerSkill, id: randomUUID(), updatedAt: now() });
+      store.put('computer-use-v1', user.id, { id: user.id });
+    }
+    seedStockSkills(user, 'computer-handoff-v1', {
+      'computer-use': [
+        '813bf27e5f45963bb52ce2ee2269e5ae3d919135ea670f10e7927bf48657aca8',
+        '5c3a1fe769ad83a4356a630ee3ea3f253fc9c32084d19425ee0989929ce3f7bf',
+      ],
+    }, [computerSkill]);
+    seedStockSkills(user, 'computer-download-v1', {
+      'computer-use': 'a1ed05aa02d1eef72d0c554ccc2b305cdfc8dad0767e49cfddfbfdaf9213f529',
+    }, [computerSkill]);
+    seedStockSkills(user, 'computer-observe-v1', {
+      'computer-use': '833b9c8b8ce5849b81bf799669e7e91df52058b23047178975ed2975d5f06a4b',
+    }, [computerSkill]);
+    seedStockSkills(user, 'computer-auto-v1', {
+      'computer-use': 'c09ef5d0caa97c32a762aecaaeaf455766e6b86807e33e10b0622f32aa6191a3',
+    }, [computerSkill]);
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);
@@ -1238,7 +1271,7 @@ export async function createApi(options: ApiOptions) {
     const s = store.get<Skill>('skill', req.params.id, actor(req).id);
     if (!s) return fail(404, '技能不存在');
     const { revision, ...change } = skillPatchSchema.parse(req.body);
-    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的专家团范围固定');
+    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的工作台范围固定');
     if (revision !== undefined && revision !== (s.revision || 0))
       fail(409, '技能已被修改，请重新打开编辑');
     const next = { ...s, ...change, revision: (s.revision || 0) + 1, updatedAt: now() };
@@ -1312,7 +1345,9 @@ export async function createApi(options: ApiOptions) {
       ),
       thinking: {
         type:
-          cfg.modelId.startsWith('deepseek-') && input.reasoning_effort !== 'none'
+          (cfg.modelId.startsWith('deepseek-') || cfg.modelId === COZE_TURBO_261215 ||
+            (cfg.modelId === DEFAULT_VISION_MODEL && input.reasoning_effort !== undefined)) &&
+          input.reasoning_effort !== 'none'
             ? 'enabled'
             : 'disabled',
       },

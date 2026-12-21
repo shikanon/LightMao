@@ -5,6 +5,7 @@ import { currentPersonal, sendPersonal } from './personal-model.ts';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import {
   DEFAULT_AGENT_MODEL,
+  COZE_TURBO_261215,
   DEFAULT_VISION_MODEL,
   modelImageInput,
   modelDefaults,
@@ -47,7 +48,7 @@ export function gatewayModel(
       ? {}
       : { headers: { 'X-Lightmao-Expected-Model-Revision': String(revision) } }),
     baseUrl: `${apiUrl}/api/v1`,
-    reasoning: modelId.startsWith('deepseek-') || !!protocol?.reasoning,
+    reasoning: modelId.startsWith('deepseek-') || modelId === COZE_TURBO_261215 || !!protocol?.reasoning,
     // Pi clamps undeclared extended levels to high before payload adaptation.
     // Exact Ark profiles support max; declare it so that setting survives.
     ...(protocol ? { thinkingLevelMap: { xhigh: 'max', max: 'max' } } : {}),

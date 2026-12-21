@@ -640,7 +640,7 @@ function McpProjectConnections({
             </CapabilityScopeRow>
             <p className="capability-config-note">
               {mcpScope(configured).kind === 'expert-team'
-                ? '选用该专家团时，主 Agent 才能发现已启用的连接。'
+                ? '选用该工作台时，主 Agent 才能发现已启用的连接。'
                 : mcpScope(configured).kind === 'project'
                   ? '主 Agent 只在这个项目中发现已启用的连接。'
                   : '主 Agent 可在所有项目中发现已启用的连接。'}

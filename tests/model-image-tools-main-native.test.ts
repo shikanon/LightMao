@@ -16,6 +16,7 @@ import type { Asset, Run } from '../packages/shared/types.ts';
 import { captureNativeGatewayBodies } from './native-gateway-capture.ts';
 import { loadReferenceRuntime, authenticateReferenceRuntime } from '../scripts/reference-game-runtime.mjs';
 
+const textModel = 'fixture-text-only';
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 class MemoryStorage implements ObjectStorage {
   readonly driver = 'oss';
@@ -91,7 +92,7 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
             const count = ++mainRequests;
             if (count === 1 || count === 3) {
               const switched = await api.app.inject({ method: 'PATCH', url: '/api/admin/model',
-                headers, payload: { modelId: count === 1 ? KIMI_K3_1_PRO_MODEL_ID : DEFAULT_AGENT_MODEL,
+                headers, payload: { modelId: count === 1 ? KIMI_K3_1_PRO_MODEL_ID : textModel,
                   contextWindowTokens: 258000, maxOutputTokens: 4096, revision: count === 1 ? 0 : 1 } });
               assert.equal(switched.statusCode, 200, switched.body);
             }
@@ -128,7 +129,7 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
       api = await (runtime.createApi as typeof createApi)({ dataDir: join(dir, 'api'), objectStorage: storage,
         arkKey: 'explicit-unpaid-model-image-tools-fixture',
         arkBase: 'http://127.0.0.1:' + (upstream.address() as { port: number }).port,
-        modelId: DEFAULT_AGENT_MODEL, permissionMode: 'full',
+        modelId: scenario === 'hot-switch' ? textModel : DEFAULT_AGENT_MODEL, contextWindowTokens: 258000, permissionMode: 'full',
         adminEmail: 'model-image-fixture@example.test', adminPassword: 'Unpaid-image-fixture-2026' });
       const gatewayWires = captureNativeGatewayBodies(api.app);
       await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -161,7 +162,7 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
       };
       await call('GET', '/local/bootstrap');
       const project = await call('POST', '/local/projects', { name: '普通模型本地读图验证', engine: 'Web' });
-      session = await call('POST', '/local/sessions', { projectId: project.id });
+      session = await call('POST', '/local/sessions', { projectId: project.id, expertTeamChoice: 'game-development' });
       const started = await call('POST', `/local/sessions/${session.id}/runs`, {
         mode: 'ark', workMode: 'act', assetIds: [asset.id],
         prompt: scenario === 'hot-switch'
@@ -193,18 +194,18 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
       assert.equal(final?.status, 'completed', final?.error);
       assert.equal(mainRequests, 4);
       const main = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'main');
-      assert.equal(declaration(main[0], 'analyze_attachment').parameters.properties.view, undefined);
-      const capture = declaration(main[0], 'inspect_playtest_capture');
-      assert(capture);
-      assert.deepEqual(capture.parameters.properties.captureKind.anyOf.map((v: any) => v.const),
-        capture.parameters.properties.timelineView
-          ? ['image', 'audio', 'rendering', 'video', 'audiovisual']
-          : ['image', 'audio', 'rendering', 'video']);
-      assert(!declaration(main[0], 'analyze_attachment').description.includes('view:"pixels"'));
-      assert(!capture.description.includes('captureKind:pixels'));
       if (scenario === 'hot-switch') {
+        assert.equal(declaration(main[0], 'analyze_attachment').parameters.properties.view, undefined);
+        const capture = declaration(main[0], 'inspect_playtest_capture');
+        assert(capture);
+        assert.deepEqual(capture.parameters.properties.captureKind.anyOf.map((v: any) => v.const),
+          capture.parameters.properties.timelineView
+            ? ['image', 'audio', 'rendering', 'video', 'audiovisual']
+            : ['image', 'audio', 'rendering', 'video']);
+        assert(!declaration(main[0], 'analyze_attachment').description.includes('view:"pixels"'));
+        assert(!capture.description.includes('captureKind:pixels'));
         assert.deepEqual(main.map(w => w.model),
-          [DEFAULT_AGENT_MODEL, KIMI_K3_1_PRO_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, DEFAULT_AGENT_MODEL]);
+          [textModel, KIMI_K3_1_PRO_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, textModel]);
         assert.equal(declaration(main[1], 'analyze_attachment').parameters.properties.view.const, 'pixels');
         assert(declaration(main[1], 'inspect_playtest_capture').parameters.properties.captureKind.anyOf
           .some((v: any) => v.const === 'pixels'));
@@ -217,6 +218,7 @@ for (const scenario of ['hot-switch', 'smart-art-child'] as const)
         assert(JSON.stringify(main[3].messages).includes('此次未下载图像或提交感知'));
       } else {
         assert(main.every(w => w.model === DEFAULT_AGENT_MODEL));
+        assert.equal(declaration(main[0], 'analyze_attachment').parameters.properties.view.const, 'pixels');
         const child = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'child');
         assert.equal(childRequests, 2);
         assert(child.every(w => w.model === KIMI_K3_1_PRO_MODEL_ID));

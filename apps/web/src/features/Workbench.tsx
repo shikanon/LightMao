@@ -30,6 +30,7 @@ import {
   Maximize2,
   Minimize2,
   SlidersHorizontal,
+  Gamepad2,
 } from 'lucide-react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { useWorkspace } from '../context';
@@ -74,11 +75,11 @@ import {
   toolLabels as labels,
   visibleAnswer,
 } from './ExecutionTrace';
-import { ForkSessionDialog, ManageSessionDialog } from './SessionActions';
+import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
-import { isGameExpertTeam, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
+import { isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
 const Markdown = memo(ReactMarkdown);
 class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }> {
   state = { failed: false };
@@ -300,6 +301,12 @@ export function Workbench({
       return { ...previous, expandedRuns: [...next].slice(-100) };
     });
   const composer = useRef<HTMLTextAreaElement>(null),
+    instruction = useRef<{
+      runId: string;
+      text: string;
+      requestId: string;
+      sending: boolean;
+    } | undefined>(undefined),
     escapeSlash = useRef<() => void>(() => {}),
     planHandoff = useRef<Promise<void> | undefined>(undefined);
   const typing = useRef({ first: 0, last: 0, signalled: 0 });
@@ -362,9 +369,11 @@ export function Workbench({
     updateCanvas((current) => current.items.length || current.marks?.length ? current :
       { ...addCanvasItems(current, [forestImage], false, true), camera: undefined });
   }, [showForest, updateCanvas]);
-  const inputHint = compact
-    ? `${desktopShortcutLabels().focus} 聚焦 · / 选模式 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
-    : undefined;
+  const inputHint = s?.activeRunId
+    ? 'Enter 补充指令 · Shift+Enter 换行 · 清空输入框可停止运行'
+    : compact
+      ? `${desktopShortcutLabels().focus} 聚焦 · / 选模式 · Enter 发送 · Shift+Enter 换行\n可拖入文件或粘贴截图`
+      : undefined;
   useEffect(() => {
     const el = composer.current;
     if (!el) return;
@@ -382,8 +391,22 @@ export function Workbench({
   });
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
-  const activeTeam = resolveExpertTeam('project', project?.expertTeamId);
+  const sessionTeamChoice = s?.expertTeamChoice ?? 'project';
+  const activeTeam = resolveExpertTeam(sessionTeamChoice, project?.expertTeamId);
   const gameTeamActive = isGameExpertTeam(activeTeam);
+  const pinnedTeam = sessionTeamChoice !== 'project' && sessionTeamChoice !== 'none'
+    ? expertTeamById(sessionTeamChoice)
+    : undefined;
+  const unpinTeam = async () => {
+    if (!s) return;
+    await w.perform(async () => {
+      await api(`/local/sessions/${s.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ expertTeamChoice: 'project' }),
+      });
+      await w.refresh();
+    }, '已恢复为项目默认工作台');
+  };
   const scopedSkills = w.skills.filter((skill) =>
     skillAvailable(skill, project?.id ?? '', activeTeam, project?.capabilityPauses));
   const availableSkillIds = skillIds.filter((id) => scopedSkills.some((skill) => skill.id === id));
@@ -513,7 +536,35 @@ export function Workbench({
     }
   }, [s?.id, s?.activeRunId, s?.messages.length, tab]);
   const sendPrompt = async (text: string, explicitMode?: WorkMode, clear = false) => {
-    if (!text.trim() || !s || busy || s.activeRunId || unavailable || w.creatingSession) return;
+    if (!text.trim() || !s || busy || unavailable || w.creatingSession || input.restoring) return;
+    if (s.activeRunId) {
+      const runId = s.activeRunId;
+      if (instruction.current?.sending) return;
+      const prior = instruction.current;
+      const requestId = prior?.runId === runId && prior.text === text
+        ? prior.requestId : crypto.randomUUID();
+      instruction.current = { runId, text, requestId, sending: true };
+      const clearText = input.prepareSend({ textOnly: true });
+      const clearMode = slash.prepareSend();
+      setBusy(true);
+      try {
+        await w.perform(async () => {
+          await post(`/local/runs/${runId}/steer`, { sessionId: s.id, requestId, prompt: text });
+          instruction.current = undefined;
+          if (clear) {
+            clearText();
+            clearMode();
+          }
+          if (input.attachments.length) w.notify('已补充文字指令，附件保留到下一轮发送。');
+          signalDesktopPet('send');
+          await w.refresh();
+        });
+      } finally {
+        if (instruction.current?.requestId === requestId) instruction.current.sending = false;
+        setBusy(false);
+      }
+      return;
+    }
     if (!w.cloud.arkConfigured && !w.local.personalModel?.enabled) {
       w.notify('模型服务尚未配置，请联系管理员配置方舟模型后再发送。');
       return;
@@ -548,8 +599,9 @@ export function Workbench({
           : w.local.runtime.automaticGameGoals
             ? {}
             : { workMode: selectedMode }),
-        // Explicitly follow the project even if an older session saved an override.
-        expertTeamChoice: 'project',
+        // Follow a workbench pinned to this session (started from the 工作台
+        // gallery); otherwise follow the project default.
+        expertTeamChoice: sessionTeamChoice,
         skillIds: availableSkillIds,
         assetIds: selectedAssets,
         ...(input.referenceIds.length ? { referenceIds: input.referenceIds } : {}),
@@ -755,6 +807,42 @@ export function Workbench({
                 <GitBranch size={13} /><span>{s.worktree.branch}</span>
               </button>
             )}
+            {gameTeamActive && activeTeam && (() => {
+              const team = expertTeamById(activeTeam);
+              const short = team?.name.includes('·')
+                ? `${team.name.split('·').pop()?.trim()} 工作台`
+                : (team?.name ?? '工作台');
+              return (
+                <span
+                  className={`active-team-chip${pinnedTeam ? ' pinned' : ''}`}
+                  title={team?.name}
+                >
+                  <Gamepad2 size={13} aria-hidden="true" />
+                  <span className="active-team-chip-label">{short}</span>
+                  {pinnedTeam ? (
+                    <button
+                      type="button"
+                      className="active-team-chip-clear"
+                      aria-label="退出当前工作台，恢复项目默认"
+                      title="退出工作台"
+                      onClick={() => void unpinTeam()}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="active-team-chip-clear"
+                      aria-label="在项目配置中更改默认工作台"
+                      title="在项目配置中更改工作台"
+                      onClick={() => setShowProjectSettings(true)}
+                    >
+                      <SlidersHorizontal size={12} aria-hidden="true" />
+                    </button>
+                  )}
+                </span>
+              );
+            })()}
           </div>
           <div>
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
@@ -809,7 +897,7 @@ export function Workbench({
           )}
           {s.archivedAt && (
             <div className="session-archive-note">
-              <span>已归档 · 仅查看</span>
+              <span>已归档 · 仅查看 · {archiveNotice(s, w.local.archivedSessionHours)}</span>
               <button
                 className="button secondary small-button"
                 onClick={() =>
@@ -884,6 +972,12 @@ export function Workbench({
                 ) : m.role === 'user' ? (
                   <>
                     <div className="user-bubble">{m.text}</div>
+                    {m.steering && !m.steering.applied && (
+                      s.activeRunId !== m.runId
+                        ? <span className="message-meta">运行已结束，这条指令未送达</span>
+                        : !runEvents.some((event) => event.type === 'instruction.applied' && event.data.messageId === m.id)
+                          && <span className="message-meta">等待加入上下文</span>
+                    )}
                     {m.assetIds?.length ? (
                       <span className="message-meta">
                         <Paperclip size={12} />
@@ -1169,11 +1263,13 @@ export function Workbench({
                         : s.archivedAt
                           ? '此会话已归档，恢复后可继续'
                           : '请先在项目管理中恢复目录授权'
-                      : workMode === 'plan'
-                        ? '描述目标，先制定计划…'
-                        : workMode === 'goal'
-                          ? '输入持续执行的目标…'
-                          : compact ? '输入任务…' : '输入任务，按 / 选模式…'
+                      : s.activeRunId
+                        ? '补充指令，按 Enter 发送…'
+                        : workMode === 'plan'
+                          ? '描述目标，先制定计划…'
+                          : workMode === 'goal'
+                            ? '输入持续执行的目标…'
+                            : compact ? '输入任务…' : '输入任务，按 / 选模式…'
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
@@ -1207,8 +1303,9 @@ export function Workbench({
               />
               <SlashModePill composer={slash} />
               <AgentModelSelect running={!!s.activeRunId} />
-              {s.activeRunId ? (
+              {s.activeRunId && !prompt.trim() ? (
                 <button
+                  key="stop"
                   className="send-button stop"
                   aria-label="停止运行"
                   onClick={() =>
@@ -1219,14 +1316,16 @@ export function Workbench({
                 </button>
               ) : (
                 <button
+                  key="send"
                   className="send-button"
                   aria-label="发送消息"
+                  title={s.activeRunId ? '补充指令到当前运行' : '发送消息'}
                   disabled={
                     !prompt.trim() ||
                     busy ||
                     unavailable ||
                     w.creatingSession ||
-                    !input.canSend ||
+                    (!s.activeRunId && !input.canSend) ||
                     input.restoring
                   }
                   onClick={() => void send()}
@@ -1487,7 +1586,9 @@ export function Workbench({
                         <i />
                         <div>
                           <strong>
-                            {e.type === 'run.started'
+                            {e.type === 'instruction.queued' ? '已收到补充指令'
+                              : e.type === 'instruction.applied' ? '补充指令已加入上下文'
+                              : e.type === 'run.started'
                               ? '运行开始'
                               : e.type === 'run.finished'
                                 ? `运行结束 · ${String(e.data.status)}`

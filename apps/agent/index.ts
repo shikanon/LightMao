@@ -1,9 +1,13 @@
+import { desktopComputerHost } from './computer/host.ts';
 import { serveDesktopRpc, type ParentPort } from './desktop-rpc.ts';
 import { resolve } from 'node:path';
 import { createLocalAgent } from './server.ts';
 import { installServiceShutdown } from '../../packages/shared/service-lifecycle.ts';
 // Launchers pass only client configuration. Never read the API server's .env here.
+const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
 const { app } = await createLocalAgent({
+  computerHost: port && process.platform === 'darwin' && process.arch === 'arm64'
+    ? desktopComputerHost(port) : undefined,
   dataDir: process.env.LIGHTMAO_DATA_DIR || resolve('.lightmao'),
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',
   seedExampleForTests: process.env.LIGHTMAO_QA_SEED_EXAMPLE === '1',
@@ -11,7 +15,6 @@ const { app } = await createLocalAgent({
   electronPath: process.env.LIGHTMAO_ELECTRON_PATH,
   ffmpegPath: process.env.LIGHTMAO_FFMPEG_PATH,
 });
-const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
 if (port) {
   await app.ready();
   const dispose = serveDesktopRpc(app, port);

@@ -17,7 +17,7 @@ const fail = (statusCode: number, message: string, code: string): never => {
 };
 function assertTeamEngine(team: Project['expertTeamId'], engine: string) {
   if (!expertTeamMatchesEngine(team, engine))
-    fail(400, '所选游戏制作专家团与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
+    fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
 }
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const contains = (parent: string, child: string) => {

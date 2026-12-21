@@ -12,7 +12,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import {
-  capabilityInScope, capabilityPaused, mcpScope, type ExpertTeamId, type ProjectCapabilityPauses,
+  capabilityPaused, mcpScope, runCapabilityInScope, type ExpertTeamId, type ProjectCapabilityPauses,
 } from '../../packages/shared/expert-teams.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import {
@@ -628,7 +628,7 @@ export class McpManager {
       .list<Config>('mcp-plugin', owner)
       .filter(
         (p) =>
-          capabilityInScope(mcpScope(p), project.id, team) &&
+          runCapabilityInScope(mcpScope(p), project.id, team) &&
           !capabilityPaused(pauses, 'mcp', p.id) &&
           p.enabled &&
           p.approvedHash === p.catalogHash &&
@@ -664,7 +664,7 @@ export class McpManager {
                   config.access === 'write',
                 );
                 if (fresh.revision !== project.revision || fresh.root !== project.root ||
-                    !capabilityInScope(mcpScope(current), fresh.id, team) ||
+                    !runCapabilityInScope(mcpScope(current), fresh.id, team) ||
                     !approvedInProject(current, fresh))
                   fail(409, '项目权限或安装范围已改变，请重新运行');
                 if (

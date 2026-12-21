@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>LightMao · 寻光标志提案</title>
+    <style>
+      * { box-sizing: border-box }
+      :root {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: #191a1d;
+        background: #f6f6f4;
+        --line: #e7e7e3;
+        --muted: #67696e;
+      }
+      body, h1, h2, p { margin: 0 }
+      button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer }
+      button:focus-visible { outline: 2px solid #3959bd; outline-offset: -2px }
+      main { max-width: 1520px; margin: auto; padding: clamp(24px, 4vw, 60px) clamp(16px, 4vw, 64px) }
+      header, footer, .caption, .samples, .toolbar, .controls { display: flex; align-items: center }
+      header, footer, .toolbar { justify-content: space-between; gap: 12px; flex-wrap: wrap }
+      header { border-bottom: 1px solid #d9dad7; padding-bottom: 18px }
+      .brand { font-weight: 700; font-size: 23px; letter-spacing: -.05em }
+      .edition, .letter, small { font: 12px/1.3 ui-monospace, "SFMono-Regular", Consolas, monospace; color: var(--muted) }
+      .edition { letter-spacing: .1em }
+      h1 { font-size: clamp(21px, 2.5vw, 38px); font-weight: 550; line-height: 1.45; text-wrap: balance }
+      .intro { margin: clamp(26px, 3.4vw, 50px) 0 clamp(22px, 2.7vw, 40px) }
+      .intro p { font: italic clamp(16px, 1.45vw, 22px)/1.4 Georgia, serif; color: var(--muted); margin-top: 5px }
+      .sheet {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 1px;
+        border: 1px solid var(--line);
+        background: var(--line);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      article { background: #fff; min-width: 0; padding: clamp(12px, 1.7vw, 26px) }
+      .caption { gap: 12px; font-size: clamp(14px, 1.25vw, 18px); font-weight: 550 }
+      .letter { color: #fff; background: #202125; border-radius: 50%; display: grid; place-items: center; width: 24px; height: 24px }
+      .zoom { display: grid; place-items: center; width: 100%; aspect-ratio: 1; margin: 10px 0; cursor: zoom-in; position: relative }
+      img { display: block; object-fit: contain }
+      .zoom img { width: 100%; height: 100%; position: absolute; inset: 0 }
+      .zoom::after { content: "↗"; position: absolute; right: 2px; bottom: 0; color: #929499; font-size: 18px }
+      .zoom:hover::after { color: #141518 }
+      .samples { justify-content: space-around; border-top: 1px solid var(--line); padding-top: 16px }
+      .size { display: grid; justify-items: center; align-items: center; grid-template-rows: 56px auto; gap: 10px }
+      small { font-size: 11px }
+      footer { color: var(--muted); font-size: 12px; margin-top: 18px; line-height: 1.6 }
+      dialog { border: 0; border-radius: 16px; padding: 14px; color: inherit; width: min(90vw, 840px); background: #fff }
+      dialog::backdrop { background: rgb(20 20 23 / 55%) }
+      .toolbar { padding-left: 10px }
+      .controls { gap: 6px }
+      .controls button { width: 38px; height: 38px; font-size: 20px; border-radius: 50%; background: #f4f4f2 }
+      .controls button:hover { background: #e7e7e4 }
+      #detail { width: 100%; height: min(78dvh, 81vw, 800px) }
+      @media (max-width: 890px) { .sheet { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+      @media (max-width: 500px) {
+        article { padding: 10px 8px 14px }
+        .caption { gap: 7px }
+        .letter { width: 20px; height: 20px; font-size: 11px }
+        .samples { padding-top: 6px }
+        .size { gap: 4px }
+        small { font-size: 10px }
+        .toolbar { padding: 0 }
+        .controls button { width: 32px; height: 32px }
+        .zoom::after { font-size: 14px }
+      }
+      @media (max-width: 330px) { .sheet { grid-template-columns: 1fr } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="brand" lang="en">LightMao</span>
+        <span class="edition">寻光 &nbsp; / &nbsp; 标志提案</span>
+      </header>
+      <div class="intro">
+        <h1>让每一个想法，轻盈地成为现实。</h1>
+        <p lang="en">Bring ideas to life, effortlessly.</p>
+      </div>
+      <section class="sheet" aria-label="四款标志对比"></section>
+      <footer>
+        <span>点击标志放大，用左右方向键切换方案。</span>
+        <span>下方为实际尺寸预览，建议将浏览器缩放设为 100%。</span>
+      </footer>
+    </main>
+    <dialog aria-labelledby="name">
+      <div class="toolbar">
+        <h2 id="name" class="caption"></h2>
+        <div class="controls">
+          <button aria-label="上一款" id="prev">←</button>
+          <button aria-label="下一款" id="next">→</button>
+          <button aria-label="关闭大图" id="close" autofocus>×</button>
+        </div>
+      </div>
+      <img id="detail" alt="">
+    </dialog>
+    <script>
+      const concepts = [
+        ['A', '一笔寻光', 'A.png'],
+        ['B', '微笑的 M', 'B.png'],
+        ['C', '灵感之吻', 'C.png'],
+        ['D', '月弧', 'D.png'],
+      ];
+      const sheet = document.querySelector('.sheet');
+      const viewer = document.querySelector('dialog');
+      const detail = document.querySelector('#detail');
+      let current = 0;
+      const caption = ([id, name]) => '<span class="letter">' + id + '</span>' + name;
+      function show(index) {
+        current = (index + concepts.length) % concepts.length;
+        const concept = concepts[current];
+        document.querySelector('#name').innerHTML = caption(concept);
+        detail.src = concept[2];
+        detail.alt = concept[1];
+        if (!viewer.open) viewer.showModal();
+      }
+      concepts.forEach((concept, index) => {
+        const [id, name, src] = concept;
+        const article = document.createElement('article');
+        const samples = [16, 26, 56].map(size =>
+          '<div class="size"><img src="' + src + '" width="' + size + '" height="' + size +
+          '" alt=""><small>' + size + ' px</small></div>'
+        ).join('');
+        article.innerHTML = '<h2 class="caption">' + caption(concept) + '</h2>' +
+          '<button class="zoom" aria-label="放大方案 ' + id + ' ' + name + '">' +
+          '<img src="' + src + '" alt="' + name + '"></button>' +
+          '<div class="samples">' + samples + '</div>';
+        article.querySelector('button').onclick = () => show(index);
+        sheet.append(article);
+      });
+      document.querySelector('#prev').onclick = () => show(current - 1);
+      document.querySelector('#next').onclick = () => show(current + 1);
+      document.querySelector('#close').onclick = () => viewer.close();
+      viewer.onkeydown = event => {
+        if (event.key === 'ArrowLeft') show(current - 1);
+        if (event.key === 'ArrowRight') show(current + 1);
+      };
+      viewer.onclick = event => {
+        if (event.target !== viewer) return;
+        const box = viewer.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right ||
+            event.clientY < box.top || event.clientY > box.bottom) viewer.close();
+      };
+    </script>
+  </body>
+</html>

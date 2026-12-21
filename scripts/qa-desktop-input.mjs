@@ -81,7 +81,7 @@ const upstream = createServer((req, res) => {
       body.messages.some(
         (m) => m.role === 'assistant' && m.tool_calls?.some((t) => t.function?.name === name),
       );
-    if (text.includes('INPUT_HOLD')) {
+    if (text.includes('INPUT_HOLD') && !text.includes('INPUT_STEER_SECOND')) {
       holdActive = true;
       let n = 0;
       const timer = setInterval(() => {
@@ -101,7 +101,10 @@ const upstream = createServer((req, res) => {
       return;
     }
     let delta;
-    if (text.includes('INPUT_VISION') && !called('analyze_attachment'))
+    if (text.includes('INPUT_STEER_SECOND')) {
+      assert.match(text, /INPUT_HOLD[\s\S]*INPUT_STEER_FIRST[\s\S]*INPUT_STEER_SECOND/);
+      delta = { role: 'assistant', content: '已在同一次运行中收到两条补充指令' };
+    } else if (text.includes('INPUT_VISION') && !called('analyze_attachment'))
       delta = {
         role: 'assistant',
         tool_calls: [
@@ -177,6 +180,36 @@ async function selectSession(title) {
     async () => !(await page.getByRole('textbox', { name: '发送消息', exact: true }).isDisabled()),
     'Draft restore did not settle',
   );
+}
+async function checkLiveInput(editor, sessionId, platform) {
+  const send = page.getByRole('button', { name: '发送消息', exact: true });
+  const stop = page.getByRole('button', { name: '停止运行', exact: true });
+  await stop.waitFor({ timeout: 6000 });
+  const session = () => local.store.get('session', sessionId, owner);
+  const runId = session().activeRunId;
+  assert(runId);
+  await editor.fill('   ');
+  assert(await stop.isVisible());
+  await editor.fill('INPUT_STEER_FIRST 保留已有结果');
+  assert(await send.isVisible());
+  assert.equal(await stop.count(), 0);
+  await editor.press('Shift+Enter');
+  assert((await editor.inputValue()).includes('\n'));
+  await editor.press('Enter');
+  await stop.waitFor({ timeout: 6000 });
+  assert.equal(await editor.inputValue(), '');
+  await editor.fill('INPUT_STEER_SECOND 再补充一句总结');
+  await send.click();
+  await stop.waitFor({ timeout: 6000 });
+  assert.equal(session().activeRunId, runId);
+  assert.equal(session().messages.filter((m) => m.runId === runId && m.steering).length, 2);
+  await page.locator('.user-bubble').filter({ hasText: 'INPUT_STEER_SECOND' }).waitFor();
+  hold();
+  await until(() => !session().activeRunId, 'Steered run did not finish');
+  assert.equal(session().messages.at(-1).text, '已在同一次运行中收到两条补充指令');
+  assert.equal(session().messages.at(-1).runId, runId);
+  await stop.waitFor({ state: 'hidden' });
+  record(platform + ' streams, accepts Enter and button instructions in the same run, then restores Stop');
 }
 try {
   api = await createApi({
@@ -566,7 +599,7 @@ try {
   await delay(300);
   assert(Math.abs((await page.locator('.messages').evaluate((e) => e.scrollTop)) - top) < 5);
   record('Returning to a running session restores its reading position');
-  hold();
+  await checkLiveInput(editor, a.id, 'Web');
   record(
     'Real wheel scrolling to earlier messages during expanded streaming output is not pulled back to the bottom',
   );
@@ -648,6 +681,11 @@ try {
         ),
       'Native did not select the newly created session',
     );
+    holdActive = false;
+    await nativeEditor().fill('INPUT_HOLD 原生运行中补充');
+    await nativeEditor().press('Enter');
+    await until(() => holdActive, 'Native stream did not begin');
+    await checkLiveInput(nativeEditor(), nativeSession.id, 'Electron');
     await nativeEditor().fill('原生重启后的持久草稿');
     await until(
       () =>

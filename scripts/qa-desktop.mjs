@@ -80,7 +80,7 @@ try {
     local.store.list('project', user.id).map((p) => p.name),
     ['我的工作区'],
   );
-  assert.equal(await window.locator('.current-model option[value="demo"]').count(), 0);
+  assert.equal(await window.locator('.model-choice option[value="demo"]').count(), 0);
   const created = window.waitForResponse(
     (response) =>
       response.url().endsWith('/local/sessions') &&

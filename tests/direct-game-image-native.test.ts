@@ -22,7 +22,7 @@ import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { arkStream, gatewayModel } from '../apps/agent/provider.ts';
 import { directImageReadResult, readArchivedDirectImage } from '../apps/agent/direct-image-read.ts';
 import { finalModelRequestBudget } from '../apps/agent/model-request-budget.ts';
-import { DEFAULT_AGENT_MODEL, modelImageInput } from '../packages/shared/model-budget.ts';
+import { COZE_TURBO_261215, DEFAULT_AGENT_MODEL, DEEPSEEK_FLASH_261214, modelImageInput } from '../packages/shared/model-budget.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import { generationImageDimensions } from '../packages/shared/generation-layers.ts';
 import type { Asset, GenerationJob, PlaytestJob, Run } from '../packages/shared/types.ts';
@@ -144,7 +144,8 @@ async function fixture(t: TestContext, modelId = 'kimi-k3-1-pro-261024') {
     textOnly: () => { imageCapable = false; } };
 }
 
-for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving'])
+const textModel = 'fixture-text-only';
+for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving', DEFAULT_AGENT_MODEL, DEEPSEEK_FLASH_261214, COZE_TURBO_261215])
   test('real Pi/archive/FFmpeg/auth gateway preserves actual image bytes for ' + modelId,
     { timeout: 30000 }, async (t) => {
       const f = await fixture(t, modelId), source = raster(23, 512), asset = await f.upload(source);
@@ -178,11 +179,11 @@ for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving'])
         m.content.some((p) => p.type === 'image' && sha(Buffer.from(p.data, 'base64')) === sha(expected.bytes))));
       // A physical switch to text-only strips image bodies at Pi's HTTP boundary.
       await f.api.app.inject({ method: 'PATCH', url: '/api/admin/model', headers: f.headers,
-        payload: { modelId: DEFAULT_AGENT_MODEL, contextWindowTokens: 1024000,
+        payload: { modelId: textModel, contextWindowTokens: 1024000,
           maxOutputTokens: 128000, revision: 0 } });
-      agent.state.model = gatewayModel(f.api.app.listeningOrigin, 1024000, 128000, DEFAULT_AGENT_MODEL, 1);
+      agent.state.model = gatewayModel(f.api.app.listeningOrigin, 1024000, 128000, textModel, 1);
       await agent.prompt('Report existing evidence with the text model.');
-      assert.equal(f.requests.at(-1).model, DEFAULT_AGENT_MODEL);
+      assert.equal(f.requests.at(-1).model, textModel);
       assert.equal(wireImages(f.requests.at(-1)).length, 0);
     });
 
@@ -237,7 +238,7 @@ test('production Main and isolated child advertise authorized pixel tools and tr
       };
       await call('GET', '/local/bootstrap');
       const project = await call('POST', '/local/projects', { name: 'Unpaid pixel scope fixture', engine: 'Web' });
-      const session = await call('POST', '/local/sessions', { projectId: project.id });
+      const session = await call('POST', '/local/sessions', { projectId: project.id, expertTeamChoice: 'game-development' });
       let mainRequests = 0, childRequests = 0;
       const seen: { role: string; shas: string[] }[] = [];
       f.dispatch((body, res) => {
@@ -449,6 +450,7 @@ test('archive integrity, builtin call binding and latest-two retention cannot mi
     assert.throws(() => f.archive.result(detail), /执行详情/);
     assert(modelImageInput('kimi-k3-1-pro-261024'));
     assert(modelImageInput('doubao-seed-evolving'));
-    assert(!modelImageInput(DEFAULT_AGENT_MODEL));
+    assert(modelImageInput(DEFAULT_AGENT_MODEL));
+    assert(!modelImageInput(textModel));
     assert(!modelImageInput('unknown-vision-role'));
   });

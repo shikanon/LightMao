@@ -525,12 +525,13 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       update(currentKey.current, (d) => ({ ...d, text: text.slice(0, MAX_DRAFT_LENGTH) })),
     [],
   );
-  const prepareSend = useCallback(() => {
+  const prepareSend = useCallback(({ textOnly = false }: { textOnly?: boolean } = {}) => {
     const sentKey = currentKey.current,
       sent = read(sentKey),
-      sentIds = new Set(sent.attachments.map((a) => a.id));
+      attachments = textOnly ? [] : sent.attachments,
+      sentIds = new Set(attachments.map((a) => a.id));
     return () => {
-      for (const a of sent.attachments) {
+      for (const a of attachments) {
         files.delete(a.id);
         const url = previews.get(a.id);
         if (url) URL.revokeObjectURL(url);

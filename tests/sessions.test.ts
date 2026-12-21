@@ -468,6 +468,39 @@ test('selected-round forks preserve immutable model context, lineage and receipt
         );
       },
     );
+    await t.test('archive expiry follows the latest archive transition on wake and startup', async () => {
+      const bootstrap = await good<LocalBootstrap>('/local/bootstrap');
+      assert.equal(bootstrap.archivedSessionHours, 24);
+      const owner = login.user.id;
+      const past = new Date(Date.now() - 25 * 3_600_000).toISOString();
+      async function expired() {
+        const chat = await good<SessionView>('/local/sessions', { projectId: source.projectId });
+        const path = '/local/sessions/' + chat.id;
+        await good(path, { archived: true }, 'PATCH');
+        const record = local.store.get<Session>('session', chat.id, owner)!;
+        local.store.put('session', owner, { ...record, archivedAt: past });
+        return path;
+      }
+      const restored = await expired();
+      const removed = await expired();
+      const repeated = await good<SessionView>(removed, { archived: true, title: 'Renamed' }, 'PATCH');
+      assert.equal(repeated.archivedAt, past);
+      await good(restored, { archived: false }, 'PATCH');
+      const wake = await local.app.inject({
+        method: 'POST', url: '/local/native/wake', payload: {},
+        headers: { 'x-lightmao-desktop-key': (await readFile(join(dir, 'desktop-control.key'))).toString('hex') },
+      });
+      assert.equal(wake.statusCode, 200, wake.body);
+      assert.equal((await call(removed)).statusCode, 404);
+      assert.equal((await good<SessionView>(restored)).archivedAt, undefined);
+      const rearchived = await good<SessionView>(restored, { archived: true }, 'PATCH');
+      assert(rearchived.archivedAt && rearchived.archivedAt > past);
+      const missed = await expired();
+      await local.app.close();
+      local = await createLocalAgent({ dataDir: dir, apiUrl: apiBase, tickMs: 3600000 });
+      assert.equal((await call(missed)).statusCode, 404);
+      assert.equal((await good<SessionView>(restored)).archivedAt, rearchived.archivedAt);
+    });
     await t.test(
       'daemon restart retains branch checkpoints, metadata and the ability to continue through the real Pi provider adapter',
       async () => {

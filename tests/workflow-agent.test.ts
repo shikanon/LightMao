@@ -108,7 +108,9 @@ test(
       const cloud = (
         await api.app.inject({ method: 'GET', url: '/api/bootstrap', headers })
       ).json<CloudBootstrap>();
-      skillId = cloud.skills[0].id;
+      const planSkill = cloud.skills.find((skill) => skill.slug === 'game-development-orchestration');
+      assert(planSkill);
+      skillId = planSkill.id;
       await api.app.inject({
         method: 'PATCH',
         url: '/api/plugins/writer',

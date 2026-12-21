@@ -3,7 +3,16 @@ import { Archive, ArchiveRestore, Pin, PinOff, GitBranch } from 'lucide-react';
 import type { SessionView, SessionSummary } from '../../../../packages/shared/types';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
-import { Modal, Spinner } from '../components/UI';
+import { Modal, Spinner, formatTime } from '../components/UI';
+
+export function archiveNotice(session: Pick<SessionView, 'archivedAt' | 'pinned'>, hours?: number) {
+  if (!hours) return '不自动清理';
+  if (session.pinned) return '置顶期间保留';
+  if (!session.archivedAt) return `${hours} 小时后自动清理`;
+  const due = Date.parse(session.archivedAt) + hours * 3_600_000;
+  if (!Number.isFinite(due)) return '暂不清理';
+  return due <= Date.now() ? '已到期，等待清理' : `预计 ${formatTime(new Date(due).toISOString())} 清理`;
+}
 
 export function ForkSessionDialog({
   session,
@@ -207,11 +216,17 @@ export function ManageSessionDialog({
         >
           {value.archivedAt ? <ArchiveRestore size={16} /> : <Archive size={16} />}
           {value.archivedAt ? '恢复' : '归档'}
-          <small>{value.archivedAt ? '可继续对话' : '隐藏并保留记录'}</small>
+          <small>{value.archivedAt ? '可继续对话' : archiveNotice(value, w.local.archivedSessionHours)}</small>
         </button>
       </div>
       {running && (
         <p className="form-hint">运行结束后可修改</p>
+      )}
+      {!running && !!w.local.archivedSessionHours && !value.pinned && (
+        <p className="form-hint">
+          {value.archivedAt ? archiveNotice(value, w.local.archivedSessionHours) + '。' : ''}
+          归档后可在「已归档」中恢复。清理后无法恢复，项目文件会保留。
+        </p>
       )}
     </Modal>
   );
