@@ -1,3 +1,4 @@
+import { visualBriefSchema, visualVerdictSchema, validVisualInputs } from './visual-review-protocol.ts';
 import { z } from 'zod';
 import { audioFrameOrderClockSchema, type AudioFrameOrderClock } from './audio-frame-order-clock.ts';
 import { videoEvidenceSchema } from './video-evidence.ts';
@@ -25,7 +26,7 @@ export const perceptionInput = z
     sessionId: z.string().max(128).optional(),
     runId: z.string().max(128).optional(),
     purpose: z.enum(['vision', 'audio', 'score']),
-    question: z.string().trim().min(1).max(6000),
+    question: z.string().trim().min(1).max(24000),
     frames: z
       .array(
         z
@@ -63,8 +64,13 @@ export const perceptionInput = z
     assetPromptReview: assetPromptReviewContextSchema.optional(),
     audioFidelityReview: audioFidelityReviewContextSchema.optional(),
     videoMotionReview: videoMotionReviewContextSchema.optional(),
+    visualReview: visualBriefSchema.optional(),
   })
   .strict()
+  .refine(v => v.question.length <= 6000 || !!v.visualReview, '普通感知问题上限为 6000 字')
+  .refine(v => !v.visualReview || (v.purpose === 'vision' && !!v.sourceVersion && !v.videos &&
+    !v.videoMotionReview && !v.assetPromptReview && !v.audioFidelityReview &&
+    validVisualInputs(v.visualReview, v.frames.map(f=>f.id))), '独立评审要求单版或对齐的匿名作品截图')
   .refine(v => v.audios.every(a => !a.clock ||
     (a.format === 'wav' && a.offsetSeconds === 0 && a.durationSeconds === a.clock.frameCount / 24000)),
   '帧序音频须用实际24kHz WAV计数和零起点，不能声明原PTS连续覆盖')
@@ -162,6 +168,7 @@ export const perceptionResult = z
     assetPromptReview: assetPromptReviewResultSchema.optional(),
     audioFidelityReview: audioFidelityReviewResultSchema.optional(),
     videoMotionReview: videoMotionReviewResultSchema.optional(),
+    visualReview: visualVerdictSchema.optional(),
     scores: z
       .array(
         z
@@ -238,6 +245,7 @@ export interface PerceptionJob {
   audioFidelityReview?: AudioFidelityReviewBinding;
   /** Independent bounded motion review; never whole-action or whole-game acceptance. */
   videoMotionReview?: VideoMotionReviewBinding;
+  visualReview?: { version: 'visual-review-v1'; mode: 'single' | 'pair'; count: number; contextSha256: string };
 }
 export interface ReferenceMedia {
   durationEvidence?: {

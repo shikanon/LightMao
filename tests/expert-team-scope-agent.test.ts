@@ -88,6 +88,8 @@ test('Main discovers global, project and team capabilities only in the configure
     const { skills: stock } = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
     const bundled = stock.find((skill) => skill.slug === 'frontend-game-development');
     assert(bundled);
+    const visual = stock.find((skill) => skill.slug === 'game-visual-review');
+    assert(visual);
     const scopes: CapabilityScope[] = [
       { kind: 'global' }, { kind: 'project', projectId: project.id },
       { kind: 'expert-team', expertTeamId: gameExpertTeam.id },
@@ -133,12 +135,16 @@ test('Main discovers global, project and team capabilities only in the configure
         messages: messages.filter((m) => (m as { role?: string }).role === 'system'), tools,
       });
       assert.match(instructions, /通用桌面 Agent/);
+      assert(!instructions.includes(visual.id) && !instructions.includes(visual.name));
       assert.doesNotMatch(instructions, /LightMao game dev|当前引擎：|试玩|原生游戏制作|replayRecipeSha256|playtest|gameplay|gameComparisons|先修订身份偏差/i);
     };
     const generalGoal = await turn(initial.sessions[0].id, undefined, '整理项目说明，交付检查报告。', 'goal');
     assert.equal(generalGoal.run.workMode, 'goal');
     assert.equal(generalGoal.run.expertTeamId, null);
     assertGeneral(generalGoal.index);
+    const visualOnly = await turn(session.id, undefined, '只读检查网页视觉层次与参考图。');
+    assertGeneral(visualOnly.index);
+    assert(capture(visualOnly.index).includes('review_visual_output'));
     const ordinary = await turn(session.id, undefined, '创建一个可玩的 Three.js 游戏。');
     assertGeneral(ordinary.index);
     assert.equal(ordinary.run.workMode, 'act');
@@ -173,11 +179,13 @@ test('Main discovers global, project and team capabilities only in the configure
     const selected = await turn(session.id, gameExpertTeam.id);
     assert(capture(selected.index).includes(skills[2].id));
     assert(capture(selected.index).includes(bundled.id));
+    assert(selected.run.discoveredSkillIds?.includes(visual.id));
     const selectedTool = requests[selected.index].tools?.find((tool) =>
       tool.function.name.startsWith(mcpToolPrefix(connections[2].id)))?.function.name;
     assert(selectedTool);
     calls.push(
       { name: 'read_skill_resource', args: { skillId: skills[2].id } },
+      { name: 'read_skill_resource', args: { skillId: visual.id } },
       { name: selectedTool, args: {} },
     );
     const used = await turn(session.id);
@@ -187,12 +195,15 @@ test('Main discovers global, project and team capabilities only in the configure
       .find((detail) => detail.runId === used.run.id && detail.name === 'read_skill_resource');
     assert(skillResult);
     assert(JSON.stringify(requests.slice(used.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
+    assert(JSON.stringify(requests.slice(used.index)).includes('用真实操作定位问题'));
     calls.push(
       { name: 'read_session_history', args: { runId: used.run.id, limit: 4000 } },
       { name: 'read_tool_result', args: { ref: skillResult.id } },
     );
     const off = await turn(session.id, 'none');
     assert.equal(off.run.expertTeamId, null);
+    assert(!off.run.discoveredSkillIds?.includes(visual.id));
+    assert(!JSON.stringify(requests.slice(off.index)).includes('用真实操作定位问题'));
     assert(!JSON.stringify(requests.slice(off.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
     assert(!JSON.stringify(requests.slice(off.index)).includes('MCP_PRIVATE_RESULT_1'));
 
@@ -206,11 +217,13 @@ test('Main discovers global, project and team capabilities only in the configure
     const override = await turn(following.id, 'none');
     assert.equal(override.run.expertTeamId, null);
     assert(!hasTool(override.index, connections[2]));
-    const blocked = await local.app.inject({
-      method: 'POST', url: `/local/sessions/${following.id}/runs`, headers,
-      payload: { prompt: '读取', mode: 'ark', expertTeamChoice: 'none', skillIds: [bundled.id] },
-    });
-    assert.equal(blocked.statusCode, 400, blocked.body);
+    for (const skill of [bundled, visual]) {
+      const blocked = await local.app.inject({
+        method: 'POST', url: `/local/sessions/${following.id}/runs`, headers,
+        payload: { prompt: '读取', mode: 'ark', expertTeamChoice: 'none', skillIds: [skill.id] },
+      });
+      assert.equal(blocked.statusCode, 400, blocked.body);
+    }
 
     const policyPath = `/local/projects/${project.id}/capabilities`;
     const setPause = (kind: ProjectCapabilityKind, capabilityId: string, paused: boolean) =>
@@ -219,7 +232,7 @@ test('Main discovers global, project and team capabilities only in the configure
       requests[index].tools?.some((tool) => tool.function.name === name);
     assert(hasNamedTool(ordinary.index, 'search_web_guidance'));
     const settings = [
-      ['skills', skills[0].id], ['skills', skills[2].id],
+      ['skills', skills[0].id], ['skills', skills[2].id], ['skills', visual.id],
       ['plugins', 'frontend-engine'], ['mcp', connections[0].id], ['mcp', connections[2].id],
     ] as const;
     for (const [kind, id] of settings) await setPause(kind, id, true);
@@ -232,6 +245,7 @@ test('Main discovers global, project and team capabilities only in the configure
     const paused = await turn(session.id, gameExpertTeam.id);
     assert(!paused.run.discoveredSkillIds?.includes(skills[0].id));
     assert(!paused.run.discoveredSkillIds?.includes(skills[2].id));
+    assert(!paused.run.discoveredSkillIds?.includes(visual.id));
     assert(paused.run.discoveredSkillIds?.includes(skills[1].id));
     assert(!hasNamedTool(paused.index, 'search_web_guidance'));
     assert(!hasNamedTool(paused.index, 'prepare_frontend_engine'));
@@ -248,6 +262,7 @@ test('Main discovers global, project and team capabilities only in the configure
     const unaffected = await turn(following.id, 'project');
     assert(unaffected.run.discoveredSkillIds?.includes(skills[0].id));
     assert(unaffected.run.discoveredSkillIds?.includes(skills[2].id));
+    assert(unaffected.run.discoveredSkillIds?.includes(visual.id));
     assert(hasNamedTool(unaffected.index, 'search_web_guidance'));
     assert(hasTool(unaffected.index, connections[0]) && hasTool(unaffected.index, connections[2]));
 
@@ -301,6 +316,7 @@ test('Main discovers global, project and team capabilities only in the configure
       assert.deepEqual(routeSkills.filter((skill) => result.run.discoveredSkillIds?.includes(skill.id))
         .map((skill) => skill.slug ?? skill.id), [slug]);
       assert.equal(result.run.discoveredSkillIds?.includes(private3d.id), slug === 'threejs-game-loop');
+      assert(result.run.discoveredSkillIds?.includes(visual.id));
     }
     const generalPlan = await turn(nativeSession.id, 'none', '先给一份接口迁移计划。', 'plan');
     assertGeneral(generalPlan.index);

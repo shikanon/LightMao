@@ -49,6 +49,14 @@ export const toolLabels: Record<string, string> = {
   advance_subagent_window: '滚动下一组任务',
   read_subagent_log: '回读子任务详情',
   list_monitor_sources: '读取项目监控源',
+  capture_visual_output: '采集实际作品画面',
+  inspect_visual_frame: '检查作品画面',
+  review_visual_output: '视觉评审',
+  create_visual_experiment: '创建视觉候选版本',
+  compare_visual_candidates: '对比候选画面',
+  promote_visual_candidate: '应用候选版本',
+  read_visual_reviews: '回顾视觉评审与偏好',
+  request_visual_preference: '请求确认视觉偏好',
   capture_ground_truth: '独立采集实时截图',
   rollback_shared_changes: '恢复记录的配置并释放锁',
 };
@@ -110,6 +118,7 @@ export function ExecutionTrace({
   onToggle,
   liveEvents,
   liveText = '',
+  waitingForPreference = false,
 }: {
   runId: string;
   activity?: RunActivity;
@@ -117,6 +126,7 @@ export function ExecutionTrace({
   onToggle: () => void;
   liveEvents?: RunEvent[];
   liveText?: string;
+  waitingForPreference?: boolean;
 }) {
   const [saved, setSaved] = useState<RunEvent[]>([]),
     [error, setError] = useState(''),
@@ -166,9 +176,9 @@ export function ExecutionTrace({
         aria-controls={`trace-${runId}`}
         onClick={onToggle}
       >
-        {running ? <Spinner /> : <Clock3 size={14} />}
+        {running && !waitingForPreference ? <Spinner /> : <Clock3 size={14} />}
         <span className="execution-title">
-          {running ? '正在执行' : elapsed(start, activity?.endedAt)}
+          {waitingForPreference ? '等待选择方案' : running ? '正在执行' : elapsed(start, activity?.endedAt)}
         </span>
         <span className="execution-pills">
           {running && start && <small className="execution-pill">{elapsed(start)}</small>}

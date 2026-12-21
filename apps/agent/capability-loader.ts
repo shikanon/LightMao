@@ -1,3 +1,4 @@
+import { visualTask, visualToolNames } from './visual-quality.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -26,6 +27,7 @@ export function capabilityLoader(
     progress: ['record_progress'],
     project: ['write_file', 'edit_file', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
     collaboration: collaborationToolNames,
+    ...(pool.some(t=>visualToolNames.some(name=>name===t.name)) ? {visual:[...visualToolNames]} : {}),
     perception: [
       'list_references',
       'analyze_reference',
@@ -105,6 +107,7 @@ export function capabilityLoader(
     for (const group of options.loadedGroups || [])
       load(group);
     if (codeIntent) load('code');
+    if (visualTask(intent)) load('visual');
     if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|browser)\b/i.test(intent))
       load('computer');
     if (
@@ -116,7 +119,7 @@ export function capabilityLoader(
       load('progress');
     if (
       !/不写|不要写|只读|仅阅读|read.?only/i.test(intent) &&
-      /创建|实现|修复|修改|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
+      /(?:导出|更新|转换|\b(?:export|update|convert)\b).{0,100}\.(?:csv|tsv|json)\b|创建|实现|修复|修改|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
         intent,
       )
     )

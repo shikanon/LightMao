@@ -120,6 +120,12 @@ export class ActLoopWatchdog {
     this.interval = actLoopCheckInterval(interval);
   }
 
+  get advice() {
+    return this.streak >= 2
+      ? '连续多轮得到相同的工具结果。定位尚未解决的条件，复用已有回执，改用能提供新证据的验证方法。'
+      : '';
+  }
+
   finishTurn(stamps: readonly (ActLoopStamp | undefined)[]): ActLoopCheckpoint | undefined {
     const turn = ++this.turn;
     // A write, poll or unknown outcome may invalidate every observation.

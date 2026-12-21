@@ -14,6 +14,10 @@ export const selectableAgentModelIds = [
   KIMI_K3_1_PRO_MODEL_ID,
   DEFAULT_VISION_MODEL,
   GLM_5_4_MODEL_ID,
+  'deepseek-v4-1-flash-261214',
+  'deepseek-v4-1-flash-economy-261214',
+  'coze-2-2-turbo-261215',
+  'doubao-seed-2-2-turbo-261215',
 ] as const;
 /** An explicit, inspectable policy, not a claim that the combination is optimal. */
 export const smartAgentModels: Record<AgentModelRole, string> = {
@@ -28,13 +32,18 @@ export function agentModelRouting(
     mode: 'configured',
     revision: 0,
   },
+  imageInputs?: AgentModelRouting['imageInputs'],
 ): AgentModelRouting {
+  const imageOption = (id: string) =>
+    imageInputs && Object.hasOwn(imageInputs, id) ? { imageInput: imageInputs[id] } : {};
   const select = (role: AgentModelRole): ModelConfig => {
-    if (selection.mode === 'configured') return { ...main };
+    if (selection.mode === 'configured') return { ...main, ...imageOption(main.modelId) };
     const modelId = selection.mode === 'smart' ? smartAgentModels[role] : selection.modelId!;
     const contextWindowTokens = workingContextWindow(modelId, main.contextWindowTokens);
     return {
       ...main,
+      ...(modelId !== main.modelId && main.imageInput ? { imageInput: undefined } : {}),
+      ...imageOption(modelId),
       modelId,
       label: modelDefaults(modelId).label,
       contextWindowTokens,
@@ -43,6 +52,7 @@ export function agentModelRouting(
   };
   return {
     ...selection,
+    ...(imageInputs ? { imageInputs } : {}),
     configuredModel: { modelId: main.modelId, label: main.label },
     availableModels: selectableAgentModelIds.map((modelId) => ({
       modelId,

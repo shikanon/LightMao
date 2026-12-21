@@ -16,6 +16,10 @@ const sourceSchema = z.discriminatedUnion('kind', [
     projectSourceSha256: sha, pixelsSha256: sha,
     stageProvenance: z.literal('game-declared-untrusted'),
   }).strict(),
+  z.object({
+    kind:z.literal('visual-frame'), artifactId:z.string().min(1).max(120), frameId:z.string().min(1).max(120),
+    projectSourceSha256:sha, pixelsSha256:sha,
+  }).strict(),
   referenceFramePixelSource,
 ]);
 const sampleSchema = z.object({
@@ -76,7 +80,10 @@ export function readArchivedDirectImage(name: string, args: unknown, result: Age
   const receipt = parsed.data;
   const input = args as Record<string, unknown> | null;
   if (!input || typeof input !== 'object') return;
-  const validCall = receipt.source.kind === 'attachment'
+  const validCall = receipt.source.kind === 'visual-frame'
+    ? name === 'inspect_visual_frame' && input.artifactId === receipt.source.artifactId &&
+      input.frameId === receipt.source.frameId && Object.keys(input).length === 2
+    : receipt.source.kind === 'attachment'
     ? name === 'analyze_attachment' && input.view === 'pixels' &&
       input.assetId === receipt.source.assetId && Object.keys(input).length === 2
     : receipt.source.kind === 'reference-frame'

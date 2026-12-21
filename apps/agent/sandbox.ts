@@ -4,10 +4,12 @@ import { lstat, realpath, readdir, open, mkdir, rename, unlink, link, type FileH
 import { relative, resolve, join, dirname, extname, sep, isAbsolute } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { Type } from 'typebox';
+import { tableShape } from './table-check.ts';
 import { DerivedDelivery } from './derived-delivery.ts';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { IsolatedExecutor } from './isolation.ts';
 import { assertExecutableArguments } from './tool-context.ts';
+import { visualMime, verifyVisualFormat, visualPathAllowed } from './visual-artifacts-format.ts';
 import { slotMediaTypes } from '../../packages/shared/game-asset-slots.ts';
 import { exactFileEditBatchInput, replaceExactFileEdits } from './file-edit-batch.ts';
 import {
@@ -291,7 +293,15 @@ export async function writeProjectFile(
         throw error;
       }
       recordWorkerFileMutation(canonical, path);
-      return { path, bytes: Buffer.byteLength(content) };
+      const written = { path, bytes: Buffer.byteLength(content) };
+      // This is a diagnostic for the exact committed bytes, including edits.
+      // The caller can still explicitly request negative fixtures or JSONC.
+      if (/\.json$/i.test(path)) {
+        try { JSON.parse(content.replace(/^\uFEFF/, '')); }
+        catch { return { ...written, invalidJson: true }; }
+      }
+      const shape = tableShape(path, content);
+      return shape ? { ...written, tableShape: shape } : written;
     });
   queues.set(canonical, work);
   try {
@@ -365,6 +375,7 @@ export async function importProjectAsset(
   args: { path: string; base64: string; sha256: string; mime: string },
   signal?: AbortSignal,
   replaceSha256?: string,
+  visualReplacement = false,
 ) {
   const canonical = realpathSync(root);
   const previous = queues.get(canonical) || Promise.resolve();
@@ -375,7 +386,7 @@ export async function importProjectAsset(
       const extension = extname(args.path).toLowerCase();
       if (
         !(replaceSha256
-          ? slotMediaTypes[extension] === args.mime &&
+          ? (visualReplacement ? visualMime.get(extension) : slotMediaTypes[extension]) === args.mime &&
             /^[a-f0-9]{64}$/.test(replaceSha256)
           : importAssetExtensions.get(args.mime)?.includes(extension)) ||
         !/^[a-f0-9]{64}$/.test(args.sha256) ||
@@ -390,6 +401,9 @@ export async function importProjectAsset(
         createHash('sha256').update(bytes).digest('hex') !== args.sha256
       )
         throw Error('素材字节大小或哈希校验失败');
+      if (visualReplacement && (!replaceSha256 || !visualPathAllowed(args.path) ||
+          verifyVisualFormat(args.path, bytes) !== args.mime))
+        throw Error('候选替换需要同类型且通过验证的作品');
       const destination = await projectPath(canonical, args.path, !replaceSha256);
       if (!replaceSha256) {
         try {
@@ -673,7 +687,7 @@ export function createProjectTools(
         'Original text pages, never lossy excerpts. Bare read returns the exact first page (up to 4000 chars) plus offset/end/totalChars/sha256/nextOffset; follow nextOffset with offset (and optional limit<=4000) to continue until nextOffset=null. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Full bytes stay archived and are recoverable via read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
         (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
           delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
-        (tableChecks ? ' CSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
+        (tableChecks ? ' CSV, TSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),

@@ -33,6 +33,14 @@ function safeText(value: unknown, maximum: number, secrets: readonly string[]) {
   return text ? text.slice(0, maximum) : undefined;
 }
 
+// Redact the entire brief before imposing its own transport limit. A short
+// diagnostic prefix can omit precisely the latest user correction.
+export function safeReviewText(value: string) {
+  const text = safeText(value.replace(/\bark-[\w-]{12,}/gi, redacted), 24001, []);
+  if (text && text.length > 24000) throw Error('评审目标超过 24000 字，请按交付物拆分核验，未提交图片。');
+  return text ?? '核对用户要求的可见质量';
+}
+
 /** Bounded plain diagnostic text; never publish an entire tool/provider object. */
 export function safeDiagnosticText(value: unknown, maximum = 600, secrets: readonly string[] = []) {
   return safeText(value, Math.min(1200, Math.max(0, maximum)), secrets);

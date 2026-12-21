@@ -169,6 +169,7 @@ export class BrowserDriver {
     viewport?: { width: number; height: number },
     resourceScope?: string,
     motionPaths?: string[],
+    visualAssets = false,
   ) {
     return this.request<{
       pid: number;
@@ -176,7 +177,10 @@ export class BrowserDriver {
       sandbox: boolean;
       nodeIntegration: boolean;
       observation: DecisionObservation;
-    }>('init', { url, visible, ...(viewport ? { viewport } : {}), resourceScope, motionPaths });
+    }>('init', {
+      url, visible, ...(viewport ? { viewport } : {}), resourceScope, motionPaths,
+      ...(visualAssets ? { visualAssets } : {}),
+    });
   }
   motionSample() {
     return this.request<unknown>('motion_sample');

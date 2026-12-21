@@ -1,0 +1,261 @@
+import { Type } from 'typebox';
+import { z } from 'zod';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
+import { directImageReadResult } from './direct-image-read.ts';
+import { visualCaptureInputSchema, visualExperimentChangeSchema } from './visual-artifacts.ts';
+import { referenceSelector, type VisualRun } from './visual-review.ts';
+import { noVisualUpload, type VisualToolName } from './visual-quality.ts';
+import { UnsettledReview } from './visual-review-transport.ts';
+import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
+
+const fixed = { additionalProperties: false };
+const path = Type.String({ minLength: 1, maxLength: 400 });
+const uuid = Type.String({ format: 'uuid' });
+const digest = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const reviewId = z.string().regex(/^[a-f0-9]{64}$/);
+const side = Type.Integer({ minimum: 240, maximum: 1920 });
+const short = (n: number) => Type.String({ minLength: 1, maxLength: n });
+const line = (n: number) => z.string().trim().min(1).max(n);
+const reply = (value: unknown) => ({
+  content: [{ type: 'text' as const, text: JSON.stringify(value) }],
+  details: value,
+});
+
+export function createVisualReviewTools(run: VisualRun, allowed: readonly string[]): AgentTool[] {
+  const o = run.options,
+    tools: AgentTool[] = [];
+  const readOnly = () =>
+    /只读|仅(?:查看|分析|评审)|(?:不要|禁止|不得|无需)(?:直接)?(?:改动|修改|写入|覆盖)(?:原件|原文件|文件|工程|项目|代码)|read.only|do not (?:write|modify|overwrite)/iu.test(
+      o.target().objective,
+    );
+  function add(
+    name: VisualToolName,
+    label: string,
+    description: string,
+    parameters: AgentTool['parameters'],
+    execute: (value: unknown, signal: AbortSignal) => Promise<unknown>,
+    write = false,
+  ) {
+    if (!allowed.includes(name) || (write && !o.writable)) return;
+    if (name === 'promote_visual_candidate' && readOnly()) return;
+    tools.push({
+      name,
+      label,
+      description,
+      parameters,
+      executionMode: 'sequential',
+      execute: async (_, args, callSignal) => {
+        const signal = callSignal ? AbortSignal.any([callSignal, o.signal]) : o.signal;
+        signal.throwIfAborted();
+        if (name === 'promote_visual_candidate' && readOnly())
+          throw Error('当前要求只读，不能改动原件');
+        await o.authorize(write, signal);
+        try {
+          const value = await execute(args, signal);
+          return name === 'inspect_visual_frame'
+            ? (value as ReturnType<typeof directImageReadResult>)
+            : reply(value);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (
+            !(error instanceof UnsettledReview) &&
+            (error as { outcome?: string })?.outcome !== 'unknown'
+          )
+            throw error;
+          run.unsettled();
+          return reply({
+            failed: true,
+            outcome: 'unknown',
+            reason: safeDiagnosticText((error as Error).message, 500),
+            grantsAcceptance: false,
+          });
+        }
+      },
+    });
+  }
+  add(
+    'capture_visual_output',
+    '采集作品画面',
+    '本地隔离渲染项目相对路径的 HTML、图片、SVG、PDF 或 PPTX。返回 id、实际帧、运行错误和亮度统计。每次最多三个视口，文档页码从1开始，交互限已观察的 actionIds。统计不能证明审美质量。',
+    Type.Object(
+      {
+        path,
+        page: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
+        viewports: Type.Optional(
+          Type.Array(Type.Object({ width: side, height: side }, fixed), {
+            minItems: 1,
+            maxItems: 3,
+          }),
+        ),
+        settleMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 4000 })),
+        actionIds: Type.Optional(Type.Array(short(120), { maxItems: 8 })),
+      },
+      fixed,
+    ),
+    async (raw, s) => run.capture(visualCaptureInputSchema.parse(raw), s),
+  );
+  add(
+    'inspect_visual_frame',
+    '读取作品像素',
+    '读取隔离采集的作品像素给支持图像输入的当前模型。只限实际保存帧，不触发独立评审，不证明验收。',
+    Type.Object({ artifactId: uuid, frameId: short(120) }, fixed),
+    async (raw, s) => {
+      const { artifactId, frameId } = z
+        .object({ artifactId: z.uuid(), frameId: line(120) })
+        .strict()
+        .parse(raw);
+      if (noVisualUpload(o.target().objective))
+        throw Error('本次要求限制传图，无法将实际像素发送给主模型。');
+      if (!(await o.canReadPixels())) throw Error('当前模型不能读取图像，可使用独立评审。');
+      const art = o.artifacts.get(artifactId),
+        frame = art.frames.find((f) => f.id === frameId);
+      if (!frame) throw Error('指定画面不存在');
+      await o.artifacts.verifyCurrent(artifactId, s);
+      const sample = await o.attachments.samplePixels(
+        o,
+        await o.artifacts.readFrame(artifactId, frameId, s),
+        s,
+      );
+      return directImageReadResult(
+        {
+          kind: 'visual-frame',
+          artifactId,
+          frameId,
+          projectSourceSha256: art.sourceSha256,
+          pixelsSha256: frame.sha256,
+        },
+        sample.sample,
+        sample.bytes,
+      );
+    },
+  );
+  add(
+    'review_visual_output',
+    '独立评审作品',
+    '将指定基线实际画面和可选参考提交独立视觉模型，可能计费。自动包含用户目标，criteria 补充具体可见成功标准。参考须选本会话附件、已选媒体的准确帧或独立采集的项目参考图。只返回观察和建议，不批准交付。',
+    Type.Object(
+      {
+        artifactId: uuid,
+        criteria: Type.Optional(Type.Array(short(240), { maxItems: 5 })),
+        reference: Type.Optional(
+          Type.Union([
+            Type.Object({ assetId: uuid }, fixed),
+            Type.Object({ artifactId: uuid }, fixed),
+            Type.Object(
+              { referenceId: uuid, frameId: short(10), windowIntentId: Type.Optional(digest) },
+              fixed,
+            ),
+          ]),
+        ),
+      },
+      fixed,
+    ),
+    async (raw, s) => {
+      const a = z
+        .object({
+          artifactId: z.uuid(),
+          criteria: z.array(line(240)).max(5).optional(),
+          reference: referenceSelector.optional(),
+        })
+        .strict()
+        .parse(raw);
+      return run.assess(a.artifactId, a.criteria ?? [], a.reference, s);
+    },
+  );
+  add(
+    'create_visual_experiment',
+    '创建视觉实验',
+    '从单版 reviewId 复制同一基线，声明假设和成功标志。仅在隔离副本修改一个源文件（每段原文必须唯一），或用已有同类型图片、PDF、PPTX 替代原件。返回候选 id，不更改工作区。',
+    Type.Object(
+      {
+        reviewId: digest,
+        hypothesis: short(500),
+        change: Type.Union([
+          Type.Object(
+            {
+              path,
+              edits: Type.Array(
+                Type.Object(
+                  { oldText: short(8000), newText: Type.String({ maxLength: 32000 }) },
+                  fixed,
+                ),
+                { minItems: 1, maxItems: 8 },
+              ),
+            },
+            fixed,
+          ),
+          Type.Object({ path, replacementPath: path }, fixed),
+        ]),
+      },
+      fixed,
+    ),
+    async (raw, s) => {
+      const a = z
+        .object({ reviewId, hypothesis: line(500), change: visualExperimentChangeSchema })
+        .strict()
+        .parse(raw);
+      return run.experiment(a.reviewId, a.change, a.hypothesis, s);
+    },
+    true,
+  );
+  add(
+    'compare_visual_candidates',
+    '盲评对照版本',
+    '沿用原参考、标准、视口和动作，提交匿名的基线与候选实际画面给独立视觉模型，可能计费。比较相对改善和仍存差距。',
+    Type.Object({ candidateId: uuid }, fixed),
+    async (raw, s) =>
+      run.compare(z.object({ candidateId: z.uuid() }).strict().parse(raw).candidateId, s),
+  );
+  add(
+    'promote_visual_candidate',
+    '应用或回滚候选',
+    '用双版 reviewId 和准确的修改路径，版本匹配时应用胜出候选，或撤销该次应用。不能覆盖后续编辑。写后须重新核验。',
+    Type.Object(
+      {
+        reviewId: digest,
+        path,
+        action: Type.Union([Type.Literal('promote'), Type.Literal('rollback')]),
+      },
+      fixed,
+    ),
+    async (raw, s) => {
+      const a = z
+        .object({ reviewId, path: line(400), action: z.enum(['promote', 'rollback']) })
+        .strict()
+        .parse(raw);
+      return run.apply(a.reviewId, a.path, a.action === 'rollback', s);
+    },
+    true,
+  );
+  add(
+    'request_visual_preference',
+    '请用户选择视觉方向',
+    '仅在可见方案存在主观取舍、无法自主判断时展示真实画面并等待用户选择。提问要说明取舍。选择不能授权写入或跳过验收。',
+    Type.Object({ reviewId: digest, question: short(300) }, fixed),
+    async (raw, s) => {
+      const a = z
+        .object({ reviewId, question: line(300) })
+        .strict()
+        .parse(raw);
+      return run.ask(a.reviewId, a.question, s);
+    },
+  );
+  add(
+    'read_visual_reviews',
+    '读取评审记录',
+    '读取近期实验和偏好，传 reviewId 查看细节。lookupPending 只查询上次未确认请求，完成后沿用原参数读取结果。仅作资料，不能替代当前核验。',
+    Type.Object(
+      { reviewId: Type.Optional(digest), lookupPending: Type.Optional(Type.Boolean()) },
+      fixed,
+    ),
+    async (raw, s) => {
+      const query = z
+        .object({ reviewId: reviewId.optional(), lookupPending: z.boolean().optional() })
+        .strict()
+        .parse(raw);
+      const lookup = query.lookupPending ? await run.reconcile(s) : undefined;
+      return { ...run.list(query.reviewId), lookup };
+    },
+  );
+  return tools;
+}

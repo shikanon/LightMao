@@ -240,6 +240,33 @@ test('account-scoped model choice CAS rejects stale or arbitrary routes before b
     assert.equal((await readChoice(otherHeaders)).modelId, DEFAULT_VISION_MODEL);
     assert.equal((await readChoice(otherHeaders)).revision, 1);
     assert.equal((await readChoice(headers)).modelId, KIMI_K3_1_PRO_MODEL_ID);
+    const setImage = (imageInput: string, revision: number, modelId = KIMI_K3_1_PRO_MODEL_ID) =>
+      api.app.inject({
+        method: 'PATCH', url: '/api/model-selection', headers,
+        payload: { mode: 'image-input', modelId, imageInput, revision },
+      });
+    const disabled = await setImage('off', 2);
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    assert.equal(disabled.json().mode, 'fixed');
+    assert.equal(disabled.json().roles.main.imageInput, 'off');
+    assert.equal((await setImage('on', 2)).statusCode, 409);
+    assert.equal((await setImage('on', 3, 'bad-route')).statusCode, 409);
+    assert.equal((await readChoice(otherHeaders)).imageInputs, undefined);
+    assert.equal((await readChoice(headers)).roles.art.imageInput, 'off');
+    const beforeBlocked = requests.length;
+    const blocked = await api.app.inject({
+      method: 'POST', url: '/api/v1/chat/completions',
+      headers: { ...headers, 'x-lightmao-task-model': KIMI_K3_1_PRO_MODEL_ID },
+      payload: {
+        model: 'doubao',
+        messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AA==' } }] }],
+      },
+    });
+    assert.equal(blocked.statusCode, 409, blocked.body);
+    assert.equal(requests.length, beforeBlocked);
+    const reset = await setImage('auto', 3);
+    assert.equal(reset.statusCode, 200, reset.body);
+    assert.equal(reset.json().roles.main.imageInput, undefined);
   } finally {
     await api.app.close();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

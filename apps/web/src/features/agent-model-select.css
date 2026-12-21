@@ -86,6 +86,16 @@
     left: 0;
     z-index: 35;
   }
+  .current-model .model-vision-hint {
+    margin: 4px 5px 0;
+    padding: 7px 5px 4px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: var(--type-caption);
+    line-height: 1.5;
+    text-align: left;
+    white-space: normal;
+  }
   /* Keep diagonal pointer paths across the gap inside the picker. */
   .current-model:has(.model-hover-menu)::before {
     content: '';

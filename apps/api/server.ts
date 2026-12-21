@@ -60,6 +60,7 @@ import {
   catalog,
   defaultSkills,
   gameAssetChromaGridSkill,
+  gameVisualReviewSkill,
   upgradeSkills,
   sampleDesign,
 } from '../../packages/shared/catalog.ts';
@@ -534,8 +535,9 @@ export async function createApi(options: ApiOptions) {
       ...gameDevelopmentSkills.map((skill) => [skill.id, 'v5'] as const),
       ['reference-game-replication', 'v4'],
       [gameAssetChromaGridSkill.id, 'v6'],
+      [gameVisualReviewSkill.id, 'v7'],
     ]);
-    for (const version of ['v3', 'v4', 'v5', 'v6']) {
+    for (const version of ['v3', 'v4', 'v5', 'v6', 'v7']) {
       const id = user.id + ':game-workflow-' + version;
       if (store.get('skill-upgrade', id, user.id)) continue;
       store.db.exec('BEGIN IMMEDIATE');
@@ -1318,6 +1320,9 @@ export async function createApi(options: ApiOptions) {
     const input = role
       ? recompositionRequestSchema.refine(oneOutputLimit, outputMessage).parse(req.body)
       : chatRequestSchema.strip().refine(oneOutputLimit, outputMessage).parse(req.body);
+    if (!role && selection.roles[requestedRole].imageInput === 'off' && input.messages.some(m =>
+      Array.isArray(m.content) && m.content.some(p => p?.type === 'image_url' || p?.type === 'input_image')))
+      return fail(409, '此模型已关闭原生图片输入，请刷新模型设置。');
     if (role)
       checkRecompositionMessages(recompositionRequestSchema.parse(input).messages, cfg.contextWindowTokens);
     let upstreamBody: Record<string, unknown> = {

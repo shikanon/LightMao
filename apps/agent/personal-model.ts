@@ -17,6 +17,7 @@ function reject(message: string, statusCode = 400): never {
 const settings = z
   .object({
     enabled: z.boolean(),
+    imageInput: z.enum(['auto', 'on', 'off']).optional(),
     baseUrl: z.string().trim().min(1).max(1024),
     modelId: z
       .string()
@@ -123,6 +124,7 @@ export function personalBootstrap(backend: CloudBootstrap) {
   const { modelId, contextWindowTokens, maxOutputTokens, revision } = profile;
   const model = {
     alias: 'personal',
+    imageInput: profile.imageInput,
     modelId,
     label: modelId,
     contextWindowTokens,

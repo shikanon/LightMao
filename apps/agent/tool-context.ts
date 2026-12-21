@@ -2424,7 +2424,7 @@ export class ToolContextArchive {
     outputGuard?: ToolDetail['outputGuard'];
   }> {
     const pixelRead = detail.state === 'completed' && !detail.isError &&
-      ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame'].includes(detail.name);
+      ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame', 'inspect_visual_frame'].includes(detail.name);
     const original = pixelRead ? this.payload(detail, detail.ownerId) : undefined;
     const direct = original?.result &&
       readArchivedDirectImage(detail.name, original.arguments, original.result);

@@ -1,3 +1,4 @@
+import { imageTransportOverhead } from './image-context-budget.ts';
 import { createHash } from 'node:crypto';
 import { Agent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemMessage, type AssistantMessage } from '@earendil-works/pi-ai';
@@ -629,8 +630,8 @@ export function contextSegments(messages: AgentMessage[], requestTools?: readonl
   }
   return segments;
 }
-function estimate(segments: ReturnType<typeof contextSegments>, previous?: Measurement) {
-  const upper = 1024 + segments.reduce((n, v) => n + v.bytes, 0);
+function estimate(segments: ReturnType<typeof contextSegments>, previous?: Measurement, imageOverhead = 0) {
+  const upper = 1024 - imageOverhead + segments.reduce((n, v) => n + v.bytes, 0);
   if (!previous?.actualTokens) return { tokens: upper, source: 'bytes' as const };
   const known = new Map<string, number>();
   for (const v of previous.segments) known.set(v.hash, (known.get(v.hash) || 0) + 1);
@@ -2047,13 +2048,17 @@ export class ConversationContext {
       hard = this.window - outputReserve - REQUEST_CONTEXT_RESERVE_TOKENS,
       soft = Math.floor(hard * 0.8),
       wireFramingBytes = Math.min(8192, Math.max(1024, Math.floor(hard / 16))),
+      // Current user input survives all history projections. Keep measuring its
+      // actual bytes against hardBytes, but budget the decoded image separately.
+      imageOverhead = imageTransportOverhead(raw.findLast(m => m.role === 'user' &&
+        (m as { lightmaoRunId?: string }).lightmaoRunId === scope.runId)),
       // Independent UTF8 transport estimate, not a byte-to-token conversion.
       // This anticipates the guard's conservative cold envelope even when a
       // native-token sample would otherwise let a much larger raw prefix fit.
-      workingByteBudget = Math.min(CONTEXT_POLICY.hardBytes, Math.max(0, hard - wireFramingBytes)),
+      workingByteBudget = Math.min(CONTEXT_POLICY.hardBytes, Math.max(0, hard - wireFramingBytes + imageOverhead)),
       softByteBudget = Math.min(CONTEXT_POLICY.softBytes, Math.floor(workingByteBudget * 0.8));
     const segments = (messages: AgentMessage[]) => contextSegments(messages, request.tools);
-    const measured = () => estimate(segments(projection), this.measurement);
+    const measured = () => estimate(segments(projection), this.measurement, imageOverhead);
     let current = measured(),
       used = memory;
     const boundaries = sources.flatMap((m, index) => (m.role === 'assistant' ? [index + 1] : []));
@@ -2129,7 +2134,7 @@ export class ConversationContext {
         const head = getCurrentSystemMessage(raw),
           tail = [...(head ? [head] : []), ...this.projectedTail(raw, at, retainedContext)];
         const memoryAllowance = this.window <= 16384 ? 2800 : this.window < 65536 ? 6000 : 13000;
-        const footprint = estimate(segments(tail)).tokens + memoryAllowance;
+        const footprint = estimate(segments(tail), undefined, imageOverhead).tokens + memoryAllowance;
         const tailBytes = segments(tail).reduce((n, segment) => n + segment.bytes, 0);
         // The usual allowance chooses a comfortable prefix; it cannot prove
         // that a shorter actual summary will not fit. Measure the minimum
@@ -2146,7 +2151,7 @@ export class ConversationContext {
         const minimum = segments([...(head ? [head] : []), minimumMemory,
           ...this.projectedTail(raw, at, retainedContext)]);
         if (
-          estimate(minimum).tokens <= hard &&
+          estimate(minimum, undefined, imageOverhead).tokens <= hard &&
           minimum.reduce((sum, segment) => sum + segment.bytes, 0) <= workingByteBudget &&
           tail.length + 1 <= messageBudget
         )

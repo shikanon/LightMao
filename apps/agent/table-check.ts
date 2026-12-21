@@ -28,10 +28,21 @@ const spec = z
 
 type Row = Record<string, string | { json: unknown }>;
 
-// Strict CSV. Unclosed quotes, duplicate headers and ragged rows are errors,
-// not opportunities to silently change the dataset.
-function csv(text: string): Row[] {
+// One strict delimited parser for both full table accounting and inexpensive
+// shape checks on committed files. Never silently coerce a ragged table.
+class ShapeError extends Error {
+  constructor(
+    readonly kind: 'quotes' | 'ragged',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+function delimited(path: string, text: string, collectRows: boolean) {
+  const separator = /\.tsv$/i.test(path) ? '\t' : ',';
+  const format = separator === ',' ? 'CSV' : 'TSV';
   const rows: Row[] = [];
+  let count = 0;
   let header: string[] | undefined;
   let row: string[] = [],
     cell = '',
@@ -40,7 +51,7 @@ function csv(text: string): Row[] {
   for (let i = 0; i <= text.length; i++) {
     const c = text[i];
     if (quoted) {
-      if (c === undefined) throw Error('CSV 引号未闭合');
+      if (c === undefined) throw new ShapeError('quotes', format + ' 引号未闭合');
       if (c !== '"') cell += c;
       else if (text[i + 1] === '"') {
         cell += c;
@@ -49,30 +60,43 @@ function csv(text: string): Row[] {
         quoted = false;
         closed = true;
       }
-    } else if (c === ',' || c === '\r' || c === '\n' || c === undefined) {
+    } else if (c === separator || c === '\r' || c === '\n' || c === undefined) {
       if (c === undefined && !row.length && !cell && !closed) break;
-      if (row.length >= 256) throw Error('CSV 列数超限');
+      if (row.length >= 256) throw Error(format + ' 列数超限');
       row.push(cell);
       cell = '';
       closed = false;
-      if (c === ',') continue;
+      if (c === separator) continue;
       if (c === '\r' && text[i + 1] === '\n') i++;
       if (!header) {
         if (new Set(row).size !== row.length || row.some((k) => !k))
-          throw Error('CSV 列名重复或为空');
+          throw Error(format + ' 列名重复或为空');
         header = row;
       } else {
-        if (row.length !== header.length) throw Error('CSV 列数不一致');
-        rows.push(Object.fromEntries(header.map((key, j) => [key, row[j]])));
+        if (row.length !== header.length) throw new ShapeError('ragged', format + ' 列数不一致');
+        count++;
+        if (collectRows) rows.push(Object.fromEntries(header.map((key, j) => [key, row[j]])));
       }
       row = [];
-    } else if (closed) throw Error('CSV 引号后存在多余字符');
+    } else if (closed) throw new ShapeError('quotes', format + ' 引号后存在多余字符');
     else if (c !== '"') cell += c;
-    else if (cell) throw Error('CSV 未转义引号');
+    else if (cell) throw new ShapeError('quotes', format + ' 未转义引号');
     else quoted = true;
   }
-  if (!header) throw Error('缺少 CSV 表头');
-  return rows;
+  if (!header) throw Error('缺少 ' + format + ' 表头');
+  return { rows, count, columns: header.length };
+}
+
+/** Diagnostics carry only row and column counts. A dialect, header or size
+ * limit we cannot verify doesn't convert a successful write into a failure. */
+export function tableShape(path: string, text: string) {
+  if (!/\.(?:csv|tsv)$/i.test(path) || text.includes('\uFFFD')) return;
+  try {
+    const parsed = delimited(path, text.replace(/^\uFEFF/, ''), false);
+    return { rows: parsed.count, columns: parsed.columns };
+  } catch (error) {
+    if (error instanceof ShapeError) return { error: error.kind };
+  }
 }
 
 function jsonRows(text: string): Row[] {
@@ -123,8 +147,8 @@ export function checkTable(path: string, source: string, request: unknown) {
   const p = spec.parse(request);
   const text = source.replace(/^\uFEFF/, '');
   if (text.includes('\uFFFD')) throw Error('无法核验编码，请检查 UTF-8');
-  if (!/\.(json|csv)$/i.test(path)) throw Error('核算只支持 CSV 或 JSON 行数组');
-  const rows = /\.csv$/i.test(path) ? csv(text) : jsonRows(text);
+  if (!/\.(json|csv|tsv)$/i.test(path)) throw Error('核算只支持 CSV、TSV 或 JSON 行数组');
+  const rows = /\.(csv|tsv)$/i.test(path) ? delimited(path, text, true).rows : jsonRows(text);
   const filters = p.equals.map((s) => [s.slice(0, s.indexOf('=')), s.slice(s.indexOf('=') + 1)]);
   const digest = createHash('sha256');
   let total = 0n,

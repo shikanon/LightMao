@@ -144,7 +144,7 @@ async function fixture(t: TestContext, modelId = 'kimi-k3-1-pro-261024') {
     textOnly: () => { imageCapable = false; } };
 }
 
-for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving'])
+for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving', 'coze-2-2-turbo-261215', 'deepseek-v4-1-flash-261214'])
   test('real Pi/archive/FFmpeg/auth gateway preserves actual image bytes for ' + modelId,
     { timeout: 30000 }, async (t) => {
       const f = await fixture(t, modelId), source = raster(23, 512), asset = await f.upload(source);
@@ -176,13 +176,14 @@ for (const modelId of ['kimi-k3-1-pro-261024', 'doubao-seed-evolving'])
         { purpose: 'subagent' });
       assert(normalized.some((m) => m.role === 'toolResult' &&
         m.content.some((p) => p.type === 'image' && sha(Buffer.from(p.data, 'base64')) === sha(expected.bytes))));
+      const textOnly = 'deepseek-v4-pro-ga-260813';
       // A physical switch to text-only strips image bodies at Pi's HTTP boundary.
       await f.api.app.inject({ method: 'PATCH', url: '/api/admin/model', headers: f.headers,
-        payload: { modelId: DEFAULT_AGENT_MODEL, contextWindowTokens: 1024000,
+        payload: { modelId: textOnly, contextWindowTokens: 1024000,
           maxOutputTokens: 128000, revision: 0 } });
-      agent.state.model = gatewayModel(f.api.app.listeningOrigin, 1024000, 128000, DEFAULT_AGENT_MODEL, 1);
+      agent.state.model = gatewayModel(f.api.app.listeningOrigin, 1024000, 128000, textOnly, 1);
       await agent.prompt('Report existing evidence with the text model.');
-      assert.equal(f.requests.at(-1).model, DEFAULT_AGENT_MODEL);
+      assert.equal(f.requests.at(-1).model, textOnly);
       assert.equal(wireImages(f.requests.at(-1)).length, 0);
     });
 
@@ -236,7 +237,11 @@ test('production Main and isolated child advertise authorized pixel tools and tr
         assert.equal(response.statusCode, 200, response.body); return response.json();
       };
       await call('GET', '/local/bootstrap');
-      const project = await call('POST', '/local/projects', { name: 'Unpaid pixel scope fixture', engine: 'Web' });
+      // Subagent collaboration in this fixture belongs to the explicitly
+      // selected team. Ordinary visual review must not grant delegation.
+      const project = await call('POST', '/local/projects', {
+        name: 'Unpaid pixel scope fixture', engine: 'Web', expertTeamId: 'game-canvas-2d',
+      });
       const session = await call('POST', '/local/sessions', { projectId: project.id });
       let mainRequests = 0, childRequests = 0;
       const seen: { role: string; shas: string[] }[] = [];
@@ -287,6 +292,11 @@ test('production Main and isolated child advertise authorized pixel tools and tr
         results: f.requests.flatMap((b) => b.messages.filter((m: any) => m.role === 'tool')),
       }));
       const expected = await f.service.samplePixels(f.scope, source);
+      assert.deepEqual(seen[0], {role: 'main', shas: [sha(expected.bytes)]});
+      const original = f.requests[0].messages.find((m:any) => m.role === 'user' &&
+        Array.isArray(m.content) && m.content.some((p:any) => p.type === 'image_url'));
+      assert(original.content.some((p:any) => p.type === 'text' && p.text.includes('只读核对附件图像')));
+      assert(seen.every(r => r.shas.length <= 1), JSON.stringify(seen));
       for (const role of ['main', 'child'])
         assert(seen.some((request) => request.role === role && request.shas.includes(sha(expected.bytes))),
           JSON.stringify(seen));
@@ -449,6 +459,7 @@ test('archive integrity, builtin call binding and latest-two retention cannot mi
     assert.throws(() => f.archive.result(detail), /执行详情/);
     assert(modelImageInput('kimi-k3-1-pro-261024'));
     assert(modelImageInput('doubao-seed-evolving'));
-    assert(!modelImageInput(DEFAULT_AGENT_MODEL));
+    assert(modelImageInput(DEFAULT_AGENT_MODEL));
+    assert(!modelImageInput('deepseek-v4-pro-ga-260813'));
     assert(!modelImageInput('unknown-vision-role'));
   });
