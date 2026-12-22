@@ -11140,17 +11140,26 @@ export async function createLocalAgent(options: AgentOptions) {
         fail(403, '请先启用浏览器试玩插件');
     }
     app.post<{ Params: { id: string } }>('/local/projects/:id/preview', async (req) => {
-      const { entry, sessionId, expectedAsset, replacePreviewId } = z
+      const { entry, sessionId, resultSessionId, resultRunId, expectedAsset, replacePreviewId } = z
         .object({
           entry: z.string().default('index.html'),
           sessionId: z.uuid().optional(),
+          resultSessionId: z.uuid().optional(),
+          resultRunId: z.uuid().optional(),
           expectedAsset: previewAssetCheck.optional(),
           replacePreviewId: z.uuid().optional(),
         })
         .strict()
         .parse(req.body);
       const owner = actor(req).id;
-      return sessionFiles(owner, req.params.id, sessionId, () => playtests.createPreview(
+      if (resultSessionId && (sessionId || expectedAsset || sessions.header(resultSessionId, owner).projectId !== req.params.id))
+        fail(403, '无法在当前项目中预览该会话的网页');
+      if (resultRunId) {
+        const run = store.get<Run>('run', resultRunId, owner);
+        if (!resultSessionId || run?.sessionId !== resultSessionId || run.projectId !== req.params.id)
+          fail(403, '该结果不属于当前会话');
+      }
+      return sessionFiles(owner, req.params.id, sessionId ?? resultSessionId, () => playtests.createPreview(
         owner,
         req.params.id,
         entry,
@@ -11158,7 +11167,9 @@ export async function createLocalAgent(options: AgentOptions) {
         undefined,
         sessionId ? { sessionId, purpose: 'agent' } : undefined,
         undefined,
-        { expectedAsset, replacePreviewId },
+        { expectedAsset, replacePreviewId, resultEntry: resultSessionId
+          ? project => fileChanges.previewEntry(owner, project, entry, resultSessionId, resultRunId)
+          : undefined },
       ));
     });
     app.post<{ Params: { id: string } }>('/local/previews/:id/close', async (req) =>

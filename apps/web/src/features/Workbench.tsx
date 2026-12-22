@@ -40,7 +40,7 @@ import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
 import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
-import { isCanvasDocument } from '../../../../packages/shared/artifacts';
+import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { liveRunResults } from '../../../../packages/shared/run-results';
 import { ResultProse, reviewIncomplete, copyResults } from './RunResults';
 import type {
@@ -776,7 +776,7 @@ export function Workbench({
       setBusy(false);
     }
   };
-  const openFile = (name: string, refresh = false) => {
+  const openFile = (name: string, refresh = false, resultRunId?: string | null) => {
     if (!project || unavailable) return;
     if (artifactTabs.restoring) {
       w.notify('正在恢复这个会话的工作区，请稍后打开文件。');
@@ -790,7 +790,7 @@ export function Workbench({
       return;
     }
     setPreview(true, (previous) => ({
-      ...openArtifact(previous, name, refresh),
+      ...openArtifact(previous, name, refresh, isWebDocument(name) ? resultRunId : undefined),
       section: 'preview',
     }));
   };
@@ -856,7 +856,8 @@ export function Workbench({
   const lastActivity = lastReply?.runId ? activities[lastReply.runId] : undefined;
   const notice = s && !s.activeRunId && !quotaRun && !(s.status === 'failed' && lastActivity?.results)
     ? runNotice(s.status, lastReply?.text ?? '') : undefined;
-  const previewResult = project && !unavailable ? (path: string) => openFile(path, true) : undefined;
+  const previewResult = (runId?: string) => project && !unavailable
+    ? (path: string) => openFile(path, true, runId) : undefined;
   const reviewOnly = (message: Session['messages'][number]) => {
     const activity = message.runId ? activities[message.runId] : undefined;
     return reviewIncomplete(activity) && message.text === activity?.error;
@@ -866,7 +867,7 @@ export function Workbench({
   const copyAnswer = (message: Session['messages'][number]) => {
     const activity = message.runId ? activities[message.runId] : undefined;
     if (!activity?.results) return answerText(message);
-    const text = copyResults(activity.results, reviewIncomplete(activity), !!previewResult);
+    const text = copyResults(activity.results, reviewIncomplete(activity), !!project && !unavailable);
     return reviewOnly(message) ? text : [text, answerText(message)].filter(Boolean).join('\n\n');
   };
   const roundNumbers = new Map(
@@ -1162,7 +1163,7 @@ export function Workbench({
                         )
                       )}
                       {m.runId && activities[m.runId]?.results && (
-                        <ResultProse results={activities[m.runId].results!} onOpen={previewResult}
+                        <ResultProse results={activities[m.runId].results!} onOpen={previewResult(m.runId)}
                           activity={activities[m.runId]}
                           onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results!.issues.length
                             ? () => showTrace(m.runId!) : undefined} />
@@ -1181,8 +1182,11 @@ export function Workbench({
                         },
                         a: ({ href, children }) => {
                           const path = href && project && !unavailable && linkedProjectFile(href, project.root);
+                          // A follow-up may mention a previous result without writing it again.
+                          const resultRunId = m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
+                            ? m.runId : undefined;
                           return path
-                            ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => openFile(path)}>{children}</button>
+                            ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => openFile(path, false, resultRunId)}>{children}</button>
                             : <a href={href}>{children}</a>;
                         },
                       }}>{answerText(m)}</Markdown>}
@@ -1274,7 +1278,7 @@ export function Workbench({
                   liveText={streamText}
                   waitingForPreference={!!visual.request || !!decision}
                 />
-                {liveResults && <ResultProse results={liveResults} onOpen={previewResult} />}
+                {liveResults && <ResultProse results={liveResults} onOpen={previewResult(s.activeRunId)} />}
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
               </div>
@@ -1535,7 +1539,7 @@ export function Workbench({
               files={browsingFiles ? files : []}
               sections={groups.flatMap((group) => group.items)}
               select={setTab}
-              openFile={openFile}
+              openFile={(path) => openFile(path, false, null)}
               openFolder={(path) => {
                 if (project) setLocation({ fileScope, path });
                 setTab('files');
@@ -1731,7 +1735,7 @@ export function Workbench({
                     const path = directory === '.' ? f.name : `${directory}/${f.name}`;
                     if (f.type === 'directory' && project)
                       setLocation({ fileScope, path });
-                    else openFile(path);
+                    else openFile(path, false, null);
                   }}
                 >
                   {fileIcon(f.name, f.type)}

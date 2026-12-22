@@ -11,7 +11,11 @@ import { patchOutputs, runResultReader } from '../apps/agent/run-results.ts';
 import { liveRunResults, missingReview, summarizeResults } from '../packages/shared/run-results.ts';
 import { Store } from '../packages/shared/store.ts';
 import type { ToolDetail } from '../packages/shared/types.ts';
-import { emptyArtifactTabs, openArtifact } from '../apps/web/src/features/workspace-tabs.ts';
+import {
+  emptyArtifactTabs,
+  openArtifact,
+  readArtifactTabs,
+} from '../apps/web/src/features/workspace-tabs.ts';
 
 const owner = 'user';
 const scope = { id: 'run', sessionId: 'session', projectId: 'project' };
@@ -186,4 +190,50 @@ test('previewing the current result refreshes an existing tab without duplicatin
   assert.equal(next.tabs.length, 1);
   assert.equal(next.tabs[0].revision, 1);
   assert.equal(state.tabs[0].revision, 0);
+});
+
+test('same path across chats resolves the last applied page for each reply and legacy tab', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lightmao-session-page-'));
+  const store = new Store(join(root, 'local.sqlite'));
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const journal = new FileChangeJournal(store);
+  const project = { id: scope.projectId, revision: 1, root };
+  const path = 'index.html';
+  const save = (sessionId: string, runId: string, after: string) => {
+    const detail = { ...receipt('write_file', path), id: after, sessionId, runId };
+    store.put('tool-detail', owner, detail);
+    journal.save(detail, root, 1, { status: 'applied', files: [{ path, before: null, after }] });
+  };
+  save('game', 'first', 'draft');
+  save('game', 'last', 'game v1');
+  save('game', 'last', 'game v2');
+  assert.equal(journal.previewEntry(owner, project, path, 'game'), undefined);
+  save('story', 'other', 'phone');
+  assert.equal(journal.previewEntry(owner, project, path, 'game'), 'game v2');
+  assert.equal(journal.previewEntry(owner, project, path, 'game', 'last'), 'game v2');
+  assert.equal(journal.previewEntry(owner, project, path, 'game', 'first'), 'draft');
+  assert.equal(journal.previewEntry(owner, project, path, 'story'), undefined);
+  assert.equal(journal.previewEntry(owner, project, path, 'story', 'first'), undefined);
+  assert.equal(journal.previewEntry('other', project, path, 'game'), undefined);
+  assert.equal(journal.previewEntry(owner, { ...project, revision: 2 }, path, 'game'), undefined);
+  store.db
+    .prepare(
+      "UPDATE records SET data=json_set(data,'$.status','undone') WHERE kind='text-change-journal' AND id='game v2'",
+    )
+    .run();
+  assert.equal(journal.previewEntry(owner, project, path, 'game'), 'game v1');
+});
+
+test('restoring a result preserves its run and explicitly opening the project file clears that selection', () => {
+  const runId = '04eb9263-1008-4d7a-b7c0-dca8bc417f8c';
+  const saved = openArtifact(emptyArtifactTabs(), 'index.html', true, runId);
+  const restored = readArtifactTabs(JSON.stringify(saved));
+  assert.equal(restored.tabs[0].resultRunId, runId);
+  const current = openArtifact(restored, 'index.html', false, null);
+  assert.equal(current.tabs.length, 1);
+  assert.equal(current.tabs[0].revision, 1);
+  assert.equal(readArtifactTabs(JSON.stringify(current)).tabs[0].resultRunId, null);
 });
