@@ -4484,6 +4484,40 @@ audio::-webkit-media-controls-time-remaining-display {
   height: 78vh;
   padding: 8px;
 }
+.preview-video {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+.preview-video > button,
+.preview-video-form > footer,
+.preview-video-form label.preview-audio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.preview-video-form {
+  display: grid;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.preview-video-form :is(p, small) {
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.6;
+}
+.preview-video-form :is(select, progress, input[type="number"]) {
+  width: 100%;
+}
+.preview-video-form label.preview-audio input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.preview-video-form > footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
 .web-workspace iframe {
   width: 100%;
   flex: 1;

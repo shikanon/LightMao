@@ -69,6 +69,14 @@ declare global {
         replaceId?: string;
       }) => Promise<Result<SkillImportPreview | null>>;
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
+      previewVideo?: {
+        info(url: string): Promise<{ format: string; seconds?: number }>;
+        save(input: {
+          id: string; url: string; seconds: number; layout: 'wide' | 'tall' | 'square'; audio: boolean;
+        }): Promise<string | null>;
+        control(id: string, action: 'finish' | 'cancel'): Promise<void>;
+        onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
+      };
       openWebUrl?: (url: string) => Promise<void>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
       onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;

@@ -118,9 +118,13 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
     return emptyArtifactTabs();
   }
 }
-export function openArtifact(state: ArtifactTabState, path: string): ArtifactTabState {
+export function openArtifact(state: ArtifactTabState, path: string, refresh = false): ArtifactTabState {
   if (!validProjectPath(path)) return state;
-  if (state.tabs.some((tab) => tab.path === path)) return { ...state, active: path };
+  if (state.tabs.some((tab) => tab.path === path)) {
+    const tabs = refresh ? state.tabs.map((tab) =>
+      tab.path === path ? { ...tab, revision: tab.revision + 1, view: {} } : tab) : state.tabs;
+    return { ...state, tabs, active: path };
+  }
   if (state.tabs.length >= MAX_ARTIFACT_TABS) return state;
   const tabs = [...state.tabs, { path, revision: 0, view: {} }];
   return { ...state, tabs, active: path };

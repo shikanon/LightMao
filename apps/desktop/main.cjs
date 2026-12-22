@@ -527,6 +527,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           });
         }
         registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir });
+        require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);
           try {

@@ -126,6 +126,21 @@ async function fixture(holdDecisions = false) {
   };
 }
 
+test('Windows opens a named HTML file in the isolated project preview', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const f = await fixture();
+  t.after(f.close);
+  const p = await f.project();
+  await writeFile(join(p.root, 'qingmei.html'), html(2));
+  const open = (entry: string) =>
+    f.service.createPreview(f.owner, p.id, entry, noAuth, undefined, undefined, undefined, {});
+  const preview = await open('qingmei.html');
+  assert.equal(await (await fetch(preview.url)).text(), html(2));
+  await assert.rejects(open('missing.html'), { statusCode: 404 });
+  assert.equal(f.decisions(), 0);
+});
+
 test('a new manual preview must bind the exact requested asset without closing the old build on failure', async (t) => {
   const f = await fixture();
   t.after(f.close);

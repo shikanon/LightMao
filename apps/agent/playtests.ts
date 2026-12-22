@@ -1732,16 +1732,14 @@ export class PlaytestService {
         await verifiedArtifactBytes(join(folder, 'project', entry), entryFile);
       } else {
         await mkdir(folder, { recursive: true, mode: 0o700 });
-        snapshot = await this.executor.exclusive(project.root, () =>
-          captureEngineSnapshot(
-            this.executor,
-            project.root,
-            join(folder, 'project'),
-            20000,
-            signal,
-            'web',
-          ),
-        );
+        const stage = join(folder, 'project');
+        snapshot = await this.executor.exclusive(project.root, () => {
+          // Stage preview files with the read-only Windows worker.
+          const { available, projectFiles } = this.executor.status;
+          if (process.platform === 'win32' && projectFiles && !available)
+            return this.executor.captureWindowsWeb(project.root, stage, signal);
+          return captureEngineSnapshot(this.executor, project.root, stage, 20000, signal, 'web');
+        });
       }
       if (!snapshot.files.some((f) => f.path === entry)) fail(404, '预览入口文件不存在');
       requireBuild(snapshot);

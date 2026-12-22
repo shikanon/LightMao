@@ -1,3 +1,4 @@
+import { missingReview } from '../../packages/shared/run-results.ts';
 import { visualProblem, automaticViewports } from './visual-acceptance.ts';
 import { visualPathAllowed } from './visual-artifacts-format.ts';
 import { z } from 'zod';
@@ -950,7 +951,7 @@ export class VisualRun {
     const rows = this.currentReviews();
     const latest = this.latest;
     if (latest && !latest.reviewId)
-      throw Error('最近一次评审尚未取得可用结果，不能沿用之前的评审。请按当前目标继续核对。');
+      throw Error(missingReview);
     const row = latest?.reviewId ? this.row(latest.reviewId) : rows[0];
     if (!row) {
       if (this.hasLocalWork) await this.localCheck();

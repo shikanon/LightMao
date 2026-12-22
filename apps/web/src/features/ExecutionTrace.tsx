@@ -20,6 +20,7 @@ import { Spinner } from '../components/UI';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
   traceTimeline,
+  toolLabels,
   stepTitle,
   stepState,
   stateLabels,
@@ -65,6 +66,7 @@ export function ExecutionTrace({
   open,
   onToggle,
   liveEvents,
+  liveResults,
   liveText = '',
   waitingForPreference = false,
 }: {
@@ -73,6 +75,7 @@ export function ExecutionTrace({
   open: boolean;
   onToggle: () => void;
   liveEvents?: RunEvent[];
+  liveResults?: RunActivity['results'];
   liveText?: string;
   waitingForPreference?: boolean;
 }) {
@@ -135,10 +138,12 @@ export function ExecutionTrace({
     ? events.filter((e) => e.type === 'tool.finished' && e.data.isError).length
     : activity?.toolErrorCount || 0;
   const failed = activity?.status === 'failed' || activity?.status === 'interrupted';
+  const results = liveResults ?? activity?.results;
   const start = activity?.startedAt || events.find((e) => e.type === 'run.started')?.at;
   return (
     <section className={`execution-trace ${open ? 'expanded' : ''}`} aria-label="执行记录">
       <button
+        id={`trace-toggle-${runId}`}
         className="execution-toggle"
         aria-expanded={open}
         aria-controls={`trace-${runId}`}
@@ -152,9 +157,9 @@ export function ExecutionTrace({
         <span className="execution-pills">
           {running && start && <small className="execution-pill">{elapsed(start)}</small>}
           {count > 0 && <small className="execution-pill">{count} 次操作</small>}
-          {(errors > 0 || failed) && (
+          {!results && (errors > 0 || failed) && (
             <small className="execution-pill execution-warning">
-              {errors ? `${errors} 项失败` : '未完成'}
+              {errors ? `${errors} 次操作报错` : '未完成'}
             </small>
           )}
           {activity?.status === 'cancelled' && <small className="execution-pill">已停止</small>}
@@ -163,6 +168,19 @@ export function ExecutionTrace({
       </button>
       {open && (
         <div id={`trace-${runId}`} className="execution-body">
+          {!!results?.issues.length && (
+            <>
+              <strong>执行中遇到的问题</strong>
+              <ul>
+                {results.issues.map(({ tool, reason, count }) => (
+                  <li key={tool + ':' + reason}>
+                    {Object.hasOwn(toolLabels, tool) ? toolLabels[tool] : '工具操作'}
+                    {reason && ' · ' + reason}（{count} 次）
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {loading ? (
             <div className="trace-loading">
               <Spinner /> 正在读取执行记录…

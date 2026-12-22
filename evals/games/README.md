@@ -40,3 +40,7 @@ node --import tsx evals/games/review.mjs --prepared "$case_dir/prepared" \
 `receipt.json` 保存模型请求、原生运行状态、文件变化和源码哈希；`candidate/` 是封存候选；`grade.json` 保存独立结果；视觉审阅记录实际发送图像的哈希。模型运行、引擎运行、官方测试和视觉审阅的成功状态分别解读。原题、模型串流和 `trace.private.json` 留在运行目录，不提交到仓库。
 
 六题实测：[Act 循环检查回归报告](reports/game-generation-watchdog-regression-2026-12-09.md) · [旧 12 轮基线](reports/game-generation-regression-2026-12-09.md)。
+
+## 桌面端任务回归
+
+2026-12-22 · [《逐光》网页小游戏复盘](reports/2026-12-22-lumen-run.md) · [18 条用例](reports/2026-12-22-lumen-run-cases.csv) · [40 条失败明细](reports/2026-12-22-lumen-run-failures.csv)。覆盖 Windows 视觉核验、动作回放、停滞检测和交付。

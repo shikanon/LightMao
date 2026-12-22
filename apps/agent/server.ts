@@ -1,4 +1,5 @@
 import { FileChangeJournal, type AppliedTextChange } from './file-change-journal.ts';
+import { patchOutputs, runResultReader } from './run-results.ts';
 import { patchPaths } from './project-patch.ts';
 import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
 import { browserIntent, continueBrowserIntent } from './browser-intent.ts';
@@ -517,6 +518,7 @@ export async function createLocalAgent(options: AgentOptions) {
     const executor = new IsolatedExecutor(options.dataDir);
     const browserWindows = new BrowserWindows();
     const fileChanges = new FileChangeJournal(store);
+    const readResults = runResultReader(store, fileChanges);
     await executor.ready();
     let electronBinary = options.electronPath;
     try {
@@ -8572,6 +8574,7 @@ export async function createLocalAgent(options: AgentOptions) {
               emit(run.id, userId, 'tool.finished', {
                 toolCallId: event.toolCallId,
                 name: event.toolName,
+                changes: patchOutputs(fileChanges, detail),
                 result: toolArchive.result(detail),
                 detail,
                 isError: event.isError,
@@ -11843,7 +11846,8 @@ export async function createLocalAgent(options: AgentOptions) {
           activity.toolCount = saved.length;
           activity.toolErrorCount = saved.filter((e) => e.data.isError).length;
         }
-        return [activity satisfies RunActivity];
+        const results = activity.toolCount ? readResults(actor(req).id, run) : undefined;
+        return [{ ...activity, results } satisfies RunActivity];
       });
     });
     app.get<{
