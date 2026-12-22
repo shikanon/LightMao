@@ -149,7 +149,9 @@ async function main() {
               .slice(0, args.line - 1)
               .reduce((n, line) => n + line.length + 1, 0);
       const offset = args.offset ?? lineOffset,
-        limit = args.limit ?? 2400;
+        // Continuations and the first page must use the same stride. Table
+        // checks still reserve room for the computed report.
+        limit = args.limit ?? (args.check === undefined ? defaultReadFilePageChars : 2400);
       if (
         !Number.isInteger(offset) ||
         offset < 0 ||

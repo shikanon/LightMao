@@ -41,6 +41,8 @@ const unitTests = new Set([
   'tests/model-protocol.test.ts',
   'tests/workflows.test.ts',
   'tests/structured-plan.test.ts',
+  'tests/plan-execution.test.ts',
+  'tests/main-source-history-selection.test.ts',
   'tests/workflow-tool-contracts.test.ts',
   'tests/progress-notes.test.ts',
   'tests/workflow-agent.test.ts',

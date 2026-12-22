@@ -167,6 +167,50 @@ test('project preview, stable file capabilities and write restrictions through t
     assert.equal((await single.undo()).statusCode,200);
     assert.equal(await readFile(join(project.root,'copy.txt'),'utf8'),'copy');
 
+    // A standalone plan can finish on a real receipt even when the model
+    // forgets its last update. Omitted limits must use a consistent stride.
+    const source = 'a'.repeat(7199) + 'UNBROKEN_LEDGER' + 'b'.repeat(1100) + 'END_OF_LEDGER';
+    await writeFile(join(project.root, 'ledger.ts'), source);
+    const planCall = (next: boolean) => ({
+      name: 'update_plan', args: {
+        objective: '核对账本并写回执',
+        ...(next && { contractHash: 'a'.repeat(64) }),
+        steps: [
+          { id: 'read-ledger', text: '读取账本', action: 'read', target: { path: 'ledger.ts' },
+            status: next ? 'completed' : 'in_progress', acceptance: '完整读取账本' },
+          { id: 'receipt', text: '创建回执', action: 'create', target: { path: 'receipt.txt' },
+            status: next ? 'in_progress' : 'pending', acceptance: '新文件已创建', dependsOn: ['read-ledger'] },
+        ],
+      },
+    });
+    const ledger = await act('按计划读取 ledger.ts 全文，并创建 receipt.txt。', [
+      [planCall(false)],
+      [0, 4000, 8000].map(offset => ({ name: 'read_file', args: { path: 'ledger.ts', ...(offset && { offset }) } })),
+      [planCall(true)],
+      [write('receipt.txt', 'ok')],
+    ]);
+    assert.equal(ledger.errors, 0);
+    assert.match(ledger.turns[2].messages, /source-page-context-v1/);
+    assert.match(ledger.turns[2].messages, /UNBROKEN_LEDGER/);
+    assert.match(ledger.turns[2].messages, /END_OF_LEDGER/);
+    const workflow = (await local.app.inject({ url: '/local/sessions/' + session.id + '/workflow', headers })).json();
+    assert.equal(workflow.plan.contractHash, undefined);
+    assert.equal(workflow.plan.originRunId, ledger.id);
+    assert.equal(workflow.planExecution.mode, 'act');
+    assert.deepEqual(workflow.planExecution.steps.map((s: { verified: boolean }) => s.verified), [true, true]);
+    assert.equal((await local.app.inject({ method: 'POST', url: '/local/sessions/' + session.id + '/plan/approve',
+      headers, payload: { revision: workflow.plan.revision, execute: true } })).statusCode, 409);
+
+    const partial = await act('按计划核对账本和回执。', [
+      [planCall(false)], [{ name: 'read_file', args: { path: 'ledger.ts' } }], [planCall(true)],
+    ]);
+    assert.equal(partial.errors, 1);
+    assert.match(partial.turns.at(-1)!.messages, /下一处未读 offset=4000/);
+    const incomplete = (await local.app.inject({ url: '/local/sessions/' + session.id + '/workflow', headers })).json();
+    assert.equal(incomplete.plan.originRunId, partial.id);
+    assert.equal(incomplete.planExecution.steps[0].verified, false);
+    assert.equal(incomplete.plan.steps[1].status, 'pending');
+
     assert.equal((await api.app.inject({ method: 'PATCH', url: '/api/plugins/writer', headers,
       payload: { installed: true, enabled: false } })).statusCode, 200);
     assert.equal((await original.undo()).statusCode,403);
