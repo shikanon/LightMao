@@ -329,6 +329,21 @@ export class ComputerSession {
       this.options.host.end(this.options.run);
     }
   }
+  // The UUID rotates on every read, even if the visible content did not.
+  // Compare transient observations without persisting the tree or pixels.
+  workingMemoryVersion(callId: string) {
+    const { live, view } = this;
+    if (
+      !live ||
+      live.id !== callId ||
+      !view ||
+      !this.connected ||
+      this.stopped.signal.aborted ||
+      this.options.signal.aborted
+    )
+      return;
+    return digest(JSON.stringify([view.snapshot.identity, live.text, view.pixels?.sha]));
+  }
   // The archive contains the receipt only. Supply the latest private observation
   // to this run's model in memory, never to replay, search or conversation storage.
   project(messages: AgentMessage[]): AgentMessage[] {

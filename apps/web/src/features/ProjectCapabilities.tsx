@@ -124,7 +124,11 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
 
   return (
     <div className="project-capabilities">
-      <p className="project-capability-note">仅影响本项目，下次运行生效</p>
+      <p className="project-capability-note">
+        {kind === 'mcp'
+          ? '仅影响本项目。停用后会拦截尚未发出的工具调用，已发出的请求无法撤回。'
+          : '仅影响本项目，普通会话和工作台都遵循此设置。'}
+      </p>
       <ToolTabs
         label="项目能力类型"
         items={categories}

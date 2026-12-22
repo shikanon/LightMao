@@ -1,3 +1,4 @@
+import { gamePresetModel } from '../skills/game-role-presets.ts';
 import type {
   AgentModelRole,
   AgentModelRouting,
@@ -98,10 +99,13 @@ export function subagentModelRole(role: {
   id: string;
   kind?: string;
   capabilities?: readonly string[];
-}): AgentModelRole {
-  if (['assets', 'artist'].includes(role.id)) return 'art';
-  if (['gameplay', 'framework', 'programmer', 'architect'].includes(role.id)) return 'coding';
-  if (role.kind === 'reviewer' || ['auditor', 'reviewer', 'player'].includes(role.id))
+}, options: { gameTeamActive?: boolean } = {}): AgentModelRole {
+  // Compatibility for existing game task snapshots. Live runs pass the resolved scope.
+  const preset = options.gameTeamActive !== false && gamePresetModel(role.id);
+  if (preset) return preset;
+  if (role.id === 'artist') return 'art';
+  if (['programmer', 'architect'].includes(role.id)) return 'coding';
+  if (role.kind === 'reviewer' || ['auditor', 'reviewer'].includes(role.id))
     return 'review';
   if (
     role.kind === 'implementer' &&

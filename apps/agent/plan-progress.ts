@@ -6,7 +6,6 @@ import { planStepIntent } from './structured-plan.ts';
 export function planToolSteps(
   steps: PlanStep[],
   previous: AgentPlan | undefined,
-  gameTeamActive: boolean,
 ): PlanStep[] {
   return steps.map((input) => {
     // Some models emit the optional empty list even on non-file steps.
@@ -32,7 +31,7 @@ export function planToolSteps(
     if (plain && step.status === 'completed') return { ...step, status: 'reported' };
     // Retain omitted prerequisites even when the model repeats the evidence
     // address. Never turn a pinned file check into a path-only check.
-    if (!gameTeamActive && step.action && step.target?.path) {
+    if (step.action && ['read', 'edit', 'create'].includes(step.action) && step.target?.path) {
       const prior = old?.action === step.action && old.target?.path === step.target.path
         ? old : undefined;
       const expected = step.expectedEvidence ?? prior?.expectedEvidence ?? [

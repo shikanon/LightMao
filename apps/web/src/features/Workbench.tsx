@@ -86,8 +86,7 @@ import { toolLabels as labels } from './trace-timeline';
 import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './SessionActions';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
-import { generalRequestWorkMode } from '../../../../packages/shared/general-request-mode';
-import { gameRequestWorkMode, automaticGameGoalOptions } from '../../../../packages/shared/game-request-mode';
+import { agentRequestMode } from '../../../../packages/shared/agent-request-mode';
 import { isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
 import { composerSkills } from './slash-composer';
 // Keep the shortcut together when a narrow composer wraps the placeholder.
@@ -479,10 +478,12 @@ export function Workbench({
   });
   escapeSlash.current = slash.close;
   const draftMode = slash.resolve();
-  const chooseWorkMode = gameTeamActive ? gameRequestWorkMode :
-    w.local.runtime.automaticGeneralGoals && !availableSkillIds.length ? generalRequestWorkMode :
-      (options: {prompt: string; workMode?: WorkMode; access: string}) => options.workMode ?? 'act';
-  const predictedMode = chooseWorkMode({
+  const chooseWorkMode = (options: {prompt: string; workMode?: WorkMode; access: 'read' | 'write'}) =>
+    agentRequestMode({
+      ...options, team: activeTeam,
+      generalAutomatic: !!w.local.runtime.automaticGeneralGoals && !availableSkillIds.length,
+    });
+  const {mode: predictedMode} = chooseWorkMode({
     prompt: draftMode.text,
     workMode: draftMode.explicitMode,
     access: project?.access === 'write' ? 'write' : 'read',
@@ -678,7 +679,7 @@ export function Workbench({
       w.notify('一条消息最多引用8份资料，请减少已选资料后发送。');
       return;
     }
-    const selectedMode = chooseWorkMode({
+    const {mode: selectedMode, automaticGoal} = chooseWorkMode({
       prompt: text,
       workMode: explicitMode,
       access: project?.access === 'write' ? 'write' : 'read',
@@ -712,8 +713,8 @@ export function Workbench({
                 ...(gameTeamActive && w.local.runtime.referenceMedia ? { visualMinScore } : {}),
               },
             }
-          : gameTeamActive && selectedMode === 'goal' && !w.local.runtime.automaticGameGoals
-            ? { goalOptions: automaticGameGoalOptions }
+          : gameTeamActive && automaticGoal && !w.local.runtime.automaticGameGoals
+            ? { goalOptions: automaticGoal }
             : {}),
       });
       signalDesktopPet('send');

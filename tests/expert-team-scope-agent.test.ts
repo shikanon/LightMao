@@ -9,14 +9,45 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { mcpToolPrefix } from '../apps/agent/mcp.ts';
 import { useProjectFiles } from './helpers/project-file-fixture.ts';
+import { catalog } from '../packages/shared/catalog.ts';
 import {
-  gameExpertTeam, isGameExpertTeam, type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
+  expertTeamIds, gameExpertTeam, isGameExpertTeam, pluginsInExpertScope, skillAvailable,
+  type CapabilityScope, type ExpertTeamChoice, type ProjectCapabilityKind,
 } from '../packages/shared/expert-teams.ts';
 import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail, WorkMode } from '../packages/shared/types.ts';
 
 test('only known game teams select game defaults', () => {
   for (const id of [undefined, null, 'none', 'project', 'future-specialist']) assert.equal(isGameExpertTeam(id), false);
   for (const id of ['game-development', 'game-canvas-2d', 'game-threejs-3d', 'game-godot']) assert.ok(isGameExpertTeam(id));
+});
+
+test('every team extends the same base, preserving plugin grants and skill boundaries', () => {
+  const general = pluginsInExpertScope(catalog, null);
+  const base = new Set(general.flatMap(p => p.tools));
+  for (const tool of ['plan_subagents', 'read_subagent_memory', 'verify_project', 'consult_specialists',
+    'browser_open', 'computer_session', 'search_web_guidance', 'read_file'])
+    assert(base.has(tool), tool);
+  for (const tool of ['run_browser_playtest', 'run_godot', 'evaluate_game_visuals', 'read_game_version'])
+    assert(!base.has(tool), tool);
+  for (const team of expertTeamIds) {
+    const composed = pluginsInExpertScope(catalog, team);
+    for (const plugin of general) {
+      const extended = composed.find(p => p.id === plugin.id)!;
+      assert(extended);
+      assert.equal(extended.installed, plugin.installed);
+      assert.equal(extended.enabled, plugin.enabled);
+      for (const tool of plugin.tools) assert(extended.tools.includes(tool), team + ' / ' + tool);
+    }
+    const skill = { id: 'base-skill', enabled: true, scope: { kind: 'global' } as const };
+    assert(skillAvailable(skill, 'p', team));
+    assert(!skillAvailable({ ...skill, enabled: false }, 'p', team));
+    assert(!skillAvailable(skill, 'p', team, { skills: [skill.id] }));
+    assert(!skillAvailable({ ...skill, scope: { kind: 'project', projectId: 'q' } }, 'p', team));
+    for (const expertTeamId of expertTeamIds) {
+      const scoped = { ...skill, scope: { kind: 'expert-team' as const, expertTeamId } };
+      assert.equal(skillAvailable(scoped, 'p', team), expertTeamId === team);
+    }
+  }
 });
 
 async function readBody(req: IncomingMessage) {
@@ -201,24 +232,30 @@ test('Main discovers global, project and team capabilities only in the configure
 
     // Names are generated after approval; discover the exact declaration in a real run.
     const selected = await turn(session.id, gameExpertTeam.id);
-    assert(capture(selected.index).includes(skills[2].id));
+    for (const skill of skills) assert(selected.run.discoveredSkillIds?.includes(skill.id));
+    for (const connection of connections) assert(hasTool(selected.index, connection));
     assert(capture(selected.index).includes(bundled.id));
     assert(selected.run.discoveredSkillIds?.includes(visual.id));
     const selectedTool = requests[selected.index].tools?.find((tool) =>
       tool.function.name.startsWith(mcpToolPrefix(connections[2].id)))?.function.name;
-    assert(selectedTool);
+    const globalTool = requests[selected.index].tools?.find((tool) =>
+      tool.function.name.startsWith(mcpToolPrefix(connections[0].id)))?.function.name;
+    assert(selectedTool && globalTool);
     calls.push(
       { name: 'read_skill_resource', args: { skillId: skills[2].id } },
       { name: 'read_skill_resource', args: { skillId: visual.id } },
       { name: selectedTool, args: {} },
+      { name: 'read_skill_resource', args: { skillId: skills[0].id } },
+      { name: globalTool, args: {} },
     );
     const used = await turn(session.id);
     assert.equal(used.run.expertTeamId, gameExpertTeam.id, 'the composer choice persists on the session');
-    assert.deepEqual(mcpCalls, ['/mcp/expert-team']);
+    assert.deepEqual(mcpCalls, ['/mcp/expert-team', '/mcp/global']);
     const skillResult = local.store.list<ToolDetail>('tool-detail', owner)
       .find((detail) => detail.runId === used.run.id && detail.name === 'read_skill_resource');
     assert(skillResult);
     assert(JSON.stringify(requests.slice(used.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
+    assert(JSON.stringify(requests.slice(used.index)).includes('SKILL_PRIVATE_BODY_global'));
     assert(JSON.stringify(requests.slice(used.index)).includes('用真实操作定位问题'));
     calls.push(
       { name: 'read_session_history', args: { runId: used.run.id, limit: 4000 } },
@@ -226,6 +263,9 @@ test('Main discovers global, project and team capabilities only in the configure
     );
     const off = await turn(session.id, 'none');
     assert.equal(off.run.expertTeamId, null);
+    assert(off.run.discoveredSkillIds?.includes(skills[0].id));
+    assert(hasTool(off.index, connections[0]));
+    assert(!hasTool(off.index, connections[2]));
     assert(!off.run.discoveredSkillIds?.includes(visual.id));
     assert(!JSON.stringify(requests.slice(off.index)).includes('用真实操作定位问题'));
     assert(!JSON.stringify(requests.slice(off.index)).includes('SKILL_PRIVATE_BODY_expert-team'));
@@ -234,17 +274,16 @@ test('Main discovers global, project and team capabilities only in the configure
     await post(`/local/projects/${other.id}`, { expertTeamId: gameExpertTeam.id }, 'PATCH');
     const inherited = await turn(following.id, 'project');
     assert.equal(inherited.run.expertTeamId, gameExpertTeam.id);
-    // Workbench isolation: only the workbench roster and this project's own
-    // capabilities are admitted; user-global capabilities are hidden.
-    assert(!capture(inherited.index).includes(skills[0].id));
+    // The inherited team adds its own capabilities without exposing project A.
+    assert(capture(inherited.index).includes(skills[0].id));
     assert(capture(inherited.index).includes(skills[2].id));
     assert(!capture(inherited.index).includes(skills[1].id));
-    assert(!hasTool(inherited.index, connections[0]));
+    assert(hasTool(inherited.index, connections[0]));
     assert(hasTool(inherited.index, connections[2]));
     assert(!hasTool(inherited.index, connections[1]));
     const override = await turn(following.id, 'none');
     assert.equal(override.run.expertTeamId, null);
-    // Opting out of the workbench restores the global + project behavior.
+    // Opting out removes the team capabilities only.
     assert(capture(override.index).includes(skills[0].id));
     assert(!capture(override.index).includes(skills[2].id));
     assert(hasTool(override.index, connections[0]));
@@ -292,13 +331,12 @@ test('Main discovers global, project and team capabilities only in the configure
     assert.equal(pausedPick.statusCode, 400, pausedPick.body);
 
     const unaffected = await turn(following.id, 'project');
-    // Project A's pauses must not leak into project B; global capabilities
-    // stay hidden there by workbench isolation while the roster remains.
-    assert(!unaffected.run.discoveredSkillIds?.includes(skills[0].id));
+    // Project A's pauses do not affect global or team capabilities in project B.
+    assert(unaffected.run.discoveredSkillIds?.includes(skills[0].id));
     assert(unaffected.run.discoveredSkillIds?.includes(skills[2].id));
     assert(unaffected.run.discoveredSkillIds?.includes(visual.id));
     assert(hasNamedTool(unaffected.index, 'search_web_guidance'));
-    assert(!hasTool(unaffected.index, connections[0]));
+    assert(hasTool(unaffected.index, connections[0]));
     assert(hasTool(unaffected.index, connections[2]));
 
     await post(`/api/skills/${skills[0].id}`, { enabled: false }, 'PATCH');
@@ -351,6 +389,9 @@ test('Main discovers global, project and team capabilities only in the configure
       assert.deepEqual(routeSkills.filter((skill) => result.run.discoveredSkillIds?.includes(skill.id))
         .map((skill) => skill.slug ?? skill.id), [slug]);
       assert.equal(result.run.discoveredSkillIds?.includes(private3d.id), slug === 'threejs-game-loop');
+      assert(!result.run.discoveredSkillIds?.includes(skills[0].id), 'disabled global skill stays off');
+      assert(hasTool(result.index, connections[0]), 'global MCP remains available');
+      assert(!hasTool(result.index, connections[2]), 'legacy-team connection is not shared');
       assert(result.run.discoveredSkillIds?.includes(visual.id));
     }
     const generalPlan = await turn(nativeSession.id, 'none', '先给一份接口迁移计划。', 'plan');

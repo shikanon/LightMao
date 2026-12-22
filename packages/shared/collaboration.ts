@@ -1,3 +1,5 @@
+import { isGameExpertTeam, type ExpertTeamId } from './expert-teams.ts';
+
 export const collaborationCapabilities = [
   'project',
   'image',
@@ -7,6 +9,11 @@ export const collaborationCapabilities = [
   'game',
 ] as const;
 export type CollaborationCapability = (typeof collaborationCapabilities)[number];
+/** Capability requests never grant access. The worker intersects each request
+ * with the current project policy, role and enabled plugin tools. */
+export function collaborationCapabilitiesForTeam(team: ExpertTeamId | null): readonly CollaborationCapability[] {
+  return isGameExpertTeam(team) ? collaborationCapabilities : ['project', 'perception'];
+}
 export interface SubagentExternalWait {
   toolName: 'get_media_job' | 'wait_media_job' | 'get_perception_result';
   jobId: string;
@@ -49,6 +56,8 @@ export interface CollaborationRole {
 export interface CollaborationPlan {
   id: string;
   projectId: string;
+  /** Only the host may bind a plan to the scope of its originating run. */
+  expertTeamId?: ExpertTeamId | null;
   objective: string;
   milestones: string[];
   roles: CollaborationRole[];
@@ -86,6 +95,8 @@ export interface SubagentDeletedFile {
   beforeBytes?: number | null;
 }
 export interface SubAgentTask {
+  /** Explicit null is a general run. Missing only on pre-scope records. */
+  expertTeamId?: ExpertTeamId | null;
   /** Git object ID and the overlaid file snapshot (baseSha256) are distinct. */
   workspace?: { kind: 'git-worktree'; baseCommit: string } | { kind: 'cow-directory' };
   id: string;

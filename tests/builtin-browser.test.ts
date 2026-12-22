@@ -60,7 +60,17 @@ test('explicit system browser, informational request, prohibition and local exec
   assert(names(external.select()).includes('computer_session'));
   assert(!names(external.select()).includes('browser_open'));
 });
-test('general browser is isolated from professional playtests on enter, exit and restored team scope', () => {
+test('a professional playtest requires a visible demo only when requested', () => {
+  const route = { professionalPlaytest: true };
+  const testOnly = browserIntent('制作可玩的游戏，再实际试玩。', route);
+  assert(testOnly.scoped);
+  assert(!testOnly.requested && !testOnly.required);
+  for (const text of ['制作游戏，在内置浏览器里试玩。', '制作游戏，实际试玩给我看。']) {
+    const demo = browserIntent(text, route);
+    assert(demo.required && demo.interact);
+  }
+});
+test('general browser remains available as professional playtests enter, exit and restore', () => {
   for (const team of [
     null,
     'game-canvas-2d',
@@ -70,7 +80,7 @@ test('general browser is isolated from professional playtests on enter, exit and
     'game-canvas-2d',
   ] as const) {
     const available = pluginsInExpertScope(catalog, team).flatMap((p) => p.tools);
-    assert.equal(available.includes('browser_open'), !team);
+    assert(browserNames.every((name) => available.includes(name)));
     assert.equal(available.includes('run_browser_playtest'), !!team && team !== 'game-godot');
     assert.equal(
       available.includes('run_godot_playtest'),

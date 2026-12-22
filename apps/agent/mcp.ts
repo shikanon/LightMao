@@ -12,7 +12,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import {
-  capabilityPaused, mcpScope, runCapabilityInScope, type ExpertTeamId, type ProjectCapabilityPauses,
+  capabilityPaused, expertTeamIds, mcpScope, runCapabilityInScope, type ExpertTeamId, type ProjectCapabilityPauses,
 } from '../../packages/shared/expert-teams.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import {
@@ -595,15 +595,19 @@ export class McpManager {
     const selected = config.tools.filter((t) => input.tools.includes(t.name));
     const scope = mcpScope(config);
     const projects = new Set([project.id, ...others.map(probeProjectId)]);
+    // Only one team can be selected at a time. Charge the global and project
+    // tools in every eligible combination, even if temporarily paused.
+    const teams = scope.kind === 'expert-team' ? [scope.expertTeamId] : [null, ...expertTeamIds];
     for (const projectId of projects) {
       if (scope.kind === 'project' && scope.projectId !== projectId) continue;
-      const all = [...selected, ...others.flatMap((p) => {
-        const other = mcpScope(p);
-        return other.kind !== 'project' || other.projectId === projectId
-          ? p.tools.filter((tool) => p.approvedTools.includes(tool.name)) : [];
-      })];
-      if (all.length > 24 || JSON.stringify(all).length > 48000)
-        fail(400, '会话可启用的 MCP 工具最多 24 个，定义总量最多 48,000 字符；请减少授权工具');
+      for (const team of teams) {
+        const all = [...selected, ...others.flatMap((p) =>
+          runCapabilityInScope(mcpScope(p), projectId, team)
+            ? p.tools.filter((tool) => p.approvedTools.includes(tool.name)) : [],
+        )];
+        if (all.length > 24 || JSON.stringify(all).length > 48000)
+          fail(400, '会话可启用的 MCP 工具最多 24 个，定义总量最多 48,000 字符；请减少授权工具');
+      }
     }
     const updated = {
       ...config,
@@ -624,12 +628,14 @@ export class McpManager {
     team: ExpertTeamId | null = null,
     pauses?: ProjectCapabilityPauses,
   ): AgentTool[] {
+    const currentPauses = this.options.projects.capabilityPauses(owner, project.id);
     const configs = this.options.store
       .list<Config>('mcp-plugin', owner)
       .filter(
         (p) =>
           runCapabilityInScope(mcpScope(p), project.id, team) &&
           !capabilityPaused(pauses, 'mcp', p.id) &&
+          !capabilityPaused(currentPauses, 'mcp', p.id) &&
           p.enabled &&
           p.approvedHash === p.catalogHash &&
           approvedInProject(p, project) &&
@@ -655,7 +661,8 @@ export class McpManager {
                 if (
                   !current.enabled ||
                   current.revision !== config.revision ||
-                  current.approvedHash !== config.catalogHash
+                  current.approvedHash !== config.catalogHash ||
+                  capabilityPaused(this.options.projects.capabilityPauses(owner, project.id), 'mcp', config.id)
                 )
                   fail(403, '插件已停用或权限已改变');
                 const fresh = await this.options.projects.requireAccess(
@@ -696,6 +703,10 @@ export class McpManager {
                   fail(409, 'MCP 工具清单已更改，已阻止调用');
                 }
                 connection.signal.throwIfAborted();
+                // Project pauses do not change the project revision. A pause
+                // may also arrive while connecting or checking the catalog.
+                if (capabilityPaused(this.options.projects.capabilityPauses(owner, project.id), 'mcp', config.id))
+                  fail(403, '当前项目已暂停此 MCP 连接');
                 dispatched = true;
                 const output = await connection.client.callTool(
                   { name: tool.name, arguments: args as Record<string, unknown> },
