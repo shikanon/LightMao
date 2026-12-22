@@ -264,6 +264,16 @@ async function checkWindowColors(palette, workspace) {
   assert.notEqual(rgb(color), workspace);
   const header = window.locator('.conversation-header');
   if (await header.isVisible()) {
+    const brand = window.locator('.sidebar-brand');
+    if (await brand.isVisible() && await window.evaluate(() => innerWidth > 720)) {
+      const { y, height } = await header.boundingBox();
+      for (const part of ['.sidebar-brand .logo', '.sidebar-brand .icon-button', '.breadcrumb', '.conversation-header .icon-button']) {
+        for (const item of await window.locator(part).all()) {
+          const box = await item.boundingBox();
+          if (box) assert(Math.abs(box.y + box.height / 2 - (y + height / 2)) <= 1, part + ' is off center');
+        }
+      }
+    }
     const panel = window.locator('.main-area');
     assert.equal(await paint(panel, 'borderRadius'), '16px');
     assert.equal(await paint(panel, 'overflow'), 'clip');

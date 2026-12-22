@@ -24,6 +24,10 @@ body,
 .error-banner {
   font-size: var(--type-ui);
 }
+.error-banner {
+  color: #963747;
+  overflow-wrap: anywhere;
+}
 .button.small-button,
 .empty p,
 .setting-note p,
@@ -1136,8 +1140,19 @@ kbd {
   background: #74a995;
 }
 .app-body {
+  --workbench-header-height: 54px;
   height: calc(var(--app-height) - 34px);
   display: flex;
+}
+@media (min-width: 721px) {
+  /* The sidebar and chat share a top edge only in the side-by-side layout. */
+  .app-body:has(> .main-area > .workbench) .sidebar:has(> .sidebar-brand) {
+    padding-top: 0;
+    & > .sidebar-brand {
+      height: var(--workbench-header-height);
+      margin-bottom: 5px;
+    }
+  }
 }
 .project-page-actions {
   display: flex;
@@ -1367,10 +1382,14 @@ kbd {
   display: flex;
   flex-direction: column;
   background: var(--page-surface);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI',
+    'PingFang SC', 'Noto Sans SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    sans-serif;
 }
 .conversation-header {
-  height: 54px;
-  min-height: 54px;
+  height: var(--workbench-header-height);
+  min-height: var(--workbench-header-height);
   border-bottom: 1px solid var(--line);
   display: flex;
   justify-content: space-between;
@@ -1380,6 +1399,7 @@ kbd {
 }
 .conversation-header > div:last-child {
   display: flex;
+  align-items: center;
   gap: 4px;
 }
 .breadcrumb {
@@ -1585,11 +1605,11 @@ kbd {
   white-space: pre-wrap;
   line-height: 1.7;
 }
-.assistant-body pre code {
-  font-family: 'SFMono-Regular', Consolas, monospace;
+.assistant-body code {
+  font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, 'Noto Sans Mono CJK SC', monospace;
 }
 .assistant-body strong {
-  font-weight: 550;
+  font-weight: 650;
   color: var(--text);
 }
 .tool-activity {
@@ -1825,6 +1845,8 @@ kbd {
 .composer-caption {
   font-size: var(--type-caption);
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   justify-content: space-between;
   padding: 8px 3px 0;
   color: var(--muted);
@@ -1875,8 +1897,8 @@ kbd {
   flex-direction: column;
 }
 .preview-tabs {
-  height: 54px;
-  min-height: 54px;
+  height: var(--workbench-header-height);
+  min-height: var(--workbench-header-height);
   border-bottom: 1px solid var(--line);
   background: var(--page-surface);
   display: flex;
@@ -4791,11 +4813,92 @@ audio::-webkit-media-controls-time-remaining-display {
 }
 .conversation {
   position: relative;
+  /* Both regions use the available chat pane, including when the preview is open.
+     Keep the scroll track at the pane edge and leave the header full width. */
+  --conversation-width: 1096px;
+  --conversation-gutter: max(clamp(14px, 3%, 28px), (100% - var(--conversation-width)) / 2);
+}
+.conversation > .messages,
+.conversation > .composer-region {
+  padding-inline: var(--conversation-gutter);
+}
+.conversation > .messages {
+  scrollbar-gutter: stable both-edges;
+  padding-block: 24px 16px;
+}
+.conversation .agent-heading {
+  margin-bottom: 6px;
+}
+.conversation :is(.assistant-body, .user-bubble) {
+  line-height: 1.65;
+}
+.conversation .assistant-body > :is(p, ul, ol) {
+  margin-block: 0 12px;
+}
+.conversation .assistant-body > :is(ul, ol) > li > p:only-child {
+  margin-block: 0;
+}
+.conversation .assistant-body > p:last-child {
+  margin-bottom: 6px;
+}
+.conversation .message.assistant + .message {
+  margin-top: 22px;
+}
+.conversation .execution-trace {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+}
+.conversation .execution-body {
+  border-inline-start: 1px solid var(--line);
+  margin-inline-start: 6px;
+  padding-inline-start: 12px;
+}
+.conversation .trace-group-toggle {
+  padding-block: 4px;
+}
+.conversation .execution-toggle {
+  gap: 7px;
+}
+.conversation .execution-pills {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.conversation .execution-pill {
+  white-space: nowrap;
+}
+.conversation .execution-pill:first-child::before {
+  content: '·';
+  margin-right: 7px;
+  color: var(--muted);
+}
+.conversation .assistant-body .inline-media-link {
+  color: var(--accent);
+  font-weight: 550;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+.conversation .assistant-body .inline-media-link:is(:hover, :focus-visible) {
+  text-decoration-color: currentColor;
+}
+.conversation .plan-card {
+  container-type: inline-size;
+}
+@container (max-width: 450px) {
+  .plan-card summary {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+  .plan-card summary > span {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    margin: 0;
+    font-size: var(--type-caption);
+  }
 }
 .jump-latest {
   position: relative;
   align-self: center;
-  margin: -16px auto -14px;
+  margin: 2px auto 4px;
   flex-shrink: 0;
   z-index: 9;
   background: var(--page-surface);

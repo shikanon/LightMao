@@ -27,6 +27,7 @@ import {
   refreshAccess,
   setAuthUser,
   currentAuthUser,
+  displayError,
   ApiError,
 } from './api';
 import { Workspace, type CatFoodBalance, type Page } from './context';
@@ -762,7 +763,7 @@ function WorkspaceApp() {
       </div>
       {error && (
         <div className="error-banner" role="alert">
-          <span>{error}</span>
+          <span>{displayError(error)}</span>
           <button className="icon-button" aria-label="关闭错误提示" onClick={() => setError('')}>
             <X size={17} />
           </button>

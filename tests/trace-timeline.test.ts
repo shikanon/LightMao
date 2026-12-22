@@ -32,6 +32,23 @@ function fixture() {
   return { events, emit, start, finish, groups };
 }
 
+test('group neighbouring searches and history reads without losing order or crossing other work', () => {
+  const { start, finish, groups } = fixture();
+  for (let i = 0; i < 12; i++) {
+    start(String(i), i === 5 ? 'read_session_history' : 'search_archive');
+    finish(String(i), { isError: i === 5 });
+  }
+  start('file', 'read_file');
+  start('again', 'search_archive');
+  const items = groups();
+  assert.deepEqual(items.map(groupTitle), [
+    '搜索历史记录 11 次、回读会话原文',
+    '读取项目文件',
+    '搜索历史记录',
+  ]);
+  assert.equal(stepState(items[0].steps[5], false), 'failed');
+});
+
 test('computer steps share a compact summary across model usage, without copying private fields', () => {
   const { start, finish, emit, groups } = fixture();
   start('a', 'computer_session', { action: 'status' });

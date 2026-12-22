@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Users, ShieldCheck, X, Image as ImageIcon, FileText } from 'lucide-react';
 import type { CollaborationView, SubAgentTask } from '../../../../packages/shared/collaboration';
-import { api, post, authenticatedFetch } from '../api';
+import { api, post, authenticatedFetch, displayError } from '../api';
 
 const labels: Record<SubAgentTask['status'], string> = {
   queued: '等待开始',
@@ -124,13 +124,13 @@ export function SubagentsPanel({
         <span aria-live="polite">
           {tasks.length
             ? `${tasks.filter((t) => ['queued', 'running'].includes(t.status)).length} 进行中${waiting ? ` · ${waiting} 待核验` : ''}`
-            : '暂无任务'}
+            : '当前没有协作任务'}
         </span>
       </summary>
       <div className="subagents-content">
         {error && (
           <p role="alert" className="workflow-error">
-            {error}
+            {displayError(error)}
           </p>
         )}
         {view?.plan && (
