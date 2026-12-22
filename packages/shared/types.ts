@@ -654,6 +654,7 @@ export interface GenerationJob {
   };
 }
 export interface GamePreview {
+  historicalEntry?: boolean;
   id: string;
   projectId: string;
   entry: string;

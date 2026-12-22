@@ -3,7 +3,8 @@ import type { GamePreview } from '../../../../packages/shared/types';
 import type { PreviewAssetCheck } from '../../../../packages/shared/game-asset-slots';
 import { post } from '../api';
 
-type PreviewRequest = { entry: string; expectedAsset?: PreviewAssetCheck; sessionId?: string };
+type PreviewRequest = { entry: string; expectedAsset?: PreviewAssetCheck; sessionId?: string;
+  resultSessionId?: string; resultRunId?: string };
 const closePreview = (preview: GamePreview) => post(`/local/previews/${preview.id}/close`);
 
 export function useBrowserPreview(canReplace: boolean) {

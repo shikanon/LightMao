@@ -8,7 +8,7 @@ import {
   type AudioSignalSelection,
 } from './audiovisual-audio-signal.ts';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile, rm, lstat, realpath } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rm, lstat, realpath, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { RECORD_CONTEXT_JSON, type Store } from '../../packages/shared/store.ts';
@@ -17,6 +17,7 @@ import {
   type AgentGoal,
   type BrowserPlaytestReplay,
   type GamePreview,
+  type Project,
   type PlaytestActionCycle,
   type PlaytestActionRule,
   type PlaytestCondition,
@@ -465,6 +466,7 @@ export interface PreviewScope {
   purpose: 'agent' | 'playtest';
 }
 type ManualPreview = {
+  resultEntry?: (project: Project) => string | undefined;
   expectedAsset?: PreviewAssetCheck;
   expectedSourceSha256?: string;
   replacePreviewId?: string;
@@ -1742,6 +1744,27 @@ export class PlaytestService {
         });
       }
       if (!snapshot.files.some((f) => f.path === entry)) fail(404, '预览入口文件不存在');
+      // Only replace the entry in a new, private manual preview. Never change
+      // the project, a reusable build or an automated playtest's evidence.
+      const saved = !scope && !claim && !reusable ? manual?.resultEntry?.(project) : undefined;
+      let historicalEntry = false;
+      if (saved !== undefined) {
+        const file = snapshot.files.find(f => f.path === entry)!;
+        const sha256 = createHash('sha256').update(saved).digest('hex');
+        if (sha256 !== file.sha256) {
+          const bytes = Buffer.byteLength(saved);
+          const totalBytes = snapshot.totalBytes - file.bytes + bytes;
+          if (bytes > engineSnapshotLimits.file || totalBytes > engineSnapshotLimits.bytes)
+            fail(413, '历史网页超出预览大小限制');
+          const temp = join(folder, 'saved-entry');
+          await writeFile(temp, saved, { flag: 'wx', mode: 0o600 });
+          await rename(temp, join(folder, 'project', entry));
+          const files = snapshot.files.map(f => f === file ? { ...f, bytes, sha256 } : f);
+          snapshot = { ...snapshot, files, totalBytes,
+            sha256: createHash('sha256').update(JSON.stringify(files)).digest('hex') };
+          historicalEntry = true;
+        }
+      }
       requireBuild(snapshot);
       await this.projects.requireAccess(projectId, owner, false, project.root);
       await authorize();
@@ -1765,6 +1788,7 @@ export class PlaytestService {
           sourceSha256: snapshot.sha256,
           folder,
           snapshot,
+          ...(historicalEntry ? { historicalEntry: true } : {}),
           ...(manual?.expectedAsset ? { expectedAsset: manual.expectedAsset } : {}),
           ...(scope
             ? {

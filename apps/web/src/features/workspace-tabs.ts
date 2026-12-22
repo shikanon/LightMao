@@ -11,6 +11,8 @@ export interface ArtifactViewState {
 }
 export interface ArtifactTab {
   path: string;
+  // Missing on legacy tabs (resolve from session). Null opens the project file.
+  resultRunId?: string | null;
   media?: CanvasInput;
   revision: number;
   view: ArtifactViewState;
@@ -78,6 +80,8 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
       seen.add(item.path);
       tabs.push({
         path: item.path,
+        ...(item.resultRunId === null || (typeof item.resultRunId === 'string' && /^[\da-f-]{36}$/i.test(item.resultRunId))
+          ? { resultRunId: item.resultRunId } : {}),
         ...(media ? { media } : {}),
         revision: Number.isInteger(item.revision)
           ? Math.max(0, Math.min(1_000_000, item.revision))
@@ -118,15 +122,17 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
     return emptyArtifactTabs();
   }
 }
-export function openArtifact(state: ArtifactTabState, path: string, refresh = false): ArtifactTabState {
+export function openArtifact(state: ArtifactTabState, path: string, refresh = false,
+  resultRunId?: string | null): ArtifactTabState {
   if (!validProjectPath(path)) return state;
   if (state.tabs.some((tab) => tab.path === path)) {
-    const tabs = refresh ? state.tabs.map((tab) =>
-      tab.path === path ? { ...tab, revision: tab.revision + 1, view: {} } : tab) : state.tabs;
+    const tabs = state.tabs.map((tab) =>
+      tab.path === path && (refresh || tab.resultRunId !== resultRunId)
+        ? { ...tab, resultRunId, revision: tab.revision + 1, view: {} } : tab);
     return { ...state, tabs, active: path };
   }
   if (state.tabs.length >= MAX_ARTIFACT_TABS) return state;
-  const tabs = [...state.tabs, { path, revision: 0, view: {} }];
+  const tabs = [...state.tabs, { path, ...(resultRunId !== undefined ? {resultRunId} : {}), revision: 0, view: {} }];
   return { ...state, tabs, active: path };
 }
 export const mediaTabKey = (media: CanvasInput) => `@media:${itemKey(media.source)}`;

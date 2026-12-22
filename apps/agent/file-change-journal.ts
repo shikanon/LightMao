@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { TextChange, FileChangeView } from '../../packages/shared/file-changes.ts';
 import type { Store } from '../../packages/shared/store.ts';
-import type { ToolDetail } from '../../packages/shared/types.ts';
+import type { Project, ToolDetail } from '../../packages/shared/types.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import { observedDirectoryPath } from './missing-directory-observation.ts';
 import { replaceExactFileEdits } from './file-edit-batch.ts';
@@ -264,6 +264,32 @@ export class FileChangeJournal {
       entry.payloadSha256 === detail.sha256
     )
       return entry;
+  }
+  // Older tabs only have a path. Resolve those to the last write in their
+  // conversation. A link in a reply can additionally identify the exact run.
+  previewEntry(
+    owner: string,
+    project: Pick<Project, 'id' | 'root' | 'revision'>,
+    path: string,
+    sessionId: string,
+    runId?: string,
+  ) {
+    const rows = this.store.db.prepare(`
+      SELECT j.id, json_extract(d.data,'$.sessionId') AS sessionId,
+        json_extract(d.data,'$.runId') AS runId, json_extract(d.data,'$.toolCallId') AS callId
+      FROM records j JOIN records d ON d.kind='tool-detail' AND d.owner=j.owner AND d.id=j.id
+      WHERE j.kind=? AND j.owner=? AND json_extract(j.data,'$.projectId')=?
+        AND json_extract(j.data,'$.root')=? AND json_extract(j.data,'$.revision')=?
+        AND json_extract(j.data,'$.status')='applied'
+        AND json_extract(d.data,'$.state')='completed' AND json_extract(d.data,'$.isError')=0
+        AND EXISTS (SELECT 1 FROM json_each(j.data,'$.files') f WHERE json_extract(f.value,'$.path')=?)
+      ORDER BY j.rowid DESC`).all(kind, owner, project.id, project.root, project.revision ?? 0, path);
+    const target = rows.find(row => row.sessionId === sessionId && (!runId || row.runId === runId));
+    // Keep ordinary refresh working for the current author, including manual edits.
+    if (!target || target === rows[0]) return;
+    const change = this.find(owner, String(target.runId), String(target.callId), String(target.id));
+    const file = change?.files.find(file => file.path === path);
+    return file?.after ?? undefined;
   }
   async undo(
     owner: string,
