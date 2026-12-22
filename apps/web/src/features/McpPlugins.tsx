@@ -20,7 +20,8 @@ import {
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
 import { McpConnectionStatus } from './McpConnectionStatus';
-import { PluginRow, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { currentCapabilities, mcpState, teamRange } from './capability-state';
+import { CapabilityStatus, PluginRow, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { useWorkspace } from '../context';
 import { api as get, api, post, patch } from '../api';
 import { hasDesktopActions, selectMcpFile } from '../desktop';
@@ -287,7 +288,7 @@ function McpReview({
         });
         await onApproved();
         return value;
-      }, '所选 MCP 工具已全局启用');
+      }, '所选 MCP 工具已授权，按安装范围生效');
       if (result) onClose();
     } finally {
       setBusy(false);
@@ -368,7 +369,7 @@ function McpReview({
           disabled={busy || !selected.length}
           onClick={() => void approve()}
         >
-          {busy && <Spinner />}授权并全局启用
+          {busy && <Spinner />}授权并启用
         </button>
       </footer>
     </Modal>
@@ -457,13 +458,14 @@ function McpProjectConnections({
     closeReview = useCallback(() => setReview(undefined), []),
     closeRemove = useCallback(() => setRemove(undefined), []);
   const path = `/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`;
+  const ctx = currentCapabilities(w, projectId);
   const visible = enabledFirst(
     items.filter((plugin) => {
       const scope = mcpScope(plugin);
       return scopeFilter === 'all' || (scope.kind === scopeFilter &&
         (scope.kind !== 'expert-team' || !teamId || scope.expertTeamId === teamId));
     }),
-    (plugin) => plugin.enabled,
+    (plugin) => mcpState(plugin, ctx).active,
   );
   const configured = items.find((plugin) => plugin.id === configuredId);
   const load = useCallback(async () => {
@@ -592,6 +594,7 @@ function McpProjectConnections({
       ) : (
         <div className="capability-grid">
           {visible.map((plugin) => {
+            const scope = mcpScope(plugin);
             const host =
               plugin.endpoint && URL.canParse(plugin.endpoint)
                 ? new URL(plugin.endpoint).host
@@ -601,11 +604,11 @@ function McpProjectConnections({
                 key={plugin.id}
                 name={plugin.name}
                 summary={
-                  plugin.transport === 'stdio'
-                    ? plugin.filename || '本地 MCP 插件'
-                    : host || '远程 MCP 服务'
+                  [scope.kind === 'expert-team' ? teamRange((id) => scope.expertTeamId === id) : '',
+                    plugin.transport === 'stdio' ? plugin.filename || '本地 MCP 插件' : host || '远程 MCP 服务']
+                    .filter(Boolean).join(' · ')
                 }
-                status={<McpConnectionStatus plugin={plugin} />}
+                status={<CapabilityStatus state={mcpState(plugin, ctx)} />}
                 onConfigure={(button) => {
                   configTrigger.current = button;
                   setConfiguredId(plugin.id);

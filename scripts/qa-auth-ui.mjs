@@ -430,8 +430,8 @@ try {
   modal = page.getByRole('dialog');
   await modal.getByRole('checkbox', { name: /asset_lookup/ }).check();
   await screenshot('mcp-remote-review');
-  await modal.getByRole('button', { name: '授权并全局启用', exact: true }).click();
-  await page.getByText('所选 MCP 工具已全局启用', { exact: true }).waitFor();
+  await modal.getByRole('button', { name: '授权并启用', exact: true }).click();
+  await page.getByText('所选 MCP 工具已授权，按安装范围生效', { exact: true }).waitFor();
   await screenshot('mcp-remote-desktop');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForFunction(

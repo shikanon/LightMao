@@ -336,9 +336,9 @@ try {
   });
   await window
     .getByRole('dialog')
-    .getByRole('button', { name: '授权并全局启用', exact: true })
+    .getByRole('button', { name: '授权并启用', exact: true })
     .click();
-  await window.getByText('所选 MCP 工具已全局启用', { exact: true }).waitFor();
+  await window.getByText('所选 MCP 工具已授权，按安装范围生效', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, true);
   await window.screenshot({
     path: join(artifacts, 'electron-mcp-installed.jpg'),

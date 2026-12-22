@@ -69,7 +69,7 @@ test('the composer lists all installed skills with available ones first and pres
   const menu = matchingCommands('技能', { skills, assets: [], skillIds: [], assetIds: [] });
   assert.deepEqual(
     menu.map((item) => item.disabledReason),
-    [undefined, undefined, '仅限其他项目', '已停用', '本项目已暂停', '需匹配专家团'],
+    [undefined, undefined, '仅限其他项目', '已停用', '项目已停用', '需选工作台'],
   );
 });
 
@@ -89,7 +89,7 @@ test('switching teams keeps shared skills selectable and removes only the prior 
   ] as const) {
     const menu = composerSkills(installed, project, team);
     assert.deepEqual(menu.filter(s => !s.disabledReason).map(s => s.id), ['shared', 'project', ...extra]);
-    assert.equal(menu.find(s => s.id === 'paused')?.disabledReason, '本项目已暂停');
+    assert.equal(menu.find(s => s.id === 'paused')?.disabledReason, '项目已停用');
   }
 });
 

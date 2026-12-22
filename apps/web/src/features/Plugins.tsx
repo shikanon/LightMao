@@ -18,7 +18,8 @@ import {
   globalScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { PluginRow, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { builtinState, currentCapabilities, teamRange } from './capability-state';
+import { CapabilityContextNote, CapabilityStatus, PluginRow, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const sources = [
@@ -32,32 +33,11 @@ function pluginGroup(category: string) {
   return category;
 }
 
-function builtinEnabled(plugin: Plugin) {
-  return plugin.available !== false && plugin.installed && plugin.enabled;
-}
-
-function BuiltinStatus({ plugin }: { plugin: Plugin }) {
-  return (
-    <Status
-      tone={plugin.available === false ? 'orange' : builtinEnabled(plugin) ? 'green' : 'neutral'}
-    >
-      {plugin.available === false
-        ? '已下架'
-        : !plugin.installed
-          ? '未安装'
-          : plugin.enabled
-            ? '已启用'
-            : '已停用'}
-    </Status>
-  );
-}
-
-export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mcp'; teamId?: ExpertTeamId }) {
+export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
   const w = useWorkspace();
-  const [source, setSource] = useState<(typeof sources)[number]['id']>(teamMembers ?? 'builtin');
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(
-    teamMembers === 'builtin' ? 'expert-team' : 'all',
-  );
+  const ctx = currentCapabilities(w);
+  const [source, setSource] = useState<(typeof sources)[number]['id']>('builtin');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [detailId, setDetailId] = useState<string>();
@@ -75,7 +55,8 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
       capabilities: computer?.nativeWindows ? plugin.capabilities :
         [computerHint, ...(browserNames ? ['读取网页控件和截图，点击、填写、滚动与下载文件'] : [])],
     },
-    ...builtinPluginToolsByScope(plugin, teamMembers === 'builtin' ? teamId : undefined),
+    ...builtinPluginToolsByScope(plugin, scopeFilter === 'expert-team' ? teamId : undefined),
+    state: builtinState(plugin, ctx),
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
   const scoped = plugins.filter(
@@ -93,7 +74,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
           .toLowerCase()
           .includes(needle),
     ),
-    ({ plugin }) => builtinEnabled(plugin),
+    ({ state }) => state.active,
   );
 
   async function update(p: Plugin, change: { installed?: boolean; enabled?: boolean }) {
@@ -108,9 +89,9 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
         change.installed === false
           ? '插件已卸载'
           : change.installed
-            ? '插件已安装并全局启用'
+            ? '插件已安装，按适用范围生效'
             : change.enabled
-              ? '插件已全局启用'
+              ? '插件已允许按范围使用'
               : '插件已全局停用',
       );
       if (result && filter !== 'all' && change.installed !== undefined) close();
@@ -145,9 +126,10 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
           )}
         >
           {source === 'mcp' ? (
-            <McpPlugins teamId={teamMembers === 'mcp' ? teamId : undefined} />
+            <McpPlugins teamId={teamId} />
           ) : (
             <>
+              <CapabilityContextNote team={ctx.team} filter={scopeFilter === 'expert-team' ? teamId : undefined} />
               {visible.length ? (
                 <CapabilityGroups
                   key={[needle, scopeFilter, filter].join(':')}
@@ -155,14 +137,19 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                   order={['游戏引擎', '开发工具', '素材制作', '质量检查']}
                   category={({ plugin }) => pluginGroup(plugin.category)}
                 >
-                  {({ plugin }) => (
+                  {({ plugin, state, global, expertTeam }) => (
                     <PluginRow
                       key={plugin.id}
                       name={plugin.name}
                       description={plugin.description}
-                      status={plugin.id === 'computer-use' && builtinEnabled(plugin) && computer !== undefined &&
+                      summary={expertTeam.length
+                        ? global.length
+                          ? plugin.id === 'frontend-engine' ? 'Web 指南通用 · 引擎限 Three.js 3D' : '通用功能与工作台扩展'
+                          : teamRange((id) => builtinPluginToolsByScope(plugin, id).expertTeam.length > 0)
+                        : undefined}
+                      status={plugin.id === 'computer-use' && state.active && computer !== undefined &&
                         !computer?.nativeWindows && !browserNames ? <Status tone="orange">本机不可用</Status>
-                        : <BuiltinStatus plugin={plugin} />}
+                        : <CapabilityStatus state={state} />}
                       onConfigure={() => setDetailId(plugin.id)}
                     />
                   )}
@@ -204,7 +191,8 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
         >
           <p className="detail-description">{detail.plugin.description}</p>
           <CapabilitySettingRow label="全局启停" description={globalEnablementHint}>
-            <BuiltinStatus plugin={detail.plugin} />
+            <Status>{detail.plugin.available === false ? '已下架' : !detail.plugin.installed ? '未安装' :
+              detail.plugin.enabled ? '已允许' : '已停用'}</Status>
             {detail.plugin.available !== false && (
               <button
                 type="button"
@@ -221,8 +209,8 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
               >
                 {pending === detail.plugin.id && <Spinner />}
                 {!detail.plugin.installed
-                  ? '安装并全局启用'
-                  : detail.plugin.enabled ? '全局停用' : '全局启用'}
+                  ? '安装并启用'
+                  : detail.plugin.enabled ? '全局停用' : detail.global.length ? '全局启用' : '允许工作台使用'}
               </button>
             )}
           </CapabilitySettingRow>
@@ -234,7 +222,7 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                 tools: detail.global,
                 hint: '插件启用后，主 Agent 可在所有项目中发现。',
               },
-              ...(teamMembers === 'builtin' && teamId ? [expertTeamById(teamId)!] : gameProductionTeams)
+              ...(scopeFilter === 'expert-team' && teamId ? [expertTeamById(teamId)!] : gameProductionTeams)
                 .map((team) => ({
                   scope: expertScope(team.id),
                   tools: builtinPluginToolsByScope(detail.plugin, team.id).expertTeam,

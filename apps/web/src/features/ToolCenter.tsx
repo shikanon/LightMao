@@ -12,14 +12,13 @@ export function ToolCenter() {
   const { page, setPage } = useWorkspace();
   const [members, setMembers] = useState<{
     page: 'skills' | 'plugins';
-    list: TeamMemberList;
     team: ExpertTeamId;
   }>();
   // The team filter belongs only to the page opened from the roster.
   if (members && members.page !== page) setMembers(undefined);
   const openMembers = (list: TeamMemberList, team: ExpertTeamId) => {
     const target = list === 'skills' ? 'skills' : 'plugins';
-    setMembers({ page: target, list, team });
+    setMembers({ page: target, team });
     setPage(target);
   };
   if (!isToolPage(page)) return null;
@@ -32,12 +31,7 @@ export function ToolCenter() {
         variant="segment"
         onSelect={(id) => setPage(id)}
       >
-        {page === 'plugins' && (
-          <Plugins
-            teamMembers={members?.list === 'skills' ? undefined : members?.list}
-            teamId={members?.team}
-          />
-        )}
+        {page === 'plugins' && <Plugins teamId={members?.team} />}
         {page === 'skills' && <Skills teamId={members?.team} />}
         {page === 'expert-teams' && <ExpertTeams onManage={openMembers} />}
       </ToolTabs>
