@@ -41,6 +41,8 @@ import { copyText } from '../clipboard';
 import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument } from '../../../../packages/shared/artifacts';
+import { liveRunResults } from '../../../../packages/shared/run-results';
+import { ResultProse, reviewIncomplete, copyResults } from './RunResults';
 import type {
   Run,
   RunEvent,
@@ -213,6 +215,13 @@ export function Workbench({
     [assetIds, setAssetIds] = useState<string[]>([]),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
+  const [undoRevision, setUndoRevision] = useState(0);
+  useEffect(() => {
+    const refresh = () => setUndoRevision((n) => n + 1);
+    window.addEventListener('lightmao:file-change-undone', refresh);
+    return () => window.removeEventListener('lightmao:file-change-undone', refresh);
+  }, []);
+  const liveResults = useMemo(() => liveRunResults(runEvents, s?.activeRunId), [s?.activeRunId, runEvents]);
   const fileScope = s?.worktree ? s.id : (project?.id ?? '');
   const [location, setLocation] = useState({ fileScope: '', path: '.' });
   const directory = location.fileScope === fileScope ? location.path : '.';
@@ -343,6 +352,12 @@ export function Workbench({
       next.has(id) ? next.delete(id) : next.add(id);
       return { ...previous, expandedRuns: [...next].slice(-100) };
     });
+  const showTrace = (runId: string) => {
+    const toggle = document.getElementById(`trace-toggle-${runId}`);
+    toggle?.focus({ preventScroll: true });
+    if (!expandedRuns.has(runId)) toggleRun(runId);
+    requestAnimationFrame(() => toggle?.scrollIntoView({ block: 'start' }));
+  };
   const composer = useRef<HTMLTextAreaElement>(null),
     instruction = useRef<{
       runId: string;
@@ -541,7 +556,7 @@ export function Workbench({
       })
       .catch(() => {});
     return () => abort.abort();
-  }, [s?.id, s?.activeRunId, s?.messages.length]);
+  }, [s?.id, s?.activeRunId, s?.messages.length, undoRevision]);
   useEffect(() => {
     if (!project || !s || !browsingFiles) return;
     if (project.status === 'archived' || project.access === 'revoked') {
@@ -760,7 +775,7 @@ export function Workbench({
       setBusy(false);
     }
   };
-  const openFile = (name: string) => {
+  const openFile = (name: string, refresh = false) => {
     if (!project || unavailable) return;
     if (artifactTabs.restoring) {
       w.notify('正在恢复这个会话的工作区，请稍后打开文件。');
@@ -774,7 +789,7 @@ export function Workbench({
       return;
     }
     setPreview(true, (previous) => ({
-      ...openArtifact(previous, name),
+      ...openArtifact(previous, name, refresh),
       section: 'preview',
     }));
   };
@@ -837,9 +852,22 @@ export function Workbench({
   const quotaBlocked = !!quotaRun &&
     (w.catFood?.checkedFor !== quotaRun || w.catFood.remaining === 0);
   const lastReply = lastMessage?.role === 'assistant' ? lastMessage : undefined;
-  const notice = s && !s.activeRunId && !quotaRun ? runNotice(s.status, lastReply?.text ?? '') : undefined;
+  const lastActivity = lastReply?.runId ? activities[lastReply.runId] : undefined;
+  const notice = s && !s.activeRunId && !quotaRun && !(s.status === 'failed' && lastActivity?.results)
+    ? runNotice(s.status, lastReply?.text ?? '') : undefined;
+  const previewResult = project && !unavailable ? (path: string) => openFile(path, true) : undefined;
+  const reviewOnly = (message: Session['messages'][number]) => {
+    const activity = message.runId ? activities[message.runId] : undefined;
+    return reviewIncomplete(activity) && message.text === activity?.error;
+  };
   const answerText = (message: Session['messages'][number]) =>
     message === lastReply && notice?.replace ? notice.line : visibleAnswer(message.text, message.mode);
+  const copyAnswer = (message: Session['messages'][number]) => {
+    const activity = message.runId ? activities[message.runId] : undefined;
+    if (!activity?.results) return answerText(message);
+    const text = copyResults(activity.results, reviewIncomplete(activity), !!previewResult);
+    return reviewOnly(message) ? text : [text, answerText(message)].filter(Boolean).join('\n\n');
+  };
   const roundNumbers = new Map(
     (s?.messages || [])
       .filter((message) => message.role === 'assistant')
@@ -1132,7 +1160,16 @@ export function Workbench({
                           />
                         )
                       )}
-                      <Markdown urlTransform={(target, key) =>
+                      {m.runId && activities[m.runId]?.results && (
+                        <ResultProse results={activities[m.runId].results!} onOpen={previewResult}
+                          activity={activities[m.runId]}
+                          onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results!.issues.length
+                            ? () => showTrace(m.runId!) : undefined} />
+                      )}
+                      {!reviewOnly(m) && <Markdown isInlineFile={project && !unavailable
+                        ? (value) => !!linkedProjectFile(value, project.root)
+                        : undefined}
+                      urlTransform={(target, key) =>
                         project && !unavailable && (key === 'src' ? linkedProjectMedia(target, project.root) :
                           key === 'href' && linkedProjectFile(target, project.root))
                           ? target : defaultUrlTransform(target)
@@ -1144,10 +1181,10 @@ export function Workbench({
                         a: ({ href, children }) => {
                           const path = href && project && !unavailable && linkedProjectFile(href, project.root);
                           return path
-                            ? <button type="button" className="text-button inline-media-link" onClick={() => openFile(path)}>{children}</button>
+                            ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => openFile(path)}>{children}</button>
                             : <a href={href}>{children}</a>;
                         },
-                      }}>{answerText(m)}</Markdown>
+                      }}>{answerText(m)}</Markdown>}
                       {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
@@ -1197,7 +1234,7 @@ export function Workbench({
                   <time className="message-time" dateTime={m.at}>{formatTime(m.at)}</time>
                   {!isGoalSupervisorMessage(m) && m.text && (
                     <CopyButton
-                      text={m.role === 'assistant' ? answerText(m) : m.text}
+                      text={m.role === 'assistant' ? copyAnswer(m) : m.text}
                       label={m.role === 'assistant' ? '复制回答' : '复制用户消息'}
                     />
                   )}
@@ -1232,9 +1269,11 @@ export function Workbench({
                   open={expandedRuns.has(s.activeRunId)}
                   onToggle={() => toggleRun(s.activeRunId!)}
                   liveEvents={runEvents}
+                  liveResults={liveResults}
                   liveText={streamText}
                   waitingForPreference={!!visual.request || !!decision}
                 />
+                {liveResults && <ResultProse results={liveResults} onOpen={previewResult} />}
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
               </div>

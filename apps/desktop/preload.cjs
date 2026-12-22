@@ -29,6 +29,16 @@ contextBridge.exposeInMainWorld(
     probeBackend: (url) => ipcRenderer.invoke('lightmao:probe-backend', url),
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
+    previewVideo: {
+      info: url => ipcRenderer.invoke('preview-export:info', url),
+      save: input => ipcRenderer.invoke('preview-export:save', input),
+      control: (id, action) => ipcRenderer.invoke('preview-export:control', id, action),
+      onProgress: callback => {
+        const listener = (_, id, phase) => callback(id, phase);
+        ipcRenderer.on('preview-export:progress', listener);
+        return () => ipcRenderer.removeListener('preview-export:progress', listener);
+      },
+    },
     openWebUrl: (url) => ipcRenderer.invoke('lightmao:open-web-url', url),
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
     onFileMenuAction: (listener) => {

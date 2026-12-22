@@ -9,6 +9,7 @@ import type { ArtifactViewState } from './workspace-tabs';
 import { GameAssetSlotsPanel } from './GameAssetSlots';
 import { useMediaUrl } from './useMediaUrl';
 import { useBrowserPreview } from './useBrowserPreview';
+import { PreviewVideoExport } from './PreviewVideoExport';
 import { MarkdownContent } from '../components/MarkdownContent';
 import type { CanvasInput, CanvasItem } from './media-canvas-state';
 import './document-preview.css';
@@ -324,6 +325,7 @@ function WebPreview({ projectId, path, checkout }: { projectId: string; path: st
   }, [projectId, path, open, checkout]);
   return (
     <div className="web-workspace">
+      {preview && <PreviewVideoExport key={preview.url} url={preview.url} />}
       {!checkout && <GameAssetSlotsPanel
         projectId={projectId}
         sourceSha256={preview?.sourceSha256}

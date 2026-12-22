@@ -430,7 +430,9 @@ export interface SessionHistoryPage {
   /** Exclusive cursor for older matching records. offset only pages within one response. */
   nextBeforeMessageId?: string | null;
 }
-export type RunActivity = Omit<Run, 'prompt' | 'text'>;
+export type RunActivity = Omit<Run, 'prompt' | 'text'> & {
+  results?: import('./run-results.ts').RunResults;
+};
 export type ToolOutputGuardReceipt = {
   code: 'TOOL_OUTPUT_TOO_LARGE';
   originalChars: number;

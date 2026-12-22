@@ -966,9 +966,22 @@
 .conversation-media-grid.video .conversation-media-placeholder {
   color: white;
 }
+.assistant-body p > .inline-media-link {
+  display: inline;
+  font: inherit;
+  max-width: 100%;
+}
 .inline-media-link {
   text-decoration: underline;
+  text-underline-offset: 0.18em;
   text-align: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.inline-media-link > code {
+  color: inherit;
+  font-weight: inherit;
+  white-space: normal;
 }
 .canvas-effect-media {
   display: grid;

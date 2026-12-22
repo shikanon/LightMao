@@ -3,6 +3,27 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown, MarkdownContent } from '../apps/web/src/components/MarkdownContent.tsx';
+import { linkedProjectFile } from '../apps/web/src/features/project-preview-paths.ts';
+
+test('assistant inline file references become project links only outside links and fenced code', () => {
+  const children = [
+    '**📄 项目里的 `qingmei.html`**。打开 `作品/第一 章.md`。',
+    '[`label.html`](target.html) [`ref.html`][one]',
+    '[one]: actual.html',
+    '`../outside.html` `https://example.com/a.html` `const n = 2`',
+    '~~~html\nexample.html\n~~~',
+  ].join('\n\n');
+  const html = renderToStaticMarkup(createElement(Markdown, {
+    children,
+    isInlineFile: (value) => !!linkedProjectFile(value, '/project'),
+  }));
+  assert.match(html, /<strong>.*<a href="qingmei.html"><code>qingmei\.html<\/code><\/a><\/strong>。/);
+  assert.match(html, /<a [^>]*><code>作品\/第一 章\.md<\/code><\/a>/);
+  assert.match(html, /<a href="target.html"><code>label.html<\/code><\/a>/);
+  assert.match(html, /<a href="actual.html"><code>ref.html<\/code><\/a>/);
+  assert.equal(html.match(/<a /g)?.length, 4);
+  assert.equal(renderToStaticMarkup(createElement(Markdown, { children })).match(/<a /g)?.length, 2);
+});
 
 const table = [
   '| 任务 | 数量 | 说明 |',

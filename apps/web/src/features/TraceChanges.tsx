@@ -150,6 +150,7 @@ export default function TraceChanges({
     setBusy(true);
     try {
       setView(await post<FileChangeView>(path + '/undo' + query));
+      window.dispatchEvent(new Event('lightmao:file-change-undone'));
     } catch (e) {
       setError('撤销未确认。' + (e instanceof Error ? e.message : '请重新核对文件。'));
     } finally {

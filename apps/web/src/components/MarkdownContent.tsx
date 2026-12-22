@@ -22,11 +22,37 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   );
 }
 
-export const Markdown = memo(function Markdown({ components, ...props }: Omit<Options, 'remarkPlugins'>) {
+type MarkdownNode = {
+  type: string;
+  value?: string;
+  url?: string;
+  children?: MarkdownNode[];
+};
+
+// Work on the parsed tree so fenced examples and existing link labels stay literal.
+const remarkFileLinks: Plugin<[(value: string) => boolean]> = (isFile) => {
+  function visit(node: MarkdownNode) {
+    if (!node.children || node.type === 'link' || node.type === 'linkReference') return;
+    node.children.forEach((child, index, siblings) => {
+      if (child.type === 'inlineCode' && child.value && isFile(child.value)) {
+        siblings[index] = { type: 'link', url: child.value, children: [child] };
+      } else {
+        visit(child);
+      }
+    });
+  }
+  return visit;
+};
+
+type MarkdownProps = Omit<Options, 'remarkPlugins'> & {
+  isInlineFile?: (value: string) => boolean;
+};
+
+export const Markdown = memo(function Markdown({ components, isInlineFile, ...props }: MarkdownProps) {
   return (
     <ReactMarkdown
       {...props}
-      remarkPlugins={[remarkTables]}
+      remarkPlugins={isInlineFile ? [remarkTables, [remarkFileLinks, isInlineFile]] : [remarkTables]}
       components={{ table: MarkdownTable, ...components }}
     />
   );
