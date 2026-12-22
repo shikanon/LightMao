@@ -228,3 +228,16 @@ test('live archive searches cannot recursively match their own receipts or mask 
     actLoopObservation('search_archive', { ...args, limit: 1, cursor }, next, false),
   );
 });
+
+test('ranges entirely inside the union of prior reads do not evade loop checks by shifting offsets', () => {
+  const loop = new ActLoopWatchdog(6);
+  loop.finishTurn([filePage(0), filePage(10)]);
+  for (let offset = 1; offset <= 4; offset++) loop.finishTurn([filePage(offset)]);
+  assert.match(loop.advice, /未得到新范围/);
+  assert.equal(loop.finishTurn([filePage(5)])?.decision, 'stop');
+  loop.finishTurn([filePage(11)]);
+  assert.equal(loop.advice, '');
+  loop.finishTurn([undefined]);
+  loop.finishTurn([filePage(3)]);
+  assert.equal(loop.advice, '');
+});

@@ -1,5 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { ChevronRight, ListChecks, Target, Pause, Play, PlugZap, ShieldCheck } from 'lucide-react';
+import { planStatus } from './plan-status';
 import { api, post, patch } from '../api';
 import { useWorkspace } from '../context';
 import { signalDesktopPetOnce } from '../desktop';
@@ -81,12 +82,8 @@ export function WorkflowPanel({
   const goal = view?.goal,
     plan = view?.plan;
   const supervision = goal?.supervision;
-  const needsApproval = !!plan && !plan.approvedAt && !activeRunId && !quotaBlocked &&
-    plan.steps.some(step => step.status === 'pending' || step.status === 'in_progress');
-  const currentStep = plan?.steps.find((step) => step.status === 'in_progress');
-  const planTitle = quotaBlocked ? '计划已暂停'
-    : activeRunId ? (w.session?.workMode === 'plan' ? '正在制定计划' : '正在执行计划')
-    : needsApproval ? '计划待确认' : '实施计划';
+  const presentation = plan && planStatus(plan, view?.planExecution, activeRunId, w.session?.workMode, quotaBlocked);
+  const needsApproval = presentation?.needsApproval;
   const confirmation = view?.requests[0]?.id ??
     (plan && needsApproval ? `plan:${plan.id}:${plan.revision}` : undefined) ??
     (goal && supervision?.status === 'needs_user' ? `review:${goal.id}:${supervision.lastReview?.at ?? ''}` : undefined);
@@ -240,29 +237,23 @@ export function WorkflowPanel({
           </ul>
         </details>
       )}
-      {plan && (
+      {plan && presentation && (
         <details className="plan-card" open={needsApproval}>
           <summary>
             <ListChecks size={16} />
-            <strong>{planTitle}</strong>
-            <small>{currentStep?.text || plan.objective}</small>
-            <span>
-              已完成 {plan.steps.filter((s) => s.status === 'completed').length}/{plan.steps.length}
-              {plan.steps.some(s => s.status === 'reported') &&
-                ` · 已汇报 ${plan.steps.filter(s => s.status === 'reported').length}`}
-            </span>
+            <strong>{presentation.title}</strong>
+            <small>{presentation.label}</small>
+            <span>{presentation.summary}</span>
             <ChevronRight size={15} />
           </summary>
           <p>{plan.objective}</p>
           <ol>
-            {plan.steps.map((step) => (
-              <li key={step.id} className={`plan-${step.status}`}>
-                <span>
-                  {step.status === 'completed' ? '✓' : step.status === 'reported' ? '◇' : step.status === 'in_progress' ? '◉' : '○'}
-                </span>
+            {presentation.steps.map(({ step, verified, running, icon, detail }) => (
+              <li key={step.id} className={verified ? 'plan-completed' : running ? 'plan-in_progress' : 'plan-pending'}>
+                <span>{icon}</span>
                 <div>
                   {step.text}
-                  {step.status === 'reported' && <small>已汇报，尚未核验</small>}
+                  <small>{detail}</small>
                   <small>验收：{step.acceptance}</small>
                 </div>
               </li>

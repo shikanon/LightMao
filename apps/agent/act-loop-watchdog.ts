@@ -33,6 +33,7 @@ export interface ActLoopStamp {
   tool: string;
   sha256: string;
   invalidArguments?: true;
+  page?: { identity: string; start: number; end: number };
 }
 
 export interface ActLoopCheckpoint {
@@ -100,6 +101,11 @@ export function actLoopObservation(
       return {
         tool,
         sha256: digest([tool, inspection.path, parameters?.jsonPointer, parameters?.check, parameters?.derive, page]),
+        ...(parameters?.jsonPointer === undefined && parameters?.check === undefined &&
+            parameters?.derive === undefined && Number(inspection.end) > Number(inspection.offset)
+          ? { page: { identity: digest([inspection.path, inspection.fileSha256]),
+              start: Number(inspection.offset), end: Number(inspection.end) } }
+          : {}),
       };
     if (tool === 'read_tool_result' && inspection.origin === 'tool-archive')
       return { tool, sha256: digest([tool, parameters?.view ?? 'archive', page]) };
@@ -131,7 +137,7 @@ export function actLoopObservation(
 /** Independent, per-run monitor. Multiple calls within one model response
  * cannot make a turn repetitive; every result in it must match an older turn. */
 export class ActLoopWatchdog {
-  private readonly seen = new Map<string, number>();
+  private readonly seen = new Map<string, { turn: number; page?: ActLoopStamp['page'] }>();
   private readonly repeated = new Set<string>();
   private previousInvalidBatch?: string;
   private invalidTurns = 0;
@@ -146,6 +152,8 @@ export class ActLoopWatchdog {
   get advice() {
     if (this.invalidTurns)
       return '上一轮工具参数校验失败，调用未执行。按当前工具声明核对报错字段、范围和可选值，勿原样重试。缺少能力时改用可用工具或说明阻碍。';
+    if (this.streak && this.repeated.has('read_file'))
+      return '本轮读取未得到新范围。先复用上下文里的同版本源码。确需补读时按未读区间或具体符号定位，不要更换偏移量反复扫描。已有足够信息时执行下一步。';
     return this.streak >= 2
       ? '连续多轮得到相同的工具结果。定位尚未解决的条件，复用已有回执，改用能提供新证据的验证方法。'
       : '';
@@ -168,11 +176,25 @@ export class ActLoopWatchdog {
     // A mixed batch has no guaranteed ordering relative to the effect.
     const uncertain = stamps.includes(undefined);
     if (uncertain) this.seen.clear();
+    // Test the union of previous turns, never other reads in this batch.
+    // Sliding a page by one character is progress if it exposes a single new character.
+    const recent = turn - 2 * this.interval;
+    const covered = (page: NonNullable<ActLoopStamp['page']>) => {
+      let cursor = page.start;
+      const ranges = [...this.seen.values()].flatMap(item =>
+        item.turn >= recent && item.page?.identity === page.identity ? [item.page] : []);
+      for (const range of ranges.sort((a, b) => a.start - b.start)) {
+        if (range.start > cursor) break;
+        cursor = Math.max(cursor, range.end);
+        if (cursor >= page.end) return true;
+      }
+      return false;
+    };
     const repeated =
       stamps.length > 0 &&
       stamps.every((stamp) => {
         const last = stamp && this.seen.get(stamp.sha256);
-        return last !== undefined && turn - last <= 2 * this.interval;
+        return !!last && last.turn >= recent || !!stamp?.page && covered(stamp.page);
       });
     if (repeated) {
       this.streak++;
@@ -184,7 +206,7 @@ export class ActLoopWatchdog {
     for (const stamp of uncertain ? [] : stamps) {
       if (!stamp) continue;
       this.seen.delete(stamp.sha256);
-      this.seen.set(stamp.sha256, turn);
+      this.seen.set(stamp.sha256, { turn, page: stamp.page });
     }
     while (this.seen.size > 4096) this.seen.delete(this.seen.keys().next().value!);
     if (turn % this.interval !== 0) return;

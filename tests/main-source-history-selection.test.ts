@@ -258,3 +258,33 @@ test('Main source indexes describe actual retained Unicode pages after bounded e
     assert.deepEqual(f.archive.normalize(output, f.scope, f.runs, { ...policy, fileVersions: versions }), output);
   });
 });
+
+test('ordinary Act keeps overlapping reads within the real request budget without claiming a fresh hash', async () => {
+  await fixture(async f => {
+    const groups: AgentMessage[] = [];
+    const document = 'a'.repeat(6654), style = 'b'.repeat(25397);
+    for (const [path, text] of [['index.html', document], ['styles.css', style]])
+      for (let offset = 0; offset < text.length; offset += 4000)
+        f.addPage(groups, path, text, offset, f.scope);
+    f.addPage(groups, 'styles.css', style, 0, f.scope);
+    const project = (sourceByteLimit: number, retainReadPages = true) =>
+      f.archive.normalize(f.raw(groups), f.scope, f.runs, {
+        ...policy, sourceByteLimit, retainReadPages, requestProjection: true,
+      });
+    assert.equal(projection(project(96000, false)), undefined);
+    const selected = project(96000);
+    assert.equal(members(f, selected).length, 18);
+    for (const file of projection(selected).files) {
+      assert.equal(file.currentFilesystem, 'unknown');
+      assert.equal(file.historicalFullRead, true);
+      assert.deepEqual(file.visible.ranges, [[0, file.totalChars]]);
+    }
+    const small = project(5000);
+    assert(projection(small).files.some((file: any) => file.omittedRead.ranges.length));
+    assert(members(f, small).length <= 2);
+    f.addPage(groups, 'index.html', 'current', 0, f.scope);
+    const changed = project(96000);
+    assert(!JSON.stringify(changed).includes('a'.repeat(256)));
+    assert.equal(projection(changed).files.find((file: any) => file.path === 'index.html').sha256, sha('current'));
+  });
+});

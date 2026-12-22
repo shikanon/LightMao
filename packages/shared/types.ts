@@ -58,6 +58,8 @@ export interface PlanStep {
   };
 }
 export interface AgentPlan {
+  /** Bound by the host, never accepted from update_plan arguments. */
+  originRunId?: string;
   id: string;
   sessionId: string;
   projectId: string;
@@ -153,8 +155,22 @@ export interface CapabilityRequest {
 }
 export interface WorkflowView {
   plan?: AgentPlan;
+  planExecution?: PlanExecution;
   goal?: AgentGoal;
   requests: CapabilityRequest[];
+}
+export interface PlanExecution {
+  runId: string;
+  mode: 'act' | 'plan';
+  status: RunStatus;
+  steps: {
+    id: string;
+    succeeded: number;
+    failed: number;
+    checks: number;
+    interactions: number;
+    verified: boolean;
+  }[];
 }
 export type RunStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 export interface User {

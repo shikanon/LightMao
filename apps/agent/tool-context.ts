@@ -1375,6 +1375,8 @@ export interface ToolContextNormalizationOptions {
   maxOutputTokens?: number;
   /** Optional fresh host observations. Missing entries do not attest freshness. */
   fileVersions?: ReadonlyMap<string, string>;
+  /** Ordinary Act may retain authenticated reads, without asserting a live filesystem hash. */
+  retainReadPages?: boolean;
   /** Host allocation after final policy/tool selection; only reduces the
    * expanded Main source pool. Never read this from model arguments. */
   sourceByteLimit?: number;
@@ -1400,7 +1402,7 @@ export function mainSourceByteLimit(
 export function sourceWorkingSetLimit(options?: ToolContextNormalizationOptions) {
   if (
     (options?.purpose !== 'subagent' &&
-      !(options?.purpose === 'main' && options.fileVersions?.size)) ||
+      !(options?.purpose === 'main' && (options.fileVersions?.size || options.retainReadPages))) ||
     !Number.isSafeInteger(options.contextWindowTokens) ||
     !Number.isSafeInteger(options.maxOutputTokens) ||
     options.contextWindowTokens! <= 0 ||
@@ -3261,8 +3263,9 @@ export class ToolContextArchive {
   ): AgentMessage[] {
     const child = options?.purpose === 'subagent';
     const scopeMemory = options?.purpose === 'main' && options.requestProjection;
-    const sourceAware = child || (options?.purpose === 'main' && !!options.fileVersions?.size);
     const visibleRuns = runIds || (child ? new Set([scope.runId]) : undefined);
+    const sourceAware = child || (options?.purpose === 'main' &&
+      (!!options.fileVersions?.size || (options.retainReadPages === true && !!visibleRuns?.has(scope.runId))));
     // Skip native freshness decoding entirely when this scope has no such
     // receipt. Warm legacy histories keep their bounded exact-ref read cost.
     const hasNativeMutations = !!this.store.db.prepare(
@@ -3421,6 +3424,12 @@ export class ToolContextArchive {
             detail.name !== call.name)
         )
           return fail();
+        // A provider may reuse a call id even for a different tool. Never
+        // replay a second pair against the first call's immutable receipt.
+        if (options?.retainReadPages && usedRefs.has(detail.id)) {
+          group.complete = false;
+          continue;
+        }
         usedRefs.add(detail.id);
         let args = call.arguments;
         try {

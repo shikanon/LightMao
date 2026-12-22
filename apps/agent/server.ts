@@ -2,6 +2,8 @@ import { FileChangeJournal, type AppliedTextChange } from './file-change-journal
 import { patchOutputs, runResultReader } from './run-results.ts';
 import { patchPaths } from './project-patch.ts';
 import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
+import { planExecution } from './plan-execution.ts';
+import { ActPlanFiles } from './act-plan-files.ts';
 import { browserIntent, continueBrowserIntent } from './browser-intent.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
@@ -3390,14 +3392,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 input.planApprovalId,
                 userId,
               ) || fail(409, '计划确认记录缺失');
-            const current = workflows.view(userId, sessionId).plan;
+            const current = workflows.view(userId, sessionId).plan || fail(409, '计划已变化');
             if (
               approval.runId ||
               !current?.approvedAt ||
               current.revision !== approval.planRevision
             )
               fail(409, '计划确认已执行或计划已变化');
-            approvedPlan = current;
+            approvedPlan = store.put<AgentPlan>('agent-plan', userId, { ...current, originRunId: run.id });
             store.put('plan-execution', userId, { ...approval, runId: run.id });
           }
         });
@@ -4626,6 +4628,8 @@ export async function createLocalAgent(options: AgentOptions) {
           const planProgress = goalInScope && workMode !== 'plan'
             ? workflows.planProgress(userId, s.id, project.id, run.id) : undefined;
           if (approvedPlan) planProgress?.remember(approvedPlan);
+          const actFiles = !goal && !gameTeamActive && workMode === 'act' && planProgress
+            ? new ActPlanFiles() : undefined;
           // Derive patch availability from the existing plugins, including older API catalogs.
           // Focused jobs and derived outputs keep their narrower, independently checked edit contracts.
           const patchPrerequisites = ['read_file','write_file','edit_file','delete_file'];
@@ -4643,7 +4647,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
-              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress, requestGoal: goal },
+              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress, requestGoal: goal, originRunId: run.id, actFiles },
             ),
             ...createProjectTools(project.root, canPatch ? [...allowed, 'apply_patch'] : allowed, executor, async (signal) => {
               const current = await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal);
@@ -5215,11 +5219,15 @@ export async function createLocalAgent(options: AgentOptions) {
           let activeActionDecision: MainActionDecision | undefined;
           let requestPreparation: MainPreparationRecord[] = [];
           let dependencyCalibration: PlanDependencyCalibration | undefined;
-          const dependencyState = () => ({ goal: workflows.goal(userId, s.id),
-            ...(!gameTeamActive && !goal && workMode === 'act' && {
-              standalone: { sessionId: s.id, projectId: project.id },
-            }),
-            plan: store.get<AgentPlan>('agent-plan', s.id, userId) });
+          const dependencyState = () => {
+            const current = workflows.goal(userId, s.id);
+            // Only the revision adopted by this Act can constrain its tools.
+            // A completed Goal or a previous conversation turn is history.
+            if (!gameTeamActive && !goal && workMode === 'act' &&
+                current?.status !== 'active' && current?.status !== 'reviewing')
+              return { standalone: { sessionId: s.id, projectId: project.id }, plan: planProgress?.read() };
+            return { goal: current, plan: store.get<AgentPlan>('agent-plan', s.id, userId) };
+          };
           const observeDependencies = async (stage: 'preparation' | 'execution', callId?: string,
             action?: PlanDependencyAction) => {
             const observed = await calibratePlanDependencies({
@@ -5317,10 +5325,12 @@ export async function createLocalAgent(options: AgentOptions) {
             const { prepared, scope } = requestActionState();
             return availableMainRequestFocus(prepared, scope);
           };
+          const retainReadPages = !goal && workMode === 'act' && allowed.includes('read_file');
           const normalizeMainContext = (messages: AgentMessage[], sourceByteLimit?: number, requestProjection = false) => {
             const source = goalObserver?.currentSource();
             return toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
               purpose: 'main',
+              retainReadPages,
               requestProjection,
               contextWindowTokens: requestModelConfig.contextWindowTokens,
               maxOutputTokens: requestModelConfig.maxOutputTokens,
@@ -7061,7 +7071,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 kind: 'context.source_capacity',
                 name: '按完整请求分配源码保留容量',
                 spanId: run.id, status: 'allocated',
-                payload: { fixedRequestBytes, sourceByteLimit,
+                payload: { fixedRequestBytes, sourceByteLimit, retainReadPages,
                   originalArchivesPreserved: true, grantsAcceptance: false },
               });
               const prepared = await history.prepare(messages, requestModelConfig, {
@@ -7961,6 +7971,12 @@ export async function createLocalAgent(options: AgentOptions) {
               );
               const change = pendingChanges.get(toolCall.id);
               pendingChanges.delete(toolCall.id);
+              if (actFiles && !isError && !detail.isError && detail.state === 'completed' &&
+                  !mcpNames.has(toolCall.name) && (change || toolCall.name === 'read_file')) {
+                const data = result.details as { filePage?: boolean; inspection?: unknown } | undefined;
+                actFiles.observe(planProgress?.read(),
+                  toolCall.name === 'read_file' && data?.filePage ? data.inspection : undefined, change);
+              }
               if (change) {
                 try { fileChanges.save(detail, project.root, project.revision || 0, change); }
                 catch (error) { app.log.warn(error, '写入已发生，文件变更记录未保存'); }
@@ -9517,6 +9533,25 @@ export async function createLocalAgent(options: AgentOptions) {
               await cloud<CloudBootstrap>('/api/bootstrap', agentToken),
               currentProject.revision || 0,
             );
+          }
+          if (actFiles && planProgress && run.status === 'completed' && !reportFailureDiagnostic &&
+              !control.controller.signal.aborted) {
+            const current = planProgress.read();
+            if (current?.originRunId === run.id && !current.goalId) {
+              let canRead: boolean | undefined;
+              const steps = await actFiles.reconcile(current, async path => {
+                canRead ??= scopeBootstrap(await cloud<CloudBootstrap>('/api/bootstrap', agentToken,
+                  control.controller.signal)).plugins.some(p => p.installed && p.enabled && p.tools.includes('read_file'));
+                if (!canRead || control.controller.signal.aborted) return;
+                return (await verifyWorkflowEvidence([{ kind: 'file', ref: path }], { purpose: 'plan-step' }))[0];
+              }, now);
+              if (steps && !control.controller.signal.aborted && planProgress.read()?.revision === current.revision) {
+                const next = store.put<AgentPlan>('agent-plan', userId, {
+                  ...current, steps, revision: current.revision + 1, updatedAt: now(),
+                });
+                planProgress.remember(next);
+              }
+            }
           }
           if (heldReply && run.status === 'completed' && !reportFailureDiagnostic &&
               !control.controller.signal.aborted) {
@@ -11641,8 +11676,10 @@ export async function createLocalAgent(options: AgentOptions) {
       }
     });
     app.get<{ Params: { id: string } }>('/local/sessions/:id/workflow', async (req) => {
-      getSession(req.params.id, actor(req).id);
-      return workflows.view(actor(req).id, req.params.id);
+      const owner = actor(req).id;
+      getSession(req.params.id, owner);
+      const view = workflows.view(owner, req.params.id);
+      return { ...view, planExecution: planExecution(store, owner, view.plan) };
     });
     app.post<{ Params: { id: string } }>('/local/sessions/:id/plan/approve', async (req) => {
       const owner = actor(req).id;
@@ -11655,7 +11692,16 @@ export async function createLocalAgent(options: AgentOptions) {
         })
         .strict()
         .parse(req.body);
-      if (!execute) return workflows.approvePlan(owner, req.params.id, revision);
+      const guardApproval = (plan?: AgentPlan) => {
+        const execution = planExecution(store, owner, plan);
+        if (plan?.goalId || execution?.mode === 'act' || (plan?.originRunId && !execution) ||
+            (execution && execution.status !== 'completed'))
+          fail(409, '该计划不处于待确认状态。请查看当前运行记录。');
+      };
+      if (!execute) {
+        guardApproval(workflows.view(owner, session.id).plan);
+        return workflows.approvePlan(owner, req.params.id, revision);
+      }
       const id = createHash('sha256')
         .update(owner + '\0' + session.id + '\0' + revision)
         .digest('hex');
@@ -11680,6 +11726,7 @@ export async function createLocalAgent(options: AgentOptions) {
             store.get<Run>('run', approval.runId, owner) || fail(409, '已确认执行的运行需要恢复');
           return { plan: current, run: previous };
         }
+        guardApproval(current);
         const plan = approval ? current : workflows.approvePlan(owner, session.id, revision);
         if (!approval) {
           approval = { id, definition, planRevision: plan.revision };
