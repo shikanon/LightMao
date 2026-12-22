@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { invalidPageLimit } from './read-page-limit.ts';
+import { webObservation } from './working-memory-web.ts';
+import { mediaObservation } from './working-memory-media.ts';
 
 const repeatedReadTools = new Set([
   'read_file',
@@ -83,6 +85,23 @@ export function actLoopObservation(
   result: { content: readonly { type: string; text?: string }[]; details?: unknown },
   isError: boolean,
 ): ActLoopStamp | undefined {
+  // Only immutable, read-only pages participate in the hard loop stop. A
+  // live view, job poll or paid submission can never acquire a read stamp.
+  if (!isError && (tool === 'read_web_guidance' || tool === 'search_web_guidance' ||
+      (tool === 'analyze_attachment' && object(result.details)?.attachment === true &&
+        !object(result.details)?.savedJobId && object(args)?.view === undefined))) {
+    const input = { name: tool, args: object(args) || {}, result };
+    const observation = tool === 'analyze_attachment' ? mediaObservation(input) : webObservation(input);
+    if (!observation || (tool === 'analyze_attachment' && !observation.range)) return;
+    const { key, version, range } = observation;
+    return {
+      tool,
+      sha256: digest([tool, key, version, range]),
+      ...(range && range[1] > range[0] ? { page: {
+        identity: digest([tool, key, version, range[2]]), start: range[0], end: range[1],
+      } } : {}),
+    };
+  }
   if (!repeatedReadTools.has(tool)) return;
   const parameters = object(args);
   const inspection = object(object(result.details)?.inspection);
@@ -154,6 +173,8 @@ export class ActLoopWatchdog {
       return '上一轮工具参数校验失败，调用未执行。按当前工具声明核对报错字段、范围和可选值，勿原样重试。缺少能力时改用可用工具或说明阻碍。';
     if (this.streak && this.repeated.has('read_file'))
       return '本轮读取未得到新范围。先复用上下文里的同版本源码。确需补读时按未读区间或具体符号定位，不要更换偏移量反复扫描。已有足够信息时执行下一步。';
+    if (this.streak && ['read_web_guidance','search_web_guidance','analyze_attachment'].some(t => this.repeated.has(t)))
+      return '本轮没有新增资料。先复用工作记忆中的结果，按 nextGap 补读缺失区间。若内容已足够，请推进任务。';
     return this.streak >= 2
       ? '连续多轮得到相同的工具结果。定位尚未解决的条件，复用已有回执，改用能提供新证据的验证方法。'
       : '';

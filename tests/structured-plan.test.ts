@@ -314,7 +314,7 @@ test('Goal reminders resume only the active contract and a plain report never co
     assert.equal(context.hint(), '');
   }));
 
-test('game plans also separate prose progress from a verified stage and require explicit evidence for actions', () =>
+test('game plans share file defaults and reported progress, while playtesting still requires evidence', () =>
   fixture(async service => {
     const [tool] = workflowTools(service, 'owner', 'session', 'project', false, [], async () => []);
     const report = { id: 's1', text: '梳理需求', acceptance: '明确目标', status: 'completed', dependsOn: [] };
@@ -324,7 +324,10 @@ test('game plans also separate prose progress from a verified stage and require 
     const saved = service.view('owner', 'session').plan!;
     assert.equal(saved.steps[0].status, 'reported');
     assert(Value.Check(tool.parameters, { objective: saved.objective, steps: saved.steps }));
-    assert((await send([report, { ...edit(), expectedEvidence: undefined }])).details.failed);
+    assert(!(await send([report, { ...edit(), expectedEvidence: undefined }])).details.failed);
+    assert.deepEqual(service.view('owner', 'session').plan, saved);
+    const play = { ...edit(), action: 'playtest', target: { engine: 'browser' }, expectedEvidence: undefined };
+    assert((await send([report, play])).details.failed);
     const blocked = await send([report, { ...edit(), dependsOn: ['s1'] }]);
     assert(blocked.details.failed);
     assert.match((blocked.content[0] as { text: string }).text, /s1 仅为汇报/);

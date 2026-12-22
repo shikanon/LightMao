@@ -33,7 +33,7 @@ const step: PlanStep = {
   status: 'in_progress',
 };
 const fileStep = (action: 'edit' | 'read' | 'create') =>
-  planToolSteps([{ ...step, action, target: { path: 'data.csv' } }], undefined, false)[0];
+  planToolSteps([{ ...step, action, target: { path: 'data.csv' } }], undefined)[0];
 const evidence = (text: string): GoalEvidence => ({
   kind: 'file',
   ref: 'data.csv',

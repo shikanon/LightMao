@@ -2,7 +2,8 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Mode } from '../../packages/shared/types.ts';
-import { collaborationCapabilities, type SubAgentTask } from '../../packages/shared/collaboration.ts';
+import { collaborationCapabilitiesForTeam, type SubAgentTask } from '../../packages/shared/collaboration.ts';
+import type { ExpertTeamId } from '../../packages/shared/expert-teams.ts';
 import type { CollaborationService } from './collaboration.ts';
 import type { GroundTruthService } from './ground-truth.ts';
 import {
@@ -37,10 +38,12 @@ export function createCollaborationTools(o: {
   project: string;
   session: string;
   run: string;
+  expertTeamId?: ExpertTeamId | null;
   token: string;
   mode: Mode;
 }): AgentTool[] {
   const uuid = Type.String({ format: 'uuid' });
+  const capabilities = collaborationCapabilitiesForTeam(o.expertTeamId ?? null);
   const tool = (
     name: string,
     label: string,
@@ -103,13 +106,13 @@ export function createCollaborationTools(o: {
     limit: z.number().int().min(1).max(4000).default(4000),
     detailRef: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   });
-  const currentTask = (id: string, caller = false) =>
-    o.service.assertModelTask(o.owner, o.project, o.session, id, caller ? o.run : undefined);
+  const currentTask = (id: string, mutating = false) =>
+    o.service.assertModelTask(o.owner, o.project, o.session, id, o.run, !mutating);
   return [
     tool(
       'plan_subagents',
       '规划协作角色',
-      '先由主Agent理解参考与当前工程、冻结接口/素材/验收契约，再保存大纲和独立角色。implementer仅写其writePaths（不同角色不可重叠）；reviewer只读；tester可运行隔离副本。capabilities只是申请声明，宿主与插件/素材授权取交集。每窗口最多4任务，每3–4轮checkpoint但有进展持续执行。报告待主Agent核验，修改旧规划需revision。',
+      '主 Agent 先明确目标、共享约定和验收条件，再保存大纲和独立角色。implementer 仅写其 writePaths（不同角色不可重叠），reviewer 和 tester 只读。capabilities 仅为申请，须符合当前角色、项目和插件授权。每窗口最多 4 个任务，每 3–4 轮保存检查点，有进展可继续执行。报告待主 Agent 核验，修改旧规划需 revision。',
       Type.Object({
         objective: Type.String({ maxLength: 3000 }),
         milestones: Type.Array(Type.String({ maxLength: 300 }), { minItems: 1, maxItems: 12 }),
@@ -120,8 +123,8 @@ export function createCollaborationTools(o: {
             kind: Type.Union(['implementer', 'reviewer', 'tester'].map((v) => Type.Literal(v))),
             writePaths: Type.Array(Type.String(), { maxItems: 16 }),
             capabilities: Type.Optional(
-              Type.Array(Type.Union(collaborationCapabilities.map((v) => Type.Literal(v))), {
-                maxItems: collaborationCapabilities.length,
+              Type.Array(Type.Union(capabilities.map((v) => Type.Literal(v))), {
+                maxItems: capabilities.length,
               }),
             ),
             responsibility: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
@@ -131,13 +134,13 @@ export function createCollaborationTools(o: {
         ),
         revision: Type.Optional(Type.Integer({ minimum: 0 })),
       }),
-      (args) => o.service.setPlan(o.owner, o.session, o.project, args),
+      (args) => o.service.setPlan(o.owner, o.session, o.project, args, o.run),
       true,
     ),
     tool(
       'delegate_subagent',
       '分派子 Agent',
-      '排队独立Pi子任务，最多同时运行2个。先冻结共享接口，按素材/玩法/框架独立目录交付，不得各自重写入口。写路径是角色范围子集，所有修改在私有副本。checkpointEveryTurns为3或4，旧maxTurns仅检查频率，不是轮次截止；真实重复无进展才停。任务有验收，依赖先核验，媒体提交后等原ID不重提。素材二进制由主Agent以实际assetId授权导入，不能走文本合并。',
+      '分派独立子任务，最多同时运行 2 个。提供目标、验收条件和已核验依赖，按角色分配互不重叠的写入路径，所有修改在私有副本完成。主 Agent 负责核验与整合。checkpointEveryTurns 为 3 或 4，旧 maxTurns 也仅表示检查频率。有进展可继续执行。',
       Type.Object({
         roleId: Type.String(),
         objective: Type.String({ maxLength: 4000 }),
@@ -183,7 +186,7 @@ export function createCollaborationTools(o: {
           );
           return { ...task, hostObservation: o.service.observation(o.owner, o.project, task.id) };
         }
-        const view = o.service.view(o.owner, o.session, o.project);
+        const view = o.service.view(o.owner, o.session, o.project, o.run);
         return {
           ...view,
           observedAt: new Date().toISOString(),
@@ -262,7 +265,7 @@ export function createCollaborationTools(o: {
           tool(
             'record_subagent_disposition',
             '记录交付去向',
-            '主Agent读过真实私有diff/after后，持久记录源码交付的integrate_requested（仍须verify/apply）、rework（关闭本次实现并重新规划）、reject（放弃本次实现）或defer（具体缺什么证据）。自动交付正文若已进入本轮请求可直接决定，否则先read_subagent_changes读取相关文件。宿主核对实际阅读、封存源码、当前Main/Goal及租约；不改任务状态、不合并、不取消、不授予运行/美术/质量通过。媒体或未知交付范围仅可defer。rework/reject仅关闭已审阅的源码尝试，不得当作成功依赖或复活旧worker。',
+            '主Agent读过真实私有diff/after后，持久记录源码交付的integrate_requested（仍须verify/apply）、rework（关闭本次实现并重新规划）、reject（放弃本次实现）或defer（具体缺什么证据）。自动交付正文若已进入本轮请求可直接决定，否则先read_subagent_changes读取相关文件。宿主核对实际阅读、封存源码、当前Main/Goal及租约；不改任务状态、不合并、不取消、不授予运行或质量通过。媒体或未知交付范围仅可defer。rework/reject仅关闭已审阅的源码尝试，不得当作成功依赖或复活旧worker。',
             Type.Object({
               taskId: uuid,
               decision: Type.Union(
@@ -345,13 +348,14 @@ export function createCollaborationTools(o: {
             .object({ revision: z.number().int().min(1) })
             .strict()
             .parse(args).revision,
+          o.run,
         ),
       true,
     ),
     tool(
       'read_subagent_memory',
       '读取子 Agent 独立记忆',
-      '分页读取当前聊天指定子Agent的独立MEMORY.md视图、revision和检查点。不带checkpointId读取最新页；完整翻页需把首次返回的checkpointId与后续offset一起传入，固定同一不可变快照。显式checkpointId读取标记snapshotOnly，是只读历史，不授予写入、恢复或验收权限。事实、尝试与素材交接都是待核验数据。没有记忆的历史任务明确返回不可用；不从文字汇报猜造。',
+      '分页读取当前聊天指定子Agent的独立MEMORY.md视图、revision和检查点。不带checkpointId读取最新页；完整翻页需把首次返回的checkpointId与后续offset一起传入，固定同一不可变快照。显式checkpointId读取标记snapshotOnly，是只读历史，不授予写入、恢复或验收权限。事实、尝试与交接都是待核验数据。没有记忆的历史任务明确返回不可用；不从文字汇报猜造。',
       Type.Object({
         taskId: uuid, offset: Type.Optional(Type.Integer({ minimum: 0 })),
         checkpointId: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
@@ -466,6 +470,7 @@ export function createCollaborationTools(o: {
           z.object({ checkpointId: z.uuid() }).strict().parse(args).checkpointId,
           signal,
           o.session,
+          o.run,
         ),
       true,
     ),

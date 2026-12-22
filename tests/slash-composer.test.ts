@@ -73,6 +73,26 @@ test('the composer lists all installed skills with available ones first and pres
   );
 });
 
+test('switching teams keeps shared skills selectable and removes only the prior team choices', () => {
+  const base = { enabled: true, description: '', updatedAt: '', category: '工具' };
+  const installed = [
+    { ...base, name: '公共资料', id: 'shared', scope: { kind: 'global' as const } },
+    { ...base, name: '项目资料', id: 'project', scope: { kind: 'project' as const, projectId: 'a' } },
+    { ...base, name: '暂停资料', id: 'paused' },
+    { ...base, name: 'Canvas', id: 'browser-game-loop' },
+    { ...base, name: 'Three.js', id: 'threejs-game-loop' },
+  ];
+  const project = { id: 'a', capabilityPauses: { skills: ['paused'] } };
+  for (const [team, extra] of [
+    [null, []], ['game-canvas-2d', ['browser-game-loop']],
+    ['game-threejs-3d', ['threejs-game-loop']], [null, []],
+  ] as const) {
+    const menu = composerSkills(installed, project, team);
+    assert.deepEqual(menu.filter(s => !s.disabledReason).map(s => s.id), ['shared', 'project', ...extra]);
+    assert.equal(menu.find(s => s.id === 'paused')?.disabledReason, '本项目已暂停');
+  }
+});
+
 test('slash search includes upload, Chinese modes and the same skills and assets as Add', () => {
   const sources = {
     skills: [{ id: 'guide', name: '官方现代Web指南', description: '离线检索浏览器文档' }],

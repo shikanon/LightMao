@@ -866,7 +866,7 @@ test('only typed commands, public domains, and nonsensitive references are admit
   });
 });
 
-test('the group loads only on demand, respects workbench boundaries and the 64 tool ceiling', () => {
+test('the shared computer group loads only on demand and respects pauses and the 64 tool ceiling', () => {
   const f = fixture();
   const tools = f.session.tools();
   const names = (prompt: string) =>
@@ -885,8 +885,9 @@ test('the group loads only on demand, respects workbench boundaries and the 64 t
   assert.equal(list.length, 64);
   assert(computerNames.every((n) => list.some((t) => t.name === n)));
   for (const team of [null, 'game-canvas-2d', 'game-development', null] as const) {
-    assert.equal(skillAvailable(computerSkill, 'p', team), !team);
-    assert.equal(pluginsInExpertScope([computerPlugin], team).length, team ? 0 : 1);
+    assert.equal(skillAvailable(computerSkill, 'p', team), true);
+    assert.equal(skillAvailable(computerSkill, 'p', team, { skills: [computerSkill.id] }), false);
+    assert.equal(pluginsInExpertScope([computerPlugin], team).length, 1);
   }
 });
 

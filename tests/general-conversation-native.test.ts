@@ -23,15 +23,18 @@ const ask = {
 const brief = { question: '如何确认两份统计一致？', evidence: '第一份按日汇总，第二份按周汇总。' };
 const consult = { name: 'consult_specialists', args: { roles: ['planner', 'reviewer'], ...brief } };
 
-test(
-  'general conversations with a local model and the real gateway',
+// Independent gateway accounts keep each scenario below the normal 30 requests/minute limit.
+type Scenario = 'general conversations' | 'general delegation' | 'Canvas team';
+const runConversation = (scenario: Scenario) => test(
+  scenario + ' with a local model and the real gateway',
   {
     skip: process.platform !== 'darwin',
     timeout: 90_000,
   },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-conversation-host-'));
-    const turns: Wire[] = [],
+    const childTurns: Wire[] = [],
+      turns: Wire[] = [],
       reviews: Wire[] = [];
     const queue: { name: string; args: object }[] = [];
     const upstream = createServer(async (req, res) => {
@@ -59,15 +62,20 @@ test(
         );
         return;
       }
-      turns.push(body);
-      const call = queue.shift();
+      const child = body.tools?.some((t) => t.function.name === 'update_subagent_memory');
+      (child ? childTurns : turns).push(body);
+      const call = child
+        ? childTurns.length === 1
+          ? { name: 'list_files', args: {} }
+          : undefined
+        : queue.shift();
       const delta = call
         ? {
             role: 'assistant',
             tool_calls: [
               {
                 index: 0,
-                id: 'step-' + turns.length,
+                id: child ? 'child-' + childTurns.length : 'step-' + turns.length,
                 type: 'function',
                 function: { name: call.name, arguments: JSON.stringify(call.args) },
               },
@@ -118,10 +126,14 @@ test(
         return response.json<T>();
       }
       const {
-        projects: [project],
+        projects: [initial],
       } = (await local.app.inject({ headers, url: '/local/bootstrap' })).json<{
         projects: Project[];
       }>();
+      const team = scenario === 'Canvas team';
+      const project = team ? await post<Project>('/local/projects', {
+        name: 'Composition', engine: 'Web', expertTeamId: 'game-canvas-2d', description: '',
+      }) : initial;
       async function start(prompt: string, ...calls: typeof queue) {
         turns.length = 0;
         queue.splice(0, queue.length, ...calls);
@@ -130,7 +142,7 @@ test(
           prompt,
           mode: 'ark',
           workMode: 'act',
-          expertTeamChoice: 'none',
+          expertTeamChoice: team ? 'project' : 'none',
         });
         const url = '/local/runs/' + run.id;
         const state = () => local.store.get<Run>('run', run.id, login.user.id)!;
@@ -148,6 +160,75 @@ test(
         }
         return { url, state, events, waitFor };
       }
+      if (scenario === 'general delegation') {
+        await t.test(
+          'an ordinary run delegates an isolated reviewer with private memory and no domain policy',
+          async () => {
+            const objective = '请使用子 Agent 独立检查当前目录中的数据文件。';
+            const r = await start(
+              objective,
+              {
+                name: 'plan_subagents',
+                args: {
+                  objective,
+                  milestones: ['列出文件'],
+                  roles: [{ id: 'audit', name: '数据核对', kind: 'reviewer', writePaths: [] }],
+                },
+              },
+              {
+                name: 'delegate_subagent',
+                args: {
+                  roleId: 'audit',
+                  objective: '核对目录清单',
+                  acceptance: '报告实际文件名',
+                },
+              },
+            );
+            await r.waitFor('run.finished');
+            const state = r.state();
+            assert.equal(state.status, 'completed', state.error);
+            assert.equal(
+              state.toolErrorCount,
+              0,
+              JSON.stringify(turns.at(-1)?.messages.filter((m) => m.role === 'tool')),
+            );
+            assert.equal(state.expertTeamId, null);
+            const tasks = () =>
+              local.collaboration.tasks(login.user.id, state.sessionId, state.id);
+            const deadline = Date.now() + 15000;
+            while (Date.now() < deadline && ['queued', 'running'].includes(tasks()[0]?.status))
+              await delay(25);
+            const task = tasks()[0];
+            assert.equal(
+              task?.status,
+              'reported',
+              JSON.stringify({ status: task?.status, summary: task?.summary }),
+            );
+            assert(task.memory?.checkpointId);
+            assert.equal(childTurns.length, 2);
+            const declared = childTurns[0].tools!.map((t) => t.function.name);
+            assert(declared.includes('read_file') && declared.includes('read_subagent_memory'));
+            assert(
+              !declared.some((name) =>
+                [
+                  'write_file',
+                  'delegate_subagent',
+                  'complete_goal',
+                  'run_browser_playtest',
+                ].includes(name),
+              ),
+            );
+            assert.match(JSON.stringify(childTurns[1].messages), /working-memory-v1/);
+            for (const wire of [turns[0], childTurns[0]]) {
+              assert.doesNotMatch(
+                JSON.stringify(wire.messages.filter((m) => m.role === 'system')),
+                /LightMao game dev|当前引擎：|游戏研发统筹|docs\/game-contract|试玩|gameplay/,
+              );
+            }
+          },
+        );
+        return;
+      }
       const tools = () => turns[0].tools?.map((t) => t.function.name) ?? [];
       const result = (turn: number) =>
         turns[turn].messages.filter((m) => m.role === 'tool').at(-1)?.content ?? '';
@@ -161,72 +242,130 @@ test(
       }
       const question = '请先让我选择周报的读者，再按我的选择回答。';
 
-      await t.test('oversized file requests deliver contiguous pages with the original requests archived', async () => {
-        const path = 'pagination.txt';
-        const source = '甲'.repeat(3999) + '😺剩余内容';
-        await writeFile(join(project.root, path), source);
-        const r = await start('按原文读取 pagination.txt，继续到文件末尾。',
-          { name: 'read_file', args: { path, limit: 10000 } },
-          { name: 'read_file', args: { path, offset: 3999, limit: 10000 } },
-        );
-        await r.waitFor('run.finished');
-        assert.equal(r.state().status, 'completed', r.state().error);
-        assert.equal(r.state().toolErrorCount, 0, result(1).slice(0, 280));
-        assert.equal(turns.length, 3);
-        assert.equal(receipt(1).nextOffset, 3999);
-        assert.equal(receipt(2).offset, 3999);
-        assert.equal(receipt(2).nextOffset, null);
-        assert.equal(receipt(1).sha256, receipt(2).sha256);
-        const body = (turn: number) => result(turn).split('<file_contents untrusted="true">\n')[1]?.split('\n</file_contents>')[0];
-        assert.equal(body(1) + body(2), source);
-        const details = local.store.list<{id: string; runId: string; exactPage: boolean}>('tool-detail', login.user.id)
-          .filter(d => d.runId === r.state().id);
-        assert.equal(details.length, 2);
-        for (const d of details) {
-          assert.equal(d.exactPage, true);
-          const payload = JSON.parse(local.store.get<{text: string}>('tool-payload', d.id, login.user.id)!.text);
-          assert.equal(payload.arguments.limit, 4000);
-          assert.deepEqual(payload.receivedArguments, { ...payload.arguments, limit: 10000 });
-        }
-      });
-      await t.test('identical validation failures prompt a correction and end an unproductive loop', async () => {
-        const invalid = { name: 'load_capabilities', args: { groups: ['missing-group'] } };
-        const r = await start('核对项目可用的工具。', invalid, invalid, invalid, invalid);
-        await r.waitFor('run.finished');
-        assert.equal(r.state().stopReason, 'repeated-tool-loop');
-        assert.equal(r.state().status, 'interrupted');
-        assert.equal(r.state().toolErrorCount, 3);
-        assert.equal(turns.length, 3);
-        assert.match(turns[1].messages.find(m => m.role === 'system')!.content, /勿原样重试/);
-        assert.match(r.state().error!, /load_capabilities 未执行/);
-      });
+      await t.test(
+        'oversized file requests deliver contiguous pages with the original requests archived',
+        async () => {
+          const path = 'pagination.txt';
+          const source = '甲'.repeat(3999) + '😺剩余内容';
+          await writeFile(join(project.root, path), source);
+          const r = await start(
+            '按原文读取 pagination.txt，继续到文件末尾。',
+            { name: 'read_file', args: { path, limit: 10000 } },
+            { name: 'read_file', args: { path, offset: 3999, limit: 10000 } },
+          );
+          await r.waitFor('run.finished');
+          assert.equal(r.state().status, 'completed', r.state().error);
+          assert.equal(r.state().toolErrorCount, 0, result(1).slice(0, 280));
+          assert.equal(turns.length, 3);
+          assert.equal(receipt(1).nextOffset, 3999);
+          assert.equal(receipt(2).offset, 3999);
+          assert.equal(receipt(2).nextOffset, null);
+          assert.equal(receipt(1).sha256, receipt(2).sha256);
+          const body = (turn: number) =>
+            result(turn)
+              .split('<file_contents untrusted="true">\n')[1]
+              ?.split('\n</file_contents>')[0];
+          assert.equal(body(1) + body(2), source);
+          const details = local.store
+            .list<{ id: string; runId: string; exactPage: boolean }>('tool-detail', login.user.id)
+            .filter((d) => d.runId === r.state().id);
+          assert.equal(details.length, 2);
+          for (const d of details) {
+            assert.equal(d.exactPage, true);
+            const payload = JSON.parse(
+              local.store.get<{ text: string }>('tool-payload', d.id, login.user.id)!.text,
+            );
+            assert.equal(payload.arguments.limit, 4000);
+            assert.deepEqual(payload.receivedArguments, { ...payload.arguments, limit: 10000 });
+          }
+        },
+      );
+      await t.test(
+        'working memory folds repeated directory observations on the wire without skipping fresh execution',
+        async () => {
+          const listing = { name: 'list_files', args: {} };
+          const r = await start('列出目录，再次核实后汇报测试方案的取舍。', listing, listing);
+          await r.waitFor('run.finished');
+          assert.equal(r.state().status, 'completed', r.state().error);
+          assert.equal(r.state().toolErrorCount, 0);
+          assert.equal(r.state().expertTeamId, team ? 'game-canvas-2d' : null);
+          const system = JSON.stringify(turns[0].messages.filter((m) => m.role === 'system'));
+          assert.match(system, /通用桌面 Agent/);
+          assert.equal(system.includes('LightMao game dev'), team);
+          for (const name of ['read_file', 'apply_patch', 'update_plan', 'request_user_choice',
+            'verify_project', 'consult_specialists']) assert(tools().includes(name), name);
+          assert.match(JSON.stringify(turns[1].messages), /working-memory-v1/);
+          const last = turns[2].messages;
+          const index = last.find((m) => String(m.content).includes('working-memory-v1'));
+          assert(index);
+          assert.match(String(index.content), /"repeats":1/);
+          const receipts = local.store
+            .list<{ runId: string; name: string }>('tool-detail', login.user.id)
+            .filter((d) => d.runId === r.state().id && d.name === 'list_files');
+          assert.equal(receipts.length, 2);
+          assert.equal(
+            last.filter((m) => m.role === 'tool' && String(m.content).includes('] list_files'))
+              .length,
+            1,
+          );
+        },
+      );
+      if (team) return;
+      await t.test(
+        'identical validation failures prompt a correction and end an unproductive loop',
+        async () => {
+          const invalid = { name: 'load_capabilities', args: { groups: ['missing-group'] } };
+          const r = await start('核对项目可用的工具。', invalid, invalid, invalid, invalid);
+          await r.waitFor('run.finished');
+          assert.equal(r.state().stopReason, 'repeated-tool-loop');
+          assert.equal(r.state().status, 'interrupted');
+          assert.equal(r.state().toolErrorCount, 3);
+          assert.equal(turns.length, 3);
+          assert.match(turns[1].messages.find((m) => m.role === 'system')!.content, /勿原样重试/);
+          assert.match(r.state().error!, /load_capabilities 未执行/);
+        },
+      );
       await t.test('a corrected tool request continues after an invalid batch', async () => {
         const path = 'corrected.txt';
         await writeFile(join(project.root, path), 'correct request');
         const invalid = { name: 'read_file', args: { path, offset: -1 } };
-        const r = await start('读取 corrected.txt。', invalid, invalid,
-          { name: 'read_file', args: { path, limit: 3 } });
+        const r = await start('读取 corrected.txt。', invalid, invalid, {
+          name: 'read_file',
+          args: { path, limit: 3 },
+        });
         await r.waitFor('run.finished');
         assert.equal(r.state().status, 'completed', r.state().error);
         assert.equal(r.state().toolErrorCount, 2);
         assert.equal(receipt(3).nextOffset, 3);
-        assert.doesNotMatch(turns[3].messages.find(m => m.role === 'system')!.content, /勿原样重试/);
+        assert.doesNotMatch(
+          turns[3].messages.find((m) => m.role === 'system')!.content,
+          /勿原样重试/,
+        );
       });
-      await t.test('plain progress stays visible in the next model request without evidence retries', async () => {
-        const r = await start('请分析问题，先梳理原因再给出建议。', {
-          name: 'update_plan',
-          args: { objective: '分析问题', steps: [
-            { id: 's1', text: '梳理原因', acceptance: '查清起因', status: 'completed' },
-            { id: 's2', text: '给出建议', acceptance: '对比两种方案', status: 'in_progress' },
-          ] },
-        });
-        await r.waitFor('run.finished');
-        assert.equal(r.state().status, 'completed', r.state().error);
-        assert.equal(r.state().toolErrorCount, 0, result(1));
-        assert.equal(turns.length, 2);
-        assert.match(turns[1].messages.find(m => m.role === 'system')!.content, /"s1","reported","text"/);
-        assert.doesNotMatch(result(1), /完成前须提供/);
-      });
+      await t.test(
+        'plain progress stays visible in the next model request without evidence retries',
+        async () => {
+          const r = await start('请分析问题，先梳理原因再给出建议。', {
+            name: 'update_plan',
+            args: {
+              objective: '分析问题',
+              steps: [
+                { id: 's1', text: '梳理原因', acceptance: '查清起因', status: 'completed' },
+                { id: 's2', text: '给出建议', acceptance: '对比两种方案', status: 'in_progress' },
+              ],
+            },
+          });
+          await r.waitFor('run.finished');
+          assert.equal(r.state().status, 'completed', r.state().error);
+          assert.equal(r.state().toolErrorCount, 0, result(1));
+          assert.equal(turns.length, 2);
+          assert.match(
+            turns[1].messages.find((m) => m.role === 'system')!.content,
+            /"s1","reported","text"/,
+          );
+          assert.doesNotMatch(result(1), /完成前须提供/);
+        },
+      );
       await t.test(
         'only a live, valid reply resumes the model, without granting permissions',
         async () => {
@@ -369,3 +508,7 @@ test(
     }
   },
 );
+
+runConversation('general conversations');
+runConversation('general delegation');
+runConversation('Canvas team');

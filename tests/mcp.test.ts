@@ -13,6 +13,7 @@ import { McpManager, mcpCreateSchema, mcpPatchSchema } from '../apps/agent/mcp.t
 import { safeMcpSchema } from '../apps/agent/mcp-schema.ts';
 import { mcpEndpoint, mcpFetch } from '../apps/agent/mcp-transport.ts';
 import { ToolContextArchive, TOOL_CONTEXT_LIMITS } from '../apps/agent/tool-context.ts';
+import type { CapabilityScope } from '../packages/shared/expert-teams.ts';
 
 test('untrusted MCP schemas and endpoints cannot introduce code, regular expressions, references or redirects', async () => {
   for (const schema of [
@@ -429,4 +430,88 @@ test('remote MCP authenticates only with configured headers and rechecks the too
     await new Promise<void>((resolve) => http.close(() => resolve()));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('MCP approval budgets one active team plus common tools and honors a pause before dispatch', async (t) => {
+  let calls = 0;
+  let beforeDispatch: (() => void) | undefined;
+  const http = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end();
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const message = JSON.parse(Buffer.concat(chunks).toString());
+    if (message.id === undefined) return res.writeHead(202).end();
+    let result: unknown;
+    if (message.method === 'initialize') {
+      result = { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} },
+        serverInfo: { name: 'scope fixture', version: '1' } };
+    } else if (message.method === 'tools/list') {
+      beforeDispatch?.();
+      result = { tools: Array.from({ length: 24 }, (_, i) => ({
+        name: 'read_' + i, description: 'Read fixture data',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        annotations: { readOnlyHint: true },
+      })) };
+    } else {
+      calls++;
+      result = { content: [{ type: 'text', text: 'ok' }] };
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-mcp-scope-'));
+  const store = new Store(join(dir, 'local.sqlite'));
+  const projects = new ProjectService(store, dir);
+  const executor = new IsolatedExecutor(dir);
+  const manager = new McpManager({
+    store, dataDir: dir, projects, executor,
+    encrypt: (s) => Buffer.from(s).toString('base64'),
+    decrypt: (s) => Buffer.from(s, 'base64').toString(),
+  });
+  t.after(async () => {
+    await manager.close();
+    await executor.close();
+    store.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
+  });
+  const project = await projects.create('alice', { name: 'Scoped', description: '', engine: 'Web' });
+  const signal = new AbortController().signal;
+  const approve = async (scope: CapabilityScope, count: number) => {
+    const plugin = await manager.create('alice', mcpCreateSchema.parse({
+      projectId: project.id, scope, name: scope.kind, transport: 'http',
+      endpoint: `http://127.0.0.1:${(http.address() as { port: number }).port}/mcp`,
+    }));
+    const probe = await manager.probe('alice', plugin.id);
+    return manager.approve('alice', plugin.id, {
+      catalogHash: probe.catalogHash!, tools: probe.tools.slice(0, count).map(t => t.name),
+    });
+  };
+  await approve({ kind: 'expert-team', expertTeamId: 'game-development' }, 22);
+  await approve({ kind: 'expert-team', expertTeamId: 'game-canvas-2d' }, 22);
+  await approve({ kind: 'project', projectId: project.id }, 1);
+  const global = await approve({ kind: 'global' }, 1);
+  assert.equal(manager.tools('alice', project, signal).length, 2);
+  const tools = manager.tools('alice', project, signal, 'game-canvas-2d');
+  assert.equal(tools.length, 24);
+  await assert.rejects(approve({ kind: 'global' }, 1), /最多 24/);
+  const shared = tools.find(tool => tool.label.startsWith('global'))!;
+  const setPaused = (paused: boolean) => projects.setCapabilityPause('alice', project.id, 'mcp', global.id, paused);
+  setPaused(true);
+  assert.equal(manager.tools('alice', project, signal, 'game-canvas-2d', {}).length, 23);
+  const paused = await shared.execute('paused', {});
+  assert.equal((paused.details as { outcome: string }).outcome, 'failed');
+  assert.equal(calls, 0);
+  setPaused(false);
+  beforeDispatch = () => setPaused(true);
+  const pausedWhileConnecting = await shared.execute('paused-while-connecting', {});
+  assert.equal((pausedWhileConnecting.details as { outcome: string }).outcome, 'failed');
+  assert.equal(calls, 0);
+  beforeDispatch = undefined;
+  setPaused(false);
+  const resumed = await shared.execute('resumed', {});
+  assert.equal((resumed.details as { outcome: string }).outcome, 'completed');
+  assert.equal(calls, 1);
 });

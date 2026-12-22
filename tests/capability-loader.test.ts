@@ -9,6 +9,7 @@ const pool = [
   'generate_image',
   'generate_video',
   'prepare_game_asset',
+  'prepare_frontend_engine',
   'analyze_reference',
   'run_browser_playtest',
 ].map((name) => ({ name })) as AgentTool[];
@@ -38,16 +39,16 @@ test('starter declarations fit the gateway budget even with many approved MCP to
   assert(tools.includes('load_capabilities'));
 });
 
-test('deferred specialist project writers recover on the next request even after loading code', async () => {
+test('teams keep baseline file tools and can recover deferred project extensions', async () => {
   const saved: string[][] = [];
   const loader = capabilityLoader(pool, '你可以把网页地址发给我', false, undefined, {
     gameTeamActive: true, onLoaded: groups => saved.push(groups),
   });
   const load = loader.select().find(tool => tool.name === 'load_capabilities')!;
-  assert.match(load.description, /project .*write_file/);
+  assert.match(load.description, /project .*prepare_frontend_engine/);
   await load.execute('code-only', { groups: ['code'] }, new AbortController().signal);
-  assert(!loader.select().some(tool => tool.name === 'write_file'));
-  assert.equal(loader.recoverMissingTool('write_file'), 'project');
+  assert(loader.select().some(tool => tool.name === 'write_file'));
+  assert.equal(loader.recoverMissingTool('prepare_frontend_engine'), 'project');
   assert(saved.at(-1)?.includes('project'));
   assert(loader.select().some(tool => tool.name === 'write_file'));
   assert.equal(loader.recoverMissingTool('write_file'), undefined);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -77,6 +78,7 @@ type Options = {
   executor: IsolatedExecutor;
   electronPath?: string;
   prompt: string;
+  professionalPlaytest?: boolean;
   signal: AbortSignal;
   host?: ComputerHost;
   stop: () => void;
@@ -199,7 +201,7 @@ export class BuiltinBrowser {
     private windows: BrowserWindows,
     private o: Options,
   ) {
-    this.intent = browserIntent(o.prompt);
+    this.intent = browserIntent(o.prompt, o);
   }
   get connected() {
     return !!this.win && !this.win.closed;
@@ -264,6 +266,19 @@ export class BuiltinBrowser {
       else await win.close();
     }
     this.o.host?.end(this.o.run);
+  }
+  // Transient comparison only. Never put this fingerprint in a receipt,
+  // and never infer a current action token from a matching observation.
+  workingMemoryVersion(callId: string) {
+    const { live, view } = this;
+    if (!live || live.call !== callId || !view || !this.connected || this.o.signal.aborted) return;
+    const { url, title, text, actions } = view.observation;
+    return createHash('sha256')
+      .update(
+        JSON.stringify([url, title, text, actions, view.viewport, view.canGoBack, view.canGoForward]),
+      )
+      .update(live.image ?? '')
+      .digest('hex');
   }
   project(messages: AgentMessage[], sendImages: boolean) {
     const live = this.live;

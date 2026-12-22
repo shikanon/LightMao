@@ -125,7 +125,7 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <p className="team-hint">选择一个工作台开始；可在详情中查看它包含的技能与工具。</p>
+        <p className="team-hint">工作台保留已授权的全局和项目能力，按需加载专业技能与工具。</p>
         <div className="expert-team-grid">
           {teams.map((team) => (
             <WorkbenchCard
@@ -243,6 +243,7 @@ function TeamDetailModal({
           </div>
           <p>{team.description}</p>
         </div>
+        <p className="team-hint">以下只列出工作台扩展。通用工具、记忆和子 Agent 继续可用，实际权限以全局开关和项目设置为准。</p>
 
         <section className="workbench-detail-section">
           <div className="workbench-detail-heading">

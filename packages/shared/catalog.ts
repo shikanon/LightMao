@@ -75,7 +75,7 @@ export const catalog: Plugin[] = [
     id: 'collaboration',
     name: 'Sub-Agent 协作',
     description:
-      '复杂游戏任务自动分派素材、玩法与框架；私有工程副本、滚动检查点、实时截图核验与共享租约。主Agent核验后合并，可回滚系统记录的变更。',
+      '将复杂任务分配给独立的子 Agent，在私有项目副本中工作并记录检查点。主 Agent 核验后合并，可回滚系统记录的变更。',
     category: '开发工具',
     version: '1.0.0',
     publisher: 'LightMao',
@@ -244,7 +244,7 @@ export const catalog: Plugin[] = [
   {
     id: 'writer',
     name: '文件创作',
-    description: '将关卡方案、代码与配置写入项目。写操作按项目排队执行。',
+    description: '将文档、代码与配置写入项目。写操作按项目排队执行。',
     category: '开发工具',
     version: '1.0.0',
     publisher: 'LightMao',

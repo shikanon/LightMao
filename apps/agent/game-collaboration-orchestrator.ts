@@ -115,7 +115,7 @@ const dispatchId = (input: Pick<GameCollaborationInput, 'owner' | 'project' | 's
     JSON.stringify(['game-collaboration-v1', input.owner, input.project, input.session, input.goalId]),
   );
 const at = () => new Date().toISOString();
-const flights = new WeakMap<Store, Map<string, Promise<GameCollaborationResult>>>();
+const flights = new WeakMap<Store, Map<string, { parentRun: string; work: Promise<GameCollaborationResult> }>>();
 type DispatchIntent = {
   id: string;
   ownerId?: string;
@@ -736,9 +736,25 @@ export class GameCollaborationOrchestrator {
       .exec(`CREATE TRIGGER IF NOT EXISTS immutable_subagent_method_attempt_update BEFORE UPDATE ON records WHEN OLD.kind='subagent-method-attempt' BEGIN SELECT RAISE(ABORT,'immutable subagent method attempt'); END;
       CREATE TRIGGER IF NOT EXISTS immutable_subagent_method_attempt_delete BEFORE DELETE ON records WHEN OLD.kind='subagent-method-attempt' BEGIN SELECT RAISE(ABORT,'immutable subagent method attempt'); END;`);
   }
+  /** A Goal keeps one dispatch claim across rounds. A different team may
+   * neither inherit its worker IDs nor start an overlapping dispatch. */
+  private dispatchInScope(
+    input: Pick<GameCollaborationInput, 'owner' | 'project' | 'session' | 'goalId'> & { parentRun?: string },
+    originalRun: string,
+  ) {
+    const currentRun = input.parentRun ??
+      this.o.store.get<AgentGoal>('agent-goal', input.goalId, input.owner)?.currentRunId;
+    if (!currentRun || !originalRun) return false;
+    const current = this.o.store.get<Run>('run', currentRun, input.owner);
+    const original = this.o.store.get<Run>('run', originalRun, input.owner);
+    return !!current && !!original && current.expertTeamId === original.expertTeamId &&
+      [current, original].every(run => run.projectId === input.project &&
+        run.sessionId === input.session && run.goalId === input.goalId);
+  }
   observeMainFiles(
     input: Pick<GameCollaborationInput, 'owner' | 'project' | 'session' | 'goalId'> & {
       contractHash: string;
+      parentRun?: string;
     },
     source: Readonly<EngineSnapshot>,
   ) {
@@ -747,6 +763,7 @@ export class GameCollaborationOrchestrator {
     if (
       !intent ||
       !scope ||
+      !this.dispatchInScope(input, intent.parentRunId) ||
       intent.status !== 'started' ||
       intent.goalId !== input.goalId ||
       intent.projectId !== input.project ||
@@ -843,7 +860,7 @@ export class GameCollaborationOrchestrator {
       }
       this.goal(input, task.goalBinding.contractHash);
     }
-    return this.o.collaboration.tasks(input.owner, input.session);
+    return this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
   }
   ensure(
     input: GameCollaborationInput,
@@ -862,9 +879,11 @@ export class GameCollaborationOrchestrator {
     }
     const key = JSON.stringify([input.owner, input.project, input.session, input.goalId]);
     const prior = active.get(key);
-    if (prior) return prior;
+    if (prior) return this.dispatchInScope(input, prior.parentRun)
+      ? prior.work
+      : Promise.resolve({ status: 'needs_reconcile', reason: 'dispatch_scope_changed' });
     const work = this.perform(input, prepareFrontendEngine).finally(() => active!.delete(key));
-    active.set(key, work);
+    active.set(key, { parentRun: input.parentRun, work });
     return work;
   }
   /** Look up the actual host dispatch rather than trusting a model-supplied
@@ -877,7 +896,7 @@ export class GameCollaborationOrchestrator {
     if (!path || !input.authorized || input.planning) return;
     const goal = this.goal(input);
     const tasks = this.o.collaboration
-      .tasks(input.owner, input.session)
+      .tasks(input.owner, input.session, input.parentRun)
       .filter(
         (task) =>
           task.projectId === input.project &&
@@ -901,6 +920,7 @@ export class GameCollaborationOrchestrator {
     const scopes = intents.flatMap((intent) => {
       if (!intent?.mainWriteScope) return []; // Explicit compatibility boundary.
       if (
+        !this.dispatchInScope(input, intent.parentRunId) ||
         intent.projectId !== input.project ||
         intent.sessionId !== input.session ||
         intent.goalId !== goal.id ||
@@ -959,7 +979,8 @@ export class GameCollaborationOrchestrator {
     const intent = this.o.store.get<DispatchIntent>(kind, dispatchId(input), input.owner);
     const scope = intent?.visualProductionScope;
     if (!intent || !scope || intent.status !== 'started') return;
-    if (intent.projectId !== input.project || intent.sessionId !== input.session ||
+    if (!this.dispatchInScope(input, intent.parentRunId) ||
+        intent.projectId !== input.project || intent.sessionId !== input.session ||
         intent.goalId !== goal.id || intent.goalContractHash !== goal.contractHash ||
         !verifyGameVisualProductionScope(scope) ||
         scope.contractSha256 !== intent.contractSha256 ||
@@ -972,7 +993,7 @@ export class GameCollaborationOrchestrator {
       return input.referenceIds.includes(row.id) &&
         reference?.status === 'ready' && reference.sha256 === row.sha256;
     });
-    const active = this.o.collaboration.tasks(input.owner, input.session).filter(task =>
+    const active = this.o.collaboration.tasks(input.owner, input.session, input.parentRun).filter(task =>
       intent.taskIds.includes(task.id) && task.orchestrationId === intent.id &&
       task.projectId === input.project && task.sessionId === input.session &&
       task.goalBinding?.goalId === goal.id && task.goalBinding.contractHash === goal.contractHash &&
@@ -1155,10 +1176,10 @@ export class GameCollaborationOrchestrator {
       observations.push(observation);
       try {
         await this.contractHash(input, root, wait.contractSha256);
-        const plan = this.o.collaboration.plan(input.owner, input.session);
+        const plan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
         if (plan?.revision !== wait.planRevision || plan.window !== wait.window)
           throw Error('waiting_plan_or_window_changed');
-        const tasks = this.o.collaboration.tasks(input.owner, input.session);
+        const tasks = this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
         const currentSource = await this.o.executor.file<EngineSnapshot>(
           root, false, 'fingerprint_project', {}, input.signal);
         const dependencies = wait.dependsOnRoles.map(roleId => selectGameDependencyProducer({
@@ -1514,8 +1535,8 @@ export class GameCollaborationOrchestrator {
       const currentGoal = this.goal(input, goal.contractHash);
       if (currentGoal.currentRunId !== input.parentRun)
         throw Error('current_contract_review_parent_changed');
-      const plan = this.o.collaboration.plan(input.owner, input.session);
-      const tasks = this.o.collaboration.tasks(input.owner, input.session);
+      const plan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
+      const tasks = this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
       const dispatch = this.o.store.get<DispatchIntent>(kind, historical.id, input.owner);
       if (!plan || plan.projectId !== input.project ||
           subagentDigest(dispatch) !== subagentDigest(historical))
@@ -1710,10 +1731,10 @@ export class GameCollaborationOrchestrator {
     if (!this.o.remainingEvidence && !this.o.store.get<AgentPlan>('agent-plan', input.session, input.owner)
       ?.steps.some(step => step.status !== 'completed' && step.action &&
         ['create', 'edit', 'assemble'].includes(step.action))) return known;
-    const plan = this.o.collaboration.plan(input.owner, input.session);
+    const plan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
     const tasks = await this.settleEmptyTasks(
       input,
-      this.o.collaboration.tasks(input.owner, input.session),
+      this.o.collaboration.tasks(input.owner, input.session, input.parentRun),
     );
     let remainingDiagnostics: GameCollaborationResult['remainingWork'];
     let implementationDiagnostics: GameCollaborationResult['implementationDiagnostics'];
@@ -2233,8 +2254,8 @@ export class GameCollaborationOrchestrator {
       if (!motionLane) return true;
       const fresh = this.idleDeferredArt(
         input, this.goal(input, goal.contractHash),
-        this.o.collaboration.plan(input.owner, input.session),
-        this.o.collaboration.tasks(input.owner, input.session),
+        this.o.collaboration.plan(input.owner, input.session, input.parentRun),
+        this.o.collaboration.tasks(input.owner, input.session, input.parentRun),
       );
       return fresh?.taskId === motionLane.taskId && fresh.receiptRef === motionLane.receiptRef &&
         fresh.receiptSha256 === motionLane.receiptSha256 &&
@@ -2304,11 +2325,11 @@ export class GameCollaborationOrchestrator {
     }
     if (motionLane && (!(await this.o.externalStateConfirmed?.(input)) || !motionLaneCurrent()))
       return stopped('deferred_art_motion_scope_changed');
-    const currentPlan = this.o.collaboration.plan(input.owner, input.session);
+    const currentPlan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
     if (
       currentPlan?.revision !== plan.revision ||
       currentPlan.window !== plan.window ||
-      fingerprint(this.o.collaboration.tasks(input.owner, input.session)) !== taskFingerprint
+      fingerprint(this.o.collaboration.tasks(input.owner, input.session, input.parentRun)) !== taskFingerprint
     )
       return stopped('remaining_window_changed_before_claim');
     const currentTasks = tasks.filter((task) => task.window === plan.window);
@@ -2412,7 +2433,7 @@ export class GameCollaborationOrchestrator {
             item.projectId === input.project &&
             item.status !== 'started',
         );
-      const planNow = this.o.collaboration.plan(input.owner, input.session);
+      const planNow = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
       if (
         existing ||
         pending ||
@@ -2424,7 +2445,7 @@ export class GameCollaborationOrchestrator {
         !motionLaneCurrent() ||
         !referencesCurrent() ||
         !implementationPlanCurrent() ||
-        fingerprint(this.o.collaboration.tasks(input.owner, input.session)) !== taskFingerprint
+        fingerprint(this.o.collaboration.tasks(input.owner, input.session, input.parentRun)) !== taskFingerprint
       ) {
         this.o.store.db.exec('COMMIT');
         return existing || pending
@@ -2525,7 +2546,7 @@ export class GameCollaborationOrchestrator {
             ...parsed.plan,
             roles: work.roles,
             revision: plan.revision,
-          });
+          }, input.parentRun);
       save({ planRevision: next.revision });
       for (const role of work.roles) {
         this.goal(input, goal.contractHash);
@@ -2670,7 +2691,7 @@ export class GameCollaborationOrchestrator {
       return result;
     } catch (error) {
       const children = this.o.collaboration
-        .tasks(input.owner, input.session)
+        .tasks(input.owner, input.session, input.parentRun)
         .filter((task) => task.orchestrationId === id);
       save({
         status: 'needs_reconcile',
@@ -2715,9 +2736,11 @@ export class GameCollaborationOrchestrator {
       return { status: 'skipped', reason: 'references_not_selected_by_parent' };
     const id = dispatchId(input);
     let intent = this.o.store.get<DispatchIntent>(kind, id, input.owner);
+    if (intent && !this.dispatchInScope(input, intent.parentRunId))
+      return { status: 'needs_reconcile', reason: 'dispatch_scope_changed' };
     if (!intent) {
-      const plan = this.o.collaboration.plan(input.owner, input.session);
-      const tasks = this.o.collaboration.tasks(input.owner, input.session);
+      const plan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
+      const tasks = this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
       if (plan || tasks.length)
         return {
           status: 'existing',
@@ -2798,7 +2821,7 @@ export class GameCollaborationOrchestrator {
       }
       const sessionTasks = await this.settleEmptyTasks(
         input,
-        this.o.collaboration.tasks(input.owner, input.session),
+        this.o.collaboration.tasks(input.owner, input.session, input.parentRun),
       );
       const tasks = sessionTasks.filter((task) => task.orchestrationId === id);
       const originalParent =
@@ -2866,7 +2889,7 @@ export class GameCollaborationOrchestrator {
         );
       const initialSettled = !pending.length && tasks.every((task) => this.terminal(input, task));
       const independentMotionAllowed = !initialSettled && !contractChanged && this.o.remainingEvidence &&
-        this.idleDeferredArt(input, goal, this.o.collaboration.plan(input.owner, input.session), sessionTasks);
+        this.idleDeferredArt(input, goal, this.o.collaboration.plan(input.owner, input.session, input.parentRun), sessionTasks);
       if (initialSettled || independentMotionAllowed) {
         const currentWindow = sessionTasks.filter(
           (task) =>
@@ -2929,8 +2952,8 @@ export class GameCollaborationOrchestrator {
         );
       return this.result(intent, 'existing');
     }
-    const previousPlan = this.o.collaboration.plan(input.owner, input.session);
-    const previousTasks = this.o.collaboration.tasks(input.owner, input.session);
+    const previousPlan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
+    const previousTasks = this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
     if (previousPlan || previousTasks.length)
       return {
         status: 'existing',
@@ -2949,8 +2972,8 @@ export class GameCollaborationOrchestrator {
     const { provisional, contractReviewId, contractReviewDerivationId, contractReviewParentId } =
       reviewed;
     if (this.o.reviewContract) {
-      const changedPlan = this.o.collaboration.plan(input.owner, input.session);
-      const changedTasks = this.o.collaboration.tasks(input.owner, input.session);
+      const changedPlan = this.o.collaboration.plan(input.owner, input.session, input.parentRun);
+      const changedTasks = this.o.collaboration.tasks(input.owner, input.session, input.parentRun);
       if (changedPlan || changedTasks.length)
         return {
           status: 'existing',
@@ -3005,11 +3028,13 @@ export class GameCollaborationOrchestrator {
       const existing = this.o.store.get<DispatchIntent>(kind, id, input.owner);
       if (existing) {
         this.o.store.db.exec('COMMIT');
+        if (!this.dispatchInScope(input, existing.parentRunId))
+          return { status: 'needs_reconcile', reason: 'dispatch_scope_changed' };
         return this.result(existing, 'needs_reconcile', 'dispatch_already_claimed');
       }
       if (
-        this.o.collaboration.plan(input.owner, input.session) ||
-        this.o.collaboration.tasks(input.owner, input.session).length
+        this.o.collaboration.plan(input.owner, input.session, input.parentRun) ||
+        this.o.collaboration.tasks(input.owner, input.session, input.parentRun).length
       ) {
         this.o.store.db.exec('COMMIT');
         return { status: 'existing', reason: 'collaboration_created_concurrently' };
@@ -3024,8 +3049,8 @@ export class GameCollaborationOrchestrator {
       const assertBoundary = async () => {
         this.goal(input, goal.contractHash);
         await this.contractHash(input, project.root, contractSha256);
-        if (this.o.collaboration.plan(input.owner, input.session) ||
-          this.o.collaboration.tasks(input.owner, input.session).length)
+        if (this.o.collaboration.plan(input.owner, input.session, input.parentRun) ||
+          this.o.collaboration.tasks(input.owner, input.session, input.parentRun).length)
           throw Error('共享依赖准备期间协作分工已变化，未启动自动子任务');
       };
       if (project.engine === 'Three.js') {
@@ -3096,6 +3121,7 @@ export class GameCollaborationOrchestrator {
         input.session,
         input.project,
         parsed.plan,
+        input.parentRun,
       );
       intent = this.save(input, { ...intent, planRevision: plan.revision });
       // A new reference-wide visual window should produce an assemblable view
@@ -3167,7 +3193,7 @@ export class GameCollaborationOrchestrator {
       return result;
     } catch (error) {
       const actualTasks = this.o.collaboration
-        .tasks(input.owner, input.session)
+        .tasks(input.owner, input.session, input.parentRun)
         .filter((task) => task.orchestrationId === id);
       intent = this.save(input, {
         ...intent,
@@ -3182,7 +3208,7 @@ export class GameCollaborationOrchestrator {
       // unrelated session task, and never resubmit possibly started child models.
       await Promise.all(
         this.o.collaboration
-          .tasks(input.owner, input.session)
+          .tasks(input.owner, input.session, input.parentRun)
           .filter(
             (task) => task.orchestrationId === id && ['queued', 'running'].includes(task.status),
           )

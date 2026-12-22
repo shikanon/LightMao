@@ -141,6 +141,8 @@ export function mcpScope(plugin: {
   return { kind: 'project', projectId: plugin.projectId };
 }
 
+/** Team capabilities extend the common global + current project set.
+ * Visibility alone never grants a tool, installs a plugin or clears a pause. */
 export function capabilityInScope(
   scope: CapabilityScope,
   projectId: string,
@@ -148,28 +150,13 @@ export function capabilityInScope(
 ) {
   if (scope.kind === 'project') return scope.projectId === projectId;
   if (scope.kind === 'expert-team') return scope.expertTeamId === team;
-  return true;
+  return scope.kind === 'global';
 }
 
-/**
- * Runtime admission for a run. When a workbench (expert team) is active the
- * agent is isolated to workbench-scoped plus the current project's
- * capabilities; user-global capabilities are hidden so unrelated installed
- * skills/MCP cannot distract it. With no workbench (`team === null`, the
- * general / "none" path) the historical global + project behavior is kept.
- */
-export function runCapabilityInScope(
-  scope: CapabilityScope,
-  projectId: string,
-  team: ExpertTeamId | null,
-) {
-  if (!team) return capabilityInScope(scope, projectId, null);
-  if (scope.kind === 'global') return false;
-  return capabilityInScope(scope, projectId, team);
-}
+// Keep the runtime entry point in lockstep with the settings and composer.
+export const runCapabilityInScope = capabilityInScope;
 
 export function skillInScope(skill: ScopedSkill, projectId: string, team: ExpertTeamId | null) {
-  if (team && (skill.slug || skill.id) === 'computer-use') return false;
   if (bundledGameSkill(skill) && isGameExpertTeam(team)) {
     if (team === gameExpertTeam.id) return true;
     const route = bundledSkillRoute(skill);
@@ -186,16 +173,11 @@ export function skillAvailable(
   team: ExpertTeamId | null,
   pauses?: ProjectCapabilityPauses,
 ) {
-  if (!skill.enabled || capabilityPaused(pauses, 'skills', skill.id) ||
-      !skillInScope(skill, projectId, team))
-    return false;
-  // Workbench isolation: while a workbench is active, user-global skills are
-  // not admitted. The general path (team === null) keeps global skills.
-  return !team || skillScope(skill).kind !== 'global';
+  return skill.enabled && !capabilityPaused(pauses, 'skills', skill.id) &&
+    skillInScope(skill, projectId, team);
 }
 
 const gamePlugins = new Set([
-  'collaboration',
   'playtest',
   'image-generation',
   'audio-generation',
@@ -233,8 +215,6 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
 }
 
 export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
-  if (team) plugins = plugins.filter(plugin => !['builtin-browser','computer-use','project-verification','independent-consultation'].includes(plugin.id));
-  if (team === gameExpertTeam.id) return plugins;
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);
     const tools = isGameExpertTeam(team) ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
@@ -258,7 +238,7 @@ export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | nul
           tools,
         },
       ];
-    if (plugin.id === 'playtest' && team)
+    if (plugin.id === 'playtest' && team && team !== gameExpertTeam.id)
       return [{
         ...plugin,
         description: team === 'game-godot'

@@ -9,6 +9,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { Project, Mode, Run, AgentGoal, ToolDetail } from '../../packages/shared/types.ts';
 import {
   collaborationCapabilities,
+  collaborationCapabilitiesForTeam,
   type CollaborationPlan,
   type CollaborationRole,
   type CollaborationView,
@@ -37,6 +38,7 @@ import {
 } from './collaboration-policy.ts';
 import { SubagentMemoryService, bindSubagentMemory, semanticCapacity } from './subagent-memory.ts';
 import { SubagentTaskContexts, type SubagentTaskContextRead } from './subagent-task-context.ts';
+import { subagentInScope } from './subagent-team-scope.ts';
 import {
   installDependencyDeliveryRecords, commitDependencyRecord, buildIntegratedDelivery,
   selectUpstreamDeliveries, assertUpstreamSnapshot, buildConsumedDependencies,
@@ -519,6 +521,7 @@ export class CollaborationService {
     const run = this.options.store.get<Run>('run', actor.sourceRunId, owner);
     if (!run || run.sessionId !== task.sessionId || run.projectId !== task.projectId)
       fail('撤销来源不属于子任务的主运行、会话与项目');
+    if (actor.origin === 'agent') this.assertTaskScope(owner, task, actor.sourceRunId);
     if (actor.origin === 'agent' && run!.status !== 'running')
       fail('Agent撤销来源必须是正在运行的主Agent');
     if (task.goalBinding) {
@@ -810,6 +813,7 @@ export class CollaborationService {
     const input = subagentDispositionInputSchema.parse(raw);
     const task = this.get(owner, projectId, input.taskId),
       taskHash = subagentDigest(task);
+    this.assertTaskScope(owner, task, mainRunId);
     const goal = this.currentGoal(owner, sessionId);
     if (!goal?.contractHash || !task.goalBinding || !task.branchSha256)
       return fail('处置需要当前Goal和封存私有交付。');
@@ -1196,13 +1200,27 @@ export class CollaborationService {
     });
     return this.publicTask(ended);
   }
+  /** Bind access to the run that issued the call. A later change to the
+   * session or project default cannot reclassify an existing task. */
+  private caller(owner: string, session: string, runId: string, project?: string) {
+    const run = this.options.store.get<Run>('run', runId, owner);
+    if (run && (run.id !== runId || run.sessionId !== session || (project && run.projectId !== project)))
+      return fail('协作请求不属于当前会话或项目');
+    return run;
+  }
+  private assertTaskScope(owner: string, task: SubAgentTask, runId: string) {
+    const run = this.caller(owner, task.sessionId, runId, task.projectId);
+    if (!subagentInScope(this.options.store, owner, task, run)) fail('子任务不属于当前会话的协作范围');
+    return run;
+  }
   /** Model-only boundary; human UI reads retain explicit owner/project authorization. */
-  assertModelTask(owner: string, project: string, session: string, id: string, callerRun?: string) {
+  assertModelTask(owner: string, project: string, session: string, id: string, callerRun?: string,
+    readOnly = false) {
     const task = this.get(owner, project, id);
     if (task.sessionId !== session)
       fail('子任务不属于当前会话，不能读取、核验、合并或撤销其他聊天的任务');
-    if (callerRun && task.goalBinding) {
-      const caller = this.options.store.get<Run>('run', callerRun, owner);
+    const caller = callerRun ? this.assertTaskScope(owner, task, callerRun) : undefined;
+    if (callerRun && !readOnly && task.goalBinding) {
       if (
         !caller ||
         caller.sessionId !== session ||
@@ -1482,18 +1500,38 @@ export class CollaborationService {
     const task = this.get(owner, project, id);
     return readSubagentSourceReview(this.options.store, owner, task, this.currentGoal(owner, task.sessionId), source);
   }
-  tasks(owner: string, session: string) {
+  tasks(owner: string, session: string, callerRun?: string) {
+    const caller = callerRun ? this.caller(owner, session, callerRun) : undefined;
     return this.options.store
       .list<StoredTask>('subagent-task', owner)
-      .filter((t) => t.sessionId === session);
+      .filter((t) => t.sessionId === session && (!callerRun || subagentInScope(this.options.store, owner, t, caller)));
   }
-  plan(owner: string, session: string) {
-    return this.options.store.get<CollaborationPlan>('collaboration-plan', session, owner);
+  plan(owner: string, session: string, callerRun?: string) {
+    const plan = this.options.store.get<CollaborationPlan>('collaboration-plan', session, owner);
+    if (!callerRun || !plan) return plan;
+    const caller = this.caller(owner, session, callerRun, plan.projectId);
+    if (plan.expertTeamId !== undefined) return plan.expertTeamId === caller?.expertTeamId ? plan : undefined;
+    // A legacy plan can only be attributed through its own window. Never
+    // infer its scope from role names, the current selector or another window.
+    const window = this.tasks(owner, session).filter(t => t.window === plan.window);
+    if (!window.length) return caller?.expertTeamId === undefined ? plan : undefined;
+    return window.every(t => subagentInScope(this.options.store, owner, t, caller)) ? plan : undefined;
   }
-  setPlan(owner: string, session: string, project: string, raw: unknown) {
+  setPlan(owner: string, session: string, project: string, raw: unknown, callerRun?: string) {
     const input = collaborationPlanInput.parse(raw),
-      previous = this.plan(owner, session);
-    if (previous && input.revision !== previous.revision) fail('协作规划版本已变化，请回读');
+      previous = this.plan(owner, session),
+      visible = this.plan(owner, session, callerRun),
+      caller = callerRun ? this.caller(owner, session, callerRun, project) : undefined;
+    if (previous && (visible ? input.revision !== visible.revision : input.revision !== undefined))
+      fail('协作规划版本已变化，请回读');
+    const team = callerRun ? caller?.expertTeamId : previous?.expertTeamId;
+    if (team !== undefined) {
+      const capabilities = collaborationCapabilitiesForTeam(team);
+      if (input.roles.some(r => r.capabilities?.some(c => !capabilities.includes(c))))
+        fail('角色请求了当前协作范围以外的能力');
+    }
+    // Window numbers and pending-work barriers are session-wide even when
+    // some roles are private to another scope. A switch cannot bypass them.
     if (this.tasks(owner, session).some((t) => !this.taskSettlement(owner, project, t.id).settled))
       fail('当前窗口尚有待核验任务，不能覆盖全局规划');
     const { revision: _, ...body } = input;
@@ -1501,14 +1539,15 @@ export class CollaborationService {
       ...body,
       id: session,
       projectId: project,
+      ...(team !== undefined ? { expertTeamId: team } : {}),
       revision: (previous?.revision || 0) + 1,
       window: previous ? previous.window + 1 : 1,
-      createdAt: previous?.createdAt || stamp(),
+      createdAt: visible?.createdAt || stamp(),
       updatedAt: stamp(),
     });
   }
-  nextWindow(owner: string, session: string, revision: number) {
-    const plan = this.plan(owner, session) || fail('请先规划协作大纲和角色权限');
+  nextWindow(owner: string, session: string, revision: number, callerRun?: string) {
+    const plan = this.plan(owner, session, callerRun) || fail('请先规划协作大纲和角色权限');
     if (plan.revision !== revision) fail('协作规划版本已变化');
     const tasks = this.tasks(owner, session).filter((t) => t.window === plan.window);
     if (
@@ -1518,28 +1557,38 @@ export class CollaborationService {
       fail('当前窗口的任务需先核验、合并或有宿主核对的源码处置；不能继承未经核实的汇报');
     return this.options.store.put('collaboration-plan', owner, {
       ...plan,
+      ...(callerRun ? { expertTeamId: this.caller(owner, session, callerRun, plan.projectId)?.expertTeamId } : {}),
       window: plan.window + 1,
       revision: plan.revision + 1,
       updatedAt: stamp(),
     });
   }
-  view(owner: string, session: string, project: string): CollaborationView {
-    const tasks = this.tasks(owner, session).slice(-24).map(t => this.publicTask(t));
+  view(owner: string, session: string, project: string, callerRun?: string): CollaborationView {
+    const caller = callerRun ? this.caller(owner, session, callerRun, project) : undefined;
+    const visible = this.tasks(owner, session, callerRun);
+    const ids = new Set(visible.map(t => t.id));
+    const tasks = visible.slice(-24).map(t => this.publicTask(t));
     const worktreeStates: NonNullable<CollaborationView['worktreeStates']> = {};
     for (const t of tasks) if (t.workspace?.kind === 'git-worktree') {
       const saved = this.options.store.get<{ state: 'kept' | 'archived' }>('subagent-worktree-state', t.id, owner);
       if (saved) worktreeStates[t.id] = saved.state;
     }
     return {
-      plan: this.plan(owner, session),
+      plan: this.plan(owner, session, callerRun),
       tasks,
       ...(Object.keys(worktreeStates).length ? { worktreeStates } : {}),
-      leases: this.leases.list(owner, project),
+      leases: this.leases.list(owner, project).filter(lease => !callerRun || ids.has(lease.holder)),
       sources: this.options.groundTruth.sources(owner, project),
-      evidence: this.options.groundTruth.list(owner, project),
+      evidence: this.options.groundTruth.list(owner, project).filter(evidence => {
+        if (!callerRun) return true;
+        if (evidence.sessionId !== session) return false;
+        const origin = this.options.store.get<Run>('run', evidence.runId, owner);
+        return !!origin && origin.projectId === project && origin.sessionId === session &&
+          origin.expertTeamId === caller?.expertTeamId;
+      }),
       checkpoints: this.options.store
         .list<SharedCheckpoint>('shared-checkpoint', owner)
-        .filter((p) => p.projectId === project)
+        .filter((p) => p.projectId === project && (!callerRun || ids.has(p.taskId)))
         .slice(-16)
         .map(({ files: _, ...p }) => p),
     };
@@ -1584,9 +1633,9 @@ export class CollaborationService {
   }
   /** An authenticated declaration remains visible after merge; it is never
    * dispatch evidence for another paid attempt or proof of fulfilled scope. */
-  assetProductionObligations(owner: string, project: string, session: string) {
+  assetProductionObligations(owner: string, project: string, session: string, callerRun?: string) {
     const goal = this.currentGoal(owner, session);
-    const tasks = this.tasks(owner, session).filter(task => task.projectId === project &&
+    const tasks = this.tasks(owner, session, callerRun).filter(task => task.projectId === project &&
       goal?.projectId === project && task.assetProduction && task.goalBinding?.goalId === goal.id).reverse();
     const result = {
       tasks: [] as Record<string, unknown>[], omittedTasks: tasks.length,
@@ -1622,10 +1671,10 @@ export class CollaborationService {
    * This authenticates the original declaration, not its present fulfillment.
    * Bounded independently of the last-six task index; omitted work remains
    * accessible in each original manifest, without keeping workers active. */
-  sourceSubmissionObligations(owner: string, project: string, session: string) {
+  sourceSubmissionObligations(owner: string, project: string, session: string, callerRun?: string) {
     const goal = this.currentGoal(owner, session);
     const candidates = (goal?.projectId === project && goal.contractHash
-      ? this.tasks(owner, session) : []).filter(task =>
+      ? this.tasks(owner, session, callerRun) : []).filter(task =>
       task.projectId === project && task.sourceSubmission &&
       task.goalBinding?.goalId === goal?.id)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
@@ -1785,6 +1834,7 @@ export class CollaborationService {
       const original = this.get(owner, projectId, id),
         originalSha = recoveryDigest(original),
         neverStarted = !original.memory && !original.runtimeAttempt;
+      this.assertTaskScope(owner, original, parentRunId);
       if (original.sourceSubmission)
         fail('私有源码已封存提交；保留原尝试与停止记录，由当前Main读取原变更并作处置，不能重新启动已提交子模型。');
       if (original.assetProduction)
@@ -1843,7 +1893,7 @@ export class CollaborationService {
             original,
             readSubagentAttemptStop(this.options.store, owner, original),
           );
-        const plan = this.plan(owner, session);
+        const plan = this.plan(owner, session, parentRunId);
         if (
           !plan ||
           plan.projectId !== projectId ||
@@ -2187,7 +2237,9 @@ export class CollaborationService {
     if (this.closing || this.stoppedParents.has(parentRunId))
       fail('协作服务或主运行已停止，不能创建子任务');
     const input = delegateInput.parse(raw),
-      plan = this.plan(owner, session) || fail('先保存全局大纲、接口契约和角色权限，再分派任务');
+      caller = this.caller(owner, session, parentRunId, projectId),
+      plan = this.plan(owner, session, parentRunId) || fail('先保存全局大纲、接口契约和角色权限，再分派任务');
+    if (plan.projectId !== projectId) fail('协作规划不属于当前项目');
     const selected =
       plan.roles.find((r) => r.id === input.roleId) || fail('角色不在当前全局规划中');
     if (this.tasks(owner, session).filter((t) => t.window === plan.window).length >= collaborationWindowLimit)
@@ -2203,6 +2255,7 @@ export class CollaborationService {
       fail('子任务写入范围超出角色权限');
     for (const id of input.dependsOn) {
       const dependency = this.get(owner, projectId, id);
+      this.assertTaskScope(owner, dependency, parentRunId);
       if (
         dependency.sessionId !== session ||
         !settled(dependency) ||
@@ -2224,7 +2277,7 @@ export class CollaborationService {
       this.closing ||
       this.stoppedParents.has(parentRunId) ||
       this.tasks(owner, session).filter((t) => t.window === plan.window).length >= collaborationWindowLimit ||
-      this.plan(owner, session)?.revision !== plan.revision
+      this.plan(owner, session, parentRunId)?.revision !== plan.revision
     )
       fail('协作窗口或并发状态已变化，请回读后分派');
     let baselineRoot: string | undefined;
@@ -2261,13 +2314,13 @@ export class CollaborationService {
       this.closing ||
       this.stoppedParents.has(parentRunId) ||
       this.tasks(owner, session).filter((task) => task.window === plan.window).length >= collaborationWindowLimit ||
-      this.plan(owner, session)?.revision !== plan.revision
+      this.plan(owner, session, parentRunId)?.revision !== plan.revision
     )
       fail('协作窗口在基线核验期间已变化，请回读后分派');
     const dependencyMain = input.dependsOn.length
       ? await this.prepareUpstreamApplicability(owner, projectId, parentRunId, input.dependsOn) : undefined;
     if (this.closing || this.stoppedParents.has(parentRunId) ||
-      this.plan(owner, session)?.revision !== plan.revision ||
+      this.plan(owner, session, parentRunId)?.revision !== plan.revision ||
       this.tasks(owner, session).filter(task => task.window === plan.window).length >= collaborationWindowLimit)
       fail('依赖适用性读取期间协作窗口或当前主运行已变化');
     const goalBinding = this.captureGoalBinding(owner, session, projectId, parentRunId);
@@ -2277,6 +2330,7 @@ export class CollaborationService {
         id,
         agentId: id,
         ownerId: owner,
+        ...(caller?.expertTeamId !== undefined ? { expertTeamId: caller.expertTeamId } : {}),
         parentRunId,
         activeParentRunId: parentRunId,
         parentToolCallId,
@@ -2335,7 +2389,7 @@ export class CollaborationService {
       this.leases.acquire(owner, projectId, id, input.writePaths, 90000, leases => {
         signal.throwIfAborted();
         if (this.closing || this.stoppedParents.has(parentRunId) || this.options.store.get('subagent-task', id) ||
-          this.plan(owner, session)?.revision !== plan.revision ||
+          this.plan(owner, session, parentRunId)?.revision !== plan.revision ||
           this.tasks(owner, session).filter(t => t.window === plan.window).length >= collaborationWindowLimit ||
           JSON.stringify(this.captureGoalBinding(owner, session, projectId, parentRunId)) !== JSON.stringify(goalBinding))
           fail('派发状态已变化');
@@ -2379,6 +2433,7 @@ export class CollaborationService {
       if (seen.has(id)) continue;
       seen.add(id);
       const task = this.get(owner, projectId, id);
+      this.assertTaskScope(owner, task, run);
       if (task.status === 'verified' && !task.changes.length)
         readVerifiedPrerequisite(this.options.store, owner, task);
       else readIntegratedDelivery(this.options.store, owner, task);
@@ -3384,6 +3439,7 @@ export class CollaborationService {
   }
   async verify(owner: string, projectId: string, run: string, id: string, evidenceId?: string) {
     let task = this.get(owner, projectId, id);
+    this.assertTaskScope(owner, task, run);
     if (task.status === 'merged' && !task.integratedDelivery)
       return this.revalidateLegacyIntegration(owner, projectId, run, task, evidenceId);
     const stoppedSource = hasStoppedSubagentSource(this.options.store, owner, task);
@@ -3695,6 +3751,7 @@ export class CollaborationService {
 
   async merge(owner: string, projectId: string, run: string, id: string, signal: AbortSignal) {
     let task = this.get(owner, projectId, id);
+    this.assertTaskScope(owner, task, run);
     if (task.status !== 'verified' || task.verifiedRunId !== run || !task.changes.length)
       fail('先由主 Agent 本轮核验有变更的子任务，再合并');
     this.assertGoalBinding(owner, task, false, run);
@@ -4028,6 +4085,7 @@ export class CollaborationService {
     checkpointId: string,
     signal?: AbortSignal,
     modelSession?: string,
+    modelRun?: string,
   ) {
     const point = this.options.store.get<SharedCheckpoint>(
       'shared-checkpoint',
@@ -4035,7 +4093,7 @@ export class CollaborationService {
       owner,
     );
     if (!point || point.projectId !== projectId) fail('回滚记录不属于该项目');
-    if (modelSession) this.assertModelTask(owner, projectId, modelSession, point!.taskId);
+    if (modelSession) this.assertModelTask(owner, projectId, modelSession, point!.taskId, modelRun);
     if (point!.status === 'rolled_back') return { id: point!.id, status: 'rolled_back' };
     await this.cancel(owner, projectId, point!.taskId, {
       origin: 'host',

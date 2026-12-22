@@ -11,13 +11,23 @@ import { collaborationIntent } from './collaboration-policy.ts';
 import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
-const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'complete_goal']);
+const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'complete_goal',
+  'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
+  'request_capability', 'read_session_history', 'read_skill_resource']);
 
 /** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
-function budgetTools(selected: AgentTool[]) {
+function budgetTools(selected: AgentTool[], priority: readonly string[]) {
   if (selected.length <= 64) return selected;
   const builtin = selected.filter(tool => !tool.name.startsWith('mcp_'));
   const keep = new Set(builtin.filter(tool => reserved.has(tool.name) || computerNames.includes(tool.name) || browserNames.includes(tool.name)));
+  // An explicit load can bring a tool back even when other groups fill the
+  // gateway's 64 declarations. Only prioritize tools passing projection above.
+  const byName = new Map(selected.map(tool => [tool.name, tool]));
+  for (const name of priority) {
+    if (keep.size >= 64) break;
+    const candidate = byName.get(name);
+    if (candidate) keep.add(candidate);
+  }
   for (const tools of [builtin, selected.filter(tool => tool.name.startsWith('mcp_'))])
     for (const tool of tools) {
       if (keep.size >= 64) break;
@@ -44,9 +54,9 @@ export function capabilityLoader(
     onLoaded?: (groups: string[]) => void;
   } = {},
 ) {
-  const intentScope = browserIntent(intent);
-  const builtin = !options.gameTeamActive && pool.some(t => t.name === 'browser_open');
-  const suppressComputer = !options.gameTeamActive && (intentScope.scoped || intentScope.forbidden);
+  const intentScope = browserIntent(intent, { professionalPlaytest: options.gameTeamActive });
+  const builtin = pool.some(t => t.name === 'browser_open');
+  const suppressComputer = intentScope.scoped || intentScope.forbidden;
   if (suppressComputer) pool = pool.filter(t => !computerNames.includes(t.name));
   const groups: Record<string, string[]> = {
     ...(pool.some(t => t.name === 'computer_session') ? { computer: computerNames } : {}),
@@ -103,8 +113,14 @@ export function capabilityLoader(
   // Automatic game intent needs only the chosen engine's complete declarations.
   // These are views of the same authorized tool objects, not weaker schemas.
   groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
-  groups.browser = builtin ? browserNames : groups.game.filter(name =>
+  // Browser controls and professional playtests have independent permissions,
+  // state and evidence. Older standalone callers didn't declare a runtime scope.
+  const webPlaytest = options.gameTeamActive === undefined && !builtin ? 'browser' : 'browser_playtest';
+  if (builtin) groups.browser = browserNames;
+  groups[webPlaytest] = groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
+  const mcpNames = pool.filter(t => t.name.startsWith('mcp_')).map(t => t.name);
+  if (mcpNames.length) groups.mcp = mcpNames;
   const availableNames = new Set(pool.map((tool) => tool.name));
   // Memory is file-first: the read-only project_memory tool stays always
   // available (it is intentionally not in a deferred group). The memory group
@@ -119,17 +135,18 @@ export function capabilityLoader(
     }
   const groupNames = Object.keys(groups);
   // An unavailable group may be queried for a reason, never made executable.
-  const blockedComputer = !groups.computer && !options.gameTeamActive &&
+  const blockedComputer = !groups.computer &&
     (suppressComputer ? '当前任务限制了浏览器范围，不可连接系统应用。' : options.computerUnavailable);
-  const blockedBrowser = !groups.browser && !options.gameTeamActive && options.browserUnavailable;
+  const blockedBrowser = !groups.browser && options.browserUnavailable;
   const acceptedGroups = [...groupNames, ...(blockedComputer ? ['computer'] : []),
     ...(blockedBrowser ? ['browser'] : [])];
-  const deferred = new Set(Object.values(groups).flat());
+  const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' ? [] : names));
+  let priority: string[] = [];
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
   const initialPolicy = projectFilePolicy(intent);
   const filePolicy = options.filePolicy ?? (() => initialPolicy);
-  const base = !planning && !options.goal && !options.gameTeamActive;
+  const base = !planning && !options.goal;
   // A preservation constraint such as "不写文件" is not a source-search request.
   // Keep positive coding/read intent in the rest of the same instruction.
   const sourceIntent = intent.replace(
@@ -187,8 +204,8 @@ export function capabilityLoader(
       const nativeProject = options.engine?.toLowerCase() === 'godot';
       const browserProject = isBrowserGameEngine(options.engine || '');
       load(nativeIntent && browserIntent ? 'game'
-        : nativeIntent ? 'godot' : browserIntent ? 'browser'
-        : nativeProject ? 'godot' : browserProject ? 'browser' : 'game');
+        : nativeIntent ? 'godot' : browserIntent ? webPlaytest
+        : nativeProject ? 'godot' : browserProject ? webPlaytest : 'game');
     }
     if (/参考|视觉|音频|录屏|评分|感知|序列帧|图标|透明|reference|perception/i.test(intent))
       load('perception');
@@ -201,6 +218,8 @@ export function capabilityLoader(
     label: '按需加载能力',
     description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.` +
       (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
+      (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
+      (groups.mcp ? ' Load mcp to prioritize authorized external tools when declarations are full.' : '') +
       (blockedComputer ? ' computer 不可用。' + blockedComputer + ' 不要重复加载。' :
         groups.computer ? ' computer 仅用于用户指定的外部浏览器或电脑操作。' : '') +
       (projectNames.length
@@ -232,6 +251,7 @@ export function capabilityLoader(
         .parse(args);
       if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
       for (const group of input.groups) load(group);
+      priority = input.groups.flatMap(group => groups[group] ?? []);
       options.onLoaded?.([...loaded]);
       const unavailable = {
         ...(blockedComputer && input.groups.includes('computer') ? { computer: blockedComputer } : {}),
@@ -278,21 +298,24 @@ export function capabilityLoader(
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
       ...(!planning && groupNames.length ? [loader] : []),
     ]);
-    return budgetTools(selected);
+    return budgetTools(selected, priority);
   }
   // An undeclared call can request a declaration, never execute or replay arguments.
   function recoverMissingTool(name: string, requestGroups?: ReadonlySet<string>) {
-    if (planning || fileToolBlocked(filePolicy(), name) || !availableNames.has(name) ||
-        !deferred.has(name) || (base && baseTools.has(name))) return;
+    if (planning || !availableNames.has(name) ||
+        (!deferred.has(name) && !mcpNames.includes(name)) || (base && baseTools.has(name))) return;
     const already = [...loaded].find(group => groups[group].includes(name));
     // Siblings in a single model response use the same declaration snapshot.
-    if (already) return requestGroups && !requestGroups.has(already) &&
-      select().some(tool => tool.name === name) ? already : undefined;
-    const group = groupNames.find(group => groups[group].includes(name));
+    if (select().some(tool => tool.name === name))
+      return already && requestGroups && !requestGroups.has(already) ? already : undefined;
+    const group = already ?? groupNames.find(group => groups[group].includes(name));
     if (!group) return;
+    const previous = priority;
+    priority = [name, ...groups[group]];
     loaded.add(group);
     if (!select().some(tool => tool.name === name)) {
-      loaded.delete(group);
+      priority = previous;
+      if (!already) loaded.delete(group);
       return;
     }
     options.onLoaded?.([...loaded]);

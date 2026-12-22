@@ -4,6 +4,8 @@ import type { CollaborationRole } from '../../packages/shared/collaboration.ts';
 import { collaborationIntent } from './collaboration-policy.ts';
 import { isGameAssetProductionTask } from '../../packages/shared/game-task-scope.ts';
 import { subagentModelRole } from '../../packages/shared/agent-model-routing.ts';
+import { gamePhaseSkills as phaseSkills, gameRoleSkill, type GameSkillPhase } from '../../packages/skills/game-role-presets.ts';
+export type { GameSkillPhase } from '../../packages/skills/game-role-presets.ts';
 import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
 
 export interface GameSkillActivation {
@@ -14,26 +16,11 @@ export interface GameSkillActivation {
   nextOffset: number | null;
   phase?: GameSkillPhase;
 }
-export type GameSkillPhase =
-  'orchestration' | 'art-production' | 'artifact-review' | 'implementation' | 'player-testing';
-const phaseSkills: Record<GameSkillPhase, string> = {
-  orchestration: 'game-development-orchestration',
-  'art-production': 'game-art-production',
-  'artifact-review': 'game-artifact-review',
-  implementation: 'game-implementation',
-  'player-testing': 'game-player-testing',
-};
-function rolePhase(role: CollaborationRole): GameSkillPhase {
-  return role.kind === 'reviewer'
-    ? 'artifact-review'
-    : role.kind === 'tester'
-      ? 'player-testing'
-      : subagentModelRole(role) === 'art'
-        ? 'art-production'
-        : 'implementation';
+function roleSkill(role: CollaborationRole, engine?: string) {
+  return gameRoleSkill(role, subagentModelRole(role, { gameTeamActive: true }), engine);
 }
-export function gameRoleSkillSlug(role: CollaborationRole): string {
-  return phaseSkills[rolePhase(role)];
+export function gameRoleSkillSlug(role: CollaborationRole, engine?: string): string {
+  return roleSkill(role, engine).slug;
 }
 
 /** Task classification is available before reading a phase body. Material
@@ -92,7 +79,7 @@ export async function activateGameRoleSkill(input: {
   engine?: string;
 }): Promise<GameSkillActivation | undefined> {
   if (!input.reader) return;
-  const phase = rolePhase(input.role);
+  const { phase, slug } = roleSkill(input.role, input.engine);
   if (isGameAssetProductionTask(input))
     return phase === 'art-production' || phase === 'artifact-review'
       ? readGameSkill(input, phase) : undefined;
@@ -104,10 +91,7 @@ export async function activateGameRoleSkill(input: {
     }) !== 'complex_game'
   )
     return;
-  return readGameSkill(input, phase, phase === 'implementation' &&
-    isBrowserGameEngine(input.engine ?? '') &&
-    /framework|架构|框架|渲染/iu.test([input.role.id, input.role.name, input.role.responsibility].join(' '))
-      ? 'frontend-game-development' : undefined);
+  return readGameSkill(input, phase, slug);
 }
 
 async function readGameSkill(
@@ -118,7 +102,7 @@ async function readGameSkill(
     phase?: GameSkillPhase;
   },
   phase: GameSkillPhase,
-  slug = phaseSkills[phase],
+  slug: string = phaseSkills[phase],
 ): Promise<GameSkillActivation | undefined> {
   const skill = input.skills.find((entry) => entry.enabled && entry.slug === slug);
   if (!skill?.sha256) return;

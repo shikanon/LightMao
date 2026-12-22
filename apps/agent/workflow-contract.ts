@@ -15,10 +15,14 @@ export function planStepRules(gameTeam: boolean) {
     additionalProperties: false,
     if: { required: ['action'] },
     then: {
-      required: gameTeam ? ['target', 'expectedEvidence'] : ['target'],
+      required: ['target'],
       properties: { status: { enum: ['pending', 'in_progress', 'completed'] } },
       ...(gameTeam
         ? {
+            allOf: [{
+              if: { properties: { action: { enum: ['read', 'edit', 'create'] } } },
+              else: { required: ['expectedEvidence'] },
+            }],
             if: { properties: { action: { enum: ['playtest', 'validate'] } } },
             then: target('engine'),
             else: {

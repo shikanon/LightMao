@@ -1,6 +1,6 @@
 // Only user text can set this boundary. An untrusted page, tool receipt or skill
 // must never be able to promote a project preview to an OS browser.
-export function browserIntent(prompt: string) {
+export function browserIntent(prompt: string, options: { professionalPlaytest?: boolean } = {}) {
   const embedded =
     /(?:内置|内嵌|自带|应用内|软件内|LightMao\s*(?:的|内)?)\s*(?:网页)?浏览器|\b(?:built[- ]?in|embedded|in[- ]app)\s+browser\b/i.test(
       prompt,
@@ -34,9 +34,15 @@ export function browserIntent(prompt: string) {
         (demo || /预览|渲染|试玩|\bpreview\b/i.test(prompt)) &&
         !/https?:\/\//i.test(prompt)));
   const scoped = embedded || projectPreview;
-  const requested = !forbidden && (scoped || (!external && web && preview));
+  // Automated playtesting supplies engine evidence. Only a user-facing
+  // demonstration additionally requires a live visible window. Preserve the
+  // original scope restriction even when a window is not required.
+  const testOnly = options.professionalPlaytest && !embedded &&
+    /试玩|playtest|play the game|play it/iu.test(prompt) &&
+    !/给我看|展示|演示|看你|让我看|show me|demonstrate|visible browser/iu.test(prompt);
+  const requested = !testOnly && !forbidden && (scoped || (!external && web && preview));
   const required =
-    !forbidden &&
+    !testOnly && !forbidden &&
     scoped &&
     !/只(?:是|需|做|要)?(?:解释|分析|讨论|说明)|(?:如何|怎么|为什么|能否|支持).{0,18}(?:浏览器|预览)|\bhow (?:do|can|to)\b/i.test(
       prompt,

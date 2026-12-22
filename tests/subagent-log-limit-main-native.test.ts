@@ -147,6 +147,7 @@ test('ordinary Main receives bounded requested child log pages and rejects inval
     session = await good('/local/sessions', { projectId: project.id });
     const at = new Date().toISOString();
     task = { id: randomUUID(), parentRunId: randomUUID(), sessionId: session.id, projectId: project.id,
+      expertTeamId: 'game-canvas-2d',
       window: 1, role: { id: 'reader', name: 'Explicit ended fixture reader', kind: 'reviewer', writePaths: [] },
       objective: 'Stored input for unpaid requested page length test', acceptance: 'No game acceptance',
       writePaths: [], dependsOn: [], maxTurns: 4, turns: 1, status: 'reported',

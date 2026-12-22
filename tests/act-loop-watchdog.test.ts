@@ -241,3 +241,21 @@ test('ranges entirely inside the union of prior reads do not evade loop checks b
   loop.finishTurn([filePage(3)]);
   assert.equal(loop.advice, '');
 });
+
+test('overlapping guide reads count as repeated observations, but views and paid calls never stop a run', () => {
+  const page = (offset: number, version='a') => actLoopObservation('read_web_guidance',
+    {id:'accessibility',offset,limit:10}, {content:[{type:'text',text:JSON.stringify({
+      source:{protocol:'lightmao-modern-web-guidance-v1',mode:'official-offline-cli',
+        grantsPermissions:false,manifestSha256:'b'.repeat(64)},
+      id:'accessibility',offset,totalChars:100,nextOffset:offset+10,sha256:version.repeat(64),text:'0123456789'
+    })}]},false);
+  const loop = new ActLoopWatchdog(6);
+  loop.finishTurn([page(0),page(10)]);
+  for (let n=1;n<=4;n++) loop.finishTurn([page(n)]);
+  assert.match(loop.advice,/nextGap/);
+  assert.equal(loop.finishTurn([page(5)])?.decision,'stop');
+  loop.finishTurn([page(5,'b')]);
+  assert.equal(loop.advice,'');
+  for (const name of ['browser_observe','computer_observe','computer_wait','analyze_attachment','get_perception_result'])
+    assert.equal(actLoopObservation(name,{}, {content:[{type:'text',text:'{}'}],details:{attachment:true}},false),undefined);
+});

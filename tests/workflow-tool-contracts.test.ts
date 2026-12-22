@@ -74,10 +74,11 @@ test('plan declarations reject invalid shapes before execution in both teams', a
     const plan = tools(game)[0];
     accepts(plan, { objective, steps: [step] }, true);
     accepts(plan, { steps: [step] }, false);
-    accepts(plan, { objective, steps: [completed] }, !game);
+    accepts(plan, { objective, steps: [completed] }, true);
     accepts(plan, { objective, steps: [{ ...completed, expectedEvidence: [file] }] }, true);
     accepts(plan, { objective, steps: [{ ...step, dependsOn: [], status: 'completed' }] }, true);
     if (game) {
+      accepts(plan, { objective, steps: [{...step, action:'playtest', target:{engine:'browser'}}] }, false);
       const test = { ...step, action: 'playtest', expectedEvidence: [{ kind: 'playtest' }] };
       accepts(plan, { objective, steps: [{ ...test, target: { path: 'data.csv' } }] }, false);
       accepts(plan, { objective, steps: [{ ...test, target: { engine: 'browser' } }] }, true);

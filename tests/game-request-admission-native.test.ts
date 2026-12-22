@@ -105,6 +105,28 @@ test('native admission validates reference ownership before creation or amendmen
   } finally { await f.close(); }
 });
 
+test('ordinary deliverables keep artifact verification with or without an expert team', { timeout: 45000 }, async () => {
+  const f = await fixture();
+  try {
+    for (const expertTeamChoice of ['none', 'project'] as const) {
+      const session = await f.session();
+      const response = await f.call('/local/sessions/' + session.id + '/runs', {
+        prompt: '修复 report.json 文件直到测试通过', mode: 'ark', expertTeamChoice,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      const run = response.json<Run>();
+      assert.equal(run.expertTeamId, expertTeamChoice === 'none' ? null : 'game-canvas-2d');
+      assert.equal(run.workMode, 'goal');
+      const goal = f.local.workflows.goal(f.owner, session.id);
+      assert.equal(run.goalId, goal?.id);
+      assert.equal(goal?.evidencePolicy, 'artifact');
+      await f.settled(run.id);
+      const current = f.local.workflows.goal(f.owner, session.id)!;
+      f.local.workflows.control(f.owner, session.id, 'pause', current.revision);
+    }
+  } finally { await f.close(); }
+});
+
 test('ordinary engine-specific recording prompts enter the same strict native Goal', { timeout: 60000 }, async () => {
   const f = await fixture();
   try {
@@ -292,7 +314,7 @@ test('ordinary authenticated HTTP local scope requires complete expected identit
     } finally { await executor.close(); await f.close(); }
   });
 
-test('native explicit modes, read access, ordinary fixes and held Goals keep their admission behavior', { timeout: 60000 }, async () => {
+test('native explicit modes, read access and ordinary fixes keep their admission behavior', { timeout: 60000 }, async () => {
   const f = await fixture();
   try {
     for (const workMode of ['act', 'plan', 'goal'] as const) {
@@ -331,7 +353,19 @@ test('native explicit modes, read access, ordinary fixes and held Goals keep the
     assert.equal(f.local.workflows.goal(f.owner, readSession.id), undefined);
     await f.settled(readonly.json<Run>().id);
     assert.equal(f.local.store.get<Project>('project', f.project.id, f.owner)?.access, 'read');
-    f.local.store.put('project', f.owner, f.project);
+  } finally { await f.close(); }
+});
+
+// Run with a fresh gateway account so the model request rate limit from the
+// admission matrix cannot affect the held-goal scenarios.
+test('held Goals survive new requests without implicit promotion', { timeout: 60000 }, async () => {
+  const f = await fixture();
+  try {
+    const permission = await f.api.app.inject({
+      method: 'PATCH', url: '/api/permissions', headers: f.headers,
+      payload: { mode: 'custom', revision: 0 },
+    });
+    assert.equal(permission.statusCode, 200, permission.body);
     for (const status of ['paused', 'interrupted', 'waiting_permission', 'blocked', 'budget_limited', 'credit_limited'] as const) {
       const s = await f.session();
       const goal = f.local.workflows.create(f.owner, s.id, f.project.id, 'Original held fixture goal', 'ark', {});
