@@ -1316,6 +1316,7 @@ export function Workbench({
             <WorkflowPanel
               key={s.id}
               sessionId={s.id}
+              activities={activities}
               activeRunId={s.activeRunId}
               quotaBlocked={quotaBlocked}
               messageCount={s.messages.length}

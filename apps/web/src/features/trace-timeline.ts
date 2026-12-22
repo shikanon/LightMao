@@ -81,11 +81,12 @@ export type TraceStep = {
   end?: RunEvent;
   ambiguous?: boolean;
 };
-type Category = 'command' | 'computer' | 'read' | 'change' | 'image' | 'tool';
+type Category = 'command' | 'computer' | 'read' | 'history' | 'change' | 'image' | 'tool';
 export type TraceGroup = { kind: 'group'; id: string; category: Category; steps: TraceStep[] };
 type TimelineItem = TraceGroup | { kind: 'progress' | 'instruction'; id: string; text: string };
 
 function categoryOf(name: string): Category {
+  if (name === 'search_archive' || name === 'read_session_history') return 'history';
   if (['run_command', 'run_shell', 'execute_command', 'shell'].includes(name)) return 'command';
   if (['browser_open','browser_observe','browser_action','browser_close','computer_session', 'computer_wait', 'computer_observe', 'computer_action'].includes(name))
     return 'computer';

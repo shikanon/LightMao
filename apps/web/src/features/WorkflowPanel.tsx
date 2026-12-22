@@ -1,10 +1,11 @@
 import { useEffect, useState, useRef } from 'react';
 import { ChevronRight, ListChecks, Target, Pause, Play, PlugZap, ShieldCheck } from 'lucide-react';
 import { planStatus } from './plan-status';
-import { api, post, patch } from '../api';
+import { api, post, patch, displayError } from '../api';
+import { reviewIncomplete } from './RunResults';
 import { useWorkspace } from '../context';
 import { signalDesktopPetOnce } from '../desktop';
-import type { AgentPlan, WorkflowView } from '../../../../packages/shared/types';
+import type { AgentPlan, RunActivity, WorkflowView } from '../../../../packages/shared/types';
 
 const goalLabels = {
   active: '进行中',
@@ -19,12 +20,14 @@ const goalLabels = {
 };
 export function WorkflowPanel({
   sessionId,
+  activities,
   activeRunId,
   quotaBlocked,
   messageCount,
   onExecute,
 }: {
   sessionId: string;
+  activities: Record<string, RunActivity>;
   activeRunId?: string;
   quotaBlocked: boolean;
   messageCount: number;
@@ -83,6 +86,8 @@ export function WorkflowPanel({
     plan = view?.plan;
   const supervision = goal?.supervision;
   const presentation = plan && planStatus(plan, view?.planExecution, activeRunId, w.session?.workMode, quotaBlocked);
+  const execution = view?.planExecution;
+  const pendingReview = execution?.status === 'failed' && reviewIncomplete(activities[execution.runId]);
   const needsApproval = presentation?.needsApproval;
   const confirmation = view?.requests[0]?.id ??
     (plan && needsApproval ? `plan:${plan.id}:${plan.revision}` : undefined) ??
@@ -103,7 +108,7 @@ export function WorkflowPanel({
     <div className="workflow-panel" aria-label="计划与目标">
       {error && (
         <p role="alert" className="workflow-error">
-          {error}
+          {displayError(error)}
         </p>
       )}
       {goal && (
@@ -241,8 +246,8 @@ export function WorkflowPanel({
         <details className="plan-card" open={needsApproval}>
           <summary>
             <ListChecks size={16} />
-            <strong>{presentation.title}</strong>
-            <small>{presentation.label}</small>
+            <strong>{pendingReview ? '已保存，画面检查未完成' : presentation.title}</strong>
+            <small title={presentation.label}>{presentation.label}</small>
             <span>{presentation.summary}</span>
             <ChevronRight size={15} />
           </summary>

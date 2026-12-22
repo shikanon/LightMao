@@ -2,6 +2,13 @@ import type { RunEvent } from '../../../packages/shared/types';
 import { api, authenticatedFetch, ApiError, responseError } from '../../../packages/ui/api';
 export * from '../../../packages/ui/api';
 
+// Only translate standalone browser timeout messages. Preserve server diagnostics.
+export function displayError(message: string) {
+  return /^(?:TimeoutError:\s*)?The operation was aborted due to timeout\.?$/i.test(message.trim())
+    ? '操作超时，请稍后重试。'
+    : message;
+}
+
 export async function assetMediaUrl(id: string, signal: AbortSignal) {
   const response = await authenticatedFetch(`/api/assets/${id}/content`, {
     signal,

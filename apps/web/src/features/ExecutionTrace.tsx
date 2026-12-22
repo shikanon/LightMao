@@ -4,6 +4,7 @@ import {
   Check,
   X,
   Clock3,
+  History,
   FileText,
   Monitor,
   SquareTerminal,
@@ -298,6 +299,7 @@ const TraceNotes = memo(function TraceNotes({
 });
 
 const groupIcons = {
+  history: History,
   computer: Monitor,
   command: SquareTerminal,
   read: Files,
