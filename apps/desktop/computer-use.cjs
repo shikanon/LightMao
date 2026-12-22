@@ -67,7 +67,7 @@ function installComputerUse(child) {
     });
     void bar
       .loadFile(join(__dirname, 'computer-use.html'), {
-        hash: a.registered ? 'shortcut' : 'button',
+        hash: a.registered ? (process.platform === 'darwin' ? 'shortcut' : 'ctrl') : 'button',
       })
       .then(() => {
         if (active === a && !a.waiting) bar.showInactive();

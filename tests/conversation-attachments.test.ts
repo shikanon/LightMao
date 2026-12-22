@@ -6,11 +6,10 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
-import { spawnSync } from 'node:child_process';
+import sharp from 'sharp';
 import { createApi } from '../apps/api/server.ts';
 import { Store } from '../packages/shared/store.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
-import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import { perceptionInput, type PerceptionJob } from '../packages/shared/perception.ts';
 import type { Asset, GenerationJob } from '../packages/shared/types.ts';
 import { generationImageDimensions } from '../packages/shared/generation-layers.ts';
@@ -395,14 +394,9 @@ test('a child can read original attachment reviews without copying IDs or retryi
   }
 });
 test(
-  'actual image attachment bytes become a bounded sandbox-derived frame, persist one intent and recover a lost submit response without replay',
-  { skip: process.platform !== 'darwin', timeout: 60000 },
-  async (t) => {
-    const decoder = await detectFfmpeg();
-    if (!decoder) {
-      t.skip('FFmpeg unavailable');
-      return;
-    }
+  'actual image attachment bytes become a bounded built-in frame without ffmpeg, persist one intent and recover a lost submit response without replay',
+  { timeout: 60000 },
+  async () => {
     const root = await mkdtemp(join(tmpdir(), 'lm-image-attachment-')),
       store = new Store(join(root, 'local.sqlite')),
       executor = new IsolatedExecutor(join(root, 'runtime'));
@@ -464,7 +458,7 @@ test(
         dataDir: root,
         apiUrl: api.app.listeningOrigin,
         executor,
-        ffmpegPath: decoder.path,
+        ffmpegPath: join(root, 'absent'),
       });
     const scope = {
       ownerId: login.user.id,
@@ -608,27 +602,10 @@ test(
         'the real reference and actual image share one provider request',
       );
       const actualJpeg = Buffer.from(images[1].image_url.url.split(',')[1], 'base64');
-      const decoded = spawnSync(
-        decoder.path,
-        [
-          '-v',
-          'error',
-          '-i',
-          'pipe:0',
-          '-frames:v',
-          '1',
-          '-f',
-          'rawvideo',
-          '-pix_fmt',
-          'rgb24',
-          'pipe:1',
-        ],
-        { input: actualJpeg },
-      );
-      assert.equal(decoded.status, 0, decoded.stderr.toString());
-      assert.equal(decoded.stdout.length, 64 * 48 * 3);
+      const decoded = await sharp(actualJpeg).raw().toBuffer();
+      assert.equal(decoded.length, 64 * 48 * 3);
       assert(
-        decoded.stdout.every((channel) => channel >= 245),
+        decoded.every((channel) => channel >= 245),
         'alpha-zero RGB must be invisible over white, not sent as a bright hidden sprite',
       );
       const duplicate = await comparisonTool.execute('same-comparison', comparisonInput);
@@ -817,3 +794,36 @@ test(
     }
   },
 );
+
+test('local preview decodes accepted formats, bounds dimensions, removes metadata and rejects invalid inputs', async () => {
+  const { stillPreview } = await import('../apps/agent/still-image.ts');
+  const signal = new AbortController().signal;
+  for (const format of ['png', 'jpeg', 'webp', 'gif'] as const) {
+    const bytes = await sharp(png()).resize(1800, 900).toFormat(format).toBuffer();
+    const sample = await stillPreview(bytes, 48000, signal);
+    assert.equal(sample.width, 1024);
+    assert.equal(sample.height, 512);
+    assert(sample.bytes.length <= 48000);
+    const info = await sharp(sample.bytes).metadata();
+    assert.equal(info.format, 'jpeg');
+    assert.equal(info.exif, undefined);
+  }
+  const crop = await stillPreview(png(), 48000, signal, { x: 5, y: 4, width: 20, height: 10 });
+  assert.deepEqual([crop.width, crop.height], [20, 10]);
+  await assert.rejects(stillPreview(Buffer.from('<svg/>'), 48000, signal));
+  await assert.rejects(stillPreview(png().subarray(0, 32), 48000, signal));
+  await assert.rejects(stillPreview(png(), 48000, AbortSignal.abort()));
+});
+
+test('image diagnostics match actual preview bytes, count duplicates and exclude unrelated tool captures', async () => {
+  const { attachmentDelivery } = await import('../apps/agent/native-image-context.ts');
+  const previews = new Map([['a', 'AAA'], ['b', 'AAA'], ['c', 'CCC']]);
+  const body = JSON.stringify({ messages: [{ role: 'user', content: ['AAA', 'ZZZ'].map(data =>
+    ({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + data } })) }] });
+  assert.deepEqual(attachmentDelivery(body, previews, 3), {
+    attachments: 3, included: 2, uniquePreviews: 1, requestImages: 2, reason: '部分预览未进入最终请求',
+  });
+  const disabled = attachmentDelivery('{"input":[]}', previews, 3, '关闭');
+  assert.equal(disabled.included, 0);
+  assert.equal(disabled.reason, '关闭');
+});

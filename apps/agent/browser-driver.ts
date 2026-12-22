@@ -16,6 +16,24 @@ import {
   type BrowserRenderingCapture,
 } from '../../packages/shared/system-one.ts';
 
+export type BrowserInput =
+  | { action: 'activate'; actionId: string; text?: string }
+  | { action: 'click'; x: number; y: number }
+  | { action: 'press'; key: string; durationMs?: number }
+  | { action: 'scroll'; deltaY: number }
+  | { action: 'back' | 'forward' | 'reload' };
+
+export interface BrowserView {
+  visible: boolean;
+  sandbox: boolean;
+  contextIsolation: boolean;
+  nodeIntegration: boolean;
+  viewport: { width: number; height: number };
+  canGoBack: boolean;
+  canGoForward: boolean;
+  observation: DecisionObservation;
+}
+
 interface BrowserAudioSource {
   captureId: string;
   sourceWebContentsId: number;
@@ -53,7 +71,7 @@ export type BrowserAudioCaptureResult =
     })
   | ({ status: 'unavailable'; reason: string; endedAt?: string } & Partial<BrowserAudioSource>);
 
-/** Fixed RPC into an ephemeral Electron renderer. The model cannot supply code, selectors or URLs. */
+/** Fixed RPC into an ephemeral Electron renderer. No caller-supplied code or selectors. */
 export class BrowserDriver {
   private child: ChildProcessWithoutNullStreams;
   private sequence = 0;
@@ -72,16 +90,28 @@ export class BrowserDriver {
   private readonly ipc = process.platform === 'win32';
   private confirmedInputs = 0;
   readonly done: Promise<unknown>;
-  constructor(profile: string, electronPath?: string, runtimeDirectory = import.meta.dirname) {
+  static builtIn(profile: string, electronPath?: string) {
+    return new BrowserDriver(profile, electronPath, import.meta.dirname, true);
+  }
+  constructor(profile: string, electronPath?: string, runtimeDirectory = import.meta.dirname,
+    private readonly builtIn = false) {
     const main = browserWorkerEntrypoint(runtimeDirectory);
     const require = createRequire(import.meta.url);
     const executable =
       electronPath || (process.versions.electron ? process.execPath : require('electron'));
-    if (typeof executable !== 'string') throw Error('浏览器试玩需要桌面运行时');
+    if (typeof executable !== 'string')
+      throw Error(builtIn ? '内置浏览器需要随应用提供的桌面运行时。' : '浏览器试玩需要桌面运行时');
     const args = [
       ...(/^electron(?:\.exe)?$/i.test(basename(executable)) ? [main] : []),
       '--lightmao-playtest-worker',
       '--lightmao-playtest-profile=' + profile,
+      // The built-in browser resolves its one allowed origin in the host. No
+      // Chromium DNS fallback, system proxies, or direct UDP peer connections.
+      ...(builtIn ? [
+        '--lightmao-builtin-browser', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+        '--no-proxy-server', '--disable-quic',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+      ] : []),
       // Fractional desktop scaling rounds Electron's content bounds on Windows.
       // Keep the isolated renderer's CSS viewport and captured pixels identical.
       ...(process.platform === 'win32' ? ['--force-device-scale-factor=1'] : []),
@@ -138,7 +168,7 @@ export class BrowserDriver {
       this.exited = true;
       for (const [id, p] of this.pending) {
         clearTimeout(p.timer);
-        p.reject(this.transportFailure('浏览器试玩进程已结束', id, p.operation, 'worker-ended'));
+        p.reject(this.transportFailure(this.builtIn ? '内置浏览器窗口已关闭，请重新打开。' : '浏览器试玩进程已结束', id, p.operation, 'worker-ended'));
       }
       this.pending.clear();
     };
@@ -147,6 +177,8 @@ export class BrowserDriver {
     this.child.stdin.on('error', () => {});
   }
   private operation(op: string) {
+    if (this.builtIn && op === 'browser_observe') return 'observe';
+    if (this.builtIn && op === 'browser_input') return 'act';
     const parsed = browserFailureOperationSchema.safeParse(op);
     return parsed.success ? parsed.data : 'unsupported' as const;
   }
@@ -155,6 +187,7 @@ export class BrowserDriver {
     reason: 'worker-ended' | 'rpc-timeout' | 'driver-closed',
   ) {
     return Object.assign(Error(message), {
+      ...(this.builtIn ? { outcome: 'unknown' } : {}),
       browserFailure: browserFailureDiagnosticSchema.parse({
         protocol: 'browser-rpc-failure-v1', provenance: 'host-browser-rpc', boundary: 'driver',
         commandId: id, operation: this.operation(op),
@@ -165,7 +198,7 @@ export class BrowserDriver {
   }
   request<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
     if (this.closed || this.exited)
-      return Promise.reject(this.transportFailure('试玩已关闭或进程已结束', this.sequence + 1, op, 'driver-closed'));
+      return Promise.reject(this.transportFailure(this.builtIn ? '内置浏览器窗口已关闭，请重新打开。' : '试玩已关闭或进程已结束', this.sequence + 1, op, 'driver-closed'));
     const id = ++this.sequence;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -177,6 +210,24 @@ export class BrowserDriver {
       if (this.ipc) this.child.send(request);
       else this.child.stdin.write(request + '\n');
     });
+  }
+  initBrowser(url: string, options: {
+    resourceScope?: string;
+    viewport?: { width: number; height: number };
+  } = {}) {
+    if (!this.builtIn) throw Error('请使用独立的内置浏览器实例。');
+    return this.request<BrowserView>('init', {
+      url, resourceScope: options.resourceScope, viewport: options.viewport, visible: true,
+    });
+  }
+  browserObserve() {
+    return this.request<BrowserView>('browser_observe');
+  }
+  browserVisible() {
+    return this.request<boolean>('browser_observe', { visibilityOnly: true });
+  }
+  browserInput(observationId: string, input: BrowserInput) {
+    return this.request<BrowserView>('browser_input', { observationId, input });
   }
   init(
     url: string,

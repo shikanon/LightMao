@@ -9,6 +9,10 @@ export const toolLabels: Record<string, string> = {
   compile: '编译项目',
   build: '构建项目',
   test: '运行测试',
+  browser_open: '打开内置浏览器',
+  browser_observe: '查看内置浏览器',
+  browser_action: '操作内置浏览器',
+  browser_close: '关闭内置浏览器',
   computer_session: '管理电脑会话',
   computer_action: '操作窗口',
   computer_wait: '等待页面变化',
@@ -83,7 +87,7 @@ type TimelineItem = TraceGroup | { kind: 'progress' | 'instruction'; id: string;
 
 function categoryOf(name: string): Category {
   if (['run_command', 'run_shell', 'execute_command', 'shell'].includes(name)) return 'command';
-  if (['computer_session', 'computer_wait', 'computer_observe', 'computer_action'].includes(name))
+  if (['browser_open','browser_observe','browser_action','browser_close','computer_session', 'computer_wait', 'computer_observe', 'computer_action'].includes(name))
     return 'computer';
   if (['read_file', 'list_files', 'search_project'].includes(name)) return 'read';
   if (changedFileTools.has(name)) return 'change';
@@ -145,6 +149,9 @@ const actions: Record<string, string> = {
   press: '按键',
   drag: '拖动控件',
   download: '下载文件',
+  reload: '刷新页面',
+  back: '返回上一页',
+  forward: '前往下一页',
 };
 
 // Project only displayable fields. In particular, never echo the target URL,
@@ -163,6 +170,9 @@ export function stepTitle({ start }: TraceStep) {
       command.trim().match(/^[a-zA-Z][a-zA-Z0-9_.+-]{0,39}(?=\s|$)/)?.[0];
     return program ? '运行 ' + program : label;
   }
+  if (name === 'browser_open') return args.url ? '在内置浏览器打开网站' : '在内置浏览器预览项目';
+  if (name === 'browser_action' && Object.hasOwn(actions, String(args.action)))
+    return '内置浏览器 · ' + actions[String(args.action)];
   if (name === 'computer_session' || name === 'computer_action') {
     if (args.action === 'open') {
       if (args.url) return '在独立浏览器中打开网页';

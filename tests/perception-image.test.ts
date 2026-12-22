@@ -582,3 +582,17 @@ test(
       }
     }),
 );
+
+test('built-in still encoder fits opaque and alpha screenshots without a media runtime', async () => {
+  for (const alpha of [false, true]) {
+    const bytes = noisyPng(640, 720, alpha);
+    const result = await fitPerceptionImage({ bytes, mime: 'image/png', executor: {} as IsolatedExecutor });
+    assert.equal(result.mime, alpha ? 'image/png' : 'image/jpeg');
+    assert(result.bytes.length <= PERCEPTION_IMAGE_MAX_BYTES);
+    assert.equal(result.provenance.original.sha256, digest(bytes));
+    assert.equal(result.provenance.encoded.sha256, digest(result.bytes));
+    assert.equal(result.provenance.ffmpegSha256, undefined);
+    assert(result.provenance.decoderSha256);
+    if (alpha) assert.equal(result.provenance.alpha, 'preserved');
+  }
+});

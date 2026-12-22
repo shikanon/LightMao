@@ -11,6 +11,8 @@ import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 const fixed = { additionalProperties: false };
 const path = Type.String({ minLength: 1, maxLength: 400 });
 const uuid = Type.String({ format: 'uuid' });
+const captured = Type.Union([uuid, Type.Literal('latest')]);
+const captureRef = z.union([z.uuid(), z.literal('latest')]);
 const digest = Type.String({ pattern: '^[a-f0-9]{64}$' });
 const reviewId = z.string().regex(/^[a-f0-9]{64}$/);
 const side = Type.Integer({ minimum: 240, maximum: 1920 });
@@ -28,6 +30,40 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
     /只读|仅(?:查看|分析|评审)|(?:不要|禁止|不得|无需)(?:直接)?(?:改动|修改|写入|覆盖)(?:原件|原文件|文件|工程|项目|代码)|read.only|do not (?:write|modify|overwrite)/iu.test(
       o.target().objective,
     );
+  // Keep canonical IDs in executed arguments so that archived pixels remain
+  // bound to their exact host receipt, even when the model used a short form.
+  const resolveCapture = (raw: unknown, inspect: boolean) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+    const input = raw as Record<string, unknown>;
+    const latest = run.latestCapture;
+    const ref =
+      typeof input.artifactId === 'string'
+        ? input.artifactId.trim().toLowerCase()
+        : input.artifactId;
+    const artifactId = ref === 'latest' && latest ? latest.artifactId : ref;
+    let frameId = typeof input.frameId === 'string' ? input.frameId.trim() : input.frameId;
+    if (
+      inspect &&
+      frameId === undefined &&
+      latest?.frameIds.length === 1 &&
+      latest.artifactId === artifactId
+    )
+      frameId = latest.frameIds[0];
+    if (
+      inspect &&
+      (typeof frameId === 'number' || typeof frameId === 'string') &&
+      /^[123]$/.test(String(frameId))
+    )
+      frameId = 'frame-' + frameId;
+    return { ...input, artifactId, ...(frameId === undefined ? {} : { frameId }) };
+  };
+  const validatedCapture = (id: string) => {
+    if (id === 'latest')
+      throw Error(
+        '本轮尚未成功采集基线。请先调用 capture_visual_output，或传同一会话已采集的完整 id。',
+      );
+    return id;
+  };
   function add(
     name: VisualToolName,
     label: string,
@@ -44,6 +80,12 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
       description,
       parameters,
       executionMode: 'sequential',
+      ...(name === 'inspect_visual_frame' || name === 'review_visual_output'
+        ? {
+            prepareArguments: (raw: unknown) =>
+              resolveCapture(raw, name === 'inspect_visual_frame'),
+          }
+        : {}),
       execute: async (_, args, callSignal) => {
         const signal = callSignal ? AbortSignal.any([callSignal, o.signal]) : o.signal;
         signal.throwIfAborted();
@@ -76,7 +118,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'capture_visual_output',
     '采集作品画面',
-    '本地隔离渲染项目相对路径的 HTML、图片、SVG、PDF 或 PPTX。返回 id、实际帧、运行错误和亮度统计。每次最多三个视口，文档页码从1开始，交互限已观察的 actionIds。统计不能证明审美质量。',
+    '后台隔离采集项目内的 HTML、图片、SVG、PDF 或 PPTX。窗口不可见，不能向用户演示。每次从入口重放完整 actionIds，仅限已观察动作。返回 id、帧、错误和亮度统计。最多三个视口，文档页码从 1 开始。统计不能证明审美质量。',
     Type.Object(
       {
         path,
@@ -97,20 +139,34 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'inspect_visual_frame',
     '读取作品像素',
-    '读取隔离采集的作品像素给支持图像输入的当前模型。只限实际保存帧，不触发独立评审，不证明验收。',
-    Type.Object({ artifactId: uuid, frameId: short(120) }, fixed),
+    '读取隔离采集的作品像素给支持图像输入的当前模型。artifactId 传采集 id 或 latest（本轮最近基线），frameId 传 frame-1 等或从 1 开始的编号。最近基线只有一帧时可省略。不触发独立评审，不证明验收。',
+    Type.Object(
+      {
+        artifactId: captured,
+        frameId: Type.Optional(Type.Union([short(120), Type.Integer({ minimum: 1, maximum: 3 })])),
+      },
+      fixed,
+    ),
     async (raw, s) => {
-      const { artifactId, frameId } = z
-        .object({ artifactId: z.uuid(), frameId: line(120) })
+      const input = z
+        .object({ artifactId: captureRef, frameId: line(120).optional() })
         .strict()
-        .parse(raw);
+        .parse(resolveCapture(raw, true));
       if (noVisualUpload(o.target().objective))
         throw Error('本次要求限制传图，无法将实际像素发送给主模型。');
       if (!(await o.canReadPixels())) throw Error('当前模型不能读取图像，可使用独立评审。');
+      const artifactId = validatedCapture(input.artifactId);
       const art = o.artifacts.get(artifactId),
-        frame = art.frames.find((f) => f.id === frameId);
-      if (!frame) throw Error('指定画面不存在');
-      await o.artifacts.verifyCurrent(artifactId, s);
+        frame = art.frames.find((f) => f.id === input.frameId);
+      if (!frame)
+        throw Error(
+          '指定画面不存在。请传 ' +
+            JSON.stringify({ artifactId, frameId: art.frames[0].id }) +
+            ' 或选择有效 frameId ' +
+            art.frames.map((f) => f.id).join('、'),
+        );
+      const frameId = frame.id;
+      await o.artifacts.verifyCurrent(artifactId, s, 'inspect');
       const sample = await o.attachments.samplePixels(
         o,
         await o.artifacts.readFrame(artifactId, frameId, s),
@@ -132,10 +188,10 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'review_visual_output',
     '独立评审作品',
-    '将指定基线实际画面和可选参考提交独立视觉模型，可能计费。自动包含用户目标，criteria 补充具体可见成功标准。参考须选本会话附件、已选媒体的准确帧或独立采集的项目参考图。只返回观察和建议，不批准交付。',
+    '将指定基线实际画面和可选参考提交独立视觉模型，可能计费。artifactId 传采集 id 或 latest（本轮最近基线）。自动包含用户目标，criteria 补充具体可见成功标准。参考须选本会话附件、已选媒体的准确帧或独立采集的项目参考图。只返回观察和建议，不批准交付。',
     Type.Object(
       {
-        artifactId: uuid,
+        artifactId: captured,
         criteria: Type.Optional(Type.Array(short(240), { maxItems: 5 })),
         reference: Type.Optional(
           Type.Union([
@@ -153,13 +209,13 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
     async (raw, s) => {
       const a = z
         .object({
-          artifactId: z.uuid(),
+          artifactId: captureRef,
           criteria: z.array(line(240)).max(5).optional(),
           reference: referenceSelector.optional(),
         })
         .strict()
-        .parse(raw);
-      return run.assess(a.artifactId, a.criteria ?? [], a.reference, s);
+        .parse(resolveCapture(raw, false));
+      return run.assess(validatedCapture(a.artifactId), a.criteria ?? [], a.reference, s);
     },
   );
   const changes = Type.Array(

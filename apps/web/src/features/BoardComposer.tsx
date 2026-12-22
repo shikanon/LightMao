@@ -1,3 +1,4 @@
+import { nativeInputSummary } from '../../../../packages/shared/model-budget';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, FileText, GitBranch, Plus, Sparkles, X } from 'lucide-react';
 import { resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
@@ -190,7 +191,7 @@ function TaskEditor({
           )}
           {models.map((m) => (
             <option key={m.modelId} value={m.modelId}>
-              {m.label}
+              {m.label} · {nativeInputSummary(m.modelId)}
             </option>
           ))}
         </select>

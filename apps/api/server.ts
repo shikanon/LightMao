@@ -822,6 +822,9 @@ export async function createApi(options: ApiOptions) {
     seedStockSkills(user, 'computer-observe-v1', {
       'computer-use': '833b9c8b8ce5849b81bf799669e7e91df52058b23047178975ed2975d5f06a4b',
     }, [computerSkill]);
+    seedStockSkills(user, 'computer-browsers-v1', {
+      'computer-use': 'c216013ab35da6f5538716a9931751ebe8bef69771963e8c982b1d8a482cc0ea',
+    }, [computerSkill]);
     seedStockSkills(user, 'computer-auto-v1', {
       'computer-use': 'c09ef5d0caa97c32a762aecaaeaf455766e6b86807e33e10b0622f32aa6191a3',
     }, [computerSkill]);

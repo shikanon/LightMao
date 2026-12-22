@@ -63,8 +63,18 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
   const [detailId, setDetailId] = useState<string>();
   const [pending, setPending] = useState('');
   const close = useCallback(() => setDetailId(undefined), []);
+  const computer = w.local.runtime.computer;
+  const browserNames = computer?.browsers.map(b => b === 'msedge' ? 'Edge' : 'Chrome').join('、');
+  const computerHint = computer === undefined ? '当前客户端未报告电脑操作能力。'
+    : !computer ? '当前客户端没有电脑操作宿主，请使用桌面端。'
+    : (computer.nativeWindows ? '支持 Mac 应用窗口。' : '仅支持独立网页，不能接管已有窗口。') +
+      (browserNames ? '已检测到 ' + browserNames + '，不共享登录状态。' : '未检测到 Edge 或 Chrome。');
   const plugins = w.cloud.plugins.map((plugin) => ({
-    plugin,
+    plugin: plugin.id !== 'computer-use' ? plugin : {
+      ...plugin, description: computerHint + ' 仅限已授权的普通交互会话。',
+      capabilities: computer?.nativeWindows ? plugin.capabilities :
+        [computerHint, ...(browserNames ? ['读取网页控件和截图，点击、填写、滚动与下载文件'] : [])],
+    },
     ...builtinPluginToolsByScope(plugin, teamMembers === 'builtin' ? teamId : undefined),
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
@@ -150,7 +160,9 @@ export function Plugins({ teamMembers, teamId }: { teamMembers?: 'builtin' | 'mc
                       key={plugin.id}
                       name={plugin.name}
                       description={plugin.description}
-                      status={<BuiltinStatus plugin={plugin} />}
+                      status={plugin.id === 'computer-use' && builtinEnabled(plugin) && computer !== undefined &&
+                        !computer?.nativeWindows && !browserNames ? <Status tone="orange">本机不可用</Status>
+                        : <BuiltinStatus plugin={plugin} />}
                       onConfigure={() => setDetailId(plugin.id)}
                     />
                   )}

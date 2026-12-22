@@ -37,7 +37,8 @@ export class PermissionService {
       this.store.list<StoredPlugin>('plugin', owner).map((value) => [value.catalogId, value]),
     );
     return catalog.map((base) => {
-      const saved = stored.get(base.id);
+      // Older accounts predate the bundled browser. Explicit choices still take precedence.
+      const saved = stored.get(base.id) ?? (base.id === 'builtin-browser' ? base : undefined);
       // Use current catalogue metadata and keep only account selections from old rows.
       const installed = full || !!saved?.installed;
       const enabled = full || !!saved?.enabled;

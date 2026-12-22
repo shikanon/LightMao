@@ -1,3 +1,4 @@
+import { checkBrowserPackage } from './check-browser-package.mjs';
 import { createRequire } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -76,6 +77,7 @@ try {
     join(source, 'package.json'),
     JSON.stringify({ name, version, type, main, dependencies }),
   );
+  await checkBrowserPackage(source);
   const audit = await auditPackage(source, { sourceTree: true });
   if (audit.links) throw Error('Windows archives cannot rely on symlinks');
   await auditPackage(app);
@@ -90,7 +92,7 @@ try {
     [
       '-I',
       '-c',
-      "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); z.getinfo('LightMao/LightMao.exe'); z.getinfo('LightMao/resources/app/dist/agent/index.js'); sys.exit(z.testzip())",
+      "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); z.getinfo('LightMao/LightMao.exe'); z.getinfo('LightMao/resources/app/dist/agent/index.js'); z.getinfo('LightMao/resources/app/apps/desktop/builtin-browser.cjs'); sys.exit(z.testzip())",
       zip,
     ],
     { windowsHide: true },

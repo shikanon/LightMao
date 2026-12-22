@@ -250,3 +250,13 @@ test('deployment accepts the requested DeepSeek budget and rejects invalid outpu
   ])
     assert.throws(() => apiRuntime({ ...env, ...change }));
 });
+
+test('native modality badges use exact model IDs independently of image delivery preferences', async () => {
+  const { nativeInputLabels, modelImageInput } = await import('../packages/shared/model-budget.ts');
+  const modelId = 'deepseek-v4-1-flash-261214';
+  assert.deepEqual(nativeInputLabels(modelId), ['原生图片', '原生视频']);
+  assert.equal(modelImageInput({modelId, imageInput: 'off'}), false);
+  assert.deepEqual(nativeInputLabels('coze-2-2-turbo-261215'), ['原生图片', '原生视频', '原生音频']);
+  assert.deepEqual(nativeInputLabels('doubao-seed-2-2-turbo-261215'), ['原生图片', '原生视频', '原生音频']);
+  assert.deepEqual(nativeInputLabels('custom-' + modelId), []);
+});

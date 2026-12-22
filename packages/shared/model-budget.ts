@@ -36,6 +36,25 @@ export const arkImageModels = [
   'deepseek-v4-1-flash-economy-261017',
 ] as const;
 const visionIds = new Set<string>(arkImageModels);
+// Ark's video-understanding guide points to the same visual model table.
+// Audio has its own list. These describe native inputs, not per-run delivery.
+// https://docs.volcengine.com/docs/ark/model-list?lang=zh
+const audioIds = new Set([
+  COZE_TURBO_261215,
+  'doubao-seed-2-2-turbo-261215',
+  'doubao-seed-2-1-lite-260915',
+  'doubao-seed-2-0-lite-260428',
+  'doubao-seed-2-0-mini-260428',
+]);
+export function nativeInputLabels(modelId: string) {
+  return [
+    ...(visionIds.has(modelId) ? ['原生图片', '原生视频'] : []),
+    ...(audioIds.has(modelId) ? ['原生音频'] : []),
+  ];
+}
+export function nativeInputSummary(modelId: string) {
+  return nativeInputLabels(modelId).join(' · ') || '原生能力未确认';
+}
 export function modelImageInput(model: string | { modelId: string; imageInput?: ImageInputMode }) {
   const { modelId, imageInput = 'auto' } = typeof model === 'string' ? { modelId: model } : model;
   return imageInput === 'auto' ? visionIds.has(modelId) : imageInput === 'on';

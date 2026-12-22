@@ -54,7 +54,11 @@ const upstream = createServer(async (req, res) => {
   const view = text.match(/"view":"([0-9a-f-]+)"/)?.[1];
   try {
     const names = body.tools.map((t) => t.function.name);
-    assert(names.includes('computer_action'));
+    assert(names.includes('computer_session'));
+    if ([0, 1, 8, 9, 11, 12, 16].includes(turn))
+      assert(!names.includes('computer_action'), 'Actions require a connected target');
+    if ([2, 3, 4, 5, 6, 7, 13, 14, 15, 17, 18, 19, 20].includes(turn))
+      assert(names.includes('computer_action'));
     assert(names.length <= 64);
     switch (turn++) {
       case 0:

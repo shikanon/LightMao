@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { modelImageInput, type ImageInputMode } from '../../../../packages/shared/model-budget';
+import { modelImageInput, nativeInputSummary, type ImageInputMode } from '../../../../packages/shared/model-budget';
 import { Box, ImageIcon } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { ApiError, patch } from '../api';
@@ -103,7 +103,7 @@ export function PersonalModelSettings() {
           <div>
             <strong>原生图片输入</strong>
             <p>
-              {active.modelId} · 当前{modelImageInput(active) ? '开启' : '关闭'}
+              {active.modelId} · {saved.enabled ? '自定义接口能力以服务商为准' : nativeInputSummary(active.modelId)} · 图片输入{modelImageInput(active) ? '开启' : '关闭'}
             </p>
             <p>
               开启后，本轮所选图片的首帧预览会随对话发送给该模型，可能增加用量。自动模式仅对已识别的视觉模型开启。

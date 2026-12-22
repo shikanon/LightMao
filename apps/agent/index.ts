@@ -6,8 +6,7 @@ import { installServiceShutdown } from '../../packages/shared/service-lifecycle.
 // Launchers pass only client configuration. Never read the API server's .env here.
 const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
 const { app } = await createLocalAgent({
-  computerHost: port && process.platform === 'darwin' && process.arch === 'arm64'
-    ? desktopComputerHost(port) : undefined,
+  computerHost: port ? desktopComputerHost(port) : undefined,
   dataDir: process.env.LIGHTMAO_DATA_DIR || resolve('.lightmao'),
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',
   seedExampleForTests: process.env.LIGHTMAO_QA_SEED_EXAMPLE === '1',

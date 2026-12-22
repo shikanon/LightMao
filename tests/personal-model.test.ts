@@ -180,7 +180,7 @@ test('custom Responses image input sends a selected preview with text only when 
   const assetIds: string[] = [];
   for (let i = 0; i < 8; i++) {
     const form = new FormData();
-    const png = encodePng({ width: 184, height: 184, data: randomBytes(184 * 184 * 4) });
+    const png = encodePng({ width: 240, height: 240, data: randomBytes(240 * 240 * 4) });
     form.append('file', new Blob([new Uint8Array(png)], { type: 'image/png' }), 'selected.png');
     const uploaded = await fetch(api.app.listeningOrigin + '/api/assets', {
       method: 'POST',
@@ -216,14 +216,17 @@ test('custom Responses image input sends a selected preview with text only when 
       (m: any) => m.role === 'user' && JSON.stringify(m.content).includes(prompt),
     );
     assert.ok(user);
-    // Native decoding requires the macOS-only isolated executor. On other
-    // hosts verify explicit failure for every image and continued text delivery.
-    const decoded = revision === 1 && process.platform === 'darwin';
-    if (revision === 1 && !decoded) {
-      for (const id of assetIds)
-        assert(JSON.stringify(user).includes('附件 ' + id + ' 未能读取图片'));
-    } else {
-      assert(!JSON.stringify(user).includes('未能读取图片'));
+    const decoded = revision === 1;
+    assert(!JSON.stringify(user).includes('未能读取图片'));
+    const events = await good<import('../packages/shared/types.ts').RunEvent[]>('/local/runs/' + run.id + '/events');
+    const receipt = events.find(e => e.type === 'model.image_input');
+    if (revision === 3) assert.equal(receipt, undefined);
+    else {
+      assert.equal(receipt?.data.attachments, 8);
+      assert.equal(receipt?.data.included, decoded ? 8 : 0);
+      assert.equal(receipt?.data.status, 200);
+      assert(!JSON.stringify(receipt).includes('base64'));
+      if (revision === 2) assert.match(String(receipt?.data.reason), /禁止上传/);
     }
     if (decoded) {
       assert.equal(user.content.filter((part: any) => part.type === 'input_image').length, 8);
