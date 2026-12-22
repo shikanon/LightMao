@@ -18,7 +18,8 @@ import {
   permissionStatus,
   windowTitle,
 } from '../apps/agent/computer/native.ts';
-import { publicAddress, webAddress } from '../apps/agent/computer/browser.ts';
+import { computerPlatform, type ComputerPlatform } from '../apps/agent/computer/platform.ts';
+import { browserEnvironment, publicAddress, webAddress } from '../apps/agent/computer/browser.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { computerNames, computerPlugin, computerSkill } from '../packages/shared/computer-use.ts';
 import { skillAvailable, pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
@@ -32,9 +33,11 @@ import {
 function fixture(
   handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean>,
   fullAccess?: boolean,
+  platform?: ComputerPlatform,
 ) {
   const state = {
     active: true,
+    channel: '',
     grant: true,
     valid: true,
     applied: 0,
@@ -80,6 +83,7 @@ function fixture(
     fullAccess,
     run: 'qa',
     host: {
+      platform,
       async chooseFile(_, file) {
         assert.equal(file.mode, 'verify');
         return state.chosenFile;
@@ -98,7 +102,10 @@ function fixture(
       end() {},
     },
     native: async () => ({ target }),
-    web: async () => target,
+    web: async (_, __, channel) => {
+      state.channel = channel ?? '';
+      return target;
+    },
     validate: async () => {
       assert(state.valid);
     },
@@ -995,4 +1002,49 @@ test('isolated browser cancels and cleans up without overwriting or changing ext
       mode === 'ok' ? ['export.csv', 'input', 'old.csv'] : ['input', 'old.csv'],
     );
   }
+});
+
+test('Windows exposes only installed isolated browsers, never Mac permissions or ambient secrets', async () => {
+  const env = { PROGRAMFILES: 'C:\\Programs', TEMP: 'C:\\tmp', ARK_API_KEY: 'never-export' };
+  const platform = computerPlatform('win32', 'x64', env, path =>
+    String(path) === 'C:\\Programs\\Microsoft\\Edge\\Application\\msedge.exe');
+  assert.deepEqual(platform, { nativeWindows: false, browsers: ['msedge'] });
+  assert.deepEqual(browserEnvironment('win32', env), { TEMP: env.TEMP });
+  const f = fixture(undefined, false, platform);
+  const schema = f.session.tools().find(t => t.name === 'computer_session')!.parameters;
+  assert.doesNotMatch(JSON.stringify(schema), /"app"|windowId|"chrome"/);
+  assert.match(JSON.stringify(schema), /msedge/);
+  assert.throws(() => downloadName('CON.pdf'));
+  assert.throws(() => downloadName('LPT1.txt'));
+  const status = (await f.step('session', { action: 'status' })).fields;
+  assert.deepEqual(status.browsers, ['msedge']);
+  assert.equal(status.nativeWindows, false);
+  assert.equal(status.accessibility, undefined);
+  assert.match((await f.open()).text, /仅支持独立网页/);
+  const args = { action: 'open', url: 'https://example.org/' };
+  assert.match((await f.step('session', { ...args, browser: 'chrome' })).text, /未检测到/);
+  assert.deepEqual(f.prompts, []);
+  const opened = await f.step('session', args);
+  assert.equal(opened.fields.source, 'isolated-browser');
+  assert.equal(f.state.channel, 'msedge');
+  assert.deepEqual(f.prompts, ['open']);
+  assert.doesNotMatch(opened.text, /app="Google Chrome"/);
+  await f.session.close();
+});
+
+test('computer group survives a full builtin budget and unavailable hosts give a non-retryable reason', async () => {
+  const tools = fixture().session.tools();
+  const pool = Array.from({length: 70}, (_, i) => ({...tools[0], name: 'builtin_' + i}));
+  const loaded = capabilityLoader([...pool, ...tools], 'Edge', false).select();
+  assert.equal(loaded.length, 64);
+  assert(computerNames.every(n => loaded.some(t => t.name === n)));
+  const loader = capabilityLoader([{...tools[0], name:'search_project'}], '浏览器', false, undefined,
+    { gameTeamActive: false, computerUnavailable: '未检测到 Edge 或 Chrome' });
+  const result = await loader.select().find(t => t.name === 'load_capabilities')!
+    .execute('load', { groups: ['computer'] });
+  const reply = JSON.parse((result.content[0] as {text:string}).text);
+  assert.equal(reply.retryable, false);
+  assert.match(reply.unavailable.computer, /未检测到/);
+  assert(!loader.loadedGroups().includes('computer'));
+  assert(!loader.select().some(t => computerNames.includes(t.name)));
 });

@@ -10,7 +10,7 @@ import type { EngineSnapshot } from './engine-snapshot.ts';
 import { exactFileEdits } from './file-edit-batch.ts';
 import type { IsolatedExecutor } from './isolation.ts';
 import { verifyVisualFormat, visualMime, visualPathAllowed } from './visual-artifacts-format.ts';
-import { renderVisualArtifact } from './visual-artifacts-render.ts';
+import { renderVisualArtifact, visualInputDigest } from './visual-artifacts-render.ts';
 
 const pathSchema = z
   .string()
@@ -128,6 +128,10 @@ interface RecordData {
   images: BlobRef[];
   // Keep private dependency paths out of model-facing capture results.
   observed?: string[];
+  renderSha256?: string;
+  // A revalidation pins unchanged pixels to a new project version. The
+  // original receipt, image blobs and any attached reviews remain immutable.
+  pixelsFrom?: string;
   before?: BlobRef;
   after?: BlobRef;
   state: 'ready' | 'promoting' | 'promoted' | 'reverting' | 'reverted';
@@ -135,8 +139,16 @@ interface RecordData {
 const kind = 'visual-artifact';
 const digest = (input: string | Buffer) => createHash('sha256').update(input).digest('hex');
 const ref = (bytes: Buffer): BlobRef => ({ bytes: bytes.length, sha256: digest(bytes) });
-const stale = () =>
-  Object.assign(Error('工程已变化，旧视觉证据不可用于当前版本，请重新采集'), { statusCode: 409 });
+const stale = (input?: VisualCaptureInput) =>
+  Object.assign(
+    Error(
+      '工程已变化，旧视觉证据不可用于当前版本，请重新采集' +
+        (input
+          ? '。调用 capture_visual_output ' + JSON.stringify(input) + '，使用新回执的 id。'
+          : ''),
+    ),
+    { statusCode: 409 },
+  );
 const unknown = () =>
   Object.assign(Error('写入结果待核实，请先核对当前文件，禁止盲目重放'), {
     statusCode: 409,
@@ -158,7 +170,12 @@ export class VisualArtifacts {
       record.projectId !== projectId ||
       record.sessionId !== sessionId
     )
-      throw Object.assign(Error('当前会话无此视觉作品'), { statusCode: 404 });
+      throw Object.assign(
+        Error(
+          '当前会话无此视觉作品。请传采集或实验返回的完整 id。检查和单版评审可用 latest 指向本轮最近一次基线采集。',
+        ),
+        { statusCode: 404 },
+      );
     return record;
   }
   get(id: string): VisualArtifact {
@@ -194,6 +211,26 @@ export class VisualArtifacts {
     if (!/^[a-f0-9]{64}$/.test(metadata.sha256)) throw Error('作品索引无效');
     return verifiedArtifactBytes(join(await this.folder(id), metadata.sha256), metadata);
   }
+  private pixelSource(record: RecordData) {
+    if (!record.pixelsFrom) return record.id;
+    const source = this.record(record.pixelsFrom);
+    if (
+      source.pixelsFrom ||
+      source.state !== 'ready' ||
+      record.state !== 'ready' ||
+      source.artifact.kind !== 'baseline' ||
+      record.artifact.kind !== 'baseline' ||
+      !source.renderSha256 ||
+      source.renderSha256 !== record.renderSha256 ||
+      !isDeepStrictEqual(source.artifact.input, record.artifact.input) ||
+      !isDeepStrictEqual(source.artifact.frames, record.artifact.frames) ||
+      !isDeepStrictEqual(source.images, record.images) ||
+      !isDeepStrictEqual(source.observed, record.observed) ||
+      !isDeepStrictEqual(source.commands, record.commands)
+    )
+      throw stale();
+    return source.id;
+  }
   async readFrame(
     id: string,
     frameId: string,
@@ -204,7 +241,7 @@ export class VisualArtifacts {
       index = record.artifact.frames.findIndex((f) => f.id === frameId);
     if (index < 0 || record.images[index]?.sha256 !== record.artifact.frames[index].sha256)
       throw Object.assign(Error('当前作品无此截图'), { statusCode: 404 });
-    const bytes = await this.read(id, record.images[index]);
+    const bytes = await this.read(this.pixelSource(record), record.images[index]);
     await this.authorized(false, signal);
     return bytes;
   }
@@ -219,6 +256,7 @@ export class VisualArtifacts {
   }
   private async checkFrames(record: RecordData) {
     const { images, artifact, commands } = record;
+    const source = this.pixelSource(record);
     const { input, frames } = artifact;
     if (
       frames.length !== (input.viewports?.length ?? 1) ||
@@ -235,25 +273,73 @@ export class VisualArtifacts {
         )
       )
         throw stale();
-      await this.read(record.id, image);
+      await this.read(source, image);
     }
+    return source;
   }
-  async verifyCurrent(id: string, signal = new AbortController().signal): Promise<void> {
+  private revalidate(record: RecordData, pixelsFrom: string, actual: string) {
+    const { store, ownerId } = this.options;
+    const index = digest(
+      JSON.stringify([ownerId, record.projectId, record.sessionId, pixelsFrom, actual]),
+    );
+    const prior = store.get<{ artifactId: string }>('visual-revalidation', index, ownerId);
+    if (prior) {
+      const saved = this.record(prior.artifactId);
+      if (
+        saved.pixelsFrom !== pixelsFrom ||
+        saved.artifact.sourceSha256 !== actual ||
+        saved.artifact.baseSha256 !== actual ||
+        this.pixelSource(saved) !== pixelsFrom
+      )
+        throw stale();
+      return saved.artifact;
+    }
+    const refreshed = {
+      ...record.artifact,
+      id: randomUUID(),
+      baseSha256: actual,
+      sourceSha256: actual,
+    };
+    store.put(kind, ownerId, { ...record, id: refreshed.id, artifact: refreshed, pixelsFrom });
+    store.put('visual-revalidation', ownerId, { id: index, artifactId: refreshed.id });
+    return refreshed;
+  }
+  async verifyCurrent(
+    id: string,
+    signal = new AbortController().signal,
+    mode: 'exact' | 'inspect' | 'assess' = 'exact',
+  ): Promise<VisualArtifact | undefined> {
     await this.authorized(false, signal);
     const { executor, root, store, ownerId } = this.options;
-    await executor.exclusive(root, async () => {
+    return executor.exclusive(root, async () => {
       const record = this.record(id);
       const { artifact, state } = record;
-      const actual = (await this.fingerprint(root, signal)).sha256;
+      const snapshot = await this.fingerprint(root, signal);
+      const actual = snapshot.sha256;
+      const changed =
+        actual !== (state === 'promoted' ? artifact.sourceSha256 : artifact.baseSha256);
       const interrupted = state === 'promoting' || state === 'reverting';
       if (interrupted) {
         // A process can disappear after the atomic rename but before saving
         // the receipt. Reconcile only by exact project SHA, never by retrying.
         if (actual !== artifact.sourceSha256 && actual !== artifact.baseSha256) throw unknown();
-      } else if (actual !== (state === 'promoted' ? artifact.sourceSha256 : artifact.baseSha256))
-        throw stale();
-      await this.checkFrames(record);
+      } else if (changed) {
+        // Only a read of an ordinary baseline can use equivalent render
+        // inputs. Proofs, candidates, promotion and rollback require exact SHA.
+        if (
+          mode === 'exact' ||
+          state !== 'ready' ||
+          artifact.kind !== 'baseline' ||
+          artifact.sourceSha256 !== artifact.baseSha256 ||
+          !record.renderSha256 ||
+          record.renderSha256 !== visualInputDigest(snapshot, artifact.input.path)
+        )
+          throw stale(artifact.input);
+      }
+      const pixelsFrom = await this.checkFrames(record);
       await this.authorized(false, signal);
+      if (changed && !interrupted && mode === 'assess')
+        return this.revalidate(record, pixelsFrom, actual);
       if (interrupted)
         store.put(kind, ownerId, {
           ...record,
@@ -295,8 +381,11 @@ export class VisualArtifacts {
     const status = await executor.ready();
     // Windows can stage a read-only web snapshot for the sandboxed Electron
     // renderer. Converters that spawn external programs still require OS isolation.
-    const windowsPreview = process.platform === 'win32' && status.projectFiles &&
-      !status.available && !/\.pptx$/i.test(input.path);
+    const windowsPreview =
+      process.platform === 'win32' &&
+      status.projectFiles &&
+      !status.available &&
+      !/\.pptx$/i.test(input.path);
     if (!status.available && !windowsPreview)
       throw Error('当前环境不支持工程隔离，视觉输出尚未验证');
     const scratch = await mkdtemp(join(await realpath(dataDir), 'visual-work-')),
@@ -305,7 +394,8 @@ export class VisualArtifacts {
     try {
       const snapshot = await executor.exclusive(root, async () => {
         await this.authorized(!!change, signal);
-        return windowsPreview ? executor.captureWindowsWeb(root, stage, signal)
+        return windowsPreview
+          ? executor.captureWindowsWeb(root, stage, signal)
           : captureEngineSnapshot(executor, root, stage, 20000, signal, 'web');
       });
       if (base && base.artifact.sourceSha256 !== snapshot.sha256) throw stale();
@@ -397,6 +487,7 @@ export class VisualArtifacts {
         commands,
         images: images.map(ref),
         observed: [...observedPaths].filter(visualPathAllowed),
+        renderSha256: visualInputDigest(candidate, input.path),
         ...(before && after ? { before: ref(before), after: ref(after) } : {}),
       };
       const folder = await this.folder(id, true);

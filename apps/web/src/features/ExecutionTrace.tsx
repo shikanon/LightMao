@@ -114,11 +114,17 @@ export function ExecutionTrace({
     () => events.filter((e) => e.type === 'context.loaded' || e.type === 'model.usage'),
     [events],
   );
+  const deliveries = events.filter(e => e.type === 'model.image_input');
   const latest = timeline.at(-1);
   const recent = running && !open && latest?.kind === 'group' && latest.steps.at(-1);
   const recentState = recent && stepState(recent, running);
+  const phase = running && events.findLast(e =>
+    ['text.started','tool.started','tool.finished','progress.message','run.finished'].includes(e.type));
+  const generating = phase && phase.type === 'text.started' && !active &&
+    Date.now() - Date.parse(phase.at) >= 5000;
   const liveTitle = waitingForPreference
     ? '等待选择方案'
+    : generating ? '模型生成中 · ' + elapsed(phase.at)
     : active && !open
       ? stepTitle(active)
       : recent && recentState
@@ -167,6 +173,19 @@ export function ExecutionTrace({
             </p>
           ) : (
             <>
+              {deliveries.map(({ id, data }, i) => {
+                if (i && JSON.stringify(deliveries[i - 1].data) === JSON.stringify(data)) return null;
+                const accepted = Number(data.status) >= 200 && Number(data.status) < 300;
+                return (
+                  <p className="trace-context" key={id}>
+                    {String(data.modelId)} · 原生图片{data.imageInput ? '开启' : '关闭'} ·
+                    第 {i + 1} 次请求{accepted ? '已发送' : data.status ? '未成功，HTTP ' + data.status + '，包含' : '发送结果未知，包含'}
+                    {' '}{Number(data.included)}/{Number(data.attachments)} 张附件预览
+                    {data.included !== data.uniquePreviews && '（相同预览已合并）'}
+                    {data.reason ? ' · ' + String(data.reason) : ''}
+                  </p>
+                );
+              })}
               {timeline.map((item) =>
                 item.kind === 'group' ? (
                   <OperationGroup key={item.id} group={item} running={running} />

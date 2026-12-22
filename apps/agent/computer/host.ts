@@ -1,3 +1,4 @@
+import { computerPlatform, type ComputerPlatform } from './platform.ts';
 import { randomUUID } from 'node:crypto';
 import type { ParentPort } from '../desktop-rpc.ts';
 import { ComputerError, type Rect } from './target.ts';
@@ -9,6 +10,7 @@ export type Approval = { target: string; detail: string } & (
 );
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
 export interface ComputerHost {
+  readonly platform?: ComputerPlatform;
   chooseFile(run: string, file: FileRequest, signal: AbortSignal): Promise<string | undefined>;
   ask(
     run: string,
@@ -73,6 +75,7 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
     });
   }
   return {
+    get platform() { return computerPlatform(); },
     async chooseFile(run, file, signal) {
       const path = await send(run, { file }, signal);
       return typeof path === 'string' && path ? path : undefined;

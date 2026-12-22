@@ -1,7 +1,10 @@
 import { FileChangeJournal, type AppliedTextChange } from './file-change-journal.ts';
 import { patchPaths } from './project-patch.ts';
+import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
+import { browserIntent, continueBrowserIntent } from './browser-intent.ts';
+import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
-import { ComputerSession, archivedComputerArgs, redactComputerCalls } from './computer/tools.ts';
+import { ComputerSession, archivedComputerArgs, redactComputerCalls, privateToolResultSanitize } from './computer/tools.ts';
 import type { ComputerHost } from './computer/host.ts';
 import { memoryReferenceData } from './memory-reference-data.ts';
 import { projectLocalIntentHistory } from './memory-history-projection.ts';
@@ -41,7 +44,7 @@ import { UserDecisions } from './user-decision.ts';
 import { VisualRun } from './visual-review.ts';
 import { VisualArtifacts } from './visual-artifacts.ts';
 import { createVisualReviewTools } from './visual-review-tools.ts';
-import { nativeImageContext } from './native-image-context.ts';
+import { attachmentDelivery, nativeImageContext } from './native-image-context.ts';
 import { noVisualUpload, wantsVisualVerification } from './visual-quality.ts';
 import { ReviewHistory, registerVisualReviewRoutes } from './visual-review-history.ts';
 import { ExecutionFeedback } from './execution-feedback.ts';
@@ -512,6 +515,7 @@ export async function createLocalAgent(options: AgentOptions) {
   try {
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
+    const browserWindows = new BrowserWindows();
     const fileChanges = new FileChangeJournal(store);
     await executor.ready();
     let electronBinary = options.electronPath;
@@ -1371,7 +1375,7 @@ export async function createLocalAgent(options: AgentOptions) {
             )
           )
             fail(409, '旧版工具结果缺少可验证来源，未创建分支', 'SESSION_CHECKPOINT_UNAVAILABLE');
-        return toolArchive.normalize(messages, scope, runIds);
+        return toolArchive.normalize(redactComputerCalls(messages), scope, runIds);
       },
       checkRef: (ref, owner, project, runIds) => {
         const detail = toolArchive.find(owner, project, ref);
@@ -1969,7 +1973,7 @@ export async function createLocalAgent(options: AgentOptions) {
           });
         const runIds = new Set(s.messages.flatMap((m) => (m.runId ? [m.runId] : [])));
         s.transcript = toolArchive.normalize(
-          s.transcript as AgentMessage[],
+          redactComputerCalls(s.transcript as AgentMessage[]),
           { ownerId: r.ownerId, projectId: s.projectId, sessionId: s.id, runId: r.id },
           runIds,
         );
@@ -2563,7 +2567,7 @@ export async function createLocalAgent(options: AgentOptions) {
         },
       });
       const normalizeChildContext = (messages: AgentMessage[]) =>
-        toolArchive.normalize(messages, scope, ids, {
+        toolArchive.normalize(redactComputerCalls(messages), scope, ids, {
           purpose: 'subagent',
           contextWindowTokens: childModel.contextWindow,
           maxOutputTokens: childModel.maxTokens,
@@ -2873,14 +2877,15 @@ export async function createLocalAgent(options: AgentOptions) {
           return undefined;
         },
         afterToolCall: async ({ toolCall, args, result, isError }) => {
+          privateToolResultSanitize(toolCall.name, result);
           const toolFailed = isError || (result.details as { failed?: boolean })?.failed === true;
           const detail = toolArchive.save(
             scope,
-            { ...toolCall, arguments: args },
+            { ...toolCall, arguments: archivedComputerArgs(toolCall.name, args) },
             result,
             toolFailed,
             now(),
-            toolCall.arguments,
+            archivedComputerArgs(toolCall.name, toolCall.arguments),
             toolOutputGuardPolicy({
               modelId: childModel.id,
               contextWindowTokens: childModel.contextWindow,
@@ -2953,20 +2958,22 @@ export async function createLocalAgent(options: AgentOptions) {
       let childTerminalStatus: 'reported' | 'interrupted' | 'failed' = 'failed';
       agent.subscribe((event) => {
         if (event.type === 'tool_execution_start') {
-          childInputs.set(event.toolCallId, event.args);
+          const archived = archivedComputerArgs(event.toolName, event.args);
+          childInputs.set(event.toolCallId, archived);
           const detail = toolArchive.begin(
             scope,
-            { id: event.toolCallId, name: event.toolName, arguments: event.args },
+            { id: event.toolCallId, name: event.toolName, arguments: archived },
             now(),
           );
           traces.event(owner, task.id, 'tool.started', {
             toolCallId: event.toolCallId,
             name: event.toolName,
-            args: compactArguments(event.args),
+            args: compactArguments(archived),
             detail,
           });
         }
         if (event.type === 'tool_execution_end') {
+          privateToolResultSanitize(event.toolName, event.result);
           const part = event.result.content[0];
           if (event.isError && event.result.content.length === 1 && part?.type === 'text' &&
               part.text === `Tool ${event.toolName} not found`) {
@@ -3422,6 +3429,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const impact = new MemoryImpact(store, userId, run, s, goal);
       let goalObserver: GoalObserver | undefined;
       let computer: ComputerSession | undefined;
+      let browser: BuiltinBrowser | undefined;
       let acceptanceInProgress = false;
       control.assertAmend = () => {
         if (acceptanceInProgress)
@@ -3568,6 +3576,40 @@ export async function createLocalAgent(options: AgentOptions) {
                     'inspect_playtest_capture',
                   ].includes(name)),
             );
+          const browserPrompt = goal ? capabilityIntent({ prompt: input.prompt, goal }) :
+            continueBrowserIntent(input.prompt, s.messages.findLast(m =>
+              m.role === 'user' && m.id !== userMessageId && !m.steering)?.text);
+          const surfaceIntent = browserIntent(browserPrompt);
+          let restrictDesktop = surfaceIntent.scoped || surfaceIntent.forbidden;
+          let browserStopped = false;
+          const browserUnavailable = expertTeamId || occurrence || input.boardTask || workMode === 'plan'
+            ? '当前工作台或任务模式不提供交互窗口。'
+            : surfaceIntent.forbidden ? '用户已限制浏览器操作。'
+            : !electronBinary ? '当前未连接桌面渲染器。'
+            : !allowed.includes('read_file') || !browserNames.every(n => allowed.includes(n))
+              ? '当前没有内置浏览器或项目读取授权，检查插件和项目设置。' : undefined;
+          if (!browserUnavailable) {
+            browser = new BuiltinBrowser(browserWindows, {
+              key: JSON.stringify([userId, project.id, s.id, project.root, project.revision]),
+              root: project.root, executor, electronPath: electronBinary, dataDir: options.dataDir,
+              prompt: browserPrompt, signal: control.controller.signal, run: run.id, host: options.computerHost,
+              stop: () => control.controller.abort(),
+              images: () => !!control.agent?.state.model.input.includes('image') && !noVisualUpload(browserPrompt),
+              authorize: async () => {
+                control.controller.signal.throwIfAborted();
+                if (browserStopped) fail(403, '用户已停止浏览器操作。');
+                const latest = await runBootstrap(agentToken);
+                const fresh = await projects.requireAccess(project.id, userId, false, project.root);
+                const pauses = projects.capabilityPauses(userId, project.id);
+                if (fresh.root !== project.root || fresh.revision !== project.revision ||
+                    !['workspace','builtin-browser'].every(id =>
+                      !capabilityPaused(pauses,'plugins',id) && latest.plugins.some(p =>
+                        p.id === id && p.installed && p.enabled &&
+                        (id === 'workspace' ? p.tools.includes('read_file') : browserNames.every(n => p.tools.includes(n))))))
+                  fail(403, '项目或内置浏览器授权已改变。');
+              },
+            });
+          }
           const enabledSkills = [...bootstrap.skills, ...localSkills.list(userId)].filter(
             (sk) => skillAvailable(sk, project.id, expertTeamId, capabilityPauses),
           );
@@ -3578,10 +3620,19 @@ export async function createLocalAgent(options: AgentOptions) {
             ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
             ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
           ].slice(0, 64);
-          const computerGuide = skills.find(sk => sk.origin === 'cloud' && sk.slug === 'computer-use');
-          if (options.computerHost && computerGuide && !expertTeamId && !occurrence && !input.boardTask &&
-              !input.goalId && workMode !== 'plan' && project.access === 'write' &&
-              computerNames.every(name => allowed.includes(name))) {
+          const computerGuide = enabledSkills.find(sk => sk.origin === 'cloud' && sk.slug === 'computer-use');
+          const computerPlatform = options.computerHost?.platform;
+          const computerUnavailable = restrictDesktop ? '指定的演示范围不允许接管系统浏览器。'
+            : !options.computerHost ? '当前客户端没有桌面宿主，请使用桌面端。'
+            : expertTeamId || occurrence || input.boardTask || input.goalId || workMode === 'plan'
+              ? '电脑操作仅限普通交互执行会话。'
+            : project.access !== 'write' ? '当前项目没有写入授权，不能操作电脑。'
+            : !computerGuide ? '电脑操作技能未启用或已在本项目暂停。'
+            : !computerNames.every(name => allowed.includes(name))
+              ? '本轮没有完整电脑操作授权，请检查插件和项目设置。启用后需发起新一轮任务。'
+            : computerPlatform && !computerPlatform.nativeWindows && !computerPlatform.browsers.length
+              ? '当前平台仅支持独立网页，未检测到 Edge 或 Chrome。' : undefined;
+          if (!computerUnavailable && options.computerHost && computerGuide) {
             computer = new ComputerSession({
               host: options.computerHost, run: run.id, signal: control.controller.signal,
               fullAccess: bootstrap.permissions?.mode === 'full',
@@ -4201,6 +4252,8 @@ export async function createLocalAgent(options: AgentOptions) {
             assertRequestGoal();
           };
           const canCheck = !gameTeamActive && workMode !== 'plan' && !settingOnly && !progressReport;
+          const unavailableDemo = canCheck && !expertTeamId && !occurrence && !input.boardTask &&
+            surfaceIntent.required && browserUnavailable;
           const verifyAuthority = (signal:AbortSignal) => qualityAuthority('project-verification','verify_project',signal);
           const acceptance: GeneralAcceptance | undefined = canCheck ? new GeneralAcceptance({
             store, owner:userId, project:project.id, session:s.id, revision:project.revision || 0, goalId:goal?.id,
@@ -4584,6 +4637,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(acceptance?.tool ? [acceptance.tool] : []),
             ...(consultation ? [consultation] : []),
             ...(visualRun ? createVisualReviewTools(visualRun, allowed) : []),
+            ...(browser?.tools() || []),
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
@@ -5084,7 +5138,7 @@ export async function createLocalAgent(options: AgentOptions) {
           let preparedFunctionalSliceReadCandidate: Awaited<ReturnType<typeof functionalSliceReadFocus>> | undefined;
           const loader = capabilityLoader(
             pool,
-            capabilityIntent({ prompt: input.prompt, goal }) +
+            browserPrompt +
               (computer && computerGuide && input.skillIds?.includes(computerGuide.id) ? ' computer-use' : '') +
               (selectedReferences.length || input.assetIds?.length ? ' 参考录屏 附件 感知' : '') +
               (goal && goal.evidencePolicy !== 'artifact' ? ' game' : '') +
@@ -5097,6 +5151,10 @@ export async function createLocalAgent(options: AgentOptions) {
               filePolicy: () => filePolicy,
               gameTeamActive,
               engine: gameTeamActive ? project.engine : undefined,
+              computerUnavailable,
+              browserUnavailable: expertTeamId ? undefined : browserUnavailable,
+              ready: name => (!browserNames.includes(name) || (!browserStopped && !!browser?.ready(name))) &&
+                (!computerNames.includes(name) || (!restrictDesktop && (name === 'computer_session' || !!computer?.connected))),
               loadedGroups: capabilityState ? capabilityState.groups : undefined,
               onLoaded: (groups) => {
                 if (capabilityStateId)
@@ -5125,9 +5183,12 @@ export async function createLocalAgent(options: AgentOptions) {
           let automaticContractState: GameContractGateInput['automatic'];
           let automaticContractPrerequisite: boolean | undefined;
           let automaticContractSourceVersion: string | undefined;
+          const previews = new Map<string, string>();
+          const imageCount = refs.filter(r => r.asset.mime.startsWith('image/')).length;
+          let imagePolicyReason: string | undefined;
           const projectImages = nativeImageContext(run.id, refs, asset =>
             attachmentService.readPixels({ ...scope, token: agentToken }, asset.id,
-              control.controller.signal, asset.sha256), control.controller.signal);
+              control.controller.signal, asset.sha256), control.controller.signal, previews);
           let requestModelConfig = bootstrap.model;
           let requestReasoning = bootstrap.agentModelRouting?.reasoning;
           let preparedExecutionFocus: GoalExecutionFocus | undefined;
@@ -6969,7 +7030,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
               const reviewHint = visualRun?.hint() || (visualRequired() ? unavailableReview : '');
               if (reviewHint) messages = refreshSystemSections(messages, { visualReview: reviewHint });
-              const executionFeedback = [feedback?.hint(), actLoop?.advice, acceptance?.hint(),
+              const executionFeedback = [browser?.hint() ||
+                (restrictDesktop && !expertTeamId && browserUnavailable ? browserUnavailable + '不能改用系统窗口。' : ''),
+                feedback?.hint(), actLoop?.advice, acceptance?.hint(),
                 acceptance && acceptanceGuidance(visualTarget().objective),
                 consultation && (goal || feedback?.hint()) &&
                   '有关键方案分歧或重复受阻时，可按需加载 consultation 并行咨询规划、排障或评审角色，逐条核实建议。需本人决定或授权时明确说明卡点和选项，不能用推测替用户作决定。'].filter(Boolean).join('\n');
@@ -6986,6 +7049,8 @@ export async function createLocalAgent(options: AgentOptions) {
               messages = normalizeMainContext(messages, sourceByteLimit, true);
               const sendImages = !progressReport && modelImageInput(requestModelConfig) &&
                 !noVisualUpload(input.prompt) && !noVisualUpload(visualTarget().objective);
+              imagePolicyReason = sendImages ? undefined : !modelImageInput(requestModelConfig)
+                ? '当前模型未开启图片输入' : '本轮禁止上传视觉内容';
               messages = await projectImages(messages, sendImages);
               if (!visualRun)
                 messages = messages.map(m => m.role === 'toolResult' && m.toolName === 'inspect_visual_frame'
@@ -7089,13 +7154,22 @@ export async function createLocalAgent(options: AgentOptions) {
                   /* Expired or previous-run evidence remains a text reference. */
                 }
               }
-              return computer?.project(prepared) ?? prepared;
+              const observed = browser?.project(prepared, sendImages) ?? prepared;
+              return computer?.project(observed) ?? observed;
             },
             streamFn: traces.wrap(
               userId,
               run.id,
               arkStream(agentToken, {
                 onAttempt: () => impact.attempt(),
+                onRequestResult: (body, status) => {
+                  if (!imageCount || progressReport) return;
+                  emit(run.id, userId, 'model.image_input', {
+                    modelId: requestModelConfig.modelId,
+                    imageInput: modelImageInput(requestModelConfig), status,
+                    ...attachmentDelivery(body, previews, imageCount, imagePolicyReason),
+                  });
+                },
                 onFinalRequest: payload => {
                   impact.request(requestModelConfig.modelId, requestModelConfig.revision);
                   memoryDelivery.observe(payload);
@@ -7142,6 +7216,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 return {block:true,reason:'请求用户选择必须单独执行，收到选择后再决定下一步。'};
               // Never dispatch a pre-planned sibling action during or after a
               // handoff. The next decision must use the post-resume observation.
+              if (restrictDesktop && computerNames.includes(toolCall.name))
+                return { block: true, reason: '本次任务不允许访问系统窗口。' };
               if (computer) {
                 const handoff = assistantMessage.content.find(part => part.type === 'toolCall' &&
                   part.name === 'computer_session' && part.arguments.action === 'handoff');
@@ -7509,7 +7585,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
               }
               const changesState =
-                computerNames.includes(toolCall.name) || mcpNames.has(toolCall.name) ||
+                browserNames.includes(toolCall.name) || computerNames.includes(toolCall.name) || mcpNames.has(toolCall.name) ||
                 [
                   'write_file',
                   'edit_file',
@@ -7858,6 +7934,7 @@ export async function createLocalAgent(options: AgentOptions) {
               return undefined;
             },
             afterToolCall: async ({ toolCall, args, result, isError }) => {
+              privateToolResultSanitize(toolCall.name, result);
               isError =
                 isError || (result.details as { failed?: boolean } | undefined)?.failed === true;
               if (recovery && toolCall.name === 'prepare_frontend_engine' && !isError &&
@@ -8187,6 +8264,13 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { action: 'end' };
               }
               if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size) {
+                const demonstration = !browserStopped && (unavailableDemo || await browser?.finish());
+                if (demonstration) {
+                  run.text = '';
+                  if (demonstration === 'retry') return { action: 'continue' };
+                  stoppedForFeedback = demonstration;
+                  return { action: 'end' };
+                }
                 const technical = await acceptance?.finish();
                 if (technical) {
                   run.text = '';
@@ -8233,7 +8317,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // deliverable. Keep its text off the live UI and out of subsequent
           // runs until verified. Tool calls, raw traces and effects stay intact.
           const withholdResult = () => !progressReport &&
-            (!!feedback?.awaitingVerification || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
+            (!!unavailableDemo || !!browser?.required || !!feedback?.awaitingVerification || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
           const heldReplies = new Set<AgentMessage>();
           let withholdDeltas = false;
           let heldReply: {message: AgentMessage; text: string} | undefined;
@@ -8246,6 +8330,15 @@ export async function createLocalAgent(options: AgentOptions) {
               const id = (event.message as { lightmaoMessageId?: string }).lightmaoMessageId;
               const received = id && id !== userMessageId && s.messages.findLast((m) => m.id === id);
               if (received && received.steering) {
+                const amended = browserIntent(received.text);
+                if (amended.scoped || amended.forbidden) {
+                  restrictDesktop = true;
+                  await computer?.close().catch(() => {});
+                }
+                if (amended.forbidden) {
+                  browserStopped = true;
+                  await browser?.release(false).catch(() => {});
+                }
                 received.steering.applied = true;
                 emit(run.id, userId, 'instruction.applied', { messageId: id });
               }
@@ -8345,6 +8438,7 @@ export async function createLocalAgent(options: AgentOptions) {
               });
             }
             if (event.type === 'tool_execution_end') {
+              privateToolResultSanitize(event.toolName, event.result);
               if (event.toolName === 'update_plan') {
                 planFailures = event.isError || event.result.details?.failed ? planFailures + 1 : 0;
               }
@@ -8398,7 +8492,14 @@ export async function createLocalAgent(options: AgentOptions) {
                     writerEnabled: allowed.includes('write_file'), workspaceEnabled: allowed.includes('read_file'),
                     registered: !!registered, executionMode: registered?.executionMode, loadedGroup: group,
                   });
-                  resultPart.text = explanation.text;
+                  const prerequisite = browserNames.includes(event.toolName) && browser
+                    ? !browser.connected ? '请先调用 browser_open 打开当前项目页面，成功后再操作。' :
+                      !browser.ready(event.toolName) ? '请用 browser_observe 重新读取当前控件。' : undefined
+                    : computerNames.includes(event.toolName)
+                      ? restrictDesktop ? '当前任务不允许切换到系统窗口。请使用已授权的 browser_open。'
+                        : computer && !computer.connected ? '请先用 computer_session 建立连接。' : undefined
+                      : undefined;
+                  resultPart.text = prerequisite ?? explanation.text;
                   event.result.details = { ...event.result.details, ...(group ? { group } : {}),
                     code: explanation.code, notExecuted: true, not_executed: true, outcome: 'not_executed' };
                 }
@@ -9447,6 +9548,7 @@ export async function createLocalAgent(options: AgentOptions) {
           }
         } finally {
           control.steer = undefined;
+          await browser?.release(run.status === 'completed').catch(() => {});
           await computer?.close().catch(() => {});
           run.endedAt = now();
           s.activeRunId = undefined;
@@ -10904,6 +11006,7 @@ export async function createLocalAgent(options: AgentOptions) {
       await playtests.close();
       await references.close();
       await Promise.allSettled([...running.values()].map((control) => control.promise));
+      await browserWindows.close();
       await memoryIntake.close();
     }
     app.post('/local/native/prepare-shutdown', async (req) => {
@@ -11033,6 +11136,7 @@ export async function createLocalAgent(options: AgentOptions) {
         skills: localSkills.list(user.id),
         runtime: {
           framework: 'Pi Agent 1.4.0',
+          computer: options.computerHost?.platform ?? null,
           visualReviews: true,
           sandbox: executor.status.available ? executor.status.engine : executor.status.projectFiles ? '项目文件权限' : '隔离不可用',
           isolation: executor.status,

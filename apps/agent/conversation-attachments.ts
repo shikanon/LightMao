@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { stillPreview } from './still-image.ts';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Type } from 'typebox';
@@ -12,7 +12,7 @@ import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { inspectPcm16Wav } from '../../packages/shared/wav.ts';
 import { generationImageDimensions } from '../../packages/shared/generation-layers.ts';
 import type { IsolatedExecutor } from './isolation.ts';
-import { detectFfmpeg, runMediaProcess } from './media-runtime.ts';
+import { detectFfmpeg } from './media-runtime.ts';
 import { isWavAttachment } from './attachment-context.ts';
 import { directImageByteLimit, directImageReadResult } from './direct-image-read.ts';
 import { attachmentPixelReadDescription } from './model-image-tools.ts';
@@ -166,37 +166,9 @@ export function isCompletedConversationAsset(
 ) {
   return !!findCompletedConversationAsset(...args);
 }
-function jpegDimensions(data: Buffer) {
-  if (data[0] !== 255 || data[1] !== 216) throw Error('派生图像不是JPEG');
-  for (let p = 2; p < data.length - 9;) {
-    if (data[p] !== 255) {
-      p++;
-      continue;
-    }
-    const marker = data[p + 1];
-    p += 2;
-    if (marker === 0xd8 || marker === 0xd9) continue;
-    if (marker === 0xda) break;
-    const length = data.readUInt16BE(p);
-    if (length < 2 || p + length > data.length) break;
-    if ([0xc0, 0xc1, 0xc2].includes(marker))
-      return { height: data.readUInt16BE(p + 3), width: data.readUInt16BE(p + 5) };
-    p += length;
-  }
-  throw Error('无法确认派生图像尺寸');
-}
-function raster(data: Buffer) {
-  return (
-    data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ||
-    (data[0] === 255 && data[1] === 216 && data[2] === 255) ||
-    /^GIF8[79]a$/.test(data.subarray(0, 6).toString('ascii')) ||
-    (data.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      data.subarray(8, 12).toString('ascii') === 'WEBP')
-  );
-}
 /** Uploaded source bytes remain in owner-scoped storage; the Agent only sends an attested derived frame. */
 export class ConversationAttachmentService {
-  private binary: ReturnType<typeof detectFfmpeg>;
+  private binary?: ReturnType<typeof detectFfmpeg>;
   private pending = new Map<string, Promise<unknown>>();
   private normalizing = new Map<string, Promise<{ sample: Sample; bytes: Buffer }>>();
   private videoNormalizing = new Map<string, ReturnType<typeof sampleAttachmentVideo>>();
@@ -205,7 +177,6 @@ export class ConversationAttachmentService {
   private closed = false;
   private layerReviewCache = new Map<string, AttachmentReviewItem>();
   constructor(private options: Options) {
-    this.binary = detectFfmpeg(options.ffmpegPath);
     options.store.db.exec(
       `CREATE INDEX IF NOT EXISTS ${recentReviewIndex}
        ON records(owner,${reviewProject},${reviewSession},${reviewCreated} DESC,id DESC)
@@ -757,77 +728,25 @@ export class ConversationAttachmentService {
     const prior = this.normalizing.get(key);
     if (prior) return prior;
     const work = (async () => {
-      const binary = await this.binary;
-      if (!binary) throw Error('截图理解需要本机FFmpeg；原图已保留，尚未调用模型。');
-      if (!raster(source)) throw Error('附件不是受支持的PNG/JPEG/WebP/GIF实际图像');
-      const folder = join(this.options.dataDir, 'attachment-samples', key);
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      try {
-        const sample = JSON.parse(await readFile(join(folder, 'sample.json'), 'utf8')) as Sample,
-          bytes = await readFile(join(folder, 'sample.jpg'));
-        if (
-          sample.sourceSha256 === asset.sha256 &&
-          sample.pipelineVersion === 'attachment-visible-v2' &&
-          sample.decoderSha256 === binary.sha256 &&
-          JSON.stringify(sample.referenceCrop) === JSON.stringify(referenceCrop) &&
-          sha(bytes) === sample.sampleSha256 &&
-          bytes.length <= byteLimit
-        )
-          return { sample, bytes };
-      } catch {}
       while (this.decoders >= 2) {
         if (this.closed) throw Error('服务正在退出');
         await delay(50, undefined, { signal });
       }
       this.decoders++;
       try {
-        await writeFile(join(folder, 'original'), source, { mode: 0o600 });
-        let bytes = Buffer.alloc(0),
-          output = '';
-        for (const size of byteLimit === 768000 ? [1536, 1024, 640] : [1024, 768, 512, 384, 256, 192, 128]) {
-          output = 'sample-' + randomUUID() + '.jpg';
-          const cropFilter = referenceCrop
-            ? `crop=${referenceCrop.width}:${referenceCrop.height}:${referenceCrop.x}:${referenceCrop.y}:exact=1,`
-            : '';
-          await runMediaProcess(
-            this.options.executor,
-            binary,
-            folder,
-            [
-              '-y',
-              ...(referenceCrop ? ['-noautorotate'] : []),
-              '-i',
-              'original',
-              '-frames:v',
-              '1',
-              '-vf',
-              `format=rgba,${cropFilter}split[fg][bg];[bg]drawbox=color=white@1:t=fill:replace=1[opaque];[opaque][fg]overlay=shortest=1:format=auto,scale=w='min(${size},iw)':h='min(${size},ih)':force_original_aspect_ratio=decrease`,
-              '-q:v',
-              '6',
-              '-update',
-              '1',
-              output,
-            ],
-            signal,
-            30000,
-          );
-          bytes = await readFile(join(folder, output));
-          if (bytes.length <= byteLimit) break;
-        }
-        if (!bytes.length || bytes.length > byteLimit) throw Error('无法生成大小受控的实际图像样本');
+        const { bytes, width, height, decoderSha256 } =
+          await stillPreview(source, byteLimit, signal, referenceCrop);
         const sample: Sample = {
           pipelineVersion: 'attachment-visible-v2',
           sourceSha256: asset.sha256,
           sampleSha256: sha(bytes),
-          ...jpegDimensions(bytes),
+          width, height,
           mime: 'image/jpeg',
           bytes: bytes.length,
           firstFrameOnly: true,
-          decoderSha256: binary.sha256,
+          decoderSha256,
           ...(referenceCrop ? { referenceCrop } : {}),
         };
-        await rename(join(folder, output), join(folder, 'sample.jpg'));
-        await writeFile(join(folder, 'sample.json'), JSON.stringify(sample), { mode: 0o600 });
         return { sample, bytes };
       } finally {
         this.decoders--;
@@ -837,7 +756,7 @@ export class ConversationAttachmentService {
     return work;
   }
   /** Local raster conversion only. The caller owns source selection; no model
-   * or generation is submitted. A separate bounded cache leaves perception's
+   * or generation is submitted. A separate byte budget leaves perception's
    * existing larger samples and their durable identities unchanged. */
   async samplePixels(scope: Scope, source: Buffer, signal?: AbortSignal) {
     if (this.closed) throw Error('附件服务正在退出');
@@ -891,7 +810,7 @@ export class ConversationAttachmentService {
     const prior = this.videoNormalizing.get(key);
     if (prior) return prior;
     const work = (async () => {
-      const binary = await this.binary;
+      const binary = await (this.binary ??= detectFfmpeg(this.options.ffmpegPath));
       if (!binary) throw Error('视频理解需要本机FFmpeg；原视频已保留，尚未调用模型。');
       while (this.decoders >= 2) {
         if (this.closed) throw Error('服务正在退出');

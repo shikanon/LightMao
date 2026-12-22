@@ -1,6 +1,7 @@
 import { FileEdits, type FileChangeHooks } from './file-change-journal.ts';
 import { maxProjectPatchBytes } from './project-patch.ts';
 import { textPageLimit } from './read-page-limit.ts';
+import { createPageGuidance } from './read-coverage.ts';
 import { constants, realpathSync } from 'node:fs';
 import { recordWorkerFileMutation, recordWorkerDirectoryMutation } from './source-mutation.ts';
 import { lstat, realpath, readdir, open, mkdir, rename, unlink, link, type FileHandle } from 'node:fs/promises';
@@ -475,6 +476,7 @@ export function createProjectTools(
   hooks?: FileChangeHooks,
 ): AgentTool[] {
   const edits = hooks && allowed.includes('read_file') ? new FileEdits(root, executor, hooks) : undefined;
+  const pageGuidance = createPageGuidance();
   // A missing optional diagnostic cannot undo an already committed write.
   async function inspectWrittenModule(path: string, signal?: AbortSignal) {
     try {
@@ -582,12 +584,23 @@ export function createProjectTools(
       }
       if (operation === 'read_file_page' || operation === 'read_file_json') {
         const { text, ...metadata } = value as { text: string; [key: string]: unknown };
+        const inspection = {
+          path: String(metadata.path).split('/').filter((part) => part && part !== '.').join('/'),
+          fileSha256: metadata.sha256,
+          offset: metadata.offset,
+          end: Number(metadata.offset) + text.length,
+          totalChars: metadata.totalChars,
+        };
         if (typeof metadata.sha256 === 'string') edits?.noteRead(String(metadata.path), metadata.sha256);
         if (args.derive !== undefined) {
           if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
             metadata.nextOffset !== null || metadata.totalChars !== text.length)
             throw Error('派生计算需要完整的单页 JSON 配置，请勿分页或选择局部内容');
           metadata.derived = delivery.bind(String(args.path),text,args.derive);
+        }
+        if (operation === 'read_file_page' && !args.derive && !args.check) {
+          const guidance = pageGuidance(inspection);
+          if (guidance) metadata.readProgress = guidance;
         }
         return {
           content: [
@@ -602,16 +615,7 @@ export function createProjectTools(
           ],
           details: {
             filePage: true,
-            inspection: {
-              path: String(metadata.path)
-                .split('/')
-                .filter((part) => part && part !== '.')
-                .join('/'),
-              fileSha256: metadata.sha256,
-              offset: metadata.offset,
-              end: Number(metadata.offset) + text.length,
-              totalChars: metadata.totalChars,
-            },
+            inspection,
           },
         };
       }
@@ -649,7 +653,13 @@ export function createProjectTools(
               message: e.message,
               writeApplied: false,
             })
-          : observation ? JSON.stringify({ error: e.message, code: e.code, observation }) : e.message;
+          : observation ? JSON.stringify({ error: e.message, code: e.code, observation })
+          : e.code === 'ENOENT' && ['read_file_page', 'read_file_json'].includes(operation)
+            ? JSON.stringify({
+                code: 'ENOENT', error: '未找到文件或上级目录。',
+                next: '核对项目路径和最近的 list_files 结果。尚未创建的文件无需先读，创建后再验证。不要反复读取同一路径。',
+              })
+            : e.message;
       return {
         content: [{ type: 'text' as const, text }],
         details: {
@@ -745,7 +755,7 @@ export function createProjectTools(
       },
       label: '读取项目文件',
       description:
-        'Prefer omitting limit. Each page returns up to 4000 characters. Continue with offset=nextOffset until null, never advance by requested limit. Original text with offset/totalChars/sha256. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Each returned page is archived for read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
+        'Use list_files to check existence. Do not read files you have yet to create. Prefer omitting limit. Each page returns up to 4000 characters. Continue with offset=nextOffset until null, never advance by requested limit. Original text with offset/totalChars/sha256. line starts at a 1-based line. JSON: jsonPointer (RFC6901: "" root, ~0 ~, ~1 /), relative valueOffset; follow jsonSelection.nextValueOffset to null. Original absolute ranges/SHA, no reserialization/full coverage. JSON vs line/offset exclusive; missing/duplicate keys fail. Each returned page is archived for read_tool_result. Files up to 512KiB are pageable; larger files must be narrowed with search_project first.' +
         (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
           delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
         (tableChecks ? ' CSV, TSV, JSON object or array of objects: check processes ALL rows, even when paged. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),

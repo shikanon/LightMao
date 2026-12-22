@@ -1,6 +1,11 @@
 import { useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { AgentModelRouting, AgentReasoningEffort } from '../../../../packages/shared/types';
+import {
+  modelImageInput,
+  nativeInputLabels,
+  nativeInputSummary,
+} from '../../../../packages/shared/model-budget';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
 import { hasDesktopActions } from '../desktop';
@@ -89,7 +94,13 @@ function ReasoningSlider({
   );
 }
 
-export function AgentModelSelect({ running, visionHint }: { running: boolean; visionHint?: string }) {
+export function AgentModelSelect({
+  running,
+  visionHint,
+}: {
+  running: boolean;
+  visionHint?: string;
+}) {
   const w = useWorkspace();
   const picker = useId();
   const [saving, setSaving] = useState(false);
@@ -97,7 +108,11 @@ export function AgentModelSelect({ running, visionHint }: { running: boolean; vi
     return (
       <button
         className="model-select current-model"
-        title="自定义 Responses API · 前往设置"
+        title={
+          '自定义 Responses API · 图片输入已' +
+          (modelImageInput(w.local.personalModel) ? '开启' : '关闭') +
+          ' · 前往设置'
+        }
         onClick={() => w.setPage('settings')}
       >
         <span className="selection-label">{w.local.personalModel.modelId}</span>
@@ -159,6 +174,23 @@ export function AgentModelSelect({ running, visionHint }: { running: boolean; vi
   const label =
     (value === 'smart' ? '智能选择' : current?.label || main.label || main.modelId) + suffix;
   const triggerLabel = value === 'ark' && !modelsOnly && routing ? '默认 · ' + label : label;
+  const capabilities = nativeInputLabels(main.modelId);
+  function optionInputs(id: string) {
+    const tags = nativeInputLabels(id);
+    const disabled =
+      (routing?.imageInputs?.[id] ?? (id === main.modelId ? main.imageInput : undefined)) === 'off';
+    return (
+      <span className="model-option-tags">
+        {(tags.length ? tags : ['原生能力未确认']).map((tag) => (
+          <span key={tag}>
+            {' '}
+            {tag}
+            {disabled && tag === '原生图片' ? '已关' : ''}
+          </span>
+        ))}
+      </span>
+    );
+  }
   const choice = (
     <label className="model-choice">
       <span className="selection-label">{label}</span>
@@ -171,16 +203,22 @@ export function AgentModelSelect({ running, visionHint }: { running: boolean; vi
       >
         {includeConfigured && (
           <option value="ark">
-            {!modelsOnly && routing ? '默认 · ' : ''}
-            {configured.label || configured.modelId}
-            {suffix}
+            <span>
+              {!modelsOnly && routing ? '默认 · ' : ''}
+              {configured.label || configured.modelId}
+              {suffix}
+            </span>
+            {optionInputs(configured.modelId)}
           </option>
         )}
-        {!modelsOnly && routing && <option value="smart">智能选择{suffix}</option>}
+        {!modelsOnly && routing && <option value="smart">智能选择{suffix} · 按角色分配</option>}
         {models.map((model) => (
           <option key={model.modelId} value={'fixed:' + model.modelId}>
-            {model.label}
-            {suffix}
+            <span>
+              {model.label}
+              {suffix}
+            </span>
+            {optionInputs(model.modelId)}
           </option>
         ))}
       </select>
@@ -193,7 +231,8 @@ export function AgentModelSelect({ running, visionHint }: { running: boolean; vi
       <button
         type="button"
         className="model-select current-model model-trigger"
-        title={[title, visionHint].filter(Boolean).join('\n')} aria-description={visionHint}
+        title={[title, nativeInputSummary(main.modelId), visionHint].filter(Boolean).join('\n')}
+        aria-description={visionHint}
         aria-label={`选择模型，${triggerLabel}${depth ? '，思考深度' + depth : ''}`}
         aria-haspopup="dialog"
         popoverTarget={picker}
@@ -211,6 +250,16 @@ export function AgentModelSelect({ running, visionHint }: { running: boolean; vi
           className="model-picker"
         >
           {choice}
+          <div className="model-input-tags" aria-label="主控模型原生输入能力">
+            {capabilities.length ? (
+              capabilities.map((tag) => <span key={tag}>{tag}</span>)
+            ) : (
+              <span>原生能力未确认</span>
+            )}
+          </div>
+          <p className="model-input-note">
+            图片随对话发送已{modelImageInput(main) ? '开启' : '关闭'}。音视频按需由感知工具处理。
+          </p>
           {reasoning && (
             <ReasoningSlider
               key={reasoning.modelId}

@@ -1,3 +1,4 @@
+import type { BrowserChannel } from './platform.ts';
 import { request } from 'node:https';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
@@ -97,9 +98,33 @@ async function serveRoute(
   await route.fulfill({ status: res.statusCode, headers: response, body: Buffer.concat(chunks) });
 }
 
-export async function browserTarget(url: URL, signal: AbortSignal) {
+export function browserEnvironment(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    const keys = [
+      'SystemRoot',
+      'WINDIR',
+      'TEMP',
+      'TMP',
+      'LOCALAPPDATA',
+      'APPDATA',
+      'USERPROFILE',
+      'ProgramFiles',
+      'ProgramFiles(x86)',
+      'ProgramData',
+      'SystemDrive',
+    ];
+    return Object.fromEntries(keys.flatMap((key) => (env[key] ? [[key, env[key]]] : [])));
+  }
+  return { HOME: env.HOME, PATH: '/usr/bin:/bin', TMPDIR: env.TMPDIR };
+}
+
+export async function browserTarget(
+  url: URL,
+  signal: AbortSignal,
+  channel: BrowserChannel = 'chrome',
+) {
   const addresses = await lookup(url.hostname, { family: 4, all: true }).catch(() => {
-    throw new ComputerError('独立 Chrome 无法解析站点域名，请核对网址和网络。');
+    throw new ComputerError('独立浏览器无法解析站点域名，请核对网址和网络。');
   });
   if (!addresses.length || !addresses.every((a) => publicAddress(a.address)))
     throw new ComputerError('禁止访问本机或专用网络。');
@@ -107,11 +132,11 @@ export async function browserTarget(url: URL, signal: AbortSignal) {
   signal.throwIfAborted();
   const browser = await chromium
     .launch({
-      channel: 'chrome',
+      channel,
       headless: true,
       chromiumSandbox: true,
       timeout: 15000,
-      env: { HOME: process.env.HOME, PATH: '/usr/bin:/bin', TMPDIR: process.env.TMPDIR },
+      env: browserEnvironment(),
       args: [
         '--no-proxy-server',
         '--disable-quic',
@@ -124,7 +149,9 @@ export async function browserTarget(url: URL, signal: AbortSignal) {
       ],
     })
     .catch(() => {
-      throw new ComputerError('无法启动独立 Chrome，请检查是否已安装 Google Chrome。');
+      throw new ComputerError(
+        '无法启动独立 ' + (channel === 'msedge' ? 'Edge' : 'Chrome') + '，请检查安装与系统策略。',
+      );
     });
   const abort = () => {
     void browser.close().catch(() => {});
@@ -154,7 +181,7 @@ export async function browserTarget(url: URL, signal: AbortSignal) {
       signal.throwIfAborted();
       // Playwright exceptions may contain the full URL, including sign-in parameters.
       throw new ComputerError(
-        '独立 Chrome 加载失败。只允许同源访问，不共享登录态。若需登录或跨站跳转，请用 handoff 请用户在 Chrome 显示目标页，确认后改用 open 传 app="Google Chrome"。不要重复打开同一网址。',
+        '独立网页加载失败。只允许同源访问，不共享登录态。用 status 查看可用模式，必要时请求用户协助，不要重复打开同一网址。',
       );
     });
     signal.throwIfAborted();

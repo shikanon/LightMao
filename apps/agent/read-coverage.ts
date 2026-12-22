@@ -231,3 +231,41 @@ export function mergeReadCoverage(previous: GoalReadCoverage[], raw: GoalFileIns
     newChars: ranges.reduce((sum, [start, end]) => sum + end - start, 0) - before,
   };
 }
+
+// Per tool set, not a durable claim about the model's memory or task progress.
+// Retain only offsets. A re-read always returns the actual, freshly read text.
+export function createPageGuidance() {
+  const seen = new Map<string, GoalReadCoverage>();
+  return (raw: unknown) => {
+    const parsed = inspectionSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const page = parsed.data;
+    if (!page.path || page.path.includes('\\') || page.offset === page.end) return;
+    try {
+      const path = normalizeReadPath(page.path);
+      const prior = seen.get(path);
+      const same = prior?.fileSha256 === page.fileSha256 && prior.totalChars === page.totalChars;
+      const {
+        coverage: [current],
+        newChars,
+      } = mergeReadCoverage(same ? [prior] : [], page);
+      seen.delete(path);
+      if (current.ranges.length <= 128) seen.set(path, current);
+      if (seen.size > 64) seen.delete(seen.keys().next().value!);
+      if (!same || newChars === page.end - page.offset) return;
+      const [start, end] = current.ranges[0];
+      const next = start === 0 ? end : 0;
+      return {
+        newChars,
+        nextUnreadOffset: next === page.totalChars ? null : next,
+        hint:
+          next === page.totalChars
+            ? '这一版本已全部返回。除非需要核对具体内容，请推进下一步，避免循环读取。'
+            : '部分内容已返回。如需补全，可从 nextUnreadOffset 读取，避免重复分页。',
+      };
+    } catch {
+      // Advisory metadata must never change whether a file can be read.
+      return;
+    }
+  };
+}

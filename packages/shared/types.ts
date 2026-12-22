@@ -1236,6 +1236,7 @@ export interface LocalBootstrap {
     uiState?: boolean;
     longHorizon?: boolean;
     traceReview?: boolean;
+    computer?: { nativeWindows: boolean; browsers: ('chrome' | 'msedge')[] } | null;
     isolation?: { available: boolean; projectFiles?: boolean; platform: string; engine: string; error?: string };
   };
 }

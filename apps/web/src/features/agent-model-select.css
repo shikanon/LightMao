@@ -113,7 +113,7 @@
     position-try-fallbacks: flip-block;
     justify-self: anchor-center;
     margin-block: 14px;
-    width: min(292px, 100vw - 24px);
+    width: min(448px, 100vw - 24px);
     max-height: min(328px, 60dvh);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -157,7 +157,7 @@
   }
   .model-choice option::checkmark {
     order: 1;
-    margin-left: auto;
+    margin-left: 0;
     color: var(--accent);
   }
 }
@@ -244,4 +244,49 @@
 .reasoning-levels button[aria-pressed='true'] {
   color: var(--accent);
   font-weight: 600;
+}
+
+.model-input-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  margin: 5px 0 7px;
+}
+.model-option-tags {
+  margin-left: auto;
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.model-option-tags span,
+.model-input-tags span {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.model-input-note {
+  margin: 0 5px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.model-option-tags span {
+  padding: 2px 5px;
+  background: var(--page-subtle);
+  color: var(--muted);
+}
+.model-choice option:checked .model-option-tags span {
+  color: var(--accent);
+  background: var(--page-surface);
+}
+@media (max-width: 420px) {
+  .model-choice option {
+    flex-wrap: wrap;
+  }
+  .model-option-tags {
+    margin-left: 0;
+  }
 }

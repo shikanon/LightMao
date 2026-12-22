@@ -76,6 +76,24 @@ const modelAssets = new Map([
   ),
 ]);
 
+export function projectResourceType(path: string) {
+  return path.toLowerCase().endsWith('.htm')
+    ? 'text/html; charset=utf-8'
+    : browserGameMediaType(path) || modelAssets.get(extname(path).toLowerCase());
+}
+
+// Hash everything the renderer can request, including newly added files that
+// previously returned 404. A list of successful requests alone misses lazy
+// dependencies. Standalone outputs only expose their own bytes to the viewer.
+export function visualInputDigest(snapshot: EngineSnapshot, entry: string) {
+  const html = /\.html?$/i.test(entry);
+  const inputs = snapshot.files.filter(({ path }) =>
+    html ? visualPathAllowed(path) && projectResourceType(path) : path === entry,
+  );
+  if (!inputs.some(({ path }) => path === entry)) return undefined;
+  return createHash('sha256').update(JSON.stringify(['visual-input-v1', entry, inputs])).digest('hex');
+}
+
 // Convert only a project-independent copy. No PATH lookup, shell, shared
 // profile, user-defined filter or fallback to an unsandboxed desktop app.
 async function slidePdf(
@@ -198,7 +216,7 @@ function wrapper(pdf: boolean, page: number) {
 }
 
 type Surface = { type: string; bytes: Buffer };
-async function listen(load: (path: string) => Promise<Surface | undefined>, entry: string) {
+export async function listenVisualSurface(load: (path: string) => Promise<Surface | undefined>, entry: string) {
   const prefix = '/' + randomBytes(24).toString('hex') + '/';
   const resourceScope = randomBytes(24).toString('hex');
   const server = createServer((req, res) => {
@@ -275,7 +293,7 @@ export async function renderVisualArtifact(
     observedPaths.add(input.path);
   }
   const pdf = document?.type === 'application/pdf';
-  const { server, url, base, resourceScope } = await listen(
+  const { server, url, base, resourceScope } = await listenVisualSurface(
     async (path) => {
       if (document) {
         if (path === 'viewer.html')
@@ -284,9 +302,7 @@ export async function renderVisualArtifact(
         return pdf ? documentAsset(path) : undefined;
       }
       const file = files.get(path),
-        type = path.toLowerCase().endsWith('.htm')
-          ? 'text/html; charset=utf-8'
-          : browserGameMediaType(path) || modelAssets.get(extname(path).toLowerCase());
+        type = projectResourceType(path);
       if (file && type) {
         const bytes = await verifiedArtifactBytes(join(folder, 'project', path), file);
         observedPaths.add(path);

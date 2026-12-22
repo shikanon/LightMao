@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodePng, type RgbaImage } from '../../packages/shared/rgba-png.ts';
 import type { IsolatedExecutor } from './isolation.ts';
-import { detectFfmpeg, runMediaProcess } from './media-runtime.ts';
+import { openStill } from './still-image.ts';
+import { type detectFfmpeg, runMediaProcess } from './media-runtime.ts';
 
 // Matches the backend frame validator. This is a transport limit, not an evidence edit.
 export const PERCEPTION_IMAGE_MAX_BYTES = 768000;
@@ -32,6 +33,7 @@ export interface PerceptionImageProvenance {
   alpha: 'unchanged' | 'opaque-decoded' | 'preserved';
   quality?: number;
   ffmpegSha256?: string;
+  decoderSha256?: string;
 }
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 function checkMagic(bytes: Buffer, mime: ImageMime) {
@@ -83,57 +85,27 @@ export async function fitPerceptionImage(options: {
     ...(options.signal ? [options.signal] : []),
     AbortSignal.timeout(60000),
   ]);
-  const binary = options.binary || (await detectFfmpeg());
-  if (!binary) throw Error('超限截图需要本机FFmpeg生成传输副本，未提交感知请求');
-  const status = await executor.ready();
-  if (!status.available) throw Error(status.error || '图像传输隔离运行器不可用');
+  // Preserve the explicitly supplied isolated evidence decoder when available.
+  // Ordinary stills need neither a binary on PATH nor a process sandbox.
+  const binary = options.binary && (await executor.ready()).available ? options.binary : undefined;
+  const builtin = binary ? undefined : await openStill(bytes, 16777216);
   signal.throwIfAborted();
-  const scratch = await mkdtemp(join(tmpdir(), 'lightmao-perception-image-'));
+  const scratch = binary ? await mkdtemp(join(tmpdir(), 'lightmao-perception-image-')) : undefined;
   try {
-    await writeFile(join(scratch, 'input'), bytes, { flag: 'wx', mode: 0o600 });
-    signal.throwIfAborted();
-    await runMediaProcess(
-      executor,
-      binary,
-      scratch,
-      [
-        '-max_pixels',
-        '16777216',
-        '-noautorotate',
-        '-i',
-        'input',
-        '-an',
-        '-sn',
-        '-dn',
-        '-frames:v',
-        '1',
-        '-map_metadata',
-        '-1',
-        '-vf',
-        'format=rgba',
-        '-threads',
-        '1',
-        'decoded.png',
-      ],
-      signal,
-    );
-    const decoded = decodePng(await readFile(join(scratch, 'decoded.png'))),
-      sourceAlpha = alphaRange(decoded),
-      transparent = sourceAlpha.min < 255,
-      outputMime: ImageMime = transparent ? 'image/png' : 'image/jpeg',
-      source = { ...original, width: decoded.width, height: decoded.height, alpha: sourceAlpha };
-    let attempt = 0;
-    const encode = async (width: number, height: number, quality?: number) => {
+    let decoded: RgbaImage;
+    if (binary && scratch) {
+      await writeFile(join(scratch, 'input'), bytes, { flag: 'wx', mode: 0o600 });
       signal.throwIfAborted();
-      const file = `candidate-${++attempt}.${transparent ? 'png' : 'jpg'}`,
-        resized = width !== decoded.width || height !== decoded.height;
       await runMediaProcess(
         executor,
         binary,
         scratch,
         [
+          '-max_pixels',
+          '16777216',
+          '-noautorotate',
           '-i',
-          'decoded.png',
+          'input',
           '-an',
           '-sn',
           '-dn',
@@ -142,20 +114,75 @@ export async function fitPerceptionImage(options: {
           '-map_metadata',
           '-1',
           '-vf',
-          [
-            ...(resized ? [`scale=${width}:${height}:flags=lanczos`] : []),
-            `format=${transparent ? 'rgba' : 'yuvj444p'}`,
-          ].join(','),
-          ...(transparent
-            ? ['-c:v', 'png', '-compression_level', '9', '-pred', 'mixed']
-            : ['-c:v', 'mjpeg', '-q:v', String(quality)]),
+          'format=rgba',
           '-threads',
           '1',
-          file,
+          'decoded.png',
         ],
         signal,
       );
-      const fitted = await readFile(join(scratch, file));
+      decoded = decodePng(await readFile(join(scratch, 'decoded.png')));
+    } else {
+      const { data, info } = await builtin!.image
+        .clone()
+        .toColourspace('srgb')
+        .ensureAlpha()
+        .raw()
+        .timeout({ seconds: 15 })
+        .toBuffer({ resolveWithObject: true });
+      decoded = { width: info.width, height: info.height, data };
+    }
+    signal.throwIfAborted();
+    const sourceAlpha = alphaRange(decoded),
+      transparent = sourceAlpha.min < 255,
+      outputMime: ImageMime = transparent ? 'image/png' : 'image/jpeg',
+      source = { ...original, width: decoded.width, height: decoded.height, alpha: sourceAlpha };
+    let attempt = 0;
+    const encode = async (width: number, height: number, quality?: number) => {
+      signal.throwIfAborted();
+      const file = `candidate-${++attempt}.${transparent ? 'png' : 'jpg'}`,
+        resized = width !== decoded.width || height !== decoded.height;
+      let fitted: Buffer;
+      if (binary && scratch) {
+        await runMediaProcess(
+          executor,
+          binary,
+          scratch,
+          [
+            '-i',
+            'decoded.png',
+            '-an',
+            '-sn',
+            '-dn',
+            '-frames:v',
+            '1',
+            '-map_metadata',
+            '-1',
+            '-vf',
+            [
+              ...(resized ? [`scale=${width}:${height}:flags=lanczos`] : []),
+              `format=${transparent ? 'rgba' : 'yuvj444p'}`,
+            ].join(','),
+            ...(transparent
+              ? ['-c:v', 'png', '-compression_level', '9', '-pred', 'mixed']
+              : ['-c:v', 'mjpeg', '-q:v', String(quality)]),
+            '-threads',
+            '1',
+            file,
+          ],
+          signal,
+        );
+        fitted = await readFile(join(scratch, file));
+      } else {
+        const candidate = builtin!.image
+          .clone()
+          .resize(width, height, { fit: 'fill' })
+          .timeout({ seconds: 15 });
+        fitted = await (
+          transparent ? candidate.png({ compressionLevel: 9 }) : candidate.jpeg({ quality })
+        ).toBuffer();
+      }
+      signal.throwIfAborted();
       checkMagic(fitted, outputMime);
       if (fitted.length > PERCEPTION_IMAGE_MAX_BYTES) return;
       const alpha = transparent ? alphaRange(decodePng(fitted)) : undefined;
@@ -182,12 +209,16 @@ export async function fitPerceptionImage(options: {
             : 'jpeg-reencode',
         alpha: transparent ? 'preserved' : 'opaque-decoded',
         ...(!transparent ? { quality } : {}),
-        ffmpegSha256: binary.sha256,
+        ...(binary ? { ffmpegSha256: binary.sha256 } : { decoderSha256: builtin!.decoderSha256 }),
       };
       return { bytes: fitted, mime: outputMime, provenance };
     };
     // Full-resolution JPEG is preferred over resizing an opaque screenshot.
-    for (const quality of transparent ? [undefined] : [3, 6, 10, 16, 24, 31]) {
+    for (const quality of transparent
+      ? [undefined]
+      : binary
+        ? [3, 6, 10, 16, 24, 31]
+        : [90, 80, 65, 50]) {
       const result = await encode(decoded.width, decoded.height, quality);
       if (result) return result;
     }
@@ -199,11 +230,11 @@ export async function fitPerceptionImage(options: {
       edge = next;
       const width = Math.max(1, Math.round((decoded.width * edge) / longest)),
         height = Math.max(1, Math.round((decoded.height * edge) / longest)),
-        result = await encode(width, height, transparent ? undefined : 6);
+        result = await encode(width, height, transparent ? undefined : binary ? 6 : 80);
       if (result) return result;
     }
     throw Error('无法在保留透明度及传输预算内编码截图，未提交感知请求');
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
 }

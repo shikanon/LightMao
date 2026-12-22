@@ -2,6 +2,7 @@
 export const BROWSER_RUNTIME_FILES = {
   desktopMain: 'apps/desktop/main.cjs',
   desktopPlaytest: 'apps/desktop/playtest-worker.cjs',
+  builtInBrowser: 'apps/desktop/builtin-browser.cjs',
   playtestInputCommand: 'apps/desktop/browser-input-command.cjs',
   playtestPreload: 'apps/desktop/playtest-observer-preload.cjs',
   playtestAudioRecorder: 'apps/desktop/playtest-audio-recorder.cjs',

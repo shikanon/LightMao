@@ -57,6 +57,10 @@ ipcRenderer.once('computer:show', (_, data) => {
     unbound: '继续后会按当前权限连接目标窗口，请先收起敏感信息。',
     browser: '后台网页已关闭。请在自己的浏览器打开目标页，继续后会重新连接窗口。',
   };
+  if (process.platform !== 'darwin' || process.arch !== 'arm64') {
+    next.browser = '独立网页已关闭，继续后只能重新打开公开网页，无法接管你的登录窗口。';
+    next.unbound = '继续后仅支持独立网页，无法接管已有窗口。';
+  }
   el('detail').textContent = {
     open: permission
       ? '当前模型将看到窗口列表或目标窗口的控件文字。' +

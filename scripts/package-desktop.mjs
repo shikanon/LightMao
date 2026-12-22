@@ -1,3 +1,4 @@
+import { checkBrowserPackage } from './check-browser-package.mjs';
 import { packager } from '@electron/packager';
 import { createRequire } from 'node:module';
 import {
@@ -89,6 +90,7 @@ try {
     }
   }
   await removeEditorCaches(join(source, 'node_modules'));
+  await checkBrowserPackage(source);
   const staged = await auditPackage(source, { sourceTree: true });
   if (
     !existsSync(join(source, 'dist/runtime/computer-use/agent-desktop')) ||
@@ -184,6 +186,7 @@ try {
   const app = join(directory, 'LightMao.app');
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   log('audit-final-package');
+  await checkBrowserPackage(join(app, 'Contents/Resources/app'));
   const audited = await auditPackage(app);
   await auditPackage(join(app, 'Contents/Resources/app'), { sourceTree: true });
   log('create-disk-image');

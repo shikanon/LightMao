@@ -1,3 +1,5 @@
+import { browserNames } from '../../packages/shared/builtin-browser.ts';
+import { browserIntent } from './browser-intent.ts';
 import { filePolicyHint, fileToolBlocked, projectFilePolicy, type FilePolicy } from './file-policy.ts';
 import { visualTask, visualToolNames } from './visual-quality.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
@@ -14,9 +16,8 @@ const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'com
 /** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
 function budgetTools(selected: AgentTool[]) {
   if (selected.length <= 64) return selected;
-  let builtin = selected.filter(tool => !tool.name.startsWith('mcp_'));
-  if (builtin.length > 64) builtin = builtin.filter(tool => !computerNames.includes(tool.name));
-  const keep = new Set(builtin.filter(tool => reserved.has(tool.name)));
+  const builtin = selected.filter(tool => !tool.name.startsWith('mcp_'));
+  const keep = new Set(builtin.filter(tool => reserved.has(tool.name) || computerNames.includes(tool.name) || browserNames.includes(tool.name)));
   for (const tools of [builtin, selected.filter(tool => tool.name.startsWith('mcp_'))])
     for (const tool of tools) {
       if (keep.size >= 64) break;
@@ -36,10 +37,17 @@ export function capabilityLoader(
     filePolicy?: () => FilePolicy;
     engine?: string;
     loadedGroups?: readonly string[];
+    computerUnavailable?: string;
+    browserUnavailable?: string;
+    ready?: (name: string) => boolean;
     gameTeamActive?: boolean;
     onLoaded?: (groups: string[]) => void;
   } = {},
 ) {
+  const intentScope = browserIntent(intent);
+  const builtin = !options.gameTeamActive && pool.some(t => t.name === 'browser_open');
+  const suppressComputer = !options.gameTeamActive && (intentScope.scoped || intentScope.forbidden);
+  if (suppressComputer) pool = pool.filter(t => !computerNames.includes(t.name));
   const groups: Record<string, string[]> = {
     ...(pool.some(t => t.name === 'computer_session') ? { computer: computerNames } : {}),
     ...(pool.some(t => t.name === 'consult_specialists') ? {consultation:['consult_specialists']} : {}),
@@ -95,7 +103,7 @@ export function capabilityLoader(
   // Automatic game intent needs only the chosen engine's complete declarations.
   // These are views of the same authorized tool objects, not weaker schemas.
   groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
-  groups.browser = groups.game.filter(name =>
+  groups.browser = builtin ? browserNames : groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
   const availableNames = new Set(pool.map((tool) => tool.name));
   // Memory is file-first: the read-only project_memory tool stays always
@@ -110,6 +118,12 @@ export function capabilityLoader(
       if (!groups[group].length) delete groups[group];
     }
   const groupNames = Object.keys(groups);
+  // An unavailable group may be queried for a reason, never made executable.
+  const blockedComputer = !groups.computer && !options.gameTeamActive &&
+    (suppressComputer ? '当前任务限制了浏览器范围，不可连接系统应用。' : options.computerUnavailable);
+  const blockedBrowser = !groups.browser && !options.gameTeamActive && options.browserUnavailable;
+  const acceptedGroups = [...groupNames, ...(blockedComputer ? ['computer'] : []),
+    ...(blockedBrowser ? ['browser'] : [])];
   const deferred = new Set(Object.values(groups).flat());
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
@@ -134,7 +148,8 @@ export function capabilityLoader(
     if (codeIntent || /编译|构建|单测|测试|语法|npm|yarn|\b(?:test|build|check|typescript)\b|\.[cm]?[jt]sx?\b/i.test(intent)) load('verification');
     if (options.goal || /取舍|并行|会审|协作|独立评审|排障|反复|换方案|second opinion|independent review/i.test(intent)) load('consultation');
     if (visualTask(intent)) load('visual');
-    if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|browser)\b/i.test(intent))
+    if (builtin && intentScope.requested) load('browser');
+    if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|Edge|msedge|browser)\b/i.test(intent))
       load('computer');
     if (
       options.goal ||
@@ -185,11 +200,22 @@ export function capabilityLoader(
     name: 'load_capabilities',
     label: '按需加载能力',
     description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.` +
+      (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
+      (blockedComputer ? ' computer 不可用。' + blockedComputer + ' 不要重复加载。' :
+        groups.computer ? ' computer 仅用于用户指定的外部浏览器或电脑操作。' : '') +
       (projectNames.length
         ? ` Use project (not code) for ${projectNames.join(', ')}. Wait for the next declaration before calling a tool. A request for an existing URL alone does not authorize creating or publishing files.`
         : ''),
+    prepareArguments(raw) {
+      if (!builtin || !raw || typeof raw !== 'object') return raw;
+      const { groups } = raw as { groups?: unknown };
+      if (!Array.isArray(groups)) return raw;
+      const aliases = ['web', 'builtin_browser', 'built_in_browser', 'web_browser', 'browser_open'];
+      return { ...raw, groups: groups.map(g => typeof g === 'string' &&
+        (aliases.includes(g) || (g === 'game' && intentScope.scoped && !groupNames.includes(g))) ? 'browser' : g) };
+    },
     parameters: Type.Object({
-      groups: Type.Array(Type.Enum(groupNames), {
+      groups: Type.Array(Type.Enum(acceptedGroups), {
         minItems: 1,
         maxItems: 4,
       }),
@@ -198,15 +224,19 @@ export function capabilityLoader(
       const input = z
         .object({
           groups: z
-            .array(z.enum(groupNames))
+            .array(z.enum(acceptedGroups))
             .min(1)
             .max(4),
         })
         .strict()
         .parse(args);
       if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
-      for (const group of input.groups) loaded.add(group);
+      for (const group of input.groups) load(group);
       options.onLoaded?.([...loaded]);
+      const unavailable = {
+        ...(blockedComputer && input.groups.includes('computer') ? { computer: blockedComputer } : {}),
+        ...(blockedBrowser && input.groups.includes('browser') ? { browser: blockedBrowser } : {}),
+      };
       const available = select().map((t) => t.name),
         withheld = pool
           .filter(
@@ -220,6 +250,9 @@ export function capabilityLoader(
             type: 'text',
             text: JSON.stringify({
               loaded: [...loaded],
+              ...(Object.keys(unavailable).length ? { unavailable, retryable: false } : {}),
+              ...(builtin && loaded.has('browser') && !available.includes('browser_action')
+                ? { next: '先调用 browser_open 打开页面，成功后自动提供观察与操作工具。' } : {}),
               available,
               ...(withheld.length
                 ? {
@@ -241,7 +274,7 @@ export function capabilityLoader(
     if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
     const policy = planning ? 'read-only' : filePolicy();
     const selected = project([
-      ...pool.filter(t => !fileToolBlocked(policy, t.name, t.executionMode) &&
+      ...pool.filter(t => (!options.ready || options.ready(t.name)) && !fileToolBlocked(policy, t.name, t.executionMode) &&
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
       ...(!planning && groupNames.length ? [loader] : []),
     ]);

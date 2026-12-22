@@ -233,7 +233,7 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
 }
 
 export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
-  if (team) plugins = plugins.filter(plugin => !['computer-use','project-verification','independent-consultation'].includes(plugin.id));
+  if (team) plugins = plugins.filter(plugin => !['builtin-browser','computer-use','project-verification','independent-consultation'].includes(plugin.id));
   if (team === gameExpertTeam.id) return plugins;
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);

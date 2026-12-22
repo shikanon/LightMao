@@ -1,3 +1,4 @@
+import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { StreamFunction } from '@earendil-works/pi-ai';
@@ -96,7 +97,7 @@ export class TraceService {
     const obj = value as Record<string, unknown>,
       result: Record<string, unknown> = {};
     for (const [key, v] of Object.entries(obj)) {
-      if (key === 'arguments' && typeof obj.name === 'string' && computerNames.includes(obj.name)) {
+      if ((key === 'arguments' || key === 'argumentsError') && typeof obj.name === 'string' && privateToolNames.includes(obj.name)) {
         result[key] = '[private computer arguments]';
         continue;
       }
@@ -312,10 +313,11 @@ export class TraceService {
     const detail = data.detail as { id?: string; summary?: string } | undefined;
     this.append(owner, id, {
       kind: type,
-      name: isTool ? String(data.name) : type,
+      name: isTool ? String(data.name) : type === 'model.image_input' ? '图片附件发送情况' : type,
       spanId,
       parentSpanId: isTool ? this.steps.get(id) : undefined,
       status:
+        type === 'model.image_input' ? (Number(data.status) >= 200 && Number(data.status) < 300 ? 'received' : 'failed') :
         type === 'tool.finished'
           ? data.isError
             ? 'failed'
@@ -495,7 +497,7 @@ export class TraceService {
             spanId,
             parentSpanId: id,
             status: 'running',
-            payload: context.messages.some(m => m.role === 'toolResult' && computerNames.includes(m.toolName))
+            payload: context.messages.some(m => m.role === 'toolResult' && privateToolNames.includes(m.toolName))
               ? { privateComputerView: true, model: model.id } : wire,
           });
           return wire;
@@ -540,7 +542,7 @@ export class TraceService {
               name: '本地Provider上下文（无HTTP请求）',
               spanId,
               parentSpanId: id,
-              payload: context.messages.some(m => m.role === 'toolResult' && computerNames.includes(m.toolName))
+              payload: context.messages.some(m => m.role === 'toolResult' && privateToolNames.includes(m.toolName))
                 ? { privateComputerView: true, model: model.id } : { model: model.id, messages: context.messages },
             });
           this.append(owner, id, {
@@ -595,3 +597,5 @@ export class TraceService {
     this.closed = true;
   }
 }
+
+const privateToolNames = [...computerNames, ...browserNames];

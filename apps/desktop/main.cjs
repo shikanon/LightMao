@@ -457,6 +457,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           ...process.env,
           LIGHTMAO_DATA_DIR: dataDir,
           LIGHTMAO_API_URL: apiBase,
+          // Launch the browser with this signed application, including from
+          // utility processes whose executable can be a platform helper.
+          LIGHTMAO_ELECTRON_PATH: app.getPath('exe'),
           LIGHTMAO_SANDBOX_NODE: app.getPath('exe'),
           LIGHTMAO_SANDBOX_NODE_IS_ELECTRON: 'true',
         };

@@ -125,11 +125,25 @@ export function gatewayRecompositionModel(
 export const arkStream =
   (
     token: string,
-    hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void },
+    hooks?: GatewayTransportHooks & { onFinalRequest?: (payload: unknown) => void; onRequestResult?: (body: string, status: number) => void },
   ): StreamFunction =>
   (model, context, options) => {
     const simple = options as SimpleStreamOptions | undefined;
     const personal = currentPersonal();
+    const observe = async (response: Promise<Response>, body: RequestInit['body']) => {
+      let status = 0;
+      try {
+        const result = await response;
+        status = result.status;
+        return result;
+      } finally {
+        // Transport failure cannot establish whether a provider saw the body.
+        // A diagnostic must never trigger a retry of an accepted request.
+        if (typeof body === 'string') {
+          try { hooks?.onRequestResult?.(body, status); } catch { /* diagnostic only */ }
+        }
+      }
+    };
     if (personal) {
       const { baseUrl, modelId, apiKey } = personal;
       const target: Model<'openai-responses'> = {
@@ -154,7 +168,7 @@ export const arkStream =
         fetch: async (_url, init) => {
           if (typeof init?.body !== 'string') throw Error('无效的 Responses API 请求');
           hooks?.onAttempt?.();
-          return sendPersonal(personal, init.body, init.signal);
+          return observe(sendPersonal(personal, init.body, init.signal), init.body);
         },
         onPayload: async (payload) => {
           // The Agent's focus, goal and tool guards operate on the shared
@@ -216,7 +230,7 @@ export const arkStream =
             }
           : {}),
       },
-      fetch: gatewayFetch({
+      fetch: (url, init) => observe(gatewayFetch({
         backend: model.baseUrl!.replace(/\/api\/v1(?:\/context-recomposition)?\/?$/, ''),
         ...(model.baseUrl!.endsWith('/context-recomposition')
           ? { completionPath: '/api/v1/context-recomposition/chat/completions' as const }
@@ -227,7 +241,7 @@ export const arkStream =
         onWait: hooks?.onWait,
         outputLimitScope: hooks?.outputLimitScope,
         onOutputLimit: hooks?.onOutputLimit,
-      }),
+      })(url, init), init?.body),
       onPayload: async (payload, currentModel) => {
         const replacement = await simple?.onPayload?.(payload, currentModel);
         const bounded = finalModelRequestPayload(

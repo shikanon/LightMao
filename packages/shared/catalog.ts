@@ -1,3 +1,4 @@
+import { browserPlugin } from './builtin-browser.ts';
 import { computerPlugin, computerSkill } from './computer-use.ts';
 import type { Plugin, Skill } from './types.ts';
 import { gameDevelopmentSkills } from './game-development-skills.ts';
@@ -5,6 +6,7 @@ import { frontendDevelopmentSkills } from './frontend-development-skills.ts';
 import { gameAssetSlotToolNames } from './game-asset-slots.ts';
 import { gameReferenceImageProductionGuide } from './reference-image-production-guidance.ts';
 export const catalog: Plugin[] = [
+  browserPlugin,
   computerPlugin,
   {
     id: 'project-verification', name: '项目技术检查', category: '运行与验证',

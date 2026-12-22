@@ -14,6 +14,7 @@ export function downloadName(name: string) {
     !name ||
     name !== name.trim() ||
     name.startsWith('.') ||
+    /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *\./iu.test(name) ||
     unsafe.test(name) ||
     Buffer.byteLength(name) > 240 ||
     !allowed.test(extname(name))
