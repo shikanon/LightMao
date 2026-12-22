@@ -310,23 +310,26 @@ function MarkdownPreview({ text }: { text: string }) {
     </div>
   );
 }
-function WebPreview({ projectId, path, checkout }: { projectId: string; path: string; checkout?: string }) {
+function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId }: {
+  projectId: string; path: string; checkout?: string; resultSessionId?: string; resultRunId?: string;
+}) {
   const { local } = useWorkspace();
   const [error, setError] = useState('');
   const { preview, open } = useBrowserPreview(local.runtime.previewReplacement === true);
   useEffect(() => {
     let disposed = false;
-    void open(projectId, { entry: path, sessionId: checkout }).catch((e) => {
+    void open(projectId, { entry: path, sessionId: checkout, resultSessionId, resultRunId }).catch((e) => {
       if (!disposed) setError(e.message);
     });
     return () => {
       disposed = true;
     };
-  }, [projectId, path, open, checkout]);
+  }, [projectId, path, open, checkout, resultSessionId, resultRunId]);
   return (
     <div className="web-workspace">
       {preview && <PreviewVideoExport key={preview.url} url={preview.url} />}
-      {!checkout && <GameAssetSlotsPanel
+      {preview?.historicalEntry && <small>正在预览这次对话保存的网页。项目里的同名文件已更新。</small>}
+      {!checkout && preview && !preview.historicalEntry && <GameAssetSlotsPanel
         projectId={projectId}
         sourceSha256={preview?.sourceSha256}
         onChanged={(asset) => open(projectId, {
@@ -354,6 +357,7 @@ function WebPreview({ projectId, path, checkout }: { projectId: string; path: st
 export function ArtifactViewer({
   projectId,
   sessionId,
+  resultRunId,
   path,
   active = true,
   viewState,
@@ -361,7 +365,7 @@ export function ArtifactViewer({
   openOriginal,
   reference,
   refresh,
-}: { projectId: string; sessionId?: string; path: string } & PreviewStateProps & CanvasActionProps) {
+}: { projectId: string; sessionId?: string; resultRunId?: string | null; path: string } & PreviewStateProps & CanvasActionProps) {
   const [state, setState] = useState<{ item?: ProjectArtifact; markdown?: string; error?: string }>({});
   const { local, session } = useWorkspace();
   const checkout = session?.worktree && session.id === sessionId ? sessionId : undefined;
@@ -392,7 +396,9 @@ export function ArtifactViewer({
     };
   }, [projectId, path, html, nativeMarkdown, sessionId]);
   if (state.markdown !== undefined) return <MarkdownPreview text={state.markdown} />;
-  if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} checkout={checkout} />;
+  if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} checkout={checkout}
+    resultSessionId={!checkout && resultRunId !== null ? sessionId : undefined}
+    resultRunId={!checkout && sessionId ? resultRunId ?? undefined : undefined} />;
   if (state.error)
     return (
       <p className="inline-error" role="alert">

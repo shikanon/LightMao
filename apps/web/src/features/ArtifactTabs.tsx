@@ -461,6 +461,7 @@ function ArtifactPane({
           projectId={projectId}
           sessionId={sessionId}
           path={tab.path}
+          resultRunId={tab.resultRunId}
           openOriginal={openOriginal}
           reference={reference}
           refresh={refresh}

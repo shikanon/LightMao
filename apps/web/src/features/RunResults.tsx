@@ -10,7 +10,8 @@ export function reviewIncomplete(activity?: RunActivity) {
   return (
     !!activity?.results?.files.length &&
     activity.status === 'failed' &&
-    activity.error === missingReview
+    (activity.error === missingReview ||
+      activity.error === '本次交付需要视觉核验。请采集当前产物，用 review_visual_output 核对实际画面。')
   );
 }
 
@@ -98,7 +99,7 @@ export function ResultProse({
                 type="button"
                 key={part.path}
                 className="text-button inline-media-link"
-                title={`预览当前文件 ${part.path}`}
+                title={`预览本次结果 ${part.path}`}
                 onClick={() => onOpen?.(part.path)}
               >
                 {part.label}
