@@ -17,11 +17,12 @@ import {
 import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
 import {
   CapabilityScopeFilter,
-  capabilityScopeLabel,
   expertScope,
   type ScopeFilter,
 } from './CapabilityScopeDisplay';
-import { CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { currentCapabilities, skillRange, skillState } from './capability-state';
+import { CapabilityCard, CapabilityContextNote, CapabilityStatus, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { skillCategories } from '../../../../packages/shared/types';
 import type {
   Skill,
   SkillSummary,
@@ -39,10 +40,6 @@ const endpoint = (skill: SkillSummary) =>
   `${skill.origin === 'local' ? '/local' : '/api'}/skills/${encodeURIComponent(skill.id)}`;
 const skillLocation = (skill: SkillSummary) =>
   skill.origin === 'local' ? `本机技能包 · ${skill.fileCount} 个文件` : '云端 Markdown';
-
-function SkillStatus({ enabled }: { enabled: boolean }) {
-  return <Status tone={enabled ? 'green' : 'neutral'}>{enabled ? '已启用' : '已停用'}</Status>;
-}
 
 function SkillConfiguration({
   skill,
@@ -100,7 +97,7 @@ function SkillConfiguration({
           label="全局启停"
           description={globalEnablementHint}
         >
-          <SkillStatus enabled={enabled} />
+          <Status>{enabled ? '已允许' : '已停用'}</Status>
           <Toggle
             checked={enabled}
             label={`全局启用${skill.name}`}
@@ -114,7 +111,7 @@ function SkillConfiguration({
             (project) => project.status !== 'archived' && project.access !== 'revoked',
           )}
           defaultProjectId={w.session?.projectId}
-          locked={locked}
+          lockedRange={locked ? skillRange(skill, w.local.projects) : undefined}
           onChange={(next) => setScopeChanged(JSON.stringify(next) !== JSON.stringify(scope))}
         />
         <div className="capability-config-links" aria-label="技能内容与资源">
@@ -222,17 +219,19 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
     (skillScope(skill).kind === scopeFilter &&
       (scopeFilter !== 'expert-team' || !teamId || skillInScope(skill, '', teamId))));
   const activeProject = w.local.projects.find((project) => project.id === w.session?.projectId);
-  const activeTeam = gameProductionTeamForEngine(activeProject?.engine)?.id;
+  const ctx = currentCapabilities(w);
+  const activeTeam = ctx.team ?? gameProductionTeamForEngine(activeProject?.engine)?.id;
+  const range = (skill: SkillSummary) => skillRange(skill, w.local.projects);
   const needle = query.trim().toLowerCase();
   const list = enabledFirst(
     scoped.filter(
       (skill) =>
         (source === 'all' || (skill.origin || 'cloud') === source) &&
-        `${skill.name} ${skill.description} ${skill.category} ${skillGroup(skill.category)} ${capabilityScopeLabel(skillScope(skill), w.local.projects)}`
+        `${skill.name} ${skill.description} ${skill.category} ${skillGroup(skill.category)} ${range(skill) || '全局'}`
           .toLowerCase()
           .includes(needle),
     ),
-    (skill) => skill.enabled,
+    (skill) => skillState(skill, ctx).active,
   );
   const openEditor = async (skill: SkillSummary) => {
     setLoadingId(skill.id);
@@ -453,19 +452,20 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 正在检查技能包…
               </p>
             )}
+            <CapabilityContextNote team={ctx.team} filter={scopeFilter === 'expert-team' ? teamId : undefined} />
             <CapabilityGroups
               key={needle}
               items={list}
-              order={['策划', '程序开发', '美术', '测试与验证', '综合', '自定义']}
+              order={['策划', '程序开发', '美术', '测试与验证', '内容创作', '综合', '自定义']}
               category={(skill) => skillGroup(skill.category)}
             >
               {(skill) => (
                 <CapabilityCard
                   key={`${skill.origin}-${skill.id}`}
                   name={skill.name}
-                  summary={skill.origin === 'local' ? '本机' : '云端'}
+                  summary={[skill.origin === 'local' ? '本机' : '云端', range(skill)].filter(Boolean).join(' · ')}
                   description={skill.description}
-                  status={<SkillStatus enabled={skill.enabled} />}
+                  status={<CapabilityStatus state={skillState(skill, ctx)} />}
                   onConfigure={(button) => {
                     configTrigger.current = button;
                     setConfiguredSkill(skill);
@@ -575,7 +575,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                       : (marketEntry?.category ?? '自定义')
                   }
                 >
-                  {['策划', '程序', '美术', '测试', '自定义'].map((category) => (
+                  {skillCategories.map((category) => (
                     <option key={category}>{category}</option>
                   ))}
                 </select>
@@ -707,7 +707,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   name="category"
                   defaultValue={editor?.category || '自定义'}
                 >
-                  {['策划', '程序', '美术', '测试', '自定义'].map((category) => (
+                  {skillCategories.map((category) => (
                     <option key={category}>{category}</option>
                   ))}
                 </select>

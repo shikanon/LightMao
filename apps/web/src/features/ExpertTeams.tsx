@@ -6,29 +6,26 @@ import {
   Lightbulb,
   MoreHorizontal,
   Palette,
-  Plug,
   Puzzle,
   type LucideIcon,
 } from 'lucide-react';
 import {
-  builtinPluginToolsByScope,
   bundledGameSkill,
   expertTeamMatchesEngine,
   gameExpertTeam,
   gameProductionTeams,
   mcpScope,
-  skillInScope,
   skillScope,
   type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
-import type { McpPlugin, Plugin, Project, SkillSummary } from '../../../../packages/shared/types';
+import type { McpPlugin, Project } from '../../../../packages/shared/types';
 import { api } from '../api';
-import { Modal, Spinner, Status } from '../components/UI';
+import { Modal, Spinner } from '../components/UI';
 import { useWorkspace } from '../context';
-import { McpConnectionStatus } from './McpConnectionStatus';
+import { builtinState, currentCapabilities, mcpState, skillState, workbenchMembers } from './capability-state';
 
-export type TeamMemberList = 'skills' | 'builtin' | 'mcp';
+export type TeamMemberList = 'skills' | 'tools';
 
 type TeamDef = { id: ExpertTeamId; name: string; description: string };
 
@@ -45,43 +42,15 @@ function teamIcon(id: ExpertTeamId): LucideIcon {
   return teamIcons[id] ?? Gamepad2;
 }
 
-type BuiltinGroup = {
-  plugin: Plugin;
-  tools: string[];
-  globalCount: number;
-  enabled: boolean;
-  label: string;
-};
-
 function useTeamMembers(team: TeamDef, connections: Connections) {
   const w = useWorkspace();
-  const skills: SkillSummary[] = w.skills.filter((skill) => {
-    const scope = skillScope(skill);
-    return scope.kind === 'expert-team' && skillInScope(skill, '', team.id);
-  });
-  const builtins: BuiltinGroup[] = w.cloud.plugins
-    .map((plugin) => ({ plugin, ...builtinPluginToolsByScope(plugin, team.id) }))
-    .filter(({ expertTeam }) => expertTeam.length)
-    .map(({ plugin, global, expertTeam }) => {
-      const enabled = plugin.available !== false && plugin.installed && plugin.enabled;
-      const label =
-        plugin.available === false
-          ? '已下架'
-          : !plugin.installed
-            ? '未安装'
-            : enabled
-              ? '已启用'
-              : '已停用';
-      return { plugin, tools: expertTeam, globalCount: global.length, enabled, label };
-    });
-  const mcp: McpPlugin[] = connections.state === 'loaded'
-    ? connections.items.filter((plugin) => {
-      const scope = mcpScope(plugin);
-      return scope.kind === 'expert-team' && scope.expertTeamId === team.id;
-    })
-    : [];
-  const toolCount = builtins.reduce((sum, group) => sum + group.tools.length, 0);
-  return { skills, builtins, mcp, toolCount };
+  return workbenchMembers(team.id, w.skills, w.cloud.plugins,
+    connections.state === 'loaded' ? connections.items : []);
+}
+
+function toolCount(count: number, connections: Connections) {
+  if (connections.state === 'loading') return '…';
+  return connections.state === 'error' ? count + '+' : count;
 }
 
 export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, team: ExpertTeamId) => void }) {
@@ -125,7 +94,7 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <p className="team-hint">工作台保留已授权的全局和项目能力，按需加载专业技能与工具。</p>
+        <p className="team-hint">选用工作台后，会话可使用对应的技能和工具。原有的通用能力继续可用。</p>
         <div className="expert-team-grid">
           {teams.map((team) => (
             <WorkbenchCard
@@ -171,8 +140,7 @@ function WorkbenchCard({
   onUse: () => void;
 }) {
   const Icon = teamIcon(team.id);
-  const { skills, toolCount, mcp } = useTeamMembers(team, connections);
-  const mcpCount = connections.state === 'loaded' ? mcp.length : null;
+  const { skills, tools } = useTeamMembers(team, connections);
   return (
     <article className="workbench-card" aria-labelledby={`${team.id}-team-name`}>
       <div className="workbench-card-head">
@@ -189,13 +157,9 @@ function WorkbenchCard({
           <Lightbulb size={13} aria-hidden="true" />
           {skills.length} 技能
         </span>
-        <span title="包含工作台工具">
+        <span title="已安装的插件和 MCP 连接">
           <Puzzle size={13} aria-hidden="true" />
-          {toolCount} 工具
-        </span>
-        <span title="MCP 连接">
-          <Plug size={13} aria-hidden="true" />
-          {mcpCount === null ? '…' : `${mcpCount} MCP`}
+          {toolCount(tools.length, connections)} 工具
         </span>
       </div>
       <div className="workbench-card-actions">
@@ -233,7 +197,9 @@ function TeamDetailModal({
   onUse: () => void;
 }) {
   const Icon = teamIcon(team.id);
-  const { skills, builtins, mcp } = useTeamMembers(team, connections);
+  const { skills, tools } = useTeamMembers(team, connections);
+  const ctx = currentCapabilities(useWorkspace());
+  const selected = ctx.team === team.id;
   return (
     <Modal wide title={team.name} onClose={onClose}>
       <div className="workbench-detail">
@@ -243,25 +209,32 @@ function TeamDetailModal({
           </div>
           <p>{team.description}</p>
         </div>
-        <p className="team-hint">以下只列出工作台扩展。通用工具、记忆和子 Agent 继续可用，实际权限以全局开关和项目设置为准。</p>
+        <p className="team-hint">
+          {selected ? '当前会话正在使用此工作台。' : '选用此工作台后，以下扩展才会生效。'}
+          仍遵循全局开关和项目设置。
+        </p>
 
         <section className="workbench-detail-section">
           <div className="workbench-detail-heading">
-            <h4>包含技能</h4>
-            <span>{skills.length} 项 · {skills.filter((skill) => skill.enabled).length} 项已启用</span>
+            <h4>技能</h4>
+            <span>{skills.length} 项</span>
           </div>
           {skills.length ? (
             <div className="workbench-chip-grid">
-              {skills.map((skill) => (
-                <span
-                  key={`${skill.origin}-${skill.id}`}
-                  className={`wb-chip${skill.enabled ? '' : ' is-off'}`}
-                  title={skill.origin === 'local' ? '本机技能包' : '云端技能'}
-                >
-                  {skill.name}
-                  {!skill.enabled && <em>已停用</em>}
-                </span>
-              ))}
+              {skills.map((skill) => {
+                const state = skillState(skill, ctx);
+                const off = !skill.enabled || (selected && !state.active);
+                return (
+                  <span
+                    key={`${skill.origin}-${skill.id}`}
+                    className={`wb-chip${off ? ' is-off' : ''}`}
+                    title={skill.description}
+                  >
+                    {skill.name}
+                    {off && <em>{state.label}</em>}
+                  </span>
+                );
+              })}
             </div>
           ) : (
             <p className="workbench-detail-empty">暂无技能</p>
@@ -270,71 +243,38 @@ function TeamDetailModal({
 
         <section className="workbench-detail-section">
           <div className="workbench-detail-heading">
-            <h4>工作台工具</h4>
-            <span>{builtins.length} 个插件</span>
+            <h4>工具</h4>
+            <span>{toolCount(tools.length, connections)} 项</span>
           </div>
-          {builtins.length ? (
-            <div className="workbench-tool-groups">
-              {builtins.map((group) => (
-                <div className="workbench-tool-group" key={group.plugin.id}>
-                  <div className="workbench-tool-group-head">
-                    <strong>{group.plugin.name}</strong>
-                    <Status tone={group.enabled ? 'green' : 'neutral'}>{group.label}</Status>
-                  </div>
-                  <div className="workbench-chip-grid">
-                    {group.tools.map((tool) => (
-                      <code className="wb-tool-chip" key={tool}>{tool}</code>
-                    ))}
-                  </div>
-                </div>
-              ))}
+          {tools.length > 0 && (
+            <div className="workbench-chip-grid">
+              {tools.map((entry) => {
+                const state = entry.kind === 'mcp'
+                  ? mcpState(entry.plugin, ctx)
+                  : builtinState(entry.plugin, ctx);
+                const off = !entry.plugin.enabled || (entry.kind === 'plugins' && entry.plugin.available === false)
+                  || (selected && !state.active);
+                return (
+                  <span key={entry.kind + ':' + entry.plugin.id} className={`wb-chip${off ? ' is-off' : ''}`}>
+                    {entry.plugin.name}
+                    {entry.kind === 'mcp' && <em>MCP</em>}
+                    {off && <em>{state.label}</em>}
+                  </span>
+                );
+              })}
             </div>
-          ) : (
-            <p className="workbench-detail-empty">暂无专属工具</p>
           )}
-          <p className="workbench-core-note">
-            bash / shell、文件读写编辑、搜索与计划等系统工具始终可用，不会因选择工作台而消失。
-          </p>
-        </section>
-
-        <section className="workbench-detail-section">
-          <div className="workbench-detail-heading">
-            <h4>MCP 连接</h4>
-            <span>
-              {connections.state === 'loading'
-                ? '正在读取'
-                : connections.state === 'error'
-                  ? '读取失败'
-                  : `${mcp.length} 个连接`}
-            </span>
-          </div>
           {connections.state === 'loading' ? (
             <p className="expert-members-loading" role="status">
-              <Spinner /> 正在读取工作台连接…
+              <Spinner /> 正在读取外部工具…
             </p>
           ) : connections.state === 'error' ? (
             <div className="expert-members-error" role="status">
-              工作台连接暂时无法读取。
+              外部工具暂时无法读取。
               <button type="button" className="text-button" onClick={onRetry}>重试</button>
             </div>
-          ) : mcp.length ? (
-            <div className="workbench-tool-groups">
-              {mcp.map((plugin) => (
-                <div className="workbench-tool-group" key={plugin.id}>
-                  <div className="workbench-tool-group-head">
-                    <strong>{plugin.name}</strong>
-                    <McpConnectionStatus plugin={plugin} />
-                  </div>
-                  <div className="workbench-chip-grid">
-                    {plugin.approvedTools.map((tool) => (
-                      <code className="wb-tool-chip" key={tool}>{tool}</code>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="workbench-detail-empty">暂无 MCP 连接</p>
+          ) : !tools.length && (
+            <p className="workbench-detail-empty">暂无已安装的工具</p>
           )}
         </section>
 
@@ -343,11 +283,8 @@ function TeamDetailModal({
             <button type="button" className="button secondary small-button" onClick={() => onManage('skills')}>
               管理技能
             </button>
-            <button type="button" className="button secondary small-button" onClick={() => onManage('builtin')}>
+            <button type="button" className="button secondary small-button" onClick={() => onManage('tools')}>
               管理工具
-            </button>
-            <button type="button" className="button secondary small-button" onClick={() => onManage('mcp')}>
-              管理 MCP
             </button>
           </div>
           <button type="button" className="button primary" onClick={onUse}>使用</button>

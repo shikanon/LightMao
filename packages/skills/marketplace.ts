@@ -1,4 +1,6 @@
 import type { SkillMarketEntry, SkillMarketPackage } from '../shared/types.ts';
+import { naturalWriting } from './natural-writing.ts';
+import { shortVideoStoryboard } from './short-video-storyboard.ts';
 import {
   describeSkillResource,
   packageDigest,
@@ -7,14 +9,14 @@ import {
   SKILL_LIMITS,
 } from './format.ts';
 
-interface Publication {
+export interface Publication {
   id: string;
   name: string;
   description: string;
   category: SkillMarketEntry['category'];
   version: string;
   instructions: string;
-  reference: { path: string; text: string };
+  references: Record<string, string>;
 }
 
 function publish({
@@ -24,16 +26,20 @@ function publish({
   category,
   version,
   instructions,
-  reference,
+  references,
 }: Publication): { entry: SkillMarketEntry; bundle: SkillMarketPackage } {
   const source = `---\nname: ${id}\ndescription: ${JSON.stringify(description)}\nmetadata:\n  version: ${JSON.stringify(version)}\n---\n# ${name}\n\n${instructions.trim()}\n`;
   parseSkill(source, id);
   const files = [
     { path: 'SKILL.md', bytes: Buffer.from(source) },
-    { path: resourcePath(reference.path), bytes: Buffer.from(reference.text.trim() + '\n') },
+    ...Object.entries(references).map(([filename, text]) => ({
+      path: resourcePath(`references/${filename}`),
+      bytes: Buffer.from(text.trim() + '\n'),
+    })),
   ];
   const totalBytes = files.reduce((sum, file) => sum + file.bytes.length, 0);
   if (
+    files.length > SKILL_LIMITS.files ||
     totalBytes > SKILL_LIMITS.totalBytes ||
     files.some(({ bytes }) => bytes.length > SKILL_LIMITS.fileBytes)
   )
@@ -59,6 +65,8 @@ function publish({
 }
 
 const publications = [
+  publish(naturalWriting),
+  publish(shortVideoStoryboard),
   publish({
     id: 'playtest-observation',
     name: '试玩观察记录',
@@ -72,9 +80,8 @@ const publications = [
 2. 每条问题分别写期望、实际、复现步骤、影响和证据位置。保留原始时间点或帧号。
 3. 只有可重复的观测才写成复现结果。偶发、未验证或样本不足的结论分别标注。
 4. 最后列出最多三个优先复验项，说明完成复验需要观察到什么。`,
-    reference: {
-      path: 'references/observation-sheet.md',
-      text: `
+    references: {
+      'observation-sheet.md': `
 # 试玩记录表
 
 - 版本 / 设备 / 控制方式：
@@ -102,9 +109,8 @@ const publications = [
 2. 将核心循环拆成输入、状态变化、反馈、下一次选择。用一个具体回合作为例子。
 3. 明确首版需要的场景、道具和反馈。另列可延后项和明确不做的范围。
 4. 给出试玩观察标准，说明什么结果支持本提案，什么结果要求调整。`,
-    reference: {
-      path: 'references/brief-template.md',
-      text: `
+    references: {
+      'brief-template.md': `
 # 玩法提案
 
 - 玩家目标：
@@ -131,9 +137,8 @@ const publications = [
 2. 带动画的资源另列动作、帧次、帧率、对齐点和循环要求。
 3. 区分源文件和游戏运行时文件。仅把实际存在且已检查的文件写成已交付。
 4. 将待定规格和缺件单列，给出一个可验证的集成检查。`,
-    reference: {
-      path: 'references/asset-contract.md',
-      text: `
+    references: {
+      'asset-contract.md': `
 # 交付表字段
 
 | 素材名 | 用途 | 格式 | 尺寸 | 透明/锚点 | 文件路径 | 状态 |
@@ -155,9 +160,8 @@ const publications = [
 2. 为每个状态规定能做的动作、反馈位置和返回路径。避免失败后丢失用户已输入的信息。
 3. 补齐跨页面返回、重复点击和键盘操作。重要结果要能被辅助技术感知。
 4. 给出一条正常流和一条恢复流的验收步骤，明确预期显示和状态变化。`,
-    reference: {
-      path: 'references/state-matrix.md',
-      text: `
+    references: {
+      'state-matrix.md': `
 # 状态表
 
 | 状态 | 进入条件 | 界面反馈 | 可执行动作 | 下一状态 |

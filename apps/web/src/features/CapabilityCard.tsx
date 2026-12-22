@@ -1,7 +1,23 @@
 import { SlidersHorizontal, type LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { Status } from '../components/UI';
+import { teamLabel } from './capability-state';
+import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
 
-export const globalEnablementHint = '全局停用会影响所有已安装的范围；重新启用时，仍按原范围和项目设置生效。';
+export function CapabilityStatus({ state }: { state: { label: string; tone: string } }) {
+  return <Status tone={state.tone}>{state.label}</Status>;
+}
+
+export function CapabilityContextNote({ team, filter }: { team: ExpertTeamId | null; filter?: ExpertTeamId }) {
+  return (
+    <p className="capability-context">
+      {filter && <>正在查看 {teamLabel(filter)} · </>}
+      当前会话 · {teamLabel(team)}
+    </p>
+  );
+}
+
+export const globalEnablementHint = '此开关控制所有项目。打开后仍受安装范围和项目设置限制。';
 
 export function enabledFirst<T>(items: readonly T[], enabled: (item: T) => boolean): T[] {
   const active: T[] = [];

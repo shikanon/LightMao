@@ -14,6 +14,8 @@ const unitTests = new Set([
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',
   'tests/subagent-role-skills.test.ts',
+  'tests/skill-market.test.ts',
+  'tests/capability-state.test.ts',
   'tests/collaboration-team-scope.test.ts',
   'tests/working-memory.test.ts',
   'tests/working-memory-media.test.ts',

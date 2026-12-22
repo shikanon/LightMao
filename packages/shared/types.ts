@@ -526,11 +526,12 @@ export interface Skill {
   totalBytes?: number;
 }
 export type SkillSummary = Omit<Skill, 'content'> & { bundleSha256?: string };
+export const skillCategories = ['策划', '程序', '美术', '测试', '内容创作', '自定义'] as const;
 export interface SkillMarketEntry {
   id: string;
   name: string;
   description: string;
-  category: '策划' | '程序' | '美术' | '测试' | '自定义';
+  category: (typeof skillCategories)[number];
   publisher: string;
   version: string;
   sha256: string;

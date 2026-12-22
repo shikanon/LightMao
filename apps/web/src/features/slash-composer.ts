@@ -1,9 +1,5 @@
-import {
-  capabilityPaused,
-  skillAvailable,
-  skillScope,
-  type ExpertTeamId,
-} from '../../../../packages/shared/expert-teams';
+import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
+import { skillState } from './capability-state';
 import type { Project, SkillSummary } from '../../../../packages/shared/types';
 
 export type SlashMode = 'act' | 'plan' | 'goal';
@@ -48,20 +44,12 @@ export function composerSkills(
 ): Item[] {
   const available: Item[] = [];
   const unavailable: Item[] = [];
+  const context = { projectId: project?.id ?? '', team, pauses: project?.capabilityPauses };
   for (const skill of skills) {
     const { id, name, description } = skill;
-    if (skillAvailable(skill, project?.id ?? '', team, project?.capabilityPauses)) {
-      available.push({ id, name, description });
-      continue;
-    }
-    const disabledReason = !skill.enabled
-      ? '已停用'
-      : capabilityPaused(project?.capabilityPauses, 'skills', id)
-        ? '本项目已暂停'
-        : skillScope(skill).kind === 'project'
-          ? '仅限其他项目'
-          : '需匹配专家团';
-    unavailable.push({ id, name, description, disabledReason });
+    const state = skillState(skill, context);
+    if (state.active) available.push({ id, name, description });
+    else unavailable.push({ id, name, description, disabledReason: state.label });
   }
   return [...available, ...unavailable];
 }

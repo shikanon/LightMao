@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { expertTeamById, gameExpertTeam, gameProductionTeams, type CapabilityScope } from '../../../../packages/shared/expert-teams';
 import {
-  CapabilityScopeBadge,
   CapabilityScopeRow,
   scopeTypes,
   type ScopeProjects,
@@ -19,13 +18,13 @@ export function CapabilityScopeFields({
   scope,
   projects,
   defaultProjectId,
-  locked = false,
+  lockedRange,
   onChange,
 }: {
   scope: CapabilityScope;
   projects: ScopeProjects;
   defaultProjectId?: string;
-  locked?: boolean;
+  lockedRange?: string;
   onChange?: (scope: CapabilityScope) => void;
 }) {
   const [kind, setKind] = useState(scope.kind);
@@ -39,14 +38,14 @@ export function CapabilityScopeFields({
         ? (defaultProjectId ?? '')
         : '',
   );
-  if (locked)
+  if (lockedRange)
     return (
       <div className="capability-scope-fields">
         <CapabilityScopeRow>
-          <CapabilityScopeBadge scope={scope} projects={projects} />
+          <span className="capability-scope-badge expert-team">{lockedRange}</span>
         </CapabilityScopeRow>
         <p className="form-hint">
-          内置技能的安装范围固定。选用该工作台时，主 Agent 才能发现已启用的技能。
+          仅在选用匹配的工作台时生效。普通会话无法使用此技能。
         </p>
       </div>
     );
