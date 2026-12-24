@@ -31,6 +31,7 @@ export function useBrowserPreview(canReplace: boolean) {
         canReplace && current.current?.projectId === projectId ? current.current.id : undefined;
       const next = await post<GamePreview>(`/local/projects/${projectId}/preview`, {
         ...request,
+        browser: window.lightmaoDesktop?.browserPanel ? 'panel' : undefined,
         replacePreviewId: previousId,
       });
       if (ticket !== generation.current) {

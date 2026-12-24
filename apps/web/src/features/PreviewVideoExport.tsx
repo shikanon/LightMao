@@ -9,7 +9,7 @@ const message = (error: unknown) => error instanceof Error
   ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
   : '无法导出视频，请刷新预览后重试。';
 
-export function PreviewVideoExport({ url }: { url: string }) {
+export function PreviewVideoExport({ url, compact }: { url: string; compact?: boolean }) {
   const api = window.lightmaoDesktop?.previewVideo;
   const [visible, setVisible] = useState(false);
   const [info, setInfo] = useState<{ format: string; seconds?: number }>();
@@ -82,8 +82,9 @@ export function PreviewVideoExport({ url }: { url: string }) {
     : phase === 'saving' ? '正在保存视频…' : '准备录制…';
   return (
     <div className="preview-video">
-      <button type="button" className="button secondary small-button" onClick={() => void show()}>
-        <Film size={15} /> {busy ? status : phase === 'done' ? '视频已保存' : '导出视频'}
+      <button type="button" title={busy ? status : '导出视频'} aria-label={busy ? status : '导出视频'}
+        className={compact ? 'icon-button' : 'button secondary small-button'} onClick={() => void show()}>
+        <Film size={15} /> {!compact && (busy ? status : phase === 'done' ? '视频已保存' : '导出视频')}
       </button>
       {visible && (
         <Modal title={phase === 'done' ? '视频已保存' : '导出视频'} onClose={close}>

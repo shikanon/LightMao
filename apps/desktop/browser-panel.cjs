@@ -1,0 +1,287 @@
+const { WebContentsView, ipcMain } = require('electron');
+const { join } = require('node:path');
+const { browserMessage } = require('./builtin-browser.cjs');
+
+const channels = new WeakMap();
+const projectUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}\//;
+function frameForPreview(win, url) {
+  const record = [...(channels.get(win)?.values() || [])].find(
+    (r) => !r.child && r.url === url && r.view?.webContents.getURL() === url,
+  );
+  return record?.view.webContents.mainFrame;
+}
+
+// A panel uses a separate renderer and ephemeral session. The application
+// renderer can position it and request navigation, never observe or act as the Agent.
+function browserPanels(getWindow, trusted) {
+  const records = new Map();
+  let current;
+  function send(message) {
+    const win = getWindow();
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
+      win.webContents.send('lightmao:browser-event', message);
+  }
+  function visible(record) {
+    const win = getWindow();
+    return (
+      !!record.view &&
+      current === record &&
+      !!record.rect &&
+      !win.isDestroyed() &&
+      win.isVisible() &&
+      !win.isMinimized() &&
+      !record.view.webContents.isDestroyed()
+    );
+  }
+  function layout(record, rect) {
+    const win = getWindow();
+    if (rect) {
+      const scale = win.webContents.getZoomFactor();
+      const bounds = win.getContentBounds();
+      const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((k) => Math.round(rect[k] * scale));
+      if (
+        ![x, y, w, h].every(Number.isSafeInteger) ||
+        x < 0 ||
+        y < 40 ||
+        w <= 0 ||
+        h <= 0 ||
+        x + w > bounds.width + 2 ||
+        y + h > bounds.height + 2
+      )
+        rect = null;
+      else
+        rect = {
+          x,
+          y,
+          width: Math.min(bounds.width - x, w),
+          height: Math.min(bounds.height - y, h),
+        };
+    }
+    if (current && current !== record && rect) layout(current, null);
+    if (rect) current = record;
+    else if (current === record) current = undefined;
+    if (JSON.stringify(record.rect) !== JSON.stringify(rect)) record.runtime.invalidate();
+    record.rect = rect;
+    if (record.view) {
+      if (rect) record.view.setBounds(rect);
+      if (!record.child) record.view.webContents.setAudioMuted(!rect);
+      record.view.setVisible(!!rect);
+      if (rect) record.mounted.resolve();
+    }
+  }
+  function dispose(record) {
+    if (records.get(record.token) !== record) return;
+    records.delete(record.token);
+    if (current === record) current = undefined;
+    record.mounted.resolve();
+    const win = getWindow();
+    if (record.view) {
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(record.view);
+      const wc = record.view.webContents;
+      if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false });
+    }
+    send({ type: 'closed', token: record.token });
+    if (record.child) {
+      try {
+        record.child.postMessage({ browser: 'closed', token: record.token });
+      } catch {}
+    }
+  }
+  function create(token, url, child) {
+    if (records.has(token) || records.size >= 16) throw Error('请先关闭其他网页标签。');
+    const record = { token, url, child, mounted: Promise.withResolvers() };
+    records.set(token, record);
+    const close = () => dispose(record);
+    const runtime = require('./playtest-worker.cjs').createRuntime({
+      manual: !child,
+      async attach(partition) {
+        const win = getWindow();
+        if (records.get(token) !== record || !win || win.isDestroyed()) throw Error('标签已关闭');
+        const view = new WebContentsView({
+          webPreferences: {
+            session: partition,
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            devTools: false,
+            disableDialogs: true,
+            spellcheck: false,
+            navigateOnDragDrop: false,
+            webSecurity: true,
+            backgroundThrottling: false,
+            preload: join(__dirname, 'browser-link-preload.cjs'),
+          },
+        });
+        record.view = view;
+        const wc = view.webContents;
+        view.setVisible(false);
+        win.contentView.addChildView(view);
+        wc.once('destroyed', close);
+        wc.once('render-process-gone', close);
+        const report = () => {
+          if (wc.isDestroyed() || !records.has(token)) return;
+          const address = wc.getURL();
+          const remote = /^https?:/.test(address) && !projectUrl.test(address);
+          const history = wc.navigationHistory;
+          send({
+            type: 'state',
+            token,
+            address: remote ? address : undefined,
+            local: projectUrl.test(address) ? address.replace(projectUrl, '') : undefined,
+            loading: wc.isLoadingMainFrame(),
+            back: history.canGoBack(),
+            forward: history.canGoForward(),
+          });
+        };
+        for (const event of [
+          'did-start-loading',
+          'did-stop-loading',
+          'did-navigate',
+          'did-navigate-in-page',
+        ])
+          wc.on(event, report);
+        wc.on('did-fail-load', (_event, code, _description, _url, main) => {
+          if (main && code !== -3)
+            send({ type: 'error', token, error: '网页加载失败，请检查地址或网络连接。' });
+        });
+        record.routeLinks = (enabled) => {
+          record.routing = enabled;
+          if (!wc.isDestroyed()) wc.send('lightmao:route-links', enabled);
+        };
+        wc.on('dom-ready', () => record.routeLinks(record.routing ?? !child));
+        wc.ipc.on('lightmao:follow-link', (event, target) => {
+          if (
+            !record.routing ||
+            !visible(record) ||
+            event.senderFrame !== wc.mainFrame ||
+            typeof target !== 'string' ||
+            target.length > 2048
+          )
+            return;
+          const prefix = url.match(projectUrl)?.[0];
+          if (prefix && target.startsWith(prefix))
+            send({ type: 'link', token, local: target.slice(prefix.length) });
+          else if (/^https?:\/\//i.test(target)) send({ type: 'link', token, address: target });
+        });
+        if (record.rect) {
+          view.setBounds(record.rect);
+          view.setVisible(true);
+          record.mounted.resolve();
+        }
+        // Wait for the real layout before measuring controls or claiming visibility.
+        if (child) {
+          const timer = setTimeout(() => record.mounted.resolve(), 8000);
+          await record.mounted.promise;
+          clearTimeout(timer);
+          if (!visible(record)) throw Error('未显示网页标签');
+        }
+        return {
+          webContents: wc,
+          loadURL: (...args) => wc.loadURL(...args),
+          isDestroyed: () => wc.isDestroyed(),
+          isVisible: () => visible(record),
+          isMinimized: () => win.isMinimized(),
+          getContentBounds: () => view.getBounds(),
+          getBounds: () => view.getBounds(),
+          destroy: close,
+          close,
+        };
+      },
+    });
+    record.runtime = runtime;
+    return record;
+  }
+  function register() {
+    const win = getWindow();
+    channels.set(win, records);
+    const clear = () => {
+      for (const record of records.values()) dispose(record);
+    };
+    win.on('closed', () => {
+      clear();
+      ipcMain.removeHandler('lightmao:browser-panel');
+    });
+    win.webContents.on('render-process-gone', clear);
+    win.webContents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) clear();
+    });
+    ipcMain.handle('lightmao:browser-panel', (event, op, token, value) => {
+      trusted(event);
+      if (typeof token !== 'string' || !/^[\da-f-]{36}$/.test(token)) throw Error('无效标签');
+      if (op === 'open' || op === 'preview') {
+        if (
+          typeof value !== 'string' ||
+          value.length > 4096 ||
+          !/^https?:\/\//.test(value) ||
+          projectUrl.test(value) !== (op === 'preview')
+        )
+          throw Error('仅支持项目网页或公开网址。');
+        const record = create(token, value);
+        void record.runtime.request({ op: 'init', url: value }).catch((error) => {
+          if (records.has(token))
+            send({ type: 'error', token, error: browserMessage(error, false) });
+        });
+        return;
+      }
+      const r = records.get(token);
+      if (!r) return;
+      if (op === 'layout') return layout(r, value);
+      if (op === 'close') return dispose(r);
+      const wc = r.view?.webContents;
+      if (!wc || wc.isDestroyed() || !visible(r)) return;
+      const history = wc.navigationHistory;
+      r.runtime.invalidate();
+      if (op === 'back' && history.canGoBack()) history.goBack();
+      if (op === 'forward' && history.canGoForward()) history.goForward();
+      if (op === 'reload') wc.reload();
+    });
+  }
+  function connect(child) {
+    child.once('exit', () => {
+      for (const r of records.values()) if (r.child === child) dispose(r);
+    });
+    child.on('message', async (message) => {
+      if (!['command', 'release', 'idle', 'detach'].includes(message?.browser)) return;
+      const { token, id, op, target, args } = message;
+      let record = records.get(token);
+      if (record && (record.child !== child || record.detached)) return;
+      if (message.browser === 'detach' || message.browser === 'idle') {
+        if (record) {
+          record.detached = message.browser === 'detach';
+          record.routeLinks?.(true);
+        }
+        return;
+      }
+      if (message.browser === 'release') {
+        if (record) dispose(record);
+        return;
+      }
+      const reply = (data) => {
+        try {
+          child.postMessage({ browser: 'reply', token, id, ...data });
+        } catch {}
+      };
+      const input = { ...args, op };
+      try {
+        if (op === 'init') {
+          if (record) throw Error('重复打开');
+          record = create(token, args.url, child);
+          send({ type: 'agent', token, target, address: target.entry ? undefined : args.url });
+        }
+        if (!record) throw Error('标签已关闭');
+        if (record.routing) record.routeLinks(false);
+        const result = await record.runtime.request(input);
+        reply({ ok: true, result });
+      } catch (error) {
+        reply({
+          ok: false,
+          error: browserMessage(error, input._acted),
+          outcome: input._acted ? 'unknown' : 'not_executed',
+        });
+        if (op === 'init' && record) dispose(record);
+      }
+    });
+  }
+  return { register, connect };
+}
+module.exports = { browserPanels, frameForPreview };

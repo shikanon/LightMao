@@ -1,3 +1,4 @@
+import { panelBrowsers } from './panel-browser.ts';
 import { desktopComputerHost } from './computer/host.ts';
 import { serveDesktopRpc, type ParentPort } from './desktop-rpc.ts';
 import { resolve } from 'node:path';
@@ -6,6 +7,7 @@ import { installServiceShutdown } from '../../packages/shared/service-lifecycle.
 // Launchers pass only client configuration. Never read the API server's .env here.
 const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
 const { app } = await createLocalAgent({
+  panelBrowser: port ? panelBrowsers(port) : undefined,
   computerHost: port ? desktopComputerHost(port) : undefined,
   dataDir: process.env.LIGHTMAO_DATA_DIR || resolve('.lightmao'),
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',

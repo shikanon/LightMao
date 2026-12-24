@@ -37,6 +37,8 @@ export function WorkspaceStart({
   openFile,
   openFolder,
   openTab,
+  openUrl,
+  systemBrowser,
 }: {
   session: SessionView;
   project?: Project;
@@ -48,6 +50,8 @@ export function WorkspaceStart({
   openFile: (path: string) => void;
   openFolder: (path: string) => void;
   openTab: (path: string) => void;
+  openUrl?: (url: string) => void;
+  systemBrowser?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const [popup, setPopup] = useState<'search' | 'hover' | 'open'>();
@@ -136,10 +140,11 @@ export function WorkspaceStart({
         results.unshift({
           id: 'url',
           title: url.host,
-          detail: '在浏览器打开',
+          detail: systemBrowser ? '在系统浏览器中打开' : '在右栏打开',
           icon: Globe,
           open: async () => {
             try {
+              if (openUrl) { openUrl(url.href); setPopup(undefined); return; }
               if (!window.lightmaoDesktop?.openWebUrl) throw Error();
               await window.lightmaoDesktop.openWebUrl(url.href);
               setPopup(undefined);

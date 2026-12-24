@@ -1,3 +1,4 @@
+import { Layers } from 'lucide-react';
 import { useEffect, useState, useRef } from 'react';
 import type {
   GameAssetSlot,
@@ -319,6 +320,7 @@ function SlotControls({
 }
 
 export function GameAssetSlotsPanel({
+  compact,
   projectId,
   sourceSha256,
   disabled,
@@ -326,6 +328,7 @@ export function GameAssetSlotsPanel({
   onBusyChange,
 }: {
   projectId: string;
+  compact?: boolean;
   sourceSha256?: string;
   disabled?: boolean;
   onChanged: (asset: PreviewAssetCheck) => Promise<unknown>;
@@ -343,8 +346,8 @@ export function GameAssetSlotsPanel({
     cloud.plugins.some((p) => p.id === 'writer' && p.installed && p.enabled);
   return (
     <details className="asset-slot-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        素材槽位
+      <summary title={compact ? '素材槽位' : undefined} aria-label={compact ? '素材槽位' : undefined}>
+        {compact ? <Layers size={16} /> : '素材槽位'}
         {sourceSha256 && (
           <span title={sourceSha256}>
             预览构建 <code>{sourceSha256.slice(0, 8)}</code>

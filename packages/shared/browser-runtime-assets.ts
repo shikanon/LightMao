@@ -2,6 +2,8 @@
 export const BROWSER_RUNTIME_FILES = {
   desktopMain: 'apps/desktop/main.cjs',
   desktopPlaytest: 'apps/desktop/playtest-worker.cjs',
+  browserPanel: 'apps/desktop/browser-panel.cjs',
+  browserLinkPreload: 'apps/desktop/browser-link-preload.cjs',
   builtInBrowser: 'apps/desktop/builtin-browser.cjs',
   playtestInputCommand: 'apps/desktop/browser-input-command.cjs',
   playtestPreload: 'apps/desktop/playtest-observer-preload.cjs',

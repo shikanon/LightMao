@@ -77,6 +77,10 @@ declare global {
         control(id: string, action: 'finish' | 'cancel'): Promise<void>;
         onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
       };
+      browserPanel?: {
+        command: (op: 'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
+        subscribe: (callback: (event: BrowserPanelEvent) => void) => () => void;
+      };
       openWebUrl?: (url: string) => Promise<void>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
       onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;
@@ -196,3 +200,12 @@ export const hasNativeSkillImport = () =>
 export function selectSkillDirectory(replaceId?: string) {
   return invoke((token) => window.lightmaoDesktop!.selectSkillDirectory!({ token, replaceId }));
 }
+
+export type PanelTarget = {owner:string; project:string; session:string; run:string; entry?:string};
+export type BrowserPanelEvent = {token:string} & (
+  | {type:'agent'; target:PanelTarget; address?:string}
+  | {type:'closed'}
+  | {type:'error';error:string}
+  | {type:'link'; address?:string; local?:string}
+  | {type:'state';address?:string;local?:string;loading:boolean;back:boolean;forward:boolean}
+);

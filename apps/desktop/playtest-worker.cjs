@@ -6,10 +6,14 @@ const { isAbsolute, join } = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { browserInputCommand } = require('./browser-input-command.cjs');
-const builtIn = process.argv.includes('--lightmao-builtin-browser');
-const browser = builtIn ? require('./builtin-browser.cjs') : undefined;
 const { PlaytestAudioRecorder } = require('./playtest-audio-recorder.cjs');
 const { PlaytestVideoRecorder } = require('./playtest-video-recorder.cjs');
+// Each embedded tab has its own observation ids, navigation guard and queue.
+// Only the standalone worker may change process state, bind stdio or quit the app.
+function createRuntime(panel) {
+const builtIn = !!panel || process.argv.includes('--lightmao-builtin-browser');
+const browser = builtIn ? require('./builtin-browser.cjs') : undefined;
+if (!panel) {
 for (const key of Object.keys(process.env))
   if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
     delete process.env[key];
@@ -23,6 +27,7 @@ mkdirSync(profile, { recursive: true, mode: 0o700 });
 app.setPath('userData', profile);
 app.setName(builtIn ? 'LightMao Browser' : 'LightMao Playtest');
 app.enableSandbox();
+}
 let win,
   navigationBlocks,
   audioRecorder,
@@ -936,6 +941,8 @@ async function browserInput(request) {
     );
     action = command;
   }
+  if (panel && (!browserVisible() || observationId !== lastObservationId))
+    throw rpcFailure('stale-observation');
   // Consume one observation even when navigation races the post-input read.
   lastObservationId = undefined;
   request._acted = true;
@@ -953,7 +960,8 @@ async function handle(input) {
     if (win) throw Error('Already initialized');
     const url = new URL(input.url);
     monitor = !builtIn && input.monitor === true;
-    const publicSite = builtIn && url.protocol === 'https:';
+    const publicSite = builtIn && (url.protocol === 'https:' ||
+      (panel?.manual && url.protocol === 'http:' && url.hostname !== '127.0.0.1'));
     if (
       !builtIn && (monitor
         ? !['http:', 'https:'].includes(url.protocol) || url.username || url.password
@@ -986,7 +994,8 @@ async function handle(input) {
     partition.on('will-download', (event) => event.preventDefault());
     partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
     partition.setPermissionCheckHandler(() => false);
-    if (builtIn) await browser.secureBrowser(partition, url, input.resourceScope);
+    if (panel) await partition.setProxy({mode:'direct'});
+    if (builtIn) await browser.secureBrowser(partition, url, input.resourceScope, panel?.manual);
     partition.webRequest.onBeforeRequest((details, callback) => {
       // Root-relative build assets resolve beside the selected entry page.
       // Keep navigation and the independent resource-scope header unchanged.
@@ -996,9 +1005,11 @@ async function handle(input) {
         const path = details.url.slice(url.origin.length + 1);
         return callback({ redirectURL: new URL('.', url).href + path });
       }
+      const asset = panel?.manual && publicSite &&
+        !['mainFrame','subFrame'].includes(details.resourceType) && details.url.startsWith('https://');
       callback({
         cancel:
-          !details.url.startsWith(prefix) &&
+          !asset && !details.url.startsWith(prefix) &&
           !details.url.startsWith('data:') &&
           !details.url.startsWith('blob:') &&
           details.url !== 'about:blank',
@@ -1031,7 +1042,7 @@ async function handle(input) {
       if (encoded.length > 64 * 1024) throw Error('Playtest motion paths exceed transport budget');
       motionArgument = '--lightmao-motion-paths=' + encoded;
     }
-    win = new BrowserWindow({
+    win = panel ? await panel.attach(partition) : new BrowserWindow({
       ...requestedViewport,
       // Games require the full requested CSS viewport, including tall mobile layouts.
       // Registered monitor windows retain their existing outer-window sizing semantics.
@@ -1052,7 +1063,7 @@ async function handle(input) {
         backgroundThrottling: false,
       },
     });
-    win.setMenu(null);
+    if (!panel) win.setMenu(null);
     if (builtIn) {
       navigationBlocks = await browser.configureWindow(win, url);
       win.webContents.on('did-start-navigation', (event) => {
@@ -1061,9 +1072,9 @@ async function handle(input) {
     }
     // A closed owned renderer cannot confirm an in-flight input. Exit the worker so the
     // fixed RPC rejects immediately instead of waiting for its generic request timeout.
-    win.on('closed', () => app.quit());
+    if (!panel) win.on('closed', () => app.quit());
     if (!builtIn) win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.setAudioMuted(true);
+    win.webContents.setAudioMuted(!panel?.manual || !win.isVisible());
     win.webContents.on('will-prevent-unload', (event) => event.preventDefault());
     if (!builtIn) win.webContents.on('will-navigate', (e, target) => {
       if (!target.startsWith(prefix)) e.preventDefault();
@@ -1100,6 +1111,7 @@ async function handle(input) {
     if (motionArgument) motionDocumentId = (await readMotionSample())?.documentId;
     if (monitor) await new Promise((done) => setTimeout(done, 150));
     ready = true;
+    if (panel?.manual) return;
     if (builtIn) return browserView();
     return {
       pid: process.pid,
@@ -1345,11 +1357,24 @@ async function handle(input) {
     audioRecorder?.dispose('AUDIO_PLAYTEST_CLOSED');
     videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
     win.destroy();
-    app.quit();
+    if (!panel) app.quit();
     return { closed: true };
   }
   throw rpcFailure('unsupported-command');
 }
+if (panel) return {
+  invalidate() { lastObservationId = undefined; },
+  request(input) {
+    const run = async () => {
+      if (input.op !== 'init' && !input.visibilityOnly && !browserVisible())
+        throw rpcFailure('window-closed');
+      return handle(input);
+    };
+    const response = queue.then(run);
+    queue = response.catch(() => {});
+    return response;
+  },
+};
 const ipc = process.platform === 'win32' && typeof process.send === 'function';
 const reply = line => {
   if (!ipc) process.stdout.write(line);
@@ -1428,3 +1453,8 @@ app.on('before-quit', () => {
   videoRecorder?.dispose('VIDEO_PLAYTEST_CLOSED');
 });
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => app.quit());
+
+}
+module.exports = { createRuntime };
+if (!app.isReady() && process.argv.some(arg => arg.startsWith('--lightmao-playtest-profile=')))
+  createRuntime();

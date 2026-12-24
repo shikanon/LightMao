@@ -154,7 +154,7 @@ const entrySchema = z
   .max(300)
   .refine(
     (s) =>
-      s.endsWith('.html') &&
+      /\.html$/i.test(s) &&
       !s.startsWith('/') &&
       !s.split('/').some((v) => v === '..' || v.startsWith('.')) &&
       !/[\\\u0000-\u001f]/.test(s),
@@ -466,6 +466,7 @@ export interface PreviewScope {
   purpose: 'agent' | 'playtest';
 }
 type ManualPreview = {
+  browser?: 'panel' | 'external';
   resultEntry?: (project: Project) => string | undefined;
   expectedAsset?: PreviewAssetCheck;
   expectedSourceSha256?: string;
@@ -944,7 +945,12 @@ export function playtestRuntimeSummary(job: PlaytestJob) {
 }
 export class PlaytestService {
   observe?: (owner: string, job: PlaytestJob, name: string, payload: unknown) => void;
-  private servers = new Map<string, { server: Server; timer: ReturnType<typeof setTimeout> }>();
+  private servers = new Map<string, { server: Server; timer: ReturnType<typeof setTimeout>; browser?: ManualPreview['browser'] }>();
+  // User tabs keep independent snapshots. They must never consume a seat for
+  // automated testing or cause a running test's preview to be recycled.
+  private liveCount(browser?: ManualPreview['browser']) {
+    return [...this.servers.values()].filter(live => live.browser === browser).length;
+  }
   private active = new Map<string, Active>();
   private closing = false;
   private previewQueue = Promise.resolve();
@@ -1545,10 +1551,10 @@ export class PlaytestService {
       );
     return {
       previewLimit: 4,
-      activePreviews: this.servers.size,
+      activePreviews: this.liveCount(),
       ownIdle: own.filter((row) => !this.previewBusy(row.id)).length,
       ownBusy: own.filter((row) => this.previewBusy(row.id)).length,
-      otherActive: this.servers.size - own.length,
+      otherActive: this.liveCount() - own.length,
       playtestLimit: 2,
       activePlaytests: this.active.size,
     };
@@ -1653,6 +1659,8 @@ export class PlaytestService {
     await authorize();
     signal.throwIfAborted();
     const project = await this.projects.requireAccess(projectId, owner);
+    const browser = !scope && !claim ? manual?.browser : undefined;
+    const full = () => this.liveCount(browser) >= (browser ? 8 : 4);
     const previous =
       !scope && !claim && manual?.replacePreviewId
         ? this.store.get<Preview>('game-preview', manual.replacePreviewId, owner)
@@ -1665,7 +1673,7 @@ export class PlaytestService {
       !this.previewBusy(previous.id) &&
       this.servers.has(previous.id);
     const makeRoom = async () => {
-      if (this.servers.size >= 4 && replaceable) await this.closePreview(owner, previous.id);
+      if (full() && replaceable) await this.closePreview(owner, previous.id);
     };
     entrySchema.parse(entry);
     const current = await this.executor.file<EngineSnapshot>(
@@ -1719,7 +1727,16 @@ export class PlaytestService {
       }
     }
     const idle = owned.filter((row) => this.servers.has(row.id) && !this.previewBusy(row.id));
-    if (this.servers.size >= 4 && !idle.length && !replaceable)
+    // External browsers cannot send tab-close notifications. Recycle only
+    // the oldest external lease for this owner, never another user's preview.
+    if (browser && full() && !replaceable) {
+      const oldest = browser === 'external' && this.store.list<Preview>('game-preview', owner)
+        .filter(row => this.servers.get(row.id)?.browser === 'external' && !this.previewBusy(row.id))
+        .sort((a, b) => a.expiresAt.localeCompare(b.expiresAt))[0];
+      if (!oldest) return fail(409, '网页标签已满，请关闭其他网页后重试。');
+      await this.closePreview(owner, oldest.id);
+    }
+    if (full() && !idle.length && !replaceable)
       throw new PlaytestNotStarted(
         'PREVIEW_CAPACITY',
         '4个预览席位已占用，当前任务没有可回收的同入口闲置预览；等待占用任务或通过本会话预览工具核对。',
@@ -1773,7 +1790,7 @@ export class PlaytestService {
       for (const row of idle)
         await this.closePreview(owner, row.id, { projectId, sessionId: scope!.sessionId });
       await makeRoom();
-      if (this.servers.size >= 4)
+      if (full())
         throw new PlaytestNotStarted(
           'PREVIEW_CAPACITY',
           '预览席位仍由其他会话或实际试玩占用，未启动新任务。',
@@ -1800,6 +1817,7 @@ export class PlaytestService {
           createdAt: reusable?.createdAt,
         },
         claim,
+        browser,
       );
     } catch (error) {
       if (!reusable) await rm(folder, { recursive: true, force: true });
@@ -1883,6 +1901,7 @@ export class PlaytestService {
   private async servePreview(
     record: Omit<Preview, 'url' | 'expiresAt' | 'active' | 'lastUsedAt'>,
     claim?: string,
+    browser?: ManualPreview['browser'],
   ) {
     const { id, ownerId: owner, snapshot, entry, folder } = record;
     const { server, url } = await this.listenPreview(id, folder, entry, snapshot);
@@ -1904,7 +1923,7 @@ export class PlaytestService {
     }
     const timer = setTimeout(() => void this.expirePreview(owner, id).catch(() => {}), 15 * 60000);
     timer.unref();
-    this.servers.set(id, { server, timer });
+    this.servers.set(id, { server, timer, browser });
     if (claim) this.previewClaims.set(id, claim);
     return this.previewView(saved);
   }
