@@ -1,4 +1,30 @@
 const { contextBridge, ipcRenderer } = require('electron');
+
+// Render at high resolution so the taskbar can scale the digits for the display.
+function setCompletionCount(count) {
+  if (!Number.isSafeInteger(count) || count < 0) return;
+  let icon = null;
+  if (process.platform === 'win32' && count) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    ctx.beginPath();
+    ctx.arc(32, 32, 30, 0, Math.PI * 2);
+    ctx.fillStyle = '#dc3346';
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = count < 10 ? 'bold 48px Arial' : 'bold 38px Arial';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(count > 99 ? '99+' : String(count), 32, 34, 49);
+    icon = canvas.toDataURL();
+  }
+  ipcRenderer.send('lightmao:completion-count', count, icon);
+}
+
 contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
@@ -67,6 +93,13 @@ contextBridge.exposeInMainWorld(
     desktopPetStatus: () => ipcRenderer.invoke('lightmao:desktop-pet-status'),
     updateDesktopPet: (change) => ipcRenderer.invoke('lightmao:update-desktop-pet', change),
     signalDesktopPet: (activity) => ipcRenderer.send('lightmao:desktop-pet-activity', activity),
+    setCompletionCount,
+    onWindowActive: (callback) => {
+      const handler = (_, active) => callback(active);
+      ipcRenderer.on('lightmao:window-active', handler);
+      ipcRenderer.send('lightmao:request-window-active');
+      return () => ipcRenderer.removeListener('lightmao:window-active', handler);
+    },
     onDesktopPetChange: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_, preferences) => listener(preferences);
@@ -79,6 +112,7 @@ contextBridge.exposeInMainWorld(
     selectSkillDirectory: (request) =>
       ipcRenderer.invoke('lightmao:select-skill-directory', request),
     revealProjectPath: (request) => ipcRenderer.invoke('lightmao:reveal-project-path', request),
+    copyProjectPath: (request) => ipcRenderer.invoke('lightmao:copy-project-path', request),
     previewMarkdown: process.platform === 'win32'
       ? (request) => ipcRenderer.invoke('lightmao:preview-markdown', request)
       : undefined,

@@ -6,8 +6,19 @@ export function linkedProjectFile(target: string, root: string) {
   try { path = decodeURIComponent(path); } catch { return; }
   const absolute = /^(?:file|computer):\/\/\//i.test(path);
   if (absolute) path = path.slice(path.indexOf(':///') + 3);
+  const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
+  if (windows) {
+    path = path.replaceAll('\\', '/').replace(/^\/([a-z]:\/)/i, '$1');
+    root = root.replaceAll('\\', '/');
+  }
   const prefix = root.replace(/\/+$/, '') + '/';
-  if (root && path.startsWith(prefix)) path = path.slice(prefix.length);
+  // Finder and Markdown may spell the same accented project folder in NFD and NFC.
+  // Compare only the root and keep the actual relative file name for native access.
+  const relative = path.split('/').slice(prefix.split('/').length - 1).join('/');
+  const candidate = path.slice(0, path.length - relative.length);
+  if (root && (windows ? candidate.toLowerCase() === prefix.toLowerCase()
+    : candidate.normalize('NFC') === prefix.normalize('NFC')))
+    path = relative;
   else if (absolute) return;
   path = path.replace(/^\.\//, '');
   if (/^[a-z][\w+.-]*:|[?#]/i.test(path) || !validProjectPath(path)) return;

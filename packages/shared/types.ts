@@ -357,6 +357,8 @@ export interface Session {
 }
 export type SessionView = Omit<Session, 'transcript'> & { boardPending?: boolean };
 export type SessionSummary = Omit<SessionView, 'messages'> & {
+  completionId?: string;
+  goalPending?: boolean;
   messageCount: number;
   preview: string;
 };

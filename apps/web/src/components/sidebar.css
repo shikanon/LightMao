@@ -292,10 +292,18 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 .session-pin {
   color: var(--rail-muted);
 }
-.session-running {
+.session-running,
+.session-complete {
   flex-shrink: 0;
-  width: 6px;
-  height: 6px;
+  margin-left: auto;
+}
+.session-running {
+  color: var(--rail-muted);
+}
+.session-complete {
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
   border-radius: 50%;
   background: #2d8265;
 }

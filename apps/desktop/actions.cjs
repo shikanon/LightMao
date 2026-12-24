@@ -1,7 +1,7 @@
 const { readFile, lstat, open } = require('node:fs/promises');
 const { join, extname } = require('node:path');
 
-function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir }) {
+function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir }) {
   let selecting = false;
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
   function trusted(event) {
@@ -132,12 +132,13 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
       selecting = false;
     }
   });
-  ipcMain.handle('lightmao:reveal-project-path', async (event, input) => {
+  async function projectPathAction(event, input, action) {
     trusted(event);
     try {
       validateProjectPath(input);
       if (
-        !uuid.test(input.projectId) ||
+        typeof input.projectId !== 'string' || !uuid.test(input.projectId) ||
+        (action === 'copy' && !input.path) ||
         (input.path !== undefined && (typeof input.path !== 'string' || input.path.length > 4096))
       )
         throw new Error('Invalid project path');
@@ -147,12 +148,15 @@ function registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequ
         { path: input.path, sessionId: input.sessionId },
       );
       if (!target.ok) return target;
-      shell.showItemInFolder(target.value.path);
+      if (action === 'copy') clipboard.writeText(target.value.path);
+      else shell.showItemInFolder(target.value.path);
       return { ok: true, value: null };
     } catch {
       return { ok: false, status: 400, error: '无法定位文件，请确认项目目录可用' };
     }
-  });
+  }
+  ipcMain.handle('lightmao:reveal-project-path', (event, input) => projectPathAction(event, input, 'reveal'));
+  ipcMain.handle('lightmao:copy-project-path', (event, input) => projectPathAction(event, input, 'copy'));
   // Native, read-only preview for root Markdown files on Windows. The agent
   // resolves the authorized path. Never accept an absolute path from the page.
   if (process.platform === 'win32') ipcMain.handle('lightmao:preview-markdown', async (event, input) => {

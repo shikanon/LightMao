@@ -90,6 +90,7 @@ function createDesktopServer({ webRoot, apiBase, agentBase, hostname = '127.0.0.
         '.webp': 'image/webp',
         '.svg': 'image/svg+xml',
         '.woff2': 'font/woff2',
+        '.wav': 'audio/wav',
         '.ico': 'image/x-icon',
       };
       res.setHeader('Content-Type', types[extname(file)] || 'application/octet-stream');

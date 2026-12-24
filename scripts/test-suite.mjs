@@ -33,6 +33,7 @@ const unitTests = new Set([
   'tests/trace-diff.test.ts',
   'tests/trace-timeline.test.ts',
   'tests/run-results.test.ts',
+  'tests/session-notifications.test.ts',
   'tests/execution-feedback.test.ts',
   'tests/visual-artifacts.test.ts',
   'tests/visual-review.test.ts',

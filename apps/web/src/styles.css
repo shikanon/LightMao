@@ -4879,6 +4879,26 @@ audio::-webkit-media-controls-time-remaining-display {
 .conversation .assistant-body .inline-media-link:is(:hover, :focus-visible) {
   text-decoration-color: currentColor;
 }
+.conversation .assistant-body .project-file-link {
+  display: inline;
+  max-width: 100%;
+  margin-inline: .18em;
+  padding: 0 .08em;
+  border-radius: 4px;
+  font: inherit;
+  font-size: .94em;
+  font-weight: 550;
+  letter-spacing: .015em;
+  color: #1767c6;
+  text-decoration: none;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+.conversation .assistant-body .project-file-link:is(:hover, :focus-visible) {
+  color: #1054ac;
+  background: #2677d512;
+  text-decoration: none;
+}
 .conversation .plan-card {
   container-type: inline-size;
 }
