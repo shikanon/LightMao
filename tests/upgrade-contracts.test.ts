@@ -307,11 +307,11 @@ test(
         ex.executable,
         [
           '-e',
-          `const fs=require('node:fs'),cp=require('node:child_process'),net=require('node:net');let r={};try{fs.readFileSync(${JSON.stringify(join(dir, 'private-canary.txt'))});r.outside=true}catch{r.outside=false}try{fs.writeFileSync('blocked.txt','x');r.write=true}catch{r.write=false}r.fork=!cp.spawnSync('/bin/echo',['bad']).error;const s=net.connect(${(http.address() as { port: number }).port},'127.0.0.1');s.on('error',()=>{r.network=false;console.log(JSON.stringify(r));s.destroy()});s.on('connect',()=>{r.network=true;console.log(JSON.stringify(r));s.destroy()});`,
+          `const fs=require('node:fs'),cp=require('node:child_process'),net=require('node:net');let r={};try{fs.readFileSync(${JSON.stringify(join(dir, 'private-canary.txt'))});r.outside=true}catch{r.outside=false}try{fs.writeFileSync('blocked.txt','x');r.write=true}catch{r.write=false}r.fork=cp.spawnSync('/bin/echo',['ok']).status===0;const s=net.connect(${(http.address() as { port: number }).port},'127.0.0.1');s.on('error',()=>{r.network=false;console.log(JSON.stringify(r));s.destroy()});s.on('connect',()=>{r.network=true;console.log(JSON.stringify(r));s.destroy()});`,
         ],
         { root, writable: false, graphics: true },
       );
-      assert.deepEqual(result, { outside: false, write: false, fork: false, network: false });
+      assert.deepEqual(result, { outside: false, write: false, fork: true, network: false });
       assert.deepEqual(await readFile(join(root, args.path)), png);
     } finally {
       await ex.close();

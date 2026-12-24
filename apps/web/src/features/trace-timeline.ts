@@ -1,11 +1,14 @@
 import type { RunEvent, ToolDetail } from '../../../../packages/shared/types';
+import { shellCommandNames, shellProcessNames } from '../../../../packages/shared/shell-tools';
 import { changedFileTools } from './trace-file';
 
 export const toolLabels: Record<string, string> = {
-  run_command: '运行命令',
-  run_shell: '运行命令',
-  execute_command: '运行命令',
-  shell: '运行命令',
+  bash: '运行 Bash',
+  powershell: '运行 PowerShell',
+  process_list: '查看进程列表',
+  process_read: '读取进程输出',
+  process_write: '发送进程输入',
+  process_stop: '停止进程',
   compile: '编译项目',
   build: '构建项目',
   test: '运行测试',
@@ -81,13 +84,14 @@ export type TraceStep = {
   end?: RunEvent;
   ambiguous?: boolean;
 };
-type Category = 'command' | 'computer' | 'read' | 'history' | 'change' | 'image' | 'tool';
+type Category = 'command' | 'process' | 'computer' | 'read' | 'history' | 'change' | 'image' | 'tool';
 export type TraceGroup = { kind: 'group'; id: string; category: Category; steps: TraceStep[] };
 type TimelineItem = TraceGroup | { kind: 'progress' | 'instruction'; id: string; text: string };
 
 function categoryOf(name: string): Category {
   if (name === 'search_archive' || name === 'read_session_history') return 'history';
-  if (['run_command', 'run_shell', 'execute_command', 'shell'].includes(name)) return 'command';
+  if (shellCommandNames.includes(name)) return 'command';
+  if (shellProcessNames.includes(name)) return 'process';
   if (['browser_open','browser_observe','browser_action','browser_close','computer_session', 'computer_wait', 'computer_observe', 'computer_action'].includes(name))
     return 'computer';
   if (['read_file', 'list_files', 'search_project'].includes(name)) return 'read';
@@ -165,7 +169,7 @@ export function stepTitle({ start }: TraceStep) {
     : String(start.data.label || '调用工具');
   if (categoryOf(name) === 'command') {
     // Leave assignments, arguments and shell scripts in the original archive.
-    const command = args.command ?? args.cmd;
+    const command = args.command;
     const program =
       typeof command === 'string' &&
       command.trim().match(/^[a-zA-Z][a-zA-Z0-9_.+-]{0,39}(?=\s|$)/)?.[0];

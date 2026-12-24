@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentGoal, CloudBootstrap, GoalEvidence } from '../../packages/shared/types.ts';
@@ -77,7 +78,7 @@ export function goalReferencePage(
 function failureTarget(args: unknown) {
   if (!args || typeof args !== 'object') return;
   const values = args as Record<string, unknown>;
-  const keys = ['action', 'path', 'entry', 'script', 'assetId', 'referenceId', 'taskId', 'messageId'];
+  const keys = ['action', 'path', 'entry', 'script', 'assetId', 'referenceId', 'taskId', 'messageId', 'command', 'cwd', 'process_id'];
   const target = keys.filter(key => typeof values[key] === 'string').map(key => [key, values[key]]);
   return target.length ? digest(target) : undefined;
 }
@@ -223,6 +224,7 @@ export class GoalObserver {
       );
   }
   private writePaths(name: string, args: unknown) {
+    if (shellMutationNames.includes(name)) return [];
     if (name === 'prepare_game_asset' || name === 'prepare_frontend_engine') {
       const path = (args as { outputDir?: unknown })?.outputDir;
       if (
@@ -339,6 +341,7 @@ export class GoalObserver {
     );
     const next =
       writes.has(name) ||
+      shellMutationNames.includes(name) ||
       probes.has(name) ||
       name === 'inspect_module_links' ||
       name.startsWith('mcp_') ||
@@ -480,7 +483,10 @@ export class GoalObserver {
     callId?: string,
   ) {
     const before = this.snapshot;
-    if (writes.has(name) || probes.has(name) || name === 'inspect_module_links' || name.startsWith('mcp_'))
+    // Shell output alone cannot establish a write. Recheck actual content
+    // even after a non-zero exit, since a command may fail after editing.
+    if (writes.has(name) || shellMutationNames.includes(name) || probes.has(name) ||
+        name === 'inspect_module_links' || name.startsWith('mcp_'))
       this.snapshot = await this.source();
     let inspection: GoalToolObservation['inspection'];
     const parsedInspection = inspectionSchema.safeParse(hostObservation?.inspection);
@@ -638,7 +644,7 @@ export class GoalObserver {
       environmentVersion: this.environmentVersion,
       externalChange: unexpected,
       ...(this.o.workflows.goal(this.o.owner, this.o.session)?.evidencePolicy !== 'artifact' &&
-      writes.has(name) &&
+      (writes.has(name) || shellMutationNames.includes(name)) &&
       succeeded &&
       !error &&
       !unexpected &&

@@ -65,11 +65,18 @@ test('unknown write quarantines that path across write aliases, permitting indep
       .allowed,
     true,
   );
-  assert.equal(
-    goalFailureOperationPolicy(state, { name: 'run_command', args: { command: 'rm -rf assets' } })
-      .allowed,
-    false,
-  );
+  for (const name of ['bash', 'powershell', 'process_write']) {
+    assert.equal(goalFailureOperationPolicy(state, { name, args: { path: 'other.txt' } }).allowed, false);
+    const call = fixture('other.txt');
+    call.detail.name = name;
+    const [opaque] = collectGoalRecoveryQuarantines(input([call]));
+    assert.equal(opaque.paths, undefined);
+    assert.ok(opaque.toolNames.includes('write_file'));
+    assert.ok(opaque.toolNames.includes('process_write'));
+    for (const control of ['process_list', 'process_read', 'process_stop']) {
+      assert.equal(goalFailureOperationPolicy({ quarantines: [opaque] } as any, { name: control }).allowed, true);
+    }
+  }
 });
 test('foreign or tampered archives never become trusted quarantine facts', () => {
   const f = fixture();

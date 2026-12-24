@@ -1,3 +1,4 @@
+import { shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { browserIntent } from './browser-intent.ts';
 import { filePolicyHint, fileToolBlocked, projectFilePolicy, type FilePolicy } from './file-policy.ts';
@@ -19,7 +20,7 @@ export function audioCreationIntent(text: string) {
 }
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
-const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'complete_goal',
+const reserved = new Set([...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
   'request_capability', 'read_session_history', 'read_skill_resource']);
 
@@ -52,6 +53,7 @@ export function capabilityLoader(
   project: (tools: AgentTool[]) => AgentTool[] = (tools) => tools,
   options: {
     goal?: boolean;
+    compactTerminal?: boolean;
     filePolicy?: () => FilePolicy;
     engine?: string;
     loadedGroups?: readonly string[];
@@ -130,6 +132,13 @@ export function capabilityLoader(
   const mcpNames = pool.filter(t => t.name.startsWith('mcp_')).map(t => t.name);
   if (mcpNames.length) groups.mcp = mcpNames;
   const availableNames = new Set(pool.map((tool) => tool.name));
+  // On small models keep idle terminal declarations loadable, leaving room
+  // for recall and summaries. Ordinary windows always include them directly.
+  if (options.compactTerminal && !options.goal &&
+      !/命令|脚本|进程|终端|运行|执行|构建|编译|测试|安装|\b(?:bash|powershell|shell|cli|terminal|command|script|process|run|build|test|install|git|npm|pnpm|yarn|python)\b/i.test(intent)) {
+    const terminal = shellToolNames.filter(name => availableNames.has(name));
+    if (terminal.length) groups.terminal = terminal;
+  }
   // Memory is file-first: the read-only project_memory tool stays always
   // available (it is intentionally not in a deferred group). The memory group
   // surfaces the ordinary file writers plus summary disputes for memory intents.

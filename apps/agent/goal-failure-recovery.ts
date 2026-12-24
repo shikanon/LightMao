@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
@@ -596,6 +597,8 @@ export class GoalFailureRecoveryJournal {
   }
 }
 const readonlyTools = new Set([
+  'process_read',
+  'process_list',
   'read_file',
   'search_project',
   'inspect_module_links',
@@ -682,10 +685,7 @@ export function goalFailureOperationPolicy(
       !(
         q.paths?.length &&
         [
-          'run_command',
-          'run_shell',
-          'execute_command',
-          'shell',
+          ...shellMutationNames,
           'apply_subagent_changes',
           'rollback_shared_changes',
         ].includes(operation.name) &&

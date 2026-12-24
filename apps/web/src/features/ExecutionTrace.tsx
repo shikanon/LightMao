@@ -114,6 +114,8 @@ export function ExecutionTrace({
     [timeline],
   );
   const active = running && steps.findLast((step) => !step.end);
+  const shellOutput = active && events.findLast(e => e.type === 'process.output' &&
+    e.data.toolCallId === active.start.data.toolCallId)?.data.text;
   const notes = useMemo(
     () => events.filter((e) => e.type === 'context.loaded' || e.type === 'model.usage'),
     [events],
@@ -218,6 +220,9 @@ export function ExecutionTrace({
                   </p>
                 ),
               )}
+              {typeof shellOutput === 'string' && shellOutput && (
+                <pre aria-label="命令实时输出" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{shellOutput}</pre>
+              )}
               {running && liveText && (
                 <div className="trace-progress streaming">
                   <Markdown>{liveText}</Markdown>
@@ -302,6 +307,7 @@ const groupIcons = {
   history: History,
   computer: Monitor,
   command: SquareTerminal,
+  process: SquareTerminal,
   read: Files,
   change: FilePenLine,
   image: Images,

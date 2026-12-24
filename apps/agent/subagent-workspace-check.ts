@@ -10,7 +10,7 @@ export function workspaceCheckTool(executor: IsolatedExecutor, root: string,
   authorize: () => Promise<string>): AgentTool {
   return {
     name: 'check_private_workspace', label: '检查私有工作区',
-    description: 'Run the private project’s TypeScript compiler (--noEmit), or Node built-in tests without subprocesses. Reports exit status and bounded diagnostics. Read-only, no install or shell.',
+    description: 'Run the private project’s TypeScript compiler (--noEmit), or Node built-in tests. Helpers inherit the read-only sandbox. Reports exit status and bounded diagnostics. No install or direct shell entry.',
     parameters: Type.Object({ check: Type.Union([Type.Literal('typecheck'), Type.Literal('node-test')]) },
       { additionalProperties: false }),
     execute: async (_, args, signal) => {
@@ -27,7 +27,7 @@ export function workspaceCheckTool(executor: IsolatedExecutor, root: string,
       if (check !== 'typecheck' && check !== 'node-test') throw Error('未知私有检查');
       const proc = await executor.spawn(executor.executable, check === 'typecheck'
         ? [join(modules, 'typescript/bin/tsc'), '--noEmit', '--pretty', 'false']
-        : ['--test', '--test-isolation=none'], { root, writable: false, sensitive: false, readPaths });
+        : ['--test'], { root, writable: false, sensitive: false, readPaths });
       const abort = () => proc.terminate(), timer = setTimeout(abort, 30_000);
       let length = 0;
       const output: Buffer[] = [];

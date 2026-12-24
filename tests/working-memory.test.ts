@@ -228,6 +228,12 @@ test('scope, expiry, grant revocation, receipt corruption and writes fail closed
   list();
   f.push('write_file', { path: 'x' }, 'ok');
   assert.equal(readIndex(f.normalize([])), undefined);
+  for (const name of ['bash', 'powershell', 'process_write']) {
+    list();
+    assert.ok(readIndex(f.normalize([])));
+    f.push(name, {}, 'failed after editing', {}, true);
+    assert.equal(readIndex(f.normalize([])), undefined);
+  }
 });
 
 test('live browser hints compare consecutive views only, never expose IDs, replay pixels, or collapse actions', async (t) => {

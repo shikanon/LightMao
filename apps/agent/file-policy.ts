@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import type { AgentGoal } from '../../packages/shared/types.ts';
 
 /** Restrictions only. The plugin, project, task and stage must all independently authorize a write. */
@@ -77,6 +78,7 @@ export function filePolicyHint(policy: FilePolicy) {
 }
 
 const mutations = new Set([
+  ...shellMutationNames,
   'write_file',
   'edit_file',
   'delete_file',

@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import { createHash } from 'node:crypto';
 import type { ToolDetail } from '../../packages/shared/types.ts';
 import { webObservation, invalidatesBrowser } from './working-memory-web.ts';
@@ -220,6 +221,7 @@ export class RunWorkingMemory {
     if (invalidatesBrowser(name)) this.remove((e) => e.kind === 'browser');
     if (
       detail.sourceMutation ||
+      shellMutationNames.includes(name) ||
       [
         'write_file',
         'edit_file',

@@ -100,7 +100,11 @@ test(
         assert.equal(process.env.SECRET_CANARY,undefined);
         assert.throws(()=>fs.readFileSync(${JSON.stringify(join(root, 'source.js'))}));
         assert.throws(()=>fs.writeFileSync(${JSON.stringify(join(root, 'source.js'))},'bad'));
-        assert.throws(()=>require('node:child_process').execFileSync(process.execPath,['--version']));
+        const child=require('node:child_process').execFileSync('node',['-e',
+          "const fs=require('node:fs');require('node:assert').throws(()=>fs.readFileSync(process.argv[1]));console.log(require('./source.js'))",
+          ${JSON.stringify(join(root, 'source.js'))}
+        ],{encoding:'utf8'});
+        assert.equal(child.trim(),'42');
       });`,
       );
       process.env.SECRET_CANARY = 'test-sentinel';

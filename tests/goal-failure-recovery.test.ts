@@ -455,7 +455,7 @@ test('a real awaiting write archive isolates the original path across tool names
     );
     assert.equal(guard(f, 'write_file', 'independent.txt').allowed, true);
     assert.equal(
-      guard(f, 'run_command', 'independent.txt').allowed,
+      guard(f, 'bash', 'independent.txt').allowed,
       false,
       'a model-supplied path does not constrain an opaque command',
     );

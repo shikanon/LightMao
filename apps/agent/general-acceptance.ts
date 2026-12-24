@@ -3,8 +3,10 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { ProjectVerification } from './general-verification.ts';
 import {
   requestedProjectChecks,
+  requestedProjectCommands,
   verificationSource,
   type ProjectCheck,
+  type ProjectScript,
 } from './general-verification-policy.ts';
 import { visualHash } from './visual-review-history.ts';
 import { visualWork, visualReferenceGoal } from './visual-quality.ts';
@@ -49,6 +51,7 @@ type Scope = {
   store: Store;
   signal: AbortSignal;
   tool?: AgentTool;
+  terminal?: string;
   currentSource: () => Promise<string>;
   report: (result: ProjectVerification) => void;
 };
@@ -63,6 +66,7 @@ const kind = 'project-check-receipts';
  * scripts. Across Goal turns the ledger is scoped to the same user contract. */
 export class GeneralAcceptance {
   private state?: State;
+  private commands = new Map<ProjectScript, { key: string; id: string; passed?: boolean; source?: string }>();
   private retries = 0;
   private reminder = '';
   readonly tool?: AgentTool;
@@ -128,6 +132,7 @@ export class GeneralAcceptance {
       return;
     const path = (args as { path?: string })?.path?.replace(/^\.\//, '');
     if (!path) return;
+    this.commands.clear();
     const state = this.data();
     state.checks = {};
     this.reminder = '';
@@ -147,6 +152,47 @@ export class GeneralAcceptance {
   private get scripts() {
     return requestedProjectChecks(this.scope.target().objective);
   }
+  // Bind real shell execution to the current run only. Never infer a pass
+  // from a launch, matching stdout, a prior session or an arbitrary script.
+  prepareCommand({ command, cwd }: { command: string; cwd?: string }) {
+    if (!this.scope.terminal || (cwd && cwd !== '.')) return;
+    const requested = requestedProjectCommands(this.scope.target().objective);
+    const parts = command.trim().split(/\s*&&\s*/);
+    const matches = requested.filter(item => parts.includes(item.command));
+    if (!matches.length || parts.length !== matches.length ||
+        !matches.every((item, i) => item.command === parts[i])) return;
+    const key = this.key();
+    return (result: { process_id: string; reused: boolean }) => {
+      if (result.reused || key !== this.key()) return;
+      for (const { check } of matches) {
+        delete this.data().checks[check];
+        this.commands.set(check, { key, id: result.process_id });
+      }
+      this.save();
+    };
+  }
+  async observeProcess(job: { process_id: string; status: string; exit_code: number | null }) {
+    if (job.status !== 'exited' || job.exit_code !== 0) return;
+    const entries = [...this.commands.values()].filter(entry => !entry.passed &&
+      entry.id === job.process_id && entry.key === this.key());
+    if (!entries.length) return;
+    // Build artifacts and test logs are part of the project fingerprint.
+    // Pin it at the first observed exit, never refresh it on a later read.
+    const source = this.tool ? await this.scope.currentSource().catch(() => undefined) : undefined;
+    const state = this.data();
+    if (source && state.checks.static && state.checks.static.sourceSha256 !== source) {
+      state.checks = {};
+      this.save();
+    }
+    for (const entry of entries) {
+      entry.passed = true;
+      entry.source = source;
+    }
+  }
+  private nativePassed(check: ProjectScript, source?: string) {
+    const entry = this.commands.get(check);
+    return entry?.passed && entry.key === this.key() && entry.source === source;
+  }
   modifiedPaths() {
     return this.data().modified;
   }
@@ -156,7 +202,10 @@ export class GeneralAcceptance {
   hint() {
     const checks = this.scripts;
     return [
-      checks.length
+      checks.length && this.scope.terminal
+        ? '用户指定了项目脚本。可在项目根目录用 ' + this.scope.terminal +
+          ' 原样执行指定命令。已启动时用 process_read 核对退出码，避免重复执行。'
+        : checks.length
         ? '用户指定项目脚本。先用 verify_project 的 static 取得当前版本，再分别验证 ' +
           checks.join('、') +
           '。不要盲目重试未确认的执行。'
@@ -168,9 +217,12 @@ export class GeneralAcceptance {
   }
   async check() {
     if (!this.required()) return;
-    if (!this.tool) return '缺少项目验证或项目文件授权，指定命令未验证。';
     const state = this.data();
     const scripts = this.scripts;
+    if (!this.tool) {
+      if (!state.modified.length && scripts.every(script => this.nativePassed(script))) return;
+      return '缺少项目验证或项目文件授权，指定命令未验证。';
+    }
     if (!state.checks.static) {
       const response = await this.tool.execute(
         'local-syntax-check',
@@ -196,6 +248,7 @@ export class GeneralAcceptance {
         return '存在未定位的语法问题，请通过 verify_project 核对完整范围。';
     }
     for (const check of scripts) {
+      if (this.nativePassed(check, source)) continue;
       const proof = state.checks[check];
       if (!proof || proof.sourceSha256 !== source || proof.status !== 'passed')
         return (

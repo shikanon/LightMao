@@ -189,6 +189,40 @@ test('only matching host receipts survive a continuation, not source or contract
   assert.equal(calls, 4);
 });
 
+test('only an observed zero exit of the requested native project command satisfies a script check', async t => {
+  let version = 'a';
+  const tool = {
+    execute: async () => ({
+      content: [], details: { verification: { check: 'static', sourceSha256: version, status: 'passed' } },
+    }),
+  } as unknown as AgentTool;
+  const run = new GeneralAcceptance({
+    ...await setup(t), terminal: 'bash', tool,
+    target: () => ({ objective: '运行 npm test' }),
+    currentSource: async () => version, report: () => {},
+  });
+  for (const command of ['npm test || true', 'pnpm test', 'echo npm test', 'npm test && echo ok'])
+    assert.equal(run.prepareCommand({ command }), undefined);
+  assert.equal(run.prepareCommand({ command: 'npm test', cwd: 'sub' }), undefined);
+  const start = (id: string, reused = false) =>
+    run.prepareCommand({ command: 'npm test' })!({ process_id: id, reused });
+  const success = { process_id: 'new', status: 'exited', exit_code: 0 };
+  start('old');
+  await run.observeProcess({ process_id: 'old', status: 'failed', exit_code: 7 });
+  assert.match((await run.check())!, /test 未通过/);
+  start('new');
+  start('new', true);
+  await run.observeProcess({ ...success, status: 'running', exit_code: null });
+  await run.observeProcess({ ...success, process_id: 'other' });
+  assert.match((await run.check())!, /test 未通过/);
+  await run.observeProcess(success);
+  assert.equal(await run.check(), undefined);
+  version = 'b';
+  await run.observeProcess(success);
+  assert.match((await run.check())!, /版本已变化/);
+  assert.match((await run.check())!, /test 未通过/);
+});
+
 test('amending the Goal preserves touched paths but never reuses a prior pass', async (t) => {
   const env = await setup(t);
   let contract = 'a',

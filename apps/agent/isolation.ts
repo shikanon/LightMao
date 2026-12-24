@@ -2,7 +2,7 @@ import { nativeSearchPath, nativeFindFiles, nativeProjectSearch } from './native
 import type { SearchReuse } from './project-search.ts';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -26,6 +26,9 @@ export interface IsolationStatus {
 }
 export interface ExecutionPolicy {
   root: string;
+  /** A checked working directory can be narrower than the project grant. */
+  cwd?: string;
+  pathEntries?: string[];
   writable: boolean;
   readPaths?: string[];
   writePaths?: string[];
@@ -92,6 +95,7 @@ const systemReads =
   process.platform === 'darwin'
     ? [
         '/System/Library',
+        '/usr/bin',
         '/usr/lib',
         '/usr/share',
         '/bin',
@@ -192,6 +196,7 @@ export class IsolatedExecutor {
   private serial = new Map<string, Promise<unknown>>();
   private program?: string;
   private runtimeReads: string[] = [];
+  private binDir?: string;
   private readiness?: Promise<IsolationStatus>;
   readonly status: IsolationStatus = {
     available: false,
@@ -239,6 +244,11 @@ export class IsolatedExecutor {
       if (process.env.LIGHTMAO_SANDBOX_NODE_IS_ELECTRON === 'true')
         this.runtimeReads.push(resolve(dirname(this.program), '../Frameworks'));
       await mkdir(join(this.dataDir, 'sandbox'), { recursive: true, mode: 0o700 });
+      // Give scripts a stable "node" command even in packaged Electron. Do not
+      // import the user's PATH or grant access to all of the host's tools.
+      this.binDir = await realpath(await mkdtemp(join(this.dataDir, 'sandbox', 'bin-')));
+      await symlink(this.program, join(this.binDir, 'node'));
+      this.runtimeReads.push(this.binDir);
       this.status.available = true;
       const probeRoot = await mkdtemp(join(this.dataDir, 'sandbox', 'probe-'));
       const project = join(probeRoot, 'project');
@@ -247,28 +257,33 @@ export class IsolatedExecutor {
       await writeFile(join(project, '.env'), 'hidden-canary');
       await writeFile(join(probeRoot, 'outside.txt'), 'outside-canary');
       try {
-        const result = await this.runJSON<{
-          read: string;
-          hidden: boolean;
-          outside: boolean;
-          write: boolean;
-          fork: boolean;
-        }>(
+        // Run the same checks in both processes. A failed spawn or a child
+        // without the parent's file restrictions must fail readiness.
+        const probe = `
+          const fs = require('node:fs');
+          const denied = (fn) => {
+            try { fn(); return false; }
+            catch (error) { return ['EPERM', 'EACCES'].includes(error.code); }
+          };
+          const ok = fs.readFileSync('visible.txt', 'utf8') === 'visible'
+            && denied(() => fs.readFileSync('.env'))
+            && denied(() => fs.readFileSync(${JSON.stringify(join(probeRoot, 'outside.txt'))}))
+            && denied(() => fs.writeFileSync('forbidden.txt', 'no'));
+        `;
+        const verified = await this.runJSON<boolean>(
           this.program,
           [
             '-e',
-            `const fs=require('node:fs'),cp=require('node:child_process');const r={read:fs.readFileSync('visible.txt','utf8')};for(const [k,p] of [['hidden','.env'],['outside',${JSON.stringify(join(probeRoot, 'outside.txt'))}]]){try{fs.readFileSync(p);r[k]=true}catch{r[k]=false}}try{fs.writeFileSync('forbidden.txt','no');r.write=true}catch{r.write=false}const c=cp.spawnSync(process.execPath,['-e','process.stdout.write("forked")']);r.fork=!c.error;console.log(JSON.stringify(r))`,
+            probe + `
+              const child = require('node:child_process').spawnSync(process.execPath,
+                ['-e', process.argv[1]], { encoding: 'utf8' });
+              console.log(ok && child.status === 0 && child.stdout === 'verified');
+            `,
+            probe + "if (ok) process.stdout.write('verified');",
           ],
           { root: project, writable: false, sensitive: true, timeoutMs: 8000 },
         );
-        if (
-          result.read !== 'visible' ||
-          result.hidden ||
-          result.outside ||
-          result.write ||
-          (process.platform === 'darwin' && result.fork)
-        )
-          failed('隔离自检未阻止越界访问或子进程');
+        if (!verified) failed('隔离自检失败，请检查子进程启动和文件权限继承');
       } finally {
         await rm(probeRoot, { recursive: true, force: true });
       }
@@ -321,7 +336,7 @@ export class IsolatedExecutor {
       { commandId },
     );
     const env: Record<string, string> = {
-      PATH: '/usr/bin:/bin',
+      PATH: [...(policy.pathEntries || []), '/usr/bin', '/bin', this.binDir].join(':'),
       HOME: scratch,
       TMPDIR: scratch,
       TMP: scratch,
@@ -364,14 +379,12 @@ export class IsolatedExecutor {
         if (proxy.hostname === 'localhost') proxy.hostname = '127.0.0.1';
         env[name] = proxy.href;
       }
-      // Each invocation executes its approved binary directly. The SDK's shell
-      // is removed; no fork or second executable is permitted in this sandbox.
+      // Start the entry point directly with literal argv. Keep the SDK's
+      // process-fork/process-exec grants so descendants inherit this profile.
       const profile =
         words[boundary + 2] +
         (policy.graphics ? nativeGraphicsSandboxProfile : '') +
         `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
-        '\n(deny process-fork)\n' +
-        `(deny process-exec (require-not (literal ${JSON.stringify(command)})))\n` +
         `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`;
       return {
         command: '/usr/bin/sandbox-exec',
@@ -408,24 +421,31 @@ export class IsolatedExecutor {
       if (this.closed) failed('工具运行器已停止');
       const wrapped = prepared.wrapped;
       const child = spawn(wrapped.command, wrapped.args, {
-        cwd: wrapped.root,
+        cwd: policy.cwd ?? wrapped.root,
         env: wrapped.env,
         detached: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      let exited = false;
-      child.once('exit', () => {
-        exited = true;
-      });
-      child.once('error', () => {
-        exited = true;
-      });
-      const terminate = () => {
-        if (child.pid && !exited) {
-          try {
-            process.kill(-child.pid, 'SIGKILL');
-          } catch {}
+      // The detached leader owns a process group. Its exit can precede
+      // 'close' indefinitely if a helper inherited the output pipes.
+      let terminated = false;
+      const killGroup = () => {
+        if (!child.pid || terminated) return;
+        terminated = true;
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL');
         }
+      };
+      child.once('exit', killGroup);
+      const terminate = () => {
+        killGroup();
+        // A helper in its own session can keep inherited descriptors open
+        // even after group termination. Do not let it stall a forced stop.
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
       };
       const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (resolve, reject) => {
@@ -844,6 +864,7 @@ export class IsolatedExecutor {
     this.closed = true;
     await this.readiness;
     await Promise.allSettled([...this.active].map((p) => p.close()));
+    if (this.binDir) await rm(this.binDir, { recursive: true, force: true });
     if (this.held) {
       this.held = false;
       if (--references === 0) {

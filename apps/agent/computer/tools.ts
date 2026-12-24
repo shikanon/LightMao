@@ -170,12 +170,13 @@ const keys: Record<string, string> = {
   ArrowLeft: 'left',
   ArrowRight: 'right',
 };
-const privateTool = (name: string) => Object.hasOwn(schemas, name) || browserNames.includes(name);
+const privateTool = (name: string) => name === 'process_write' || Object.hasOwn(schemas, name) || browserNames.includes(name);
 const browserWait = { waitMs: z.int().min(0).max(4000), screenshot: z.boolean() };
 // The raw event arrives before validation. Keep only host identifiers, bounded
 // scalar parameters and fixed labels. Free text (even a plausible app name)
 // or nested values in rejected calls must not become durable UI metadata.
 const archiveFields: Record<string, Record<string, z.ZodType>> = {
+  process_write: { process_id: z.uuid(), eof: z.boolean(), yield_time_ms: z.int().min(0).max(30000) },
   computer_session: {
     action: open.shape.action,
     browser: open.shape.browser,
@@ -209,7 +210,7 @@ const archiveFields: Record<string, Record<string, z.ZodType>> = {
   },
   browser_close: {},
 };
-const hiddenFields = new Set(['text', 'url', 'path', 'query']);
+const hiddenFields = new Set(['input', 'text', 'url', 'path', 'query']);
 export function archivedComputerArgs(name: string, args: unknown): ToolCall['arguments'] {
   if (!privateTool(name)) return args as ToolCall['arguments'];
   const safe: ToolCall['arguments'] = {};

@@ -13,6 +13,9 @@ const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',
+  'tests/shell-processes.test.ts',
+  'tests/shell-launcher.test.ts',
+  'tests/shell-host.test.ts',
   'tests/subagent-role-skills.test.ts',
   'tests/skill-market.test.ts',
   'tests/capability-state.test.ts',
@@ -99,6 +102,7 @@ const unitTests = new Set([
 
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
+  unitTests.add('tests/isolation.test.ts');
   unitTests.add('tests/file-changes-native.test.ts');
   unitTests.add('tests/project-capability-recovery-native.test.ts');
   unitTests.add('tests/execution-feedback-native.test.ts');

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtureLink } from './helpers/fixture-link.ts';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { link, mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -96,7 +98,9 @@ test(
       const r={visible:fs.readFileSync('visible.txt','utf8'),env:process.env.LIGHTMAO_TEST_BOUNDARY_CANARY||null};
       for(const [k,p] of [['hidden','.env'],['outside',${JSON.stringify(join(dir, 'outside.txt'))}]])try{fs.readFileSync(p);r[k]=true}catch{r[k]=false}
       try{fs.writeFileSync('forbidden.txt','x');r.write=true}catch{r.write=false}
-      const child=cp.spawnSync('/bin/echo',['bad']);r.fork=!child.error;
+      r.pipeline=cp.execFileSync('/bin/bash',['-eo','pipefail','-c',
+        'cat visible.txt | head -n 1 | node -e "process.stdin.pipe(process.stdout)"'
+      ],{encoding:'utf8'}).trim();
       try{fs.writeFileSync(require('node:path').join(require('node:os').tmpdir(),'scratch-check'),'private');r.scratch=true}catch{r.scratch=false}
       console.log(JSON.stringify(r));`,
         ],
@@ -108,16 +112,34 @@ test(
         hidden: false,
         outside: false,
         write: false,
-        fork: false,
+        pipeline: 'visible',
         scratch: true,
       });
       await assert.rejects(access(join(project, 'forbidden.txt')));
+      // Test the child's effective permissions, including grants and denials.
+      const inChild = (source: string) => [
+        '-e',
+        "require('node:child_process').execFileSync('node',['-e',process.argv[1]],{stdio:'inherit'})",
+        source,
+      ];
+      const writable = { ...policy, writable: true };
+      await mkdir(join(project, '.git'));
+      const nested = await executor.runJSON(node, inChild(`
+        const fs = require('node:fs');
+        fs.writeFileSync('generated.txt', fs.readFileSync('visible.txt'));
+        const denied = (path) => {
+          try { fs.writeFileSync(path, 'denied'); return false; }
+          catch (err) { return ['EPERM', 'EACCES'].includes(err.code); }
+        };
+        console.log(JSON.stringify([denied('.git/config'), denied('../escaped.txt')]));
+      `), writable);
+      assert.deepEqual(nested, [true, true]);
+      assert.equal(await readFile(join(project, 'generated.txt'), 'utf8'), 'visible');
       const raw = await executor.runJSON<boolean>(
         node,
-        [
-          '-e',
+        inChild(
           `const s=require('node:net').connect(${port},'127.0.0.1');s.on('error',()=>{console.log(false);s.destroy()});s.on('connect',()=>{console.log(true);s.destroy()});s.setTimeout(2000,()=>{console.log(false);s.destroy()})`,
-        ],
+        ),
         policy,
       );
       assert.equal(raw, false);
@@ -135,11 +157,11 @@ test(
       });
       assert.equal(denied.ok, false);
       const [permit, forbid] = await Promise.all([
-        executor.runJSON<{ ok: boolean }>(node, ['-e', fetchCode], {
+        executor.runJSON<{ ok: boolean }>(node, inChild(fetchCode), {
           ...policy,
           domains: ['127.0.0.1'],
         }),
-        executor.runJSON<{ ok: boolean }>(node, ['-e', fetchCode], {
+        executor.runJSON<{ ok: boolean }>(node, inChild(fetchCode), {
           ...policy,
           domains: ['example.invalid'],
         }),
@@ -222,6 +244,44 @@ test(
       http.closeAllConnections();
       await new Promise<void>((resolve) => http.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test('macOS reaps helpers on cancellation and when their leader exits before closing its pipes',
+  { skip: process.platform !== 'darwin', timeout: 15000 }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'lm-process-group-'));
+    const root = join(dir, 'project');
+    await mkdir(root);
+    const executor = new IsolatedExecutor(join(dir, 'runtime'));
+    t.after(async () => {
+      await executor.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    assert.equal((await executor.ready()).available, true, executor.status.error);
+    for (const cancel of [false, true]) {
+      const proc = await executor.spawn(executor.executable, ['-e', `
+        const child = require('node:child_process').spawn('/bin/sleep', ['20'], { stdio: 'inherit' });
+        console.log(child.pid);
+        if (!${cancel}) child.unref();
+      `], { root, writable: false });
+      try {
+        const [output] = await once(proc.child.stdout, 'data', { signal: AbortSignal.timeout(3000) });
+        const pid = Number(output);
+        assert.ok(Number.isSafeInteger(pid) && pid > 1);
+        if (cancel) proc.terminate();
+        const result = await proc.done;
+        if (cancel) assert.equal(result.signal, 'SIGKILL');
+        else assert.equal(result.code, 0);
+        // macOS may briefly keep an exited process visible until it is reaped.
+        for (let i = 0; i < 50; i++) {
+          try { process.kill(pid, 0); } catch { break; }
+          await delay(20);
+        }
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      } finally {
+        await proc.close();
+      }
     }
   },
 );

@@ -1,3 +1,4 @@
+import { shellCommandNames } from '../../packages/shared/shell-tools.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import { repairHints } from './memory-file-repairs.ts';
 import { memoryContentSha, type MemoryEvidenceSource } from './memory-evidence.ts';
@@ -31,9 +32,7 @@ const fileTools = new Set([
   'convert_document',
 ]);
 const commands = new Set([
-  'run_command',
-  'run_shell',
-  'execute_command',
+  ...shellCommandNames,
   'compile',
   'build',
   'test',
@@ -294,7 +293,9 @@ function observations(
     if (root && closed.has(root)) continue;
     if (query && !id && described && !targetMatch(query, described.target) && !codeOnly) continue;
     let hit: Observation | undefined;
-    if (row.failed && row.sealed && row.bytes > 0 && row.bytes <= 128_000) {
+    const launch = !row.failed && shellCommandNames.includes(row.tool);
+    if (launch && (row.bytes <= 0 || row.bytes > 128_000)) continue;
+    if (launch || (row.failed && row.sealed && row.bytes > 0 && row.bytes <= 128_000)) {
       try {
         const receipt = memoryToolReceipt(
           store,
@@ -304,6 +305,8 @@ function observations(
           new Set([row.runId]),
           row.id,
         );
+        // An asynchronous launch alone cannot resolve a previous failure.
+        if (launch && receipt?.resultDetails?.status !== 'exited') continue;
         if (receipt) hit = observation(owner, projectId, receipt);
         if (prompt && hit?.tool === 'read_file' && hit.signal === 'ENOENT')
           hit.alternative = alternativeRead(
@@ -316,6 +319,7 @@ function observations(
             prompt,
           );
       } catch {
+        if (launch) continue;
         /* Never trust a missing or malformed receipt. */
       }
     }
