@@ -485,6 +485,7 @@ const scheduleSchema = z.object({
   enabled: z.boolean(),
 });
 export interface AgentOptions {
+  panelBrowser?: ReturnType<typeof import('./panel-browser.ts').panelBrowsers>;
   computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
   dataDir: string;
@@ -3604,6 +3605,9 @@ export async function createLocalAgent(options: AgentOptions) {
               ? '当前没有内置浏览器或项目读取授权，检查插件和项目设置。' : undefined;
           if (!browserUnavailable) {
             browser = new BuiltinBrowser(browserWindows, {
+              panel: options.panelBrowser ? entry => options.panelBrowser!({
+                owner: userId, project: project.id, session: s.id, run: run.id, entry,
+              }) : undefined,
               key: JSON.stringify([userId, project.id, s.id, project.root, project.revision]),
               root: project.root, executor, electronPath: electronBinary, dataDir: options.dataDir,
               prompt: browserPrompt, professionalPlaytest: gameTeamActive, signal: control.controller.signal, run: run.id, host: options.computerHost,
@@ -11131,16 +11135,23 @@ export async function createLocalAgent(options: AgentOptions) {
       },
       sandbox: executor.status,
     }));
-    async function authorizePlaytest(req: object & { headers?: unknown }) {
+    async function authorizePlaytest(req: object & { headers?: unknown }, browserProject?: string) {
       const current = await cloud<CloudBootstrap>(
         '/api/bootstrap',
         tokenOf(req as Parameters<typeof tokenOf>[0]),
       );
+      if (browserProject) {
+        const pauses = projects.capabilityPauses(actor(req).id, browserProject);
+        if (['workspace', 'builtin-browser'].every(id =>
+          !capabilityPaused(pauses, 'plugins', id) && current.plugins.some(p =>
+            p.id === id && p.installed && p.enabled &&
+            (id === 'workspace' ? p.tools.includes('read_file') : p.tools.includes('browser_open'))))) return;
+      }
       if (!current.plugins.some((p) => p.id === 'playtest' && p.installed && p.enabled))
         fail(403, '请先启用浏览器试玩插件');
     }
     app.post<{ Params: { id: string } }>('/local/projects/:id/preview', async (req) => {
-      const { entry, sessionId, resultSessionId, resultRunId, expectedAsset, replacePreviewId } = z
+      const { entry, sessionId, resultSessionId, resultRunId, expectedAsset, replacePreviewId, browser } = z
         .object({
           entry: z.string().default('index.html'),
           sessionId: z.uuid().optional(),
@@ -11148,6 +11159,7 @@ export async function createLocalAgent(options: AgentOptions) {
           resultRunId: z.uuid().optional(),
           expectedAsset: previewAssetCheck.optional(),
           replacePreviewId: z.uuid().optional(),
+          browser: z.enum(['panel', 'external']).optional(),
         })
         .strict()
         .parse(req.body);
@@ -11163,11 +11175,11 @@ export async function createLocalAgent(options: AgentOptions) {
         owner,
         req.params.id,
         entry,
-        () => authorizePlaytest(req),
+        () => authorizePlaytest(req, browser ? req.params.id : undefined),
         undefined,
-        sessionId ? { sessionId, purpose: 'agent' } : undefined,
+        sessionId && !browser ? { sessionId, purpose: 'agent' } : undefined,
         undefined,
-        { expectedAsset, replacePreviewId, resultEntry: resultSessionId
+        { browser, expectedAsset, replacePreviewId, resultEntry: resultSessionId
           ? project => fileChanges.previewEntry(owner, project, entry, resultSessionId, resultRunId)
           : undefined },
       ));

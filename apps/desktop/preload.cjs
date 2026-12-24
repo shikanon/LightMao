@@ -39,6 +39,14 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('preview-export:progress', listener);
       },
     },
+    browserPanel: Object.freeze({
+      command: (op, token, value) => ipcRenderer.invoke('lightmao:browser-panel', op, token, value),
+      subscribe: (callback) => {
+        const handler = (_, event) => callback(event);
+        ipcRenderer.on('lightmao:browser-event', handler);
+        return () => ipcRenderer.removeListener('lightmao:browser-event', handler);
+      },
+    }),
     openWebUrl: (url) => ipcRenderer.invoke('lightmao:open-web-url', url),
     setBackground: (enabled) => ipcRenderer.invoke('lightmao:set-background', enabled),
     onFileMenuAction: (listener) => {

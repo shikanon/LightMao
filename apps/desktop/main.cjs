@@ -116,6 +116,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       });
     }
   }
+  const browserPanels = require('./browser-panel.cjs').browserPanels(() => win, trusted);
   async function startAgent(env) {
     const child = utilityProcess.fork(resolve(root, 'dist/agent/index.js'), [], {
       cwd: root,
@@ -124,6 +125,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       serviceName: 'LightMao agent',
     });
     agentChild = child;
+    browserPanels.connect(child);
     child.stdout.on('data', (data) => process.stdout.write(data));
     child.stderr.on('data', (data) => process.stderr.write(data));
     require('./computer-use.cjs').installComputerUse(child);
@@ -526,6 +528,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             });
           });
         }
+        browserPanels.register();
         registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {

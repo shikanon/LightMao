@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { BrowserLinks, BrowserPage } from './BrowserPanel';
+import { lazy, useContext, Suspense, useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { api, post } from '../api';
 import { copyText } from '../clipboard';
@@ -310,9 +311,11 @@ function MarkdownPreview({ text }: { text: string }) {
     </div>
   );
 }
-function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId }: {
+function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, active }: {
+  active:boolean;
   projectId: string; path: string; checkout?: string; resultSessionId?: string; resultRunId?: string;
 }) {
+  const links=useContext(BrowserLinks);
   const { local } = useWorkspace();
   const [error, setError] = useState('');
   const { preview, open } = useBrowserPreview(local.runtime.previewReplacement === true);
@@ -325,19 +328,28 @@ function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId }:
       disposed = true;
     };
   }, [projectId, path, open, checkout, resultSessionId, resultRunId]);
-  return (
-    <div className="web-workspace">
-      {preview && <PreviewVideoExport key={preview.url} url={preview.url} />}
-      {preview?.historicalEntry && <small>正在预览这次对话保存的网页。项目里的同名文件已更新。</small>}
-      {!checkout && preview && !preview.historicalEntry && <GameAssetSlotsPanel
+  const slots = !checkout && preview && !preview.historicalEntry && <GameAssetSlotsPanel
+        compact={!!links}
         projectId={projectId}
         sourceSha256={preview?.sourceSha256}
         onChanged={(asset) => open(projectId, {
           entry: path, sessionId: checkout,
           expectedAsset: local.runtime.previewReplacement ? asset : undefined,
         })}
-      />}
-      {preview ? (
+      />;
+  return (
+    <div className={links ? 'web-workspace embedded-web' : 'web-workspace'}>
+      {preview && !links && <PreviewVideoExport key={preview.url} url={preview.url} />}
+      {preview?.historicalEntry && <small>正在预览这次对话保存的网页。项目里的同名文件已更新。</small>}
+      {!links && slots}
+      {preview && links ? (
+        <BrowserPage key={preview.url} entry={path} url={preview.url} active={active}
+          onBrowse={(link,external)=>links.browse(link,external,path,resultSessionId?resultRunId:null)}
+          onClose={()=>links.close(path)}>
+          {slots}
+          <PreviewVideoExport url={preview.url} compact />
+        </BrowserPage>
+      ) : preview ? (
         <iframe
           title={path}
           src={preview.url}
@@ -396,7 +408,7 @@ export function ArtifactViewer({
     };
   }, [projectId, path, html, nativeMarkdown, sessionId]);
   if (state.markdown !== undefined) return <MarkdownPreview text={state.markdown} />;
-  if (html) return <WebPreview key={projectId + path} projectId={projectId} path={path} checkout={checkout}
+  if (html) return <WebPreview active={active} key={projectId + path} projectId={projectId} path={path} checkout={checkout}
     resultSessionId={!checkout && resultRunId !== null ? sessionId : undefined}
     resultRunId={!checkout && sessionId ? resultRunId ?? undefined : undefined} />;
   if (state.error)

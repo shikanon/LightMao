@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
 import { hasDesktopActions, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   GitBranch,
@@ -44,6 +44,7 @@ import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/art
 import { liveRunResults } from '../../../../packages/shared/run-results';
 import { ResultProse, reviewIncomplete, copyResults } from './RunResults';
 import type {
+  GamePreview,
   Run,
   RunEvent,
   Session,
@@ -64,7 +65,9 @@ import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversatio
 import { linkedProjectFile } from './project-preview-paths';
 import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
-import { MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
+import { BrowserChoice, BrowserPage, BrowserLinks, useBrowserTabs, useBrowserChoice, type PageLink } from './BrowserPanel';
+import { deliveredPage, projectPreviewRequest, webTarget } from './browser-routing';
+import { closeArtifact, MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
 import { useDesktopComposer } from './useDesktopComposer';
 import { useConversationViewport } from './useConversationViewport';
 import { ConversationAttachments, ComposerShortcutHint } from './ConversationAttachments';
@@ -189,6 +192,20 @@ const readSavedPreviewWidth = () => {
     return undefined;
   }
 };
+// A stable component identity keeps the link mounted between pointer-down
+// and click when the composer loses focus or a run refreshes the workbench.
+const ProjectLinkContext = createContext<{
+  root: string;
+  open: (path: string) => void;
+} | null>(null);
+function MessageLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const project = useContext(ProjectLinkContext);
+  const path = href && project && linkedProjectFile(href, project.root);
+  return path
+    ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => project.open(path)}>{children}</button>
+    : <a href={href}>{children}</a>;
+}
+
 export function Workbench({
   openPreviews,
   onPreviewChange,
@@ -294,7 +311,9 @@ export function Workbench({
   const showingCanvasFile = tab === 'preview' && isCanvasDocument(artifactTabs.value.active);
   const showingCanvas = tab === 'canvas' || showingCanvasFile;
   const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
-  const canvasExpanded = startOpen ? expandedStart : showingCanvas && preview && expandedCanvas === canvasViewKey;
+  const embedded = !!window.lightmaoDesktop?.browserPanel;
+  const choice = useBrowserChoice(w.cloud.user.id, s?.messages ?? []);
+  const [expandedWeb, expandWeb] = useState('');
   const updateCanvas = useCallback(
     (update: (board: CanvasState) => CanvasState) =>
       artifactTabs.update((value) => ({ ...value, canvas: update(value.canvas) })),
@@ -303,6 +322,7 @@ export function Workbench({
   const setPreview = useCallback(
     (open: boolean, change?: (previous: ArtifactTabState) => ArtifactTabState) => {
       setStartKey('');
+      if (!open) expandWeb('');
       if (narrow) setOverlaySession(open ? artifactTabs.key : '');
       else if (openPreviews) onPreviewChange(artifactTabs.key, open);
       if (change || (!narrow && !openPreviews))
@@ -313,14 +333,27 @@ export function Workbench({
     },
     [artifactTabs.key, artifactTabs.update, narrow, openPreviews, onPreviewChange],
   );
+  const unavailable =
+    project?.status === 'archived' ||
+    project?.access === 'revoked' ||
+    !!s?.archivedAt ||
+    !!w.sessionError;
+  const pages = useBrowserTabs(artifactTabs.key, embedded && !unavailable && !!s, () => setPreview(true),
+    () => { if (!artifactTabs.value.tabs.length) setPreview(false); });
+  const webPage = !!pages.selected || (tab === 'preview' && isWebDocument(artifactTabs.value.active));
+  const webVisible = embedded && !startOpen && webPage && preview;
+  const webExpanded = webVisible && expandedWeb === artifactTabs.key;
+  const canvasExpanded = startOpen ? expandedStart : webVisible ? webExpanded :
+    showingCanvas && preview && expandedCanvas === canvasViewKey;
   const togglePreview = useCallback(() => {
     setPreview(!preview);
-    if (compact && !preview) {
+    if (compact && !preview && !webPage) {
       setExpandedStart(false);
       setStartKey(artifactTabs.key);
     }
-  }, [compact, preview, setPreview, artifactTabs.key]);
+  }, [compact, preview, webPage, setPreview, artifactTabs.key]);
   const setTab = (value: WorkspaceSection) => {
+    pages.select('');
     setStartKey('');
     artifactTabs.update((previous) => ({ ...previous, section: value }));
   };
@@ -328,11 +361,6 @@ export function Workbench({
     window.addEventListener('lightmao:toggle-preview', togglePreview);
     return () => window.removeEventListener('lightmao:toggle-preview', togglePreview);
   }, [togglePreview]);
-  const unavailable =
-    project?.status === 'archived' ||
-    project?.access === 'revoked' ||
-    !!s?.archivedAt ||
-    !!w.sessionError;
   const visual = useVisualReviews(runEvents, unavailable);
   const decision = pendingDecision(runEvents,s?.activeRunId);
   const [fork, setFork] = useState<{ messageId?: string }>(),
@@ -776,8 +804,31 @@ export function Workbench({
       setBusy(false);
     }
   };
-  const openFile = (name: string, refresh = false, resultRunId?: string | null) => {
+  const external = async (url: string) => {
+    if (!window.lightmaoDesktop?.openWebUrl) throw Error('无法打开系统浏览器');
+    await window.lightmaoDesktop.openWebUrl(url);
+  };
+  const openUrl = (value: string, forceExternal = false) => {
+    const url = webTarget(value);
+    if (!url) return w.notify('网址无效或包含登录凭据。');
+    if (forceExternal || choice.mode === 'system') void w.perform(() => external(url));
+    else pages.openUrl(url);
+  };
+  const openFile = (name: string, refresh = false, resultRunId?: string | null,
+    intent: 'click' | 'delivery' | 'external' = 'click', suffix = '') => {
     if (!project || unavailable) return;
+    if (embedded && isWebDocument(name) && s) {
+      if (intent === 'external' || (intent === 'click' && choice.mode === 'system')) {
+        void w.perform(async () => {
+          const current = await post<GamePreview>(`/local/projects/${project.id}/preview`,
+            { ...projectPreviewRequest(name, s.id, !!s.worktree, resultRunId), browser: 'external' });
+          await external(current.url + suffix);
+        });
+        return;
+      }
+      const live = pages.tabs.find(t => t.target?.entry === name && (!resultRunId || t.target.run === resultRunId));
+      if (live) return pages.select(live.token);
+    }
     if (artifactTabs.restoring) {
       w.notify('正在恢复这个会话的工作区，请稍后打开文件。');
       return;
@@ -789,10 +840,20 @@ export function Workbench({
       w.notify('最多同时打开8个产物，请先关闭一个标签。');
       return;
     }
+    pages.select('');
     setPreview(true, (previous) => ({
       ...openArtifact(previous, name, refresh, isWebDocument(name) ? resultRunId : undefined),
       section: 'preview',
     }));
+  };
+  const browse = (link: PageLink, outside: boolean, entry?: string, runId?: string | null) => {
+    if (link.address) return openUrl(link.address, outside);
+    if (!entry || !project) return;
+    const raw = link.local ?? entry.split('/').map(encodeURIComponent).join('/');
+    const path = linkedProjectFile(raw.split(/[?#]/)[0], project.root);
+    if (!path || !isWebDocument(path)) return w.notify('只能打开当前项目中的 HTML 页面。');
+    const suffix = raw.slice(raw.split(/[?#]/)[0].length);
+    openFile(path, false, path === entry ? runId : null, outside ? 'external' : 'click', suffix);
   };
   const openInCanvas = (media: CanvasInput | CanvasInput[] | undefined, previewOnly = false) => {
     if (!media || unavailable || !project) return;
@@ -806,6 +867,7 @@ export function Workbench({
       w.notify(`画布最多可放 ${MAX_CANVAS_ITEMS} 个素材。`);
       if (previewOnly) return;
     }
+    pages.select('');
     setPreview(true, (previous) => {
       const canvas = addCanvasItems(previous.canvas, items, items.length === 1);
       return {
@@ -822,6 +884,7 @@ export function Workbench({
       w.notify('最多同时打开8个产物，请先关闭一个标签。');
       return;
     }
+    pages.select('');
     setPreview(true, (previous) => ({ ...openMediaArtifact(previous, media), section: 'preview' }));
   };
   const referenceCanvasItems = async (items: CanvasItem[], signal: AbortSignal) => {
@@ -854,6 +917,23 @@ export function Workbench({
     (w.catFood?.checkedFor !== quotaRun || w.catFood.remaining === 0);
   const lastReply = lastMessage?.role === 'assistant' ? lastMessage : undefined;
   const lastActivity = lastReply?.runId ? activities[lastReply.runId] : undefined;
+  // Baseline the latest turn when entering a session. Delayed activity fetches,
+  // history hydration and subsequent rerenders must not reopen a dismissed page.
+  const delivered = useRef<{ scope: string; run?: string } | null>(null);
+  useEffect(() => {
+    if (!s || !embedded) return;
+    const run = lastReply?.runId;
+    if (delivered.current?.scope !== artifactTabs.key) {
+      delivered.current = { scope: artifactTabs.key, run: s.activeRunId ? undefined : run };
+      return;
+    }
+    if (s.activeRunId || !run || delivered.current.run === run || unavailable ||
+        !lastActivity || lastActivity.status === 'running' || artifactTabs.restoring) return;
+    delivered.current.run = run;
+    const path = deliveredPage(lastActivity);
+    if (path && !pages.tabs.some(t => t.target?.run === run && t.target.entry === path))
+      openFile(path, true, run, 'delivery');
+  });
   const notice = s && !s.activeRunId && !quotaRun && !(s.status === 'failed' && lastActivity?.results)
     ? runNotice(s.status, lastReply?.text ?? '') : undefined;
   const previewResult = (runId?: string) => project && !unavailable
@@ -906,6 +986,15 @@ export function Workbench({
   ) : null;
   return (
     <div
+      ref={workbenchRef}
+      onClickCapture={event => {
+        if (!embedded || !(event.target instanceof Element)) return;
+        const href = event.target.closest('a[href]')?.getAttribute('href');
+        if (href && /^https?:\/\//i.test(href)) {
+          event.preventDefault();
+          openUrl(href);
+        }
+      }}
       className={`workbench ${preview ? 'with-preview' : ''}${canvasExpanded ? ' canvas-expanded' : ''}`}
       data-skin-view={s.messages.length > 0 || s.activeRunId ? 'conversation' : 'welcome'}
       {...input.dropProps}
@@ -974,6 +1063,7 @@ export function Workbench({
             })()}
           </div>
           <div>
+            {embedded && <BrowserChoice {...choice} />}
             {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
@@ -1168,7 +1258,13 @@ export function Workbench({
                           onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results!.issues.length
                             ? () => showTrace(m.runId!) : undefined} />
                       )}
-                      {!reviewOnly(m) && <Markdown isInlineFile={project && !unavailable
+                      {!reviewOnly(m) && <ProjectLinkContext.Provider value={project && !unavailable ? {
+                        root: project.root,
+                        open: path => openFile(path, false,
+                          m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
+                            ? m.runId : undefined),
+                      } : null}>
+                      <Markdown isInlineFile={project && !unavailable
                         ? (value) => !!linkedProjectFile(value, project.root)
                         : undefined}
                       urlTransform={(target, key) =>
@@ -1180,16 +1276,8 @@ export function Workbench({
                           const media = src && project && !unavailable && linkedProjectMedia(src, project.root);
                           return media ? null : <img src={src} alt={alt ?? ''} />;
                         },
-                        a: ({ href, children }) => {
-                          const path = href && project && !unavailable && linkedProjectFile(href, project.root);
-                          // A follow-up may mention a previous result without writing it again.
-                          const resultRunId = m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
-                            ? m.runId : undefined;
-                          return path
-                            ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => openFile(path, false, resultRunId)}>{children}</button>
-                            : <a href={href}>{children}</a>;
-                        },
-                      }}>{answerText(m)}</Markdown>}
+                        a: MessageLink,
+                      }}>{answerText(m)}</Markdown></ProjectLinkContext.Provider>}
                       {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
@@ -1516,7 +1604,26 @@ export function Workbench({
           )}
         </div>
       </section>
-      <aside className={`preview-panel${startOpen ? ' start-panel' : showingCanvas ? ' canvas-panel' : ''}${!startOpen && artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
+      {webVisible && !narrow && !webExpanded && <div className="browser-divider"
+        role="separator" aria-label="调整网页宽度" aria-orientation="vertical" tabIndex={0}
+        onDoubleClick={() => { setPreviewWidth(undefined); try {localStorage.removeItem(PREVIEW_WIDTH_KEY)} catch {} }}
+        onPointerDown={event => {event.currentTarget.setPointerCapture(event.pointerId); setResizing(true)}}
+        onLostPointerCapture={() => {setResizing(false); if (previewWidth) try {localStorage.setItem(PREVIEW_WIDTH_KEY, String(previewWidth))} catch {}}}
+        onPointerMove={event => {
+          const rect = workbenchRef.current?.getBoundingClientRect();
+          if (rect && resizing) setPreviewWidth(Math.max(340, Math.min(920, rect.width - 388, Math.round(rect.right - event.clientX))));
+        }}
+        onKeyDown={event => {
+          if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+          const width = event.currentTarget.nextElementSibling?.clientWidth ?? 540;
+          setPreviewWidth(Math.max(340, Math.min(920, width + (event.key === 'ArrowLeft' ? 24 : -24))));
+        }} />}
+      <BrowserLinks.Provider value={embedded ? {browse, close: path => {
+        artifactTabs.update(value => closeArtifact(value,path));
+        if (artifactTabs.value.tabs.length === 1 && !pages.tabs.length) setPreview(false);
+      }} : null}>
+      <aside style={webVisible && !webExpanded && !narrow && previewWidth ? {width: previewWidth} : undefined}
+       className={`preview-panel${webVisible ? ' browser-panel' : ''}${startOpen ? ' start-panel' : showingCanvas ? ' canvas-panel' : ''}${!startOpen && artifactTabs.value.tabs.length ? ' media-workspace-panel' : ''}`} hidden={!preview}>
         {startOpen ? (
           <>
             <header className="preview-tabs workspace-start-header">
@@ -1540,18 +1647,25 @@ export function Workbench({
               files={browsingFiles ? files : []}
               sections={groups.flatMap((group) => group.items)}
               select={setTab}
+              openUrl={embedded ? openUrl : undefined}
+              systemBrowser={choice.mode === 'system'}
               openFile={(path) => openFile(path, false, null)}
               openFolder={(path) => {
                 if (project) setLocation({ fileScope, path });
                 setTab('files');
               }}
-              openTab={(path) => setPreview(true, (previous) => ({ ...previous, active: path, section: 'preview' }))}
+              openTab={(path) => {
+                if (isWebDocument(path)) return openFile(path, false, artifactTabs.value.tabs.find(t => t.path === path)?.resultRunId);
+                pages.select('');
+                setPreview(true, (previous) => ({ ...previous, active: path, section: 'preview' }));
+              }}
             />
           </>
         ) : (
         <header className="preview-tabs">
-          <ArtifactTabStrip state={artifactTabs.value} update={artifactTabs.update} visible={preview} />
-          {!artifactTabs.value.tabs.length && (
+          <ArtifactTabStrip pages={pages} onSelect={() => pages.select('')}
+            onLastClose={() => setPreview(false)} state={artifactTabs.value} update={artifactTabs.update} visible={preview} />
+          {!artifactTabs.value.tabs.length && !pages.tabs.length && (
             <button className={tab === 'preview' ? 'active' : ''} aria-pressed={tab === 'preview'}
               onClick={() => setTab('preview')}>预览</button>
           )}
@@ -1576,7 +1690,12 @@ export function Workbench({
               <Plus size={16} />
             </button>
           )}
-          {showingCanvas && (
+          {webVisible && !narrow && <button className="icon-button canvas-panel-expand"
+            aria-label={webExpanded ? '恢复分栏' : '展开网页'} title={webExpanded ? '恢复分栏' : '展开网页'}
+            onClick={() => expandWeb(webExpanded ? '' : artifactTabs.key)}>
+            {webExpanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
+          </button>}
+          {showingCanvas && !webVisible && (
             <button className="icon-button canvas-panel-expand"
               aria-label={canvasExpanded ? '恢复分栏' : '展开画布'}
               title={canvasExpanded ? '恢复分栏' : '展开画布'}
@@ -1594,7 +1713,7 @@ export function Workbench({
           </button>
         </header>
         )}
-        {!startOpen && activeGroup && activeGroup.items.length > 1 && (
+        {!pages.selected && !startOpen && activeGroup && activeGroup.items.length > 1 && (
           <div className="workspace-sections" role="group" aria-label={activeGroup.label}>
             {activeGroup.items.map((item) => (
               <button key={item.id} aria-pressed={item.id === tab} onClick={() => setTab(item.id)}>
@@ -1611,8 +1730,13 @@ export function Workbench({
             </button>
           </div>
         )}
+        {pages.tabs.map(page => <BrowserPage key={page.token}
+          url={page.url} entry={page.target?.entry} agent={page.target ? page.token : undefined}
+          active={preview && !startOpen && pages.selected === page.token}
+          onClose={() => pages.close(page.token)}
+          onBrowse={(link, outside) => browse(link, outside, page.target?.entry, page.target?.entry ? null : undefined)} />)}
         <div
-          hidden={startOpen}
+          hidden={startOpen || !!pages.selected}
           className={`preview-scroll ${tab === 'preview' && artifactTabs.value.tabs.length ? 'artifact-host' : ''}${tab === 'canvas' ? ' canvas-host' : ''}`}
         >
           {!unavailable && project && ((preview && tab === 'canvas') || visitedCanvas === artifactTabs.key) && (
@@ -1621,7 +1745,7 @@ export function Workbench({
                 state={artifactTabs.value.canvas}
                 projectId={project.id}
                 sessionId={s.id}
-                active={!startOpen && preview && tab === 'canvas'}
+                active={!pages.selected && !startOpen && preview && tab === 'canvas'}
                 disabled={artifactTabs.restoring}
                 change={updateCanvas}
                 openOriginal={openMediaPreview}
@@ -1638,7 +1762,7 @@ export function Workbench({
                 state={artifactTabs.value}
                 update={artifactTabs.update}
                 perform={w.perform}
-                visible={!startOpen && preview && tab === 'preview'}
+                visible={!pages.selected && !startOpen && preview && tab === 'preview'}
                 openCanvas={(path) => openInCanvas(projectMedia(path))}
                 openMediaCanvas={openInCanvas}
                 cover={conceptImage ? { path: '关卡设计.md', content: conceptImage } : undefined}
@@ -1785,6 +1909,7 @@ export function Workbench({
           )}
         </div>
       </aside>
+      </BrowserLinks.Provider>
       {visual.dialog}
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}

@@ -71,6 +71,7 @@ const tools = {
 } as const;
 type Name = keyof typeof tools;
 type Options = {
+  panel?: (entry?: string) => import('./panel-browser.ts').BrowserSurface;
   key: string;
   run: string;
   root: string;
@@ -87,7 +88,7 @@ type Options = {
 };
 type Local = { entry: string; digest: string };
 type WindowState = {
-  driver: BrowserDriver;
+  driver: import('./panel-browser.ts').BrowserSurface;
   local?: Local;
   origin?: string;
   closed: boolean;
@@ -109,6 +110,7 @@ export class BrowserWindows {
   async keep(key: string, win: WindowState) {
     await this.take(key)?.close();
     if (!win.local || win.closed) return win.close();
+    win.driver.idle?.();
     if (this.idle.size >= 4) await this.take(this.idle.keys().next().value!)?.close();
     const timer = setTimeout(() => void this.take(key)?.close(), 10 * 60_000);
     timer.unref();
@@ -125,7 +127,7 @@ export class BrowserWindows {
 async function launch(o: Options, entry: string, remote: URL | undefined, signal: AbortSignal) {
   const folder = await mkdtemp(join(await realpath(o.dataDir), 'builtin-browser-'));
   let surface: Awaited<ReturnType<typeof listenVisualSurface>> | undefined;
-  let driver: BrowserDriver | undefined;
+  let driver: WindowState['driver'] | undefined;
   let win: WindowState | undefined;
   let disposing: Promise<void> | undefined;
   const close = () =>
@@ -163,7 +165,7 @@ async function launch(o: Options, entry: string, remote: URL | undefined, signal
       }, entry);
     }
     signal.throwIfAborted();
-    driver = BrowserDriver.builtIn(join(folder, 'profile'), o.electronPath);
+    driver = o.panel?.(local?.entry) ?? BrowserDriver.builtIn(join(folder, 'profile'), o.electronPath);
     win = { driver, local, origin: remote?.origin, closed: false, close };
     void driver.done.then(close);
     const cancel = () => void close();
@@ -261,9 +263,11 @@ export class BuiltinBrowser {
     const win = this.win;
     this.win = undefined;
     if (win) {
-      if (keep && !this.o.signal.aborted && win.local && !this.denied)
-        await this.windows.keep(this.o.key, win);
-      else await win.close();
+      if (keep && !this.o.signal.aborted && !this.denied) {
+        if (win.local) await this.windows.keep(this.o.key, win);
+        else if (win.driver.detach) win.driver.detach();
+        else await win.close();
+      } else await win.close();
     }
     this.o.host?.end(this.o.run);
   }
@@ -430,6 +434,7 @@ export class BuiltinBrowser {
             remote ||
             this.win.local?.entry !== path ||
             !this.connected ||
+            (o.panel && !(await this.win.driver.browserVisible().catch(() => false))) ||
             !(await this.current(this.win, signal)))
         ) {
           await this.win.close();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Aperture, FileText, Files, Film, Folder, Globe, Image, RefreshCw, SquarePen, X } from 'lucide-react';
+import { Aperture, Bot, FileText, Files, Film, Folder, Globe, Image, RefreshCw, SquarePen, X } from 'lucide-react';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { ArtifactViewer } from './ArtifactViewer';
 import { api, currentAuthUser } from '../api';
@@ -218,23 +218,35 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
   };
 }
 
-export function ArtifactTabStrip({ state, update, visible }: {
+export function ArtifactTabStrip({ state, update, visible, pages, onSelect, onLastClose }: {
+  pages?: ReturnType<typeof import('./BrowserPanel').useBrowserTabs>;
+  onSelect?: () => void;
+  onLastClose?: () => void;
   state: ArtifactTabState;
   update: (change: (state: ArtifactTabState) => ArtifactTabState) => void;
   visible: boolean;
 }) {
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const canvas = '/canvas';
-  const selected = state.section === 'canvas' ? canvas : state.section === 'preview' ? state.active : '';
-  const keys = [canvas, ...state.tabs.map((tab) => tab.path)];
+  const selected = pages?.selected || (state.section === 'canvas' ? canvas : state.section === 'preview' ? state.active : '');
+  const keys = [canvas, ...state.tabs.map((tab) => tab.path), ...(pages?.tabs.map(t=>t.token)??[])];
   useEffect(() => {
     if (visible) buttons.current.get(selected)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [selected, visible]);
-  const select = (key: string) => update((value) => key === canvas
+  const select = (key: string) => {
+    if(pages?.tabs.some(t=>t.token===key))return pages.select(key);
+    onSelect?.();
+    update((value) => key === canvas
     ? { ...value, section: 'canvas' }
     : { ...value, active: key, section: 'preview' });
+  };
   const close = (path: string) => {
+    if(pages?.tabs.some(t=>t.token===path))return pages.close(path);
     const next = closeArtifact(state, path);
+    if(path===selected && !next.active && isWebDocument(path)){
+      if(pages?.tabs.length) pages.select(pages.tabs.at(-1)!.token);
+      else onLastClose?.();
+    }
     update((value) => {
       const revised = closeArtifact(value, path);
       return revised.section === 'preview' && !revised.active
@@ -244,19 +256,20 @@ export function ArtifactTabStrip({ state, update, visible }: {
   };
   return <div className="artifact-tab-strip" role="tablist" aria-label="画布与产物">
     {keys.map((key, index) => {
-      const tab = state.tabs[index - 1], name = tab?.media?.name ?? tab?.path ?? '画布';
+      const page=pages?.tabs[index-state.tabs.length-1];
+      const tab = state.tabs[index - 1], name = page?.name ?? tab?.media?.name ?? tab?.path ?? '画布';
       const media = tab?.media?.kind ?? (tab && projectMediaKind(tab.path));
-      const Icon = isCanvasDocument(key) ? Aperture : media === 'video' ? Film : media === 'image'
+      const Icon = page?.target ? Bot : page ? Globe : isCanvasDocument(key) ? Aperture : media === 'video' ? Film : media === 'image'
         ? Image : isWebDocument(key) ? Globe : /\.(pdf|docx)$/i.test(key) ? Files : FileText;
       return <div key={index ? `file:${key}` : 'canvas'}
-        className={`artifact-tab${key === selected ? ' active' : ''}${tab ? '' : ' pinned-canvas-tab'}`}>
+        className={`artifact-tab${key === selected ? ' active' : ''}${tab||page ? '' : ' pinned-canvas-tab'}`}>
         <button
           ref={(element) => {
             if (element) buttons.current.set(key, element);
             else buttons.current.delete(key);
           }}
           role="tab" aria-selected={key === selected} aria-label={name}
-          tabIndex={(selected || canvas) === key ? 0 : -1} title={name}
+          tabIndex={(selected || canvas) === key ? 0 : -1} title={page?.target ? 'Agent 演示 · ' + name : name}
           onClick={() => select(key)}
           onKeyDown={(event) => {
             let next: number | undefined;
@@ -268,13 +281,13 @@ export function ArtifactTabStrip({ state, update, visible }: {
               event.preventDefault();
               select(keys[next]);
               buttons.current.get(keys[next])?.focus();
-            } else if (event.key === 'Delete' && tab) {
+            } else if (event.key === 'Delete' && (tab||page)) {
               event.preventDefault();
               close(key);
             }
           }}
-        >{tab && <Icon size={14} />}<span>{tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
-        {tab && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} title="关闭产物标签"
+        >{(tab||page) && <Icon size={14} />}<span>{page ? name : tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
+        {(tab||page) && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} title={page || isWebDocument(key) ? '关闭网页标签' : '关闭产物标签'}
           onClick={() => close(key)}><X size={12} /></button>}
       </div>;
     })}
@@ -315,7 +328,7 @@ export function ArtifactTabs({
             (path) => path !== state.active && state.tabs.some((tab) => tab.path === path),
           ),
           state.active,
-        ].slice(-3),
+        ],
       );
   }, [state.active, state.tabs.length]);
   // New tabs mount immediately; inactive heavy viewers are not preloaded.
@@ -325,6 +338,9 @@ export function ArtifactTabs({
       ...(state.active ? [state.active] : []),
     ].slice(-3),
   );
+  // Keep browser navigation and form state when switching past the media cache limit.
+  if (window.lightmaoDesktop?.browserPanel)
+    for (const tab of state.tabs) if (isWebDocument(tab.path) && visited.includes(tab.path)) mounted.add(tab.path);
   const changeView = useCallback(
     (path: string, view: ArtifactViewState) =>
       update((value) => updateArtifactView(value, path, view)),
@@ -425,7 +441,7 @@ function ArtifactPane({
       }}
     >
       <article className="artifact-document">
-        <div className="preview-file-name">
+        <div className="preview-file-name" hidden={!!window.lightmaoDesktop?.browserPanel && isWebDocument(tab.path)}>
           <span className="artifact-path" title={tab.path}>
             {tab.path}
           </span>

@@ -45,9 +45,9 @@ async function boundedBytes(stream, limit) {
 
 // Chromium's resolver is disabled. This handler rechecks even redirected
 // requests, pins a single public IP and keeps the original TLS name and Host.
-async function fetchPinned(source, origin, address) {
+async function fetchPinned(source, origin, address, manual = false) {
   const url = new URL(source.url);
-  if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password ||
+  if ((url.protocol !== 'https:' && !(manual && url.protocol === 'http:')) || url.origin !== origin || url.username || url.password ||
       !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(source.method))
     return Response.error();
   const headers = Object.fromEntries(source.headers);
@@ -56,7 +56,8 @@ async function fetchPinned(source, origin, address) {
   headers['accept-encoding'] = 'identity';
   const body = await boundedBytes(source.body, 4 * 1024 * 1024);
   const response = await new Promise((resolve, reject) => {
-    const req = request(url, {
+    const send = url.protocol === 'https:' ? request : require('node:http').request;
+    const req = send(url, {
       method: source.method, headers, agent: false, family: 4,
       lookup: (_host, _options, callback) => callback(null, address, 4),
       signal: AbortSignal.any([source.signal, AbortSignal.timeout(14000)]),
@@ -66,7 +67,7 @@ async function fetchPinned(source, origin, address) {
   });
   const bytes = await boundedBytes(response, 12 * 1024 * 1024);
   const target = response.headers.location && new URL(response.headers.location, url);
-  if (target && (target.origin !== origin || target.protocol !== 'https:' ||
+  if (target && (target.origin !== origin || target.protocol !== url.protocol ||
       target.username || target.password)) return Response.error();
   const result = new Headers();
   for (const [key, value] of Object.entries(response.headers)) {
@@ -80,13 +81,32 @@ async function fetchPinned(source, origin, address) {
     { status, headers: result });
 }
 
-async function secureBrowser(partition, url, resourceScope) {
+async function secureBrowser(partition, url, resourceScope, manual = false) {
   partition.setDevicePermissionHandler(() => false);
   partition.setDisplayMediaRequestHandler((_request, callback) => callback(null));
   if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port &&
       !url.username && !url.password && /^\/[a-f0-9]{48}\//.test(url.pathname) &&
-      typeof resourceScope === 'string' && /^[a-f0-9]{48}$/.test(resourceScope)) return;
-  if (resourceScope !== undefined || url.protocol !== 'https:' || url.port ||
+      (manual || (typeof resourceScope === 'string' && /^[a-f0-9]{48}$/.test(resourceScope)))) return;
+  if (resourceScope !== undefined || (url.protocol !== 'https:' && !(manual && url.protocol === 'http:')))
+    throw new BrowserError('内置浏览器仅允许项目预览或公开网址。');
+  const address = await publicHost(url);
+  // Manual pages can load HTTPS assets from CDNs. Every new origin must
+  // independently pass the same public-address check as the main document.
+  partition.protocol.handle('https', async (source) => {
+    try {
+      const target = new URL(source.url);
+      if (manual && target.origin !== url.origin)
+        return await fetchPinned(source, target.origin, await publicHost(target), true);
+      return await fetchPinned(source, url.origin, address);
+    } catch { return Response.error(); }
+  });
+  if (manual && url.protocol === 'http:')
+    partition.protocol.handle('http', source =>
+      fetchPinned(source, url.origin, address, true).catch(() => Response.error()));
+}
+
+async function publicHost(url) {
+  if (url.port ||
       url.username || url.password || isIP(url.hostname) ||
       !/^[a-z0-9.-]+\.[a-z]{2,63}$/.test(url.hostname) ||
       /\.(?:internal|localhost|local)$/.test(url.hostname))
@@ -94,8 +114,7 @@ async function secureBrowser(partition, url, resourceScope) {
   const addresses = await lookup(url.hostname, { family: 4, all: true }).catch(() => []);
   if (!addresses.length || !addresses.every(({ address }) => publicAddress(address)))
     throw new BrowserError('站点无法解析为公开地址，不能访问本机或专用网络。');
-  partition.protocol.handle('https', (source) =>
-    fetchPinned(source, url.origin, addresses[0].address).catch(() => Response.error()));
+  return addresses[0].address;
 }
 
 async function configureWindow(win, url) {
@@ -117,8 +136,10 @@ async function configureWindow(win, url) {
   });
   // Keep the site identity in trusted native chrome, not in the page's title.
   const title = 'LightMao · 内置浏览器 · ' + (url.protocol === 'https:' ? url.hostname : '项目预览');
-  win.setTitle(title);
-  win.on('page-title-updated', (event) => event.preventDefault());
+  if (win.setTitle) {
+    win.setTitle(title);
+    win.on('page-title-updated', (event) => event.preventDefault());
+  }
   let rejected = 0;
   contents.setWindowOpenHandler(() => {
     rejected++;

@@ -23,6 +23,7 @@ const unitTests = new Set([
   'tests/working-memory-web.test.ts',
   'tests/capability-loader.test.ts',
   'tests/builtin-browser.test.ts',
+  'tests/browser-routing.test.ts',
   'tests/private-tool-archive.test.ts',
   'tests/tool-receipt-recovery.test.ts',
   'tests/page-guidance.test.ts',

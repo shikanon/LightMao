@@ -17,7 +17,8 @@ function encoder() {
 }
 
 function previewFrame(win, url) {
-  const frame = win.webContents.mainFrame.frames.find(f => f.url === url);
+  const frame = win.webContents.mainFrame.frames.find(f => f.url === url) ??
+    require('./browser-panel.cjs').frameForPreview(win, url);
   if (!frame || !/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}\/[^?#]+\.html$/i.test(url))
     throw Error('请刷新网页预览后再试');
   return frame;
