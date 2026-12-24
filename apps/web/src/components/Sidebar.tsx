@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Archive,
   Kanban,
+  LoaderCircle,
   Wrench,
   Clock3,
   Plus,
@@ -29,6 +30,7 @@ import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
 import { switchDesktopProfile } from '../desktop';
 import { DesktopUpdate } from './DesktopUpdate';
+import { sessionRunning } from '../features/session-notifications';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: LucideIcon }[] = [
@@ -77,7 +79,8 @@ function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () 
   );
 }
 
-export function Sidebar({ close, controls, settings }: {
+export function Sidebar({ close, controls, settings, completedSessions }: {
+  completedSessions: ReadonlySet<string>;
   close: () => void;
   controls?: ReactElement;
   settings?: ReactElement;
@@ -353,9 +356,12 @@ export function Sidebar({ close, controls, settings }: {
                           {s.pinned && (
                             <Pin className="session-pin" size={12} aria-label="已置顶" role="img" />
                           )}
-                          {s.status === 'running' && (
-                            <span className="session-running" aria-label="正在执行" role="img" />
-                          )}
+                          {sessionRunning(s) ? (
+                            <LoaderCircle className="session-running spin" size={13} strokeWidth={2.5}
+                              aria-label="正在执行" role="img" />
+                          ) : completedSessions.has(s.id) ? (
+                            <span className="session-complete" aria-label="任务已完成" role="img" title="任务已完成" />
+                          ) : null}
                         </button>
                         <button
                           type="button"

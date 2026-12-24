@@ -25,6 +25,28 @@ test('assistant inline file references become project links only outside links a
   assert.equal(renderToStaticMarkup(createElement(Markdown, { children })).match(/<a /g)?.length, 2);
 });
 
+test('project paths resolve consistently for Windows file URLs, absolute references and relative links', () => {
+  const root = 'D:\\轻喵\\项目';
+  for (const value of [
+    '预览 文件/breakout.html', './预览%20文件/breakout.html#L10',
+    'D:\\轻喵\\项目\\预览 文件\\breakout.html', 'file:///d:/轻喵/项目/预览%20文件/breakout.html',
+  ]) assert.equal(linkedProjectFile(value, root), '预览 文件/breakout.html');
+  for (const value of [
+    'file:///D:/轻喵/项目二/breakout.html', '..\\outside.html', 'https://example.org/breakout.html',
+    'C:\\other\\breakout.html', 'D:/轻喵/项目/%2e%2e/file.html', 'file:///etc/file.html',
+  ]) assert.equal(linkedProjectFile(value, root), undefined);
+});
+
+test('Finder file URLs keep the relative filename across Unicode forms and reject outside roots', () => {
+  const root = '/Users/alice/Café 项目'.normalize('NFD');
+  assert.equal(linkedProjectFile('file:///Users/alice/Caf%C3%A9%20项目/图%20片.png', root), '图 片.png');
+  assert.equal(linkedProjectFile('/Users/alice/Café 项目/页面.html#L24', root), '页面.html');
+  assert.equal(linkedProjectFile('file:///Users/alice/Café 项目备份/图.png', root), undefined);
+  assert.equal(linkedProjectFile('file:///Users/alice/Café 项目/../图.png', root), undefined);
+  assert.equal(linkedProjectFile('file:///Users/Alice/Café 项目/图.png', root), undefined);
+  assert.equal(linkedProjectFile('\\\\host\\share\\目录\\示例.pdf', '\\\\host\\share\\目录'), '示例.pdf');
+});
+
 const table = [
   '| 任务 | 数量 | 说明 |',
   '| :--- | ---: | :---: |',

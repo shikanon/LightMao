@@ -11288,6 +11288,17 @@ export async function createLocalAgent(options: AgentOptions) {
         const selected = sessions.findRuntime(selectedId, user.id);
         if (selected) recent.push(sessions.summary(selected));
       }
+      // Between rounds a run can be complete while the goal or queue is still working.
+      const goals = new Map(recent.some(s => s.workMode === 'goal')
+        ? store.list<AgentGoal>('agent-goal', user.id).map(g => [g.sessionId, g] as const) : []);
+      for (const summary of recent) {
+        if (board.pending(user.id, summary.id)) summary.boardPending = true;
+        const goal = summary.workMode === 'goal' && goals.get(summary.id);
+        if (goal) {
+          summary.goalPending = goal.status === 'active' || goal.status === 'reviewing';
+          summary.completionId = goal.status === 'completed' ? goal.id : undefined;
+        }
+      }
       return {
         projects: projects.list(user.id).map((project) => ({
           ...project, capabilityPauses: projects.capabilityPauses(user.id, project.id),

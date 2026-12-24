@@ -223,6 +223,7 @@ export class SessionService {
       : 0;
     return {
       ...base,
+      completionId: session.status === 'completed' ? messages.at(-1)?.runId : undefined,
       messageCount: messages.length,
       preview:
         (index ? '…' : '') +

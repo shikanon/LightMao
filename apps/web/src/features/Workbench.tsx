@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
-import { hasDesktopActions, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
+import { copyProjectPath, hasDesktopActions, revealProjectPath, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
   GitBranch,
   CircleAlert,
@@ -42,7 +42,7 @@ import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { liveRunResults } from '../../../../packages/shared/run-results';
-import { ResultProse, reviewIncomplete, copyResults } from './RunResults';
+import { ProjectFileLink, ResultProse, reviewIncomplete, copyResults, type ProjectFileAction } from './RunResults';
 import type {
   GamePreview,
   Run,
@@ -197,12 +197,14 @@ const readSavedPreviewWidth = () => {
 const ProjectLinkContext = createContext<{
   root: string;
   open: (path: string) => void;
+  fileAction?: ProjectFileAction;
 } | null>(null);
 function MessageLink({ href, children }: { href?: string; children?: ReactNode }) {
   const project = useContext(ProjectLinkContext);
   const path = href && project && linkedProjectFile(href, project.root);
   return path
-    ? <button type="button" className="text-button inline-media-link" title={`打开项目文件：${path}`} onClick={() => project.open(path)}>{children}</button>
+    ? <ProjectFileLink path={path} title={`打开项目文件：${path}`}
+        onOpen={() => project.open(path)} onFileAction={project.fileAction} />
     : <a href={href}>{children}</a>;
 }
 
@@ -938,6 +940,13 @@ export function Workbench({
     ? runNotice(s.status, lastReply?.text ?? '') : undefined;
   const previewResult = (runId?: string) => project && !unavailable
     ? (path: string) => openFile(path, true, runId) : undefined;
+  const fileAction: ProjectFileAction | undefined = hasDesktopActions() && project && s && !unavailable
+    ? (action, path) => {
+        if (action === 'copy')
+          void w.perform(() => copyProjectPath(project.id, path, s.id), '已复制文件地址');
+        else void w.perform(() => revealProjectPath(project.id, path, s.id));
+      }
+    : undefined;
   const reviewOnly = (message: Session['messages'][number]) => {
     const activity = message.runId ? activities[message.runId] : undefined;
     return reviewIncomplete(activity) && message.text === activity?.error;
@@ -1254,12 +1263,14 @@ export function Workbench({
                       )}
                       {m.runId && activities[m.runId]?.results && (
                         <ResultProse results={activities[m.runId].results!} onOpen={previewResult(m.runId)}
+                          onFileAction={fileAction}
                           activity={activities[m.runId]}
                           onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results!.issues.length
                             ? () => showTrace(m.runId!) : undefined} />
                       )}
                       {!reviewOnly(m) && <ProjectLinkContext.Provider value={project && !unavailable ? {
                         root: project.root,
+                        fileAction,
                         open: path => openFile(path, false,
                           m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
                             ? m.runId : undefined),
@@ -1366,7 +1377,7 @@ export function Workbench({
                   liveText={streamText}
                   waitingForPreference={!!visual.request || !!decision}
                 />
-                {liveResults && <ResultProse results={liveResults} onOpen={previewResult(s.activeRunId)} />}
+                {liveResults && <ResultProse results={liveResults} onOpen={previewResult(s.activeRunId)} onFileAction={fileAction} />}
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
               </div>

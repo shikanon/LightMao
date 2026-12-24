@@ -90,6 +90,8 @@ declare global {
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
       updateDesktopPet?: (change: Partial<DesktopPetPreferences>) => Promise<DesktopPetStatus>;
       signalDesktopPet?: (activity: DesktopPetActivity) => void;
+      setCompletionCount?: (count: number) => void;
+      onWindowActive?: (listener: (active: boolean) => void) => () => void;
       onDesktopPetChange?: (listener: (status: DesktopPetStatus) => void) => () => void;
       selectMcpFile: (input: {
         token: string;
@@ -105,6 +107,12 @@ declare global {
         projectId: string;
         sessionId?: string;
         path?: string;
+      }) => Promise<Result<null>>;
+      copyProjectPath: (input: {
+        token: string;
+        projectId: string;
+        sessionId: string;
+        path: string;
       }) => Promise<Result<null>>;
       previewMarkdown?: (input: {
         token: string;
@@ -186,6 +194,9 @@ export function selectProjectDirectory(access: 'read' | 'write', projectId?: str
 }
 export function revealProjectPath(projectId: string, path?: string, sessionId?: string) {
   return invoke((token) => window.lightmaoDesktop!.revealProjectPath({ token, projectId, path, sessionId }));
+}
+export function copyProjectPath(projectId: string, path: string, sessionId: string) {
+  return invoke((token) => window.lightmaoDesktop!.copyProjectPath({ token, projectId, path, sessionId }));
 }
 export function previewMarkdown(projectId: string, path: string, sessionId?: string) {
   return invoke((token) => window.lightmaoDesktop!.previewMarkdown!({ token, projectId, path, sessionId }));

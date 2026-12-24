@@ -129,6 +129,68 @@ try {
   record(
     'Native composer executes a real Pi tool loop; execution details expand and reload collapsed',
   );
+  const workspace = local.store.get('project', session.projectId, user.id);
+  const pagePath = '预览 文件/breakout.html';
+  await mkdir(join(workspace.root, '预览 文件'));
+  await writeFile(join(workspace.root, pagePath), '<h1>Preview</h1>');
+  const saved = local.store.get('session', session.id, user.id);
+  saved.messages.at(-1).text = '体验方式：打开 [页面文件](预览%20文件/breakout.html)，或双击项目里的 `预览 文件/breakout.html`。';
+  local.store.put('session', user.id, saved);
+  local.store.put('tool-detail', user.id, {
+    id: 'qa-page', toolCallId: 'qa-page', ownerId: user.id, projectId: workspace.id,
+    sessionId: session.id, runId: run.id, name: 'write_file', state: 'completed',
+    argsSummary: JSON.stringify({ path: pagePath }), summary: '', isError: false, at: run.startedAt,
+  });
+  await app.evaluate(({ shell, clipboard }) => {
+    globalThis.qaReveals = [];
+    globalThis.qaCopies = [];
+    globalThis.originalWrite = clipboard.writeText;
+    clipboard.writeText = (path) => globalThis.qaCopies.push(path);
+    shell.showItemInFolder = (path) => globalThis.qaReveals.push(path);
+  });
+  await window.reload();
+  const links = window.locator('.assistant-body .project-file-link');
+  await links.nth(2).waitFor();
+  assert.deepEqual(await links.allTextContents(), Array(3).fill('breakout.html'));
+  const preview = links.first();
+  const reveal = window.getByRole('menuitem', { name: '打开文件地址', exact: true });
+  const copy = window.getByRole('menuitem', { name: '复制文件地址', exact: true });
+  await links.last().click({ button: 'right' });
+  await reveal.waitFor();
+  const box = await preview.boundingBox();
+  const viewport = await window.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  const x = Math.max(0, box.x - 205), y = Math.max(0, box.y - 42);
+  await window.screenshot({
+    path: join(artifacts, 'project-file-menu.png'),
+    clip: { x, y, width: Math.min(605, viewport.width - x), height: Math.min(215, viewport.height - y) },
+  });
+  await reveal.press('Escape');
+  await reveal.waitFor({ state: 'hidden' });
+  assert.equal(await links.last().evaluate((el) => el === document.activeElement), true);
+  const expectedPath = await realpath(join(workspace.root, pagePath));
+  for (const link of await links.all()) {
+    await link.hover();
+    assert.equal(await link.evaluate(el => getComputedStyle(el).textDecorationLine), 'none');
+    await link.click({ button: 'right' });
+    await reveal.click();
+    for (let i = 0; i < 100; i++) {
+      if (await app.evaluate(() => globalThis.qaReveals.length)) break;
+      await delay(20);
+    }
+    assert.deepEqual(await app.evaluate(() => globalThis.qaReveals.splice(0)), [expectedPath]);
+    await link.click({ button: 'right' });
+    await copy.click();
+    for (let i = 0; i < 100; i++) {
+      if (await app.evaluate(() => globalThis.qaCopies.length)) break;
+      await delay(20);
+    }
+    assert.deepEqual(await app.evaluate(() => globalThis.qaCopies.splice(0)), [expectedPath]);
+  }
+  await app.evaluate(({ clipboard }) => { clipboard.writeText = globalThis.originalWrite; });
+  assert.equal(await window.locator('.artifact-path').count(), 0);
+  await preview.click();
+  await window.locator(`.artifact-path[title="${pagePath}"], .browser-panel:visible`).first().waitFor();
+  record('Result, Markdown and inline code links share a filename, reveal and copy its path, and preview on left-click');
   assert.equal(await window.locator('#sidebar-account-menu').count(), 0);
   assert.equal(await window.getByRole('button', { name: '管理后台', exact: true }).count(), 0);
   const fileMenu = await app.evaluate(({ Menu }) => {

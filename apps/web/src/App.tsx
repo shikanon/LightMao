@@ -37,6 +37,7 @@ import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
 import { useIdleDream } from './features/useIdleDream';
+import { useSessionNotifications } from './features/useSessionNotifications';
 import { Workbench } from './features/Workbench';
 import { Assets } from './features/Assets';
 import { Schedules } from './features/Schedules';
@@ -384,12 +385,18 @@ function WorkspaceApp() {
   }, [local]);
 
   const watchingOtherRun = !!local?.sessions.some(
-    (session) => session.activeRunId && (page !== 'workspace' || session.id !== activeSessionId),
+    (session) => session.boardPending || session.goalPending ||
+      (session.activeRunId && (page !== 'workspace' || session.id !== activeSessionId)),
   );
   useEffect(() => {
-    if (!window.lightmaoDesktop?.signalDesktopPet || !watchingOtherRun) return;
-    const timer = setInterval(() => void refresh().catch(() => {}), 3500);
-    return () => clearInterval(timer);
+    if (!watchingOtherRun) return;
+    let stopped = false;
+    const poll = async () => {
+      await refresh().catch(() => {});
+      if (!stopped) timer = window.setTimeout(poll, 3500);
+    };
+    let timer = window.setTimeout(poll, 3500);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [watchingOtherRun, refresh]);
 
   useEffect(() => {
@@ -582,6 +589,9 @@ function WorkspaceApp() {
     sessionData && sessionData.owner === cloud?.user.id && sessionData.value.id === activeSessionId
       ? sessionData.value
       : undefined;
+  const completedSessions = useSessionNotifications(
+    cloud?.user.id, local, page === 'workspace' && !loading && !sessionError ? session?.id : undefined,
+  );
   const failedMessage = session?.status === 'failed' ? session.messages.at(-1) : undefined;
   const catFood = useCatFood(
     settingsOpen ? undefined : cloud?.user.id,
@@ -681,6 +691,7 @@ function WorkspaceApp() {
             className={`sidebar-holder ${navOpen ? 'open' : ''} ${sidebarCollapsed ? 'collapsed' : ''}`}
           >
             <Sidebar
+              completedSessions={completedSessions}
               close={closeNav}
               controls={
                 controlsInTitlebar ? undefined : (
