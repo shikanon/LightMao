@@ -177,7 +177,7 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  role: 'admin' | 'member';
+  role: 'admin' | 'developer' | 'member';
   status: 'active' | 'disabled';
   createdAt: string;
   revision?: number;

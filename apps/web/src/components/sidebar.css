@@ -524,3 +524,32 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
     transition: none;
   }
 }
+.environment-dev {
+  flex: none;
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: #963c00;
+  background: #ffead1;
+  font: 650 11px/1.4 system-ui;
+}
+.account-role {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 7px 10px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.account-menu .nav-item small { margin-left: auto; color: var(--muted); }
+.environment-choice {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px;
+  padding: 8px 10px;
+  text-align: left;
+  border-radius: 7px;
+  font-size: var(--type-ui);
+}
+.environment-choice small { grid-column: 1/-1; color: var(--muted); font-size: 11px; }
+.environment-choice:hover, .environment-choice[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }

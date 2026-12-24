@@ -44,7 +44,7 @@ const userQuery = z
   .object({
     ...fields,
     status: z.enum(['all', 'active', 'disabled']).default('all'),
-    role: z.enum(['all', 'admin', 'member']).default('all'),
+    role: z.enum(['all', 'admin', 'developer', 'member']).default('all'),
   })
   .strict();
 const historyQuery = z
@@ -342,17 +342,28 @@ export class AdminService {
     return { items, total, nextCursor };
   }
   updateUser(owner: string, id: string, body: unknown) {
-    const change = z
-      .object({
+    const change = z.union([
+      z.object({
         status: z.enum(['active', 'disabled']),
         revision: z.number().int().min(0).optional(),
-      })
-      .strict()
-      .parse(body);
+      }).strict(),
+      z.object({
+        role: z.enum(['member', 'developer']),
+        revision: z.number().int().min(0),
+      }).strict(),
+    ]).parse(body);
     return this.transaction(() => {
       const target = this.store.get<StoredUser>('user', id) || fail(404, '用户不存在');
       if (change.revision !== undefined && change.revision !== (target.revision || 0))
         fail(409, '用户状态已更改，请刷新列表');
+      if ('role' in change) {
+        if (target.role === 'admin' || id === owner) fail(409, '不能修改管理员身份');
+        if (target.role === change.role) return viewUser(target);
+        const next = { ...target, role: change.role, revision: (target.revision || 0) + 1 };
+        this.store.put('user', 'system', next);
+        this.audit(owner, 'user.role', `${target.email} ${target.role} → ${change.role}`);
+        return viewUser(next);
+      }
       if (id === owner && change.status === 'disabled') fail(409, '不能停用当前管理员');
       if (change.status === target.status) return viewUser(target);
       const next = { ...target, status: change.status, revision: (target.revision || 0) + 1 };

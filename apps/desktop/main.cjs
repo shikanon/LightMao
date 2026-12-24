@@ -326,17 +326,17 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   }
   async function switchProfile(profile) {
     if (!profiles || !['developer','personal'].includes(profile) || changingBackend)
-      throw Error('当前无法切换账号');
+      throw Error('当前无法切换环境');
     if ((profile === 'developer') === developer) return;
     changingBackend = true;
     try {
       if (profile === 'developer') {
         const res = await fetch(localDeveloper + '/api/health', {
           redirect: 'error', signal: AbortSignal.timeout(4500),
-        }).catch(() => {throw Error('请先启动本机开发者服务（端口 4318）');});
+        }).catch(() => {throw Error('请先启动本机开发环境服务（端口 4318）');});
         const health = await res.json();
-        if (!res.ok || health.service !== 'LightMao API' || !health.features?.passwordDeveloper || health.demoAllowed)
-          throw Error('本机开发者账号尚未设置密码');
+        if (!res.ok || health.service !== 'LightMao API' || health.demoAllowed)
+          throw Error('请确认开发环境服务正常并关闭免密演示登录');
       }
       await control('/local/native/prepare-shutdown', { requireIdle: true });
       const args = process.argv.slice(1).filter(arg => arg !== '--lightmao-developer');
@@ -488,7 +488,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           backgroundColor: windowColors[uiSkin()].color,
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
-            additionalArguments: profiles ? ['--lightmao-profiles', ...(developer ? ['--lightmao-developer'] : [])] : [],
+            additionalArguments: [
+              ...(profiles ? ['--lightmao-profiles'] : []),
+              ...(apiBase === localDeveloper ? ['--lightmao-developer'] : []),
+              ...((storedBackend.url || defaultApiUrl) !== defaultApiUrl ? ['--lightmao-custom-backend'] : []),
+            ],
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: true,
