@@ -1,8 +1,9 @@
+import { buildNativeSearch } from './build-native-search.mjs';
 import { buildComputerDriver } from './build-computer-driver.mjs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
-import { cp, mkdir, rm } from 'node:fs/promises';
+import { cp, mkdir, rm, readFile } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
 import './build-web-guidance.mjs';
 // Keep the single-threaded audio runtime separate from native tools. Copy
@@ -33,6 +34,15 @@ await build({
   target: 'node24',
   logLevel: 'silent',
 });
+const wasm = await readFile(createRequire(import.meta.url).resolve('rregex/lib/rregex.wasm'));
+for (const regex of [false, true]) {
+  await build({
+    entryPoints: ['apps/agent/read-worker.ts'],
+    outfile: regex ? 'dist/runtime/read-regex-worker.cjs' : 'dist/runtime/read-worker.cjs',
+    define: { __LM_REGEX_WASM__: JSON.stringify(regex ? wasm.toString('base64') : '') },
+    bundle: true, minify: true, platform: 'node', format: 'cjs', target: 'node24', logLevel: 'silent',
+  });
+}
 await build({
   entryPoints: ['apps/agent/file-worker.ts'],
   outfile: 'dist/runtime/file-worker.cjs',
@@ -89,4 +99,5 @@ await build({
   target: 'node24',
   logLevel: 'silent',
 });
+await buildNativeSearch();
 await buildComputerDriver();

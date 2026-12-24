@@ -91,7 +91,7 @@ async function harness(t: TestContext, options: Partial<ApiOptions> = {}) {
     );
     const body = JSON.parse(String(init?.body));
     calls.push(body);
-    if (nativeMode === 'network') throw Error('Synthetic native transport failed');
+    if (nativeMode === 'network') throw Error('Synthetic native transport failed', { cause: { code: 'ECONNRESET' } });
     if (nativeMode === 'credit')
       return new Response(JSON.stringify({ error: 'Synthetic provider quota exhausted' }), {
         status: 402,
@@ -416,6 +416,8 @@ test('role shares chat rate limits and preserves native credit/network failures 
   f.mode('network');
   const network = await f.post();
   assert.equal(network.statusCode, 502);
+  assert.equal(f.api.store.get<Usage>('usage', String(network.headers['x-request-id']))!.transportCode, 'ECONNRESET');
+  assert(!network.body.includes('ECONNRESET'));
   assert.equal(
     f.api.store.get<Usage>('usage', String(network.headers['x-request-id']))!.failureReason,
     'network_error',

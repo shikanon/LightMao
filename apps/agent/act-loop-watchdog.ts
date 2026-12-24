@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { projectSearchContext } from './project-search-context.ts';
+import type { ProjectSearchResult } from './project-search.ts';
 import { invalidPageLimit } from './read-page-limit.ts';
 import { webObservation } from './working-memory-web.ts';
 import { mediaObservation } from './working-memory-media.ts';
@@ -31,11 +33,14 @@ export function actLoopCheckInterval(value?: string | number) {
   return interval;
 }
 
+type Range = { identity: string; start: number; end: number };
+
 export interface ActLoopStamp {
   tool: string;
   sha256: string;
   invalidArguments?: true;
-  page?: { identity: string; start: number; end: number };
+  page?: Range;
+  search?: { scope: string; hits: Range[]; preview?: string; blocked?: true };
 }
 
 export interface ActLoopCheckpoint {
@@ -131,6 +136,43 @@ export function actLoopObservation(
   }
   if (!result.content.length || result.content.some((part) => part.type !== 'text')) return;
   const texts = result.content.map((part) => part.text ?? '');
+  // Never treat arbitrary tool text as project evidence. Preserve exact fingerprints
+  // for errors, incomplete empty scans and cursor continuations.
+  if (tool === 'search_project' && !isError && object(result.details)?.projectSearch === true &&
+      texts.length === 1 && !parameters?.cursor) {
+    try {
+      const page: ProjectSearchResult = JSON.parse(texts[0]);
+      if (!projectSearchContext(page, 4000) || page.scope.resumed || !page.scope.enumerationComplete)
+        return { tool, sha256: digest([tool, args, isError, texts]) };
+      // Only compare different keywords on a verified, stable obstacle.
+      // Research mode still compares exact calls, as it does for normal hits.
+      if (!page.complete && !page.next && !page.matches.length && page.blockedVersion &&
+          ['file_too_large', 'binary', 'invalid_utf8', 'non_text_target'].includes(page.stoppedBy || '')) {
+        return {
+          tool, sha256: digest([tool, args, isError, texts]),
+          search: {
+            blocked: true, hits: [],
+            scope: digest([page.scope.path, page.scope.glob, page.stoppedBy, page.blockedVersion, !!page.scope.flags]),
+          },
+        };
+      }
+      if (!page.issues.length && ((page.complete && !page.truncated && !page.next) ||
+          (page.stoppedBy === 'match_limit' && page.next && page.matches.length))) {
+        return {
+          tool, sha256: digest([tool, args, isError, texts]),
+          search: {
+            scope: digest([page.scope.path, page.scope.glob, page.scanned, page.skipped, page.scanVersion]),
+            ...(page.alsoFoundIn?.length && { preview: digest(page.alsoFoundIn) }),
+            hits: page.matches.map(m => ({
+              identity: digest([m.path, m.fileSha256]), start: m.charOffset, end: m.charOffset + m.matchLength,
+            })),
+          },
+        };
+      }
+    } catch {
+      // Unknown protocol: only an exact repeat can count.
+    }
+  }
   if (tool === 'search_archive' && !isError && texts.length === 1) {
     try {
       const page = JSON.parse(texts[0]);
@@ -156,7 +198,7 @@ export function actLoopObservation(
 /** Independent, per-run monitor. Multiple calls within one model response
  * cannot make a turn repetitive; every result in it must match an older turn. */
 export class ActLoopWatchdog {
-  private readonly seen = new Map<string, { turn: number; page?: ActLoopStamp['page'] }>();
+  private readonly seen = new Map<string, { turn: number; source?: boolean; page?: Range }>();
   private readonly repeated = new Set<string>();
   private previousInvalidBatch?: string;
   private invalidTurns = 0;
@@ -164,13 +206,22 @@ export class ActLoopWatchdog {
   private streak = 0;
   private readonly interval: number;
 
-  constructor(interval = 30) {
+  constructor(interval = 30, private readonly trackSearchProgress = true) {
     this.interval = actLoopCheckInterval(interval);
+  }
+
+  resetEvidence() {
+    this.seen.clear();
+    this.repeated.clear();
+    this.previousInvalidBatch = undefined;
+    this.invalidTurns = this.streak = 0;
   }
 
   get advice() {
     if (this.invalidTurns)
       return '上一轮工具参数校验失败，调用未执行。按当前工具声明核对报错字段、范围和可选值，勿原样重试。缺少能力时改用可用工具或说明阻碍。';
+    if (this.streak >= 2 && this.repeated.has('search_project'))
+      return '连续读搜没有新增命中位置或未读内容。停止换词重搜，先看 skipped、guidance 和 next，复用已有结果，按用户目标交付或验证。确实缺少能力时说明具体阻碍，不要为打破循环而修改文件。';
     if (this.streak && this.repeated.has('read_file'))
       return '本轮读取未得到新范围。先复用上下文里的同版本源码。确需补读时按未读区间或具体符号定位，不要更换偏移量反复扫描。已有足够信息时执行下一步。';
     if (this.streak && ['read_web_guidance','search_web_guidance','analyze_attachment'].some(t => this.repeated.has(t)))
@@ -200,10 +251,13 @@ export class ActLoopWatchdog {
     // Test the union of previous turns, never other reads in this batch.
     // Sliding a page by one character is progress if it exposes a single new character.
     const recent = turn - 2 * this.interval;
-    const covered = (page: NonNullable<ActLoopStamp['page']>) => {
+    const covered = (page: Range) => {
       let cursor = page.start;
-      const ranges = [...this.seen.values()].flatMap(item =>
-        item.turn >= recent && item.page?.identity === page.identity ? [item.page] : []);
+      const ranges: Range[] = [];
+      for (const item of this.seen.values()) {
+        if ((item.turn >= recent || item.source) && item.page?.identity === page.identity &&
+            item.page.end > page.start && item.page.start < page.end) ranges.push(item.page);
+      }
       for (const range of ranges.sort((a, b) => a.start - b.start)) {
         if (range.start > cursor) break;
         cursor = Math.max(cursor, range.end);
@@ -211,9 +265,20 @@ export class ActLoopWatchdog {
       }
       return false;
     };
+    // Searches never grant file-read coverage. A new hit outside all read ranges
+    // counts once. A completed empty scan of the same scope adds no new location.
+    const searchKeys = (search: NonNullable<ActLoopStamp['search']>) =>
+      search.blocked ? ['blocked:' + search.scope] : search.hits.length
+        ? [...search.hits.map(hit => digest(['hit', hit])), ...(search.preview ? ['preview:' + search.preview] : [])]
+        : ['empty:' + search.scope];
     const repeated =
       stamps.length > 0 &&
       stamps.every((stamp) => {
+        if (this.trackSearchProgress && stamp?.search) {
+          const { hits } = stamp.search;
+          return searchKeys(stamp.search).every((key, i) =>
+            this.seen.has(key) || (i < hits.length && covered(hits[i])));
+        }
         const last = stamp && this.seen.get(stamp.sha256);
         return !!last && last.turn >= recent || !!stamp?.page && covered(stamp.page);
       });
@@ -227,7 +292,13 @@ export class ActLoopWatchdog {
     for (const stamp of uncertain ? [] : stamps) {
       if (!stamp) continue;
       this.seen.delete(stamp.sha256);
-      this.seen.set(stamp.sha256, { turn, page: stamp.page });
+      this.seen.set(stamp.sha256, { turn, page: stamp.page, source: stamp.tool === 'read_file' });
+      if (this.trackSearchProgress && stamp.search) {
+        for (const key of searchKeys(stamp.search)) {
+          this.seen.delete(key);
+          this.seen.set(key, { turn });
+        }
+      }
     }
     while (this.seen.size > 4096) this.seen.delete(this.seen.keys().next().value!);
     if (turn % this.interval !== 0) return;

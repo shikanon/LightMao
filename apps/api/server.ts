@@ -1,3 +1,4 @@
+import { transportCode } from '../../packages/shared/transport-code.ts';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
 import staticFiles from '@fastify/static';
@@ -1478,12 +1479,14 @@ export async function createApi(options: ApiOptions) {
       reply.header('X-Lightmao-Model-Role', 'agent:' + requestedRole);
       reply.header('X-Lightmao-Selection-Revision', String(selection.revision));
     }
-    const failed = (reason: Usage['failureReason']) => {
+    const failed = (reason: Usage['failureReason'], error?: unknown) => {
       if (closing) {
         usage.status = 'interrupted';
         delete usage.failureReason;
         return;
       }
+      const code = transportCode(error);
+      if (code) usage.transportCode = code;
       usage.status = timedOut ? 'failed' : abort.signal.aborted ? 'cancelled' : 'failed';
       usage.failureReason = timedOut
         ? 'timeout'
@@ -1596,7 +1599,7 @@ export async function createApi(options: ApiOptions) {
             // DONE is authoritative for model accounting, even if the SDK
             // closes its HTTP reader before the upstream socket reaches EOF.
             if (receipt.done) usage.status = 'completed';
-            else failed('stream_incomplete');
+            else failed('stream_incomplete', error);
             if (!receipt.done) throw error;
           } finally {
             if (usage.status === 'running')
@@ -1615,8 +1618,8 @@ export async function createApi(options: ApiOptions) {
       Object.assign(usage, chatUsage(result.usage));
       usage.status = 'completed';
       return reply.send(result);
-    } catch {
-      failed('network_error');
+    } catch (error) {
+      failed('network_error', error);
       return reply
         .code(502)
         .send({ error: '模型请求未完成，请检查服务端网络与配置', requestId: id });

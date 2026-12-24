@@ -41,3 +41,5 @@ id_ed25519
 *.sqlite-*
 *.db
 *.db-*
+
+native/search/target/

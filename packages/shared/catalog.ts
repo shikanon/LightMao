@@ -169,9 +169,9 @@ export const catalog: Plugin[] = [
   },
   {
     id: 'audio-generation',
-    name: '游戏配乐与音效',
+    name: '音乐与音效',
     description:
-      '通过豆包 Seed-Audio 生成项目配乐和事件音效。保存原任务和可导入的 WAV，使用试玩采音检查实际播放。',
+      '通过豆包 Seed-Audio 生成音乐、旋律与音效，保存原任务和可导入的 WAV。',
     category: '素材生成',
     version: '1.0.0',
     publisher: 'LightMao',

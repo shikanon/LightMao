@@ -1,3 +1,4 @@
+import { transportCode } from '../../packages/shared/transport-code.ts';
 import { createHash } from 'node:crypto';
 import { ChatStreamUsage, type PromptCacheUsage } from '../../packages/shared/chat-usage.ts';
 
@@ -25,6 +26,7 @@ export interface ModelHttpObservation {
     scope: 'fetch_input_body_only_not_headers_or_wire';
   };
   status?: number;
+  durationMs?: number;
   statusText?: string;
   redirected?: boolean;
   headers?: {
@@ -190,23 +192,26 @@ export function observeModelHttp(options: {
         scope: 'fetch_input_body_only_not_headers_or_wire',
       },
     });
+    const started = performance.now();
     try {
       response = await transport(input, init);
     } catch (error) {
-      const value = error as { name?: unknown; code?: unknown; cause?: { code?: unknown } };
-      const code = value?.code ?? value?.cause?.code;
+      const value = error as { name?: unknown };
+      const code = transportCode(error);
       options.observe({
         ...base,
         phase: 'fetch_error',
+        durationMs: Math.round(performance.now() - started),
         error: {
           name: typeof value?.name === 'string' ? token(value.name) || 'Error' : 'Error',
-          ...(typeof code === 'string' && token(code) ? { code } : {}),
+          ...(code ? { code } : {}),
           aborted: !!(init?.signal?.aborted || (input instanceof Request && input.signal.aborted)),
         },
       });
       throw error;
     }
     if (!response.ok) {
+      const durationMs = Math.round(performance.now() - started);
       const length = response.headers.get('content-length');
       const contentType = response.headers.get('content-type')?.split(';')[0].trim();
       let body: BodyProof;
@@ -218,6 +223,7 @@ export function observeModelHttp(options: {
       options.observe({
         ...base,
         phase: 'http_response',
+        durationMs,
         status: response.status,
         statusText: response.statusText.replace(/[\r\n]/g, '').slice(0, 80),
         redirected: response.redirected,

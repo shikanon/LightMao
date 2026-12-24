@@ -1,3 +1,5 @@
+import { nativeSearchPath, nativeFindFiles, nativeProjectSearch } from './native-search.ts';
+import type { SearchReuse } from './project-search.ts';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm } from 'node:fs/promises';
@@ -152,7 +154,7 @@ async function initialize(domains: string[]) {
 // The Windows runner only accepts data operations implemented by our bundled
 // worker. It is never used for shell commands, plugin code or project scripts.
 const windowsReads = new Set([
-  'read_text_bases', 'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
+  'read_text_bases', 'list_project_files', 'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
   'search_project', 'inspect_project', 'inspect_module_links', 'asset_inventory',
   'fingerprint_project',
 ]);
@@ -609,13 +611,13 @@ export class IsolatedExecutor {
   }
   private async windowsFile<T>(
     root: string, writable: boolean, operation: string, args: Record<string, unknown>, signal?: AbortSignal,
-    scratch?: string, expectedVersion?: string | null | void,
+    scratch?: string, expectedVersion?: string | null | void, reuse?: SearchReuse,
   ) {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
     if (!/^[a-z]:\\.+/i.test(root) || /[*,?]/.test(root))
       failed('文件工具只支持本机项目子目录', 'PROJECT_PATH_FORBIDDEN');
-    const entry = resolve(import.meta.dirname, '../../dist/runtime/file-worker.cjs');
+    const entry = fileWorkerPath(writable, operation, args);
     const child = spawn(process.execPath, [
       '--permission', '--allow-fs-read=' + root,
       ...(writable ? ['--allow-fs-write=' + root] : []),
@@ -647,14 +649,26 @@ export class IsolatedExecutor {
       root, writable, ...(scratch && (operation === 'snapshot_web'
         ? { timeoutMs: 20000, outputBytes: 2 * 1024 * 1024 }
         : { timeoutMs: 30000, outputBytes: 20000 })),
-    }, { root, operation, args, writable, expectedVersion }, signal);
+    }, { root, operation, args, writable, expectedVersion, reuse }, signal);
   }
 
+  async runFileDiscovery(binary: string, root: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const policy = { root, writable: false, outputBytes: 16 * 1024 * 1024 };
+    const options = [
+      '--type', 'file', '--no-ignore', '--color', 'never', '--print0',
+      '--strip-cwd-prefix=always', '--show-errors', '--max-results', '50001', '--threads', '2',
+      '--exclude', 'node_modules', '--exclude', 'credentials',
+    ];
+    const proc = await this.spawn(binary, options, policy);
+    return this.collectJSON<Buffer>(proc, policy, undefined, signal, bytes => bytes);
+  }
   private async collectJSON<T>(
     proc: IsolatedProcess, policy: ExecutionPolicy, input?: unknown, signal?: AbortSignal,
+    decode?: (bytes: Buffer) => T,
   ): Promise<T> {
-    let stdout = Buffer.alloc(0),
-      stderr = Buffer.alloc(0),
+    const stdout: Buffer[] = [];
+    let length = 0, stderr = Buffer.alloc(0),
       exceeded = false,
       timedOut = false;
     const limit = policy.outputBytes || 1024 * 1024;
@@ -666,10 +680,10 @@ export class IsolatedExecutor {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) proc.terminate();
     proc.child.stdout.on('data', (chunk: Buffer) => {
-      if (stdout.length + chunk.length > limit) {
+      if ((length += chunk.length) > limit) {
         exceeded = true;
         proc.terminate();
-      } else stdout = Buffer.concat([stdout, chunk]);
+      } else stdout.push(chunk);
     });
     proc.child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr = Buffer.concat([stderr, chunk]).subarray(0, 8192);
@@ -681,9 +695,12 @@ export class IsolatedExecutor {
       signal?.throwIfAborted();
       if (timedOut) failed('隔离工具执行超时，结果尚未确认', 'TOOL_TIMEOUT');
       if (exceeded) failed('隔离工具输出超过上限，结果尚未确认', 'TOOL_OUTPUT_LIMIT');
+      if (decode && (stderr.length || result.code !== 0))
+        failed('文件枚举不完整，无法确认目录内容', 'TOOL_PROCESS_FAILED');
       if (result.code !== 0)
         failed('隔离工具执行失败：' + stderr.toString('utf8').slice(0, 600), 'TOOL_PROCESS_FAILED');
-      return JSON.parse(stdout.toString('utf8')) as T;
+      const bytes = Buffer.concat(stdout);
+      return decode ? decode(bytes) : JSON.parse(bytes.toString('utf8')) as T;
     } catch (error) {
       // This flag is host-only: the process was started, unlike a queued call,
       // authorization rejection, readiness failure or pre-dispatch abort.
@@ -702,6 +719,7 @@ export class IsolatedExecutor {
     args: Record<string, unknown>,
     signal?: AbortSignal,
     beforeWrite?: () => Promise<void | string | null>,
+    reuse?: SearchReuse,
   ): Promise<T> {
     root = realpathSync(root);
     const work = async () => {
@@ -715,6 +733,15 @@ export class IsolatedExecutor {
       } else if (!status.available) failed(status.error || '工具沙箱不可用');
       if (this.closed) failed('工具运行器已停止');
       signal?.throwIfAborted();
+      if (!windows && !writable && (operation === 'search_project' || operation === 'list_files')) {
+        const dir = nativeSearchPath();
+        if (dir) {
+          const result = operation === 'search_project'
+            ? await nativeProjectSearch(this, dir, root, args, signal, reuse)
+            : await nativeFindFiles(this, dir, root, args, signal);
+          if (result !== undefined) return result as T;
+        }
+      }
       // Recheck mutable host authorization after reaching the serialized
       // write boundary, rather than trusting a check made before queueing.
       const expectedVersion = writable && beforeWrite ? await beforeWrite() : undefined;
@@ -736,16 +763,15 @@ export class IsolatedExecutor {
         code?: string;
         statusCode?: number;
         directoryObservation?: unknown;
+        reuse?: SearchReuse;
         sourceMutation?: unknown;
         directoryMutation?: unknown;
       };
       try {
         if (windows) {
-          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal, undefined, expectedVersion);
+          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal, undefined, expectedVersion, reuse);
         } else {
-          const source = await readFile(resolve(import.meta.dirname, operation === 'fingerprint_project'
-            ? '../../dist/runtime/project-fingerprint-worker.cjs'
-            : '../../dist/runtime/file-worker.cjs'));
+          const source = await readFile(fileWorkerPath(writable, operation, args));
           await publishRuntimeFile(join(this.dataDir, 'sandbox', 'runtime'), source);
           response = await this.runJSON<typeof response>(
             this.program!,
@@ -760,7 +786,7 @@ export class IsolatedExecutor {
                   ? { timeoutMs: 60000 }
                   : {}),
             },
-            { root, operation, args: workerArgs, expectedVersion },
+            { root, operation, args: workerArgs, expectedVersion, reuse },
             signal,
             { source, extension: 'cjs' },
           );
@@ -775,6 +801,7 @@ export class IsolatedExecutor {
         }
         throw error;
       }
+      if (operation === 'search_project' && reuse && response.ok) reuse.inventory = response.reuse?.inventory;
       const { sourceMutation: rawEffect, directoryMutation: rawDirectoryEffect, ...workerResult } = response;
       const effects: SourceMutationEffect[] = [];
       for (const [raw, parse] of [[rawEffect, fileMutationEffect], [rawDirectoryEffect, directoryMutationEffect]] as const) {
@@ -825,4 +852,15 @@ export class IsolatedExecutor {
       }
     }
   }
+}
+
+function fileWorkerPath(writable: boolean, operation: string, args: Record<string, unknown>) {
+  const dir = resolve(import.meta.dirname, '../../dist/runtime');
+  const light = ['read_file', 'read_file_page', 'list_project_files', 'list_files', 'search_project'];
+  // Only syntax navigation needs the full worker's TypeScript parser.
+  if (!writable && light.includes(operation) && !(operation === 'search_project' && args.mode === 'symbol')) {
+    return join(dir, operation === 'search_project' && args.flags ? 'read-regex-worker.cjs' : 'read-worker.cjs');
+  }
+  return join(dir, process.platform !== 'win32' && operation === 'fingerprint_project'
+    ? 'project-fingerprint-worker.cjs' : 'file-worker.cjs');
 }

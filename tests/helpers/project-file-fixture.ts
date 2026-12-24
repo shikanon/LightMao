@@ -12,7 +12,7 @@ export async function useProjectFiles(t: TestContext, directory: string) {
   if (process.platform === 'darwin') return;
   const base = await realpath(directory);
   const workers = await Promise.all(
-    ['file-worker.cjs', 'project-fingerprint-worker.cjs'].map(async (name) => {
+    ['file-worker.cjs', 'read-worker.cjs', 'read-regex-worker.cjs', 'project-fingerprint-worker.cjs'].map(async (name) => {
       const path = resolve(import.meta.dirname, '../../dist/runtime', name);
       return { path, source: await readFile(path) };
     }),

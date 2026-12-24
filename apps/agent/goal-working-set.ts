@@ -255,7 +255,10 @@ export function goalWorkingSet(input: {
           !projectSearchContext(resultPage, 10000) ||
           resultPage.querySha256 !==
             hash(
-              json({ protocolVersion: 'project-search-v1', query: a.query, path, glob: a.glob }),
+              json({
+                protocolVersion: 'project-search-v1', query: a.query, path, glob: a.glob,
+                mode: a.mode, flags: a.flags, context: a.context,
+              }),
             ) ||
           resultPage.scope.path !== path ||
           resultPage.scope.glob !== a.glob ||
