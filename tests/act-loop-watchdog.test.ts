@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { searchProject } from '../apps/agent/sandbox.ts';
 import { Store } from '../packages/shared/store.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { ensureArchiveFts, searchArchiveFts } from '../apps/agent/archive-fts.ts';
@@ -64,7 +65,7 @@ test('changing table filters on the same page is new work', () => {
 
 test('12 and 30 are not ceilings for genuinely new source pages', () => {
   const watchdog = new ActLoopWatchdog(actLoopCheckInterval());
-  for (let turn = 1; turn <= 75; turn++) {
+  for (let turn = 1; turn <= 1200; turn++) {
     const result = watchdog.finishTurn([filePage(turn * 5)]);
     if (turn % 30 === 0) {
       assert.equal(result?.decision, 'continue');
@@ -258,4 +259,78 @@ test('overlapping guide reads count as repeated observations, but views and paid
   assert.equal(loop.advice,'');
   for (const name of ['browser_observe','computer_observe','computer_wait','analyze_attachment','get_perception_result'])
     assert.equal(actLoopObservation(name,{}, {content:[{type:'text',text:'{}'}],details:{attachment:true}},false),undefined);
+});
+
+test('mixed read/search churn stops even with new keywords, while novel hits and continuations remain progress', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-act-search-'));
+  try {
+    const path = 'index.html';
+    await writeFile(join(dir, path), Array.from({ length: 80 }, (_, i) =>
+      'line-' + String(i).padStart(3, '0') + ' token').join('\n'));
+    const search = async (query: string, cursor?: unknown) => {
+      const args = { path, query, cursor };
+      const page = await searchProject(dir, args);
+      const stamp = actLoopObservation('search_project', args, {
+        content: [{ type: 'text', text: JSON.stringify(page) }], details: { projectSearch: true },
+      }, false);
+      return { stamp, page };
+    };
+    const mixed = new ActLoopWatchdog(), research = new ActLoopWatchdog(30, false);
+    const novel = new ActLoopWatchdog(), covered = new ActLoopWatchdog();
+    const first = await search('line-');
+    assert(first.stamp?.search?.hits.length);
+    assert(first.page.next);
+    assert.equal((await search('line-', first.page.next)).stamp?.search, undefined);
+    const whole = actLoopObservation('read_file', { path }, {
+      content: [], details: { inspection: { path, fileSha256: first.page.matches[0].fileSha256,
+        offset: 0, end: first.page.matches[0].totalChars } },
+    }, false);
+    for (let turn = 1; turn <= 30; turn++) {
+      const miss = (await search('absent-' + turn)).stamp;
+      const hit = (await search('line-' + String(turn).padStart(3, '0'))).stamp;
+      assert.equal(miss?.search?.hits.length, 0);
+      const repeated = mixed.finishTurn([turn % 3 ? filePage((turn % 9) * 10) : miss]);
+      const known = covered.finishTurn([turn === 1 ? whole : hit]);
+      assert.notEqual(novel.finishTurn([hit])?.decision, 'stop');
+      assert.notEqual(research.finishTurn([miss])?.decision, 'stop');
+      if (turn === 20) assert.match(mixed.advice, /停止换词/);
+      if (turn === 30) {
+        assert.equal(repeated?.decision, 'stop');
+        assert.equal(known?.decision, 'stop');
+      }
+    }
+    const reset = new ActLoopWatchdog(6);
+    for (let turn = 0; turn < 5; turn++) reset.finishTurn([first.stamp]);
+    reset.resetEvidence();
+    assert.equal(reset.finishTurn([first.stamp])?.consecutiveRepeatedTurns, 0);
+    const uncertain = new ActLoopWatchdog(6);
+    for (let turn = 0; turn < 5; turn++) uncertain.finishTurn([first.stamp]);
+    assert.equal(uncertain.finishTurn([undefined, first.stamp])?.decision, 'continue');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('versioned scan obstacles stop keyword churn without treating a changed file as repeated',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'lm-stall-'));
+  try{
+    const path='oversize.ts';
+    await writeFile(join(dir,path),Buffer.alloc(1024*1024+1,65));
+    const guard=new ActLoopWatchdog(6), research=new ActLoopWatchdog(6,false);
+    const next=async(i:number)=>{
+      const args={path,flags:'i',query:'keyword'+i};
+      const page=await searchProject(dir,args);
+      const stamp=actLoopObservation('search_project',args,{content:[{type:'text',text:JSON.stringify(page)}],details:{projectSearch:true}},false);
+      assert.notEqual(research.finishTurn([stamp])?.decision,'stop');
+      return guard.finishTurn([stamp]);
+    };
+    for(let i=1;i<=5;i++){
+      await next(i);
+      if(i===3)assert.match(guard.advice,/停止换词/);
+    }
+    assert.equal((await next(6))?.decision,'stop');
+    await writeFile(join(dir,path),'readable');
+    await next(7);
+    assert.equal(guard.advice,'');
+  }finally{await rm(dir,{recursive:true,force:true});}
 });

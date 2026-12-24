@@ -21,7 +21,7 @@ import { hasStoppedSubagentSource } from './subagent-stopped-source.ts';
 import {
   moduleLinkContext, moduleLinksFromToolValue, verifiedModuleLinkReport,
 } from './module-link-context.ts';
-import { matchesProjectGlob } from './project-search.ts';
+import { matchesProjectPath } from './project-glob.ts';
 import { godotSourceFilesDigest } from './godot-integration.ts';
 import {
   buildToolOutputTooLargeText,
@@ -1365,7 +1365,11 @@ export function assertExecutableArguments(value: unknown) {
     }
 }
 
-type Scope = { ownerId: string; projectId: string; sessionId: string; runId: string };
+const changes = Symbol('normalization source changes');
+type Scope = {
+  ownerId: string; projectId: string; sessionId: string; runId: string;
+  [changes]?: ReturnType<typeof sourceChanges>;
+};
 type ArchivedCall = { id: string; name: string; arguments: unknown };
 /** Host policy only; never populate this from model arguments or tool output. */
 export interface ToolContextNormalizationOptions {
@@ -1434,6 +1438,76 @@ function canonicalFilePath(path: unknown): string | undefined {
   if (!parts.length || parts.some((part) => part === '..')) return;
   return parts.join('/');
 }
+/** One scoped scan per synchronous projection. Never share an answer between
+ * projections: other connections and restored runs can change the evidence.
+ * Preserve the original descending insertion order for receipt verification,
+ * but use each page's own observation time, even after a file reverts. */
+function sourceChanges(store: Store, scope: Scope, visibleRuns?: Set<string>) {
+  const columns = TOOL_CONTEXT_JSON;
+  const legacy = `${columns.name} IN ('write_file','edit_file','delete_file')
+    AND (${columns.state}='unknown' OR (${columns.state}='completed' AND NOT ${columns.isError}))`;
+  const query = store.db.prepare(`
+    SELECT id, ${columns.at} AS observed,
+      CASE WHEN json_type(data,'$.sourceMutation')='object'
+        THEN json_extract(data,'$.sourceMutation') END AS native,
+      CASE WHEN ${legacy} THEN (
+        SELECT CASE WHEN json_valid(p.data) THEN
+          CASE WHEN json_valid(json_extract(p.data,'$.text'))
+            THEN json_extract(json_extract(p.data,'$.text'),'$.arguments.path') END END
+        FROM records AS p WHERE p.kind='tool-payload' AND p.id=records.id AND p.owner=records.owner
+      ) END AS legacyPath
+    FROM records INDEXED BY ${TOOL_CONTEXT_INDEX}
+    WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1
+      AND ${columns.projectId}=? AND ${columns.sessionId}=?
+      AND ${columns.runId} IN (SELECT value FROM json_each(?))
+      AND (json_type(data,'$.sourceMutation')='object' OR (${legacy}))
+    ORDER BY rowid DESC`);
+  type Candidate = { id: string; at: number; files: string[]; directories: string[]; legacy?: string };
+  const candidates: Candidate[] = [];
+  let hasNative = false;
+  for (const row of query.iterate(scope.ownerId, scope.projectId, scope.sessionId,
+      JSON.stringify(visibleRuns ? [...visibleRuns] : [scope.runId]))) {
+    const candidate: Candidate = { id: String(row.id), at: Date.parse(String(row.observed)), files: [], directories: [] };
+    if (typeof row.native === 'string') {
+      hasNative = true;
+      if (row.native.length <= 2_000_000) {
+        const receipt = sourceMutationReceipt(JSON.parse(row.native));
+        for (const effect of receipt?.effects ?? []) {
+          const paths = effect.protocol === 'project-file-effects-v1' ? candidate.files : candidate.directories;
+          paths.push(...effect.paths);
+        }
+      }
+    }
+    if (typeof row.legacyPath === 'string' && row.legacyPath.length <= 400)
+      candidate.legacy = canonicalFilePath(row.legacyPath);
+    if (candidate.files.length || candidate.directories.length || candidate.legacy) candidates.push(candidate);
+  }
+  const matches = new Map<string, Candidate[]>();
+  const verified = new Set<string>();
+  function after(observedAt: string, path: string, glob: string | null, hostOnly: boolean, kind: 'files' | 'directories') {
+    if (!candidates.length) return;
+    const key = JSON.stringify([path, glob, hostOnly, kind]);
+    let rows = matches.get(key);
+    if (!rows) {
+      const affects = (p: string) => (!path || p === path || p.startsWith(path + '/')) &&
+        (glob === null || matchesProjectPath(path && p!==path ? p.slice(path.length+1) : p, glob));
+      // A later-inserted matching receipt with an equal or newer timestamp
+      // always wins. Typically this leaves just one candidate per path.
+      rows = [];
+      for (const c of candidates) {
+        if (!(c.at > (rows.at(-1)?.at ?? -Infinity))) continue;
+        if (c.files.some(affects) ||
+            (kind === 'directories' && glob === null && c.directories.some(affects)) ||
+            (!hostOnly && c.legacy && affects(c.legacy))) rows.push(c);
+      }
+      matches.set(key, rows);
+    }
+    const time = Date.parse(observedAt);
+    return rows.find(c => c.at > time)?.id;
+  }
+  return { hasNative, after, verified };
+}
+
 export function archivedToolPageText(page: ToolDetailPage & { view: string; textSha256: string }, limit: unknown) {
   const original = page.detail;
   const next = page.nextOffset === null ? '' :
@@ -1454,33 +1528,7 @@ export class ToolContextArchive {
     return messages.filter(message => this.contextObjects.has(message));
   }
 
-  constructor(private store: Store) {
-    // Connection-local, bounded scalar predicate: SQLite selects one relevant
-    // receipt instead of materializing all historical code payloads in JS.
-    store.db.function('lightmao_context_mutation_affects_v1', { deterministic: true },
-      (raw, observed, glob) => {
-        if (typeof raw !== 'string' || raw.length > 400 ||
-            typeof observed !== 'string' || observed.length > 400 ||
-            (glob !== null && (typeof glob !== 'string' || glob.length > 80))) return 0;
-        const path = canonicalFilePath(raw);
-        if (!path || (observed && path !== observed && !path.startsWith(observed + '/'))) return 0;
-        return glob === null || matchesProjectGlob(path.split('/').at(-1)!, glob) ? 1 : 0;
-      });
-    store.db.function('lightmao_context_native_mutation_affects_v1', { deterministic: true },
-      (raw, observed, glob, kind) => {
-        if (typeof raw !== 'string' || raw.length > 2000000 ||
-            typeof observed !== 'string' || observed.length > 400 ||
-            (glob !== null && (typeof glob !== 'string' || glob.length > 80))) return 0;
-        let value: unknown;
-        try { value = JSON.parse(raw); } catch { return 0; }
-        const receipt = sourceMutationReceipt(value);
-        return receipt?.effects.some(effect =>
-          (effect.protocol === 'project-file-effects-v1' || kind === 'directories' && glob === null) &&
-          effect.paths.some(path =>
-          (!observed || path === observed || path.startsWith(observed + '/')) &&
-          (glob === null || matchesProjectGlob(path.split('/').at(-1)!, glob)))) ? 1 : 0;
-      });
-  }
+  constructor(private store: Store) {}
 
   private staleSourceObservation(detail: ToolDetail, scope: Scope, visibleRuns?: Set<string>, hostOnly = false) {
     if (!['inspect_project', 'list_files', 'search_project'].includes(detail.name) ||
@@ -1875,30 +1923,12 @@ export class ToolContextArchive {
     // Query its original same-session, visible-run archive. Failed and merely
     // running calls without authenticated effects do not invalidate observations; unknown effects only retire
     // freshness and never attest that a file was successfully created.
-    const row = this.store.db.prepare(
-      `SELECT id,owner,data FROM records INDEXED BY ${TOOL_CONTEXT_INDEX}
-       WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1
-       AND ${TOOL_CONTEXT_JSON.projectId}=? AND ${TOOL_CONTEXT_JSON.sessionId}=?
-       AND ${TOOL_CONTEXT_JSON.runId} IN (SELECT value FROM json_each(?))
-       AND (lightmao_context_native_mutation_affects_v1(json_extract(data,'$.sourceMutation'),?,?,?)=1
-         OR (?=0 AND ${TOOL_CONTEXT_JSON.name} IN ('write_file','edit_file','delete_file')
-       AND (${TOOL_CONTEXT_JSON.state}='unknown'
-         OR (${TOOL_CONTEXT_JSON.state}='completed' AND NOT ${TOOL_CONTEXT_JSON.isError}))
-       AND lightmao_context_mutation_affects_v1((
-         SELECT CASE WHEN json_valid(p.data) THEN
-           CASE WHEN json_valid(json_extract(p.data,'$.text'))
-             THEN json_extract(json_extract(p.data,'$.text'),'$.arguments.path') END END
-         FROM records AS p WHERE p.kind='tool-payload' AND p.id=records.id AND p.owner=records.owner
-       ),?,?)=1))
-       AND julianday(${TOOL_CONTEXT_JSON.at}) > julianday(?)
-       ORDER BY rowid DESC LIMIT 1`,
-    ).get(scope.ownerId, scope.projectId, scope.sessionId,
-      JSON.stringify([...(visibleRuns || new Set([scope.runId]))]),
-      path, glob, kind, Number(hostOnly), path, glob, observedAt) as
-        { id: string; owner: string; data: string } | undefined;
-    if (!row) return false;
-    const mutation = JSON.parse(row.data) as ToolDetail;
-    if (mutation.id !== row.id || mutation.ownerId !== row.owner ||
+    const index = scope[changes] ?? sourceChanges(this.store, scope, visibleRuns);
+    const id = index.after(observedAt, path, glob, hostOnly, kind);
+    if (id === undefined) return false;
+    if (index.verified.has(id)) return true;
+    const mutation = this.store.get<ToolDetail>('tool-detail', id, scope.ownerId);
+    if (!mutation || mutation.id !== id ||
         mutation.ownerId !== scope.ownerId || mutation.projectId !== scope.projectId ||
         mutation.sessionId !== scope.sessionId ||
         !(visibleRuns || new Set([scope.runId])).has(mutation.runId) ||
@@ -1914,12 +1944,11 @@ export class ToolContextArchive {
           receipt.toolCallId !== mutation.toolCallId || receipt.toolName !== mutation.name ||
           receipt.toolArgumentsSha256 !== sourceMutationDigest(payload.arguments) ||
           mutation.state === 'running' || payload.isError !== mutation.isError) return fail();
-      return true;
-    }
-    if (!payload.result || payload.isError !== mutation.isError ||
+    } else if (!payload.result || payload.isError !== mutation.isError ||
         (mutation.state === 'unknown'
           ? payload.result.details?.outcome !== 'unknown'
           : payload.isError || payload.result.details?.outcome === 'unknown')) return fail();
+    index.verified.add(id);
     return true;
   }
 
@@ -2836,6 +2865,7 @@ export class ToolContextArchive {
     if (
       canonicalFilePath(header.path) !== path ||
       header.sha256 !== fileSha256 ||
+      (payload.arguments?.fileSha256 !== undefined && payload.arguments.fileSha256 !== fileSha256) ||
       header.offset !== offset ||
       header.totalChars !== totalChars ||
       header.nextOffset !== (Number(end) < Number(totalChars) ? Number(end) : null) ||
@@ -3295,16 +3325,9 @@ export class ToolContextArchive {
     const visibleRuns = runIds || (child ? new Set([scope.runId]) : undefined);
     const sourceAware = child || (options?.purpose === 'main' &&
       (!!options.fileVersions?.size || (options.retainReadPages === true && !!visibleRuns?.has(scope.runId))));
-    // Skip native freshness decoding entirely when this scope has no such
-    // receipt. Warm legacy histories keep their bounded exact-ref read cost.
-    const hasNativeMutations = !!this.store.db.prepare(
-      `SELECT 1 FROM records INDEXED BY ${TOOL_CONTEXT_INDEX}
-       WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1
-       AND ${TOOL_CONTEXT_JSON.projectId}=? AND ${TOOL_CONTEXT_JSON.sessionId}=?
-       AND ${TOOL_CONTEXT_JSON.runId} IN (SELECT value FROM json_each(?))
-       AND json_type(data,'$.sourceMutation')='object' LIMIT 1`,
-    ).get(scope.ownerId, scope.projectId, scope.sessionId,
-      JSON.stringify([...(visibleRuns || new Set([scope.runId]))]));
+    const index = sourceChanges(this.store, scope, visibleRuns);
+    scope = { ...scope, [changes]: index };
+    const hasNativeMutations = index.hasNative;
     // Preserve the old decoder's fail-closed boundary without loading bad JSON.
     if (
       this.store.db

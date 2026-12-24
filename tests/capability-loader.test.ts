@@ -1,7 +1,13 @@
 import { test } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { IsolatedExecutor } from '../apps/agent/isolation.ts';
+import { createMediaTools } from '../apps/agent/media-tools.ts';
 import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import { capabilityLoader } from '../apps/agent/capability-loader.ts';
+import { catalog } from '../packages/shared/catalog.ts';
+import { pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
+import { audioCreationIntent, capabilityLoader } from '../apps/agent/capability-loader.ts';
 const pool = [
   'read_file',
   'search_project',
@@ -217,4 +223,64 @@ test('read-only restrictions survive manual, previous and amended groups and can
   assert(denied.every(name => !result.available.includes(name)));
   assert.deepEqual(loader.select().map(t => t.name), [...allow, 'load_capabilities']);
   for (const name of denied) assert.equal(loader.recoverMissingTool(name), undefined);
+});
+
+test('melody requests load authorized audio with or without a game team, without enabling plugins', () => {
+  const prompt = '帮我编一段恐怖的旋律';
+  assert(audioCreationIntent(prompt));
+  assert(audioCreationIntent('compose a short melody'));
+  assert(!audioCreationIntent('分析这段旋律，不要生成音乐'));
+  for (const team of [null, 'game-canvas-2d', 'game-threejs-3d', 'game-godot', null] as const) {
+    const plugins = pluginsInExpertScope(catalog, team);
+    const audio = plugins.find(p => p.id === 'audio-generation')!;
+    assert.equal(audio.enabled, false);
+    assert.equal(audio.installed, false);
+    if (!team) assert(!plugins.some(p => p.tools.includes('prepare_game_asset')));
+    const select = (enabled: boolean, planning = false, input = prompt) => {
+      const tools = plugins.filter(p => enabled || p.id !== audio.id)
+        .flatMap(p => p.tools).map(name => ({ name })) as AgentTool[];
+      return capabilityLoader(tools, input, planning, undefined, { gameTeamActive: !!team })
+        .select().map(tool => tool.name);
+    };
+    assert(!select(false).includes('generate_audio'));
+    assert(!select(true, true).includes('generate_audio'));
+    assert(!select(true, false, '分析已有的旋律').includes('generate_audio'));
+    for (const name of audio.tools) assert(select(true).includes(name), name);
+  }
+});
+
+test('shared job tools alone do not advertise image or video groups in ordinary sessions', () => {
+  const pool = ['get_media_job', 'wait_media_job', 'import_generated_asset'].map(name => ({ name })) as AgentTool[];
+  const loader = capabilityLoader(pool, '继续核对文件', false, undefined, { gameTeamActive: false });
+  const declaration = loader.select().find(t => t.name === 'load_capabilities')!;
+  assert.doesNotMatch(declaration.description, /\b(?:image|video)\b/);
+  assert.equal(loader.recoverMissingTool('get_media_job'), 'audio');
+  assert.equal(loader.recoverMissingTool('generate_audio'), undefined);
+});
+
+test('ordinary audio history cannot recover game-only jobs after leaving a team', async t => {
+  const projectId = randomUUID(), sessionId = randomUUID();
+  const image = { id: randomUUID(), projectId, sessionId, requestId: 'game:image',
+    kind: 'image', name: 'specialist', status: 'completed' };
+  const audio = { ...image, id: randomUUID(), kind: 'audio', name: 'general' };
+  t.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(init.method, 'GET');
+    return Response.json(url.pathname === '/api/generations' ? [image, audio] : image);
+  });
+  const tools = createMediaTools({
+    apiUrl: 'http://localhost', token: 'fixture', root: tmpdir(),
+    projectId, sessionId, runId: randomUUID(), assetIds: new Set(), runIds: new Set(),
+    executor: new IsolatedExecutor(tmpdir()), report() {}, audioOnly: true, audioGeneration: true,
+    allowed: ['get_media_job', 'generate_audio', 'generate_video', 'import_generated_asset'],
+  });
+  assert(!tools.some(t => t.name === 'generate_video'));
+  const lookup = tools.find(t => t.name === 'get_media_job')!;
+  const list = await lookup.execute('list', {});
+  assert.match(JSON.stringify(list.content), /general/);
+  assert.doesNotMatch(JSON.stringify(list.content), /specialist/);
+  const exact = await lookup.execute('exact', { jobId: image.id });
+  assert.match(JSON.stringify(exact.content), /不属于当前会话/);
+  const imported = await tools.find(t => t.name === 'import_generated_asset')!
+    .execute('import', { jobId: image.id, path: 'specialist.png' });
+  assert.match(JSON.stringify(imported.content), /不属于当前会话/);
 });

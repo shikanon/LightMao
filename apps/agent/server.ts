@@ -101,6 +101,7 @@ import {
   type EngineJob,
 } from '../../packages/shared/types.ts';
 import { createProjectTools } from './sandbox.ts';
+import { nativeSearchPath } from './native-search.ts';
 import { DerivedDelivery, needsDerivation } from './derived-delivery.ts';
 import {
   createSubagentSourceSubmissionTool,
@@ -368,7 +369,8 @@ import {
   childGenerationPromptReviewScope,
 } from './generation-prompt-review-inbox.ts';
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
-import { capabilityLoader } from './capability-loader.ts';
+import { installRuntimeDiagnostics } from './runtime-diagnostics.ts';
+import { audioCreationIntent, capabilityLoader } from './capability-loader.ts';
 import { fileExecutionBlock, filePolicyHint, fileToolBlocked, missingToolReason, projectFilePolicy } from './file-policy.ts';
 import { failureHintMode } from './memory-failure-hints.ts';
 import { ProposalGuard, simpleDeclaration } from './memory-turn.ts';
@@ -502,6 +504,7 @@ export async function createLocalAgent(options: AgentOptions) {
     options.actLoopCheckInterval ?? process.env.LIGHTMAO_ACT_LOOP_CHECK_INTERVAL,
   );
   const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  const observeBackend = installRuntimeDiagnostics(app);
   await app.register(multipart, {
     limits: { files: 1, fields: 0, parts: 1, fileSize: 256 * 1024 * 1024 },
   });
@@ -1421,16 +1424,21 @@ export async function createLocalAgent(options: AgentOptions) {
       string,
       { work: Promise<DeviceCredential>; renew: boolean }
     >();
-    async function cloud<T>(path: string, token: string, signal?: AbortSignal): Promise<T> {
+    async function cloud<T>(path: string, token: string, signal?: AbortSignal, requestId?: string): Promise<T> {
       const taskModel = path === '/api/bootstrap' ? board.taskModelId : undefined;
+      const started = performance.now();
       const r = await fetch(`${options.apiUrl}${path}`, {
         headers: { Authorization: `Bearer ${token}`,
           ...(taskModel ? { 'X-Lightmao-Task-Model': taskModel } : {}) },
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(10000)])
           : AbortSignal.timeout(10000),
+      }).catch(error => {
+        observeBackend(path, started, undefined, error, requestId);
+        throw error;
       });
       if (!r.ok) {
+        observeBackend(path, started, r.status, undefined, requestId);
         const body = await r.json().catch(() => ({}));
         return fail(
           r.status,
@@ -1438,7 +1446,11 @@ export async function createLocalAgent(options: AgentOptions) {
           (body as { code?: string }).code,
         );
       }
-      const data = await r.json() as T;
+      const data = await r.json().catch(error => {
+        observeBackend(path, started, r.status, error, requestId);
+        throw error;
+      }) as T;
+      observeBackend(path, started, r.status, undefined, requestId);
       if (taskModel && (data as CloudBootstrap).agentModelRouting?.taskModelId !== taskModel)
         fail(409, '当前云端尚不支持单任务模型，请选择跟随账号或升级服务端');
       return path === '/api/bootstrap' ? personalBootstrap(data as CloudBootstrap) as T : data;
@@ -1820,7 +1832,7 @@ export async function createLocalAgent(options: AgentOptions) {
       }
       const token = tokenOf(req);
       if (!token) fail(401, '请先登录');
-      actors.set(req, await cloud<User>('/api/account/local-session', token));
+      actors.set(req, await cloud<User>('/api/account/local-session', token, undefined, req.id));
       if (closing && !['GET', 'HEAD'].includes(req.method))
         fail(503, '本地服务正在退出，请重新打开应用', 'AGENT_SHUTTING_DOWN');
     });
@@ -2395,6 +2407,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ? (id) => readNativeReferenceCrop(store, owner, task.projectId, referenceIds, id)
             : undefined,
           audioGeneration: !!bootstrap.features?.audioGeneration,
+          audioOnly: !gameTeamActive,
           imageMultipleReferences: !!bootstrap.features?.imageMultipleReferences,
           videoLastFrame: !!bootstrap.features?.videoLastFrame,
           videoAlphaAnchors: !!bootstrap.features?.videoAlphaAnchors,
@@ -3709,7 +3722,9 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           let turns = 0,
             truncatedOutputs = 0;
-          const actLoop = goal ? undefined : new ActLoopWatchdog(loopCheckInterval);
+          const actLoop = goal ? undefined : new ActLoopWatchdog(
+            loopCheckInterval, workMode === 'act' && filePolicy !== 'read-only' && project.access === 'write',
+          );
           const createFeedback = () => workMode !== 'plan' ? new ExecutionFeedback({
             store, ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id,
             prompt: input.prompt, revision: project.revision || 0, goalId: goal?.id,
@@ -4798,6 +4813,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 ? (id) => readNativeReferenceCrop(store, userId, project.id, new Set(referenceIds), id)
                 : undefined,
               audioGeneration: !!bootstrap.features?.audioGeneration,
+              audioOnly: !gameTeamActive,
               imageMultipleReferences: !!bootstrap.features?.imageMultipleReferences,
               videoLastFrame: !!bootstrap.features?.videoLastFrame,
               videoAlphaAnchors: !!bootstrap.features?.videoAlphaAnchors,
@@ -5162,6 +5178,7 @@ export async function createLocalAgent(options: AgentOptions) {
               userId,
             );
           let preparedFunctionalSliceReadCandidate: Awaited<ReturnType<typeof functionalSliceReadFocus>> | undefined;
+          let audioRequested = audioCreationIntent(input.prompt);
           const loader = capabilityLoader(
             pool,
             browserPrompt +
@@ -5349,10 +5366,18 @@ export async function createLocalAgent(options: AgentOptions) {
           let memoryPlugins = bootstrap.plugins;
           let foldedInPreparation = 0;
           const retainReadPages = !goal && (workMode === 'act' || workMode === 'plan') && allowed.includes('read_file');
+          let yieldAfterProjection = false;
+          const yieldForControlRequests = async () => {
+            if (!yieldAfterProjection) return;
+            yieldAfterProjection = false;
+            await new Promise<void>(resolve => setImmediate(resolve));
+            control.controller.signal.throwIfAborted();
+          };
           const normalizeMainContext = (messages: AgentMessage[], sourceByteLimit?: number,
             requestProjection = false, plugins?: CloudBootstrap['plugins'], declarations?: readonly { name: string }[]) => {
             const source = goalObserver?.currentSource();
-            return toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
+            const started = performance.now();
+            const result = toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
               purpose: 'main',
               retainReadPages,
               requestProjection,
@@ -5375,6 +5400,16 @@ export async function createLocalAgent(options: AgentOptions) {
                   }
                 : {}),
             });
+            const durationMs = Math.round(performance.now() - started);
+            if (durationMs >= 16) yieldAfterProjection = true;
+            if (durationMs >= 250) traces.append(userId, run.id, {
+              kind: 'context.slow_normalization', name: '长会话上下文整理耗时',
+              spanId: run.id, status: 'prepared', payload: {
+                durationMs, messages: messages.length, visibleRuns: contextRunIds.size,
+                phase: !requestProjection ? 'history' : sourceByteLimit === undefined ? 'projection' : 'budget',
+              },
+            });
+            return result;
           };
           let outputLimitKey = '';
           let recoveredOutputLimit: ReturnType<typeof readProviderOutputLimitForRecovery>;
@@ -6940,6 +6975,7 @@ export async function createLocalAgent(options: AgentOptions) {
               }
             },
             transformContext: async (messages) => {
+              await yieldForControlRequests();
               // A recorded standalone setting needs no replay of historical file
               // operations. Keep the full transcript for the next ordinary turn.
               if (settingOnly) {
@@ -7082,7 +7118,19 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
               const reviewHint = visualRun?.hint() || (visualRequired() ? unavailableReview : '');
               if (reviewHint) messages = refreshSystemSections(messages, { visualReview: reviewHint });
-              const executionFeedback = [browser?.hint() ||
+              const audioHint = () => {
+                if (!audioRequested || workMode !== 'act' || progressReport || settingOnly || filePolicy === 'read-only') return;
+                const has = (name: string) => budgetTools.some(t => t.name === name);
+                if (has('generate_audio'))
+                  return '用户要求创作音频。优先使用音频能力，核对原任务状态和真实产物。除非需要接入项目，否则不要反复读取或搜索项目源码。';
+                const plugin = memoryPlugins.find(p => p.id === 'audio-generation');
+                const canRequest = bootstrap.features?.audioGeneration && plugin && plugin.available !== false &&
+                  !(plugin.installed && plugin.enabled) && has('request_capability') &&
+                  !capabilityPaused(projects.capabilityPauses(userId, project.id), 'plugins', plugin.id);
+                return '当前没有可用的音频生成工具。不要反复搜索源码或声称已生成音频。' +
+                  (canRequest ? '用 request_capability 请求启用 audio-generation。' : '向用户明确说明能力限制。');
+              };
+              const executionFeedback = [audioHint(), browser?.hint() ||
                 (restrictDesktop && browserUnavailable ? browserUnavailable + '不能改用系统窗口。' : ''),
                 feedback?.hint(), actLoop?.advice, acceptance?.hint(),
                 acceptance && acceptanceGuidance(visualTarget().objective),
@@ -7099,6 +7147,7 @@ export async function createLocalAgent(options: AgentOptions) {
               ], budgetTools).reduce((sum, segment) => sum + segment.bytes, 0);
               const sourceByteLimit = mainSourceByteLimit(fixedRequestBytes, requestModelConfig);
               messages = normalizeMainContext(messages, sourceByteLimit, true, memoryPlugins, budgetTools);
+              await yieldForControlRequests();
               const sendImages = !progressReport && modelImageInput(requestModelConfig) &&
                 !noVisualUpload(input.prompt) && !noVisualUpload(visualTarget().objective);
               imagePolicyReason = sendImages ? undefined : !modelImageInput(requestModelConfig)
@@ -8396,6 +8445,9 @@ export async function createLocalAgent(options: AgentOptions) {
               const id = (event.message as { lightmaoMessageId?: string }).lightmaoMessageId;
               const received = id && id !== userMessageId && s.messages.findLast((m) => m.id === id);
               if (received && received.steering) {
+                actLoop?.resetEvidence();
+                audioRequested = audioCreationIntent(received.text);
+                if (audioRequested) loader.recoverMissingTool('generate_audio');
                 const amended = browserIntent(received.text);
                 if (amended.scoped || amended.forbidden) {
                   restrictDesktop = true;
@@ -9396,8 +9448,12 @@ export async function createLocalAgent(options: AgentOptions) {
                 grantsPermissions: false,
               },
             });
-          const codeSearchHint = selectTools().some((tool) => tool.name === 'search_project')
-            ? '\n定位源码先用search_project查当前文字和行号，再read_file核对需要的上下文与SHA；搜索片段不是整文件已读，旧归档不能代替已变更源码。'
+          const searchTools = new Set(selectTools().map((tool) => tool.name));
+          const codeSearchHint = searchTools.has('search_project')
+            ? '\n' + (searchTools.has('list_files') ? '有文件名线索先用list_files的query或glob缩小范围。' : '') +
+              'search_project查内容' + (nativeSearchPath() ? '，精确找调用用ast模式' : '') + '。' +
+              (searchTools.has('read_file') ? '按命中用read_file核对原文与SHA。' : '') +
+              '片段不代表通读，旧归档须复核。'
             : '';
           const moduleLinkHint = selectTools().some((tool) => tool.name === 'inspect_module_links')
             ? '\nJS/TS写入中的moduleLinks或inspect_module_links可核对当前出向静态相对ESM接口。按消费/提供SHA读原文修复未公开的导入；未知范围保留。静态检查不能证明实际运行结果。'
@@ -9564,7 +9620,9 @@ export async function createLocalAgent(options: AgentOptions) {
             run.stopReason = 'repeated-tool-loop';
             run.error = stoppedForLoop.cause === 'invalid-arguments'
               ? `连续 ${stoppedForLoop.consecutiveRepeatedTurns} 轮提交了相同的无效参数，${stoppedForLoop.repeatedTools.join('、')} 未执行。已停止重复请求，保留此前进度。`
-              : `最近 ${stoppedForLoop.consecutiveRepeatedTurns} 轮重复了已完成的工具操作，没有发现新的结果。已保留文件和会话，可指定新的方向继续。`;
+              : stoppedForLoop.repeatedTools.includes('search_project')
+                ? `连续 ${stoppedForLoop.consecutiveRepeatedTurns} 轮读搜未获得新证据，已停止循环并保留文件和会话。`
+                : `最近 ${stoppedForLoop.consecutiveRepeatedTurns} 轮重复了已完成的工具操作，没有发现新的结果。已保留文件和会话，可指定新的方向继续。`;
           } else run.status = 'completed';
           if (reportFailureDiagnostic) run.text = '';
           if (closing && run.status === 'interrupted')
@@ -12175,7 +12233,7 @@ export async function createLocalAgent(options: AgentOptions) {
         return sessionFiles(owner, req.params.id, sessionId, async () => {
           const project = await projects.requireAccess(req.params.id, owner);
           if (operation === 'files')
-            return executor.file(project.root, false, 'list_files', { path: path ?? '.' });
+            return executor.file(project.root, false, 'list_project_files', { path: path ?? '.' });
           if (!path) fail(400, '请选择文件');
           return { text: await executor.file<string>(project.root, false, 'read_file', { path }) };
         });

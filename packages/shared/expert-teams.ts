@@ -180,7 +180,6 @@ export function skillAvailable(
 const gamePlugins = new Set([
   'playtest',
   'image-generation',
-  'audio-generation',
   'video-generation',
   'godot',
   'inspector',

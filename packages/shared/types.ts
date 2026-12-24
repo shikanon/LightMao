@@ -1146,6 +1146,7 @@ export interface Usage {
   completionTokens?: number;
   reasoningEffort?: import('./account.ts').ReasoningEffort;
   upstreamStatus?: number;
+  transportCode?: string;
   failureReason?:
     'upstream_error' | 'network_error' | 'stream_incomplete' | 'client_cancelled' | 'timeout';
 }

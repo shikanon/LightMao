@@ -61,6 +61,8 @@ export function createMediaTools(options: {
   generationHistory?: boolean;
   nativeLayerSource?: (assetId: string) => ReturnType<typeof readNativeReferenceCrop>;
   audioGeneration?: boolean;
+  /** Shared job tools must not expose specialist jobs after leaving a team. */
+  audioOnly?: boolean;
   imageMultipleReferences?: boolean;
   videoLastFrame?: boolean;
   videoAlphaAnchors?: boolean;
@@ -176,6 +178,7 @@ export function createMediaTools(options: {
     const job = await call<GenerationJob>('/api/generations/' + encodeURIComponent(id), signal);
     if (
       job.id !== id ||
+      (options.audioOnly && job.kind !== 'audio') ||
       job.projectId !== cloudProject ||
       (job.sessionId !== options.sessionId && !runs().has(job.requestId.split(':')[0]))
     )
@@ -228,6 +231,7 @@ export function createMediaTools(options: {
   ] as const) {
     const kind =
       operation === 'generate_video' ? 'video' : operation === 'generate_audio' ? 'audio' : 'image';
+    if (options.audioOnly && kind !== 'audio') continue;
     if (kind === 'audio' && !options.audioGeneration) continue;
     const needsReference = kind !== 'audio' && options.requireReferenceAsset;
     const promptLimit = kind === 'audio' ? 3000 : 6000;
@@ -245,7 +249,7 @@ export function createMediaTools(options: {
           ? '生成角色或场景图片'
           : kind === 'video'
             ? '生成大招或过场视频'
-            : '生成游戏配乐或音效',
+            : '生成音乐或音效',
       executionMode: 'sequential',
       description:
         (needsReference && !decomposing
@@ -275,7 +279,7 @@ export function createMediaTools(options: {
                   ? '在源视频确认动作裁边后，可以alphaAnchorPaddingPercent设置每侧的留白（短边百分比，12到32）。按动作幅度增大留白后使用新候选，经同一视觉审查与全帧质检。'
                   : '') +
                 '返回同一jobId，用wait_media_job等待；未知结果不可再次生成。视频是媒体素材，不是骨骼动画或战斗代码。'
-              : '使用Seed-Audio生成可导入的PCM WAV。提示词描述配乐/单个事件音效、希望的时长、乐器与节奏；使用已选WAV作参考时在提示词引用@音频1。返回原jobId，wait_media_job等待、import_generated_asset写入.wav。unknown查原任务。游戏中实际触发并采音后再判断声音是否接入。') +
+              : '使用Seed-Audio生成可导入的PCM WAV。提示词描述音乐、旋律或单个事件音效、希望的时长、乐器与节奏；使用已选WAV作参考时在提示词引用@音频1。返回原jobId，wait_media_job等待、import_generated_asset写入.wav。unknown查原任务。如需接入游戏，实际触发并采音后再判断是否接入。') +
         (checkPriorLayers
           ? '同一原片裁切已有本Goal分层时先核对原任务。复刻新阶段选该阶段的实际原片帧。确有补层或修复差距时用refineLayerJobId引用原分层任务，并在新提示词写明要改的层。'
           : ''),
@@ -729,7 +733,10 @@ export function createMediaTools(options: {
     tools.push({
       name: wait ? 'wait_media_job' : 'get_media_job',
       label: wait ? '等待同一媒体任务' : '查看媒体任务',
-      description: wait
+      description: options.audioOnly
+        ? (wait ? '按 jobId 等待原音频任务，最多120秒。停止等待不会取消或退费。'
+          : '按 jobId 或原 requestId 核对音频任务，省略两者分页列出本会话任务。结果未知时先核对原任务，不要重提。')
+        : wait
         ? '有界等待已有任务，最多120秒，不调用创建接口；停止等待不会取消或退费上游任务。返回真实阶段、图层和drawRect。unknown且已有缓存产物时reconcile:true仅恢复原任务入库，不重提上游。'
         : '读取已有媒体任务和图层。用jobId或原requestId精确查询，可用kind核对任务类型，placementViewport:{width,height}可取得每层drawRect=[x,y,width,height]。space为native-reference-frame时按同一原片阶段直接使用坐标；generation-canvas仅表示生成画布范围。提示词评审的promptReview.jobId属于感知任务，用get_perception_result。省略jobId和requestId分页列本会话或Goal的任务，默认8项，按nextCursor继续。任务完成与坐标只证明生成和几何，导入、显示与验收须另验。unknown或failed且recovery.available时可用reconcile:true恢复原任务入库，不重复创建。',
       parameters: Type.Object({
@@ -750,7 +757,7 @@ export function createMediaTools(options: {
               requestId: Type.Optional(Type.String({ maxLength: 160 })),
               limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: '仅列表分页' })),
               kind: Type.Optional(
-                Type.Union([Type.Literal('image'), Type.Literal('video'), Type.Literal('audio')]),
+                options.audioOnly ? Type.Literal('audio') : Type.Union([Type.Literal('image'), Type.Literal('video'), Type.Literal('audio')]),
               ),
             }
           : {}),
@@ -776,6 +783,7 @@ export function createMediaTools(options: {
             })
             .strict()
             .parse(raw);
+          if (options.audioOnly && args.kind && args.kind !== 'audio') throw Error('当前仅可查询音频任务');
           if (wait && args.requestId) throw Error('等待任务需要jobId，不能通过requestId重建任务');
           if (args.jobId && args.requestId) throw Error('jobId与requestId只能提供一个精确任务标识');
           if (!args.jobId && !args.requestId) {
@@ -788,7 +796,7 @@ export function createMediaTools(options: {
               ? await readGenerationHistoryPage({
                   projectId: cloudProject,
                   cursor: args.cursor,
-                  kind: args.kind,
+                  kind: options.audioOnly ? 'audio' : args.kind,
                   limit: args.limit ?? 8,
                   get: (path, s) => call(path, s),
                   signal,
@@ -798,6 +806,7 @@ export function createMediaTools(options: {
               .filter(
                 (job) =>
                   job.projectId === cloudProject &&
+                  (!options.audioOnly || job.kind === 'audio') &&
                   (!args.kind || job.kind === args.kind) &&
                   (job.sessionId === options.sessionId || runs().has(job.requestId.split(':')[0])),
               )
@@ -836,6 +845,7 @@ export function createMediaTools(options: {
             job = await call<GenerationJob>(lookupPath, signal);
             if (
               job.requestId !== args.requestId ||
+              (options.audioOnly && job.kind !== 'audio') ||
               job.projectId !== cloudProject ||
               (job.sessionId !== options.sessionId && !runs().has(job.requestId.split(':')[0]))
             )
@@ -930,8 +940,9 @@ export function createMediaTools(options: {
     name: 'import_generated_asset',
     label: '将生成素材导入项目',
     executionMode: 'sequential',
-    description:
-      '把当前Goal已完成任务的素材按字节校验导入项目相对路径。分层用layerZIndex选指定层。layer.placement.drawRect给出实际目标画布的[x,y,width,height]，用同一素材路径和矩形接入同阶段场景。不同画布用get_media_job传placementViewport。layer.size仅是图层像素尺寸，局部图层不要拉伸铺满。角色动画共用固定pivot。需要目录写授权，不覆盖不同既有内容。',
+    description: options.audioOnly
+      ? '将本会话已完成的音频任务按字节校验导入项目相对路径，需写入权限，不覆盖不同内容。'
+      : '把当前Goal已完成任务的素材按字节校验导入项目相对路径。分层用layerZIndex选指定层。layer.placement.drawRect给出实际目标画布的[x,y,width,height]，用同一素材路径和矩形接入同阶段场景。不同画布用get_media_job传placementViewport。layer.size仅是图层像素尺寸，局部图层不要拉伸铺满。角色动画共用固定pivot。需要目录写授权，不覆盖不同既有内容。',
     parameters: Type.Object({
       jobId: Type.String(),
       path: Type.String({ maxLength: 400 }),

@@ -97,6 +97,11 @@ try {
     !existsSync(join(source, 'dist/runtime/computer-use/agent-desktop-macos-helper')) ||
     !existsSync(join(source, 'apps/desktop/notices/agent-desktop-LICENSE.txt')) ||
     !existsSync(join(source, 'dist/agent/index.js')) ||
+    !existsSync(join(source, 'dist/runtime/search/lightmao-search')) ||
+    !existsSync(join(source, 'dist/runtime/search/fd')) ||
+    !existsSync(join(source, 'dist/runtime/search/NOTICES.txt')) ||
+    !existsSync(join(source, 'dist/runtime/read-worker.cjs')) ||
+    !existsSync(join(source, 'dist/runtime/read-regex-worker.cjs')) ||
     !existsSync(join(source, 'dist/runtime/file-worker.cjs')) ||
     !existsSync(join(source, 'dist/runtime/general-verification-worker.cjs')) ||
     !existsSync(join(source, 'dist/runtime/project-fingerprint-worker.cjs'))

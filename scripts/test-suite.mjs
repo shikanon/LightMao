@@ -30,6 +30,9 @@ const unitTests = new Set([
   'tests/visual-recovery.test.ts',
   'tests/file-policy.test.ts',
   'tests/project-patch.test.ts',
+  'tests/project-search.test.ts',
+  'tests/project-search-context.test.ts',
+  'tests/project-search-agent-policy.test.ts',
   'tests/trace-diff.test.ts',
   'tests/trace-timeline.test.ts',
   'tests/run-results.test.ts',
@@ -102,6 +105,7 @@ if (process.platform === 'darwin') {
   unitTests.add('tests/general-conversation-native.test.ts');
   unitTests.add('tests/general-verification-host-native.test.ts');
   unitTests.add('tests/project-memory-main-native.test.ts');
+  unitTests.add('tests/project-search-agent.test.ts');
   unitTests.add('tests/memory-dream-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');

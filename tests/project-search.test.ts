@@ -346,3 +346,386 @@ test('HTTP bootstrap adds builtin workspace search once while preserving disable
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('directory cursors survive projection, expose all 210 files and reject stale or swapped queries', () =>
+  fsFixture(async (root, write) => {
+    const { listDirectoryPage } = await import('../apps/agent/project-directory.ts');
+    const { summarizeToolOutput } = await import('../apps/agent/tool-context.ts');
+    const names = Array.from(
+      { length: 210 },
+      (_, i) => 'file-' + String(i).padStart(3, '0') + '.ts',
+    );
+    for (const name of names) await write('src/' + name, 'hello');
+    const collected: string[] = [];
+    let cursor: string | null = null;
+    let first: string | undefined;
+    do {
+      const page = await listDirectoryPage(root, { path: 'src', cursor: cursor ?? undefined });
+      assert(!Array.isArray(page));
+      assert.equal(page.total, 210);
+      const projected = JSON.parse(summarizeToolOutput('list_files', JSON.stringify(page), false));
+      assert.deepEqual(projected, page);
+      collected.push(...page.entries.map((row) => row.name));
+      assert.equal(page.complete, !page.next);
+      cursor = page.next;
+      first ??= cursor ?? undefined;
+    } while (cursor);
+    assert.deepEqual(collected, names);
+    assert(first);
+    await assert.rejects(listDirectoryPage(root, { path: 'src', query: 'file', cursor: first }), {
+      code: 'DIRECTORY_CURSOR_STALE',
+    });
+    await write('src/new.ts', 'new');
+    await assert.rejects(listDirectoryPage(root, { path: 'src', cursor: first }), {
+      code: 'DIRECTORY_CURSOR_STALE',
+    });
+    await write('src/local/QuickPlayer.ts', 'demo');
+    await write('node_modules/QuickPlayer.ts', 'demo');
+    await write('src/.hidden/QuickPlayer.ts', 'demo');
+    await write('src/secrets.json', 'demo');
+    const ranked = await listDirectoryPage(root, { query: 'qkply', glob: 'src/**/*.ts' });
+    assert(!Array.isArray(ranked));
+    assert.deepEqual(
+      ranked.entries.map((row) => row.name),
+      ['src/local/QuickPlayer.ts'],
+    );
+    await assert.rejects(listDirectoryPage(root, { glob: '../*' }));
+  }));
+
+test('broad preview and per-file count surface a rare match on page one, with independent cursors', () =>
+  fsFixture(async (root, write) => {
+    await write('src/a.js', 'key\n'.repeat(300));
+    await write('src/nested/b.js', 'key\n');
+    await write('src/nested/b.ts', 'key');
+    const args = { query: 'key', glob: 'src/**/*.js' };
+    const first = await searchProject(root, args);
+    assert.deepEqual(first.alsoFoundIn, ['src/nested/b.js']);
+    assert.equal(first.matches.length, 8);
+    assert(first.next);
+    await assert.rejects(searchProject(root, { ...args, mode: 'files', cursor: first.next }), {
+      code: 'SEARCH_CURSOR_STALE',
+    });
+    const counts = await searchProject(root, { ...args, mode: 'count' });
+    assert.deepEqual(
+      counts.matches.map((m) => [m.path, m.count]),
+      [
+        ['src/a.js', 300],
+        ['src/nested/b.js', 1],
+      ],
+    );
+    assert.equal(counts.complete, true);
+    const { projectSearchContext } = await import('../apps/agent/project-search-context.ts');
+    const shown = JSON.parse(projectSearchContext(counts, 1580)!);
+    assert.deepEqual(
+      shown.matches.map((m: { count: number }) => m.count),
+      [300, 1],
+    );
+    const pattern = await searchProject(root, { ...args, flags: 'i', mode: 'count' });
+    assert.equal(pattern.matches[0].lowerBound, true);
+    assert.equal(pattern.matches[1].count, 1);
+    for (let i = 0; i < 12; i++) await write('more/f' + i + '.ts', 'key '.repeat(100));
+    const files: string[] = [];
+    let cursor;
+    do {
+      const page = await searchProject(root, { query: 'key', path: 'more', mode: 'count', cursor });
+      assert(page.matches.every((m) => m.count === 100));
+      files.push(...page.matches.map((m) => m.path));
+      cursor = page.next ?? undefined;
+    } while (cursor);
+    assert.equal(files.length, 12);
+    assert.equal(new Set(files).size, 12);
+  }));
+
+test('common source extensions, UTF-16 offsets in Rust regex, case, word, context and JS/TS navigation', () =>
+  fsFixture(async (root, write) => {
+    for (const ext of ['go', 'kt', 'swift', 'java', 'vue', 'sh'])
+      await write('src/test.' + ext, 'target');
+    assert.equal((await searchProject(root, { query: 'target' })).matches.length, 6);
+    const path = 'demo.ts';
+    const source =
+      '\uFEFF中文🙂\r\nfunction task42() {}\r\nfunction main(){ TASK42(); task42(); task42_extra(); }\n// task42';
+    await write(path, source);
+    const hits = await searchProject(root, { path, query: 'task[0-9]+', flags: 'riw', context: 0 });
+    assert.deepEqual(
+      hits.matches.map((m) => [m.charOffset, m.line]),
+      Array.from(source.matchAll(/\btask[0-9]+\b/gi), (m) => [
+        m.index,
+        source.slice(0, m.index).split('\n').length,
+      ]),
+    );
+    assert(!hits.matches[0].snippet.includes('main'));
+    const nearby = await searchProject(root, { path, query: 'main', context: 1 });
+    assert(nearby.matches[0].snippet.startsWith('function task42'));
+    assert(nearby.matches[0].snippet.endsWith('// task42'));
+    assert.equal((await searchProject(root, { path, query: 'task[0-9]+' })).matches.length, 0);
+    const symbols = await searchProject(root, { path, query: 'task42', mode: 'symbol' });
+    assert.deepEqual(
+      symbols.matches.map((m) => [m.role, m.caller]),
+      [
+        ['declaration', undefined],
+        ['call', 'main'],
+      ],
+    );
+    await assert.rejects(searchProject(root, { path, query: 'foo|', flags: 'r' }), {
+      code: 'SEARCH_PATTERN_INVALID',
+    });
+    await assert.rejects(searchProject(root, { path, query: '(?=foo)', flags: 'r' }), {
+      code: 'SEARCH_PATTERN_INVALID',
+    });
+    await assert.rejects(searchProject(root, { path, query: 'task', flags: 'rx' }));
+    await write('other/x.png', 'unknown');
+    const missing = await searchProject(root, { path: 'other', query: 'none' });
+    assert.equal(missing.complete, false);
+    assert.equal(missing.stoppedBy, 'unsupported_extension');
+  }));
+
+test('positioned windows round-trip a multi-block UTF-8 match and reject stale versions and split pairs', () =>
+  fsFixture(async (root, write) => {
+    const { readTextPage } = await import('../apps/agent/project-read.ts');
+    const path = 'index.html',
+      query = '页🙂界';
+    const source =
+      '\uFEFF\r\n' + 'x'.repeat(65536 - 7) + query + 'x'.repeat(1024 * 1024) + '\r\n' + query;
+    await write(path, source);
+    const found = await searchProject(root, { path, query });
+    assert.equal(found.complete, true);
+    assert.deepEqual(
+      found.matches.map((m) => [m.charOffset, m.line]),
+      [
+        [source.indexOf(query), 2],
+        [source.lastIndexOf(query), 3],
+      ],
+    );
+    for (const m of found.matches) {
+      const args = { path, offset: m.charOffset, fileSha256: m.fileSha256 };
+      const page = await readTextPage(root, { ...args, limit: 4 });
+      assert.equal(page.text, query);
+      assert.equal(page.totalChars, source.length);
+      assert.equal(page.sha256, sha(source));
+      await assert.rejects(readTextPage(root, { ...args, offset: m.charOffset + 2 }), /字符中间/);
+    }
+    await assert.rejects(readTextPage(root, { path, offset: 0 }), /512 KiB/);
+    await write(path, source + '!');
+    await assert.rejects(
+      readTextPage(root, { path, offset: 0, fileSha256: found.matches[0].fileSha256 }),
+      { code: 'SEARCH_SOURCE_CHANGED' },
+    );
+    const partial = await searchProject(root, { path, query, flags: 'i' });
+    assert.equal(partial.complete, false);
+    assert.match(partial.guidance!, /无 flags/);
+  }));
+
+test('reused inventory rechecks directory membership, content and version even across same-size changes', () =>
+  fsFixture(async (root, write) => {
+    const { searchProjectContents } = await import('../apps/agent/project-search.ts');
+    const { projectPath } = await import('../apps/agent/project-file-access.ts');
+    const { projectPathPartBlocked } =
+      await import('../apps/agent/missing-directory-observation.ts');
+    const reuse: import('../apps/agent/project-search.ts').SearchReuse = {};
+    const search = (query: string) =>
+      searchProjectContents(
+        root,
+        { query },
+        { path: (p) => projectPath(root, p), blocked: projectPathPartBlocked },
+        undefined,
+        reuse,
+      );
+    await write('src/a.js', 'AA');
+    const a = await search('miss'),
+      before = reuse.inventory;
+    assert(before);
+    await write('src/a.js', 'BB');
+    assert.notEqual((await search('miss')).scanVersion, a.scanVersion);
+    assert.equal((await search('BB')).matches.length, 1);
+    assert.equal(reuse.inventory, before);
+    await write('src/b.js', 'BB');
+    assert.equal((await search('BB')).matches.length, 2);
+    assert.notEqual(reuse.inventory, before);
+  }));
+
+test(
+  'packaged read workers execute patterns, positions and syntax in the macOS sandbox',
+  { skip: process.platform !== 'darwin', timeout: 45000 },
+  () =>
+    fsFixture(async (root, write) => {
+      const executor = new IsolatedExecutor(join(dirname(root), 'workers'));
+      try {
+        await executor.ready();
+        const path = 'src/test.ts';
+        await write(path, '// 中文🙂\nfunction target(){}\nfunction launch(){ target(); }');
+        const search = (args: Record<string, unknown>) =>
+          executor.file<ProjectSearchResult>(root, false, 'search_project', { path, ...args });
+        const r = await search({ query: 'TARGET', flags: 'iw' });
+        assert.equal(r.matches.length, 2);
+        const located = r.matches[1];
+        const page = await executor.file<{ text: string }>(root, false, 'read_file_page', {
+          path,
+          fileSha256: located.fileSha256,
+          offset: located.charOffset,
+          limit: 6,
+        });
+        assert.equal(page.text, 'target');
+        const symbols = await search({ query: 'target', mode: 'symbol' });
+        assert.equal(symbols.matches[1].caller, 'launch');
+        const files = await executor.file<{ entries: { name: string }[] }>(
+          root,
+          false,
+          'list_files',
+          { query: 'tst', glob: 'src/**/*.ts' },
+        );
+        assert.equal(files.entries[0].name, path);
+        assert(
+          Array.isArray(await executor.file(root, false, 'list_project_files', { path: 'src' })),
+        );
+      } finally {
+        await executor.close();
+      }
+    }),
+);
+
+test(
+  'native search uses pinned tools and preserves permission, location, cursor and cancellation contracts',
+  { skip: process.platform !== 'darwin', timeout: 45000 },
+  () =>
+    fsFixture(async (root, write) => {
+      const { nativeSearchPath } = await import('../apps/agent/native-search.ts');
+      if (!nativeSearchPath() && !process.env.CI) return;
+      assert(nativeSearchPath());
+      const executor = new IsolatedExecutor(join(dirname(root), 'native-tools'));
+      const commands: string[] = [];
+      const spawn = executor.spawn.bind(executor);
+      executor.spawn = async (...params: Parameters<IsolatedExecutor['spawn']>) => {
+        commands.push(params[0].split('/').at(-1)!);
+        return spawn(...params);
+      };
+      const search = (args: Record<string, unknown>) =>
+        executor.file<ProjectSearchResult>(root, false, 'search_project', args);
+      const list = (args: Record<string, unknown>) =>
+        executor.file<{ entries: { name: string }[] }>(root, false, 'list_files', args);
+      try {
+        await executor.ready();
+        commands.length = 0; // Exclude the sandbox readiness probe.
+        const path = 'src/QuickPlayer.ts';
+        const source =
+          '\uFEFF// 中文🙂\r\nfunction play(a: string){}\nconst label="play(x)";\n// play(song)\n' +
+          Array.from({ length: 15 }, (_, i) => 'play(\n  song' + i + '\n);').join('\n');
+        await write(path, source);
+        await write('src/other.ts', 'const text = "play(data)"');
+        for (const p of [
+          'credentials/QuickPlayer.ts',
+          'node_modules/QuickPlayer.ts',
+          '.git/QuickPlayer.ts',
+          'src/Secrets.json',
+          'src/password.txt',
+        ])
+          await write(p, 'private-canary');
+        await writeFile(join(dirname(root), 'outside.ts'), 'private-canary');
+        await fixtureLink(join(dirname(root), 'outside.ts'), join(root, 'escape.ts'));
+        await link(join(dirname(root), 'outside.ts'), join(root, 'hardlink.ts'));
+        const tools = createProjectTools(root, ['search_project', 'list_files'], executor);
+        assert.equal(tools.length, 2);
+        assert(
+          JSON.stringify(tools.find((t) => t.name === 'search_project')!.parameters).includes(
+            '"ast"',
+          ),
+        );
+        assert.deepEqual(
+          (await list({ query: 'qkply', glob: '**/*.ts' })).entries.map((e) => e.name),
+          [path],
+        );
+        assert.deepEqual(
+          (await list({ path: 'src', glob: '**/*' })).entries.map((e) => e.name),
+          ['QuickPlayer.ts', 'other.ts'],
+        );
+        const miss = await search({ query: 'private-canary' });
+        assert(!miss.matches.length);
+        assert(miss.skipped.non_regular);
+        assert(!miss.complete);
+        for (const p of ['.git', '../', '/etc', 'credentials', 'escape.ts'])
+          await assert.rejects(search({ path: p, query: 'canary' }));
+        await assert.rejects(list({ path: '../', query: 'canary' }));
+        const literal = await search({ query: 'play(', path });
+        const old = await searchProject(root, { query: 'play(', path });
+        assert.deepEqual(literal.matches, old.matches);
+        assert.deepEqual(literal.next, old.next);
+        const re = await search({ path, query: 'SONG[0-9]+', flags: 'riw', mode: 'count' });
+        assert.equal(re.matches[0].count, 15);
+        assert.equal(re.matches[0].charOffset, source.indexOf('song0'));
+        const args = { mode: 'ast', glob: 'src/**/*.ts', query: 'play($VALUE)' };
+        const first = await search(args);
+        assert(first.next);
+        assert.equal(first.matches.length, 8);
+        const second = await search({ ...args, cursor: first.next });
+        const ranges = [...first.matches, ...second.matches].map((m) =>
+          source.slice(m.charOffset, m.charOffset + m.matchLength),
+        );
+        assert.deepEqual(
+          ranges,
+          Array.from({ length: 15 }, (_, i) => 'play(\n  song' + i + '\n)'),
+        );
+        assert.deepEqual(new Set(commands), new Set(['fd', 'lightmao-search']));
+        await assert.rejects(search({ ...args, flags: 'i' }), { code: 'SEARCH_AST_INVALID' });
+        await assert.rejects(search({ ...args, mode: 'content', cursor: first.next }), {
+          code: 'SEARCH_CURSOR_STALE',
+        });
+        await write(path, source + '!');
+        await assert.rejects(search({ ...args, cursor: first.next }), {
+          code: 'SEARCH_CURSOR_STALE',
+        });
+        const aborted = new AbortController();
+        aborted.abort();
+        await assert.rejects(executor.file(root, false, 'search_project', args, aborted.signal), {
+          name: 'AbortError',
+        });
+        assert.equal(await readFile(join(dirname(root), 'outside.ts'), 'utf8'), 'private-canary');
+      } finally {
+        await executor.close();
+      }
+    }),
+);
+
+test(
+  'native syntax search supports distinct languages and nested matches across a page boundary',
+  { skip: process.platform !== 'darwin', timeout: 45000 },
+  () =>
+    fsFixture(async (root, write) => {
+      const { nativeSearchPath } = await import('../apps/agent/native-search.ts');
+      if (!nativeSearchPath() && !process.env.CI) return;
+      const ex = new IsolatedExecutor(join(dirname(root), 'ast'));
+      try {
+        await ex.ready();
+        for (const [ext, src] of [
+          ['py', '# send(x)\nsend(data)'],
+          ['go', 'package p\nfunc run(){send(data)}'],
+          ['js', '// send(arg)\nsend(data);'],
+          ['rs', 'fn run(){ send(data); }'],
+          ['java', 'class C{ void run(){send(data);} }'],
+        ]) {
+          const path = 'demo.' + ext;
+          await write(path, src);
+          const page = await ex.file<ProjectSearchResult>(root, false, 'search_project', {
+            query: 'send($ARG)',
+            mode: 'ast',
+            path,
+          });
+          assert.equal(page.matches.length, 1, JSON.stringify({ ext, page }));
+          assert.equal(page.matches[0].charOffset, src.indexOf('send(data)'));
+        }
+        const path = 'nested.ts';
+        await write(path, 'wrap('.repeat(10) + 'x' + ')'.repeat(10));
+        const query = { path, query: 'wrap($X)', mode: 'ast' };
+        const first = await ex.file<ProjectSearchResult>(root, false, 'search_project', query);
+        assert(first.next);
+        const next = await ex.file<ProjectSearchResult>(root, false, 'search_project', {
+          ...query,
+          cursor: first.next,
+        });
+        assert.deepEqual(
+          [...first.matches, ...next.matches].map((m) => m.charOffset),
+          Array.from({ length: 10 }, (_, i) => 5 * i),
+        );
+      } finally {
+        await ex.close();
+      }
+    }),
+);

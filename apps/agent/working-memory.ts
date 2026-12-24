@@ -79,9 +79,10 @@ export function projectObservation({
   }
   const value = JSON.parse(first.text);
   if (name === 'list_files') {
+    const rows = value?.protocol==='project-directory-page-v1' ? value.entries : value;
     if (
-      !Array.isArray(value) ||
-      !value.every(
+      !Array.isArray(rows) ||
+      !rows.every(
         (row) => typeof row?.name === 'string' && (row.type === 'file' || row.type === 'directory'),
       )
     )
@@ -89,7 +90,7 @@ export function projectObservation({
     return {
       kind: 'file',
       label: '目录',
-      key: digest(args.path || '.'),
+      key: digest([args.path || '.',args.query,args.glob,args.cursor]),
       version: digest(value),
       maxAgeMs: 60_000,
     };

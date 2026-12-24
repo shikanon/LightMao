@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import Fastify from 'fastify';
+import { transportCode } from '../packages/shared/transport-code.ts';
+import { installRuntimeDiagnostics } from '../apps/agent/runtime-diagnostics.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -136,6 +139,7 @@ test('transport rejection is observed once, preserves the actual thrown error an
   assert.equal(calls, 1);
   assert.equal(events.length, 2);
   assert.equal(events[1].phase, 'fetch_error');
+  assert(Number.isFinite(events[1].durationMs));
   assert.deepEqual(events[1].error, { name: 'TypeError', code: 'ECONNRESET', aborted: true });
   assert.equal(events[1].feeState, 'unverified');
   assert.equal(events[1].grantsRetry, false);
@@ -297,3 +301,33 @@ for (const status of [408, 502, 200]) {
     }
   });
 }
+
+test('agent diagnostics correlate local and backend failures without logging URLs or exception text', async () => {
+  const app = Fastify();
+  const events: object[] = [];
+  const observe = installRuntimeDiagnostics(app, event => events.push(event));
+  const failure = new Error('private transport details', {
+    cause: new Error('private host', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } }),
+  });
+  assert.equal(transportCode(failure), 'UND_ERR_CONNECT_TIMEOUT');
+  assert.equal(transportCode({ name: 'TimeoutError', code: 23 }), 'TimeoutError');
+  assert.equal(transportCode({ code: 'private' }), undefined);
+  app.get('/sessions/:session', async (req, reply) => {
+    observe('/api/account/local-session', performance.now(), undefined, failure, req.id);
+    return reply.code(503).send({ error: 'private body' });
+  });
+  try {
+    const res = await app.inject('/sessions/private-id?key=private-key');
+    assert.equal(res.statusCode, 503);
+    assert.equal(events.length, 3);
+    assert.deepEqual(events[0], { stage: 'agent_ready' });
+    assert.equal((events[1] as { requestId: string }).requestId, (events[2] as { requestId: string }).requestId);
+    const log = JSON.stringify(events);
+    assert.match(log, /UND_ERR_CONNECT_TIMEOUT/);
+    assert.match(log, /local_http/);
+    assert.match(log, /sessions\/:session/);
+    assert.doesNotMatch(log, /private/);
+  } finally {
+    await app.close();
+  }
+});

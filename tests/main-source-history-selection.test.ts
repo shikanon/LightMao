@@ -288,3 +288,30 @@ test('ordinary Act keeps overlapping reads within the real request budget withou
     assert.equal(projection(changed).files.find((file: any) => file.path === 'index.html').sha256, sha('current'));
   });
 });
+
+test('a thousand overlapping historical pages use one change scan per projection and respect intervening writes', async () => {
+  await fixture(async f => {
+    const file = 'index.html', source = 'a'.repeat(8000);
+    for (let i = 0; i < 1024; i++) f.addPage([], file, source, 0, f.readScope);
+    const tail: AgentMessage[] = [];
+    f.addPage(tail, file, source, 4000, f.scope);
+    const prepare = f.store.db.prepare.bind(f.store.db);
+    let scans = 0;
+    f.store.db.prepare = sql => {
+      if (sql.includes('AS legacyPath') || sql.includes('lightmao_context_native_mutation_affects_v1(')) scans++;
+      return prepare(sql);
+    };
+    const project = () => projection(f.archive.normalize(f.raw(tail), f.scope, f.runs, {
+      ...policy, sourceByteLimit: 96000, retainReadPages: true, requestProjection: true,
+    })).files[0];
+    assert.equal(project().historicalFullRead, true);
+    assert.equal(scans, 1);
+    // A restored write supersedes earlier pages, but never a later read of the very same version.
+    f.archive.save(f.readScope, { id: 'late-receipt', name: 'write_file', arguments: { path: file, content: source } },
+      { content: [{ type: 'text', text: 'ok' }], details: {} }, false, new Date(f.baseAt + 1025).toISOString());
+    const fresh = project();
+    assert.equal(fresh.historicalFullRead, false);
+    assert.deepEqual(fresh.visible.ranges, [[4000, 8000]]);
+    assert.equal(scans, 2);
+  });
+});

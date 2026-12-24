@@ -10,6 +10,14 @@ import { collaborationToolNames } from './collaboration-tools.ts';
 import { collaborationIntent } from './collaboration-policy.ts';
 import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
 
+// This is a declaration hint only. A disabled plugin or unavailable provider
+// must never turn a request for music into an open-ended project inspection.
+export function audioCreationIntent(text: string) {
+  if (/(?:不(?:要|用|必|需(?:要)?)?|禁止|别|无需).{0,6}(?:编|写|作曲|创作|制作|生成)|\b(?:do not|don't|never)\s+(?:compose|write|generate|create)\b/i.test(text))
+    return false;
+  return /(?:编(?:写|一|个|段|首|曲)?|创作|写|制作|生成|做|来一)[^。！？\n]{0,24}(?:旋律|音乐|乐曲|配乐|音效|背景乐|BGM)|(?:帮我|请|给我)作曲|(?:音乐|音频|旋律)生成|\b(?:compose|create|write|generate|make)\b[^.!?\n]{0,48}\b(?:melody|music|soundtrack|sound effects?)\b/i.test(text);
+}
+
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
 const reserved = new Set([...baseTools, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
@@ -133,6 +141,12 @@ export function capabilityLoader(
       groups[group] = groups[group].filter((name) => availableNames.has(name));
       if (!groups[group].length) delete groups[group];
     }
+  // Shared job lookup/import tools do not provide image or video generation.
+  // Keep them in the audio group without advertising two spurious groups.
+  if (options.gameTeamActive === false && groups.audio) {
+    if (!groups.image?.some(name => !groups.audio.includes(name))) delete groups.image;
+    if (!groups.video?.some(name => !groups.audio.includes(name))) delete groups.video;
+  }
   const groupNames = Object.keys(groups);
   // An unavailable group may be queried for a reason, never made executable.
   const blockedComputer = !groups.computer &&
@@ -192,12 +206,15 @@ export function capabilityLoader(
       load('image');
     if (/生成.{0,24}视频|制作.{0,24}视频|视频生成|大招动画|过场|seedance|\bCG\b/i.test(intent))
       load('video');
+    const createAudio = filePolicy() !== 'read-only' && audioCreationIntent(intent);
     if (
       pool.some((tool) => tool.name === 'generate_audio') &&
-      (/配乐|音效|BGM|soundtrack|sound effects?|seed-audio/i.test(intent) ||
+      (createAudio || /配乐|音效|BGM|soundtrack|sound effects?|seed-audio/i.test(intent) ||
         (/复刻|还原|reference|replicat/i.test(intent) && /游戏|godot|game/i.test(intent)))
-    )
+    ) {
       load('audio');
+      if (createAudio) priority = groups.audio || [];
+    }
     if (/游戏|godot|试玩|素材槽位|候选素材|切换.{0,12}素材|playtest|game/i.test(intent)) {
       const nativeIntent = /\bgodot\b/i.test(intent);
       const browserIntent = /浏览器|\bbrowser\b|\bhtml\b|\bcanvas\b|\bthree\.?js\b|\bweb\b/i.test(intent);
@@ -216,7 +233,7 @@ export function capabilityLoader(
   const loader: AgentTool = {
     name: 'load_capabilities',
     label: '按需加载能力',
-    description: `Load tools for the next turn, within current authorization. Available groups: ${groupNames.join(', ')}. No execution or grants.` +
+    description: `Load authorized tools next turn from ${groupNames.join(', ')}. No execution or grants.` +
       (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
       (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
       (groups.mcp ? ' Load mcp to prioritize authorized external tools when declarations are full.' : '') +

@@ -3,7 +3,6 @@ import {
   listFiles,
   readProjectFile,
   maxPagedProjectTextBytes,
-  defaultReadFilePageChars,
   writeProjectFile,
   deleteProjectFile,
   importProjectAsset,
@@ -17,7 +16,7 @@ import {
 import type { ProjectSearchCursor } from './project-search.ts';
 import { snapshotSkillDirectory } from './skill-snapshot.ts';
 import { snapshotEngineProject } from './engine-snapshot.ts';
-import { createHash } from 'node:crypto';
+import { readTextPage } from './project-read.ts';
 import { applyFileChanges, readTextBases, type FileChange } from './shared-file-changes.ts';
 import { snapshotMediaFile } from './media-file-snapshot.ts';
 import { commitGameAssetBundle, verifyGameAssetReplacement, type AssetBundleFile } from './game-asset-bundle.ts';
@@ -29,8 +28,8 @@ import { installWebAudioRuntime } from './game-web-audio-runtime.ts';
 import { installFrontendEngine } from './frontend-engine-runtime.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
 import type { PackagedModuleSurface } from './frontend-module-surface.ts';
-import { checkTable } from './table-check.ts';
-import { fitSourcePage, jsonSourcePage } from './json-source-selection.ts';
+import { listDirectoryPage } from './project-directory.ts';
+import { jsonSourcePage } from './json-source-selection.ts';
 import { missingDirectoryObservation, PROJECT_DIRECTORY_MISSING } from './missing-directory-observation.ts';
 import { startWorkerFileMutationObservation, workerFileMutationEffect, workerDirectoryMutationEffect } from './source-mutation.ts';
 import { readContractSourcePacket } from './game-contract-source-packet.ts';
@@ -118,7 +117,7 @@ async function main() {
     else if (operation === 'read_contract_source_packet')
       value = await readContractSourcePacket(root, args.expectedSourceSha256, args.sourcePaths);
     else if (operation === 'snapshot_web') value = await snapshotEngineProject(root, false, true, args.sourcePaths);
-    else if (operation === 'list_files') value = await listFiles(root, args.path || '.');
+    else if (operation === 'list_files') value = await listDirectoryPage(root, args);
     else if (operation === 'search_project') value = await searchProject(root, args);
     else if (operation === 'inspect_module_links')
       value = await inspectModuleLinks(root, { path: args.path,
@@ -135,43 +134,7 @@ async function main() {
     else if (operation === 'read_file') value = await readProjectFile(root, args.path!);
     else if (operation === 'hash_file') value = await projectFileDigest(root, args.path!);
     else if (operation === 'read_file_page') {
-      const text = await readProjectFile(root, args.path!, undefined, maxPagedProjectTextBytes);
-      if (
-        args.line !== undefined &&
-        (!Number.isInteger(args.line) || args.line < 1 || args.offset !== undefined)
-      )
-        throw Error('行号无效或与偏移同时提供');
-      const lineOffset =
-        args.line === undefined
-          ? 0
-          : text
-              .split('\n')
-              .slice(0, args.line - 1)
-              .reduce((n, line) => n + line.length + 1, 0);
-      const offset = args.offset ?? lineOffset,
-        // Continuations and the first page must use the same stride. Table
-        // checks still reserve room for the computed report.
-        limit = args.limit ?? (args.check === undefined ? defaultReadFilePageChars : 2400);
-      if (
-        !Number.isInteger(offset) ||
-        offset < 0 ||
-        offset > text.length ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > defaultReadFilePageChars
-      )
-        throw Error('文件分页范围无效');
-      const sha256 = createHash('sha256').update(text).digest('hex');
-      const check = args.check !== undefined ? checkTable(args.path!, text, args.check) : undefined;
-      value = fitSourcePage(text, offset, Math.min(text.length, offset + limit), end => ({
-        path: args.path,
-        offset,
-        totalChars: text.length,
-        nextOffset: end < text.length ? end : null,
-        sha256,
-        text: text.slice(offset, end),
-        ...(check && { check }),
-      }));
+      value = await readTextPage(root, args);
     } else if (operation === 'write_file')
       value = await writeProjectFile(
         root,
@@ -215,7 +178,7 @@ async function main() {
       );
     }
     else if (operation === 'inspect_project') {
-      const files = await listFiles(root);
+      const files = (await listFiles(root)).slice(0, 150);
       value = {
         engine: await detectProjectEngine(root,
           files.filter(file => file.type === 'file').map(file => file.name),
@@ -224,10 +187,10 @@ async function main() {
         verification: '静态目录检查，未执行引擎',
       };
     } else if (operation === 'asset_inventory') {
-      const files = await listFiles(root);
+      const files = (await listFiles(root)).slice(0, 150);
       value = {
         files: files.some((f) => f.name === 'assets' && f.type === 'directory')
-          ? await listFiles(root, 'assets')
+          ? (await listFiles(root, 'assets')).slice(0, 150)
           : [],
         summary: '仅列举文件名，不推断授权状态',
       };
