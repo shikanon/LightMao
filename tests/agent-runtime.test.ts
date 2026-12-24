@@ -8,6 +8,9 @@ import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { browserNames } from '../packages/shared/builtin-browser.ts';
 import { computerNames } from '../packages/shared/computer-use.ts';
 import { planToolSteps } from '../apps/agent/plan-progress.ts';
+import { catalog } from '../packages/shared/catalog.ts';
+import { shellProcessNames } from '../packages/shared/shell-tools.ts';
+import type { CloudBootstrap } from '../packages/shared/types.ts';
 
 test('every extension adds to the ordinary policy and preserves general Goal admission', () => {
   const base = { prompt: '修复 report.json 文件直到测试通过', access: 'write' as const };
@@ -41,6 +44,22 @@ test('every extension adds to the ordinary policy and preserves general Goal adm
 });
 
 const poolOf = (names: string[]) => names.map((name) => ({ name })) as AgentTool[];
+const terminal = [process.platform === 'win32' ? 'powershell' : 'bash', ...shellProcessNames];
+test('discovery exposes one native command and small contexts can load idle process tools', async () => {
+  for (const team of [null, ...expertTeamIds]) {
+    const scoped = agentRuntime(team).scope({ plugins: catalog } as CloudBootstrap, undefined);
+    assert.deepEqual(scoped.plugins.find(p => p.id === 'native-shell')?.tools, terminal);
+  }
+  const pool = poolOf(['read_file', ...terminal]);
+  const make = (prompt: string, goal = false) =>
+    capabilityLoader(pool, prompt, false, undefined, { compactTerminal: true, goal });
+  const names = (loader: ReturnType<typeof make>) => loader.select().map(t => t.name);
+  const small = make('回顾之前的对话');
+  assert(!terminal.some(name => names(small).includes(name)));
+  await small.select().find(t => t.name === 'load_capabilities')!.execute('load', { groups: ['terminal'] });
+  for (const loader of [small, make('运行脚本'), make('继续', true), capabilityLoader(pool, '继续', false)])
+    assert(terminal.every(name => names(loader).includes(name)));
+});
 test('embedded browser and domain playtesting coexist without authorizing external control', async () => {
   const pool = poolOf([
     ...computerNames,
@@ -74,6 +93,7 @@ test('embedded browser and domain playtesting coexist without authorizing extern
 
 test('a large team can switch to authorized MCP or delegation tools without losing core declarations', async () => {
   const base = [
+    ...terminal,
     'read_file',
     'write_file',
     'edit_file',

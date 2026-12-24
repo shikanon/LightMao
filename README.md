@@ -218,6 +218,23 @@ Agent 运行时，输入文字后右侧的停止按钮会切换为发送按钮�
 
 运行默认使用全部内置权限；账号后续的明确选择会保留。执行仍校验项目范围、会话来源、共享租约和操作系统隔离。
 
+### 系统命令与后台进程
+
+桌面端和后端需要配套更新。「系统命令」插件在默认的全部权限模式下开启。已有账号若使用自定义权限，可在「工具」中安装并启用。macOS / Linux 提供 `bash`，Windows 提供 `powershell`，优先使用 PowerShell 7。一次会话只向模型声明本机的一个命令入口。文件读写、补丁和 `search_project` 仍各有独立工具。32K 及以下的小窗口在没有进程的普通闲聊中可通过 `load_capabilities` 加载 `terminal`，请求执行命令时直接提供。
+
+在可写项目的 Act 或 Goal 中，可以直接说“在项目根目录运行测试，完成后告诉我退出码和失败用例”。每次命令从新的解释器启动，`cwd` 可指定项目内的工作目录。默认等待 10 秒，未退出时返回 `process_id` 并继续运行。`background: true` 立即返回，`yield_time_ms` 调整单次等待，`timeout_ms` 控制执行期限，默认 1 小时，最长 24 小时。检查命令是否成功时以退出状态和退出码为准。
+
+| 工具 | 用途 |
+| --- | --- |
+| `process_list` | 列出当前会话启动的进程，下一轮可找回编号 |
+| `process_read` | 读取增量输出和状态，可用 `cursor` 回读，`has_more` 表示还有下一页 |
+| `process_write` | 向以 `interactive: true` 启动的进程写入标准输入，换行需显式传入，`eof: true` 关闭输入 |
+| `process_stop` | 停止指定进程并返回最终状态 |
+
+交互使用标准输入输出管道，暂不支持需要完整终端的程序。输出使用有上限的内存缓冲区，发生截断时会返回 `truncated`。长日志可重定向到项目文件。进程可跨对话轮次保留，归档会话、在项目中暂停插件或退出本机 Agent 时会清理相关进程，重启后不恢复。
+
+系统命令需要项目读写权限。Plan 模式不提供该工具，明确要求只读时不启动命令。macOS 的命令和子进程继承项目沙箱，不能任意联网或写入 Git 元数据。Linux 和 Windows 使用当前桌面用户的系统权限，初始工作目录和独立的环境变量不会阻止访问项目外的文件与网络。请勿在命令或输出中放入密钥。
+
 ### 游戏专家团的本地环境
 
 游戏验证可按所选引擎和媒体处理需求配置工具路径。
@@ -227,7 +244,7 @@ LIGHTMAO_GODOT_PATH=/absolute/path/Godot.app
 LIGHTMAO_FFMPEG_PATH=/absolute/path/ffmpeg
 ```
 
-Godot 在项目副本中运行；媒体处理需要 FFmpeg。当前本地执行隔离主要验证 macOS Seatbelt，其他平台的隔离执行仍待完善。
+Godot 在项目副本中运行；媒体处理需要 FFmpeg。macOS 上，已授权的本地工具、MCP 插件和工程脚本可直接启动子进程。子进程继承父进程的 Seatbelt 文件和网络权限，无须重复确认。可通过 PATH 调用系统命令和内置的 `node`，不自动加载个人终端配置。任务结束或取消时清理同一进程组。
 
 创建通用项目可保留默认类型。开发游戏时可选择「纯前端 · HTML / Canvas 2D」、「纯前端 · Three.js 3D」或「Godot」。
 Three.js 使用应用内打包的本地运行库，Agent 可通过 `prepare_frontend_engine`
@@ -310,7 +327,7 @@ Godot 游戏制作专家团另有一组[公开游戏回归样本](evals/games/RE
 
 子 Agent 在独立目录工作。对授权读写且有提交的 Git 项目，宿主在 `$LIGHTMAO_HOME/worktrees/{projectId}/{taskId}` 创建 detached worktree；`LIGHTMAO_HOME` 默认是 `~/.lightmao`，可指定仓外的绝对路径。派发基线包含暂存、未暂存和未忽略的新源码；已有冻结契约的任务沿用其原始基线。项目设置显示 Git worktree 的可用状态。非 Git 项目仍可使用独立副本，文件系统支持时通过写时复制创建。
 
-如果测试依赖被 Git 忽略的本地配置，在仓库根目录的 `.worktreeinclude` 每行写一条规则，例如 `.env.test`。支持相对路径、glob、`#` 注释与 `!` 排除；这类运行配置不进入交付。任务不涉及依赖清单时，可共享项目根下的 `node_modules` 或 `.venv`。实现角色可用 `check_private_workspace` 在只读沙箱运行项目的 `tsc --noEmit` 或 Node 内置测试；需要任意 shell 或派生进程的脚本不在这个工具的支持范围内。
+如果测试依赖被 Git 忽略的本地配置，在仓库根目录的 `.worktreeinclude` 每行写一条规则，例如 `.env.test`。支持相对路径、glob、`#` 注释与 `!` 排除；这类运行配置不进入交付。任务不涉及依赖清单时，可共享项目根下的 `node_modules` 或 `.venv`。实现角色可用 `check_private_workspace` 在只读沙箱运行项目的 `tsc --noEmit` 或 Node 内置测试。测试脚本可调用系统命令和其他子进程，子进程继承只读权限。
 
 主 Agent 核验后，Handoff 只将已封存的文件增量应用到主检出，不修改主分支或暂存区。合入后归档可审阅的源码并释放临时检出；要继续在检出中开发，请在合入前点击子任务的「保留为分支」。这会保留工作目录及未提交内容，不会替用户提交。
 

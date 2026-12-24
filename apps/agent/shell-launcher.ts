@@ -1,0 +1,194 @@
+import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { IsolatedExecutor, IsolatedProcess } from './isolation.ts';
+
+export const shellName = process.platform === 'win32' ? 'powershell' : 'bash';
+
+async function workingDirectory(root: string, cwd = '.') {
+  const path = await realpath(resolve(root, cwd));
+  const rel = relative(root, path);
+  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep) || !(await stat(path)).isDirectory())
+    throw Error('命令工作目录必须是当前项目内的目录');
+  return path;
+}
+
+const bundledSearch = resolve(import.meta.dirname, '../../dist/runtime/search');
+const bashArgs = (command: string) => ['--noprofile', '--norc', '-c', command];
+const executable = async (path: string) => {
+  try {
+    await access(path, constants.X_OK);
+    if (!(await stat(path)).isFile()) return;
+    return await realpath(path);
+  } catch { return undefined; }
+};
+
+function systemPath() {
+  return [...new Set((process.env.PATH || '').split(delimiter).filter(path => isAbsolute(path)))];
+}
+
+// GUI apps often lack a login PATH. Include system tools and the standard
+// Homebrew and Xcode toolchains. For personal PATH entries, grant only
+// specific CLI files and their resolved targets, never arbitrary directories.
+async function macTools(root: string) {
+  const pathEntries = [bundledSearch, resolve(import.meta.dirname, '../../dist/tools'),
+    '/opt/homebrew/bin', '/usr/local/bin', '/Library/Developer/CommandLineTools/usr/bin',
+    '/Applications/Xcode.app/Contents/Developer/usr/bin', '/usr/sbin', '/sbin'];
+  const readPaths = [...pathEntries, '/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents/Developer',
+    ...['/opt/homebrew', '/usr/local'].flatMap(p => ['Cellar', 'lib', 'opt', 'share'].map(d => join(p, d)))];
+  const entries = [...new Set([join(homedir(), '.local/bin'), ...systemPath()])]
+    .filter(p => !pathEntries.includes(p) && !['/usr/bin', '/bin'].includes(p) && !/[*?\[\]]/.test(p));
+  const candidates = await Promise.all(entries.map(async dir => {
+    const paths: string[] = [];
+    await Promise.all(['rg', 'fd', 'ffmpeg', 'ast-grep', 'node', 'npm', 'npx', 'pnpm', 'yarn'].map(async name => {
+      const file = join(dir, name);
+      const target = await executable(file);
+      if (!target) return;
+      paths.push(file, target);
+      if (['npm', 'npx', 'pnpm', 'yarn'].includes(name)) {
+        const pkg = dirname(dirname(target));
+        if (['npm', 'pnpm', 'yarn', 'corepack'].includes(basename(pkg))) {
+          paths.push(pkg);
+          // ~/.local/bin/npm can be a chain via <node>/bin/npm to
+          // <node>/lib/node_modules/npm/bin/npm-cli.js.
+          if (basename(dirname(pkg)) === 'node_modules') paths.push(resolve(pkg, '../../../bin', name));
+        }
+      }
+    }));
+    return { dir, paths };
+  }));
+  for (const { dir, paths } of candidates) {
+    if (paths.length) {
+      pathEntries.push(dir);
+      readPaths.push(...paths);
+    }
+  }
+  // Read repository metadata for git status/diff, without adding a grant
+  // through an external symlink. The executor still denies writes to .git.
+  for (const dir of [join(root, '.git'), join(root, 'node_modules/.bin'), join(root, 'node_modules/.pnpm')]) {
+    if (await realpath(dir).catch(() => '') === dir) readPaths.push(dir);
+  }
+  return { pathEntries, readPaths: [...new Set(readPaths)] };
+}
+
+async function windowsPowerShell(system: string) {
+  const candidates = [
+    join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'),
+    ...systemPath().map(p => join(p, 'pwsh.exe')),
+    join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  ];
+  for (const path of candidates) if (await executable(path)) return path;
+  throw Error('未找到 PowerShell，请安装 PowerShell 7 或启用 Windows PowerShell。');
+}
+
+// PowerShell normally turns a native command's nonzero status into 1. Read
+// $? before another statement resets it. Cmdlet errors should also fail the job.
+async function powershellArgs(command: string, scratch: string) {
+  const script = [
+    '$OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    '[Console]::InputEncoding = $OutputEncoding',
+    '[Console]::OutputEncoding = $OutputEncoding',
+    "$ErrorActionPreference = 'Stop'",
+    command,
+    'if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }',
+  ].join('\n');
+  let encoded = Buffer.from(script, 'utf16le').toString('base64');
+  // Leave space for the executable path under Windows' command line limit.
+  if (encoded.length > 30000) {
+    await writeFile(join(scratch, 'command.txt'), script, { flag: 'wx' });
+    encoded = Buffer.from(
+      "& ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $env:TEMP 'command.txt'))))",
+      'utf16le',
+    ).toString('base64');
+  }
+  return ['-NoLogo', '-NoProfile', '-NonInteractive', '-OutputFormat', 'Text', '-EncodedCommand', encoded];
+}
+
+// Linux and Windows currently have no full OS runner in IsolatedExecutor.
+// Run natively as the desktop user, with a private HOME and a clean environment.
+async function nativeShell(command: string, cwd: string, signal?: AbortSignal): Promise<IsolatedProcess> {
+  const windows = process.platform === 'win32';
+  const system = process.env.SystemRoot || 'C:\\Windows';
+  const binary = windows ? await windowsPowerShell(system) : '/bin/bash';
+  const scratch = await mkdtemp(join(tmpdir(), 'lm-shell-'));
+  try {
+    const env: NodeJS.ProcessEnv = {
+      PATH: [...systemPath(), bundledSearch, ...(windows ? [] : ['/usr/local/bin', '/usr/bin', '/bin'])].join(delimiter),
+      HOME: scratch, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: 'C.UTF-8',
+    };
+    if (windows) {
+      env.USERPROFILE = scratch;
+      env.SystemRoot = system;
+      for (const name of ['COMSPEC', 'WINDIR', 'PATHEXT', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData'])
+        if (process.env[name]) env[name] = process.env[name];
+    }
+    const args = windows ? await powershellArgs(command, scratch) : bashArgs(command);
+    signal?.throwIfAborted();
+    const child = spawn(binary, args, { cwd, env, detached: !windows, windowsHide: true, stdio: 'pipe' });
+    const endPipes = () => {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+    };
+    let stopping = false;
+    const killGroup = () => {
+      if (!child.pid || stopping) return;
+      stopping = true;
+      if (windows) {
+        const taskkill = spawn(join(system, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+          { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+        taskkill.once('error', () => child.kill());
+        taskkill.once('close', code => {
+          if (code !== 0 && child.exitCode === null) child.kill();
+          endPipes();
+        });
+      } else {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+    };
+    const terminate = () => {
+      killGroup();
+      // Closing stdin before taskkill scans the tree can let the parent
+      // exit on EOF, leaving its children undiscoverable.
+      if (!windows || child.exitCode !== null) endPipes();
+    };
+    const done: IsolatedProcess['done'] = new Promise((accept, reject) => {
+      child.once('error', reject);
+      child.once('exit', () => {
+        if (windows) stopping = true;
+        else killGroup();
+      });
+      child.once('close', (code, signal) => accept({ code, signal }));
+    });
+    return { child, done, scratch, terminate, close: async () => {
+      terminate();
+      await done.catch(() => {});
+      await rm(scratch, { recursive: true, force: true });
+    } };
+  } catch (error) {
+    await rm(scratch, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function launchShell(
+  executor: IsolatedExecutor,
+  request: { root: string; command: string; cwd?: string },
+  signal?: AbortSignal,
+): Promise<IsolatedProcess> {
+  signal?.throwIfAborted();
+  if (!request.command.trim() || request.command.includes('\0')) throw Error('请提供有效的命令');
+  const root = await realpath(request.root);
+  const cwd = await workingDirectory(root, request.cwd);
+  if (process.platform !== 'darwin') return nativeShell(request.command, cwd, signal);
+  const status = await executor.ready();
+  if (!status.available) throw Error(status.error || 'macOS 沙箱不可用');
+  const tools = await macTools(root);
+  signal?.throwIfAborted();
+  return executor.spawn('/bin/bash', bashArgs(request.command), {
+    root, cwd, writable: true, ...tools,
+    env: { GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+  });
+}

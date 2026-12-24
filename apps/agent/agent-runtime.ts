@@ -1,4 +1,6 @@
 import type { CloudBootstrap } from '../../packages/shared/types.ts';
+import { shellCommandNames } from '../../packages/shared/shell-tools.ts';
+import { shellName } from './shell-launcher.ts';
 import {
   capabilityPaused,
   isGameExpertTeam,
@@ -22,7 +24,9 @@ export function agentRuntime(team: ExpertTeamId | null) {
         ...backend,
         plugins: pluginsInExpertScope(backend.plugins, team).filter(
           (p) => !capabilityPaused(pauses, 'plugins', p.id),
-        ),
+        ).map(p => p.id === 'native-shell'
+          ? { ...p, tools: p.tools.filter(name => !shellCommandNames.includes(name) || name === shellName) }
+          : p),
       };
     },
     policy(input: Parameters<typeof gameTeamPrompt>[0]) {

@@ -99,7 +99,7 @@ func lightmao_actions():
     t.diagnostic(renderer);
   });
 
-test('graphics-enabled execution still denies private files, external writes, TCP and child processes',
+test('graphics-enabled execution allows helpers while denying private files, external writes and TCP',
   { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
     const root = await mkdtemp(join(tmpdir(), 'lm-graphics-boundaries-'));
     const project = join(root, 'project');
@@ -124,7 +124,7 @@ for(const [key,path] of [['outside',${JSON.stringify(join(root, 'outside.txt'))}
 try{fs.readFileSync(path);result[key]=true}catch{}
 try{fs.writeFileSync(${JSON.stringify(join(root, 'escaped.txt'))},'no');result.outsideWrite=true}catch{}
 try{fs.writeFileSync('local.txt','yes');result.localWrite=true}catch{}
-result.fork=!cp.spawnSync('/bin/echo',['no']).error;
+result.fork=cp.execFileSync('/bin/cat',['visible.txt'],{encoding:'utf8'})==='visible';
 const socket=net.connect(${port},'127.0.0.1');let finished=false;
 function finish(connected){if(finished)return;finished=true;result.network=connected;socket.destroy();console.log(JSON.stringify(result))}
 socket.on('connect',()=>finish(true));socket.on('error',()=>finish(false));socket.setTimeout(1000,()=>finish(false));`;
@@ -133,7 +133,7 @@ socket.on('connect',()=>finish(true));socket.on('error',()=>finish(false));socke
         root: project, writable: true, graphics, timeoutMs: 4000,
       });
       assert.deepEqual(result, { visible: 'visible', outside: false, hidden: false,
-        outsideWrite: false, localWrite: true, fork: false, network: false });
+        outsideWrite: false, localWrite: true, fork: true, network: false });
     }
     assert.equal(received, 0);
     await assert.rejects(access(join(root, 'escaped.txt')), { code: 'ENOENT' });

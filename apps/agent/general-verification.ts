@@ -101,8 +101,10 @@ export async function bundledTypeScript(app = resolve(import.meta.dirname, '../.
   }
 }
 
-// The executor cannot fork, launch a shell, reach the network or read the
-// original project. Limit Node further to the private source-only copy.
+// Project scripts may launch helpers. Seatbelt restricts the entire process
+// tree to the verification copy, approved runtime files and private scratch.
+// Node's additional --permission layer can leave spawned Node helpers without
+// their parent's fs grants, including read access to the verification copy.
 // Do not return script-controlled output to the model, archive or host log.
 async function runScript(
   executor: IsolatedExecutor,
@@ -113,22 +115,20 @@ async function runScript(
   authorize: () => Promise<void>,
 ): Promise<Outcome> {
   const args = [
-    '--permission',
     '--no-addons',
     '--no-global-search-paths',
     '--max-old-space-size=384',
-    '--allow-fs-read=' + root,
-    '--allow-fs-write=' + root,
   ];
   const readPaths: string[] = [];
   if (plan.kind === 'tsc') {
     const compiler = await bundledTypeScript();
     if (!compiler) return unavailable('缺少应用内置的 TypeScript 编译器，未执行构建。');
-    readPaths.push(dirname(compiler));
-    args.push('--allow-fs-read=' + dirname(compiler), compiler, '--pretty', 'false');
+    // Node reads the package type before loading the bundled compiler.
+    readPaths.push(dirname(compiler), join(dirname(compiler), '../package.json'));
+    args.push(compiler, '--pretty', 'false');
     if (plan.noEmit) args.push('--noEmit');
   } else if (plan.kind === 'node-test') {
-    args.push('--test', '--test-isolation=none', '--test-reporter=tap', ...plan.entries);
+    args.push('--test', '--test-reporter=tap', ...plan.entries);
   } else args.push(plan.entry);
   if ([root, ...readPaths].some((p) => /[*?,\r\n]/.test(p)))
     return unavailable('运行路径不适用于隔离权限限制。');

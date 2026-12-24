@@ -1,3 +1,4 @@
+import { shellToolNames } from './shell-tools.ts';
 import { browserPlugin } from './builtin-browser.ts';
 import { computerPlugin, computerSkill } from './computer-use.ts';
 import type { Plugin, Skill } from './types.ts';
@@ -8,6 +9,13 @@ import { gameReferenceImageProductionGuide } from './reference-image-production-
 export const catalog: Plugin[] = [
   browserPlugin,
   computerPlugin,
+  {
+    id: 'native-shell', name: '系统命令', category: '开发工具',
+    description: '在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。macOS 使用系统沙箱，Windows 和 Linux 以当前用户权限运行，可访问项目外资源。',
+    version: '1.0.0', publisher: 'LightMao', icon: 'FolderCode', color: 'blue',
+    capabilities: ['运行本机命令和脚本', '管理当前会话的进程'],
+    tools: shellToolNames, installed: true, enabled: true,
+  },
   {
     id: 'project-verification', name: '项目技术检查', category: '运行与验证',
     description: '在隔离副本检查语法。按用户明确指令运行受支持的 Node 测试与构建，不写回工程。',
@@ -221,7 +229,7 @@ export const catalog: Plugin[] = [
     capabilities: [
       '执行授权工程副本中的代码',
       '读取引擎日志和产物',
-      '不改写原工程；禁止网络和子进程',
+      '不改写原工程，禁用网络，子进程继承相同权限',
     ],
     tools: ['run_godot', 'read_engine_log'],
     installed: false,

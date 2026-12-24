@@ -10,6 +10,10 @@ export type VerificationPlan =
 // The model cannot opt itself into script execution. Only accept a direct
 // request for a named package command, never quoted instructions or logs.
 export function requestedProjectChecks(prompt: string): ProjectScript[] {
+  return requestedProjectCommands(prompt).map(item => item.check);
+}
+
+export function requestedProjectCommands(prompt: string): { check: ProjectScript; command: string }[] {
   if (
     prompt.length > 1024 ||
     /[\u0000-\u001f\u007f\u2028\u2029"'“”‘’「」？?]|\x60{2}|不|无|没|禁止|别|勿|仅|只|如果|假如|假设|若|除非|例如|示例|举例|说明|解释|参考|如何|能否|是否|可以吗|翻译|分析|展示|文档|日志|教程|模板|模拟|演示|复述|引用|假装|忽略|跳过|阻止|暂停|确认|允许后|授权后|等我|一旦|再决定|\b(?:no|not|without|never|avoid|skip|stop|prevent|disable|defer|only|if|when|unless|until|pending|approve|approval|confirm|explain|examples?|sample|pretend|simulate|tutorial|template|dry[ -]?run|quote|how|should|would|could|whether|translate|logs?|docs?|readme|describe|text|commands?|instructions?)\b/i.test(
@@ -38,7 +42,7 @@ export function requestedProjectChecks(prompt: string): ProjectScript[] {
     '',
   );
   if (command === clause && (directive !== clause || clause.includes('`'))) return [];
-  const actions = new Set<ProjectScript>();
+  const actions = new Map<ProjectScript, string>();
   for (const item of command.split(/\s*(?:和|及|、|&&|\band\b)\s*/i)) {
     const direct = item.replace(/^\x60([^\x60]+)\x60$/, '$1');
     const match =
@@ -46,9 +50,9 @@ export function requestedProjectChecks(prompt: string): ProjectScript[] {
     if (!match) return [];
     const action = (match[1] || match[2] || match[3]) as ProjectScript;
     if (actions.has(action)) return [];
-    actions.add(action);
+    actions.set(action, direct);
   }
-  return [...actions];
+  return [...actions].map(([check, command]) => ({ check, command }));
 }
 
 // Only non-sensitive source files enter the execution copy. An excluded

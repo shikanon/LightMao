@@ -183,7 +183,7 @@ export class EngineService {
       executableName: basename(selected.executable),
       sha256: selected.sha256,
       expiresAt: new Date(Date.now() + 300000).toISOString(),
-      scope: '执行工程副本中的导入、场景与测试脚本；副本可写，原工程不写入，禁止网络和子进程。',
+      scope: '执行工程副本中的导入、场景与测试脚本；副本可写，原工程不写入，禁用网络，子进程继承相同的文件和网络权限。',
       projectRevision: project.revision || 0,
       connectionRevision:
         this.store.get<Connection>('engine-connection', projectId, owner)?.revision || 0,

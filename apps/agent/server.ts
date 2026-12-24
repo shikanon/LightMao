@@ -1,3 +1,7 @@
+import { shellCommandNames, shellMutationNames, shellToolNames } from '../../packages/shared/shell-tools.ts';
+import { launchShell, shellName } from './shell-launcher.ts';
+import { ShellProcesses } from './shell-processes.ts';
+import { availableShellTools, createShellTools } from './shell-tools.ts';
 import { gameChildGuidance } from '../../packages/skills/game-collaboration.ts';
 import { RunWorkingMemory, workingMemoryTools } from './working-memory.ts';
 import { FileChangeJournal, type AppliedTextChange } from './file-change-journal.ts';
@@ -526,6 +530,8 @@ export async function createLocalAgent(options: AgentOptions) {
   try {
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
+    const shellProcesses = new ShellProcesses((scope, input, signal) =>
+      launchShell(executor, { ...input, root: scope.root }, signal));
     const browserWindows = new BrowserWindows();
     const fileChanges = new FileChangeJournal(store);
     const readResults = runResultReader(store, fileChanges);
@@ -3221,6 +3227,7 @@ export async function createLocalAgent(options: AgentOptions) {
         reviewJobs.get(sessionId)?.controller.abort();
         const current = paused.currentRunId ? running.get(paused.currentRunId) : undefined;
         current?.controller.abort();
+        await shellProcesses.stopSession(userId, sessionId);
         await collaboration.cancelSession(userId, sessionId, { origin: 'user', code: 'USER_CANCELLED_GOAL' });
         await current?.promise;
         return recordHostGoalRequest(userId, sessionId, input.mode, input.prompt, requestDecision);
@@ -3564,11 +3571,18 @@ export async function createLocalAgent(options: AgentOptions) {
             await goalObserver.start(backendBootstrap);
           }
           const connection = engines.connection(userId, project.id);
+          const shellScope = {
+            owner: userId, project: project.id, session: s.id, run: run.id,
+            root: project.root, revision: project.revision,
+          };
+          const shellTools = workMode === 'plan' ? []
+            : availableShellTools(bootstrap, project.access === 'write', executor.status.available);
           const allowed = bootstrap.plugins
             .filter((p) => p.installed && p.enabled)
             .flatMap((p) => p.tools)
             .filter(
               (name) =>
+                (!shellToolNames.includes(name) || shellTools.includes(name)) &&
                 (![
                   'write_file',
                   'edit_file',
@@ -4106,6 +4120,7 @@ export async function createLocalAgent(options: AgentOptions) {
               });
             const waiting =
               !!subagentWait ||
+              (!isError && shellToolNames.includes(name) && ['starting','running'].includes(details?.status)) ||
               previewNonExecution(name, value) ||
               ([
                 'get_perception_result',
@@ -4291,6 +4306,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const acceptance: GeneralAcceptance | undefined = canCheck ? new GeneralAcceptance({
             store, owner:userId, project:project.id, session:s.id, revision:project.revision || 0, goalId:goal?.id,
             signal:control.controller.signal, target:visualTarget,
+            terminal: shellTools.includes(shellName) && !fileToolBlocked(filePolicy, shellName) ? shellName : undefined,
             tool: executor.status.available && allowed.includes('verify_project') && allowed.includes('read_file')
               ? createGeneralVerificationTool({
                   root:project.root, executor, authorize:verifyAuthority,
@@ -4669,6 +4685,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const pendingChanges = new Map<string, AppliedTextChange>();
           const dispatchedEdits = new Set<string>();
           const pool: AgentTool[] = [
+            ...createShellTools(shellProcesses, shellScope, shellTools, control.controller.signal, acceptance),
             ...(canCheck && !goal && !input.boardTask && !occurrence && !input.planApprovalId
               ? [decisions.tool(userId,run.id,control.controller.signal,(type,data)=>emit(run.id,userId,type,data))] : []),
             ...(acceptance?.tool ? [acceptance.tool] : []),
@@ -5153,7 +5170,8 @@ export async function createLocalAgent(options: AgentOptions) {
             return { ...captured, execute: async (id: string, args: unknown,
               signal?: AbortSignal, onUpdate?: Parameters<AgentTool['execute']>[3]) => {
               assertRequestGoal();
-              if (['apply_patch','write_file','edit_file','delete_file'].includes(tool.name)) {
+              if (shellMutationNames.includes(tool.name) ||
+                  ['apply_patch','write_file','edit_file','delete_file'].includes(tool.name)) {
                 if (dispatchedEdits.has(id)) throw Error('写入调用标识重复，未再次执行。请核对已有回执。');
                 dispatchedEdits.add(id);
               }
@@ -5192,6 +5210,9 @@ export async function createLocalAgent(options: AgentOptions) {
             {
               goal: !!goal,
               filePolicy: () => filePolicy,
+              // At 32K the cold request budget is only ~19 KiB, including history.
+              compactTerminal: (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768 &&
+                !shellProcesses.list(shellScope).processes.length,
               gameTeamActive,
               engine: gameTeamActive ? project.engine : undefined,
               computerUnavailable,
@@ -6294,7 +6315,7 @@ export async function createLocalAgent(options: AgentOptions) {
               let currentTools = progressReport
                 ? []
                 : selectTools().filter((tool) => {
-                    const externalWrite =
+                    const externalWrite = shellMutationNames.includes(tool.name) ||
                       mcpNames.has(tool.name) && tool.executionMode === 'sequential';
                     if (!contractGate || !gameContractBlocksWholeTool(tool.name, externalWrite))
                       return true;
@@ -7377,6 +7398,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // the same original dependency boundary; broad tools cannot
               // bypass a failed focused dispatch.
               const needsDependencyCalibration = !!activeExecutionFocus ||
+                shellMutationNames.includes(toolCall.name) ||
                 ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'import_generated_asset', 'import_reference_frame',
                   'prepare_game_asset', 'prepare_frontend_engine', 'edit_game_asset_slot',
                   'apply_subagent_changes', 'rollback_shared_changes', 'delegate_subagent',
@@ -7686,6 +7708,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
               }
               const changesState =
+                shellMutationNames.includes(toolCall.name) ||
                 browserNames.includes(toolCall.name) || computerNames.includes(toolCall.name) || mcpNames.has(toolCall.name) ||
                 [
                   'write_file',
@@ -7708,6 +7731,8 @@ export async function createLocalAgent(options: AgentOptions) {
                   'generate_audio',
                 ].includes(toolCall.name);
               if (toolCall.name === 'complete_goal') {
+                if (shellProcesses.list(shellScope).processes.some(job => ['starting', 'running'].includes(job.status)))
+                  return { block: true, reason: '仍有命令在执行。请用 process_list 和 process_read 核对结果或停止进程，再提交验收。' };
                 if (pendingEffects.size)
                   return {
                     block: true,
@@ -7833,16 +7858,24 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
               }
               if (
-                mcpNames.has(toolCall.name) &&
-                mcpTools.find((t) => t.name === toolCall.name)?.executionMode === 'sequential' &&
+                (shellMutationNames.includes(toolCall.name) || (mcpNames.has(toolCall.name) &&
+                  mcpTools.find((t) => t.name === toolCall.name)?.executionMode === 'sequential')) &&
                 collaboration.leases.list(userId, project.id).length
               )
                 return {
                   block: true,
-                  reason: '项目有活跃子任务租约，先核对并回收租约再执行可能写入的MCP工具',
+                  reason: '项目有活跃子任务租约，先核对并回收租约再执行可能写入的工具',
                 };
               const backend = await cloud<CloudBootstrap>('/api/bootstrap', agentToken);
               const current = scopeBootstrap(backend);
+              if (shellToolNames.includes(toolCall.name)) {
+                const fresh = await projects.requireAccess(project.id, userId, true, project.root);
+                if (fresh.revision !== project.revision || fresh.root !== project.root ||
+                    !availableShellTools(current, fresh.access === 'write', executor.status.available).includes(toolCall.name)) {
+                  await shellProcesses.stopProject(userId, project.id);
+                  return { block: true, reason: '项目目录或系统命令权限已改变，已停止相关进程。' };
+                }
+              }
               if (
                 [
                   'import_generated_asset',
@@ -7885,7 +7918,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 {
                   name: toolCall.name,
                   arguments: checkedArgs,
-                  externalWrite:
+                  externalWrite: shellMutationNames.includes(toolCall.name) ||
                     mcpNames.has(toolCall.name) &&
                     mcpTools.find((tool) => tool.name === toolCall.name)?.executionMode ===
                       'sequential',
@@ -8529,6 +8562,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 run.text = '';
               } else run.text = heldReply ? '' : text;
               store.put('run', userId, run);
+            }
+            if (event.type === 'tool_execution_update' && shellCommandNames.includes(event.toolName)) {
+              const text = event.partialResult?.content?.[0]?.text;
+              if (typeof text === 'string' && text)
+                emit(run.id, userId, 'process.output', { toolCallId: event.toolCallId, text: text.slice(-2048) });
             }
             if (event.type === 'tool_execution_start') {
               observedFeedback.delete(event.toolCallId);
@@ -9693,6 +9731,7 @@ export async function createLocalAgent(options: AgentOptions) {
           }
         } finally {
           control.steer = undefined;
+          if (run.status !== 'completed') await shellProcesses.stopRun({ owner: userId, run: run.id });
           await browser?.release(run.status === 'completed').catch(() => {});
           await computer?.close().catch(() => {});
           run.endedAt = now();
@@ -10029,7 +10068,8 @@ export async function createLocalAgent(options: AgentOptions) {
           const sourceRunId = authorityGoal.lastRunId || fail(409, '监护缺少已结束的主Agent运行');
           const team = store.get<Run>('run', sourceRunId, owner)?.expertTeamId ?? null;
           const profile = agentRuntime(team);
-          const scopedPlugins = profile.scope(backend, projects.capabilityPauses(owner, project.id)).plugins;
+          const scoped = profile.scope(backend, projects.capabilityPauses(owner, project.id));
+          const shellTools = availableShellTools(scoped, project.access === 'write', executor.status.available);
           const connection = engines.connection(owner, project.id);
           const pending = await goalPendingTasks(
             owner,
@@ -10050,11 +10090,12 @@ export async function createLocalAgent(options: AgentOptions) {
               project.access === 'write' || project.access === 'read' ? project.access : 'unknown',
             authorizedTools: [
               ...new Set(
-                scopedPlugins
+                scoped.plugins
                   .filter((plugin) => plugin.installed && plugin.enabled)
                   .flatMap((plugin) => plugin.tools)
                   .filter(
                     (name) =>
+                      (!shellToolNames.includes(name) || shellTools.includes(name)) &&
                       (![
                         'write_file',
                         'edit_file',
@@ -11145,6 +11186,7 @@ export async function createLocalAgent(options: AgentOptions) {
       await tickDone?.catch((error) => app.log.error(error));
       await Promise.allSettled([...reviewJobs.values()].map((r) => r.promise));
       for (const control of running.values()) control.controller.abort();
+      await shellProcesses.close();
       await collaboration.close();
       await groundTruth.close();
       await engines.close();
@@ -11563,6 +11605,7 @@ export async function createLocalAgent(options: AgentOptions) {
         req.params.id,
         () => projectBusy(req.params.id, actor(req).id),
       );
+      await shellProcesses.stopProject(actor(req).id, connected.id);
       await mcp.suspendProject(actor(req).id, connected.id);
       return connected;
     });
@@ -11578,10 +11621,11 @@ export async function createLocalAgent(options: AgentOptions) {
         .strict()
         .parse(req.body);
       const project = projects.patch(actor(req).id, req.params.id, input);
-      if (project.status === 'archived' || project.access === 'revoked')
+      if (project.status === 'archived' || project.access === 'revoked') {
         suspendProject(project.id, actor(req).id);
-      if (project.status === 'archived' || project.access === 'revoked')
+        await shellProcesses.stopProject(actor(req).id, project.id);
         await mcp.suspendProject(actor(req).id, project.id);
+      }
       return project;
     });
     app.patch<{ Params: { id: string } }>('/local/projects/:id/capabilities', async (req) => {
@@ -11590,7 +11634,10 @@ export async function createLocalAgent(options: AgentOptions) {
         capabilityId: z.string().trim().min(1).max(128),
         paused: z.boolean(),
       }).strict().parse(req.body);
-      return projects.setCapabilityPause(actor(req).id, req.params.id, kind, capabilityId, paused);
+      const result = projects.setCapabilityPause(actor(req).id, req.params.id, kind, capabilityId, paused);
+      if (paused && kind === 'plugins' && ['native-shell', 'workspace', 'writer'].includes(capabilityId))
+        await shellProcesses.stopProject(actor(req).id, req.params.id);
+      return result;
     });
     app.post<{ Params: { id: string } }>('/local/projects/:id/native-target', async (req) => {
       desktopOnly(req.headers['x-lightmao-desktop-key']);
@@ -11653,7 +11700,9 @@ export async function createLocalAgent(options: AgentOptions) {
         if (!expertTeamMatchesEngine(input.expertTeamChoice, project.engine))
           fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
       }
-      return sessions.patch(owner, req.params.id, input);
+      const updated = sessions.patch(owner, req.params.id, input);
+      if (input.archived) await shellProcesses.stopSession(owner, req.params.id);
+      return updated;
     });
     app.post<{ Params: { id: string } }>('/local/sessions/:id/fork', async (req) => {
       getProject(getSession(req.params.id, actor(req).id).projectId, actor(req).id);
@@ -11911,6 +11960,7 @@ export async function createLocalAgent(options: AgentOptions) {
       if (action === 'pause') reviewJobs.get(req.params.id)?.controller.abort();
       if (action === 'pause') {
         if (goal.currentRunId) running.get(goal.currentRunId)?.controller.abort();
+        await shellProcesses.stopSession(owner, req.params.id);
         await collaboration.cancelSession(owner, req.params.id, {
           origin: 'user',
           code: 'USER_PAUSED_GOAL',
@@ -12175,6 +12225,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const r = store.get<Run>('run', runId, owner) || fail(404, '运行不存在');
       const control = running.get(runId);
       control?.controller.abort();
+      await shellProcesses.stopRun({ owner, run: runId });
       if (r.goalId) {
         const goal = workflows.goal(owner, r.sessionId);
         if (goal?.id === r.goalId && ['active', 'reviewing'].includes(goal.status))

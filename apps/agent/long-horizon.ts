@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import { createHash } from 'node:crypto';
 import type {
   GoalCheckpointInput,
@@ -15,6 +16,7 @@ export const goalDigest = (value: unknown) =>
     .update(typeof value === 'string' ? value : JSON.stringify(value))
     .digest('hex');
 const mutations = new Set([
+  ...shellMutationNames,
   'write_file',
   'edit_file',
   'delete_file',
@@ -29,6 +31,8 @@ const mutations = new Set([
 ]);
 const referenceReads = new Set(['project_memory', 'search_archive', 'search_tool_result', 'read_subagent_memory']);
 const investigations = new Set([
+  'process_list',
+  'process_read',
   ...referenceReads,
   'update_plan',
   'list_files',
@@ -127,7 +131,7 @@ export function projectRecoveryTools<T extends { name: string }>(
 }
 export function acceptsRecoveryOperation(action: GoalRecoveryAction, name: string) {
   if (action === 'blocked' || action === 'budget_limited') return false;
-  if (action === 'rebase') return investigations.has(name);
+  if (action === 'rebase') return investigations.has(name) || name === 'process_stop';
   return true;
 }
 /** No model wording, token count or number of tools is treated as verified progress. */

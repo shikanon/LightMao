@@ -1,3 +1,4 @@
+import { shellCommandNames } from '../../packages/shared/shell-tools.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import { memoryContentSha } from './memory-evidence.ts';
 import { failureCode } from './memory-failure-hints.ts';
@@ -11,16 +12,19 @@ export function historyTrace(store: Store, owner: string, project: string, sessi
       "SELECT id, json_extract(data,'$.runId') AS run FROM records WHERE kind='tool-detail' AND owner=? " +
         "AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=? " +
         "AND json_extract(data,'$.state') IN ('failed','completed') AND json_extract(data,'$.payloadChars')<=128000 " +
-        "AND json_extract(data,'$.name') IN ('read_file','write_file','edit_file','run_command','run_shell','execute_command','compile','build','test','read_document','write_document','convert_document') " +
+        "AND (json_extract(data,'$.name') IN ('read_file','write_file','edit_file','compile','build','test','read_document','write_document','convert_document') " +
+        "OR json_extract(data,'$.name') IN (SELECT value FROM json_each(?))) " +
         "ORDER BY json_extract(data,'$.at') DESC,rowid DESC LIMIT 32",
     )
-    .all(owner, project, session) as { id: string; run: string }[];
+    .all(owner, project, session, JSON.stringify(shellCommandNames)) as { id: string; run: string }[];
   const operations = [];
   const runs = new Map<string, number>();
   for (const row of rows.reverse()) {
     const r = memoryToolReceipt(store, owner, project, session, new Set([row.run]), row.id);
     if (!r) continue;
     const name = r.detail.name;
+    // Returning a background handle is not a successful command exit.
+    if (shellCommandNames.includes(name) && !r.failed && r.resultDetails?.status !== 'exited') continue;
     const mutation = changePath(r);
     if (!r.failed && ['write_file', 'edit_file'].includes(name) && !mutation) continue;
     const subject = mutation ?? r.args.path ?? r.args.command ?? r.args.cmd;

@@ -100,7 +100,7 @@ test(
         const r={visible:fs.readFileSync('visible.txt','utf8'),env:process.env.PLUGIN_TEST_KEY};
         for(const [key,path] of [['hidden','.env'],['outside',OUTSIDE_PATH]])try{fs.readFileSync(path);r[key]=true}catch{r[key]=false}
         try{fs.writeFileSync('denied-write.txt','no');r.write=true}catch{r.write=false}
-        r.fork=!cp.spawnSync('/bin/echo',['no']).error;
+        r.child=cp.execFileSync('node',['-e',"process.stdout.write(require('node:fs').readFileSync('visible.txt'))"],{encoding:'utf8'});
         return send(m,{content:[{type:'text',text:JSON.stringify(r)}]});
       }
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,error:{code:-32601,message:'Unsupported'}})+'\n');
@@ -187,7 +187,7 @@ test(
         hidden: false,
         outside: false,
         write: false,
-        fork: false,
+        child: 'project-readable',
       });
       assert.match(
         (result.details as { execution: { stderr: string } }).execution.stderr,

@@ -127,6 +127,27 @@ test('generic errors distinguish tool, target and underlying cause, with a retry
     assert.equal(retry.action, 'continue');
   }));
 
+test('shell observations invalidate evidence only when source changes and cannot grant acceptance', () =>
+  fixture(async ({ observer, workflows, source, cloud }) => {
+    await observer.after('run_browser_playtest', {}, true, undefined, [
+      { kind: 'playtest', ref: 'prior-version', sha256: source.snapshot().sha256 },
+    ]);
+    const read = { command: 'pwd' };
+    assert.equal((await observer.before('bash', read, cloud)).allowed, true);
+    await observer.after('bash', read, true, undefined);
+    assert.equal(workflows.goal(owner, session)!.runtime!.verifiedEvidence.length, 1);
+    for (const name of ['bash', 'powershell', 'process_write']) {
+      const args = name === 'process_write' ? { process_id: 'test-id' } : { command: 'echo ok > ui.gd' };
+      assert.equal((await observer.before(name, args, cloud)).allowed, true);
+      source.files['ui.gd'] = name;
+      const { goal } = await observer.after(name, args, true, undefined);
+      assert.equal(goal.runtime!.sourceVersion, source.snapshot().sha256);
+      assert.notEqual(goal.runtime!.action, 'rebase');
+      assert.deepEqual(goal.runtime!.verifiedEvidence, []);
+      assert.equal(goal.completion, undefined);
+    }
+  }));
+
 for (const name of ['promote_visual_candidate', 'delete_file']) {
   test(name + ' refreshes the real source and invalidates evidence without external drift', () =>
     fixture(async ({ observer, workflows, source, cloud }) => {

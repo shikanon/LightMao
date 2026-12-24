@@ -380,7 +380,7 @@ test(
         },
       );
       await t.test(
-        'engine code cannot read the source or private files, inherit host secrets, write outside its copy, fork, or connect to a local server',
+        'engine code can launch helpers while source, host secrets and network stay isolated',
         async () => {
           let connections = 0;
           const listener = createServer((socket) => {
@@ -404,7 +404,7 @@ func verify():
 \tvar outside_read = FileAccess.file_exists(${JSON.stringify(outside)})
 \tvar host_write = FileAccess.open(${JSON.stringify(sourceWrite)}, FileAccess.WRITE)
 \tvar fork_output = []
-\tvar fork_exit = OS.execute("/bin/echo", ["MUST_NOT_RUN"], fork_output)
+\tvar fork_exit = OS.execute("/bin/echo", ["CHILD_OK"], fork_output)
 \tvar self_output = []
 \tvar self_exit = OS.execute(OS.get_executable_path(), ["--version"], self_output)
 \tvar peer = StreamPeerTCP.new()
@@ -434,10 +434,10 @@ func verify():
             const { forkExit, forkOutput, selfExit, selfOutput, ...evidence } = JSON.parse(
               bytes.bytes.toString(),
             );
-            assert.notEqual(forkExit, 0);
-            assert.notEqual(selfExit, 0);
-            assert.equal(forkOutput.join(''), '');
-            assert.equal(selfOutput.join(''), '');
+            assert.equal(forkExit, 0);
+            assert.equal(selfExit, 0);
+            assert.equal(forkOutput.join('').trim(), 'CHILD_OK');
+            assert.match(selfOutput.join(''), /^4\./);
             assert.deepEqual(evidence, {
               secretRead: false,
               sourceRead: false,

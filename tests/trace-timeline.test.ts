@@ -150,14 +150,20 @@ test('distinguish missing observations, skipped screenshots and legacy plain tex
 
 test('command batches keep arguments in the archive and count each call once', () => {
   const { start, finish, groups } = fixture();
-  start('a', 'run_command', { command: 'git status' });
+  start('a', 'bash', { command: 'git status' });
   finish('a');
-  start('b', 'run_shell', { cmd: 'TOKEN=PRIVATE pnpm test' });
+  start('b', 'bash', { command: 'TOKEN=PRIVATE pnpm test' });
   finish('b');
-  start('c', 'execute_command', { command: 'pnpm test' });
-  const [commands] = groups();
+  start('c', 'powershell', { command: 'Get-ChildItem -Path PRIVATE' });
+  start('d', 'process_list');
+  start('e', 'process_read');
+  start('f', 'process_write', { text: 'PRIVATE' });
+  start('g', 'process_stop');
+  const [commands, processes] = groups();
   assert.equal(groupTitle(commands), '运行 3 条命令');
-  assert.deepEqual(commands.steps.map(stepTitle), ['运行 git', '运行命令', '运行 pnpm']);
+  assert.deepEqual(commands.steps.map(stepTitle), ['运行 git', '运行 Bash', '运行 Get-ChildItem']);
+  assert.equal(processes.category, 'process');
+  assert.deepEqual(processes.steps.map(stepTitle), ['查看进程列表', '读取进程输出', '发送进程输入', '停止进程']);
 });
 
 test('reading, changing and viewing group separately, without asserting success', () => {

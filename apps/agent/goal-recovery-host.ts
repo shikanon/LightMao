@@ -1,3 +1,4 @@
+import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
 import { createHash } from 'node:crypto';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
 import type { GoalFailureInput, GoalOperationQuarantine } from './goal-failure-recovery.ts';
@@ -21,10 +22,7 @@ const writingTools = [
   'prepare_game_asset',
   'apply_subagent_changes',
   'rollback_shared_changes',
-  'run_command',
-  'run_shell',
-  'execute_command',
-  'shell',
+  ...shellMutationNames,
 ];
 const relativePath = (value: unknown): string | undefined =>
   typeof value === 'string' &&
@@ -155,7 +153,9 @@ export function collectGoalRecoveryQuarantines(input: {
           ? (parsed.arguments as Record<string, unknown>)
           : undefined;
     }
-    const path = relativePath(args?.path ?? args?.targetPath ?? args?.outputDir);
+    const path = shellMutationNames.includes(detail.name)
+      ? undefined
+      : relativePath(args?.path ?? args?.targetPath ?? args?.outputDir);
     values.set('tool:' + detail.id, {
       id: 'tool:' + detail.id,
       kind: 'tool',

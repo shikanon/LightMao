@@ -215,7 +215,9 @@ test('declared media/perception and actual authorized media/readback tools indep
 test('unknown/MCP/arbitrary execution or undeclared game permissions cannot hide in a source implementation method', () => {
   for (const name of [
     'mcp_generate_assets',
-    'run_command',
+    'bash',
+    'powershell',
+    'process_write',
     'execute_script',
     'upload_cloud_file',
     'delegate_subagent',
