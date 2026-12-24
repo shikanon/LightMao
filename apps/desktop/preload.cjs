@@ -3,6 +3,7 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    productionLabel: process.argv.includes('--lightmao-custom-backend') ? '自定义环境' : '生产环境',
     profile: process.argv.includes('--lightmao-developer') ? 'developer' : 'personal',
     switchProfile: process.argv.includes('--lightmao-profiles')
       ? (profile) => ipcRenderer.invoke('lightmao:switch-profile', profile) : undefined,

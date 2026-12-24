@@ -218,6 +218,7 @@ function UserList({
           <select aria-label="用户角色" value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="all">全部角色</option>
             <option value="admin">管理员</option>
+            <option value="developer">开发者</option>
             <option value="member">成员</option>
           </select>
         </label>
@@ -247,7 +248,20 @@ function UserList({
                       </div>
                     </div>
                   </td>
-                  <td data-label="角色">{u.role === 'admin' ? '管理员' : '成员'}</td>
+                  <td data-label="角色">
+                    {u.role === 'admin' ? '管理员' : (
+                      <select aria-label={`设置${u.name}的角色`} value={u.role} disabled={!!pending}
+                        onChange={(event) => {
+                          const role = event.currentTarget.value;
+                          mutate(u.id, () => patch(`/api/admin/users/${u.id}`, {
+                            role, revision: u.revision || 0,
+                          }), '用户角色已更新');
+                        }}>
+                        <option value="member">成员</option>
+                        <option value="developer">开发者</option>
+                      </select>
+                    )}
+                  </td>
                   <td data-label="状态">
                     <Status tone={u.status === 'active' ? 'green' : 'neutral'}>
                       {u.status === 'active' ? '正常' : '停用'}

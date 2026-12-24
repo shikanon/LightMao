@@ -815,9 +815,9 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
         <div>
           <div className="login-heading">
             <h2 id="login-title">
-              {developer ? '登录开发者账号' : register ? '创建 LightMao 账号' : '欢迎回到 LightMao'}
+              {register ? '创建 LightMao 账号' : developer ? '登录开发环境' : '欢迎回到 LightMao'}
             </h2>
-            {!developer && hasBackendSettings() && (
+            {(!developer || !window.lightmaoDesktop?.switchProfile) && hasBackendSettings() && (
               <button
                 type="button"
                 className="icon-button"
@@ -875,8 +875,6 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
                 <input
                   id="login-email"
                   name="email"
-                  defaultValue={developer ? 'demo@lightmao.local' : undefined}
-                  readOnly={developer}
                   type="email"
                   required
                   maxLength={register ? 200 : undefined}
@@ -935,34 +933,28 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               )}
             </button>
           </form>
-          {developer ? (
-            <button
-              className="text-button"
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void switchDesktopProfile('personal').catch((e) => setMessage(e.message))
-              }
-            >
-              返回个人空间
-            </button>
-          ) : (
-            <button
-              className="text-button"
-              type="button"
-              disabled={busy}
-              aria-label={register ? '已有账号？返回登录' : '还没有账号？注册'}
-              onClick={() => {
-                setMessage('');
-                setVisible(false);
-                setRegister(!register);
-                requestAnimationFrame(() => form.current?.querySelector('input')?.focus());
-              }}
-            >
-              {register ? '已有账号？' : '还没有账号？'}
-              <strong>{register ? '返回登录' : '注册'}</strong>
+          {window.lightmaoDesktop?.switchProfile && (
+            <button className="text-button" type="button" disabled={busy}
+              onClick={() => void switchDesktopProfile(developer ? 'personal' : 'developer')
+                .catch((e) => setMessage(e.message))}>
+              切换到{developer ? window.lightmaoDesktop.productionLabel : '开发环境'}
             </button>
           )}
+          <button
+            className="text-button"
+            type="button"
+            disabled={busy}
+            aria-label={register ? '已有账号？返回登录' : '还没有账号？注册'}
+            onClick={() => {
+              setMessage('');
+              setVisible(false);
+              setRegister(!register);
+              requestAnimationFrame(() => form.current?.querySelector('input')?.focus());
+            }}
+          >
+            {register ? '已有账号？' : '还没有账号？'}
+            <strong>{register ? '返回登录' : '注册'}</strong>
+          </button>
         </div>
       </section>
     </main>

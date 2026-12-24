@@ -439,3 +439,22 @@ test('gateway diagnostics retain only numeric usage and fixed causes for upstrea
     await new Promise<void>((done) => upstream.close(() => done()));
   }
 });
+
+test('developer is an admin-assigned identity independent of the environment, without admin access', async () => {
+  const f = await fixture({ demo: false });
+  try {
+    const url = '/api/admin/users/' + f.member.user.id;
+    const assign = { role: 'developer', revision: 0 };
+    assert.equal((await f.call(url, assign, f.member.token)).statusCode, 403);
+    assert.equal((await f.call(url, { ...assign, role: 'admin' })).statusCode, 400);
+    assert.equal((await f.call('/api/admin/users/' + f.admin.user.id, assign)).statusCode, 409);
+    assert.equal((await f.call(url, assign)).json().role, 'developer');
+    const users = (await f.call('/api/admin/users?role=developer')).json();
+    assert.deepEqual(users.items.map((u: User) => u.id), [f.member.user.id]);
+    assert.equal((await f.call('/api/admin/overview', undefined, f.member.token)).statusCode, 403);
+    assert.equal((await f.call(url, { role: 'member', revision: 0 })).statusCode, 409);
+    assert.equal((await f.call(url, { role: 'member', revision: 1 })).json().role, 'member');
+  } finally {
+    await f.close();
+  }
+});

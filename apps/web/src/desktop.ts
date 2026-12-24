@@ -52,6 +52,7 @@ declare global {
       startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;
       updateState?: () => Promise<UpdateState>;
       onUpdateProgress?: (callback:(state:UpdateState)=>void) => () => void;
+      productionLabel?: '自定义环境' | '生产环境';
       profile?: 'developer' | 'personal';
       switchProfile?: (name: 'developer' | 'personal') => Promise<Result<void>>;
       showWindowMenu?: (label: string, left: number, bottom: number) => Promise<void>;
