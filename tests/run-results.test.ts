@@ -43,7 +43,7 @@ test('saved results and incomplete review read as prose with inline navigation o
   );
   assert.match(
     html,
-    /^<p>.*预览最新网页.*查看另一个网页.*<\/p><p>.*没能完成画面检查.*查看执行记录.*<\/p>$/,
+    /^<p>.*>qingmei\.html<\/button>.*>index\.html<\/button>.*<\/p><p>.*没能完成画面检查.*查看执行记录.*<\/p>$/,
   );
   assert.doesNotMatch(html, /<section|<details|<svg|<div|最近一次评审/);
   assert.match(
@@ -52,6 +52,13 @@ test('saved results and incomplete review read as prose with inline navigation o
   );
   const unavailable = renderToStaticMarkup(createElement(ResultProse, { results }));
   assert.doesNotMatch(unavailable, /<button|直接预览/);
+});
+
+test('result links use the actual file name and retain the full subdirectory for navigation and copying', () => {
+  const results = summarizeResults([receipt('write_file', '作品/预览 文件/breakout.html')])!;
+  const html = renderToStaticMarkup(createElement(ResultProse, { results, onOpen: () => {} }));
+  assert.match(html, /class="project-file-link"[^>]*作品\/预览 文件\/breakout\.html[^>]*>breakout\.html<\/button>/);
+  assert.match(copyResults(results, false, true), /作品\/预览 文件\/breakout\.html/);
 });
 
 function receipt(name: string, path: string, error = ''): ToolDetail {

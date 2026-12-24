@@ -50,6 +50,30 @@ try {
   assert.equal(new URL(page.url()).origin, 'https://desktop.lightmao.invalid');
   const status = await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
   assert(status.agentOnline && status.ownsAgent);
+  const sound = await page.evaluate(async () => {
+    const response = await fetch('/assets/session-complete.wav');
+    const decoder = new OfflineAudioContext(1, 1, 48000);
+    const clip = await decoder.decodeAudioData(await response.arrayBuffer());
+    return { type: response.headers.get('content-type'), duration: clip.duration,
+      audible: clip.getChannelData(0).some(sample => Math.abs(sample) > 0.01) };
+  });
+  assert.equal(sound.type, 'audio/wav');
+  assert(sound.audible && sound.duration > 0 && sound.duration < 2);
+  await desktop.evaluate(({ ipcMain }) => {
+    globalThis.qaBadgeChanges = [];
+    ipcMain.on('lightmao:completion-count', (_event, count, icon) => {
+      globalThis.qaBadgeChanges.push([count, !!icon]);
+    });
+  });
+  await page.evaluate(() => {
+    window.lightmaoDesktop.setCompletionCount(2);
+    window.lightmaoDesktop.setCompletionCount(0);
+  });
+  // Wait for the preceding IPC messages to reach the main process.
+  await page.evaluate(() => window.lightmaoDesktop.runtimeStatus());
+  const badges = await desktop.evaluate(() => globalThis.qaBadgeChanges);
+  assert.deepEqual(badges.slice(-2), [[2, process.platform === 'win32'], [0, false]]);
+  console.log('Verified completion sound and badge IPC on', process.platform);
   assert.deepEqual(await nav.getByRole('button').allTextContents(), [
     '任务看板', '工具', '资源',
   ]);

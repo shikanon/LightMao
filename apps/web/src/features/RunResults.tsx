@@ -1,4 +1,6 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
+import { Copy, FolderOpen } from 'lucide-react';
+import { ProjectContextMenu } from '../components/ProjectContextMenu';
 import {
   missingReview,
   outputKind,
@@ -11,12 +13,13 @@ export function reviewIncomplete(activity?: RunActivity) {
     !!activity?.results?.files.length &&
     activity.status === 'failed' &&
     (activity.error === missingReview ||
-      activity.error === '本次交付需要视觉核验。请采集当前产物，用 review_visual_output 核对实际画面。')
+      activity.error ===
+        '本次交付需要视觉核验。请采集当前产物，用 review_visual_output 核对实际画面。')
   );
 }
 
-type FileLink = { label: string; path: string };
-type Part = string | FileLink;
+type Part = string | { path: string };
+export type ProjectFileAction = (action: 'reveal' | 'copy', path: string) => void;
 
 // Keep project paths out of Markdown syntax, including when a file name contains brackets.
 function resultParagraphs(results: RunResults, review: boolean, available: boolean): Part[][] {
@@ -33,19 +36,19 @@ function resultParagraphs(results: RunResults, review: boolean, available: boole
     ]);
   } else if (pair) {
     paragraphs.push([
-      '我保存了两个网页。你可以',
-      { label: '预览最新网页', path: first.path },
-      '，也可以',
-      { label: '查看另一个网页', path: others[0].path },
+      '已保存两个网页。最新的是',
+      first,
+      '，另一个是',
+      others[0],
       '。',
     ]);
   } else {
-    paragraphs.push([kind + '已保存，可以直接', { label: '预览' + kind, path: first.path }, '。']);
+    paragraphs.push([kind + '已保存，可以直接预览', first, '。']);
     if (others.length) {
       const more: Part[] = ['我还保存了'];
       others.forEach(({ path }, index) => {
         if (index) more.push('、');
-        more.push({ label: path, path });
+        more.push({ path });
       });
       paragraphs.push([...more, '。']);
     }
@@ -61,28 +64,70 @@ function resultParagraphs(results: RunResults, review: boolean, available: boole
 
 export function copyResults(results: RunResults, review: boolean, available: boolean) {
   return resultParagraphs(results, review, available)
-    .map((parts) =>
-      parts
-        .map((part) =>
-          typeof part === 'string'
-            ? part
-            : part.label === part.path
-              ? part.path
-              : part.label + '（' + part.path + '）',
-        )
-        .join(''),
-    )
+    .map(parts => parts.map(part => typeof part === 'string' ? part : part.path).join(''))
     .join('\n\n');
+}
+
+export function ProjectFileLink({
+  path,
+  title,
+  onOpen,
+  onFileAction,
+}: {
+  path: string;
+  title: string;
+  onOpen: () => void;
+  onFileAction?: ProjectFileAction;
+}) {
+  const [trigger, setTrigger] = useState<HTMLButtonElement>();
+  return (
+    <>
+      <button
+        type="button"
+        className="project-file-link"
+        title={title}
+        onClick={onOpen}
+        onKeyDown={(event) => {
+          if (!onFileAction || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
+          event.preventDefault();
+          setTrigger(event.currentTarget);
+        }}
+        onContextMenu={(event) => {
+          if (!onFileAction) return;
+          event.preventDefault();
+          setTrigger(event.currentTarget);
+        }}
+      >
+        {path.slice(path.lastIndexOf('/') + 1)}
+      </button>
+      {trigger && onFileAction && (
+        <ProjectContextMenu
+          name={path}
+          position={trigger}
+          onDismiss={(restoreFocus) => {
+            setTrigger(undefined);
+            if (restoreFocus) trigger.focus({ preventScroll: true });
+          }}
+          actions={[
+            { label: '打开文件地址', icon: FolderOpen, run: () => onFileAction('reveal', path) },
+            { label: '复制文件地址', icon: Copy, run: () => onFileAction('copy', path) },
+          ]}
+        />
+      )}
+    </>
+  );
 }
 
 export function ResultProse({
   results,
   onOpen,
+  onFileAction,
   activity,
   onTrace,
 }: {
   results: RunResults;
   onOpen?: (path: string) => void;
+  onFileAction?: ProjectFileAction;
   activity?: RunActivity;
   onTrace?: () => void;
 }) {
@@ -95,15 +140,13 @@ export function ResultProse({
             typeof part === 'string' ? (
               <Fragment key={i}>{part}</Fragment>
             ) : (
-              <button
-                type="button"
+              <ProjectFileLink
                 key={part.path}
-                className="text-button inline-media-link"
+                path={part.path}
                 title={`预览本次结果 ${part.path}`}
-                onClick={() => onOpen?.(part.path)}
-              >
-                {part.label}
-              </button>
+                onOpen={() => onOpen?.(part.path)}
+                onFileAction={onFileAction}
+              />
             ),
           )}
           {onTrace && index === paragraphs.length - 1 && (

@@ -6,6 +6,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     BrowserWindow,
     utilityProcess,
     ipcMain,
+    clipboard,
     dialog,
     shell,
     Tray,
@@ -170,6 +171,13 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     win.show();
     win.focus();
   }
+  let completionCount = 0;
+  function updateTrayHint() {
+    if (!tray || tray.isDestroyed()) return;
+    const info = completionCount ? `${completionCount} 个会话已完成，待查看` :
+      keepRunning ? '关闭窗口后继续运行' : '关闭窗口后退出';
+    tray.setToolTip(`轻喵 · ${info}`);
+  }
   function updateMenu() {
     if (!tray) return;
     const pet = desktopPet?.getPreferences();
@@ -231,7 +239,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         { label: '退出轻喵（停止本地任务）', click: () => app.quit() },
       ]),
     );
-    tray.setToolTip(`轻喵 · ${keepRunning ? '关闭窗口后继续运行' : '关闭窗口后退出'}`);
+    updateTrayHint();
   }
   function saveDesktopSettings(changes) {
     const next = { ...desktopSettings, ...changes };
@@ -533,7 +541,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           });
         }
         browserPanels.register();
-        registerDesktopActions({ ipcMain, dialog, shell, win, origin, agentRequest, dataDir });
+        registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);
@@ -606,6 +614,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             else win.setIcon(icon);
             windowsIcon?.syncWindowsIcon(app, win, icon);
             tray?.setImage(trayIcon(icon));
+            applyCompletionCount();
           }
           desktopPet?.applySkin();
           return appearance;
@@ -635,6 +644,49 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             return;
           }
           desktopPet.signal(activity);
+        });
+        let completionIcon = null;
+        function applyCompletionCount() {
+          if (!win || win.isDestroyed()) return;
+          updateTrayHint();
+          if (process.platform === 'win32') {
+            win.setOverlayIcon(completionIcon, completionCount ? `${completionCount} 个会话已完成，待查看` : '');
+          } else if (process.platform === 'darwin') {
+            // macOS can suppress Dock badges in Notification Settings. Keep the tray hint available.
+            app.dock?.setBadge(completionCount ? String(completionCount) : '');
+          } else app.setBadgeCount(completionCount);
+        }
+        ipcMain.on('lightmao:completion-count', (event, count, icon) => {
+          try { trusted(event); } catch { return; }
+          if (!Number.isSafeInteger(count) || count < 0 || count > 1_000_000) return;
+          let image = null;
+          if (process.platform === 'win32' && count) {
+            if (typeof icon !== 'string' || icon.length > 32768 || !icon.startsWith('data:image/png;base64,')) return;
+            image = nativeImage.createFromDataURL(icon);
+            if (image.isEmpty()) return;
+          }
+          completionCount = count;
+          completionIcon = image;
+          applyCompletionCount();
+        });
+        win.on('show', applyCompletionCount);
+        win.on('restore', applyCompletionCount);
+        // With background throttling disabled a minimized renderer can still report focus.
+        function sendWindowActive() {
+          if (!win.isDestroyed() && !win.webContents.isDestroyed())
+            win.webContents.send('lightmao:window-active', win.isVisible() && !win.isMinimized() && win.isFocused());
+        }
+        for (const event of ['show', 'hide', 'focus', 'blur', 'minimize', 'restore'])
+          win.on(event, sendWindowActive);
+        ipcMain.on('lightmao:request-window-active', (event) => {
+          try { trusted(event); } catch { return; }
+          sendWindowActive();
+        });
+        // A preview iframe can start loading without the workspace reloading.
+        win.webContents.on('did-navigate', () => {
+          completionCount = 0;
+          completionIcon = null;
+          applyCompletionCount();
         });
         win.webContents.on('did-start-loading', () => {
           desktopPet.signal('typing-stop');
