@@ -28,6 +28,7 @@ export interface DesktopPetStatus extends DesktopPetPreferences {
   motionStartedAt: number;
 }
 export type UpdateState = {phase:'idle'|'check'|'verify'|'install'|'ready'|'installed'} |
+  {phase:'hot';version:string} |
   {phase:'failed';message:string} | {phase:'download';percent:number};
 export interface BackendConnectionStatus {
   url: string;
@@ -51,6 +52,7 @@ declare global {
       target?: string;
       startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;
       updateState?: () => Promise<UpdateState>;
+      rendererReady?: (version:string) => void;
       onUpdateProgress?: (callback:(state:UpdateState)=>void) => () => void;
       productionLabel?: '自定义环境' | '生产环境';
       profile?: 'developer' | 'personal';

@@ -60,6 +60,12 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const apiBase = developer ? localDeveloper : managedBackend
     ? backendURL(process.env.LIGHTMAO_API_URL)
     : storedBackend.url || defaultApiUrl;
+  const automatic = app.isPackaged && apiBase === defaultApiUrl && !managedBackend &&
+    !developer && !process.env.LIGHTMAO_QA_PROFILE && !process.env.LIGHTMAO_DATA_DIR;
+  const portable = automatic && process.platform === 'win32' && process.arch === 'x64'
+    ? require('./portable-update.cjs').portableUpdates(
+        join(app.getPath('userData'), 'stable-updates'), require('../../package.json').version)
+    : undefined;
   let agent;
   let changingBackend = false;
   let win,
@@ -456,6 +462,16 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     app
       .whenReady()
       .then(async () => {
+        if (portable) {
+          const next = await portable.boot(process.execPath).catch((error) => {
+            console.warn('Starting original version:', error.message);
+          });
+          if (next) {
+            app.relaunch({ execPath: next, args: [] });
+            app.quit();
+            return;
+          }
+        }
         const launchIcon = appIcon();
         if (process.platform === 'darwin') app.dock.setIcon(launchIcon);
         const setWorkspaceMenuEnabled = installApplicationMenu((action) => {
@@ -514,9 +530,14 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           Menu.buildFromTemplate([{ role: 'copy', label: '复制' }]).popup({ window: win });
         });
         windowsIcon?.syncWindowsIcon(app, win, launchIcon);
+        const updater = await require('./update.cjs').registerUpdater({
+          app, ipcMain, net: require('electron').net, shell, trusted, win, powerMonitor,
+          automatic, portable,
+        });
         disposeTransport = installTransport({
           session: win.webContents.session,
           webRoot: resolve(root, 'dist/web'),
+          rendererFiles: updater.files,
           apiBase,
           agentRequest,
         });
@@ -555,7 +576,6 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             };
           }
         };
-        require('./update.cjs').registerUpdater({ app, ipcMain, net:require('electron').net, shell, trusted, win });
         ipcMain.handle('lightmao:switch-profile', (event, name) =>
           backendResult(event, () => switchProfile(name)),
         );

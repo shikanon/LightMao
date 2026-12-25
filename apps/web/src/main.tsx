@@ -1,4 +1,5 @@
 import React from 'react';
+import { version } from '../../../package.json';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { WindowsCaption } from './components/WindowsCaption';
@@ -12,9 +13,17 @@ import './cool-skins.css';
 import './desktop-page-theme.css';
 import './skin-artwork.css';
 
+function UpdateConfirmation() {
+  React.useEffect(() => {
+    window.lightmaoDesktop?.rendererReady?.(version);
+  }, []);
+  return null;
+}
+
 function render() {
   createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
+      <UpdateConfirmation />
       <LogoFilters />
       {window.lightmaoDesktop?.showWindowMenu ? (
         <WindowsCaption showMenu={window.lightmaoDesktop.showWindowMenu}>
