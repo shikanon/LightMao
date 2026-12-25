@@ -5,7 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit';
+import { NtExecutable, NtExecutableResource, Resource } from 'resedit';
+import { desktopIcon } from './desktop-icon.mjs';
 import { auditPackage } from './audit-package.mjs';
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Requires Windows x64');
@@ -51,7 +52,7 @@ try {
   const resources = NtExecutableResource.from(binary);
   const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
   if (groups.length !== 1) throw Error('Expected one Electron icon group');
-  const icon = Data.IconFile.from(await readFile('apps/desktop/icon.ico'));
+  const { icon } = await desktopIcon();
   Resource.IconGroupEntry.replaceIconsForResource(
     resources.entries,
     groups[0].id,

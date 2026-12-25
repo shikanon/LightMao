@@ -8,6 +8,7 @@ import {
 } from '../../../../packages/shared/publications';
 import { usePublication } from '../usePublication';
 import { useWorkspace } from '../context';
+import { sessionRunning } from '../features/session-notifications';
 import type { UpdateState } from '../desktop';
 
 export function DesktopUpdate() {
@@ -43,7 +44,7 @@ export function DesktopUpdate() {
     newerVersion(release.version, version) &&
     validReleaseUrl(release.url, release.version);
   const phase = state.phase;
-  if (!desktop?.startUpdate || (!available && (phase === 'idle' || phase === 'failed')))
+  if (!desktop?.startUpdate || (!available && phase === 'idle'))
     return null;
   const labels = {
     idle: '发现新版本',
@@ -53,8 +54,10 @@ export function DesktopUpdate() {
     install: '安装中',
     installed: '已安装，重启生效',
     ready: '已下载，打开目录',
-    failed: '下载失败，重试',
+    hot: '应用界面更新',
+    failed: '更新失败，重试',
   };
+  const waiting = phase === 'hot' && w.local.sessions.some(sessionRunning);
   const busy = ['check', 'download', 'verify', 'install'].includes(phase);
   const percent = state.phase === 'download' ? state.percent : undefined;
   return (
@@ -62,15 +65,16 @@ export function DesktopUpdate() {
       type="button"
       className="nav-item desktop-update"
       title={
+        state.phase === 'hot' ? (waiting ? '有任务正在执行，完成后可更新' : '刷新界面至 ' + state.version + '，无需退出客户端') :
         state.phase === 'failed'
           ? state.message
           : phase === 'idle'
             ? '下载更新，支持时自动安装'
             : labels[phase]
       }
-      disabled={busy || phase === 'installed'}
+      disabled={busy || phase === 'installed' || waiting}
       onClick={() => {
-        if (phase !== 'ready') setState({ phase: 'check' });
+        if (state.phase === 'hot' && !window.confirm('现在刷新界面至 v' + state.version + '？请先保存未提交的内容。取消后下次启动自动应用。')) return;
         void desktop.startUpdate!(release || { target: '', version: '', url: '' }).catch(() =>
           setState({ phase: 'failed', message: '更新服务暂不可用' }),
         );
@@ -107,7 +111,7 @@ export function DesktopUpdate() {
       ) : (
         <ArrowUpCircle size={18} />
       )}
-      <span aria-live="polite">{labels[phase]}</span>
+      <span aria-live="polite">{waiting ? '任务结束后更新' : labels[phase]}</span>
       {percent !== undefined && <small>{percent}%</small>}
       {phase === 'idle' && <i aria-hidden="true" />}
     </button>
