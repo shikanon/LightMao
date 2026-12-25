@@ -468,7 +468,7 @@ async function checkWorkspace() {
   await setting();
   const settingsNav = window.getByRole('navigation', { name: '设置分类' });
   assert.deepEqual(await settingsNav.getByRole('button').allTextContents(), [
-    '常规', '套餐管理', '我的订单', '使用额度', '个人空间', '桌面宠物', '界面皮肤', '字体',
+    '常规', '套餐管理', '我的订单', '使用额度', '个人空间', '桌面宠物', '界面皮肤',
   ]);
   const back = button('返回应用');
   assert.equal(await window.locator('.account-settings').count(), 0);
@@ -547,7 +547,10 @@ const selectPreset = async (id, name) => {
 const previewMark = '.skin-editor-preview .logo-mark';
 
 async function checkFontSettings() {
-  await button('字体').click();
+  await appearance();
+  const fonts = window.getByRole('region', { name: '界面字体' });
+  await fonts.getByRole('heading', { name: '字体', exact: true, level: 2 }).waitFor();
+  await fonts.getByRole('heading', { name: '字体颜色', level: 3 }).waitFor();
   assert(await option('系统默认').isChecked());
   await option('轻喵手写').check();
   const sample = window.getByRole('textbox', { name: '试写' });
@@ -563,8 +566,8 @@ async function checkFontSettings() {
   assert.match(await sample.inputValue(), /轻喵/);
   assert.equal(await paint(sample, 'fontSize'), '24px');
   await window.screenshot({ path: join(artifacts, 'font-settings.png'), scale: 'css' });
+  await button('常规').click();
   await appearance();
-  await button('字体').click();
   assert(await option('轻喵手写').isChecked());
   await option('系统默认').check();
   assert.doesNotMatch(await paint(sample, 'fontFamily'), /Mao Hand/);

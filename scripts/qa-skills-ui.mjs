@@ -213,24 +213,16 @@ try {
     await page.getByRole('heading', { name, exact: true }).waitFor();
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   const projectDialog = page.getByRole('dialog');
-  const projectType = projectDialog.getByLabel('项目类型', { exact: true });
-  const projectDefaultTeam = projectDialog.getByLabel(/默认工作台/);
-  assert.equal(await projectType.inputValue(), '通用');
-  assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用工作台']);
-  for (const [engine, id, name] of [
-    ['Web', 'game-canvas-2d', canvasTeam],
-    ['Godot', 'game-godot', godotTeam],
-    ['Three.js', 'game-threejs-3d', threeTeam],
-  ]) {
-    await projectType.selectOption(engine);
-    assert.equal(await projectDefaultTeam.inputValue(), id);
-    assert.deepEqual(await projectDefaultTeam.locator('option').allTextContents(), ['不使用工作台', name]);
-  }
+  assert.equal(await projectDialog.getByLabel('项目类型').count(), 0);
+  assert.equal(await projectDialog.getByLabel(/默认工作台/).count(), 0);
   await projectDialog.getByLabel('项目名称', { exact: true }).fill('工作台界面验证');
-  await projectDialog.getByRole('button', { name: '创建并开始', exact: true }).click();
+  await projectDialog.getByRole('button', { name: '创建项目', exact: true }).click();
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
   const levelChoice = page.getByRole('dialog').getByRole('checkbox', { name: /^关卡设计/ });
   await contextPicker.waitFor();
+  const turnTeam = page.getByRole('combobox', { name: '本次工作台' });
+  assert.equal(await turnTeam.inputValue(), '');
+  await turnTeam.selectOption('game-threejs-3d');
   if (!native)
     assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
   await shot('game-team-workspace');
@@ -246,7 +238,7 @@ try {
     await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
     await projectCapabilities.waitFor({ state: 'hidden' });
   }
-  await setProjectTeam('');
+  await turnTeam.selectOption('');
   if (!native) {
     assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
     record('Quick tasks follow the current project team, including when it is cleared');
@@ -254,7 +246,7 @@ try {
   await contextPicker.click();
   assert(await levelChoice.isDisabled());
   await page.keyboard.press('Escape');
-  record('General projects have no default team, while each game engine maps to its own team');
+  record('New projects start with a general Agent and support a per-message workbench');
   await setProjectTeam('game-threejs-3d');
   const starDewRow = sidebar.getByRole('button', { name: '星露秘境', exact: true });
   const starDewMore = sidebar.getByRole('button', { name: '项目操作：星露秘境', exact: true });

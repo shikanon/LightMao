@@ -137,18 +137,11 @@ try {
   const capabilities = await response.json();
   assert.equal(capabilities.reviews.length, 0);
   await page.waitForFunction(() =>
-    document.querySelector('[aria-label="模型模式"]')?.title.includes('独立视觉评审'),
+    document.querySelector('.model-trigger')?.title.includes('独立视觉评审'),
   );
   assert.equal(await button('查看视觉评审').count(), 0);
 
-  if (await page.evaluate(() => CSS.supports('appearance: base-select'))) {
-    await page.getByLabel('模型模式').hover();
-    await page
-      .locator('.model-vision-hint')
-      .getByText(/主模型.*独立视觉评审/)
-      .waitFor();
-    await page.mouse.move(0, 0);
-  }
+  assert.match(await page.locator('.model-trigger').getAttribute('aria-description'), /独立视觉评审/);
   const openSettings = async () => {
     await page.getByRole('button', { name: /，账户菜单$/ }).click();
     await button('设置').click();
@@ -157,7 +150,7 @@ try {
   await openSettings();
   assert.equal(await imageMode.inputValue(), 'auto');
   const imageRow = imageMode.locator('..');
-  await imageRow.getByText(/当前开启/).waitFor();
+  await imageRow.getByText(/图片输入开启/).waitFor();
   const change = async (value) => {
     const updated = page.waitForResponse(
       (r) => r.url().endsWith('/api/model-selection') && r.request().method() === 'PATCH',
@@ -169,12 +162,12 @@ try {
     );
   };
   await change('off');
-  await imageRow.getByText(/当前关闭/).waitFor();
+  await imageRow.getByText(/图片输入关闭/).waitFor();
   await page.reload();
   await openSettings();
   assert.equal(await imageMode.inputValue(), 'off');
   await change('auto');
-  await imageRow.getByText(/当前开启/).waitFor();
+  await imageRow.getByText(/图片输入开启/).waitFor();
   await page.reload();
   const sample = await context.newPage();
   const frames = [];
@@ -402,17 +395,29 @@ try {
   await page.reload();
   await card.waitFor();
   assert(await button('确认并继续').isDisabled());
+  assert.equal(await card.getByRole('radio').count(), 3);
+  const other = card.getByRole('radio', { name: '其他', exact: true });
+  const customAnswer = card.getByRole('textbox', { name: '其他回答' });
+  await other.check();
+  assert(await customAnswer.evaluate(el => document.activeElement === el));
+  await customAnswer.fill('   ');
+  assert(await button('确认并继续').isDisabled());
+  await customAnswer.fill('给管理团队阅读。\n先列预算，再写交付计划。');
   await page.screenshot({ path: join(dir, 'decision-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await card.getByRole('radio').nth(1).check();
   assert(await button('确认并继续').isEnabled());
+  assert(await customAnswer.isHidden());
+  await other.check();
+  assert.equal(await customAnswer.inputValue(), '给管理团队阅读。\n先列预算，再写交付计划。');
   assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth));
   await page.screenshot({ path: join(dir, 'decision-mobile.png'), animations: 'disabled' });
   await button('确认并继续').click();
   await card.waitFor({ state: 'hidden' });
   await page.getByText('已记录本次阅读对象。', { exact: true }).first().waitFor();
   assert.equal(turns.length, 2);
-  assert.match(JSON.stringify(turns[1].messages.filter((m) => m.role === 'tool')), /运营团队/);
+  const reply = turns[1].messages.filter((m) => m.role === 'tool');
+  assert.match(JSON.stringify(reply), /给管理团队阅读。.*先列预算，再写交付计划。/);
   assert.deepEqual(errors, []);
   console.log('Passed visual review UI, evidence, responsive layout, Act override, and preference and decision round-trips.');
 } finally {

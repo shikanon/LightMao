@@ -103,6 +103,23 @@ test('one-shot choices require a live matching owner and cannot grant privileges
   assert.throws(() => requests.answer('me', 'run', { id, index: 0 }));
 });
 
+test('custom answers are exclusive, nonblank, one-shot and do not grant permissions', async () => {
+  const requests = new UserDecisions();
+  let id: unknown;
+  const tool = requests.tool('me', 'run', new AbortController().signal, (_, data) => { id = data.id; });
+  const pending = tool.execute('1', { question: '先做哪个？', options: ['甲', '乙', '丙', '丁'] });
+  for (const customText of ['   ', '\n', 'a'.repeat(4001)])
+    assert.throws(() => requests.answer('me', 'run', { id, customText }));
+  const customText = '先比较甲和乙。\n再一起决定。';
+  assert.throws(() => requests.answer('me', 'run', { id, customText, index: 1 }));
+  assert.throws(() => requests.answer('other', 'run', { id, customText }));
+  requests.answer('me', 'run', { id, customText: '  ' + customText + '  ' });
+  assert.deepEqual((await pending).details, {
+    selection: customText, index: null, custom: true, grantsPermissions: false, grantsAcceptance: false,
+  });
+  assert.throws(() => requests.answer('me', 'run', { id, customText }));
+});
+
 test('independent consultations are scoped, budgeted, sanitized and never acceptance', async (t) => {
   const env = await setup(t);
   const sent: string[] = [];

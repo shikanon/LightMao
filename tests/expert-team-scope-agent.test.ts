@@ -56,7 +56,12 @@ async function readBody(req: IncomingMessage) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-test('Main discovers global, project and team capabilities only in the configured scope', { timeout: 45_000 }, async (t) => {
+test('Main discovers global, project and team capabilities only in the configured scope',
+  { timeout: 45_000 }, t => checkScope(t, false));
+test('general projects use the selected workbench for one run without changing the next run',
+  { timeout: 45_000 }, t => checkScope(t, true));
+
+async function checkScope(t: import('node:test').TestContext, turnOnly: boolean) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-expert-team-'));
   // Goal fingerprints its project before sending the first request.
   await useProjectFiles(t, dir);
@@ -107,6 +112,42 @@ test('Main discovers global, project and team capabilities only in the configure
       const response = await app.inject({ method, url, payload, headers });
       assert.equal(response.statusCode, 200, `${url}: ${response.body}`);
       return response.json<T>();
+    }
+    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode) {
+      const index = requests.length;
+      const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
+        prompt, mode: 'ark', ...(turnOnly && { expertTeamScope: 'turn' }), ...(choice ? { expertTeamChoice: choice } : {}),
+        ...(workMode || choice ? { workMode: workMode ?? 'act' } : {}),
+      });
+      const deadline = Date.now() + 8000;
+      let current: Run;
+      do {
+        await delay(25);
+        current = local.store.get<Run>('run', run.id, owner)!;
+      } while (current.status === 'running' && Date.now() < deadline);
+      assert.equal(current.status, 'completed', current.error);
+      assert(requests.length > index, 'the Main model saw a request');
+      return { run: current, index };
+    }
+    if (turnOnly) {
+      await post('/api/plugins/playtest', { installed: true, enabled: true }, 'PATCH');
+      const generalProject = await post<Project>('/local/projects', { name: 'Flexible' });
+      const flexible = await post<Session>('/local/sessions', { projectId: generalProject.id });
+      for (const [team, label, tool] of [
+        ['game-canvas-2d', '纯前端HTML', 'run_browser_playtest'],
+        ['game-threejs-3d', 'Three.js 3D', 'prepare_frontend_engine'],
+        ['game-godot', 'Godot', 'inspect_godot_integration'],
+      ] as const) {
+        const result = await turn(flexible.id, team, '制作可玩的游戏，再实际试玩。', 'act');
+        assert.equal(result.run.expertTeamId, team);
+        assert(JSON.stringify(requests[result.index]).includes('当前引擎：' + label));
+        assert(requests[result.index].tools?.some(entry => entry.function.name === tool));
+        assert.equal(local.store.get<Project>('project', generalProject.id, owner)?.engine, '通用');
+      }
+      const backToGeneral = await turn(flexible.id, undefined, '检查目录', 'act');
+      assert.equal(backToGeneral.run.expertTeamId, null);
+      assert(!requests[backToGeneral.index].tools?.some(entry => entry.function.name === 'prepare_frontend_engine'));
+      return;
     }
     const initial = (await local.app.inject({ url: '/local/bootstrap', headers })).json<LocalBootstrap>();
     const workspace = initial.projects.find((item) => item.id === initial.sessions[0].projectId);
@@ -168,22 +209,6 @@ test('Main discovers global, project and team capabilities only in the configure
     const hasTool = (index: number, plugin: McpPlugin) => requests[index].tools?.some(
       (tool) => tool.function.name.startsWith(mcpToolPrefix(plugin.id)),
     );
-    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode) {
-      const index = requests.length;
-      const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
-        prompt, mode: 'ark', ...(choice ? { expertTeamChoice: choice } : {}),
-        ...(workMode || choice ? { workMode: workMode ?? 'act' } : {}),
-      });
-      const deadline = Date.now() + 8000;
-      let current: Run;
-      do {
-        await delay(25);
-        current = local.store.get<Run>('run', run.id, owner)!;
-      } while (current.status === 'running' && Date.now() < deadline);
-      assert.equal(current.status, 'completed', current.error);
-      assert(requests.length > index, 'the Main model saw a request');
-      return { run: current, index };
-    }
     const assertGeneral = (index: number) => {
       const { messages, tools } = requests[index];
       const instructions = JSON.stringify({
@@ -413,4 +438,4 @@ test('Main discovers global, project and team capabilities only in the configure
     await new Promise<void>((done) => upstream.close(() => done()));
     await rm(dir, { recursive: true, force: true });
   }
-});
+}

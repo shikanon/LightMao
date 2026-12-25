@@ -517,10 +517,18 @@
     margin-bottom: 4px;
   }
 }
-.font-settings {
+.skin-settings .interface-font {
   border-top: 1px solid var(--line);
   margin-top: 26px;
   padding-top: 21px;
+}
+.interface-font > h2 {
+  margin: 0 0 16px;
+  font-size: var(--type-section);
+  font-weight: 600;
+}
+.font-settings {
+  margin-top: 20px;
 }
 .font-heading-row,
 .font-actions,
@@ -533,9 +541,9 @@
   justify-content: space-between;
   flex-wrap: wrap;
 }
-.font-heading-row h2 {
+.font-heading-row h3 {
   margin: 0;
-  font-size: var(--type-section);
+  font-size: var(--type-body);
   font-weight: 600;
 }
 .font-reset {

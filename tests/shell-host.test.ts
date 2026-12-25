@@ -104,6 +104,14 @@ test('Act exposes only native Bash, continues an interactive job between runs an
       assert.fail('shell run timed out');
     }
 
+    await run('在指定的项目外目录执行命令并检查文件。',
+      () => ({ name: 'bash', args: { cwd: dir, command: 'mkdir 外部 && cd 外部 && echo verified > proof && ls -la && cat proof' } }),
+      body => {
+        const result = receipt(body, 'bash');
+        assert.equal(result.exit_code, 0, result.output);
+        assert.match(result.output, /verified/);
+      });
+    assert.equal(await readFile(join(dir, '外部', 'proof'), 'utf8'), 'verified\n');
     let processId = '';
     const tools = ['bash', 'process_list', 'process_read', 'process_write', 'process_stop'];
     const first = await run('执行一条管道命令，将结果保存为 result.txt，然后启动后台交互任务，留到下一轮。',

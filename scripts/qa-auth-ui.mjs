@@ -358,14 +358,14 @@ try {
   const manager = page.locator('.projects-page');
   await manager.getByRole('button', { name: '新建项目', exact: true }).click();
   await page.getByRole('dialog').getByLabel('项目名称', { exact: true }).fill('晨光山谷');
+  await page.getByRole('dialog').getByRole('button', { name: '创建项目', exact: true }).click();
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
+  await page.getByRole('button', { name: '管理项目', exact: true }).click();
+  await manager.getByRole('button', { name: '项目配置：晨光山谷', exact: true }).click();
   await page
     .getByRole('dialog')
     .getByLabel('项目简介', { exact: true })
     .fill('验证项目生命周期的独立工程。');
-  await page.getByRole('dialog').getByRole('button', { name: '创建并开始', exact: true }).click();
-  await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
-  await page.getByRole('button', { name: '管理项目', exact: true }).click();
-  await manager.getByRole('button', { name: '项目配置：晨光山谷', exact: true }).click();
   await page.getByRole('dialog').getByLabel('项目名称', { exact: true }).fill('晨光山谷 · 编辑版');
   await page.getByRole('dialog').getByRole('button', { name: '保存修改', exact: true }).click();
   await manager.getByRole('heading', { name: '晨光山谷 · 编辑版', exact: true }).waitFor();

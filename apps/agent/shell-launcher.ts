@@ -8,10 +8,11 @@ import type { IsolatedExecutor, IsolatedProcess } from './isolation.ts';
 
 export const shellName = process.platform === 'win32' ? 'powershell' : 'bash';
 
-async function workingDirectory(root: string, cwd = '.') {
+async function workingDirectory(root: string, cwd = '.', fullDisk = false) {
   const path = await realpath(resolve(root, cwd));
   const rel = relative(root, path);
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep) || !(await stat(path)).isDirectory())
+  if (!(await stat(path)).isDirectory()) throw Error('命令工作目录必须是文件夹');
+  if (!fullDisk && (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)))
     throw Error('命令工作目录必须是当前项目内的目录');
   return path;
 }
@@ -108,8 +109,8 @@ async function powershellArgs(command: string, scratch: string) {
 }
 
 // Linux and Windows currently have no full OS runner in IsolatedExecutor.
-// Run natively as the desktop user, with a private HOME and a clean environment.
-async function nativeShell(command: string, cwd: string, signal?: AbortSignal): Promise<IsolatedProcess> {
+// Run natively as the desktop user, with a clean environment.
+async function nativeShell(command: string, cwd: string, fullDisk: boolean, signal?: AbortSignal): Promise<IsolatedProcess> {
   const windows = process.platform === 'win32';
   const system = process.env.SystemRoot || 'C:\\Windows';
   const binary = windows ? await windowsPowerShell(system) : '/bin/bash';
@@ -117,10 +118,10 @@ async function nativeShell(command: string, cwd: string, signal?: AbortSignal): 
   try {
     const env: NodeJS.ProcessEnv = {
       PATH: [...systemPath(), bundledSearch, ...(windows ? [] : ['/usr/local/bin', '/usr/bin', '/bin'])].join(delimiter),
-      HOME: scratch, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: 'C.UTF-8',
+      HOME: fullDisk ? homedir() : scratch, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: 'C.UTF-8',
     };
     if (windows) {
-      env.USERPROFILE = scratch;
+      env.USERPROFILE = env.HOME;
       env.SystemRoot = system;
       for (const name of ['COMSPEC', 'WINDIR', 'PATHEXT', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData'])
         if (process.env[name]) env[name] = process.env[name];
@@ -176,24 +177,24 @@ async function nativeShell(command: string, cwd: string, signal?: AbortSignal): 
 
 export async function launchShell(
   executor: IsolatedExecutor,
-  request: { root: string; command: string; cwd?: string; protectedPaths?: readonly string[]; attachmentPaths?: ReadonlySet<string> },
+  request: { root: string; command: string; cwd?: string; fullDisk?: boolean; protectedPaths?: readonly string[]; attachmentPaths?: ReadonlySet<string> },
   signal?: AbortSignal,
 ): Promise<IsolatedProcess> {
   signal?.throwIfAborted();
   if (!request.command.trim() || request.command.includes('\0')) throw Error('请提供有效的命令');
   const root = await realpath(request.root);
-  const cwd = await workingDirectory(root, request.cwd);
+  const cwd = await workingDirectory(root, request.cwd, request.fullDisk);
   if (process.platform !== 'darwin') {
     if (request.protectedPaths?.length && !await protectedMounts(root, request.protectedPaths))
       throw Error('无法保证指定文件只读，未启动命令。');
-    return nativeShell(request.command, cwd, signal);
+    return nativeShell(request.command, cwd, !!request.fullDisk, signal);
   }
   const status = await executor.ready();
   if (!status.available) throw Error(status.error || 'macOS 沙箱不可用');
   const tools = await macTools(root);
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {
-    root, cwd, writable: true, ...tools, protectedPaths: request.protectedPaths,
+    root, cwd, writable: true, fullDisk: request.fullDisk, ...tools, protectedPaths: request.protectedPaths,
     readPaths: [...tools.readPaths, ...(request.attachmentPaths || [])],
     env: { GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   });

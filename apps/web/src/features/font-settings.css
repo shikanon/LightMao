@@ -63,11 +63,11 @@
   line-height: 1.7;
 }
 .typeface-toolbar {
-  margin: 30px 0 12px;
+  margin: 20px 0 12px;
   justify-content: space-between;
 }
 .typeface-toolbar label {
-  font-size: var(--type-section);
+  font-size: var(--type-body);
   font-weight: 600;
   color: var(--heading);
 }

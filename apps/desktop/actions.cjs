@@ -1,5 +1,6 @@
-const { readFile, lstat, open } = require('node:fs/promises');
-const { join, extname } = require('node:path');
+const { readFile, lstat, open, realpath } = require('node:fs/promises');
+const { homedir } = require('node:os');
+const { join, extname, isAbsolute, resolve, dirname, basename } = require('node:path');
 
 function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir }) {
   let selecting = false;
@@ -52,7 +53,7 @@ function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin
     if (selecting) return { ok: false, status: 409, error: '请先完成已经打开的文件夹选择窗口' };
     selecting = true;
     try {
-      validate(input, ['token', 'access', 'projectId']);
+      validate(input, ['token', 'access', 'projectId', 'createPath']);
       if (
         !['read', 'write'].includes(input.access) ||
         (input.projectId !== undefined && !uuid.test(input.projectId))
@@ -60,10 +61,41 @@ function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin
         throw new Error('Invalid project authorization');
       const session = await request('/local/native/session', input.token, {});
       if (!session.ok) return session;
+      // A typed path comes from the renderer, so obtain explicit native consent
+      // for the resolved destination before granting access or creating anything.
+      if (input.createPath !== undefined) {
+        const path = input.createPath;
+        if (input.access !== 'write' || input.projectId !== undefined ||
+            typeof path !== 'string' || path.length > 4096 || /[\p{Cc}\p{Bidi_Control}]/u.test(path) ||
+            !(isAbsolute(path) || path.startsWith('~/')))
+          return { ok: false, status: 400, error: '请输入项目目录的绝对路径，或选择文件夹' };
+        const target = path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path);
+        let directory;
+        try {
+          directory = await realpath(target);
+        } catch (error) {
+          const parent = error.code === 'ENOENT' && await realpath(dirname(target)).catch(() => null);
+          if (!parent) return { ok: false, status: 400, error: '请确认上级文件夹存在且可访问' };
+          directory = join(parent, basename(target));
+        }
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          message: '允许 Agent 读写此项目目录？',
+          detail: directory + '\n\n如果文件夹不存在，将在此位置创建。',
+          buttons: ['允许读写', '取消'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        if (response !== 0) return { ok: true, value: null };
+        return await request('/local/project-grants', input.token, {
+          directory, access: 'write', prepareDirectory: true,
+        });
+      }
       const selection = await dialog.showOpenDialog(win, {
         title: input.access === 'write' ? '允许 Agent 读写此项目' : '允许 Agent 只读此项目',
         buttonLabel: input.access === 'write' ? '选择并允许读写' : '选择并允许只读',
-        properties: ['openDirectory'],
+        properties: process.platform === 'darwin' && input.access === 'write'
+          ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
       });
       if (selection.canceled || !selection.filePaths.length) return { ok: true, value: null };
       return await request('/local/project-grants', input.token, {

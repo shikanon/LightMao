@@ -181,7 +181,7 @@ try {
   const posted = page.waitForResponse(
     (r) => r.url().endsWith('/local/projects') && r.request().method() === 'POST',
   );
-  await dialog.getByRole('button', { name: '创建并开始', exact: true }).click();
+  await dialog.getByRole('button', { name: '创建项目', exact: true }).click();
   const { root } = await (await posted).json();
   const html = `<!doctype html><meta charset="utf-8"><style>body{padding:10%;background:#edf5f2;color:#144d46;font:16px system-ui}button{border:0;border-radius:30px;padding:12px 24px;background:#155b4e;color:white}a{color:inherit;margin:12px}h1{font-size:3em}</style><small>WALK  /  01</small><h1>沿江散步</h1><p>从钟楼出发，沿着绿道走到老码头。</p><button onclick="this.textContent='已出发'">出发</button><a href="moon.html">夜游路线</a>`;
   await writeFile(join(root, 'index.html'), html);

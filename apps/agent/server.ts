@@ -76,7 +76,7 @@ import { z, ZodError } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import { sampleDesign } from '../../packages/shared/catalog.ts';
 import {
-  capabilityPaused, expertTeamMatchesEngine, mcpScope,
+  capabilityPaused, expertTeamMatchesEngine, mcpScope, runEngine,
   projectCapabilityKinds, resolveExpertTeam, runCapabilityInScope, skillAvailable,
   type ExpertTeamChoice,
 } from '../../packages/shared/expert-teams.ts';
@@ -537,7 +537,7 @@ export async function createLocalAgent(options: AgentOptions) {
     const executor = new IsolatedExecutor(options.dataDir);
     const shellProcesses = new ShellProcesses((scope, input, signal) =>
       launchShell(executor, {
-        ...input, root: scope.root, protectedPaths: scope.protectedPaths,
+        ...input, root: scope.root, fullDisk: scope.fullDisk, protectedPaths: scope.protectedPaths,
         attachmentPaths: scope.attachmentPaths,
       }, signal));
     const browserWindows = new BrowserWindows();
@@ -2131,7 +2131,7 @@ export async function createLocalAgent(options: AgentOptions) {
       }
     }
     async function runChild(child: ChildContext) {
-      const { owner, token, task, project, signal } = child;
+      const { owner, token, task, signal } = child;
       traces.start(
         { owner, project: task.projectId, session: task.sessionId, run: task.id },
         {
@@ -2145,6 +2145,7 @@ export async function createLocalAgent(options: AgentOptions) {
       );
       const parentRun = store.get<Run>('run', task.parentRunId, owner);
       const expertTeamId = parentRun?.expertTeamId ?? null;
+      const project = { ...child.project, engine: runEngine(child.project.engine, expertTeamId) };
       if (!parentRun || !subagentInScope(store, owner, task, parentRun) ||
           !expertTeamMatchesEngine(expertTeamId, project.engine))
         fail(403, '父任务或协作范围已变化，未启动子模型');
@@ -3162,6 +3163,7 @@ export async function createLocalAgent(options: AgentOptions) {
         assetIds?: string[];
         referenceIds?: string[];
         expertTeamChoice?: ExpertTeamChoice;
+        expertTeamScope?: 'turn';
         /** Host-only; an approved plan continues with its original scope. */
         boundExpertTeamId?: Run['expertTeamId'];
         workMode?: WorkMode;
@@ -3185,15 +3187,16 @@ export async function createLocalAgent(options: AgentOptions) {
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
       if (input.mode !== 'ark') fail(409, '旧版静态任务已停用');
       let s = taskSession || getSession(sessionId, userId);
-      const project = await projects.requireAccess(s.projectId, userId, false, s.worktree?.path);
-      const capabilityPauses = projects.capabilityPauses(userId, project.id);
+      const storedProject = await projects.requireAccess(s.projectId, userId, false, s.worktree?.path);
+      const capabilityPauses = projects.capabilityPauses(userId, storedProject.id);
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
       s = taskSession || getSession(sessionId, userId);
       if (s.archivedAt) fail(409, '会话已归档，请先恢复会话', 'SESSION_ARCHIVED');
       const teamChoice = input.expertTeamChoice ?? s.expertTeamChoice ?? 'project';
       const expertTeamId = input.boundExpertTeamId !== undefined
         ? input.boundExpertTeamId
-        : resolveExpertTeam(teamChoice, project.expertTeamId);
+        : resolveExpertTeam(teamChoice, storedProject.expertTeamId);
+      const project = { ...storedProject, engine: runEngine(storedProject.engine, expertTeamId) };
       if (!expertTeamMatchesEngine(expertTeamId, project.engine))
         fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
       const profile = agentRuntime(expertTeamId);
@@ -3420,7 +3423,8 @@ export async function createLocalAgent(options: AgentOptions) {
       s.projectRevision = project.revision;
       s.status = 'running';
       s.workMode = run.workMode;
-      if (input.expertTeamChoice !== undefined) s.expertTeamChoice = input.expertTeamChoice;
+      if (input.expertTeamChoice !== undefined && input.expertTeamScope !== 'turn')
+        s.expertTeamChoice = input.expertTeamChoice;
       s.updatedAt = now();
       if (s.title === '新会话') s.title = input.prompt.slice(0, 24);
       let declarationId: string | undefined;
@@ -3503,7 +3507,7 @@ export async function createLocalAgent(options: AgentOptions) {
             project.access === 'read' &&
             filePolicy !== 'read-only' && workMode !== 'plan'
           ) {
-            Object.assign(project, await projects.useFullAccess(project.id, userId));
+            Object.assign(project, await projects.useFullAccess(project.id, userId), { engine: project.engine });
             s.projectRevision = project.revision;
           }
           if (!bootstrap.arkConfigured)
@@ -3589,6 +3593,7 @@ export async function createLocalAgent(options: AgentOptions) {
           }
           const connection = engines.connection(userId, project.id);
           const shellScope = {
+            fullDisk: bootstrap.permissions?.mode === 'full',
             attachmentPaths,
             owner: userId, project: project.id, session: s.id, run: run.id,
             root: project.root, revision: project.revision,
@@ -7945,6 +7950,7 @@ export async function createLocalAgent(options: AgentOptions) {
               if (shellToolNames.includes(toolCall.name)) {
                 const fresh = await projects.requireAccess(project.id, userId, true, project.root);
                 if (fresh.revision !== project.revision || fresh.root !== project.root ||
+                    (current.permissions?.mode === 'full') !== shellScope.fullDisk ||
                     !availableShellTools(current, fresh.access === 'write', executor.status.available).includes(toolCall.name)) {
                   await shellProcesses.stopProject(userId, project.id);
                   return { block: true, reason: '项目目录或系统命令权限已改变，已停止相关进程。' };
@@ -11668,11 +11674,13 @@ export async function createLocalAgent(options: AgentOptions) {
         actor(req).id,
         z
           .object({
+            grantId: z.string().min(16).max(100).optional(),
             name: z.string().trim().min(1).max(60),
             description: z.string().max(300).default(''),
             engine: z.enum(projectEngineNames).default('通用'),
             expertTeamId: expertTeamIdSchema.nullable().optional(),
           })
+          .strict()
           .parse(req.body),
       ),
     );
@@ -11680,13 +11688,14 @@ export async function createLocalAgent(options: AgentOptions) {
       desktopOnly(req.headers['x-lightmao-desktop-key']);
       const input = z
         .object({
+          prepareDirectory: z.boolean().optional(),
           directory: z.string().min(1).max(4096),
           access: z.enum(['read', 'write']),
           projectId: z.uuid().optional(),
         })
         .strict()
         .parse(req.body);
-      return projects.grant(actor(req).id, input.directory, input.access, input.projectId);
+      return projects.grant(actor(req).id, input.directory, input.access, input.projectId, input.prepareDirectory);
     });
     app.post('/local/native/session', async (req) => {
       desktopOnly(req.headers['x-lightmao-desktop-key']);
@@ -11963,6 +11972,7 @@ export async function createLocalAgent(options: AgentOptions) {
               referenceIds: z.array(z.uuid()).max(8).optional(),
               workMode: z.enum(['act', 'plan', 'goal']).optional(),
               expertTeamChoice: expertTeamChoiceSchema.optional(),
+              expertTeamScope: z.literal('turn').optional(),
               goalIntent: z.enum(['query', 'continue', 'amend', 'cancel']).optional(),
               goalAmendmentScope: localGoalAmendmentScope.optional(),
               goalOptions: goalOptions.optional(),

@@ -2,6 +2,9 @@ import { useState, useCallback } from 'react';
 import {
   Folder,
   FolderOpen,
+  FolderPlus,
+  ChevronDown,
+  X,
   Plus,
   FolderInput,
   Archive,
@@ -14,11 +17,9 @@ import {
 import { ProjectContextMenu } from '../components/ProjectContextMenu';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
-import { hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
-import { projectEngineNames, projectEngineLabel } from '../../../../packages/shared/game-engines';
-import { expertTeamById } from '../../../../packages/shared/expert-teams';
+import { confirmProjectDirectory, hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
 import { PageHeading, Modal, Spinner, Status, SearchBox, Empty } from '../components/UI';
-import { ProjectDefaultTeamField, ProjectIdentityFields, ProjectSettings } from './ProjectSettings';
+import { ProjectIdentityFields, ProjectSettings } from './ProjectSettings';
 import type { Project, ProjectDirectoryGrant, Session } from '../../../../packages/shared/types';
 
 export function ProjectEditor({
@@ -34,8 +35,20 @@ export function ProjectEditor({
   const [busy, setBusy] = useState(false),
     [access, setAccess] = useState<'read' | 'write'>('read'),
     [selection, setSelection] = useState<ProjectDirectoryGrant>(),
-    [engine, setEngine] = useState('通用');
+    [directory, setDirectory] = useState(''),
+    [manual, setManual] = useState(false);
   const directoryMode = mode === 'import' || mode === 'connect';
+  function chooseDirectory() {
+    setBusy(true);
+    void w.perform(async () => {
+      const result = await selectProjectDirectory(mode === 'create' ? 'write' : access, project?.id);
+      if (result) {
+        setManual(false);
+        setSelection(result);
+        setDirectory(result.root);
+      }
+    }).finally(() => setBusy(false));
+  }
   const title =
     mode === 'create'
       ? '创建项目'
@@ -45,19 +58,16 @@ export function ProjectEditor({
   return (
     <Modal
       title={title}
-      description={
-        directoryMode
-          ? '直接连接本地工程，文件保留在原目录。'
-          : '让想法、文件和对话围绕同一个项目展开。'
-      }
+      description={directoryMode ? '直接连接本地工程，文件保留在原目录。' : undefined}
       onClose={onClose}
     >
       <form
+        className={mode === 'create' ? 'project-create' : undefined}
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy) return;
           setBusy(true);
           const values = Object.fromEntries(new FormData(event.currentTarget));
-          const expertTeamId = expertTeamById(values.expertTeamId)?.id ?? null;
           void w
             .perform(
               async () => {
@@ -71,42 +81,120 @@ export function ProjectEditor({
                     name: values.name,
                     description: values.description,
                     grantId: selection!.grantId,
-                    expertTeamId,
                   });
-                else result = await post('/local/projects', { ...values, expertTeamId });
+                else {
+                  let grant = selection;
+                  if (directory.trim() && (!grant || Date.parse(grant.expiresAt) <= Date.now())) {
+                    const confirmed = await confirmProjectDirectory(grant?.root ?? directory.trim());
+                    if (!confirmed) return;
+                    grant = confirmed;
+                    setSelection(grant);
+                    setDirectory(grant.root);
+                  }
+                  result = await post('/local/projects', { ...values, grantId: grant?.grantId });
+                }
                 if (mode === 'create' || mode === 'import') {
                   const session = await post<Session>('/local/sessions', { projectId: result.id });
                   await w.refresh();
                   w.openSession(session.id);
                 } else await w.refresh();
                 onClose();
+                w.notify(mode === 'connect' ? '项目目录已重新授权'
+                  : mode === 'import' ? '项目已连接' : '项目已创建');
               },
-              mode === 'connect'
-                ? '项目目录已重新授权'
-                : mode === 'import'
-                  ? '项目已连接'
-                  : '项目已创建',
             )
             .finally(() => setBusy(false));
         }}
       >
-        {mode !== 'connect' && <ProjectIdentityFields />}
+        {mode === 'import' && <ProjectIdentityFields />}
         {mode === 'create' && (
-          <label>
-            项目类型
-            <select name="engine" aria-label="项目类型" value={engine} onChange={(event) => setEngine(event.target.value)}>
-              <option value="通用">通用项目</option>
-              {projectEngineNames.filter((item) => item !== '通用').map(item =>
-                <option key={item} value={item}>{projectEngineLabel(item)}</option>)}
-            </select>
-          </label>
-        )}
-        {mode !== 'connect' && (
-          <ProjectDefaultTeamField
-            key={mode === 'create' ? engine : selection?.engine}
-            engine={mode === 'create' ? engine : selection?.engine}
-            preselect={mode === 'create'}
-          />
+          <>
+            <label className="project-create-name">
+              项目名称
+              <span>
+                <Folder size={15} strokeWidth={1.6} />
+                <input
+                  data-initial-focus
+                  name="name"
+                  placeholder="哥本哈根之旅"
+                  required
+                  pattern=".*\S.*"
+                  maxLength={60}
+                />
+              </span>
+            </label>
+            <div className="project-source" role="group" aria-label="源文件夹">
+              源文件夹
+              <div className="project-source-panel">
+                {!hasDesktopActions() ? (
+                  <span>将使用默认目录，可在桌面端添加文件夹</span>
+                ) : (
+                  <>
+                    {manual || directory ? (
+                      <div className="project-source-path">
+                        <input
+                          aria-label="项目目录"
+                          autoFocus={manual}
+                          ref={(input) => {
+                            if (input && selection && input !== document.activeElement)
+                              input.scrollLeft = input.scrollWidth;
+                          }}
+                          placeholder="输入绝对路径，留空使用默认目录"
+                          title={directory || undefined}
+                          value={directory}
+                          disabled={busy}
+                          spellCheck={false}
+                          onChange={(event) => {
+                            setManual(true);
+                            setDirectory(event.target.value);
+                            setSelection(undefined);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="icon-button"
+                          aria-label="清空并使用默认目录"
+                          title="清空并使用默认目录"
+                          disabled={busy}
+                          onClick={() => {
+                            setDirectory('');
+                            setSelection(undefined);
+                            setManual(false);
+                          }}
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="project-source-method">
+                        <span>在<strong>此电脑</strong>上添加文件夹</span>
+                        <ChevronDown size={14} />
+                        <select
+                          aria-label="添加文件夹方式"
+                          value="picker"
+                          disabled={busy}
+                          onChange={() => setManual(true)}
+                        >
+                          <option value="picker">在此电脑上添加文件夹</option>
+                          <option value="manual">手动输入路径</option>
+                        </select>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="project-source-add"
+                      title={selection?.name ?? '不添加文件夹时使用默认目录'}
+                      disabled={busy}
+                      onClick={chooseDirectory}
+                    >
+                      <FolderPlus size={15} />
+                      {directory ? '更换文件夹' : '添加'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </>
         )}
         {directoryMode && (
           <>
@@ -139,15 +227,7 @@ export function ProjectEditor({
               type="button"
               className="button secondary project-folder-choice"
               disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                void w
-                  .perform(async () => {
-                    const result = await selectProjectDirectory(access, project?.id);
-                    if (result) setSelection(result);
-                  })
-                  .finally(() => setBusy(false));
-              }}
+              onClick={chooseDirectory}
             >
               <FolderOpen size={17} />
               {busy ? '正在选择…' : selection ? '重新选择文件夹' : '选择本地文件夹'}
@@ -169,18 +249,19 @@ export function ProjectEditor({
             </p>
           </>
         )}
-        {mode === 'create' && <p className="form-hint">将在本地独立工作目录中创建项目。</p>}
         <footer>
-          <button type="button" className="button secondary" onClick={onClose}>
-            取消
-          </button>
+          {directoryMode && (
+            <button type="button" className="button secondary" onClick={onClose}>
+              取消
+            </button>
+          )}
           <button className="button primary" disabled={busy || (directoryMode && !selection)}>
             {busy ? <Spinner /> : null}
             {mode === 'connect'
               ? '确认连接'
               : mode === 'import'
                 ? '连接项目'
-                : '创建并开始'}
+                : '创建项目'}
           </button>
         </footer>
       </form>
