@@ -590,3 +590,132 @@ test('archived-ref normalizations decode no unrelated history and never call the
     }),
   );
 });
+
+test('ordinary Act borrows idle budget for the latest whole group and pins a short receipt on overflow', async t => {
+  const { ActProgress } = await import('../apps/agent/act-progress.ts');
+  const f = await fixture(t);
+  const progress = new ActProgress(scope.runId);
+  const options = { purpose: 'main' as const, requestProjection: true, retainReadPages: true,
+    contextWindowTokens: 128000, maxOutputTokens: 16384, sourceByteLimit: 21549, actProgress: progress };
+  const { detail } = append(f, 1, 'x'.repeat(30593), { name: 'bash' });
+  progress.observe(detail, {command:'ls'});
+  progress.finishTurn();
+  const normalize = (messages: AgentMessage[]) => f.archive.normalize(messages, scope, new Set([scope.runId]), options);
+  const normal = normalize(normalize(f.messages));
+  assertPairs(normal);
+  assert.equal(kept(normal).length, 1);
+  const overflow = append(f, 2, 'z'.repeat(120000), { name: 'bash' });
+  progress.observe(overflow.detail, {command:'git status'});
+  progress.finishTurn();
+  const smaller = normalize(normalize(f.messages));
+  assertPairs(smaller);
+  assert.equal(kept(smaller).length, 1);
+  assert(JSON.stringify(smaller).includes('r_' + overflow.detail.id.slice(0, 12)));
+  assert(!JSON.stringify(smaller).includes('z'.repeat(100)));
+  assert.equal(progress.context('unrelated-run', new Set()), '');
+});
+
+test('recovery projects out a reasoning-only cutoff without modifying the private transcript or prior pairs', async t => {
+  const { ActProgress } = await import('../apps/agent/act-progress.ts');
+  const f = await fixture(t);
+  const { assistant } = append(f, 1, 'a'.repeat(2048), { name: 'bash' });
+  const cutoff: AssistantMessage = { ...assistant, stopReason:'length',
+    content:[{type:'thinking', thinking:'x'.repeat(120000), thinkingSignature:'reasoning_content'}] };
+  f.messages.push(cutoff);
+  const options = { purpose: 'main' as const, requestProjection: true, retainReadPages: true,
+    contextWindowTokens:128000,maxOutputTokens:16384,sourceByteLimit:28000,actProgress:new ActProgress(scope.runId) };
+  const projected = f.archive.normalize(f.messages,scope,new Set([scope.runId]),options);
+  assertPairs(projected);
+  assert.equal(kept(projected).length,1);
+  assert(!projected.includes(cutoff));
+  assert(f.messages.includes(cutoff));
+  assert(f.archive.normalize(f.messages,scope,new Set([scope.runId]),{...options,requestProjection:false}).includes(cutoff));
+});
+
+test('measured Act replay keeps complete terminal output and several groups without changing archived data', async t => {
+  const { ActProgress } = await import('../apps/agent/act-progress.ts');
+  const f = await fixture(t);
+  const options = { purpose: 'main' as const, requestProjection: true, retainReadPages: true,
+    contextWindowTokens: 128000, maxOutputTokens: 16384, sourceByteLimit: 21549, actProgress: new ActProgress(scope.runId) };
+  const output = JSON.stringify({status:'exited', exit_code:0, output:'test result '.repeat(500)});
+  for (let i = 1; i <= 4; i++) append(f, i, 'a'.repeat(20200), {name:'bash', result:output});
+  const original = f.snapshot();
+  const runs = new Set([scope.runId]);
+  const cold = f.archive.normalize(f.messages, scope, runs, options);
+  const warm = f.archive.normalize(f.messages, scope, runs, {...options, actReplayBytes: 80000});
+  assertPairs(warm);
+  assert(kept(cold).length < kept(warm).length);
+  assert.equal(kept(warm).length, 4);
+  assert(warm.some(m => m.role === 'toolResult' && m.content.some(p => p.type === 'text' && p.text.includes(output))));
+  assert.throws(() => f.archive.normalize(f.messages, scope, runs, {...options, contextWindowTokens:32768, actReplayBytes:80000}));
+  assert.throws(() => f.archive.normalize(f.messages, scope, runs, {...options, purpose:'subagent', actReplayBytes:80000}));
+  assert.deepEqual(f.snapshot(), original);
+});
+
+test('staged empty cutoff preserves the native call/result pairs and drops the failed generation', async t => {
+  const { ActProgress } = await import('../apps/agent/act-progress.ts');
+  const f = await fixture(t);
+  const progress = new ActProgress(scope.runId, '分阶段完成并验证');
+  const options = { purpose: 'main' as const, requestProjection:true, retainReadPages:true, actProgress:progress,
+    contextWindowTokens:128000,maxOutputTokens:16384,sourceByteLimit:20000 };
+  const a = append(f, 1, 'private-marker'.repeat(1500), {
+    name:'bash',arguments:{command:'fixture-argument'},result:'result text one',
+  });
+  const b = append(f, 2, 'private-marker', {name:'bash', result:'result text two'});
+  const before = structuredClone(f.messages);
+  const records = f.snapshot();
+  const normalize = () => f.archive.normalize(f.messages, scope, new Set([scope.runId]), options);
+  const normal = normalize();
+  assert.equal(kept(normal).length,2);
+  f.messages.push({...b.assistant, content:[{type:'thinking',thinking:'unusable-output'.repeat(5000)}],
+    stopReason:'length'});
+  progress.generation('length',16384,0,0);
+  const retry=normalize();
+  assertPairs(retry);
+  assert.deepEqual(retry, normal);
+  assert.equal(retry.filter(m=>m.role==='toolResult').length,2);
+  for (const label of ['result text one','result text two',a.detail.id,b.detail.id])
+    assert(JSON.stringify(retry).includes(label));
+  assert(!JSON.stringify(retry).includes('unusable-output'));
+  f.messages.pop();
+  assert.deepEqual(f.messages,before);
+  assert.deepEqual(f.snapshot(),records);
+  progress.generation('toolUse',300,1,100);
+  assert.equal(kept(normalize()).length,2);
+  progress.generation('length',16384,0,0);
+  append(f, 3, '', {name:'write_file', result:'completed'});
+  const fallback=normalize();
+  assertPairs(fallback);
+  assert.equal(kept(fallback).length,3);
+});
+
+test('large staged retry preserves the same budgeted selection without replacing tool bodies by an index', async t => {
+  const { ActProgress } = await import('../apps/agent/act-progress.ts');
+  const f = await fixture(t);
+  const progress = new ActProgress(scope.runId, '分阶段完成并验证');
+  const refs = [];
+  for (let i = 0; i < 12; i++) {
+    const { detail } = append(f, i, 'private-thinking', {
+      name:'bash', arguments:{command:'argument-'+i}, result:'start-'+i+'-'+('x'.repeat(3900))+'-end-'+i+'!',
+    });
+    refs.push('r_' + detail.id.slice(0,12));
+  }
+  const before = structuredClone(f.messages);
+  const original = f.snapshot();
+  const normalize = () => f.archive.normalize(f.messages, scope, new Set([scope.runId]), {
+    purpose:'main',requestProjection:true,retainReadPages:true,actProgress:progress,
+    contextWindowTokens:128000,maxOutputTokens:16384,sourceByteLimit:34000,actReplayBytes:120000,
+  });
+  const normal = normalize();
+  assert.equal(kept(normal).length,12);
+  progress.generation('length',16384,0,0);
+  const retry = normalize();
+  assert.deepEqual(retry,normal);
+  assertPairs(retry);
+  assert.equal(retry.filter(x=>x.role==='toolResult').length,refs.length);
+  assert(!JSON.stringify(retry).includes('archivedOnly'));
+  for (let i=0;i<refs.length;i++)
+    assert(JSON.stringify(retry).includes('start-'+i+'-'+('x'.repeat(3900))+'-end-'+i+'!'));
+  assert.deepEqual(f.messages,before);
+  assert.deepEqual(f.snapshot(),original);
+});

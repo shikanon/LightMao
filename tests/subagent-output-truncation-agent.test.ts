@@ -195,6 +195,11 @@ test(
         })
       ).json<SessionView>();
       await writeFile(join(project.root, path), original);
+      const parent = randomUUID();
+      local.store.put('run', owner, { id: parent, ownerId: owner, sessionId: session.id,
+        projectId: project.id, expertTeamId: null, status: 'running', mode: 'ark', workMode: 'act',
+        startedAt: new Date().toISOString(), prompt: 'Delegate this private module.', text: '' });
+      local.traces.start({ owner, project: project.id, session: session.id, run: parent }, {});
       local.collaboration.setPlan(owner, session.id, project.id, {
         objective: 'Implement a single isolated private module; Main retains integration.',
         milestones: ['Unverified private code and evidence.'],
@@ -207,8 +212,7 @@ test(
             writePaths: [path],
           },
         ],
-      });
-      const parent = randomUUID();
+      }, parent);
       // The public CollaborationService uses createLocalAgent's installed real
       // runChild callback, avoiding unrelated synthetic Main-model planning.
       const started = await local.collaboration.delegate(

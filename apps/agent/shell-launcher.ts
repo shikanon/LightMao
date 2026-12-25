@@ -1,3 +1,4 @@
+import { protectedMounts } from './file-policy.ts';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -175,20 +176,24 @@ async function nativeShell(command: string, cwd: string, signal?: AbortSignal): 
 
 export async function launchShell(
   executor: IsolatedExecutor,
-  request: { root: string; command: string; cwd?: string },
+  request: { root: string; command: string; cwd?: string; protectedPaths?: readonly string[] },
   signal?: AbortSignal,
 ): Promise<IsolatedProcess> {
   signal?.throwIfAborted();
   if (!request.command.trim() || request.command.includes('\0')) throw Error('请提供有效的命令');
   const root = await realpath(request.root);
   const cwd = await workingDirectory(root, request.cwd);
-  if (process.platform !== 'darwin') return nativeShell(request.command, cwd, signal);
+  if (process.platform !== 'darwin') {
+    if (request.protectedPaths?.length && !await protectedMounts(root, request.protectedPaths))
+      throw Error('无法保证指定文件只读，未启动命令。');
+    return nativeShell(request.command, cwd, signal);
+  }
   const status = await executor.ready();
   if (!status.available) throw Error(status.error || 'macOS 沙箱不可用');
   const tools = await macTools(root);
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {
-    root, cwd, writable: true, ...tools,
+    root, cwd, writable: true, ...tools, protectedPaths: request.protectedPaths,
     env: { GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   });
 }

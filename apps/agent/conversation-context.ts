@@ -651,6 +651,18 @@ function estimate(segments: ReturnType<typeof contextSegments>, previous?: Measu
     source: 'observed' as const,
   };
 }
+
+/** Candidate space only. Admission below separately charges every new segment
+ * at its serialized byte size, even if the previous request was much cheaper. */
+export function actReplaySpace(window: number, previous?: Pick<Measurement, 'segments' | 'actualTokens'>) {
+  if (!previous || window < 96000 || !Number.isSafeInteger(previous.actualTokens) ||
+      previous.actualTokens < 1 || previous.actualTokens > window * 0.65) return 0;
+  const total = previous.segments.reduce((n, s) => n + s.bytes, 0);
+  if (!Number.isSafeInteger(total)) return 0;
+  return Math.max(0, Math.min(Math.floor(window * 1.4), total - previous.actualTokens - 12288));
+}
+
+type ActBudgetModel = { modelId: string; contextWindowTokens?: number; maxOutputTokens?: number; revision?: number };
 function splitText(text: string, byteLimit: number) {
   const parts: string[] = [];
   let part = '',
@@ -1981,6 +1993,25 @@ export class ConversationContext {
       ...this.projectedTail(messages, start, retainedContext)], boundary,
       sourceCount: cited.length, sourceHash: hash(cited) };
   }
+  actReplay(model: ActBudgetModel) {
+    const sample = this.calibration.read(model.modelId, model.revision ?? 0);
+    if (!sample || sample.runId !== this.options.scope.runId) return;
+    const window = workingContextWindow(model.modelId, model.contextWindowTokens);
+    const extra = actReplaySpace(window, sample);
+    if (!extra) return;
+    const hard = window - REQUEST_CONTEXT_RESERVE_TOKENS -
+      Math.min(16384, workingOutputTokenBudget(window, model.maxOutputTokens, model.modelId));
+    return {
+      extra, id: sample.id,
+      fits: (messages: AgentMessage[], tools: readonly RequestTool[]) => {
+        const parts = contextSegments(messages, tools);
+        return parts.length < CONTEXT_POLICY.gatewayMessages - CONTEXT_POLICY.messageReserve &&
+          parts.reduce((n, part) => n + part.bytes, 0) <= hard + extra - 8192 &&
+          estimate(parts, sample).tokens <= hard - 12288;
+      },
+    };
+  }
+
   async prepare(
     messages: AgentMessage[],
     model: {
@@ -1989,7 +2020,7 @@ export class ConversationContext {
       maxOutputTokens?: number;
       revision?: number;
     },
-    request: { tools?: readonly RequestTool[]; retainedContext?: readonly AgentMessage[] } = {},
+    request: { tools?: readonly RequestTool[]; retainedContext?: readonly AgentMessage[]; actReplayId?: string } = {},
   ) {
     this.options.signal.throwIfAborted();
     this.calibration.clear();
@@ -2045,7 +2076,12 @@ export class ConversationContext {
     const { knownLengths, coveredOverflows } = this.assertNoPendingSummary(sources, memory);
     let projection = selected?.projection || this.project(raw, sources, undefined, retainedContext)!;
     // Legacy v1/v2 rows remain intact; only immutable v3 samples can calibrate.
-    this.measurement = this.calibration.read(this.modelKey, model.revision ?? 0);
+    const observation = this.calibration.read(this.modelKey, model.revision ?? 0);
+    this.measurement = observation;
+    const replayBytes = request.actReplayId && observation?.id === request.actReplayId &&
+      observation.runId === scope.runId && estimate(contextSegments(projection, request.tools), observation).tokens <
+        this.window - REQUEST_CONTEXT_RESERVE_TOKENS - 16384
+      ? actReplaySpace(this.window, observation) : 0;
     const outputCeiling = workingOutputTokenBudget(
         this.window,
         model.maxOutputTokens,
@@ -2061,10 +2097,9 @@ export class ConversationContext {
       // actual bytes against hardBytes, but budget the decoded image separately.
       imageOverhead = imageTransportOverhead(raw.findLast(m => m.role === 'user' &&
         (m as { lightmaoRunId?: string }).lightmaoRunId === scope.runId)),
-      // Independent UTF8 transport estimate, not a byte-to-token conversion.
-      // This anticipates the guard's conservative cold envelope even when a
-      // native-token sample would otherwise let a much larger raw prefix fit.
-      workingByteBudget = Math.min(CONTEXT_POLICY.hardBytes, Math.max(0, hard - wireFramingBytes + imageOverhead)),
+      // Only an admitted ordinary Act projection may use measured replay.
+      // The gateway byte cap and independent final wire check always apply.
+      workingByteBudget = Math.min(CONTEXT_POLICY.hardBytes, Math.max(0, hard - wireFramingBytes + imageOverhead + replayBytes)),
       softByteBudget = Math.min(CONTEXT_POLICY.softBytes, Math.floor(workingByteBudget * 0.8));
     const segments = (messages: AgentMessage[]) => contextSegments(messages, request.tools);
     const measured = () => estimate(segments(projection), this.measurement, imageOverhead);

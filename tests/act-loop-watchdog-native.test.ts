@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,13 +10,18 @@ import { createApi } from '../apps/api/server.ts';
 import type { Project, Run, SessionView } from '../packages/shared/types.ts';
 import type { TraceEvent } from '../packages/shared/trace.ts';
 
-test(
-  'native Main passes the old 12-turn limit and resumes after a checkpoint pause',
+// Give the independent continuation scenario its own store and account.
+// Sharing one would span three per-account gateway rate windows.
+for (const continuationOnly of [true, false]) test(
+  continuationOnly
+    ? 'native Main resumes an empty cutoff with an unchanged prefix and writes once'
+    : 'native Main passes the old 12-turn limit and resumes after a checkpoint pause',
   { timeout: 120_000 },
   async () => {
     const checkpoint = 13;
     const dir = await mkdtemp(join(tmpdir(), 'lm-act-loop-native-'));
     const failures: string[] = [];
+    let retryPrefix: unknown, retryTools: unknown;
     const requests = new Map<string, number>();
     const sourceRefs = new Map<string, string>();
     const upstream = createServer(async (request, response) => {
@@ -32,18 +37,61 @@ test(
           .filter(({ role }) => role === 'user')
           .map(
             ({ content }) =>
-              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|mixed|resume|truncated)/u)?.[1],
+              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|mixed|resume|truncated|recoverLength|emptyLength|handoff|observationRetry)/u)?.[1],
           )
           .findLast(Boolean);
         assert(tag, 'expected a known user instruction');
         const turn = (requests.get(tag) || 0) + 1;
         requests.set(tag, turn);
-        const finished = tag === 'resume' || (tag === 'unique' && turn === checkpoint + 1);
-        const truncated = tag === 'truncated';
-        const name = tag === 'mixed' ? ['read_file', 'project_memory', 'search_archive'][(turn - 1) % 3]
+        const handoff = tag === 'handoff';
+        const retry = tag === 'observationRetry';
+        const finished = (retry && turn === 4) || tag === 'resume' || (tag === 'recoverLength' && turn === 2) || (tag === 'unique' && turn === checkpoint + 1) || (handoff && turn === 10);
+        if (handoff && turn === 8) {
+          assert(body.tools?.some(t => t.function.name === 'read_file'));
+          assert(body.tools?.some(t => t.function.name === 'record_progress'));
+          assert.match(JSON.stringify(body.messages), /progress.md/);
+          assert(!body.tools?.some(t => t.function.name === 'read_progress'));
+        }
+        if (tag === 'resume' || tag === 'unique') {
+          assert(!body.tools?.some(t => t.function.name === 'record_progress'));
+          assert(!JSON.stringify(body.messages).includes('按实际依赖分阶段'));
+        }
+        if (handoff && turn === 10) {
+          assert(body.messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes('RESUME_POINT')));
+        }
+        if (handoff && turn === 9) {
+          assert(body.tools?.some(t => t.function.name === 'read_file'));
+          assert(body.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes('RESUME_POINT')));
+          assert(!body.messages.some(m => m.role === 'system' && JSON.stringify(m.content).includes('RESUME_POINT')));
+        }
+        if (retry && turn === 2) {
+          retryPrefix = body.messages;
+          retryTools = body.tools;
+        }
+        if (retry && turn === 3) {
+          assert.equal(body.messages.at(-1)?.role, 'user');
+          assert.match(String(body.messages.at(-1)?.content), /LightMao 自动续接/);
+          assert.deepEqual(body.messages.slice(0,-1),retryPrefix);
+          assert.deepEqual(body.tools,retryTools);
+          assert.equal(body.messages.at(-2)?.role, 'tool');
+          assert(!JSON.stringify(body.messages).includes('fixture'.repeat(10)));
+          assert(body.tools?.some(t => t.function.name === 'write_file'));
+        } else {
+          assert(!JSON.stringify(body.messages).includes('LightMao 自动续接'));
+        }
+        const emptyLimit = (retry && turn === 2) || tag === 'emptyLength' || (tag === 'recoverLength' && turn === 1);
+        const truncated = tag === 'truncated' || emptyLimit;
+        if ((tag === 'recoverLength' || tag === 'emptyLength') && turn === 2)
+          {
+            assert.match(JSON.stringify(body.messages), /上次生成达到单次输出上限/);
+            assert(!JSON.stringify(body.messages).includes('fixture'.repeat(10)));
+          }
+        const name = handoff ? (turn === 8 ? 'record_progress' : turn === 9 ? 'read_progress' : 'read_file')
+          : retry && turn === 3 ? 'write_file'
+          : tag === 'mixed' ? ['read_file', 'project_memory', 'search_archive'][(turn - 1) % 3]
           : truncated ? 'write_file' : turn === 1 ? 'read_file' : 'read_tool_result';
         assert(
-          turn <= (tag === 'unique' ? checkpoint + 1 : tag === 'repeated' || tag === 'mixed' ? checkpoint : 2),
+          turn <= (retry ? 4 : handoff ? 10 : tag === 'unique' ? checkpoint + 1 : tag === 'repeated' || tag === 'mixed' ? checkpoint : 2),
           `native run did not stop: ${tag} turn ${turn}`,
         );
         if (tag === 'resume')
@@ -58,7 +106,7 @@ test(
             body.messages.some(({ role }) => role === 'tool'),
             'missing prior observation',
           );
-        if (!finished)
+        if (!finished && !emptyLimit)
           assert(
             body.tools?.some(({ function: fn }) => fn.name === name),
             `${name} undeclared`,
@@ -71,7 +119,7 @@ test(
           assert(ref, 'missing the original read receipt');
           sourceRefs.set(tag, ref);
         }
-        const delta = finished
+        const delta = emptyLimit ? { role: 'assistant', reasoning_content: 'fixture'.repeat(42000) } : finished
           ? { role: 'assistant', content: 'Finished with the observed project context.' }
           : {
               role: 'assistant',
@@ -83,7 +131,10 @@ test(
                   function: {
                     name,
                     arguments: JSON.stringify(
-                      truncated
+                      handoff ? turn === 9 ? {} : turn === 8 ? { summary: 'RESUME_POINT', gaps: ['check last section'] }
+                        : { path: 'large.txt', offset: (turn - 1) * 4000, limit: 4000 }
+                      : retry && turn === 3 ? { path: 'after-retry.txt', createOnly:true, content:'verified next step' }
+                      : truncated
                         ? { path: 'must-not-exist.gd', content: 'this response is truncated' }
                         : tag === 'mixed' && name !== 'read_file'
                           ? { query: 'fixture' }
@@ -165,6 +216,7 @@ test(
       assert.equal(bootstrap.statusCode, 200, bootstrap.body);
       const project = bootstrap.json<{ projects: Project[] }>().projects[0];
       await writeFile(join(project.root, 'fixture.gd'), '0123456789abcdef'.repeat(40));
+      await writeFile(join(project.root, 'large.txt'), '1234567890'.repeat(4000));
       const session = async () => {
         const res = await local.app.inject({
           method: 'POST',
@@ -181,7 +233,7 @@ test(
           url: `/local/sessions/${sid}/runs`,
           headers,
           payload: {
-            prompt: `ACT-FIXTURE:${tag} work with this fixture`,
+            prompt: `ACT-FIXTURE:${tag} work with this fixture` + (tag === 'handoff' || tag === 'observationRetry' ? ' 分阶段执行并验证这个项目' : ''),
             workMode: 'act',
             mode: 'ark',
           },
@@ -219,6 +271,16 @@ test(
         local.store
           .list<TraceEvent>('trace-event', owner)
           .filter((e) => e.traceId === id && e.kind === 'tool.finished');
+      if (continuationOnly) {
+        const retry = await run(await session(), 'observationRetry');
+        assert.equal(retry.status, 'completed', retry.error);
+        assert.equal(requests.get('observationRetry'), 4);
+        assert.equal(retry.toolCount, 2);
+        assert.equal(await readFile(join(project.root, 'after-retry.txt'),'utf8'), 'verified next step');
+        assert.deepEqual((await readdir(join(dir,'agent'))).filter(x => x.startsWith('act-')), []);
+        assert.deepEqual(failures, []);
+        return;
+      }
       const uniqueSession = await session(),
         repeatedSession = await session();
       const [unique, repeated] = await Promise.all([
@@ -260,6 +322,27 @@ test(
       assert.match(truncated.error || '', /连续两次模型输出被截断/u);
       assert.equal(requests.get('truncated'), 2);
       await assert.rejects(readFile(join(project.root, 'must-not-exist.gd')), { code: 'ENOENT' });
+      const recovered = await run(await session(), 'recoverLength');
+      assert.equal(recovered.status, 'completed', recovered.error);
+      assert.match(recovered.text, /Finished with the observed/);
+      assert.equal(requests.get('recoverLength'), 2);
+      assert.equal(recovered.toolCount, 0);
+      const exhausted = await run(await session(), 'emptyLength');
+      assert.equal(exhausted.status, 'failed', exhausted.error);
+      assert.match(exhausted.error || '', /连续两次模型输出被截断/u);
+      assert.equal(requests.get('emptyLength'), 2);
+      assert.equal(exhausted.text, '');
+      const journals = async () => (await readdir(join(dir,'agent'))).filter(x => x.startsWith('act-'));
+      assert.deepEqual(await journals(), []);
+      const handoff = await run(await session(), 'handoff');
+      assert.equal(handoff.status, 'completed', handoff.error);
+      assert.equal(requests.get('handoff'), 10);
+      assert.equal(handoff.toolCount, 9);
+      assert.equal((await journals()).length, 1);
+      const markdown = await readFile(join(dir,'agent',(await journals())[0],'progress.md'),'utf8');
+      assert.match(markdown, /RESUME_POINT/);
+      assert.match(markdown, /check last section/);
+      await assert.rejects(readFile(join(project.root, 'progress.md')), { code: 'ENOENT' });
       assert.deepEqual(failures, []);
     } finally {
       await local.app.close();

@@ -22,7 +22,7 @@ export function audioCreationIntent(text: string) {
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
 const reserved = new Set([...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
-  'request_capability', 'read_session_history', 'read_skill_resource']);
+  'request_capability', 'read_session_history', 'read_skill_resource', 'read_progress']);
 
 /** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
 function budgetTools(selected: AgentTool[], priority: readonly string[]) {
@@ -54,6 +54,7 @@ export function capabilityLoader(
   options: {
     goal?: boolean;
     compactTerminal?: boolean;
+    stagedAct?: () => boolean;
     filePolicy?: () => FilePolicy;
     engine?: string;
     loadedGroups?: readonly string[];
@@ -73,7 +74,7 @@ export function capabilityLoader(
     ...(pool.some(t => t.name === 'consult_specialists') ? {consultation:['consult_specialists']} : {}),
     ...(pool.some(t => t.name === 'verify_project') ? {verification:['verify_project']} : {}),
     code: ['search_project', 'inspect_module_links', 'read_game_version', 'search_web_guidance', 'read_web_guidance'],
-    progress: ['record_progress'],
+    progress: ['record_progress', 'read_progress'],
     project: ['write_file', 'edit_file', 'apply_patch', 'delete_file', 'asset_inventory', 'prepare_frontend_engine'],
     collaboration: collaborationToolNames,
     ...(pool.some(t=>visualToolNames.some(name=>name===t.name)) ? {visual:[...visualToolNames]} : {}),
@@ -191,12 +192,8 @@ export function capabilityLoader(
     if (builtin && intentScope.requested) load('browser');
     if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|Edge|msedge|browser)\b/i.test(intent))
       load('computer');
-    if (
-      options.goal ||
-      /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(
-        intent,
-      )
-    )
+    if (options.goal || (!options.stagedAct &&
+        /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(intent)))
       load('progress');
     if (
       filePolicy() !== 'read-only' &&
@@ -317,6 +314,8 @@ export function capabilityLoader(
   };
   function select() {
     const names = new Set([...loaded].flatMap((g) => groups[g]));
+    if (!planning && options.stagedAct?.())
+      for (const name of groups.progress || []) names.add(name);
     if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
     const policy = planning ? 'read-only' : filePolicy();
     const selected = project([
