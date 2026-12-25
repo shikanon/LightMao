@@ -1,4 +1,6 @@
 import { checkBrowserPackage } from './check-browser-package.mjs';
+import { desktopIcon } from './desktop-icon.mjs';
+import sharp from 'sharp';
 import { packager } from '@electron/packager';
 import { createRequire } from 'node:module';
 import {
@@ -141,17 +143,13 @@ try {
   log('package-native-application');
   const iconset = join(work, 'LightMao.iconset');
   await mkdir(iconset);
-  const master = join(projectRoot, 'apps/web/public/assets/lightmao-silhouette.png');
+  const { frames } = await desktopIcon();
   for (const size of [16, 32, 128, 256, 512])
-    for (const scale of [1, 2])
-      await run('/usr/bin/sips', [
-        '-z',
-        String(size * scale),
-        String(size * scale),
-        master,
-        '--out',
-        join(iconset, `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`),
-      ]);
+    for (const scale of [1, 2]) {
+      const pixels = size * scale;
+      const frame = frames.get(pixels) ?? (await sharp(frames.get(256)).resize(pixels).png().toBuffer());
+      await writeFile(join(iconset, `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`), frame);
+    }
   const icon = join(work, 'LightMao.icns');
   await run('/usr/bin/iconutil', ['-c', 'icns', '-o', icon, iconset]);
   let normalizedLinks = 0;

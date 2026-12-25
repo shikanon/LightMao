@@ -23,7 +23,7 @@ const csp =
 function error(status, message) {
   return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
 }
-function installTransport({ session, webRoot, apiBase, agentRequest }) {
+function installTransport({ session, webRoot, apiBase, agentRequest, rendererFiles }) {
   const root = resolve(webRoot);
   const shutdown = new AbortController();
   session.protocol.handle('https', async (request) => {
@@ -42,8 +42,12 @@ function installTransport({ session, webRoot, apiBase, agentRequest }) {
           path === '/' ? 'index.html' : '.' + decodeURIComponent(path),
         );
         if (!file.startsWith(root + sep)) return error(403, 'Path is not allowed');
-        return new Response(await readFile(file), {
+        const overlay = rendererFiles?.();
+        const data = overlay ? overlay.get(path === '/' ? 'index.html' : decodeURIComponent(path.slice(1))) : await readFile(file);
+        if (!data) return error(404, 'Not found');
+        return new Response(data, {
           headers: {
+            'cache-control': 'no-store',
             'content-type': types[extname(file)] || 'application/octet-stream',
             'x-content-type-options': 'nosniff',
             'content-security-policy': csp,

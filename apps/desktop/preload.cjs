@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld(
     switchProfile: process.argv.includes('--lightmao-profiles')
       ? (profile) => ipcRenderer.invoke('lightmao:switch-profile', profile) : undefined,
     updateState: () => ipcRenderer.invoke('lightmao:update-state'),
+    rendererReady: (version) => ipcRenderer.send('lightmao:renderer-ready', version),
     startUpdate: (release) => ipcRenderer.invoke('lightmao:update-start', release),
     onUpdateProgress: (callback) => {
       const listener = (_, state) => callback(state);

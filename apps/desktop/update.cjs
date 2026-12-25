@@ -133,13 +133,109 @@ async function signedMsi(app, file) {
   }
 }
 
-function registerUpdater({ app, ipcMain, net, shell, trusted, win }) {
+async function registerUpdater({
+  app,
+  ipcMain,
+  net,
+  shell,
+  trusted,
+  win,
+  powerMonitor,
+  automatic,
+  portable,
+}) {
   let state = { phase: 'idle' },
     running = false,
     file;
   function progress(next) {
     state = next;
     if (!win.isDestroyed()) win.webContents.send('lightmao:update-progress', state);
+  }
+  const target = process.platform + '-' + process.arch;
+  const installed = require('../../package.json').version;
+  let monitor;
+  if (automatic && ['win32-x64', 'darwin-arm64'].includes(target)) {
+    let runtime;
+    try {
+      const marker = require('../../dist/web/runtime.json');
+      if (marker.version === installed) runtime = marker.runtime;
+    } catch {}
+    monitor = require('./site-updater.cjs').createMonitor({
+      dir: join(app.getPath('userData'), 'stable-updates'),
+      downloads: join(app.getPath('downloads'), 'LightMao'),
+      target,
+      installed,
+      runtime,
+      progress,
+      request: (url, init) => net.fetch(url, init),
+      refresh: () => {
+        if (!win.isDestroyed()) win.webContents.reloadIgnoringCache();
+      },
+    });
+    async function finishPackage(downloaded) {
+      file = downloaded;
+      if (portable) {
+        progress({ phase: 'install' });
+        try {
+          if (await portable.stage(file)) {
+            progress({ phase: 'installed' });
+            return;
+          }
+        } catch (error) {
+          console.warn('Manual installation required:', error.message);
+        }
+      }
+      progress({ phase: 'ready' });
+    }
+    try {
+      file = await monitor.init();
+      if (file) {
+        running = true;
+        void finishPackage(file).finally(() => {
+          running = false;
+        });
+      }
+    } catch (error) {
+      console.warn('Update cache:', error.message);
+    }
+    const tick = async (force = false) => {
+      if (running || win.isDestroyed() || (!force && !monitor.due())) return;
+      running = true;
+      try {
+        const next = await monitor.check(force);
+        if (next) {
+          await finishPackage(next);
+        } else if (!monitor.pending() && !file && state.phase === 'failed')
+          progress({ phase: 'idle' });
+      } catch (error) {
+        if (file) progress({ phase: 'ready' });
+        else
+          progress({ phase: 'failed', message: '官网检查或下载失败，点击重试。' + error.message });
+      } finally {
+        running = false;
+      }
+    };
+    monitor.retry = () => tick(true);
+    const first = setTimeout(() => void tick(), 15000);
+    const interval = setInterval(() => void tick(), 5 * 60_000);
+    const wake = () => void tick();
+    powerMonitor.on('resume', wake);
+    app.once('before-quit', () => {
+      clearTimeout(first);
+      clearInterval(interval);
+      powerMonitor.removeListener('resume', wake);
+    });
+    ipcMain.on('lightmao:renderer-ready', (event, version) => {
+      try {
+        trusted(event);
+      } catch {
+        return;
+      }
+      void portable?.confirm().catch((error) => console.warn('Startup check:', error.message));
+      void monitor
+        .ready(version)
+        .catch((error) => console.warn('Update confirmation:', error.message));
+    });
   }
   ipcMain.handle('lightmao:update-state', (event) => {
     trusted(event);
@@ -148,6 +244,8 @@ function registerUpdater({ app, ipcMain, net, shell, trusted, win }) {
   ipcMain.handle('lightmao:update-start', async (event, input) => {
     trusted(event);
     if (running || state.phase === 'installed') return;
+    if (monitor?.pending()) return monitor.apply();
+    if (monitor && state.phase === 'failed') return monitor.retry();
     if (file) {
       shell.showItemInFolder(file);
       return;
@@ -159,7 +257,7 @@ function registerUpdater({ app, ipcMain, net, shell, trusted, win }) {
         input,
         platform: process.platform,
         arch: process.arch,
-        current: require('../../package.json').version,
+        current: monitor?.version() || installed,
         directory: app.getPath('downloads'),
         request: (url, init) => net.fetch(url, init),
         progress,
@@ -188,5 +286,6 @@ function registerUpdater({ app, ipcMain, net, shell, trusted, win }) {
       running = false;
     }
   });
+  return { files: () => monitor?.files() };
 }
 module.exports = { registerUpdater, download, selectAsset };

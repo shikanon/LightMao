@@ -35,4 +35,5 @@ await Promise.all(
     }
   }),
 );
+if (services.includes('agent')) await import('./desktop-runtime-id.mjs');
 console.log('Built ' + services.join(' and '));
