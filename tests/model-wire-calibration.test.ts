@@ -264,3 +264,23 @@ test('real SDK and Trace carry calibrated budget through both guards after a new
   assert.equal(switched.stopReason, 'error');
   assert.equal(captured.length, 2, 'A new revision requires its own observed usage');
 });
+
+test('blank lines inside one textual tool receipt do not spend hundreds of frame reserves', () => {
+  const tracker = new WireCalibrationTracker();
+  observe(tracker);
+  const calibration = tracker.read(model)!;
+  const text = ('unit' + 'x'.repeat(90) + '\n\n').repeat(500);
+  const tool = { role:'tool', tool_call_id:'read-report', content:text };
+  const payload = { ...first, messages:[...first.messages, tool] };
+  const budget = finalModelRequestBudget(payload, model, undefined, {calibration});
+  const charged = budget.inputTokens - calibration.actualInputTokens;
+  const size = Buffer.byteLength(JSON.stringify(tool));
+  assert.equal(budget.estimateSource, 'observed_wire_plus_additions');
+  assert(charged >= size && charged < size + 1800);
+  assert.equal(budget.outputTokens, 16000);
+  const twice = calibratedWireInput({...payload, messages:[...payload.messages,tool]}, model, calibration)!;
+  assert(twice >= budget.inputTokens + size);
+  assert.throws(() => finalModelRequestPayload(payload, model), 'no calibration means no discount');
+  assert.throws(() => finalModelRequestPayload({...payload, messages:[...payload.messages,
+    { ...tool, content:'x'.repeat(260000) }]}, model, undefined, {calibration}));
+});

@@ -9,6 +9,7 @@ export interface ShellScope {
   run: string;
   root: string;
   revision?: number;
+  protectedPaths?: readonly string[];
 }
 export interface ShellCommand {
   command: string;

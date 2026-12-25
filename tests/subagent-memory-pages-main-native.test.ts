@@ -149,7 +149,8 @@ test('native Main receives every authenticated subagent memory page without JSON
     session = await good('/local/sessions', { projectId: project.id });
     snapshot = await snapshotEngineProject(project.root, false, false);
     const id = randomUUID(), at = new Date().toISOString();
-    task = { id, agentId: id, parentRunId: randomUUID(), sessionId: session.id, projectId: project.id,
+    // The finished task is explicitly bound to the same general team as Main.
+    task = { id, agentId: id, parentRunId: randomUUID(), sessionId: session.id, projectId: project.id, expertTeamId: null,
       window: 1, role: { id: 'memory', name: 'Ended memory input', kind: 'reviewer', writePaths: [] },
       objective: 'Read recorded task data without executing a worker', acceptance: 'No game acceptance',
       writePaths: [], dependsOn: [], maxTurns: 4, turns: 1, status: 'reported',
@@ -176,7 +177,7 @@ test('native Main receives every authenticated subagent memory page without JSON
     originalRows = originals();
     while (stage !== 'done') {
       count = 0; last = undefined; assert(++round <= 8);
-      const started = await good(`/local/sessions/${session.id}/runs`, { mode: 'ark', workMode: 'act',
+      const started = await good(`/local/sessions/${session.id}/runs`, { mode: 'ark', workMode: 'act', expertTeamChoice: 'none',
         prompt: '读取当前免费测试任务的完整独立记忆。仅协议验证，不运行子任务，不验收游戏。' });
       const deadline = Date.now() + 65000;
       while (local.store.get<Run>('run', started.id, owner)?.status === 'running' && !errors.length && Date.now() < deadline)

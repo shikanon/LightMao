@@ -850,16 +850,18 @@ test(
   native,
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-recovery-progress-'));
-    const executor = new IsolatedExecutor(dir);
+    const executor = new IsolatedExecutor(join(dir, 'runtime'));
     t.after(async () => {
       await executor.close();
       await rm(dir, { recursive: true, force: true });
     });
     assert((await executor.ready()).available);
     const text = 'Actual source with Chinese 数据 and stable exact page.\n'.repeat(30);
-    await writeFile(join(dir, 'data.js'), text);
-    const snapshot = await executor.file<EngineSnapshot>(dir, false, 'fingerprint_project', {});
-    const reader = createProjectTools(dir, ['read_file'], executor)[0];
+    // The isolated executor installs trusted tool symlinks outside the project.
+    const root = await mkdtemp(join(dir, 'project-'));
+    await writeFile(join(root, 'data.js'), text);
+    const snapshot = await executor.file<EngineSnapshot>(root, false, 'fingerprint_project', {});
+    const reader = createProjectTools(root, ['read_file'], executor)[0];
     const page = await reader.execute(
       randomUUID(),
       { path: 'data.js', offset: 0, limit: 120 },

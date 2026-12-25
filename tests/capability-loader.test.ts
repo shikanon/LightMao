@@ -284,3 +284,20 @@ test('ordinary audio history cannot recover game-only jobs after leaving a team'
     .execute('import', { jobId: image.id, path: 'specialist.png' });
   assert.match(JSON.stringify(imported.content), /不属于当前会话/);
 });
+
+test('ordinary Act only preloads stage tools when complexity requires them and preserves the existing working tools', () => {
+  let staged = false;
+  const tools = [...pool, {name:'record_progress'} as AgentTool, {name:'read_progress'} as AgentTool];
+  const loader = capabilityLoader(tools, 'Fix a typo in a file and test it', false, undefined,
+    { stagedAct: () => staged, gameTeamActive: false });
+  const before = loader.select().map(t => t.name);
+  assert(!before.includes('record_progress'));
+  assert(!before.includes('read_progress'));
+  staged = true;
+  const after = loader.select().map(t => t.name);
+  assert(after.includes('record_progress'));
+  assert(after.includes('read_progress'));
+  assert(before.every(name => after.includes(name)));
+  staged = false;
+  assert.deepEqual(loader.select().map(t => t.name), before);
+});

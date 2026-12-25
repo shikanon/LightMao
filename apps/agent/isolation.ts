@@ -32,6 +32,7 @@ export interface ExecutionPolicy {
   writable: boolean;
   readPaths?: string[];
   writePaths?: string[];
+  protectedPaths?: readonly string[];
   sensitive?: boolean;
   domains?: string[];
   timeoutMs?: number;
@@ -381,8 +382,16 @@ export class IsolatedExecutor {
       }
       // Start the entry point directly with literal argv. Keep the SDK's
       // process-fork/process-exec grants so descendants inherit this profile.
+      const protectedRules = (policy.protectedPaths || []).map(path => {
+        const target = resolve(root, path);
+        if (!target.startsWith(root + sep)) throw Error('保护路径超出工作区');
+        let rules = '(deny file-write* (subpath ' + JSON.stringify(target) + '))\n';
+        for (let dir = dirname(target); dir !== root; dir = dirname(dir))
+          rules += '(deny file-write-unlink (literal ' + JSON.stringify(dir) + '))\n';
+        return rules;
+      }).join('');
       const profile =
-        words[boundary + 2] +
+        words[boundary + 2] + '\n' + protectedRules +
         (policy.graphics ? nativeGraphicsSandboxProfile : '') +
         `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
         `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`;

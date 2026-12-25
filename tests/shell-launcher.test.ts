@@ -101,3 +101,24 @@ test('macOS Bash discovers runtime commands, reads Git state and inherits projec
     assert.doesNotMatch(result.output, /credential|not in scope/);
     await assert.rejects(access(join(root, '.git/must-not-write')), { code: 'ENOENT' });
   });
+
+test('scoped protection covers shell descendants and ancestor renames while siblings stay writable',
+  { timeout: 20000 }, async t => {
+    const { root, executor } = await setup(t);
+    await mkdir(join(root, 'data'));
+    await writeFile(join(root, 'data/source.txt'), 'unchanged');
+    const start = () => launchShell(executor, { root, protectedPaths: ['data/source.txt'],
+      command: "sh -c 'echo overwritten > data/source.txt' || :; mv data moved || :; echo ok > data/sibling.txt" });
+    if (process.platform !== 'darwin') {
+      await assert.rejects(start, /只读/);
+      return;
+    }
+    const proc = await start();
+    try {
+      proc.child.stdout.resume();
+      proc.child.stderr.resume();
+      assert.equal((await proc.done).code, 0);
+      assert.equal(await readFile(join(root, 'data/source.txt'), 'utf8'), 'unchanged');
+      assert.equal(await readFile(join(root, 'data/sibling.txt'), 'utf8'), 'ok\n');
+    } finally { await proc.close(); }
+  });

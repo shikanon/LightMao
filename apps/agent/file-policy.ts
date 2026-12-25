@@ -1,8 +1,12 @@
 import { shellMutationNames } from '../../packages/shared/shell-tools.ts';
+import { lstat, realpath, readFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { patchPaths } from './project-patch.ts';
 import type { AgentGoal } from '../../packages/shared/types.ts';
 
 /** Restrictions only. The plugin, project, task and stage must all independently authorize a write. */
-export type FilePolicy = 'normal' | 'read-only' | 'create-only' | 'edit-only' | 'no-delete';
+type ScopedPolicy = { readonly protectedPaths: readonly string[]; readonly shell: boolean };
+export type FilePolicy = ScopedPolicy | 'normal' | 'read-only' | 'create-only' | 'edit-only' | 'no-delete';
 
 // Intersection never turns a project-wide prohibition into a narrower exception.
 function intersect(a: FilePolicy, b: FilePolicy): FilePolicy {
@@ -62,7 +66,75 @@ export function projectFilePolicy(
   return policy;
 }
 
+// A quoted, exact, existing path can be enforced locally. Ambiguous lists, links,
+// directories, unverified paths and general constraints keep the stricter policy.
+export async function projectRunFilePolicy(prompt: string, root: string): Promise<FilePolicy> {
+  const conservative = projectFilePolicy(prompt);
+  if (conservative === 'normal') return conservative;
+  const paths: string[] = [];
+  const rest = prompt.replace(
+    /(?:\b(?:do not|don't|never)\s+(?:edit|modify|change|overwrite|touch)\s+|(?:不要|禁止|不得|别)(?:修改|编辑|覆盖|改动)\s*)`([^`\r\n]+)`(?=\s*(?:[。；;!?！？]|\.(?=\s|$)|$))/giu,
+    (_, path: string) => { paths.push(path); return ''; },
+  );
+  if (!paths.length || paths.length > 16) return conservative;
+  // A behavioral requirement for data produced by the requested program.
+  // Do not erase directives about writing files, or unqualified "without writing".
+  const intent = rest.replace(
+    /\b(?:should|must|shall)\s+(?:write|emit|save|produce)\s+[^!?;\r\n]{1,500}?\bwithout writing (?:an? |the )?(?:[a-z-]+ ){0,3}(?:submission|record|entry|event|row|response)\b(?=\s*[.!?;]|$)/giu,
+    clause => clause.replace(/without writing/i, 'excluding'),
+  );
+  if (projectFilePolicy(intent) !== 'normal') return conservative;
+  try {
+    const base = await realpath(root);
+    const protectedPaths: string[] = [];
+    for (const path of paths) {
+      if (path !== path.trim() || /[\0*?\[\]\\]/u.test(path)) return conservative;
+      const file = resolve(base, path), rel = relative(base, file);
+      if (!rel || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel) || await realpath(file) !== file)
+        return conservative;
+      const stat = await lstat(file);
+      if (!stat.isFile() || stat.nlink !== 1) return conservative;
+      protectedPaths.push(rel.split(sep).join('/'));
+    }
+    const shell = process.platform === 'darwin' || await protectedMounts(base, protectedPaths);
+    return { protectedPaths, shell };
+  } catch { return conservative; }
+}
+
+// A native Linux subprocess can honor this boundary only with a pre-existing
+// read-only mount on each exact file. A chmod bit or command regex is insufficient.
+export async function protectedMounts(root: string, paths: readonly string[]) {
+  if (process.platform !== 'linux' || !paths.length) return false;
+  try {
+    const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).trim().split('\n')
+      .map(row => row.split(' '));
+    for (const path of paths) {
+      const abs = resolve(root, path);
+      const matches = mounts.filter(cols => cols[4] === abs);
+      if (matches.length !== 1 || !matches[0][5].split(',').includes('ro') ||
+          await realpath(abs) !== abs || !(await lstat(abs)).isFile()) return false;
+    }
+    return true;
+  } catch { return false; }
+}
+
+export function protectedPathBlock(policy: FilePolicy, paths: readonly string[]) {
+  if (typeof policy !== 'object') return;
+  const canonical = (p: string) => p.normalize('NFKC').replaceAll('\\', '/').toLowerCase()
+    .split('/').filter(part => part && part !== '.').map(part => part.replace(/[. ]+$/u, '')).join('/');
+  for (const path of paths) {
+    const key = canonical(path);
+    if (!key || path.split(/[\\/]/).includes('..') || policy.protectedPaths.some(p => {
+      const protectedKey = canonical(p);
+      return key === protectedKey || key.startsWith(protectedKey + '/') || protectedKey.startsWith(key + '/');
+    })) return filePolicyHint(policy);
+  }
+}
+
 export function filePolicyHint(policy: FilePolicy) {
+  if (typeof policy === 'object')
+    return '只保护以下项目路径，禁止改写、移动或删除 ' + JSON.stringify(policy.protectedPaths) +
+      '。允许按任务修改其他文件。' + (policy.shell ? '' : '当前命令环境无法隔离这些路径，请使用文件工具。');
   switch (policy) {
     case 'read-only':
       return '用户要求只读。本轮不允许修改项目文件，加载工具不能解除该限制。';
@@ -102,6 +174,11 @@ const mutations = new Set([
 /** Only the MCP adapter's project-approved read-only tools have parallel executionMode. */
 export function fileToolBlocked(policy: FilePolicy, name: string, executionMode?: string) {
   if (policy === 'normal') return false;
+  if (typeof policy === 'object') {
+    if (['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name)) return false;
+    if (name === 'bash' || name === 'powershell') return !policy.shell;
+    return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
+  }
   if (name === 'write_file') return policy !== 'create-only' && policy !== 'no-delete';
   if (name === 'edit_file') return policy !== 'edit-only' && policy !== 'no-delete';
   return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
@@ -113,6 +190,13 @@ export function fileExecutionBlock(
   args: unknown,
   executionMode?: string,
 ) {
+  if (typeof policy === 'object' && writerTools.has(name)) {
+    const input = args as { path?: string; patch?: string } | undefined;
+    try {
+      const paths = name === 'apply_patch' ? patchPaths(input?.patch || '') : [input?.path || ''];
+      return protectedPathBlock(policy, paths);
+    } catch { return '无法核实保护路径，请检查文件名和补丁格式。'; }
+  }
   if (
     fileToolBlocked(policy, name, executionMode) ||
     (policy !== 'normal' &&

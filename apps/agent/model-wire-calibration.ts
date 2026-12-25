@@ -36,7 +36,10 @@ function segments(payload: unknown): Segment[] | undefined {
     if (!object(message)) return;
     const { content, ...frame } = message;
     add('message-frame', frame);
-    if (typeof content !== 'string') add('message-content', content);
+    // A tool result is one provider message. Many blank lines (e.g. Markdown
+    // or CLI output) are not additional frames. A changed tool body pays for
+    // every serialized byte, with no partial credit from similar old output.
+    if (message.role === 'tool' || typeof content !== 'string') add('message-content', content);
     else {
       const parts = content.split(/(\n{2,})/);
       // Unusual input cannot make a calibration retain an unbounded index.

@@ -1,8 +1,10 @@
+import { ActStageFile } from './act-stage-file.ts';
 import { shellCommandNames, shellMutationNames, shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { launchShell, shellName } from './shell-launcher.ts';
 import { ShellProcesses } from './shell-processes.ts';
 import { availableShellTools, createShellTools } from './shell-tools.ts';
 import { gameChildGuidance } from '../../packages/skills/game-collaboration.ts';
+import { ActProgress, actTruncation } from './act-progress.ts';
 import { RunWorkingMemory, workingMemoryTools } from './working-memory.ts';
 import { FileChangeJournal, type AppliedTextChange } from './file-change-journal.ts';
 import { patchOutputs, runResultReader } from './run-results.ts';
@@ -375,7 +377,7 @@ import {
 import { assetPromptReviewVersion } from '../../packages/shared/generation-prompt-review.ts';
 import { installRuntimeDiagnostics } from './runtime-diagnostics.ts';
 import { audioCreationIntent, capabilityLoader } from './capability-loader.ts';
-import { fileExecutionBlock, filePolicyHint, fileToolBlocked, missingToolReason, projectFilePolicy } from './file-policy.ts';
+import { fileExecutionBlock, filePolicyHint, fileToolBlocked, missingToolReason, projectFilePolicy, projectRunFilePolicy, protectedPathBlock } from './file-policy.ts';
 import { failureHintMode } from './memory-failure-hints.ts';
 import { ProposalGuard, simpleDeclaration } from './memory-turn.ts';
 import { checkCurrentSources, memoryStrategy, requestsMemoryHistory } from './project-memory-policy.ts';
@@ -531,7 +533,7 @@ export async function createLocalAgent(options: AgentOptions) {
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
     const shellProcesses = new ShellProcesses((scope, input, signal) =>
-      launchShell(executor, { ...input, root: scope.root }, signal));
+      launchShell(executor, { ...input, root: scope.root, protectedPaths: scope.protectedPaths }, signal));
     const browserWindows = new BrowserWindows();
     const fileChanges = new FileChangeJournal(store);
     const readResults = runResultReader(store, fileChanges);
@@ -3357,7 +3359,8 @@ export async function createLocalAgent(options: AgentOptions) {
       // A supervisor continuation may suggest reviewing a read-only source. Only actual
       // user instructions, including authenticated amendments, can change this policy.
       const userFileIntent = input.goalId ? '' : input.prompt;
-      let filePolicy = projectFilePolicy(userFileIntent, goal);
+      let filePolicy = goal ? projectFilePolicy(userFileIntent, goal)
+        : await projectRunFilePolicy(userFileIntent, project.root);
       const run: Owned<Run> = {
         id: randomUUID(),
         ownerId: userId,
@@ -3574,6 +3577,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const shellScope = {
             owner: userId, project: project.id, session: s.id, run: run.id,
             root: project.root, revision: project.revision,
+            protectedPaths: typeof filePolicy === 'object' ? filePolicy.protectedPaths : undefined,
           };
           const shellTools = workMode === 'plan' ? []
             : availableShellTools(bootstrap, project.access === 'write', executor.status.available);
@@ -4252,13 +4256,19 @@ export async function createLocalAgent(options: AgentOptions) {
           const failureMode = failureHintMode(bootstrap.model.modelId);
           const memoryTask = capabilityIntent({ prompt: input.prompt, goal });
           const verifyCurrentSources = checkCurrentSources(memoryTask);
+          const newActProgress = (prompt: string) => !goal && !gameTeamActive && workMode === 'act' &&
+            !settingOnly && !progressReport ? new ActProgress(run.id, prompt) : undefined;
+          let actProgress = newActProgress(input.prompt);
+          let stagedReported = false;
           const agentPolicy =
             filePolicyHint(filePolicy) + fileChanges.undoNotice(userId,project.id,s.id) +
             profile.policy({
               references: selectedReferences, allowed, assetOnly: assetOnlyTask,
               audioGeneration: !!bootstrap.features?.audioGeneration, engine: project.engine,
             }) +
-            '多步骤任务在开始、转向或遇到阻碍时，随工具调用用一句话向用户说明已确认的进展和下一步。连续同类操作无需逐次说明。避免工具名、内部推理和敏感内容，遵守指定输出格式。' +
+            (!actProgress || actProgress.staged
+              ? '多步骤任务在开始、转向或遇到阻碍时，随工具调用用一句话向用户说明已确认的进展和下一步。连续同类操作无需逐次说明。'
+              : '') + '避免工具名、内部推理和敏感内容，遵守指定输出格式。' +
             (workMode === 'plan'
               ? '当前处于Plan工作流的计划阶段：先理解任务并保存明确步骤、验收标准，向用户呈现可确认的计划。确认前不实施变更、启动外部执行或付费生成，不把未实施步骤标为完成。用户确认后系统会按这份计划自动开始实施，不需要再切换执行模式。'
               : '') +
@@ -4675,6 +4685,11 @@ export async function createLocalAgent(options: AgentOptions) {
           const planProgress = goalInScope && workMode !== 'plan'
             ? workflows.planProgress(userId, s.id, project.id, run.id) : undefined;
           if (approvedPlan) planProgress?.remember(approvedPlan);
+          const stageFile = actProgress && goalInScope && filePolicy !== 'read-only' && project.access === 'write'
+            ? new ActStageFile(options.dataDir, { ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id })
+            : undefined;
+          const activeStageFile = () => actProgress?.staged && !goal && !progressReport &&
+            filePolicy !== 'read-only' ? stageFile : undefined;
           const actFiles = !goal && workMode === 'act' && planProgress
             ? new ActPlanFiles() : undefined;
           // Derive patch availability from the existing plugins, including older API catalogs.
@@ -4695,7 +4710,8 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
-              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress, requestGoal: goal, originRunId: run.id, actFiles },
+              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, goalInScope, planProgress, requestGoal: goal, originRunId: run.id, actFiles,
+                ...(stageFile && { stageFile: activeStageFile }) },
             ),
             ...createProjectTools(project.root, canPatch ? [...allowed, 'apply_patch'] : allowed, executor, async (signal) => {
               const current = await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal);
@@ -4715,7 +4731,8 @@ export async function createLocalAgent(options: AgentOptions) {
                   p.installed && p.enabled && !capabilityPaused(pauses, 'plugins', p.id) && p.tools.includes(name))))
                   fail(403, '项目或文件工具授权已变化，未执行写入。');
                 assertRequestGoal();
-                if (fileToolBlocked(filePolicy, operation)) fail(403, filePolicyHint(filePolicy));
+                if (fileToolBlocked(filePolicy, operation) || protectedPathBlock(filePolicy, paths))
+                  fail(403, filePolicyHint(filePolicy));
                 for (const path of paths) {
                   if (mainMemory.memoryPathLock(userId, project.id, path).locked) fail(409, '该项目记忆已锁定');
                   collaboration.leases.assertMainWrite(userId, project.id, path);
@@ -5210,6 +5227,7 @@ export async function createLocalAgent(options: AgentOptions) {
             {
               goal: !!goal,
               filePolicy: () => filePolicy,
+              ...(actProgress && { stagedAct: () => !!activeStageFile() }),
               // At 32K the cold request budget is only ~19 KiB, including history.
               compactTerminal: (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768 &&
                 !shellProcesses.list(shellScope).processes.length,
@@ -5217,7 +5235,8 @@ export async function createLocalAgent(options: AgentOptions) {
               engine: gameTeamActive ? project.engine : undefined,
               computerUnavailable,
               browserUnavailable,
-              ready: name => (!browserNames.includes(name) || (!browserStopped && !!browser?.ready(name))) &&
+              ready: name => (name !== 'read_progress' || !!activeStageFile()?.available) &&
+                (!browserNames.includes(name) || (!browserStopped && !!browser?.ready(name))) &&
                 (!computerNames.includes(name) || (!restrictDesktop && (name === 'computer_session' || !!computer?.connected))),
               loadedGroups: capabilityState ? capabilityState.groups : undefined,
               onLoaded: (groups) => {
@@ -5384,6 +5403,7 @@ export async function createLocalAgent(options: AgentOptions) {
             return availableMainRequestFocus(prepared, scope);
           };
           const workingMemory = new RunWorkingMemory(scope);
+          let actReplay: ReturnType<typeof history.actReplay>;
           let memoryPlugins = bootstrap.plugins;
           let foldedInPreparation = 0;
           const retainReadPages = !goal && (workMode === 'act' || workMode === 'plan') && allowed.includes('read_file');
@@ -5401,6 +5421,8 @@ export async function createLocalAgent(options: AgentOptions) {
             const result = toolArchive.normalize(redactComputerCalls(messages), scope, contextRunIds, {
               purpose: 'main',
               retainReadPages,
+              actProgress: requestProjection ? actProgress : undefined,
+              actReplayBytes: requestProjection && actProgress ? actReplay?.extra : undefined,
               requestProjection,
               ...(plugins && !settingOnly && !progressReport && { workingMemory: {
                 memory: workingMemory,
@@ -5492,6 +5514,15 @@ export async function createLocalAgent(options: AgentOptions) {
               // (planning, focused verification) set their own reasoning budgets.
               if (requestReasoning && requestReasoning.modelId === requestModelConfig.modelId)
                 payload = { ...(payload as object), reasoning_effort: requestReasoning.effort };
+              // Add the host cue only to this outgoing request, after ordinary
+              // history projection. Both wire guards still account for it.
+              const cue = !goal && truncatedOutputs === 1 && !control.controller.signal.aborted
+                ? actProgress?.continuationHint : undefined;
+              if (cue) {
+                const body = payload as { messages?: unknown[] };
+                if (Array.isArray(body.messages) && body.messages.length)
+                  payload = { ...body, messages: [...body.messages, { role: 'user', content: cue }] };
+              }
               const policy = goal ? workflows.runtimePolicy(userId, s.id) : undefined;
               const needsPlanRefresh = rebasePlanReady || !!policy?.needsPlanRefresh;
               const current = goal && workflows.goal(userId, s.id);
@@ -5766,6 +5797,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
               }
               agent.state.model = requestModel;
+              actReplay = actProgress && retainReadPages && !progressReport
+                ? history.actReplay(requestModelConfig) : undefined;
               const preparedContext = prepareMainRequestContext(
                 projectLocalIntentHistory(normalizeMainContext(context.messages, undefined, true, memoryPlugins), s, run.id),
                 requestBackend,
@@ -7154,6 +7187,10 @@ export async function createLocalAgent(options: AgentOptions) {
               const executionFeedback = [audioHint(), browser?.hint() ||
                 (restrictDesktop && browserUnavailable ? browserUnavailable + '不能改用系统窗口。' : ''),
                 feedback?.hint(), actLoop?.advice, acceptance?.hint(),
+                actProgress?.guidance(!!activeStageFile() && budgetTools.some(t => t.name === 'record_progress'),
+                  (requestModelConfig.contextWindowTokens ?? 0) < 96000),
+                actLoop && truncatedOutputs === 1 && !actProgress?.continuationHint &&
+                  '上次生成达到单次输出上限，未完成。先核对已有操作回执，不重复副作用。缩小下一步，只处理一个具体缺口，分段交付。',
                 acceptance && acceptanceGuidance(visualTarget().objective),
                 consultation && (goal || feedback?.hint()) &&
                   '有关键方案分歧或重复受阻时，可按需加载 consultation 并行咨询规划、排障或评审角色，逐条核实建议。需本人决定或授权时明确说明卡点和选项，不能用推测替用户作决定。'].filter(Boolean).join('\n');
@@ -7167,7 +7204,12 @@ export async function createLocalAgent(options: AgentOptions) {
                 ...(system ? [system] : []), ...(currentUser ? [currentUser] : []),
               ], budgetTools).reduce((sum, segment) => sum + segment.bytes, 0);
               const sourceByteLimit = mainSourceByteLimit(fixedRequestBytes, requestModelConfig);
-              messages = normalizeMainContext(messages, sourceByteLimit, true, memoryPlugins, budgetTools);
+              const candidate = messages;
+              messages = normalizeMainContext(candidate, sourceByteLimit, true, memoryPlugins, budgetTools);
+              if (actReplay && !actReplay.fits(messages, budgetTools)) {
+                actReplay = undefined;
+                messages = normalizeMainContext(candidate, sourceByteLimit, true, memoryPlugins, budgetTools);
+              }
               await yieldForControlRequests();
               const sendImages = !progressReport && modelImageInput(requestModelConfig) &&
                 !noVisualUpload(input.prompt) && !noVisualUpload(visualTarget().objective);
@@ -7181,11 +7223,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 kind: 'context.source_capacity',
                 name: '按完整请求分配源码保留容量',
                 spanId: run.id, status: 'allocated',
-                payload: { fixedRequestBytes, sourceByteLimit, retainReadPages,
+                payload: { fixedRequestBytes, sourceByteLimit, retainReadPages, actReplayBytes: actReplay?.extra ?? 0,
+                  continuationRequested: !!actProgress?.continuationHint && truncatedOutputs === 1,
+                  smallStep: !!actProgress?.needsSmallStep,
                   originalArchivesPreserved: true, grantsAcceptance: false },
               });
               const prepared = await history.prepare(messages, requestModelConfig, {
                 tools: budgetTools,
+                actReplayId: actReplay?.id,
                 retainedContext: toolArchive.currentContext(messages),
               });
               // Independent playtest observations remain separate from user attachments.
@@ -7750,6 +7795,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 'request_user_choice',
                 'update_plan',
                 'record_progress',
+                'read_progress',
                 'discover_capabilities',
                 'request_capability',
                 'complete_goal',
@@ -8099,6 +8145,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   } : {}),
                 },
               );
+              if (actProgress && !mcpNames.has(toolCall.name)) actProgress.observe(detail, args, result.details);
               const change = pendingChanges.get(toolCall.id);
               pendingChanges.delete(toolCall.id);
               if (actFiles && !isError && !detail.isError && detail.state === 'completed' &&
@@ -8368,9 +8415,33 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { action: 'continue' };
               }
               turns++;
-              if (actLoop && truncatedOutputs >= 2) {
-                stoppedForTruncation = true;
-                return { action: 'end' };
+              const progress = actProgress?.finishTurn();
+              if (actProgress?.staged) {
+                const visible = message.content.filter(p => p.type !== 'thinking');
+                actProgress.generation(message.stopReason, message.usage.output,
+                  visible.filter(p => p.type === 'toolCall').length,
+                  visible.reduce((n, p) => n + (p.type === 'text' ? p.text.length : JSON.stringify(p.arguments ?? {}).length), 0));
+              }
+              if (progress && (turns === 1 || progress.staged !== stagedReported)) {
+                stagedReported = progress.staged;
+                traces.append(userId, run.id, { kind: 'act.delivery_mode', name: '判断是否按阶段执行',
+                  spanId: run.id, status: 'observed', payload: { staged: progress.staged,
+                    turn: turns, privateFileEnabled: !!activeStageFile(), grantsAcceptance: false } });
+              }
+              if (progress?.redirect && (progress.explorationTurns === 12 ||
+                  progress.repeatedProbes === 3 || turns % loopCheckInterval === 0))
+                traces.append(userId, run.id, { kind: 'act.progress', name: '主会话探索与交付进度',
+                  spanId: run.id, status: 'observed', payload: { ...progress, turn: turns, grantsAcceptance: false } });
+              const limit = actLoop && actTruncation(truncatedOutputs,
+                message.content.some(part => part.type === 'toolCall'), control.controller.signal.aborted);
+              if (limit) {
+                actLoopEvidence.clear();
+                run.text = '';
+                stoppedForTruncation = limit === 'fail';
+                traces.append(userId, run.id, { kind: 'act.output_limit', name: '处理主会话输出截断',
+                  spanId: run.id, status: stoppedForTruncation ? 'failed' : 'continued',
+                  payload: { turn: turns, consecutive: truncatedOutputs, replayTools: false } });
+                return { action: stoppedForTruncation ? 'end' : 'continue' };
               }
               if (!actLoop || message.stopReason === 'error' || message.stopReason === 'aborted' ||
                   control.controller.signal.aborted) return;
@@ -8479,6 +8550,7 @@ export async function createLocalAgent(options: AgentOptions) {
               const received = id && id !== userMessageId && s.messages.findLast((m) => m.id === id);
               if (received && received.steering) {
                 actLoop?.resetEvidence();
+                actProgress = newActProgress(received.text);
                 audioRequested = audioCreationIntent(received.text);
                 if (audioRequested) loader.recoverMissingTool('generate_audio');
                 const amended = browserIntent(received.text);
@@ -9642,9 +9714,12 @@ export async function createLocalAgent(options: AgentOptions) {
           ) {
             run.status = closing || last.stopReason === 'aborted' ? 'interrupted' : 'failed';
             run.error = last.errorMessage || '模型运行失败';
-          } else if (stoppedForTruncation) {
+          } else if (stoppedForTruncation || (!goal && last?.role === 'assistant' && last.stopReason === 'length')) {
             run.status = 'failed';
-            run.error = '连续两次模型输出被截断，已停止重复请求。请增大模型输出预算或将文件拆分后继续；截断的写入未执行。';
+            run.text = '';
+            run.error = stoppedForTruncation
+              ? '连续两次模型输出被截断，已停止重复请求。请增大模型输出预算或将文件拆分后继续；截断的写入未执行。'
+              : '模型输出被截断，任务未完成。请核对已有结果后继续。';
           } else if (stoppedForFeedback) {
             run.status = 'failed';
             run.text = '';

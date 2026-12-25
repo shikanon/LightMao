@@ -110,3 +110,38 @@ test('partial prohibitions keep permitted edits while barring alternate destruct
   };
   assert.equal(projectFilePolicy('继续', goal), 'read-only');
 });
+
+test('scope a quoted protected path to ordinary Act and check every mutation target', async t => {
+  const { mkdtemp, mkdir, writeFile, realpath, rm, symlink } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { projectRunFilePolicy, protectedPathBlock, fileToolBlocked } = await import('../apps/agent/file-policy.ts');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'protected-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'data'));
+  const path = join(root, 'data', 'samples.json');
+  await writeFile(path, '[]');
+  const task = 'Fix the importer. Do not modify `' + path + '`. ' +
+    'Partial entries should write `out.json` without writing an accepted record.';
+  const policy = await projectRunFilePolicy(task, root);
+  assert.equal(typeof policy, 'object');
+  assert.equal(fileExecutionBlock(policy, 'edit_file', { path: 'src/main.ts' }), undefined);
+  assert.equal(fileExecutionBlock(policy, 'write_file', { path: 'data/other.json' }), undefined);
+  for (const target of ['data', 'data/samples.json', './DATA/samples.json', 'x/../data/samples.json'])
+    assert(protectedPathBlock(policy, [target]));
+  assert(fileExecutionBlock(policy, 'apply_patch', {
+    patch: '*** Begin Patch\n*** Add File: fresh.ts\n+ok\n*** Delete File: data/samples.json\n*** End Patch',
+  }));
+  assert(!fileExecutionBlock(policy, 'apply_patch', { patch: '*** Begin Patch\n*** Add File: x.ts\n+ok\n*** End Patch' }));
+  assert(fileToolBlocked(policy, 'apply_subagent_changes'));
+  assert(fileToolBlocked(policy, 'process_write'));
+  assert.equal(fileToolBlocked(policy, 'bash'), process.platform !== 'darwin');
+  assert.equal(await projectRunFilePolicy(task + ' Read only.', root), 'read-only');
+  assert.equal(await projectRunFilePolicy('不要修改 `data/samples.json`。只读检查。', root), 'read-only');
+  assert.equal(await projectRunFilePolicy('Do not modify `data/samples.json` and other files.', root), 'read-only');
+  assert.equal(await projectRunFilePolicy('Do not modify `../outside.json`.', root), 'read-only');
+  if (process.platform !== 'win32') {
+    await symlink(path, join(root, 'link.json'));
+    assert.equal(await projectRunFilePolicy('Do not modify `link.json`.', root), 'read-only');
+  }
+});
