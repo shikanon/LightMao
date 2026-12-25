@@ -240,7 +240,7 @@ try {
   await editor().fill('/');
   await slashMenu.waitFor();
   const names = await slashMenu.locator('button > span').allInnerTexts();
-  assert.deepEqual(names.slice(0, 3), ['上传文件', '目标', '计划模式']);
+  assert.deepEqual(names.slice(0, 3), ['添加本机文件', '目标', '计划模式']);
   await page.keyboard.press('Escape');
   const addButton = page.getByRole('button', { name: '添加技能或资料' });
   await addButton.hover();
@@ -265,7 +265,7 @@ try {
   // Removing the mode pill can leave the pointer over the model picker.
   await page.mouse.move(1, 1);
   await editor().fill('/上传');
-  await slashMenu.getByRole('option').filter({ hasText: '上传文件' }).waitFor();
+  await slashMenu.getByRole('option').filter({ hasText: '添加本机文件' }).waitFor();
   const chooser = page.waitForEvent('filechooser');
   await editor().press('Enter');
   await (await chooser).setFiles([]);
@@ -334,7 +334,7 @@ try {
   await page
     .getByRole('listitem')
     .filter({ hasText: 'slash-attachment.png' })
-    .getByText('已添加', { exact: true })
+    .getByText('本机引用', { exact: true })
     .waitFor();
   await editor().fill('');
   await page.evaluate(() => navigator.clipboard.writeText('/plan  保留缩进和附件'));

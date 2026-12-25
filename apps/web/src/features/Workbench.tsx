@@ -65,6 +65,7 @@ import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversatio
 import { linkedProjectFile } from './project-preview-paths';
 import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
+import { useBrowserProfiles } from './BrowserProfiles';
 import { BrowserChoice, BrowserPage, BrowserLinks, useBrowserTabs, useBrowserChoice, type PageLink } from './BrowserPanel';
 import { deliveredPage, projectPreviewRequest, webTarget } from './browser-routing';
 import { closeArtifact, MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
@@ -314,6 +315,7 @@ export function Workbench({
   const showingCanvas = tab === 'canvas' || showingCanvasFile;
   const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
   const embedded = !!window.lightmaoDesktop?.browserPanel;
+  const profiles = useBrowserProfiles(w.cloud.user.id,s?.projectId,s?.id);
   const choice = useBrowserChoice(w.cloud.user.id, s?.messages ?? []);
   const [expandedWeb, expandWeb] = useState('');
   const updateCanvas = useCallback(
@@ -810,11 +812,11 @@ export function Workbench({
     if (!window.lightmaoDesktop?.openWebUrl) throw Error('无法打开系统浏览器');
     await window.lightmaoDesktop.openWebUrl(url);
   };
-  const openUrl = (value: string, forceExternal = false) => {
+  const openUrl = (value: string, forceExternal = false, profile?: PageLink['profile']) => {
     const url = webTarget(value);
     if (!url) return w.notify('网址无效或包含登录凭据。');
     if (forceExternal || choice.mode === 'system') void w.perform(() => external(url));
-    else pages.openUrl(url);
+    else pages.openUrl(url,profile===undefined ? profiles.selected : profile??undefined);
   };
   const openFile = (name: string, refresh = false, resultRunId?: string | null,
     intent: 'click' | 'delivery' | 'external' = 'click', suffix = '') => {
@@ -849,7 +851,7 @@ export function Workbench({
     }));
   };
   const browse = (link: PageLink, outside: boolean, entry?: string, runId?: string | null) => {
-    if (link.address) return openUrl(link.address, outside);
+    if (link.address) return openUrl(link.address, outside,link.profile);
     if (!entry || !project) return;
     const raw = link.local ?? entry.split('/').map(encodeURIComponent).join('/');
     const path = linkedProjectFile(raw.split(/[?#]/)[0], project.root);
@@ -900,7 +902,7 @@ export function Workbench({
       const edited = hasImageEdit(item.image) || hasVideoEdit(item.video);
       if (item.source.type === 'reference' && !edited)
         await input.attachReference(item.source.id, signal);
-      else if (item.source.type === 'asset' && !edited)
+      else if (item.source.type === 'asset' && !item.source.localAttachment && !edited)
         await input.attachAsset(item.source.id, signal);
       else files.push(await canvasItemFile(item, s.id, project.id, signal));
     }
@@ -1072,7 +1074,8 @@ export function Workbench({
             })()}
           </div>
           <div>
-            {embedded && <BrowserChoice {...choice} />}
+            {embedded && <BrowserChoice {...choice} profiles={profiles} />}
+            {profiles.dialog}
             {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
@@ -1742,6 +1745,7 @@ export function Workbench({
           </div>
         )}
         {pages.tabs.map(page => <BrowserPage key={page.token}
+          profile={page.profile} manage={() => profiles.manage(page.profile, profile => pages.openUrl(page.url!,profile))}
           url={page.url} entry={page.target?.entry} agent={page.target ? page.token : undefined}
           active={preview && !startOpen && pages.selected === page.token}
           onClose={() => pages.close(page.token)}

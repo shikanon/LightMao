@@ -1,3 +1,4 @@
+import { officeAttachment, textAttachment } from './attachment-document.ts';
 import type { Asset } from '../../packages/shared/types.ts';
 
 export function isWavAttachment(asset: Pick<Asset, 'mime' | 'name'>) {
@@ -10,6 +11,7 @@ export function conversationAttachmentContext(
   previews: { asset: Asset; text: string | null }[],
   available: boolean,
   retainedAssetIds: readonly string[] = [],
+  unavailable: { assetId: string; reason: string }[] = [],
 ) {
   const attachments = previews.map(({ asset, text }) => {
     const image =
@@ -17,17 +19,15 @@ export function conversationAttachmentContext(
       /\.(png|jpe?g|webp|gif)$/i.test(asset.name);
     const video = /^video\//.test(asset.mime) || /\.(mp4|mov|qt|webm|m4v)$/i.test(asset.name);
     const audio = isWavAttachment(asset);
-    const document = /\.(md|txt|json|csv|tsx?|jsx?|cs|gd|ya?ml|shader|glsl|godot|html|css)$/i.test(
-      asset.name,
-    );
+    const document = textAttachment.test(asset.name) || officeAttachment.test(asset.name);
     return {
       assetId: asset.id,
       name: asset.name,
       mime: asset.mime,
       bytes: asset.size,
       sha256: asset.sha256,
-      kind: audio ? 'audio' : video ? 'video' : image ? 'image' : document ? 'text' : 'unsupported',
-      inspectTool: available && (audio || video || image || document) ? 'analyze_attachment' : null,
+      kind: audio ? 'audio' : video ? 'video' : image ? 'image' : document ? 'text' : 'file',
+      inspectTool: available ? 'analyze_attachment' : null,
       contentObserved: false,
       ...(text !== null ? { textPreview: text.slice(0, 12000), previewOnly: true } : {}),
       ...(!available
@@ -41,17 +41,25 @@ export function conversationAttachmentContext(
             : image
               ? { note: '用完整assetId读取真实图像；文件名不是内容证据。' }
               : !document
-                ? { note: '此格式尚无内容提取器，不能按文件名推测内容。' }
-                : {}),
+                ? {
+                    note: '可按需获取本机副本，自主选择读取方式。不要根据文件名推测。',
+                  }
+                : { note: '可用 analyze_attachment 分页提取正文，按 nextOffset 续读。' }),
     };
   });
-  const current = new Set(attachments.map((item) => item.assetId));
+  const current = new Set([...attachments, ...unavailable].map((item) => item.assetId));
   const retained = [...new Set(retainedAssetIds.toReversed())]
     .filter((id) => !current.has(id))
     .slice(0, 8)
     .reverse();
   return JSON.stringify({
     attachments,
+    ...(unavailable.length
+      ? {
+          unavailable,
+          previewWarning: '预览失败不代表其他附件不可读。按原 assetId 核实，未读内容不得推测。',
+        }
+      : {}),
     ...(retained.length
       ? {
           earlierSelectedAttachments: retained.map((assetId) => ({

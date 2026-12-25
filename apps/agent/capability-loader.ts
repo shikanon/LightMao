@@ -54,6 +54,7 @@ export function capabilityLoader(
   options: {
     goal?: boolean;
     compactTerminal?: boolean;
+    selectedAttachments?: boolean;
     stagedAct?: () => boolean;
     filePolicy?: () => FilePolicy;
     engine?: string;
@@ -314,6 +315,7 @@ export function capabilityLoader(
   };
   function select() {
     const names = new Set([...loaded].flatMap((g) => groups[g]));
+    if (options.selectedAttachments) names.add('analyze_attachment');
     if (!planning && options.stagedAct?.())
       for (const name of groups.progress || []) names.add(name);
     if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
@@ -323,7 +325,7 @@ export function capabilityLoader(
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
       ...(!planning && groupNames.length ? [loader] : []),
     ]);
-    return budgetTools(selected, priority);
+    return budgetTools(selected, options.selectedAttachments ? ['analyze_attachment', ...priority] : priority);
   }
   // An undeclared call can request a declaration, never execute or replay arguments.
   function recoverMissingTool(name: string, requestGroups?: ReadonlySet<string>) {

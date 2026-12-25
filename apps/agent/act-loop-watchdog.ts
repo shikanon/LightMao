@@ -90,6 +90,9 @@ export function actLoopObservation(
   result: { content: readonly { type: string; text?: string }[]; details?: unknown },
   isError: boolean,
 ): ActLoopStamp | undefined {
+  if (tool==='analyze_attachment' && isError && object(result.details)?.unsupported===true &&
+      object(result.details)?.attachment===true && !object(result.details)?.savedJobId)
+    return {tool,sha256:digest([tool,object(args)?.assetId,'unsupported'])};
   // Only immutable, read-only pages participate in the hard loop stop. A
   // live view, job poll or paid submission can never acquire a read stamp.
   if (!isError && (tool === 'read_web_guidance' || tool === 'search_web_guidance' ||

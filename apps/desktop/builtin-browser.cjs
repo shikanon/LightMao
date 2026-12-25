@@ -16,7 +16,8 @@ const messages = {
   'stale-target-label': '控件文字已变化，请重新观察。',
   'occluded-target': '控件被遮挡，请先观察当前窗口。',
   'window-closed': '内置浏览器窗口已关闭，请重新打开。',
-  'preview-load-failed': '内置浏览器加载失败，请核对项目入口或站点可达性。仅允许同源资源。',
+  'redirect-loop': '网站在反复跳转，已停止加载。可点右上角 ↗ 在系统浏览器中继续。',
+  'preview-load-failed': '内置浏览器加载失败，请检查网页地址、网络连接或项目入口。',
   'navigation-outside-preview': '已阻止跳出当前来源的导航或弹窗。请留在当前页面，或单独授权新的入口。',
 };
 function browserMessage(error, acted) {
@@ -32,6 +33,39 @@ function publicAddress(ip) {
     !/^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.(?:0|168|88\.99)|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|198\.(?:1[89]|51\.100)|203\.0\.113|22[4-9]|2[3-5]\d)\./.test(ip);
 }
 
+// Checked again in the protocol handler, which resolves and pins each host.
+// Only the trusted host can grant cross-site navigation or hand a tab to a person.
+function navigationFor(url, canBrowse = () => false) {
+  const prefix = url.origin + '/';
+  const upgrade = url.protocol === 'http:' && url.hostname !== '127.0.0.1'
+    ? 'https://' + url.host + '/' : undefined;
+  return target => target.startsWith(prefix) || (!!upgrade && target.startsWith(upgrade)) ||
+    (canBrowse() && /^https?:\/\//i.test(target));
+}
+
+function publicAsset(details) {
+  return !['mainFrame', 'subFrame'].includes(details.resourceType) &&
+    !['document', 'frame', 'iframe'].includes(details.destination) &&
+    details.url.startsWith('https://') &&
+    ['GET', 'HEAD', 'OPTIONS'].includes(details.method);
+}
+
+// A site can repeatedly replace the main document before DOM ready (e.g.
+// an unsupported login challenge). Do not keep fetching it until RPC timeout.
+function redirectGuard() {
+  const recent = [];
+  return {
+    reset() { recent.length = 0; },
+    repeated(href) {
+      const url = new URL(href);
+      const key = url.origin + url.pathname;
+      recent.push(key);
+      if (recent.length > 12) recent.shift();
+      return recent.filter(item => item === key).length >= 6;
+    },
+  };
+}
+
 async function boundedBytes(stream, limit) {
   if (!stream) return;
   let length = 0;
@@ -45,9 +79,8 @@ async function boundedBytes(stream, limit) {
 
 // Chromium's resolver is disabled. This handler rechecks even redirected
 // requests, pins a single public IP and keeps the original TLS name and Host.
-async function fetchPinned(source, origin, address, manual = false) {
-  const url = new URL(source.url);
-  if ((url.protocol !== 'https:' && !(manual && url.protocol === 'http:')) || url.origin !== origin || url.username || url.password ||
+async function fetchPinned(source, url, address, canBrowse) {
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
       !['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'].includes(source.method))
     return Response.error();
   const headers = Object.fromEntries(source.headers);
@@ -67,7 +100,7 @@ async function fetchPinned(source, origin, address, manual = false) {
   });
   const bytes = await boundedBytes(response, 12 * 1024 * 1024);
   const target = response.headers.location && new URL(response.headers.location, url);
-  if (target && (target.origin !== origin || target.protocol !== url.protocol ||
+  if (target && (!navigationFor(url, canBrowse)(target.href) ||
       target.username || target.password)) return Response.error();
   const result = new Headers();
   for (const [key, value] of Object.entries(response.headers)) {
@@ -75,67 +108,101 @@ async function fetchPinned(source, origin, address, manual = false) {
       'proxy-authenticate', 'www-authenticate', 'upgrade', 'report-to', 'nel'].includes(key)) continue;
     for (const v of Array.isArray(value) ? value : [value]) result.append(key, v);
   }
-  result.append('Content-Security-Policy', "worker-src 'none'; frame-src 'none'; object-src 'none'; form-action 'self'; base-uri 'self'");
+  // Keep the site's own CSP. Frame and form destinations are checked on
+  // each request, so a tab can switch to manual browsing without reloading.
+  result.append('Content-Security-Policy', "worker-src 'self' blob:; frame-src http: https:; object-src 'none'; form-action http: https:; base-uri 'self'");
   const status = response.statusCode;
   return new Response(source.method === 'HEAD' || [204, 205, 304].includes(status) ? null : bytes,
     { status, headers: result });
 }
 
-async function secureBrowser(partition, url, resourceScope, manual = false) {
+async function secureBrowser(partition, url, resourceScope, manual = false, canBrowse = () => false) {
   partition.setDevicePermissionHandler(() => false);
   partition.setDisplayMediaRequestHandler((_request, callback) => callback(null));
   if (url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port &&
       !url.username && !url.password && /^\/[a-f0-9]{48}\//.test(url.pathname) &&
       (manual || (typeof resourceScope === 'string' && /^[a-f0-9]{48}$/.test(resourceScope)))) return;
-  if (resourceScope !== undefined || (url.protocol !== 'https:' && !(manual && url.protocol === 'http:')))
+  if (resourceScope !== undefined || !['http:', 'https:'].includes(url.protocol))
     throw new BrowserError('内置浏览器仅允许项目预览或公开网址。');
   const address = await publicHost(url);
-  // Manual pages can load HTTPS assets from CDNs. Every new origin must
+  const allowed = navigationFor(url, canBrowse);
+  // Public pages can load HTTPS assets from CDNs. Every new origin must
   // independently pass the same public-address check as the main document.
-  partition.protocol.handle('https', async (source) => {
+  // Electron may dispatch an HTTPS redirect through the initial HTTP handler.
+  const handle = async (source) => {
     try {
       const target = new URL(source.url);
-      if (manual && target.origin !== url.origin)
-        return await fetchPinned(source, target.origin, await publicHost(target), true);
-      return await fetchPinned(source, url.origin, address);
+      if (!allowed(target.href) && !publicAsset(source)) return Response.error();
+      const ip = target.hostname === url.hostname ? address : await publicHost(target);
+      return await fetchPinned(source, target, ip, canBrowse);
     } catch { return Response.error(); }
-  });
-  if (manual && url.protocol === 'http:')
-    partition.protocol.handle('http', source =>
-      fetchPinned(source, url.origin, address, true).catch(() => Response.error()));
+  };
+  partition.protocol.handle('https', handle);
+  partition.protocol.handle('http', handle);
 }
 
 async function publicHost(url) {
-  if (url.port ||
-      url.username || url.password || isIP(url.hostname) ||
-      !/^[a-z0-9.-]+\.[a-z]{2,63}$/.test(url.hostname) ||
-      /\.(?:internal|localhost|local)$/.test(url.hostname))
-    throw new BrowserError('内置浏览器仅允许项目预览或公开 HTTPS 域名。');
+  if (url.username || url.password)
+    throw new BrowserError('请移除网址中嵌入的账号或密码。');
+  if (publicAddress(url.hostname)) return url.hostname;
+  if (isIP(url.hostname) || !url.hostname.includes('.') ||
+      /\.(?:internal|localhost|local)\.?$/.test(url.hostname))
+    throw new BrowserError('请使用公网地址，本机或内网地址无法访问。');
   const addresses = await lookup(url.hostname, { family: 4, all: true }).catch(() => []);
   if (!addresses.length || !addresses.every(({ address }) => publicAddress(address)))
     throw new BrowserError('站点无法解析为公开地址，不能访问本机或专用网络。');
   return addresses[0].address;
 }
 
-async function configureWindow(win, url) {
+// A login redirect or SPA history change during initial load can reject
+// loadURL with ERR_ABORTED even though the replacement document succeeds.
+// A real main-frame error must still fail, even if Chromium renders an error page.
+async function loadPublicPage(contents, href, options, allowed) {
+  let timer;
+  const { promise: completed, resolve: finish } = Promise.withResolvers();
+  const success = () => finish(true);
+  const fail = () => finish(false);
+  const failedLoad = (_event, code, _message, _url, main) => {
+    if (main && code !== -3) fail();
+  };
+  contents.on('did-finish-load', success);
+  contents.on('did-fail-load', failedLoad);
+  contents.on('destroyed', fail);
+  try {
+    await contents.loadURL(href, options);
+  } catch (error) {
+    if (error.code !== 'ERR_ABORTED' && error.errno !== -3) throw error;
+    timer = setTimeout(fail, 12000);
+    if (!(await completed) || contents.isDestroyed() || !allowed(contents.getURL())) throw error;
+  } finally {
+    clearTimeout(timer);
+    contents.off('did-finish-load', success);
+    contents.off('did-fail-load', failedLoad);
+    contents.off('destroyed', fail);
+  }
+}
+
+async function configureWindow(win, url, canBrowse = () => false, manual = false) {
   const contents = win.webContents;
   // Local root-relative paths are rewritten under the scoped directory by
   // onBeforeRequest. Every readback still requires the scoped URL prefix.
-  const prefix = url.origin + '/';
+  const allowed = navigationFor(url, canBrowse);
   contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   // A site can invoke a hidden file input from an ordinary button. A DOM
   // filter alone does not prevent a native chooser. Keep this host-only
   // interception active across navigations; no debugging port is exposed.
   await contents.loadURL('about:blank');
-  contents.debugger.attach('1.3');
-  await contents.debugger.sendCommand('Page.setInterceptFileChooserDialog', {
-    enabled: true, cancel: true,
-  });
-  contents.debugger.on('detach', () => {
-    if (!win.isDestroyed() && !contents.isDestroyed()) win.destroy();
-  });
+  if (!manual || !canBrowse()) {
+    contents.debugger.attach('1.3');
+    await contents.debugger.sendCommand('Page.setInterceptFileChooserDialog', {
+      enabled: true, cancel: true,
+    });
+    contents.debugger.on('detach', () => {
+      if (!win.isDestroyed() && !contents.isDestroyed()) win.destroy();
+    });
+  }
   // Keep the site identity in trusted native chrome, not in the page's title.
-  const title = 'LightMao · 内置浏览器 · ' + (url.protocol === 'https:' ? url.hostname : '项目预览');
+  const title = 'LightMao · 内置浏览器 · ' + (url.hostname === '127.0.0.1' ? '项目预览' : url.host);
   if (win.setTitle) {
     win.setTitle(title);
     win.on('page-title-updated', (event) => event.preventDefault());
@@ -146,14 +213,13 @@ async function configureWindow(win, url) {
     return { action: 'deny' };
   });
   contents.on('will-frame-navigate', (event) => {
-    if (!event.isMainFrame) event.preventDefault();
-    else if (!event.url.startsWith(prefix)) {
-      rejected++;
+    if ((!event.isMainFrame && !canBrowse()) || !allowed(event.url)) {
+      if (event.isMainFrame) rejected++;
       event.preventDefault();
     }
   });
   contents.on('will-redirect', (event, target) => {
-    if (!target.startsWith(prefix)) {
+    if (!allowed(target)) {
       if (event.isMainFrame) rejected++;
       event.preventDefault();
     }
@@ -235,4 +301,4 @@ async function settle(contents, navigationBlocks, before) {
   if (contents.isLoadingMainFrame()) throw new BrowserError('页面仍在加载，请稍后重新观察。');
 }
 
-module.exports = { browserMessage, secureBrowser, configureWindow, directCommand, settle };
+module.exports = { publicAddress, redirectGuard, navigationFor, publicAsset, loadPublicPage, browserMessage, secureBrowser, configureWindow, directCommand, settle };

@@ -73,7 +73,7 @@ async function attach(name) {
   await page
     .getByRole('listitem')
     .filter({ hasText: name })
-    .getByText('已添加', { exact: true })
+    .getByText('本机引用', { exact: true })
     .waitFor();
 }
 async function send() {

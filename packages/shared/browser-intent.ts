@@ -52,7 +52,7 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
         /打开|预览|展示|演示|访问|运行|操作|试玩|\b(?:open|show|preview|play|launch)\b/i.test(
           prompt,
         )));
-  return { embedded, scoped, requested, forbidden, required, interact: required && interactive };
+  return { embedded, projectPreview, scoped, requested, forbidden, required, interact: required && interactive };
 }
 
 // A bare continuation must not regain the desktop that was withheld from

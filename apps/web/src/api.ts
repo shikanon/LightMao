@@ -9,8 +9,8 @@ export function displayError(message: string) {
     : message;
 }
 
-export async function assetMediaUrl(id: string, signal: AbortSignal) {
-  const response = await authenticatedFetch(`/api/assets/${id}/content`, {
+export async function assetMediaUrl(id: string, signal: AbortSignal, localProject?: string) {
+  const response = await authenticatedFetch(localProject ? `/local/projects/${localProject}/attachments/${id}/content` : `/api/assets/${id}/content`, {
     signal,
   });
   if (!response.ok) throw new Error('媒体预览读取失败，可下载原文件查看');

@@ -1,3 +1,4 @@
+import { taskDetails } from './tool-feedback.ts';
 import { Type } from 'typebox';
 import { previewSourceReceipt } from './preview-diagnostic-source.ts';
 import {
@@ -100,7 +101,7 @@ export function createPlaytestTools(options: {
 }): AgentTool[] {
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
-    details: failed ? { failed: true } : {},
+    details: taskDetails(value,failed),
   });
   const tools: AgentTool[] = [
     {

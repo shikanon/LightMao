@@ -1,4 +1,5 @@
-const { WebContentsView, ipcMain } = require('electron');
+const { profileKey } = require('./browser-profiles.cjs');
+const { WebContentsView, ipcMain, session } = require('electron');
 const { join } = require('node:path');
 const { browserMessage } = require('./builtin-browser.cjs');
 
@@ -11,10 +12,12 @@ function frameForPreview(win, url) {
   return record?.view.webContents.mainFrame;
 }
 
-// A panel uses a separate renderer and ephemeral session. The application
-// renderer can position it and request navigation, never observe or act as the Agent.
-function browserPanels(getWindow, trusted) {
+// Public tabs can share a profile, but each view has its own controller.
+function browserPanels(getWindow, trusted, environment) {
   const records = new Map();
+  const clearing = new Set();
+  let grant;
+  const scope = target => JSON.stringify([target.owner, target.project, target.session]);
   let current;
   function send(message) {
     const win = getWindow();
@@ -64,7 +67,7 @@ function browserPanels(getWindow, trusted) {
     record.rect = rect;
     if (record.view) {
       if (rect) record.view.setBounds(rect);
-      if (!record.child) record.view.webContents.setAudioMuted(!rect);
+      if (!record.child || record.detached) record.view.webContents.setAudioMuted(!rect);
       record.view.setVisible(!!rect);
       if (rect) record.mounted.resolve();
     }
@@ -87,13 +90,22 @@ function browserPanels(getWindow, trusted) {
       } catch {}
     }
   }
-  function create(token, url, child) {
+  function create(token, url, child, account) {
     if (records.has(token) || records.size >= 16) throw Error('请先关闭其他网页标签。');
-    const record = { token, url, child, mounted: Promise.withResolvers() };
+    const key = account && profileKey(environment, account.owner, account.profile);
+    if (key && (projectUrl.test(url) || clearing.has(key))) throw Error('当前档案不可用');
+    const partition = key && session.fromPartition(key);
+    const record = { token, url, child, key, mounted: Promise.withResolvers() };
     records.set(token, record);
     const close = () => dispose(record);
     const runtime = require('./playtest-worker.cjs').createRuntime({
       manual: !child,
+      partition,
+      detached: () => record.detached === true,
+      reportError(error) {
+        record.error = error;
+        if (records.get(token) === record) send({ type: 'error', token, error });
+      },
       async attach(partition) {
         const win = getWindow();
         if (records.get(token) !== record || !win || win.isDestroyed()) throw Error('标签已关闭');
@@ -114,6 +126,7 @@ function browserPanels(getWindow, trusted) {
         });
         record.view = view;
         const wc = view.webContents;
+        if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
         view.setVisible(false);
         win.contentView.addChildView(view);
         wc.once('destroyed', close);
@@ -141,7 +154,7 @@ function browserPanels(getWindow, trusted) {
         ])
           wc.on(event, report);
         wc.on('did-fail-load', (_event, code, _description, _url, main) => {
-          if (main && code !== -3)
+          if (main && code !== -3 && !record.error)
             send({ type: 'error', token, error: '网页加载失败，请检查地址或网络连接。' });
         });
         record.routeLinks = (enabled) => {
@@ -195,6 +208,7 @@ function browserPanels(getWindow, trusted) {
     const win = getWindow();
     channels.set(win, records);
     const clear = () => {
+      grant = undefined;
       for (const record of records.values()) dispose(record);
     };
     win.on('closed', () => {
@@ -208,7 +222,27 @@ function browserPanels(getWindow, trusted) {
     ipcMain.handle('lightmao:browser-panel', (event, op, token, value) => {
       trusted(event);
       if (typeof token !== 'string' || !/^[\da-f-]{36}$/.test(token)) throw Error('无效标签');
+      if (op === 'profile-grant') {
+        const key = value && profileKey(environment, value.owner, value.profile);
+        if (!value && grant?.token !== token) return;
+        if (grant && (grant.key !== key || scope(grant) !== scope(value))) {
+          for (const r of records.values())
+            if (r.child && !r.detached && r.key === grant.key) dispose(r);
+        }
+        grant = value ? { ...value, key, token } : undefined;
+        return;
+      }
+      if (op === 'profile-clear') {
+        const key = profileKey(environment, value.owner, value.profile);
+        if (clearing.has(key) || [...records.values()].some(r => r.key === key))
+          throw Error('请先关闭使用此档案的网页标签');
+        clearing.add(key);
+        if (grant?.key === key) grant = undefined;
+        return session.fromPartition(key).clearData().finally(() => clearing.delete(key));
+      }
       if (op === 'open' || op === 'preview') {
+        const account = op === 'open' && value?.profile ? value : undefined;
+        if (account) value = account.url;
         if (
           typeof value !== 'string' ||
           value.length > 4096 ||
@@ -216,7 +250,7 @@ function browserPanels(getWindow, trusted) {
           projectUrl.test(value) !== (op === 'preview')
         )
           throw Error('仅支持项目网页或公开网址。');
-        const record = create(token, value);
+        const record = create(token, value, undefined, account);
         void record.runtime.request({ op: 'init', url: value }).catch((error) => {
           if (records.has(token))
             send({ type: 'error', token, error: browserMessage(error, false) });
@@ -248,6 +282,12 @@ function browserPanels(getWindow, trusted) {
       if (message.browser === 'detach' || message.browser === 'idle') {
         if (record) {
           record.detached = message.browser === 'detach';
+          if (record.detached && record.view) {
+            const wc = record.view.webContents;
+            wc.setAudioMuted(!visible(record));
+            if (!projectUrl.test(record.url) && wc.debugger.isAttached())
+              void wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+          }
           record.routeLinks?.(true);
         }
         return;
@@ -265,8 +305,9 @@ function browserPanels(getWindow, trusted) {
       try {
         if (op === 'init') {
           if (record) throw Error('重复打开');
-          record = create(token, args.url, child);
-          send({ type: 'agent', token, target, address: target.entry ? undefined : args.url });
+          const account = !target.entry && grant && scope(grant) === scope(target) ? grant : undefined;
+          record = create(token, args.url, child, account);
+          send({ type: 'agent', token, target, profile: account?.profile, address: target.entry ? undefined : args.url });
         }
         if (!record) throw Error('标签已关闭');
         if (record.routing) record.routeLinks(false);

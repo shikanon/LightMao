@@ -1,3 +1,4 @@
+import { SystemPermissionCheck } from './SystemPermissions';
 import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
@@ -44,7 +45,15 @@ function AgentPermissions() {
         <ShieldCheck size={18} />
         <div>
           <strong>工具权限</strong>
-          {!supported && <p>当前服务暂不支持</p>}
+          {!supported ? (
+            <p>当前服务暂不支持</p>
+          ) : (
+            <p>
+              {permissions.mode === 'full'
+                ? '内置浏览器可自动打开和操作公网网页、发送截图给模型。可随时停止。'
+                : '内置浏览器访问公网、操作网页和发送截图时会请求确认。'}
+            </p>
+          )}
         </div>
         <button className="text-button" onClick={() => w.setPage('plugins')}>
           管理插件 <ArrowUpRight size={14} />
@@ -225,6 +234,7 @@ export function Settings({
         <AccountSecurity />
         <PersonalModelSettings key={w.cloud.user.id} />
         <AgentPermissions />
+        <SystemPermissionCheck />
         {hasDesktopBackground() && <DesktopBackground />}
         {!withSidebar && (
           <details className="settings-disclosure">

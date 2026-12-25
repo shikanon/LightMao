@@ -2,7 +2,7 @@ export const MAX_CANVAS_ITEMS = 72;
 export const MAX_CANVAS_MARKS = 28;
 export type MediaKind = 'image' | 'video';
 export type CanvasSource =
-  { type: 'project'; path: string } | { type: 'asset' | 'reference'; id: string } |
+  { type: 'project'; path: string } | { type: 'asset' | 'reference'; id: string; localAttachment?: boolean } |
   { type: 'builtin'; id: 'forest' } |
   { type: 'local'; id: string; sessionId?: string };
 export type Frame = { x: number; y: number; w: number; h: number };
@@ -95,7 +95,7 @@ export function normalizeCanvasInput(input: CanvasInput): CanvasInput | undefine
       source.type === 'builtin' ? { type: 'builtin', id: source.id } :
       source.type === 'local' ? { type: 'local', id: source.id,
         ...(typeof source.sessionId === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(source.sessionId)
-          ? { sessionId: source.sessionId } : {}) } : { type: source.type, id: source.id },
+          ? { sessionId: source.sessionId } : {}) } : { type: source.type, id: source.id, ...(source.type==='asset' && source.localAttachment === true ? {localAttachment:true} : {}) },
     kind: input.kind,
     name: input.name.slice(0, 240) || '未命名素材',
     ...(typeof input.group === 'string' && /^[\w-]{1,150}$/.test(input.group) ? { group: input.group } : {}),

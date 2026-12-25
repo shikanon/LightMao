@@ -1,3 +1,4 @@
+import { taskDetails } from './tool-feedback.ts';
 import { createHash } from 'node:crypto';
 import { continuousVideoWindowSchema } from '../../packages/shared/video-evidence.ts';
 import { playtestAudioWindowSchema } from '../../packages/shared/playtest-audio-window.ts';
@@ -102,7 +103,7 @@ export function createPerceptionTools(o: {
   const result = (value: unknown, details: Record<string, unknown> = {}) => {
     const output = {
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
-    details,
+    details: {...details,...taskDetails(value)},
     };
     bindRequiredRuleToolResult(value, output);
     return output;

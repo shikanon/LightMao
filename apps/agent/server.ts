@@ -58,6 +58,7 @@ import { createVisualReviewTools } from './visual-review-tools.ts';
 import { attachmentDelivery, nativeImageContext } from './native-image-context.ts';
 import { noVisualUpload, wantsVisualVerification } from './visual-quality.ts';
 import { ReviewHistory, registerVisualReviewRoutes } from './visual-review-history.ts';
+import { AttachmentRecovery } from './tool-feedback.ts';
 import { ExecutionFeedback } from './execution-feedback.ts';
 import { GameActRecovery } from './game-act-recovery.ts';
 import { sourceOnlyCheck } from './game-source-check.ts';
@@ -440,6 +441,7 @@ import {
 } from './conversation-attachments.ts';
 import { ReferenceMediaService } from './reference-media.ts';
 import { gameContractReferenceAnalysisIds } from './reference-window-contract.ts';
+import { registerLocalAttachmentRoutes } from './local-attachments.ts';
 import { conversationAttachmentContext } from './attachment-context.ts';
 import { attachmentLayerReferenceCrop } from './attachment-layer-comparison.ts';
 import { ProjectArtifacts } from './project-artifacts.ts';
@@ -493,6 +495,7 @@ const scheduleSchema = z.object({
   enabled: z.boolean(),
 });
 export interface AgentOptions {
+  globalDir?: string;
   panelBrowser?: ReturnType<typeof import('./panel-browser.ts').panelBrowsers>;
   computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
@@ -533,7 +536,10 @@ export async function createLocalAgent(options: AgentOptions) {
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
     const shellProcesses = new ShellProcesses((scope, input, signal) =>
-      launchShell(executor, { ...input, root: scope.root, protectedPaths: scope.protectedPaths }, signal));
+      launchShell(executor, {
+        ...input, root: scope.root, protectedPaths: scope.protectedPaths,
+        attachmentPaths: scope.attachmentPaths,
+      }, signal));
     const browserWindows = new BrowserWindows();
     const fileChanges = new FileChangeJournal(store);
     const readResults = runResultReader(store, fileChanges);
@@ -2327,7 +2333,7 @@ export async function createLocalAgent(options: AgentOptions) {
         ...(child.readTaskContext ? [createSubagentTaskContextTool(child.readTaskContext)] : []),
         ...createProjectTools(project.root, allowed, executor, async () => {
           await authorize('inspect_module_links');
-        }),
+        }, false, undefined, undefined, undefined, options.globalDir),
         ...(production ? [production.tool] : []),
         ...(sourceSubmissionEnabled ? [createSubagentSourceSubmissionTool({
           owner, task, root: project.root, tools: allowed, store, executor,
@@ -2389,6 +2395,9 @@ export async function createLocalAgent(options: AgentOptions) {
             ]
           : []),
         ...createGameAssetInspectionTools({
+          readLocal: (id, signal) => attachmentService.local.readIfLocal(
+            { ownerId: owner, projectId: task.projectId }, id, signal,
+          ),
           root: project.root,
           executor,
           apiUrl: options.apiUrl,
@@ -2403,6 +2412,9 @@ export async function createLocalAgent(options: AgentOptions) {
           allowed,
         }),
         ...createMediaTools({
+          ensureCloudAsset: (id, signal) => attachmentService.local.ensureCloud(
+            { ownerId: owner, projectId: task.projectId, token }, id, signal,
+          ),
           apiUrl: options.apiUrl,
           token,
           projectId: project.id,
@@ -3384,6 +3396,7 @@ export async function createLocalAgent(options: AgentOptions) {
       };
       // The run is visible before model/tool setup finishes. Buffer only until
       // Pi is bound, then use its own queue so tool call/result pairs stay intact.
+      const attachmentPaths = new Set<string>();
       const initialInstructions: AgentMessage[] = [];
       const control: MainControl = {
         controller: new AbortController(), session: s, run, activeTools: new Set(),
@@ -3414,6 +3427,7 @@ export async function createLocalAgent(options: AgentOptions) {
       let approvedPlan: AgentPlan | undefined;
       try {
         sessions.start(userId, s, run, () => {
+          attachmentService.local.retain({ ownerId: userId, projectId: project.id }, input.assetIds || []);
           if (input.boardTask) board.started(userId, input.boardTask, run);
           if (occurrence) journal.started(userId, occurrence.id, run);
           if (filePolicy === 'normal' && project.access === 'write' && !occurrence && !input.planApprovalId && workMode !== 'plan')
@@ -3575,6 +3589,7 @@ export async function createLocalAgent(options: AgentOptions) {
           }
           const connection = engines.connection(userId, project.id);
           const shellScope = {
+            attachmentPaths,
             owner: userId, project: project.id, session: s.id, run: run.id,
             root: project.root, revision: project.revision,
             protectedPaths: typeof filePolicy === 'object' ? filePolicy.protectedPaths : undefined,
@@ -3636,6 +3651,7 @@ export async function createLocalAgent(options: AgentOptions) {
               ? '当前没有内置浏览器或项目读取授权，检查插件和项目设置。' : undefined;
           if (!browserUnavailable) {
             browser = new BuiltinBrowser(browserWindows, {
+              fullAccess: bootstrap.permissions?.mode === 'full',
               panel: options.panelBrowser ? entry => options.panelBrowser!({
                 owner: userId, project: project.id, session: s.id, run: run.id, entry,
               }) : undefined,
@@ -3651,6 +3667,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 const fresh = await projects.requireAccess(project.id, userId, false, project.root);
                 const pauses = projects.capabilityPauses(userId, project.id);
                 if (fresh.root !== project.root || fresh.revision !== project.revision ||
+                    latest.permissions?.mode !== bootstrap.permissions?.mode ||
+                    latest.permissions?.revision !== bootstrap.permissions?.revision ||
                     !['workspace','builtin-browser'].every(id =>
                       !capabilityPaused(pauses,'plugins',id) && latest.plugins.some(p =>
                         p.id === id && p.installed && p.enabled &&
@@ -3710,15 +3728,16 @@ export async function createLocalAgent(options: AgentOptions) {
             }
           }
           run.discoveredSkillIds = skills.map((skill) => skill.id);
-          const refs = await Promise.all(
-            (input.assetIds || []).map((id) =>
-              cloud<{ text: string | null; asset: Asset }>(
-                `/api/assets/${encodeURIComponent(id)}/preview`,
-                agentToken,
-              ),
-            ),
+          const { previews: refs, unavailable: unavailableAttachments } = await attachmentService.previews(
+            { ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id, token: agentToken },
+            input.assetIds || [], control.controller.signal,
           );
           control.controller.signal.throwIfAborted();
+          // Preserve admission safety for deleted or inaccessible inputs. A
+          // missing preview or parser failure alone must not poison the batch.
+          if (!refs.length && !selectedReferences.length && unavailableAttachments.length &&
+              unavailableAttachments.every(item => item.statusCode === 403 || item.statusCode === 404))
+            throw Error('选中的附件均已不存在或无权访问，未执行任务。请检查原件及访问权限。');
           const mcpTools = workMode === 'plan' ? [] :
             mcp.tools(userId, project, control.controller.signal, expertTeamId, capabilityPauses);
           const mcpNames = new Set(mcpTools.map((t) => t.name));
@@ -3740,6 +3759,7 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           let turns = 0,
             truncatedOutputs = 0;
+          const attachmentRecovery = new AttachmentRecovery();
           const actLoop = goal ? undefined : new ActLoopWatchdog(
             loopCheckInterval, workMode === 'act' && filePolicy !== 'read-only' && project.access === 'write',
           );
@@ -4739,9 +4759,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
                 groundTruth.requireChangesHealthy(userId, project.id, run.id, paths);
               },
-            }),
+            }, options.globalDir),
             ...createConversationAttachmentTools({
               service: attachmentService,
+              attachmentPaths: shellTools.includes(shellName) && !fileToolBlocked(filePolicy, shellName) ? attachmentPaths : undefined,
               ownerId: userId,
               projectId: project.id,
               sessionId: s.id,
@@ -4771,6 +4792,9 @@ export async function createLocalAgent(options: AgentOptions) {
               allowed,
             }),
             ...createGameAssetInspectionTools({
+              readLocal: (id, signal) => attachmentService.local.readIfLocal(
+                { ownerId: userId, projectId: project.id }, id, signal,
+              ),
               root: project.root,
               executor,
               apiUrl: options.apiUrl,
@@ -4836,6 +4860,9 @@ export async function createLocalAgent(options: AgentOptions) {
               },
             }),
             ...createMediaTools({
+              ensureCloudAsset: (id, signal) => attachmentService.local.ensureCloud(
+                { ownerId: userId, projectId: project.id, token: agentToken }, id, signal,
+              ),
               apiUrl: options.apiUrl,
               token: agentToken,
               projectId: project.id,
@@ -5226,6 +5253,7 @@ export async function createLocalAgent(options: AgentOptions) {
               preparedFunctionalSliceReadCandidate?.focus) : tools),
             {
               goal: !!goal,
+              selectedAttachments: !!input.assetIds?.length,
               filePolicy: () => filePolicy,
               ...(actProgress && { stagedAct: () => !!activeStageFile() }),
               // At 32K the cold request budget is only ~19 KiB, including history.
@@ -7186,7 +7214,7 @@ export async function createLocalAgent(options: AgentOptions) {
               };
               const executionFeedback = [audioHint(), browser?.hint() ||
                 (restrictDesktop && browserUnavailable ? browserUnavailable + '不能改用系统窗口。' : ''),
-                feedback?.hint(), actLoop?.advice, acceptance?.hint(),
+                feedback?.hint(), attachmentRecovery.hint(), actLoop?.advice, acceptance?.hint(),
                 actProgress?.guidance(!!activeStageFile() && budgetTools.some(t => t.name === 'record_progress'),
                   (requestModelConfig.contextWindowTokens ?? 0) < 96000),
                 actLoop && truncatedOutputs === 1 && !actProgress?.continuationHint &&
@@ -8145,6 +8173,8 @@ export async function createLocalAgent(options: AgentOptions) {
                   } : {}),
                 },
               );
+              isError = detail.isError;
+              if (!mcpNames.has(toolCall.name)) attachmentRecovery.observe(toolCall.name, args, result.details);
               if (actProgress && !mcpNames.has(toolCall.name)) actProgress.observe(detail, args, result.details);
               const change = pendingChanges.get(toolCall.id);
               pendingChanges.delete(toolCall.id);
@@ -8469,6 +8499,11 @@ export async function createLocalAgent(options: AgentOptions) {
               }));
               actLoopEvidence.clear();
               engineReuses.clear();
+              if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size &&
+                  attachmentRecovery.retry()) {
+                run.text = '';
+                return { action: 'continue' };
+              }
               const correction = await feedback?.finishAct(message.stopReason === 'stop' &&
                 !stamps.length && !pendingEffects.size, feedbackRead);
               if (correction) {
@@ -8536,7 +8571,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // deliverable. Keep its text off the live UI and out of subsequent
           // runs until verified. Tool calls, raw traces and effects stay intact.
           const withholdResult = () => !progressReport &&
-            (!!unavailableDemo || !!browser?.required || !!feedback?.awaitingVerification || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
+            (!!unavailableDemo || !!browser?.required || !!feedback?.awaitingVerification || !!attachmentRecovery.hint() || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
           const heldReplies = new Set<AgentMessage>();
           let withholdDeltas = false;
           let heldReply: {message: AgentMessage; text: string} | undefined;
@@ -9578,6 +9613,7 @@ export async function createLocalAgent(options: AgentOptions) {
             s.messages
               .filter((message) => message.role === 'user')
               .flatMap((message) => message.assetIds || []),
+            unavailableAttachments,
           )}\n</reference_data>`;
           let shown: string[] = [];
           const intent = projectMemoryIntent({ prompt: input.prompt, goal, plan: workflows.view(userId, s.id).plan });
@@ -9807,6 +9843,7 @@ export async function createLocalAgent(options: AgentOptions) {
         } finally {
           control.steer = undefined;
           if (run.status !== 'completed') await shellProcesses.stopRun({ owner: userId, run: run.id });
+          await attachmentService.local.release(attachmentPaths);
           await browser?.release(run.status === 'completed').catch(() => {});
           await computer?.close().catch(() => {});
           run.endedAt = now();
@@ -12376,6 +12413,11 @@ export async function createLocalAgent(options: AgentOptions) {
         });
       });
     }
+    registerLocalAttachmentRoutes(app, attachmentService.local, async (req, projectId) => {
+      const ownerId = actor(req).id;
+      await projects.requireAccess(projectId, ownerId);
+      return { ownerId, projectId };
+    });
     app.post<{ Params: { id: string } }>('/local/projects/:id/references', async (req, reply) => {
       await projects.requireAccess(req.params.id, actor(req).id);
       const file = (await req.file()) || fail(400, '请选择参考视频或音频');

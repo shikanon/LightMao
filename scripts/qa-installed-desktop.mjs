@@ -741,6 +741,11 @@ try {
     ARK_API_KEY: 'MUST_NOT_REACH_RENDERER_' + id,
   });
   await launchControlled(env);
+  const permissions = page.getByRole('dialog', { name: '系统权限检查' });
+  await permissions.getByText('辅助功能', { exact: true }).waitFor();
+  await shot('installed-system-permissions.jpg');
+  await permissions.getByRole('button', { name: '继续使用' }).click();
+  await permissions.waitFor({ state: 'hidden' });
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), true);
   assert.equal(
     await app.evaluate(() =>

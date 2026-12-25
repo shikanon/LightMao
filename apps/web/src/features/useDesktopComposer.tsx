@@ -86,12 +86,6 @@ const mediaFile = (file: File) =>
   /^(video|audio)\//.test(file.type) || /\.(mp4|mov|qt|webm|m4a|mp3|wav|aac|ogg|oga|opus|flac|aiff?|weba)$/i.test(file.name);
 const imageFile = (file: File) =>
   /^image\/(png|jpeg|webp|gif)$/.test(file.type) || /\.(png|jpe?g|webp|gif)$/i.test(file.name);
-const accepted = (file: File) =>
-  mediaFile(file) ||
-  imageFile(file) ||
-  /\.(md|txt|json|csv|ts|tsx|js|jsx|cs|gd|yaml|yml|shader|glsl|godot|html|css|pdf|docx|xlsx)$/i.test(
-    file.name,
-  );
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((done, reject) => {
     const id = setTimeout(finish, ms);
@@ -209,10 +203,11 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       releaseMirror(key);
     };
   }, [key, options.persistent, scope.sessionId, scope.ownerId]);
-  const upload = useCallback(
+  const prepareAttachment = useCallback(
     async (targetKey: string, targetScope: ConversationScope, id: string, probeOnly = false) => {
       const target = read(targetKey).attachments.find((a) => a.id === id);
       if (!target) return;
+      const localPath = `/local/projects/${targetScope.projectId}/attachments`;
       if (controllers.has(id)) return;
       const control = new AbortController(),
         capturedEpoch = epoch;
@@ -254,9 +249,12 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
         }
         if (target.kind === 'asset' && (target.status === 'unknown' || probeOnly)) {
           try {
-            const previous = await api<{ asset: Asset }>(`/api/assets/${id}/preview`, {
-              signal: control.signal,
-            });
+            const previous = await api<{ asset: Asset }>(
+              target.local ? `${localPath}/${id}` : `/api/assets/${id}/preview`,
+              {
+                signal: control.signal,
+              },
+            );
             patch({
               status: 'ready',
               assetId: previous.asset.id,
@@ -266,9 +264,11 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
             return;
           } catch (error) {
             if (!(error instanceof ApiError) || error.status !== 404) throw error;
-            const transfers = await api<{ id: string; status: string }[]>('/api/assets/transfers', {
-              signal: control.signal,
-            });
+            const transfers = target.local
+              ? []
+              : await api<{ id: string; status: string }[]>('/api/assets/transfers', {
+                  signal: control.signal,
+                });
             if (transfers.some((t) => t.id === id)) {
               patch({
                 status: 'unknown',
@@ -277,7 +277,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
               return;
             }
             if (probeOnly) {
-              patch({ status: 'error', error: '未找到已完成上传，请重新选择原文件或点击重试。' });
+              patch({ status: 'error', error: '未找到附件，请重新选择原文件或点击重试。' });
               return;
             }
           }
@@ -292,7 +292,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
           const body = new FormData();
           body.append('file', file);
           if (target.kind === 'asset') {
-            const asset = await api<Asset>('/api/assets', {
+            const asset = await api<Asset>(localPath, {
               method: 'POST',
               body,
               headers: { 'x-lightmao-upload-intent': id },
@@ -339,7 +339,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
                 ? 'error'
                 : 'unknown',
             error: control.signal.aborted
-              ? '已停止等待；下次先核对原上传结果。'
+              ? '已停止等待；下次先核对附件状态。'
               : error instanceof Error
                 ? error.message
                 : '附件处理失败',
@@ -359,11 +359,11 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
         (a.status === 'unknown' && a.kind === 'asset') ||
         (a.kind === 'reference' && a.referenceId && a.status !== 'ready')
       )
-        void upload(key, scope, a.id, true);
+        void prepareAttachment(key, scope, a.id, true);
     return () => {
       if (!currentAuthUser() || currentAuthUser() !== scope.ownerId) clear();
     };
-  }, [key, scope.ownerId, upload, options.persistent, restoringKey]);
+  }, [key, scope.ownerId, prepareAttachment, options.persistent, restoringKey]);
   useDesktopShortcuts({
     onFocusComposer: () => composerRef.current?.focus({ preventScroll: true }),
     onNewSession: () => latest.current.onNewSession(),
@@ -398,11 +398,9 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       for (const file of candidates.slice(0, remaining)) {
         const kind = mediaFile(file) ? 'reference' : 'asset';
         const bytesLimit = kind === 'reference' ? 256 * 1024 * 1024 : 20 * 1024 * 1024;
-        if (!accepted(file) || !file.size || file.size > bytesLimit) {
+        if (!file.size || file.size > bytesLimit) {
           value.notify(
-            !accepted(file)
-              ? '暂不支持该格式，请添加图片、文档、代码、视频或音频。'
-              : !file.size
+            !file.size
                 ? '空文件不能作为附件。'
                 : `${file.name} 超过${kind === 'reference' ? '256' : '20'}MiB限制。`,
           );
@@ -422,19 +420,26 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
               mime: file.type,
               bytes: file.size,
               kind,
+              local: true,
               status: 'uploading',
               ...(kind === 'reference' ? { referenceId: id } : {}),
             },
           ],
         }));
-        void upload(targetKey, targetScope, id);
+        void prepareAttachment(targetKey, targetScope, id);
       }
       if (added) signalDesktopPet('file');
     },
-    [upload, restoringKey],
+    [prepareAttachment, restoringKey],
   );
   const removeAttachment = useCallback(
     (id: string) => {
+      const row = read(currentKey.current).attachments.find((a) => a.id === id);
+      if (row?.local && row.kind === 'asset' && row.assetId === id) {
+        void api(`/local/projects/${latest.current.scope.projectId}/attachments/${id}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
       controllers.get(id)?.abort();
       files.delete(id);
       const url = previews.get(id);
@@ -491,10 +496,10 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
           },
         ],
       }));
-      if (ref.status !== 'ready') void upload(targetKey, targetScope, id, true);
+      if (ref.status !== 'ready') void prepareAttachment(targetKey, targetScope, id, true);
       if (currentKey.current === targetKey) composerRef.current?.focus({ preventScroll: true });
     },
-    [upload, composerRef, restoringKey],
+    [prepareAttachment, composerRef, restoringKey],
   );
   const attachAsset = useCallback(async (assetId: string, signal: AbortSignal) => {
     const value = latest.current, scope = value.scope;
@@ -516,9 +521,9 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
   }, [composerRef, restoringKey]);
   const retryAttachment = useCallback(
     (id: string) => {
-      void upload(currentKey.current, latest.current.scope, id);
+      void prepareAttachment(currentKey.current, latest.current.scope, id);
     },
-    [upload],
+    [prepareAttachment],
   );
   const setPrompt = useCallback(
     (text: string) =>
@@ -549,6 +554,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
   const attachments = snapshot.attachments.map((a) => ({ ...a, previewUrl: previews.get(a.id) }));
   const restoring = !!options.persistent && (!mirrors.has(key) || restoringKey === key);
   return {
+    projectId: scope.projectId,
     prompt: snapshot.text,
     setPrompt,
     attachments,

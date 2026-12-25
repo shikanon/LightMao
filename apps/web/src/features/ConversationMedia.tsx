@@ -9,9 +9,9 @@ import { useCanvasMedia } from './media-canvas-io';
 import { itemKey, projectMedia, type CanvasInput } from './media-canvas-state';
 import { linkedProjectFile } from './project-preview-paths';
 
-export function assetCanvasInput(asset: Asset): CanvasInput | undefined {
+export function assetCanvasInput(asset: Asset, localAttachment = false): CanvasInput | undefined {
   const kind = asset.mime.startsWith('image/') ? 'image' : asset.mime.startsWith('video/') ? 'video' : undefined;
-  return kind ? { source: { type: 'asset', id: asset.id }, name: asset.name, kind } : undefined;
+  return kind ? { source: { type: 'asset', id: asset.id, ...(localAttachment ? {localAttachment:true} : {}) }, name: asset.name, kind } : undefined;
 }
 
 export function linkedProjectMedia(target: string, root: string) {
@@ -33,6 +33,20 @@ export function useConversationMedia(input: {
   const [references, setReferences] = useState<{ projectId: string; items: ReferenceMedia[] }>();
   const [jobs, setJobs] = useState<{ sessionId: string; items: GenerationJob[] }>();
   const [history, setHistory] = useState<{ sessionId: string; items: GenerationJob[] }>();
+  const [localAssets, setLocalAssets] = useState<{ projectId: string; items: Asset[] }>();
+  const needsAssets = messages?.some((message) => message.assetIds?.length);
+  useEffect(() => {
+    if (!input.active || !needsAssets || !projectId) return;
+    const controller = new AbortController();
+    void api<Asset[]>(`/local/projects/${encodeURIComponent(projectId)}/attachments`, {
+      signal: controller.signal,
+    })
+      .then((items) => {
+        if (!controller.signal.aborted) setLocalAssets({ projectId, items });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [projectId, input.active, needsAssets, messages?.length, runId, sessionId]);
   const needsReferences = messages?.some((message) => message.referenceIds?.length);
   const needsGenerationHistory = jobs?.sessionId === sessionId && jobs.items.length >= 50;
   useEffect(() => {
@@ -88,6 +102,7 @@ export function useConversationMedia(input: {
   return useMemo(() => {
     const byMessage = new Map<string, CanvasInput[]>();
     if (!input.active || !messages) return byMessage;
+    const local = new Map((localAssets?.projectId===projectId?localAssets.items:[]).map(asset=>[asset.id,asset]));
     const assets = new Map(input.assets.map((asset) => [asset.id, asset]));
     const refs = new Map((references?.projectId === projectId ? references.items : []).map((ref) => [ref.id, ref]));
     const generated = new Map<string, CanvasInput[]>();
@@ -112,8 +127,8 @@ export function useConversationMedia(input: {
         if (item && !entries.has(itemKey(item.source))) entries.set(itemKey(item.source), { ...item, group: group || message.id });
       };
       for (const id of message.assetIds ?? []) {
-        const asset = assets.get(id);
-        if (asset) add(assetCanvasInput(asset));
+        const asset = local.get(id) ?? assets.get(id);
+        if (asset) add(assetCanvasInput(asset,local.has(id)));
       }
       for (const id of message.referenceIds ?? []) {
         const ref = refs.get(id);
@@ -132,7 +147,7 @@ export function useConversationMedia(input: {
         byMessage.set(`active:${runId}`, live.map((item) => ({ ...item, group: group || runId })));
     }
     return byMessage;
-  }, [messages, input.active, input.assets, input.projectRoot, references, projectId, jobs, history, runId, sessionId]);
+  }, [messages, input.active, input.assets, localAssets, input.projectRoot, references, projectId, jobs, history, runId, sessionId]);
 }
 
 export function ConversationMediaPreview({ item, scope, active = true, openImage }: {

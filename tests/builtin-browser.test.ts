@@ -1,4 +1,7 @@
 import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import { browserAddress } from '../apps/agent/builtin-browser.ts';
 import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { browserIntent, continueBrowserIntent } from '../apps/agent/browser-intent.ts';
@@ -101,4 +104,197 @@ test('browser inputs never persist URLs or typed values, even for a malformed ca
     });
     assert(!/private|secret|sensitive|example/.test(JSON.stringify(result)));
   }
+});
+
+const { navigationFor, publicAsset, loadPublicPage, secureBrowser, redirectGuard } = createRequire(
+  import.meta.url,
+)('../apps/desktop/builtin-browser.cjs');
+const tap = 'https://developer.taptap.cn/developer-apply/authentication';
+
+test('built-in links accept HTTP and wrapped web URLs with no local or credential fallback', () => {
+  for (const raw of [tap, '<' + tap + '>', '`' + tap + '`', '[认证](' + tap + ')', '\u200b' + tap])
+    assert.equal(browserAddress(raw).href, tap);
+  for (const url of ['http://example.org:8080/a?b=1#c', 'https://1.1.1.1/', 'https://例子.中国/'])
+    assert.equal(browserAddress(url).href, new URL(url).href);
+  for (const url of [
+    'http://127.1/',
+    'http://10.0.0.1/',
+    'https://[::1]/',
+    'https://test.local/',
+    'file:///etc/test',
+    'javascript:alert(1)',
+    'https://user:pass@example.org/',
+    '请打开 ' + tap,
+  ])
+    assert.throws(() => browserAddress(url));
+  assert.equal(browserIntent('用内置浏览器打开 TapTap 官网').projectPreview, false);
+  assert.equal(browserIntent('用内置浏览器打开项目页面').projectPreview, true);
+});
+
+test('public tabs allow pinned CDN reads and same-host upgrades without authorizing new documents', async () => {
+  const allowed = navigationFor(new URL(tap.replace('https:', 'http:')));
+  assert(allowed(tap));
+  assert(allowed('https://developer.taptap.cn/auth/login'));
+  assert(!allowed('https://developer.taptap.cn.evil.example/'));
+  assert(!allowed('https://developer.taptap.cn:8123/'));
+  assert(!navigationFor(new URL(tap))(tap.replace('https:', 'http:')));
+  const script = {
+    url: 'https://assets.tapimg.com/main.js',
+    resourceType: 'script',
+    method: 'GET',
+  };
+  assert(publicAsset(script));
+  assert(!publicAsset({ ...script, method: 'POST' }));
+  for (const resourceType of ['mainFrame', 'subFrame'])
+    assert(!publicAsset({ ...script, resourceType }));
+  let detached = false;
+  const login = 'https://accounts.taptap.cn/login';
+  const controlled = navigationFor(new URL(tap), () => detached);
+  assert(!controlled(login));
+  detached = true;
+  assert(controlled(login));
+  for (const scheme of ['file:///private', 'javascript:alert(1)', 'custom://app'])
+    assert(!controlled(scheme));
+  const handlers = new Map<string, (request: Request) => Promise<Response>>();
+  await secureBrowser(
+    {
+      setDevicePermissionHandler() {},
+      setDisplayMediaRequestHandler() {},
+      protocol: { handle: handlers.set.bind(handlers) },
+    },
+    new URL('http://1.1.1.1/'),
+    undefined,
+    false,
+    () => true,
+  );
+  assert(handlers.has('http'));
+  for (const scheme of ['http', 'https']) {
+    const handle = handlers.get(scheme)!;
+    for (const url of [
+      'https://127.0.0.1/',
+      'http://10.0.0.1/',
+      'https://169.254.169.254/',
+      'https://office.local/',
+    ])
+      assert.equal((await handle(new Request(url))).type, 'error');
+  }
+});
+
+test('an interrupted first navigation succeeds only after an allowed main frame finishes', async () => {
+  const abort = Object.assign(Error('aborted'), { code: 'ERR_ABORTED', errno: -3 });
+  const allowed = navigationFor(new URL(tap));
+  const run = (target: string, error = abort, failed = false) => {
+    const contents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      getURL: () => target,
+      async loadURL() {
+        if (failed) contents.emit('did-fail-load', {}, -2, 'ERR_FAILED', target, true);
+        contents.emit('did-finish-load');
+        throw error;
+      },
+    });
+    return loadPublicPage(contents, tap, {}, allowed).finally(() => {
+      assert.deepEqual(contents.eventNames(), []);
+    });
+  };
+  await run('https://developer.taptap.cn/auth/login');
+  await assert.rejects(run('https://example.org/'), /aborted/);
+  await assert.rejects(run(tap, abort, true), /aborted/);
+  await assert.rejects(
+    run(tap, Object.assign(Error('offline'), { code: 'ERR_FAILED', errno: -2 })),
+    /offline/,
+  );
+});
+
+test('navigation loops stop before DOM ready, independent of query strings', () => {
+  const redirects = redirectGuard();
+  for (let i = 0; i < 5; i++) {
+    assert(!redirects.repeated(tap + '?step=' + i));
+    assert(!redirects.repeated('https://accounts.taptap.cn/login'));
+  }
+  assert(redirects.repeated(tap));
+  redirects.reset();
+  assert(!redirects.repeated(tap));
+});
+
+const { profileKey, publicRequest, prepareProfile } = createRequire(import.meta.url)(
+  '../apps/desktop/browser-profiles.cjs',
+);
+
+test('account partitions bind the environment, owner and stable profile id, never its name or UA', () => {
+  const shared = { id: 'shared', name: '共享', userAgent: '' };
+  const work = { ...shared, id: '47ab818c-e31e-4baa-a8c6-dceca2093b3b', name: '工作' };
+  const key = profileKey('production', 'one', work);
+  assert.match(key, /^persist:lightmao-web-[a-f0-9]{64}$/);
+  assert.equal(
+    profileKey('production', 'one', { ...work, name: '重命名', userAgent: 'SiteQA/2.0' }),
+    key,
+  );
+  assert.notEqual(profileKey('dev', 'one', work), key);
+  assert.notEqual(profileKey('production', 'two', work), key);
+  assert.notEqual(profileKey('production', 'one', shared), key);
+  assert.throws(() => profileKey('production', 'one', { ...work, id: '../other' }));
+  assert.throws(() => profileKey('production', 'one', { ...work, userAgent: 'one\r\nOther: two' }));
+});
+
+test('saved tabs check the destination, including mixed DNS and local addresses', async () => {
+  const resolver = (...ips: string[]) => ({
+    resolveHost: async () => ({ endpoints: ips.map((address) => ({ address })) }),
+  });
+  const site = 'https://test.example/';
+  assert(await publicRequest(resolver('1.1.1.1', '2606:4700:4700::1111'), site));
+  for (const ip of [
+    '10.0.0.1',
+    '127.0.0.1',
+    '169.254.169.254',
+    '::1',
+    'fd00::123',
+    '::ffff:127.0.0.1',
+  ])
+    assert(!(await publicRequest(resolver('1.1.1.1', ip), site)));
+  for (const url of [
+    'file:///private',
+    'http://127.1',
+    'http://[::1]',
+    'https://office.local',
+    'https://u:p@test.example',
+  ])
+    assert(!(await publicRequest(resolver('1.1.1.1'), url)));
+});
+
+test('a shared Electron session preserves per-tab policy and removes a closed view', async () => {
+  let handler: Function | undefined;
+  const noop = () => {};
+  const partition = Object.assign(new EventEmitter(), {
+    setPermissionRequestHandler: noop,
+    setPermissionCheckHandler: noop,
+    setDevicePermissionHandler: noop,
+    setDisplayMediaRequestHandler: noop,
+    setProxy: async () => {},
+    flushStorageData: noop,
+    cookies: { flushStore: async () => {} },
+    webRequest: {
+      onBeforeRequest(fn: Function) {
+        assert.equal(handler, undefined);
+        handler = fn;
+      },
+    },
+  });
+  const first = Object.assign(new EventEmitter(), { id: 10 });
+  const second = Object.assign(new EventEmitter(), { id: 11 });
+  const register = await prepareProfile(partition);
+  register(first, (_: unknown, cb: Function) => cb({ cancel: false }));
+  (await prepareProfile(partition))(second, (_: unknown, cb: Function) => cb({ cancel: true }));
+  const cancelled = (webContentsId: number) =>
+    new Promise((resolve) =>
+      handler!({ webContentsId, url: 'https://1.1.1.1/' }, ({ cancel }: { cancel: boolean }) =>
+        resolve(cancel),
+      ),
+    );
+  assert.equal(await cancelled(10), false);
+  assert.equal(await cancelled(11), true);
+  second.emit('destroyed');
+  assert.equal(await cancelled(10), false);
+  first.emit('destroyed');
+  assert.equal(await cancelled(10), true);
 });

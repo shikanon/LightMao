@@ -1,3 +1,4 @@
+import { taskDetails } from './tool-feedback.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -92,6 +93,7 @@ export function createMediaTools(options: {
   /** Only a scope-checked two-frame matte may serve as a derived sprite anchor. */
   authorizeReferenceForeground?: (id: string) => boolean;
   assetIds: Set<string>;
+  ensureCloudAsset?: (id:string, signal?:AbortSignal)=>Promise<void>;
   report: (job: GenerationJob) => void;
   root: string;
   executor: IsolatedExecutor;
@@ -105,7 +107,7 @@ export function createMediaTools(options: {
       : options.budgetRunIds || new Set([...runs(), options.runId]);
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
-    details: failed ? { failed: true } : {},
+    details: taskDetails(value,failed),
   });
   async function call<T>(
     path: string,
@@ -578,6 +580,9 @@ export function createMediaTools(options: {
             ...(alphaAnchorCanvas ? { alphaAnchorCanvas } : {}),
             ...(alphaAnchorPaddingPercent === undefined ? {} : { alphaAnchorPaddingPercent }),
           };
+          for (const id of new Set([...imageIds,args.lastFrameAssetId])) {
+            if (id && options.assetIds.has(id)) await options.ensureCloudAsset?.(id,signal);
+          }
           let referenceImageHashes: string[] | undefined;
           let videoAlphaAnchors: z.infer<typeof videoAlphaAnchorsSchema> | undefined;
           if (kind !== 'audio' && options.reviewPrompt) {

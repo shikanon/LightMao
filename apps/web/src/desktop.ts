@@ -45,6 +45,13 @@ export interface BackendProbe {
   protocolVersion: number;
   durationMs: number;
 }
+export type PrivacyPane = 'accessibility' | 'screen' | 'microphone' | 'files';
+type MediaAccess = 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown';
+type IntegrityLevel = 'high' | 'medium' | 'low' | 'untrusted' | 'unknown';
+export type SystemPermissions =
+  | { platform: 'darwin'; accessibility: MediaAccess; screen: MediaAccess; microphone: MediaAccess }
+  | { platform: 'win32'; main: IntegrityLevel; agent: IntegrityLevel; installed: boolean };
+
 declare global {
   interface Window {
     lightmaoDesktop?: {
@@ -74,6 +81,13 @@ declare global {
         token: string;
         replaceId?: string;
       }) => Promise<Result<SkillImportPreview | null>>;
+      systemPermissions?: {
+        first(): Promise<boolean>;
+        check(): Promise<SystemPermissions>;
+        reviewed(): Promise<void>;
+        settings(pane: PrivacyPane): Promise<void>;
+        locateAndQuit(): Promise<'busy' | 'cancel' | 'quitting'>;
+      };
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
       previewVideo?: {
         info(url: string): Promise<{ format: string; seconds?: number }>;
@@ -84,7 +98,7 @@ declare global {
         onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
       };
       browserPanel?: {
-        command: (op: 'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
+        command: (op: 'profile-grant'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
         subscribe: (callback: (event: BrowserPanelEvent) => void) => () => void;
       };
       openWebUrl?: (url: string) => Promise<void>;
@@ -218,9 +232,10 @@ export function selectSkillDirectory(replaceId?: string) {
   return invoke((token) => window.lightmaoDesktop!.selectSkillDirectory!({ token, replaceId }));
 }
 
+export type BrowserProfile = { id: string; name: string; userAgent: string };
 export type PanelTarget = {owner:string; project:string; session:string; run:string; entry?:string};
 export type BrowserPanelEvent = {token:string} & (
-  | {type:'agent'; target:PanelTarget; address?:string}
+  | {type:'agent'; target:PanelTarget; address?:string; profile?:BrowserProfile}
   | {type:'closed'}
   | {type:'error';error:string}
   | {type:'link'; address?:string; local?:string}

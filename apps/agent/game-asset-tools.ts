@@ -1047,6 +1047,7 @@ export function createGameAssetInspectionTools(options: {
   sessionId: string;
   runIds: Set<string> | (() => Set<string>);
   assetIds: Set<string>;
+  readLocal?: (id:string,signal:AbortSignal)=>Promise<{asset:import('../../packages/shared/types.ts').Asset;data:Buffer}|undefined>;
   root?: string;
   executor?: IsolatedExecutor;
   authorizeReferenceAsset?: (assetId: string) => boolean | Promise<boolean>;
@@ -1265,7 +1266,8 @@ export function createGameAssetInspectionTools(options: {
                   ? '检查原片导出的PNG时，可用list_references({view:"exported_frames"})核对完整assetId。'
                   : ''),
             );
-          const meta = await json(`/api/assets/${assetId}/preview`, bounded);
+          const local = options.assetIds.has(assetId) ? await options.readLocal?.(assetId,bounded) : undefined;
+          const meta = local ?? await json(`/api/assets/${assetId}/preview`, bounded);
           const asset = assetSchema.parse(meta?.asset);
           if (asset.id !== assetId || asset.deletedAt) throw Error('素材元数据不匹配或已删除');
           if (
@@ -1277,7 +1279,7 @@ export function createGameAssetInspectionTools(options: {
             throw Error('当前素材版本与生成任务记录不一致');
           if (asset.mime !== 'image/png')
             throw Error('仅支持真实PNG的Alpha检查；其他格式透明度为unknown，未下载或推断');
-          const actual = await bytes(`/api/assets/${assetId}/download`, limit, bounded);
+          const actual = local?.data ?? await bytes(`/api/assets/${assetId}/download`, limit, bounded);
           const sha256 = hash(actual);
           if (actual.length !== asset.size || sha256 !== asset.sha256)
             throw Error('素材实际字节数或SHA256不匹配，未进行像素检查');

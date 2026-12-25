@@ -10,6 +10,7 @@ export interface ShellScope {
   root: string;
   revision?: number;
   protectedPaths?: readonly string[];
+  attachmentPaths?: ReadonlySet<string>;
 }
 export interface ShellCommand {
   command: string;

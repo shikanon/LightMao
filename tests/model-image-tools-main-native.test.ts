@@ -224,8 +224,11 @@ for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as
       } else {
         assert(main.every(w => w.model === DEFAULT_AGENT_MODEL));
         const view = declaration(main[0], 'analyze_attachment').parameters.properties.view;
-        if (scenario === 'smart-auto-images') assert.equal(view.const, 'pixels');
-        else assert.equal(view, undefined);
+        // The writable main run can request a local parser input in either mode.
+        // A text-only model still cannot request pixels, and the child has no shell.
+        if (scenario === 'smart-auto-images')
+          assert.deepEqual(view.anyOf.map((v: {const:string})=>v.const), ['pixels','file']);
+        else assert.deepEqual(view, {type:'string', const:'file'});
         const child = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'child');
         assert.equal(childRequests, 2);
         assert(child.every(w => w.model === KIMI_K3_1_PRO_MODEL_ID));

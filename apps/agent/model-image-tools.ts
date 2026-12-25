@@ -45,8 +45,11 @@ export function modelImageToolPayload<T>(
     if (fn.name === 'analyze_attachment' && fn.description.startsWith(attachmentPixelReadDescription) &&
         object(props.assetId) && props.assetId.type === 'string' && props.assetId.format === 'uuid' &&
         schema.required.includes('assetId') && !schema.required.includes('view') &&
-        object(props.view) && props.view.type === 'string' && props.view.const === 'pixels') {
+        object(props.view) && ((props.view.type === 'string' && props.view.const === 'pixels') ||
+          (Array.isArray(props.view.anyOf) && props.view.anyOf.length===2 &&
+            props.view.anyOf.every((branch,i)=>object(branch) && branch.type==='string' && branch.const===['pixels','file'][i])))) {
       const { view: _view, ...properties } = props;
+      if (Array.isArray(props.view.anyOf)) properties.view=props.view.anyOf[1];
       return { ...tool, function: { ...fn,
         description: '当前Agent只接收文本；请用默认附件分析获取独立视觉或音频观察。' +
           fn.description.slice(attachmentPixelReadDescription.length),

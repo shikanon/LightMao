@@ -56,6 +56,6 @@ test('attachment names/text remain quoted reference data and earlier selected id
       true,
     ),
   );
-  assert.equal(unknown.attachments[0].kind, 'unsupported');
-  assert.equal(unknown.attachments[0].inspectTool, null);
+  assert.equal(unknown.attachments[0].kind, 'file');
+  assert.equal(unknown.attachments[0].inspectTool, 'analyze_attachment');
 });

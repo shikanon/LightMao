@@ -13,6 +13,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     Menu,
     nativeImage,
     powerMonitor,
+    systemPreferences,
     screen,
   } = require('electron');
   const { resolve, join } = require('node:path');
@@ -123,7 +124,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       });
     }
   }
-  const browserPanels = require('./browser-panel.cjs').browserPanels(() => win, trusted);
+  const browserPanels = require('./browser-panel.cjs').browserPanels(() => win, trusted, namespace(apiBase));
   async function startAgent(env) {
     const child = utilityProcess.fork(resolve(root, 'dist/agent/index.js'), [], {
       cwd: root,
@@ -481,6 +482,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         const localEnv = {
           ...process.env,
           LIGHTMAO_DATA_DIR: dataDir,
+          LIGHTMAO_GLOBAL_DIR: join(process.env.LIGHTMAO_DATA_DIR || app.getPath('userData'), 'global'),
           LIGHTMAO_API_URL: apiBase,
           // Launch the browser with this signed application, including from
           // utility processes whose executable can be a platform helper.
@@ -558,6 +560,33 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             return new Promise((resolve) => {
               menu.submenu.popup({ window: win, x, y, callback: resolve });
             });
+          });
+        }
+        if (['darwin', 'win32'].includes(process.platform)) {
+          const { privacyURL, macPermissions, windowsPermissions, createExitGuide } = require('./system-permissions.cjs');
+          const locateAndQuit = createExitGuide({
+            app, win, dialog, shell,
+            busy: () => changingBackend || shuttingDown,
+            prepare: () => control('/local/native/prepare-shutdown', { requireIdle: true }),
+            recheck: () => saveDesktopSettings({ permissionsReviewed: false }),
+          });
+          ipcMain.handle('lightmao:system-permissions', async (event, action, pane) => {
+            trusted(event);
+            if (action === 'first')
+              return !process.env.LIGHTMAO_QA_PROFILE && desktopSettings.permissionsReviewed !== true;
+            if (action === 'reviewed') {
+              saveDesktopSettings({ permissionsReviewed: true });
+              return;
+            }
+            if (action === 'check')
+              return process.platform === 'darwin'
+                ? macPermissions(systemPreferences)
+                : windowsPermissions(app, agentChild?.pid);
+            if (action === 'settings' && process.platform === 'darwin')
+              return shell.openExternal(privacyURL(pane));
+            if (action === 'locate-and-quit' && process.platform === 'win32' && app.isPackaged)
+              return locateAndQuit();
+            throw Error('不支持的系统权限操作');
           });
         }
         browserPanels.register();

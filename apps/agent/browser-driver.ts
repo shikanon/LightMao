@@ -105,7 +105,7 @@ export class BrowserDriver {
       ...(/^electron(?:\.exe)?$/i.test(basename(executable)) ? [main] : []),
       '--lightmao-playtest-worker',
       '--lightmao-playtest-profile=' + profile,
-      // The built-in browser resolves its one allowed origin in the host. No
+      // The built-in browser resolves public origins in the host. No
       // Chromium DNS fallback, system proxies, or direct UDP peer connections.
       ...(builtIn ? [
         '--lightmao-builtin-browser', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
@@ -212,12 +212,14 @@ export class BrowserDriver {
     });
   }
   initBrowser(url: string, options: {
+    fullAccess?: boolean;
     resourceScope?: string;
     viewport?: { width: number; height: number };
   } = {}) {
     if (!this.builtIn) throw Error('请使用独立的内置浏览器实例。');
     return this.request<BrowserView>('init', {
-      url, resourceScope: options.resourceScope, viewport: options.viewport, visible: true,
+      url, fullAccess: options.fullAccess === true, resourceScope: options.resourceScope,
+      viewport: options.viewport, visible: true,
     });
   }
   browserObserve() {
