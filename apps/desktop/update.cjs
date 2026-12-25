@@ -237,6 +237,27 @@ async function registerUpdater({
         .catch((error) => console.warn('Update confirmation:', error.message));
     });
   }
+  // Manual checks never change the daily schedule or download a package. Only
+  // the existing signed update pipeline can stage files after a user opts in.
+  let checking;
+  ipcMain.handle('lightmao:update-info', (event) => {
+    trusted(event);
+    return { installed, current: monitor?.version() || installed, automatic: !!monitor };
+  });
+  ipcMain.handle('lightmao:update-check', (event) => {
+    trusted(event);
+    checking ??= require('./site-updater.cjs')
+      .fetchManifest((url, init) => net.fetch(url, init))
+      .then(({ release }) => release.version)
+      .finally(() => { checking = undefined; });
+    return checking;
+  });
+  ipcMain.handle('lightmao:update-prepare', async (event) => {
+    trusted(event);
+    if (!monitor) return shell.openExternal('https://lightmao.tensorbytes.com/');
+    if (running || monitor.pending() || file || state.phase === 'installed') return;
+    await monitor.retry();
+  });
   ipcMain.handle('lightmao:update-state', (event) => {
     trusted(event);
     return state;

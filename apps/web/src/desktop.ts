@@ -52,6 +52,9 @@ declare global {
       target?: string;
       startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;
       updateState?: () => Promise<UpdateState>;
+      updateInfo?: () => Promise<{ installed: string; current: string; automatic: boolean }>;
+      checkForUpdates?: () => Promise<string>;
+      prepareUpdate?: () => Promise<void>;
       rendererReady?: (version:string) => void;
       onUpdateProgress?: (callback:(state:UpdateState)=>void) => () => void;
       productionLabel?: '自定义环境' | '生产环境';

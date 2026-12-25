@@ -51,6 +51,17 @@ function readRelease(envelope, publicKey = key) {
   }
   return release;
 }
+async function fetchManifest(request, publicKey = key) {
+  const response = await request(site + '/updates/stable.json', {
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw Error('无法检查官网更新');
+  const envelope = await response.json();
+  return { envelope, release: readRelease(envelope, publicKey) };
+}
 async function hashFile(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
@@ -269,15 +280,7 @@ function createMonitor({
     if (timer || (!force && nextAt > now() && nextAt <= now() + 24 * hour)) return;
     nextAt = now() + hour;
     try {
-      const response = await request(site + '/updates/stable.json', {
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!response.ok) throw Error('无法检查官网更新');
-      const envelope = await response.json();
-      const release = parse(envelope);
+      const { envelope, release } = await fetchManifest(request, publicKey);
       if (newer(highest, release.version)) {
         // A local build can be newer than the latest public release.
         if (highest !== installed) throw Error('拒绝降级');
@@ -321,4 +324,4 @@ function createMonitor({
     due: () => !timer && (nextAt <= now() || nextAt > now() + 24 * hour),
   };
 }
-module.exports = { createMonitor, readRelease, unpack, newer };
+module.exports = { createMonitor, fetchManifest, readRelease, unpack, newer };
