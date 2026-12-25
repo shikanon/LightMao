@@ -283,7 +283,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       if (validate) throw new Error('应用图标无法读取');
       logo = 'lightmao-silhouette';
     }
-    if (process.platform === 'darwin' && logo !== 'lightmao-silhouette')
+    if (process.platform === 'darwin' && (logo === 'lightmao' || logo === 'lightmao-coral'))
       return join(
         app.isPackaged ? process.resourcesPath : join(root, 'apps/web/src/assets'),
         logo === 'lightmao-coral' ? 'lightmao-logo-coral.png' : 'lightmao-logo-45.png',
@@ -438,9 +438,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     }
   }
   module.exports.runtime = { status, setKeepRunning, openWindow, resume };
-  if (!app.requestSingleInstanceLock()) app.quit();
-  else {
-    app.on('second-instance', openWindow);
+  const { claimInstance } = require('./instance-switch.cjs');
+  if (claimInstance({ app, dialog, version: require('../../package.json').version, openWindow })) {
     app.on('activate', openWindow);
     app.on('window-all-closed', () => {
       if (!keepRunning && !shuttingDown) app.quit();

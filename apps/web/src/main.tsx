@@ -7,6 +7,7 @@ import { WindowsCaption } from './components/WindowsCaption';
 import { LogoFilters } from './components/UI';
 import { desktopAppearance, hasDesktopSkin } from './desktop';
 import { applyAppearance } from './appearance';
+import { restoreInterfaceFont } from './interface-font';
 import './styles.css';
 import './peach-light.css';
 import './blue-pulse.css';
@@ -36,5 +37,6 @@ function render() {
   );
 }
 
+restoreInterfaceFont();
 if (hasDesktopSkin()) void desktopAppearance().then(applyAppearance).then(render, render);
 else render();

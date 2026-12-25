@@ -468,7 +468,7 @@ async function checkWorkspace() {
   await setting();
   const settingsNav = window.getByRole('navigation', { name: '设置分类' });
   assert.deepEqual(await settingsNav.getByRole('button').allTextContents(), [
-    '常规', '套餐管理', '我的订单', '使用额度', '个人空间', '桌面宠物', '界面皮肤',
+    '常规', '套餐管理', '我的订单', '使用额度', '个人空间', '桌面宠物', '界面皮肤', '字体',
   ]);
   const back = button('返回应用');
   assert.equal(await window.locator('.account-settings').count(), 0);
@@ -546,7 +546,33 @@ const selectPreset = async (id, name) => {
 };
 const previewMark = '.skin-editor-preview .logo-mark';
 
+async function checkFontSettings() {
+  await button('字体').click();
+  assert(await option('系统默认').isChecked());
+  await option('轻喵手写').check();
+  const sample = window.getByRole('textbox', { name: '试写' });
+  assert.match(await paint(sample, 'fontFamily'), /Mao Hand/);
+  assert(await window.evaluate(async () => {
+    const loaded = await document.fonts.load('24px "Mao Hand"', '轻喵');
+    return loaded.length === 1 && loaded[0].status === 'loaded';
+  }));
+  await sample.fill('新建会话');
+  await window.getByRole('slider', { name: '预览字号' }).fill('32');
+  assert.equal(await paint(sample, 'fontSize'), '32px');
+  await button('重置示例').click();
+  assert.match(await sample.inputValue(), /轻喵/);
+  assert.equal(await paint(sample, 'fontSize'), '24px');
+  await window.screenshot({ path: join(artifacts, 'font-settings.png'), scale: 'css' });
+  await appearance();
+  await button('字体').click();
+  assert(await option('轻喵手写').isChecked());
+  await option('系统默认').check();
+  assert.doesNotMatch(await paint(sample, 'fontFamily'), /Mao Hand/);
+  record('Interface font loads, previews, survives settings navigation and resets to system');
+}
+
 async function checkSkins({ mainNav, openHistory, pet }) {
+  await checkFontSettings();
   await appearance();
   assert(await option('月下剑影').isChecked());
   assert.equal(await window.getByRole('radio', { name: /月下剑影/ }).count(), 1);
@@ -994,6 +1020,8 @@ async function checkSkins({ mainNav, openHistory, pet }) {
   await checkLogo(blueLogo, currentMark);
   await option('月弧').check();
   await checkMark(previewMark, silhouetteLogo);
+    await option('剪影猫').check();
+    await checkMark(previewMark, '/assets/lightmao-orange.png');
   await option('浅蓝轻喵').check();
   await checkMark(previewMark, blueLogo);
   await window.locator('.skin-editor').getByRole('radio', { name: '跟随皮肤', exact: true }).check();

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 
-const { createMonitor, readRelease } = createRequire(import.meta.url)(
+const { createMonitor, readRelease, fetchManifest } = createRequire(import.meta.url)(
   '../apps/desktop/site-updater.cjs',
 );
 const { installTransport } = createRequire(import.meta.url)('../apps/desktop/transport.cjs');
@@ -78,6 +78,24 @@ async function setup() {
     close: () => rm(dir, { recursive: true, force: true }),
   };
 }
+
+test('manual check verifies the current manifest without downloading or changing the daily timer', async (t) => {
+  const a = await setup();
+  t.after(a.close);
+  Object.assign(a.server, fixture('0.2.1'));
+  const monitor = createMonitor(a.settings);
+  await monitor.init();
+  await monitor.check();
+  Object.assign(a.server, fixture('0.2.2'));
+  const result = await fetchManifest(a.settings.request, publicKey);
+  assert.equal(result.release.version, '0.2.2');
+  assert.equal(monitor.due(), false);
+  assert.equal(monitor.pending(), false);
+  assert.deepEqual(a.urls, Array(2).fill('https://lightmao.tensorbytes.com/updates/stable.json'));
+  a.server.envelope.signature = '';
+  await assert.rejects(fetchManifest(a.settings.request, publicKey), /签名/);
+  await assert.rejects(fetchManifest(async () => new Response(null, { status: 502 })), /官网/);
+});
 
 test('a local build newer than the website skips the download and checks again tomorrow', async (t) => {
   const a = await setup();

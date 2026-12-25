@@ -11,15 +11,9 @@ import { useWorkspace } from '../context';
 import { sessionRunning } from '../features/session-notifications';
 import type { UpdateState } from '../desktop';
 
-export function DesktopUpdate() {
-  const w = useWorkspace();
+export function useUpdateState() {
   const desktop = window.lightmaoDesktop;
   const [state, setState] = useState<UpdateState>({ phase: 'idle' });
-  const { data } = usePublication<Releases>(
-    '/api/desktop-releases',
-    !!desktop?.target && !!w.cloud.features?.publications,
-    5 * 60_000,
-  );
   useEffect(() => {
     if (!desktop?.onUpdateProgress) return;
     let observed = false;
@@ -38,6 +32,18 @@ export function DesktopUpdate() {
       off();
     };
   }, [desktop]);
+  return [state, setState] as const;
+}
+
+export function DesktopUpdate() {
+  const w = useWorkspace();
+  const desktop = window.lightmaoDesktop;
+  const [state, setState] = useUpdateState();
+  const { data } = usePublication<Releases>(
+    '/api/desktop-releases',
+    !!desktop?.target && !!w.cloud.features?.publications,
+    5 * 60_000,
+  );
   const release = data?.items.find((r) => r.target === desktop?.target);
   const available =
     release &&

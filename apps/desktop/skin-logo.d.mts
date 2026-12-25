@@ -1,4 +1,4 @@
-export const builtInLogos: readonly ['lightmao-silhouette', 'lightmao', 'lightmao-coral'];
+export const builtInLogos: readonly ['lightmao-silhouette', 'lightmao-orange', 'lightmao', 'lightmao-coral'];
 export type BuiltInLogo = (typeof builtInLogos)[number];
 export type LogoColor = 'auto' | 'orange' | 'blue';
 export const logoInks: Readonly<Record<'black' | 'white' | 'orange' | 'blue', string>>;
