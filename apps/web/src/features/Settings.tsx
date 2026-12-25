@@ -6,7 +6,6 @@ import {
   Folder,
   ArrowLeft,
   Palette,
-  Type,
   PawPrint,
   SlidersHorizontal,
   Copy,
@@ -50,7 +49,7 @@ function AgentPermissions() {
           ) : (
             <p>
               {permissions.mode === 'full'
-                ? '内置浏览器可自动打开和操作公网网页、发送截图给模型。可随时停止。'
+                ? '系统命令可读写当前用户有权限访问的整个磁盘。内置浏览器可自动打开和操作公网网页、发送截图给模型。可随时停止。'
                 : '内置浏览器访问公网、操作网页和发送截图时会请求确认。'}
             </p>
           )}
@@ -150,7 +149,6 @@ const settingsSections = [
   ...accountSections,
   { id: 'pet', label: '桌面宠物', icon: PawPrint, available: hasDesktopPet },
   { id: 'skin', label: '界面皮肤', icon: Palette, available: hasDesktopSkin },
-  { id: 'font', label: '字体', icon: Type },
 ] as const;
 export type SettingsSection = (typeof settingsSections)[number]['id'];
 
@@ -209,7 +207,6 @@ export function Settings({
           {accountPage && <AccountSettings key={w.cloud.user.id} page={accountPage} />}
           {section === 'pet' && <DesktopPetSettings />}
           {section === 'skin' && <DesktopSkinSettings />}
-          {section === 'font' && <FontSettings />}
         </div>
       </div>
     );
@@ -236,10 +233,10 @@ export function Settings({
         <AgentPermissions />
         <SystemPermissionCheck />
         {hasDesktopBackground() && <DesktopBackground />}
-        {!withSidebar && (
+        {!hasDesktopSkin() && (
           <details className="settings-disclosure">
             <summary>字体</summary>
-            <FontSettings embedded />
+            <FontSettings />
           </details>
         )}
         <details className="settings-disclosure">

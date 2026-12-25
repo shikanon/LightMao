@@ -3,6 +3,7 @@ import { Lightbulb, Puzzle, Search } from 'lucide-react';
 import { api, patch } from '../api';
 import { ToolTabs } from '../components/ToolTabs';
 import { Empty, SearchBox, Spinner, Status } from '../components/UI';
+import { capabilityContext } from './capability-state';
 import { useWorkspace } from '../context';
 import {
   builtinPluginToolsByScope,
@@ -44,7 +45,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
   const [retry, setRetry] = useState(0);
   const path = `/local/projects/${encodeURIComponent(project.id)}/capabilities`;
   const pauses = project.capabilityPauses;
-  const teamId = project.expertTeamId ?? gameProductionTeamForEngine(project.engine)?.id ?? null;
+  const teamId = capabilityContext(project, w.session).team ?? gameProductionTeamForEngine(project.engine)?.id ?? null;
 
   useEffect(() => {
     let active = true;

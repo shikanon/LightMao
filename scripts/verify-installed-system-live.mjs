@@ -664,8 +664,11 @@ try {
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   let modal = page.getByRole('dialog');
   await modal.getByLabel('项目名称', { exact: true }).fill('星光小径 · Godot 示例');
-  await modal.getByLabel('项目类型', { exact: true }).selectOption('Godot');
-  await modal.getByRole('button', { name: '创建并开始', exact: true }).click();
+  await modal.getByRole('button', { name: '创建项目', exact: true }).click();
+  await page.getByRole('button', { name: '项目配置', exact: true }).click();
+  await modal.getByLabel(/默认工作台/).selectOption('game-godot');
+  await modal.getByRole('button', { name: '保存修改', exact: true }).click();
+  await modal.waitFor({ state: 'hidden' });
   project = await until(() => localRows('project').find(v => v.name === '星光小径 · Godot 示例'),
     'Sample project was not created');
   assert(project.root.startsWith(localData));

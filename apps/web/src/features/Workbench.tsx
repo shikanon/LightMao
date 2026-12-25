@@ -91,7 +91,10 @@ import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './Session
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { agentRequestMode } from '../../../../packages/shared/agent-request-mode';
-import { isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
+import {
+  isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable,
+  gameProductionTeams, expertTeamMatchesEngine, type ExpertTeamChoice,
+} from '../../../../packages/shared/expert-teams';
 import { composerSkills } from './slash-composer';
 // Keep the shortcut together when a narrow composer wraps the placeholder.
 const taskHintSuffix = '（按\u00a0Tab\u00a0填\u2060入）';
@@ -464,7 +467,13 @@ export function Workbench({
     ? `${desktopShortcutLabels().focus} 聚焦 · / 或 @ 选择命令 · Enter 发送 · Alt+Enter 或 Shift+Enter 换行\n可拖入文件或粘贴截图`
     : undefined;
   const sessionTeamChoice = s?.expertTeamChoice ?? 'project';
-  const activeTeam = resolveExpertTeam(sessionTeamChoice, project?.expertTeamId);
+  const [turnTeam, setTurnTeam] = useState<ExpertTeamChoice>();
+  const [runningTeam, setRunningTeam] = useState<Pick<Run, 'id' | 'expertTeamId'>>();
+  const teamChoice = turnTeam ?? sessionTeamChoice;
+  const activeTeam = s?.activeRunId && runningTeam?.id === s.activeRunId
+    ? runningTeam.expertTeamId ?? null
+    : resolveExpertTeam(teamChoice, project?.expertTeamId);
+  const teams = gameProductionTeams.filter(team => project && expertTeamMatchesEngine(team.id, project.engine));
   const gameTeamActive = isGameExpertTeam(activeTeam);
   const pinnedTeam = sessionTeamChoice !== 'project' && sessionTeamChoice !== 'none'
     ? expertTeamById(sessionTeamChoice)
@@ -568,6 +577,7 @@ export function Workbench({
   useEffect(() => {
     setRunEvents([]);
     setStreamText('');
+    setTurnTeam(undefined);
     setSkillIds([]);
     setAssetIds([]);
     setActivities({});
@@ -648,12 +658,16 @@ export function Workbench({
   }, [s?.activeRunId, s?.workMode, w.refresh, w.notify]);
   useEffect(() => {
     if (!s?.activeRunId) return;
+    const abort = new AbortController();
+    void api<Run>(`/local/runs/${s.activeRunId}`, { signal: abort.signal })
+      .then(({ id, expertTeamId }) => { if (!abort.signal.aborted) setRunningTeam({ id, expertTeamId }); })
+      .catch(() => {});
     const timer = setInterval(() => {
       void api<Run>(`/local/runs/${s.activeRunId}`)
         .then((run) => (run.status !== 'running' ? w.refresh() : undefined))
         .catch(() => {});
     }, 5000);
-    return () => clearInterval(timer);
+    return () => { abort.abort(); clearInterval(timer); };
   }, [s?.activeRunId, w.refresh]);
   useEffect(() => {
     if (!s?.activeRunId && tab === 'activity') {
@@ -732,9 +746,8 @@ export function Workbench({
           : (gameTeamActive ? w.local.runtime.automaticGameGoals : w.local.runtime.automaticGeneralGoals)
             ? {}
             : { workMode: selectedMode }),
-        // Follow a workbench pinned to this session (started from the 工作台
-        // gallery); otherwise follow the project default.
-        expertTeamChoice: sessionTeamChoice,
+        expertTeamChoice: teamChoice,
+        expertTeamScope: 'turn',
         skillIds: availableSkillIds,
         assetIds: selectedAssets,
         ...(input.referenceIds.length ? { referenceIds: input.referenceIds } : {}),
@@ -749,6 +762,8 @@ export function Workbench({
             ? { goalOptions: automaticGoal }
             : {}),
       });
+      setRunningTeam({ id: run.id, expertTeamId: run.expertTeamId });
+      setTurnTeam(undefined);
       signalDesktopPet('send');
       if (run.status === 'completed' && run.workMode !== 'plan' && run.workMode !== 'goal')
         signalDesktopPetOnce('complete', run.id);
@@ -1048,7 +1063,16 @@ export function Workbench({
                 >
                   <Gamepad2 size={13} aria-hidden="true" />
                   <span className="active-team-chip-label">{short}</span>
-                  {pinnedTeam ? (
+                  {s.activeRunId ? null : turnTeam ? (
+                    <button
+                      type="button"
+                      className="active-team-chip-clear"
+                      aria-label="取消本次工作台选择"
+                      onClick={() => setTurnTeam(undefined)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  ) : pinnedTeam ? (
                     <button
                       type="button"
                       className="active-team-chip-clear"
@@ -1575,6 +1599,22 @@ export function Workbench({
             <div className="composer-toolbar">
               <ComposerAddMenu key={s.id} slash={slash} />
               <SlashModePill composer={slash} />
+              {!!teams.length && !s.activeRunId && (
+                <label className="composer-team" title="仅本次发送使用，之后恢复原设置">
+                  <span>{turnTeam === 'none' ? '通用' : expertTeamById(turnTeam)?.name.split('·').pop()?.trim() ?? '工作台'}</span>
+                  <ChevronDown size={12} />
+                  <select
+                    aria-label="本次工作台"
+                    disabled={busy}
+                    value={turnTeam ?? ''}
+                    onChange={event => setTurnTeam((event.target.value || undefined) as ExpertTeamChoice | undefined)}
+                  >
+                    <option value="">跟随会话 · {expertTeamById(resolveExpertTeam(sessionTeamChoice, project?.expertTeamId))?.name ?? '通用 Agent'}</option>
+                    {(pinnedTeam || project?.expertTeamId) && <option value="none">仅本次使用通用 Agent</option>}
+                    {teams.map(team => <option value={team.id} key={team.id}>{team.name}</option>)}
+                  </select>
+                </label>
+              )}
               <AgentModelSelect running={!!s.activeRunId} visionHint={visual.visionHint} />
               {s.activeRunId && !prompt.trim() ? (
                 <button

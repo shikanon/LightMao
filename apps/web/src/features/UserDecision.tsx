@@ -18,17 +18,24 @@ export function pendingDecision(events: RunEvent[], runId?: string) {
     return { runId: last.runId, id, question, options };
 }
 
+// Keep the model's original indices when it already supplied a generic fallback.
+const otherLabel =
+  /^(?:其他|其它|other)\s*(?:[（(](?:请说明|请填写|自定义|请补充|请指定|please specify)[)）])?[:：…]*$/i;
+
 export function UserDecision({ item }: { item: NonNullable<ReturnType<typeof pendingDecision>> }) {
-  const [choice, choose] = useState<number>();
+  const [choice, choose] = useState<number | 'other'>();
+  const [customText, setCustomText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, showError] = useState('');
+  const canSubmit = !sending && choice !== undefined && (choice !== 'other' || !!customText.trim());
   const submit = async () => {
-    if (sending || choice === undefined) return;
+    if (!canSubmit) return;
+    showError('');
     setSending(true);
     try {
       await post('/local/runs/' + encodeURIComponent(item.runId) + '/decision', {
         id: item.id,
-        index: choice,
+        ...(choice === 'other' ? { customText: customText.trim() } : { index: choice }),
       });
     } catch {
       setSending(false);
@@ -39,7 +46,7 @@ export function UserDecision({ item }: { item: NonNullable<ReturnType<typeof pen
     <section className="agent-choice" aria-label="等待你选择" role="region">
       <fieldset disabled={sending}>
         <legend>{item.question}</legend>
-        {item.options.map((text, i) => (
+        {item.options.map((text, i) => otherLabel.test(text.trim()) ? null : (
           <label key={i}>
             <input
               type="radio"
@@ -51,6 +58,29 @@ export function UserDecision({ item }: { item: NonNullable<ReturnType<typeof pen
             {text}
           </label>
         ))}
+        <div className="agent-choice-other">
+          <label>
+            <input
+              type="radio"
+              name={item.id}
+              value="other"
+              checked={choice === 'other'}
+              onChange={() => choose('other')}
+            />
+            其他
+          </label>
+          {choice === 'other' && (
+            <textarea
+              autoFocus
+              aria-label="其他回答"
+              placeholder="输入你的想法或具体要求…"
+              rows={1}
+              maxLength={4000}
+              value={customText}
+              onChange={(event) => setCustomText(event.target.value)}
+            />
+          )}
+        </div>
       </fieldset>
       {error && <p role="alert">{error}</p>}
       <footer>
@@ -58,7 +88,7 @@ export function UserDecision({ item }: { item: NonNullable<ReturnType<typeof pen
         <button
           className="button primary"
           type="button"
-          disabled={choice === undefined || sending}
+          disabled={!canSubmit}
           onClick={() => void submit()}
         >
           {sending ? '提交中…' : '确认并继续'}

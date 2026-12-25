@@ -344,8 +344,7 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
         ) : compatibleProjects.length === 0 ? (
           <div className="use-team-empty">
             <p>
-              现有项目的引擎都与「{team.name}」不匹配。请新建一个对应引擎的项目
-              （{teamEngineHint(team.id)}），或改用其他工作台。
+              现有项目的引擎都与「{team.name}」不匹配。可以新建通用项目，或改用其他工作台。
             </p>
             <button type="button" className="button primary" onClick={goCreate}>
               去创建项目
@@ -399,11 +398,4 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
       </div>
     </Modal>
   );
-}
-
-function teamEngineHint(teamId: ExpertTeamId): string {
-  if (teamId === 'game-godot') return 'Godot';
-  if (teamId === 'game-canvas-2d') return 'Web / Canvas 2D';
-  if (teamId === 'game-threejs-3d') return 'Three.js';
-  return '通用或对应游戏引擎';
 }

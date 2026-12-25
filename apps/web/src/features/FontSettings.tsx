@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { currentInterfaceFont, saveInterfaceFont, type InterfaceFont } from '../interface-font';
 import './font-settings.css';
@@ -9,7 +9,7 @@ const fonts = [
 ] as const;
 const example = '轻喵，明日晴。\n新建会话　定时任务　资料空间　发送消息';
 
-export function FontSettings({ embedded = false }: { embedded?: boolean }) {
+export function FontSettings({ children }: { children?: ReactNode }) {
   const [font, setFont] = useState(currentInterfaceFont);
   const [error, setError] = useState(false);
   const [sample, setSample] = useState(example);
@@ -27,11 +27,7 @@ export function FontSettings({ embedded = false }: { embedded?: boolean }) {
 
   return (
     <section className="interface-font" aria-label="界面字体">
-      {!embedded && (
-        <header className="page-heading">
-          <h1>字体</h1>
-        </header>
-      )}
+      {children && <h2>字体</h2>}
       <div className="typeface-options" role="radiogroup" aria-label="字体选择">
         {fonts.map(({ id, name, detail }) => (
           <label className="typeface-option" key={id} data-font={id}>
@@ -60,6 +56,7 @@ export function FontSettings({ embedded = false }: { embedded?: boolean }) {
       <p className="form-hint">
         选择后立即应用于界面和会话，并保存在本机。手写体缺少的字会用系统字体显示。
       </p>
+      {children}
       <div className="typeface-toolbar">
         <label htmlFor="font-sample">试写</label>
         <button

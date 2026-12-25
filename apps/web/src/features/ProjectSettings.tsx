@@ -4,7 +4,7 @@ import { api, patch } from '../api';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
-import { expertTeamById, gameExpertTeam, gameProductionTeamForEngine } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameExpertTeam, gameProductionTeams, expertTeamMatchesEngine } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import type { Project } from '../../../../packages/shared/types';
 import { ProjectCapabilityControls } from './ProjectCapabilities';
@@ -47,23 +47,19 @@ export function ProjectIdentityFields({ project }: { project?: Project }) {
   );
 }
 
-export function ProjectDefaultTeamField({
-  project, engine = project?.engine, preselect = false,
-}: { project?: Project; engine?: string; preselect?: boolean }) {
-  const team = gameProductionTeamForEngine(engine);
-  const legacy = project?.expertTeamId === gameExpertTeam.id;
-  if (project && !project.expertTeamId && !team) return null;
+function ProjectDefaultTeamField({ project }: { project: Project }) {
+  const teams = gameProductionTeams.filter(team => expertTeamMatchesEngine(team.id, project.engine));
+  const legacy = project.expertTeamId === gameExpertTeam.id;
+  if (!legacy && !teams.length) return null;
   return (
     <label>
       默认工作台
-      <select name="expertTeamId" defaultValue={project?.expertTeamId ?? (preselect ? team?.id ?? '' : '')}>
+      <select name="expertTeamId" defaultValue={project.expertTeamId ?? ''}>
         <option value="">不使用工作台</option>
-        {team && <option value={team.id}>{team.name}</option>}
+        {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
         {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
-      <small>{team || legacy
-        ? '未单独选择工作台的会话跟随此设置。已授权的通用能力保持可用。'
-        : '暂无适配的工作台'}</small>
+      <small>可在发送消息时为单次任务选择其他工作台。</small>
     </label>
   );
 }

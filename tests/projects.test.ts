@@ -163,6 +163,29 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
       403,
     );
     const selected = await grant('read');
+    // Creation may consume only a native write grant, never a raw renderer path.
+    const create = (input: object) => call('/local/projects', { name: 'New', ...input });
+    assert.equal((await create({ directory: folder })).statusCode, 400);
+    assert.equal((await create({ grantId: selected.grantId })).statusCode, 403);
+    const managed = (await create({})).json<Project>();
+    assert.equal(managed.root, join(await realpath(dataDir), 'workspaces', first.user.id, managed.id));
+    const custom = join(await realpath(root), 'Custom folder');
+    const prepare = (directory: string) => call('/local/project-grants',
+      { directory, access: 'write', prepareDirectory: true }, 'POST', first.token, true);
+    assert.equal((await prepare(join(managed.root, 'nested'))).statusCode, 400);
+    const prepared = await prepare(custom);
+    assert.equal(prepared.statusCode, 200, prepared.body);
+    const { grantId } = prepared.json<ProjectDirectoryGrant>();
+    await writeFile(join(custom, 'README.md'), 'keep');
+    const created = (await create({ grantId, engine: 'Godot' })).json<Project>();
+    assert.equal(created.source, 'created');
+    assert.equal(created.engine, 'Godot');
+    assert.equal(created.access, 'write');
+    assert.equal(created.root, custom);
+    assert.equal((await create({ grantId, engine: 'Godot' })).json<Project>().id, created.id);
+    assert.equal(await readFile(join(custom, 'README.md'), 'utf8'), 'keep');
+    assert.equal((await prepare(join(custom, 'nested'))).statusCode, 409);
+    await assert.rejects(lstat(join(custom, 'nested')), { code: 'ENOENT' });
     assert.equal(selected.engine, 'Godot');
     assert.equal(selected.access, 'read');
     assert(!JSON.stringify(local.store.list('project-grant')).includes(selected.grantId));

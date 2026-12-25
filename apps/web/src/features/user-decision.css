@@ -1,4 +1,6 @@
 .agent-choice {
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 14px;
@@ -10,8 +12,10 @@
 }
 .agent-choice fieldset {
   border: 0;
-  padding: 0;
+  padding: 2px;
   margin: 0;
+  min-height: 0;
+  overflow: auto;
   min-width: 0;
 }
 .agent-choice legend {
@@ -39,7 +43,38 @@
   height: 15px;
   flex: none;
 }
+.agent-choice-other {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.agent-choice-other label {
+  flex: 1;
+}
+.agent-choice-other label:has(input:checked) {
+  flex: none;
+  background: transparent;
+}
+.agent-choice textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content;
+  max-height: 7em;
+  padding: 0 6px;
+  resize: none;
+  border: 1px solid color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 4px;
+  background: var(--page-surface);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+}
+.agent-choice textarea:focus {
+  border-color: color-mix(in srgb, var(--text) 15%, transparent) !important;
+  box-shadow: none;
+}
 .agent-choice footer {
+  flex-shrink: 0;
   margin-top: 8px;
   justify-content: space-between;
   font-size: var(--type-caption);

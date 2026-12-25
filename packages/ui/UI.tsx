@@ -95,7 +95,9 @@ export function Modal({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const element = ref.current;
-    element?.querySelector<HTMLElement>('input,textarea,select,button')?.focus();
+    const initial = element?.querySelector<HTMLElement>('[data-initial-focus]') ??
+      element?.querySelector<HTMLElement>('input,textarea,select,button');
+    initial?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.key === 'Tab' && element) {

@@ -120,6 +120,7 @@ declare global {
         token: string;
         access: 'read' | 'write';
         projectId?: string;
+        createPath?: string;
       }) => Promise<Result<ProjectDirectoryGrant | null>>;
       revealProjectPath: (input: {
         token: string;
@@ -209,6 +210,11 @@ async function invoke<T>(work: (token: string) => Promise<Result<T>>) {
 export function selectProjectDirectory(access: 'read' | 'write', projectId?: string) {
   return invoke((token) =>
     window.lightmaoDesktop!.selectProjectDirectory({ token, access, projectId }),
+  );
+}
+export function confirmProjectDirectory(createPath: string) {
+  return invoke((token) =>
+    window.lightmaoDesktop!.selectProjectDirectory({ token, access: 'write', createPath }),
   );
 }
 export function revealProjectPath(projectId: string, path?: string, sessionId?: string) {

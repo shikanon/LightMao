@@ -11,7 +11,7 @@ export const catalog: Plugin[] = [
   computerPlugin,
   {
     id: 'native-shell', name: '系统命令', category: '开发工具',
-    description: '在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。macOS 使用系统沙箱，Windows 和 Linux 以当前用户权限运行，可访问项目外资源。',
+    description: '默认在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。全部权限模式可读写系统用户有权访问的项目外目录。',
     version: '1.0.0', publisher: 'LightMao', icon: 'FolderCode', color: 'blue',
     capabilities: ['运行本机命令和脚本', '管理当前会话的进程'],
     tools: shellToolNames, installed: true, enabled: true,

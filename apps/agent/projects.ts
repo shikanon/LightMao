@@ -94,9 +94,20 @@ export class ProjectService {
   }
   async create(
     userId: string,
-    input: { name: string; description: string; engine: string; expertTeamId?: Project['expertTeamId'] },
+    input: {
+      name: string;
+      description: string;
+      engine: string;
+      expertTeamId?: Project['expertTeamId'];
+      grantId?: string;
+    },
   ) {
     assertTeamEngine(input.expertTeamId, input.engine);
+    // External directories belong to the user. Never scaffold or recursively clean them up.
+    if (input.grantId !== undefined) {
+      const { grantId, engine, ...metadata } = input;
+      return this.connect(userId, grantId, { ...metadata, createEngine: engine });
+    }
     const id = randomUUID(),
       root = resolve(this.dataDir, 'workspaces', userId, id);
     await mkdir(dirname(root), { recursive: true, mode: 0o700 });
@@ -190,17 +201,26 @@ export class ProjectService {
     directory: string,
     access: 'read' | 'write',
     projectId?: string,
+    prepareDirectory = false,
   ): Promise<ProjectDirectoryGrant> {
     if (!isAbsolute(directory) || directory.includes('\0'))
       return fail(400, '请选择有效的项目目录', 'PROJECT_DIRECTORY_INVALID');
     const existing = projectId ? this.get(projectId, userId) : undefined;
-    let selected;
+    if (prepareDirectory && (access !== 'write' || projectId))
+      return fail(400, '新项目目录需要读写授权', 'PROJECT_DIRECTORY_INVALID');
+    let selected, root: string;
     try {
       selected = await this.identity(directory);
-    } catch {
-      return fail(400, '所选目录不可用，请重新选择项目文件夹', 'PROJECT_DIRECTORY_INVALID');
+      root = selected.root;
+    } catch (error) {
+      if (!prepareDirectory || (error as NodeJS.ErrnoException).code !== 'ENOENT')
+        return fail(400, '所选目录不可用，请重新选择项目文件夹', 'PROJECT_DIRECTORY_INVALID');
+      const parent = await realpath(dirname(directory)).catch(() => null);
+      if (!parent) return fail(400, '请先创建上级文件夹', 'PROJECT_DIRECTORY_INVALID');
+      root = join(parent, basename(directory));
     }
-    const root = selected.root;
+    if (prepareDirectory && root !== directory)
+      return fail(409, '目录路径已改变，请重新确认', 'PROJECT_DIRECTORY_CHANGED');
     const blockedRoots = [
       parse(root).root,
       homedir(),
@@ -224,8 +244,18 @@ export class ProjectService {
       return fail(400, '请选择具体的项目文件夹', 'PROJECT_DIRECTORY_INVALID');
     const privateRoot = await realpath(this.dataDir);
     if ((contains(privateRoot, root) || contains(root, privateRoot)) && existing?.root !== root)
-      return fail(400, '运行数据目录不能作为导入项目', 'PROJECT_DIRECTORY_INVALID');
+      return fail(400, '运行数据目录不能作为项目目录', 'PROJECT_DIRECTORY_INVALID');
     this.assertNoOverlap(root, projectId);
+    if (!selected) {
+      try {
+        await mkdir(root, { mode: 0o700 });
+        selected = await this.identity(root);
+      } catch {
+        return fail(400, '无法创建项目目录，请检查路径和写入权限', 'PROJECT_DIRECTORY_INVALID');
+      }
+      if (selected.root !== root)
+        return fail(409, '目录路径已改变，请重新确认', 'PROJECT_DIRECTORY_CHANGED');
+    }
     const entries = await readdir(root, { withFileTypes: true });
     const files = entries.filter((e) => e.isFile()).map((e) => e.name);
     const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
@@ -249,7 +279,7 @@ export class ProjectService {
   async connect(
     userId: string,
     token: string,
-    input: { name?: string; description?: string; expertTeamId?: Project['expertTeamId'] },
+    input: { name?: string; description?: string; expertTeamId?: Project['expertTeamId']; createEngine?: string },
     projectId?: string,
     busy?: () => boolean,
   ) {
@@ -257,6 +287,8 @@ export class ProjectService {
     let grant = this.store.get<Grant>('project-grant', grantId, userId);
     if (!grant || grant.projectId !== projectId)
       return fail(403, '请通过桌面文件夹选择器授权此目录', 'PROJECT_GRANT_REQUIRED');
+    if (input.createEngine !== undefined && grant.access !== 'write')
+      return fail(403, '新项目目录需要读写授权', 'PROJECT_READ_ONLY');
     if (grant.usedProjectId) return this.get(grant.usedProjectId, userId);
     if (Date.parse(grant.expiresAt) <= Date.now())
       return fail(409, '目录选择已过期，请重新选择', 'PROJECT_GRANT_EXPIRED');
@@ -279,7 +311,7 @@ export class ProjectService {
     const expertTeamId = input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId;
     // Explicit imports must match. Re-authorizing an existing project keeps its route
     // when files in an early scaffold do not yet identify an engine.
-    const engine = old?.expertTeamId && grant.engine === '通用' ? old.engine : grant.engine;
+    const engine = input.createEngine ?? (old?.expertTeamId && grant.engine === '通用' ? old.engine : grant.engine);
     assertTeamEngine(expertTeamId, engine);
     const project: Project = {
       ...old,
@@ -290,7 +322,7 @@ export class ProjectService {
       engine,
       root: grant.root,
       rootIdentity: grant.rootIdentity,
-      source: old?.source || 'imported',
+      source: old?.source ?? (input.createEngine === undefined ? 'imported' : 'created'),
       access: grant.access,
       status: old?.status || 'active',
       createdAt: old?.createdAt || now(),

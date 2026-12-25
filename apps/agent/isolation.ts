@@ -5,6 +5,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SourceMutationEffect } from '../../packages/shared/source-mutation.ts';
@@ -26,7 +27,8 @@ export interface IsolationStatus {
 }
 export interface ExecutionPolicy {
   root: string;
-  /** A checked working directory can be narrower than the project grant. */
+  /** Host-authorized full-access shell only. Keep network and explicit task protections. */
+  fullDisk?: boolean;
   cwd?: string;
   pathEntries?: string[];
   writable: boolean;
@@ -313,8 +315,11 @@ export class IsolatedExecutor {
             root + '/**/credentials/**',
           ]
         : [];
+    const fullDisk = policy.fullDisk === true && policy.writable;
     const custom = {
-      filesystem: {
+      filesystem: fullDisk ? {
+        denyRead: [], allowRead: [], allowWrite: ['/'], denyWrite: [],
+      } : {
         denyRead: ['/', ...sensitive],
         allowRead: [
           ...systemReads,
@@ -362,9 +367,8 @@ export class IsolatedExecutor {
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) failed('沙箱环境格式不受支持');
         env[name] = assignment.slice(equal + 1);
       }
-      // The SDK supplies its own shared TMPDIR. This process is allowed to
-      // write only its private scratch, so every temp/home variable must agree.
-      Object.assign(env, { HOME: scratch, TMPDIR: scratch, TMP: scratch, TEMP: scratch });
+      // Keep temporary files private even when the shell can use the user's home.
+      Object.assign(env, { HOME: fullDisk ? homedir() : scratch, TMPDIR: scratch, TMP: scratch, TEMP: scratch });
       env.NO_PROXY = '';
       env.no_proxy = '';
       for (const name of [
@@ -393,8 +397,8 @@ export class IsolatedExecutor {
       const profile =
         words[boundary + 2] + '\n' + protectedRules +
         (policy.graphics ? nativeGraphicsSandboxProfile : '') +
-        `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
-        `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`;
+        (fullDisk ? '' : `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
+        `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`);
       return {
         command: '/usr/bin/sandbox-exec',
         args: ['-p', profile, command, ...args],

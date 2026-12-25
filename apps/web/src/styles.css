@@ -1306,6 +1306,154 @@ kbd {
   color: var(--muted);
   margin-top: 3px;
 }
+.modal:has(> .project-create) {
+  width: 514px;
+  padding: 16px;
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--page-surface) 97%, var(--text));
+}
+.modal:has(> .project-create) > header {
+  align-items: center;
+  margin-bottom: 21px;
+}
+.modal:has(> .project-create) > header h2 {
+  font-size: 18px;
+  font-weight: 400;
+  line-height: 24px;
+}
+.modal:has(> .project-create) > header .icon-button {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  color: var(--muted);
+}
+.modal:has(> .project-create) > header svg {
+  width: 15px;
+}
+.modal .project-create .project-create-name,
+.project-source {
+  display: block;
+  font-size: var(--type-ui);
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--text);
+  margin: 0;
+}
+.project-create-name > span,
+.project-source-panel {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+  border: 1px solid var(--line);
+  background: var(--page-surface);
+  border-radius: 10px;
+}
+.project-create-name > span {
+  height: 40px;
+  margin-bottom: 13px;
+  border-radius: 12px;
+}
+.project-create-name > span:focus-within {
+  border-color: #0869db;
+  box-shadow: none;
+}
+.project-create-name svg {
+  flex: none;
+  width: 40px;
+  height: 36px;
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+}
+.project-create .project-create-name input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+.project-create-name input::placeholder {
+  opacity: 0.75;
+}
+.project-source-panel {
+  min-height: 104px;
+  padding: 12px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.project-source-method,
+.project-source-add,
+.project-source-path {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.project-source-method {
+  position: relative;
+  border-radius: 4px;
+}
+.project-source-method strong,
+.project-source-method svg {
+  color: var(--text);
+  font-weight: 400;
+}
+.project-source-method:focus-within {
+  outline: 2px solid #0869db;
+  outline-offset: 3px;
+}
+.project-source-method select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.project-source-add {
+  background: color-mix(in srgb, var(--text) 5%, var(--page-surface));
+  border-radius: 20px;
+  padding: 3px 10px;
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+.project-source-add:hover {
+  background: color-mix(in srgb, var(--text) 10%, var(--page-surface));
+}
+.project-source-path {
+  width: 100%;
+}
+.project-source-path input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--page-surface);
+  border-radius: 8px;
+  padding: 7px 9px;
+  color: var(--text);
+  font: inherit;
+}
+.modal .project-create footer {
+  padding: 0;
+  margin-top: 16px;
+  border: none;
+}
+.modal .project-create footer .primary {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  font-weight: 400;
+  box-shadow: none;
+  border-radius: 20px;
+  font-size: var(--type-ui);
+}
 .project-folder-choice {
   width: 100%;
 }
@@ -1807,6 +1955,31 @@ kbd {
 }
 .composer textarea::placeholder {
   color: var(--muted);
+}
+.composer-team {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: var(--type-ui);
+}
+.composer-team:hover,
+.composer-team:focus-within {
+  background: var(--page-subtle);
+  color: var(--text);
+}
+.composer-team select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
 }
 .composer-toolbar {
   display: flex;

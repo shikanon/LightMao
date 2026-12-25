@@ -69,7 +69,7 @@ try {
     .getByRole('button', { name: '新建项目', exact: true })
     .click();
   await dialog.getByLabel('项目名称', { exact: true }).fill('LightMao 桌面端');
-  await dialog.getByRole('button', { name: '创建并开始', exact: true }).click();
+  await dialog.getByRole('button', { name: '创建项目', exact: true }).click();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
   await enter();
   const projects = page.getByLabel('切换项目', { exact: true });

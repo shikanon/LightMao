@@ -341,7 +341,7 @@ async function createProject(name) {
     .click();
   const dialog = page.getByRole('dialog', { name: '创建项目' });
   await dialog.getByLabel('项目名称', { exact: true }).fill(name);
-  await dialog.getByRole('button', { name: '创建并开始', exact: true }).click();
+  await dialog.getByRole('button', { name: '创建项目', exact: true }).click();
   await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
 }
 async function settings() {

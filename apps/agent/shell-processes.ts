@@ -9,6 +9,7 @@ export interface ShellScope {
   run: string;
   root: string;
   revision?: number;
+  fullDisk?: boolean;
   protectedPaths?: readonly string[];
   attachmentPaths?: ReadonlySet<string>;
 }
@@ -137,7 +138,7 @@ class Job {
   matches(scope: ShellScope) {
     const key = this.scope;
     return key.owner === scope.owner && key.project === scope.project && key.session === scope.session &&
-      key.root === scope.root && key.revision === scope.revision;
+      key.root === scope.root && key.revision === scope.revision && !!key.fullDisk === !!scope.fullDisk;
   }
 
   stop(reason: StopReason) {

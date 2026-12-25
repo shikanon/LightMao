@@ -29,21 +29,24 @@ const form = z
       .refine((xs) => new Set(xs).size === xs.length),
   })
   .strict();
-type Request = { owner: string; id: string; size: number; resolve: (i: number) => void };
+const answerSchema = z.union([
+  z.object({ id: z.uuid(), index: z.number().int().min(0).max(3) }).strict(),
+  z.object({ id: z.uuid(), customText: z.string().trim().min(1).max(4000) }).strict(),
+]);
+type Answer = z.infer<typeof answerSchema>;
+type Request = { owner: string; id: string; size: number; resolve: (answer: Answer) => void };
 
 /** Ephemeral, cancellable preference. This result never updates access grants,
  * persistent user instructions or the user's Goal contract. */
 export class UserDecisions {
   private pending = new Map<string, Request>();
   answer(owner: string, run: string, body: unknown) {
-    const choice = z
-      .object({ id: z.uuid(), index: z.number().int().min(0).max(3) })
-      .strict()
-      .parse(body);
+    const choice = answerSchema.parse(body);
     const item = this.pending.get(run);
-    if (!item || item.owner !== owner || item.id !== choice.id || choice.index >= item.size)
+    if (!item || item.owner !== owner || item.id !== choice.id ||
+        ('index' in choice && choice.index >= item.size))
       throw Object.assign(Error('本次选择已失效，请查看当前会话。'), { statusCode: 409 });
-    item.resolve(choice.index);
+    item.resolve(choice);
     return { ok: true };
   }
   tool(
@@ -58,7 +61,7 @@ export class UserDecisions {
       label: '等待用户选择',
       executionMode: 'sequential',
       description:
-        '仅在已穷尽可行路径，确需用户决定取舍时，单独调用并等待选择。先推进不受影响的工作。只询问具体偏好，不索取敏感信息，不代替权限、登录或付费确认。',
+        '仅在已穷尽可行路径，确需用户决定取舍时，单独调用并等待选择。先推进不受影响的工作。界面会自动提供“其他”输入框，用户可自行回答，选项只列具体方案。只询问具体偏好，不索取敏感信息，不代替权限、登录或付费确认。',
       parameters: Type.Object(
         {
           question: nonblank(240),
@@ -80,16 +83,16 @@ export class UserDecisions {
         asked.add(question);
         let abort: () => void = () => {};
         try {
-          const index = await new Promise<number>((resolve, reject) => {
+          const answer = await new Promise<Answer>((resolve, reject) => {
             abort = () => reject(stop.reason);
             stop.addEventListener('abort', abort, { once: true });
             this.pending.set(run, {
               owner,
               id,
               size: options.length,
-              resolve: (i) => {
+              resolve: (reply) => {
                 this.pending.delete(run);
-                resolve(i);
+                resolve(reply);
               },
             });
             emit('decision.requested', { id, question, options });
@@ -97,8 +100,9 @@ export class UserDecisions {
           stop.throwIfAborted();
           emit('decision.answered', { id });
           const data = {
-            selection: options[index],
-            index,
+            ...('index' in answer
+              ? { selection: options[answer.index], index: answer.index }
+              : { selection: answer.customText, index: null, custom: true }),
             grantsPermissions: false,
             grantsAcceptance: false,
           };

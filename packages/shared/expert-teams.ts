@@ -30,7 +30,13 @@ export function gameProductionTeamForEngine(engine: string | undefined) {
   return gameProductionTeams.find((team) => team.engine === engine);
 }
 export function expertTeamMatchesEngine(team: ExpertTeamId | null | undefined, engine: string) {
-  return !team || team === gameExpertTeam.id || gameProductionTeamForEngine(engine)?.id === team;
+  return !team || team === gameExpertTeam.id ||
+    gameProductionTeams.some(candidate => candidate.id === team && (engine === '通用' || candidate.engine === engine));
+}
+
+/** Resolve the engine for this execution without pinning a type on the project. */
+export function runEngine(engine: string, team: ExpertTeamId | null) {
+  return engine === '通用' ? gameProductionTeams.find(candidate => candidate.id === team)?.engine ?? engine : engine;
 }
 
 export type CapabilityScope =

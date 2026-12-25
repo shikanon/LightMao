@@ -18,6 +18,7 @@ import {
   type SkinProfile,
 } from '../appearance';
 import { hasDesktopActions, saveDesktopAppearance } from '../desktop';
+import { FontSettings } from './FontSettings';
 import './desktop-skin-settings.css';
 
 const presetIds = Object.keys(skinPresets) as SkinPalette[];
@@ -156,7 +157,7 @@ function FontColorSettings({
   return (
     <section className="font-settings" aria-labelledby="font-section-title">
       <div className="font-heading-row">
-        <h2 id="font-section-title">字体颜色</h2>
+        <h3 id="font-section-title">字体颜色</h3>
         <div className="font-actions">
           <button
             type="button"
@@ -382,12 +383,14 @@ export function DesktopSkinSettings() {
           ))}
         </fieldset>
       )}
-      <FontColorSettings
-        key={appearance.selected + JSON.stringify(appearance.fontColors?.[appearance.selected])}
-        appearance={appearance}
-        locked={locked}
-        save={save}
-      />
+      <FontSettings>
+        <FontColorSettings
+          key={appearance.selected + JSON.stringify(appearance.fontColors?.[appearance.selected])}
+          appearance={appearance}
+          locked={locked}
+          save={save}
+        />
+      </FontSettings>
       {draft && (
         <dialog
           ref={showEditor}
