@@ -1475,14 +1475,14 @@ kbd {
   font-size: var(--type-body);
   max-width: min(480px, 100%);
 }
-/* Several skins use the selection tint as the bubble and code background. */
+/* Electron can subtract scrolled no-drag regions from the title bar even when clipped. */
 .messages :is(.user-bubble, .assistant-body) {
   user-select: text;
-  -webkit-app-region: no-drag;
 }
 .messages .user-bubble {
   cursor: text;
 }
+/* Several skins use the selection tint as the bubble and code background. */
 .messages ::selection {
   background-color: Highlight;
   color: HighlightText;

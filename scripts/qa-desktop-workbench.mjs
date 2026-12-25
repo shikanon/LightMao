@@ -119,6 +119,16 @@ try {
   const reply = page.locator('.assistant-body').filter({ hasText: /收到 [1-9]\d* 条工具结果/ });
   await reply.waitFor();
   assert.equal(await composer.inputValue(), '');
+  if (process.platform === 'win32') {
+    // A scrolled message with no-drag can mask the native caption outside its scrollport.
+    for (const selector of ['.messages .user-bubble', '.messages .assistant-body']) {
+      const style = await page.locator(selector).first().evaluate((node) => {
+        const css = getComputedStyle(node);
+        return [css.userSelect, css.getPropertyValue('-webkit-app-region')];
+      });
+      assert.deepEqual(style, ['text', 'none'], selector);
+    }
+  }
   await page.reload();
   await reply.waitFor();
   assert.equal(await reply.count(), 1);
