@@ -16,13 +16,13 @@ import type { useDesktopComposer } from './useDesktopComposer';
 import type { ConversationAttachment } from './desktop-session-state';
 import './conversation-attachments.css';
 type Composer = ReturnType<typeof useDesktopComposer>;
-function Thumbnail({ item }: { item: ConversationAttachment }) {
+function Thumbnail({ item, projectId }: { item: ConversationAttachment; projectId: string }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     if (item.previewUrl || !item.assetId || !item.mime.startsWith('image/')) return;
     const abort = new AbortController();
     let value: string | undefined;
-    void assetMediaUrl(item.assetId, abort.signal)
+    void assetMediaUrl(item.assetId, abort.signal, item.local ? projectId : undefined)
       .then((next) => {
         value = next;
         if (abort.signal.aborted) URL.revokeObjectURL(next);
@@ -33,7 +33,7 @@ function Thumbnail({ item }: { item: ConversationAttachment }) {
       abort.abort();
       if (value) URL.revokeObjectURL(value);
     };
-  }, [item.assetId, item.previewUrl, item.mime]);
+  }, [item.assetId, item.previewUrl, item.mime, item.local, projectId]);
   if (item.previewUrl || url) return <img src={item.previewUrl || url} alt={item.name} />;
   if (item.kind === 'reference' && item.mime.startsWith('audio/')) return <Music size={20} />;
   return item.kind === 'reference' ? (
@@ -74,7 +74,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
               key={item.id}
             >
               <div className="attachment-thumb">
-                <Thumbnail item={item} />
+                <Thumbnail item={item} projectId={composer.projectId} />
               </div>
               <div className="attachment-copy">
                 <strong title={item.name}>{item.name}</strong>
@@ -85,7 +85,15 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                   {item.status === 'unknown' || item.status === 'error' ? (
                     <AlertCircle size={12} />
                   ) : null}
-                  {labels[item.status]}
+                  {item.local && item.status === 'ready' ? (
+                    <span title="原件保存在本机。模型可接收必要的内容，云端生成需要原件时才上传。">
+                      本机引用
+                    </span>
+                  ) : item.local && item.status === 'uploading' ? (
+                    '本机准备中'
+                  ) : (
+                    labels[item.status]
+                  )}
                   {item.error && <small title={item.error}>{item.error}</small>}
                 </span>
               </div>

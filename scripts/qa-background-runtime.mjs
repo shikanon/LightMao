@@ -895,7 +895,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       const draft = window.getByRole('textbox', { name: '发送消息', exact: true });
       await draft.fill('保留未发送的草稿');
       await add.click();
-      await button('上传图片、文件、录屏或音频').waitFor();
+      await button('添加本机图片、文件、录屏或音频').waitFor();
       const box = await picker.boundingBox();
       const composer = await window.locator('.composer').boundingBox();
       assert(box && composer && Math.abs(box.x - composer.x) < 1 && box.y > 0);

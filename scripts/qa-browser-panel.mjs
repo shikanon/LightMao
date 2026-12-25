@@ -15,7 +15,26 @@ console.log(output);
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-panel-'));
 const answers = [];
 let step = 0;
+const profileQA = process.argv.includes('--profiles');
 const upstream = createServer(async (req, res) => {
+  if (profileQA && req.headers.host === 'profile.test:' + upstream.address().port) {
+    const user = req.headers.cookie?.includes('demo=work')
+      ? '工作账号'
+      : req.headers.cookie?.includes('demo=shared') ? '共享账号已登录' : '未登录';
+    if (req.url === '/?login=1')
+      res.setHeader('Set-Cookie', 'demo=shared; HttpOnly; Path=/; Max-Age=3600');
+    if (req.headers['user-agent'] === 'LightMaoQA/1.0')
+      res.setHeader('Set-Cookie', 'demo=work; HttpOnly; Path=/; Max-Age=3600');
+    return res
+      .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+      .end(
+        '<title>档案测试</title><h2>浏览器档案测试</h2><p>' +
+          user +
+          '</p><p>' +
+          req.headers['user-agent'] +
+          '</p>',
+      );
+  }
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -61,7 +80,9 @@ const upstream = createServer(async (req, res) => {
   res.end('data: [DONE]\n\n');
 });
 await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+const customPermissions = process.argv.includes('--custom-permissions');
 const api = await createApi({
+  permissionMode: 'full',
   dataDir,
   demo: true,
   arkKey: 'fixture',
@@ -85,7 +106,10 @@ try {
   });
   desktop = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron'),
-    args: ['scripts/qa-desktop-entry.cjs'],
+    args: [
+      'scripts/qa-desktop-entry.cjs',
+      ...(profileQA ? ['--host-resolver-rules=MAP profile.test 127.0.0.1'] : []),
+    ],
     env,
   });
   page = await desktop.firstWindow();
@@ -175,7 +199,7 @@ try {
   await page.getByText('参考站点', { exact: true }).first().waitFor();
   assert.equal(await page.locator('.browser-panel:visible').count(), 0);
   assert.deepEqual(await opened(), []);
-  await click('日游路线');
+  await click('index.html');
   await visible('沿江散步');
   const first = (await views())[0];
   const clickInPage = () =>
@@ -191,7 +215,7 @@ try {
     });
   await clickInPage();
   await visible('月下漫游');
-  await click('日游路线');
+  await click('index.html');
   await visible('沿江散步');
   assert.equal((await views())[0].id, first.id);
   await shot('tabs');
@@ -204,6 +228,19 @@ try {
   await until(async () => !(await views()).length);
   await page.keyboard.press('Escape');
   await visible('沿江散步');
+  if (profileQA) {
+    // Exercise native cookies against our own loopback HTTP fixture. Only
+    // the test application's public DNS preflight sees a synthetic address.
+    await desktop.evaluate(({ app }) => {
+      app.on('session-created', (ses) => {
+        const resolve = ses.resolveHost.bind(ses);
+        ses.resolveHost = (host, ...args) =>
+          host === 'profile.test'
+            ? Promise.resolve({ endpoints: [{ address: '1.1.1.1', family: 'ipv4' }] })
+            : resolve(host, ...args);
+      });
+    });
+  }
   await click('参考站点');
   await page.getByRole('tab', { name: 'example.com' }).waitFor();
   if (process.argv.includes('--network')) {
@@ -215,7 +252,7 @@ try {
     await shot('site');
   }
   assert.deepEqual(await opened(), []);
-  await button('关闭 example.com').click();
+  await button('关闭 共享 · example.com').click();
   await visible('沿江散步');
   await button('展开网页').click();
   await until(async () => (await views())[0]?.bounds.width > first.bounds.width);
@@ -226,9 +263,9 @@ try {
   await button('关闭预览面板').click();
   await until(async () => !(await views()).length);
   await page.locator('.browser-choice>button').click();
-  await page.locator('.browser-choice section button').last().click();
+  await page.locator('.browser-choice section button[aria-pressed]').last().click();
   await click('参考站点');
-  await click('夜游路线');
+  await click('moon.html');
   await until(async () => (await opened()).length === 3);
   assert.equal((await opened())[1], 'https://example.com/');
   assert.match(await (await fetch((await opened())[2])).text(), /月下漫游/);
@@ -245,7 +282,7 @@ try {
   await clickInPage();
   await visible('月下漫游');
   assert.equal((await opened()).length, 3);
-  assert.equal(await page.locator('.browser-choice>button').innerText(), '本次内置');
+  assert.match(await page.locator('.browser-choice>button').innerText(), /^本次内置\s*共享$/);
   await button('关闭预览面板').click();
   await send(
     '制作一份新的周末路线网页，保存为 trip.html。',
@@ -266,11 +303,181 @@ try {
   );
   await shot('delivery');
   await button('关闭预览面板').click();
+  if (customPermissions) {
+    // Switch the isolated demo account after provisioning its plug-ins.
+    const status = await page.evaluate(async () => {
+      const headers = {
+        authorization: 'Bearer ' + sessionStorage.getItem('lightmao.token'),
+        'content-type': 'application/json',
+      };
+      const { revision } = await (await fetch('/api/permissions', { headers })).json();
+      return (
+        await fetch('/api/permissions', {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ mode: 'custom', revision }),
+        })
+      ).status;
+    });
+    assert.equal(status, 200);
+  }
   await page.reload();
   await page.locator('.browser-choice>button').waitFor();
   assert.equal(await page.locator('.browser-choice>button').innerText(), '系统浏览器');
-  await page.getByText('周末路线', { exact: true }).first().waitFor();
+  await page.getByText('trip.html', { exact: true }).first().waitFor();
   assert.equal(await page.locator('.browser-panel:visible').count(), 0);
+  // Opt in separately: this exercises a live SPA with CDN scripts and an
+  // unauthenticated same-site login redirect. Never interact with the form.
+  if (process.argv.includes('--taptap')) {
+    answers.length = 0;
+    const url = 'https://developer.taptap.cn/developer-apply/authentication';
+    await page.locator('.browser-choice>button').click();
+    await page.locator('.browser-choice section button').first().click();
+    await send('给我一个参考链接', '[TapTap 开发者中心](' + url + ')');
+    await click('TapTap 开发者中心');
+    await visible('手机号登录/注册');
+    await shot('taptap-manual');
+    await button('关闭预览面板').click();
+    await send(
+      '用内置浏览器打开 ' + url + ' ，只查看页面。',
+      { name: 'browser_open', args: { url } },
+      '已打开网页。',
+    );
+    const approval = () =>
+      desktop.windows().find((w) => w.url().endsWith('/computer-request.html'));
+    if (customPermissions) {
+      await until(async () => !!approval());
+      const request = approval();
+      await request.locator('body[data-kind="open"] #target').waitFor();
+      assert.equal(await request.locator('#target').innerText(), new URL(url).origin);
+      await request.locator('#allow').click();
+      await request.locator('#confirm').click();
+    }
+    await visible(customPermissions ? '请选择登录方式' : '手机号登录/注册');
+    await page.getByText('已打开网页。', { exact: true }).first().waitFor();
+    assert.equal(approval(), undefined);
+    await shot('taptap-agent');
+    const runtime = await desktop.evaluate(async () => {
+      const { webContents } = host.contentView.children.find(
+        (v) => v.webContents && v.getVisible(),
+      );
+      return {
+        persistent: webContents.session.isPersistent(),
+        electron: /Electron\//.test(webContents.getUserAgent()),
+        host: new URL(webContents.getURL()).hostname,
+      };
+    });
+    assert.equal(runtime.persistent, false);
+    assert.equal(runtime.host, customPermissions ? new URL(url).hostname : 'accounts.taptap.cn');
+    console.log('Public tab', runtime);
+    assert.equal((await opened()).length, 3);
+  }
+  if (profileQA) {
+    const testSite = 'http://profile.test:' + upstream.address().port + '/';
+    answers.length = 0;
+    await send(
+      '给我本次档案测试页面',
+      '[档案测试页](' + testSite + ') · [第二页](' + testSite + '?page=2) · [登录测试](' + testSite + '?login=1)',
+    );
+    await page.getByText('档案测试页', { exact: true }).first().waitFor();
+    const picker = page.getByRole('dialog', { name: '浏览器档案' });
+    const apply = () => picker.locator('button[type=submit]').click();
+    const account = async (name, ua) => {
+      await button('新建档案').click();
+      await picker.getByLabel('档案名称').fill(name);
+      await picker.getByLabel('User-Agent', { exact: true }).fill(ua);
+    };
+    const read = (mark = false) =>
+      desktop.evaluate(async (_, mark) => {
+        const wc = host.contentView.children.find(
+          (v) => v.getVisible() && v.webContents,
+        ).webContents;
+        if (mark) await wc.executeJavaScript("localStorage.setItem('qa_profile','one')");
+        return wc.executeJavaScript("[navigator.userAgent,localStorage.getItem('qa_profile')]");
+      }, mark);
+    await page.locator('.browser-choice>button').click();
+    await page.locator('.browser-choice section button[aria-pressed]').first().click();
+    // No profile selection: a server login in one tab must be visible in the next.
+    const sharedTab = '共享 · ' + new URL(testSite).host;
+    await click('登录测试');
+    await visible('未登录');
+    await click('第二页');
+    await visible('共享账号已登录');
+    assert.equal(await page.getByRole('tab', { name: sharedTab }).count(), 2);
+    await shot('shared-default');
+    for (let i = 0; i < 2; i++)
+      await button('关闭 ' + sharedTab).first().click();
+    await page.locator('.browser-choice>button').click();
+    await button('浏览器档案').click();
+    assert.equal(await picker.getByRole('checkbox').isChecked(), false);
+    await account('工作账号', 'LightMaoQA/1.0');
+    await picker.getByRole('checkbox').check();
+    await page.screenshot({ path: join(output, 'profiles.png') });
+    await apply();
+    await click('档案测试页');
+    await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
+    assert.deepEqual(await read(true), ['LightMaoQA/1.0', 'one']);
+    await button('切换浏览器档案').click();
+    await account('个人账号', 'LightMaoQA/2.0');
+    await apply();
+    await page.getByRole('tab', { name: '个人账号 · ' + new URL(testSite).host }).waitFor();
+    await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
+    assert.deepEqual(await read(), ['LightMaoQA/2.0', null]);
+    await shot('isolated');
+    await button('切换浏览器档案').click();
+    await picker.getByRole('button', { name: '工作账号' }).click();
+    await picker.getByRole('checkbox').check();
+    await page.screenshot({ path: join(output, 'switch.png') });
+    await apply();
+    await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
+    assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
+    await send(
+      '用内置浏览器打开 ' + testSite + ' 。',
+      { name: 'browser_open', args: { url: testSite } },
+      '已检查档案。',
+    );
+    await page.getByText('已检查档案。', { exact: true }).first().waitFor();
+    await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
+    assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
+    await visible('工作账号');
+    await shot('agent-shared');
+    await page.reload();
+    await page.getByText('已检查档案。', {exact:true}).first().waitFor();
+    await page.getByRole('link', {name:'档案测试页',exact:true}).first().press('Enter');
+    await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
+    assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
+    await button('切换浏览器档案').click();
+    assert.equal(await picker.getByRole('checkbox').isChecked(), false);
+    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    await apply();
+    await visible('共享账号已登录');
+    assert.equal((await read())[1], null);
+    await read(true);
+    await click('第二页');
+    await until(async () => (await page.getByRole('tab', { name: sharedTab }).count()) === 2);
+    await visible('共享账号已登录');
+    assert.equal((await read())[1], 'one');
+    for (let i = 0; i < 2; i++)
+      await button('关闭 ' + sharedTab)
+        .first()
+        .click();
+    await page.locator('.browser-choice>button').click();
+    await button('浏览器档案').click();
+    await picker.getByRole('button', { name: '临时', exact: true }).click();
+    await apply();
+    await click('第二页');
+    await page.getByRole('tab', { name: new URL(testSite).host, exact: true }).waitFor();
+    await button('切换浏览器档案').click();
+    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    await button('清除网站数据').click();
+    await button('确认清除').click();
+    await picker.waitFor({ state: 'hidden' });
+    await button('切换浏览器档案').click();
+    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    await apply();
+    await visible('未登录');
+    assert.equal((await read())[1], null);
+  }
   assert.deepEqual(errors, []);
   console.log('Browser panel QA passed');
 } catch (e) {

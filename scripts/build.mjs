@@ -8,7 +8,7 @@ await Promise.all(
   services.map(async (name) => {
     const result = await build({
       entryPoints: [`apps/${name}/index.ts`, `apps/${name}/server.ts`,
-        ...(name === 'agent' ? ['apps/agent/evaluation-runtime.ts'] : [])],
+        ...(name === 'agent' ? ['apps/agent/evaluation-runtime.ts', 'apps/agent/document-worker.ts'] : [])],
       outdir: `dist/${name}`,
       bundle: true,
       platform: 'node',

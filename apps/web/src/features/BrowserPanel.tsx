@@ -9,14 +9,22 @@ import {
   Globe,
   PanelRight,
   RotateCw,
+  UserRound,
 } from 'lucide-react';
-import type { BrowserPanelEvent, PanelTarget } from '../desktop';
+import type { useBrowserProfiles } from './BrowserProfiles';
+import type { BrowserPanelEvent, BrowserProfile, PanelTarget } from '../desktop';
 import { useWorkspace } from '../context';
 import { previewMode, userTask, type BrowserMode } from './browser-routing';
 import type { ChatMessage } from '../../../../packages/shared/types';
 import './browser-panel.css';
 
-type PageTab = { token: string; url?: string; target?: PanelTarget; name: string };
+type PageTab = {
+  profile?: BrowserProfile;
+  token: string;
+  url?: string;
+  target?: PanelTarget;
+  name: string;
+};
 export function useBrowserChoice(owner: string, messages: ChatMessage[]) {
   const key = 'lightmao.browser.default.' + owner;
   const [stored, store] = useState<{ key: string; mode: BrowserMode }>();
@@ -41,7 +49,12 @@ export function useBrowserChoice(owner: string, messages: ChatMessage[]) {
   };
 }
 
-export function BrowserChoice({ mode, preference, choose }: ReturnType<typeof useBrowserChoice>) {
+export function BrowserChoice({
+  mode,
+  preference,
+  choose,
+  profiles,
+}: ReturnType<typeof useBrowserChoice> & { profiles: ReturnType<typeof useBrowserProfiles> }) {
   const [open, set] = useState(false),
     root = useRef<HTMLDivElement>(null),
     button = useRef<HTMLButtonElement>(null);
@@ -72,6 +85,12 @@ export function BrowserChoice({ mode, preference, choose }: ReturnType<typeof us
       <button ref={button} aria-expanded={open} title="网页默认打开方式" onClick={() => set(!open)}>
         <Globe size={15} />
         {name}
+        {mode === 'panel' && profiles.selected && (
+          <span className="browser-selected-profile">
+            {profiles.selected.name}
+            {profiles.authorized ? ' · Agent' : ''}
+          </span>
+        )}
         <ChevronDown size={13} />
       </button>
       {open && (
@@ -100,6 +119,22 @@ export function BrowserChoice({ mode, preference, choose }: ReturnType<typeof us
               {value === preference && <Check size={16} />}
             </button>
           ))}
+          <button
+            onClick={() => {
+              set(false);
+              profiles.manage();
+            }}
+            aria-label="浏览器档案"
+          >
+            <UserRound size={17} />
+            <span>
+              浏览器档案
+              <small>
+                {profiles.selected?.name ?? '临时'} ·{' '}
+                {profiles.authorized ? 'Agent 共用' : 'Agent 独立'}
+              </small>
+            </span>
+          </button>
           <p>
             {mode !== preference
               ? '本次任务已指定内置预览，重新选择可结束临时设置。'
@@ -149,18 +184,38 @@ export function useBrowserTabs(
     set((prev) => {
       const all = prev.scope === scope ? prev.tabs : [];
       const match = all.find(
-        (t) => t.token === item.token || (!t.target && !item.target && t.url === item.url),
+        (t) =>
+          t.token === item.token ||
+          (!t.target &&
+            !item.target &&
+            t.url === item.url &&
+            t.profile?.id === item.profile?.id &&
+            t.profile?.userAgent === item.profile?.userAgent),
       );
       return { scope, tabs: match ? all : [...all, item], selected: match?.token ?? item.token };
     });
     reveal();
   }
-  function openUrl(url: string) {
-    if (tabs.length >= 8 && !tabs.some((t) => t.url === url)) {
+  function openUrl(url: string, profile?: BrowserProfile) {
+    if (
+      tabs.length >= 8 &&
+      !tabs.some(
+        (t) =>
+          !t.target &&
+          t.url === url &&
+          t.profile?.id === profile?.id &&
+          t.profile?.userAgent === profile?.userAgent,
+      )
+    ) {
       w.notify('请先关闭一个网页标签。');
       return;
     }
-    add({ token: crypto.randomUUID(), url, name: new URL(url).host });
+    add({
+      token: crypto.randomUUID(),
+      url,
+      profile,
+      name: (profile ? profile.name + ' · ' : '') + new URL(url).host,
+    });
   }
   const owned = useRef(new Set<string>());
   const listener = useRef<(e: BrowserPanelEvent) => void>(() => {});
@@ -174,7 +229,10 @@ export function useBrowserTabs(
         token: e.token,
         target: e.target,
         url: e.address,
-        name: entry?.split('/').at(-1) ?? new URL(e.address!).host,
+        profile: e.profile,
+        name:
+          entry?.split('/').at(-1) ??
+          (e.profile ? e.profile.name + ' · ' : '') + new URL(e.address!).host,
       });
     }
     if (e.type === 'closed') {
@@ -211,9 +269,11 @@ export function useBrowserTabs(
   };
 }
 
-export type PageLink = { address?: string; local?: string };
+export type PageLink = { profile?: BrowserProfile | null; address?: string; local?: string };
 export function BrowserPage({
   url,
+  profile,
+  manage,
   entry,
   agent,
   active,
@@ -222,6 +282,8 @@ export function BrowserPage({
   children,
 }: {
   url?: string;
+  profile?: BrowserProfile;
+  manage?: () => void;
   entry?: string;
   agent?: string;
   active: boolean;
@@ -230,6 +292,7 @@ export function BrowserPage({
   children?: React.ReactNode;
 }) {
   const api = window.lightmaoDesktop!.browserPanel!;
+  const owner = useWorkspace().cloud.user.id;
   const surface = useRef<HTMLDivElement>(null);
   const [token, setToken] = useState(''),
     [attempt, retry] = useState(0);
@@ -247,19 +310,22 @@ export function BrowserPage({
       if (event.token !== id) return;
       if (event.type === 'state') report(event);
       if (event.type === 'error') fail(event.error);
-      if (event.type === 'link') callbacks.current.onBrowse(event, false);
+      if (event.type === 'link')
+        callbacks.current.onBrowse(entry ? event : { ...event, profile: profile ?? null }, false);
       if (event.type === 'closed' && !agent) callbacks.current.onClose?.();
     });
     if (!agent)
-      void api.command(entry ? 'preview' : 'open', id, url).catch(() => {
-        if (alive) fail('无法打开网页，请检查地址或关闭其他标签后重试。');
-      });
+      void api
+        .command(entry ? 'preview' : 'open', id, !entry && profile ? { owner, url, profile } : url)
+        .catch(() => {
+          if (alive) fail('无法打开网页，请检查地址或关闭其他标签后重试。');
+        });
     return () => {
       alive = false;
       stop();
       if (!agent) void api.command('close', id);
     };
-  }, [agent, api, url, entry, attempt]);
+  }, [agent, api, url, entry, attempt, owner, profile]);
   useLayoutEffect(() => {
     if (!token || !active || error) return;
     let prev = '',
@@ -352,6 +418,17 @@ export function BrowserPage({
             onFocus={(e) => e.target.select()}
           />
         </div>
+        {manage && !entry && (
+          <button
+            className="profile-chip"
+            aria-label="切换浏览器档案"
+            title={'当前档案 · ' + (profile?.name ?? '临时')}
+            onClick={manage}
+          >
+            <UserRound size={14} />
+            <span>{profile?.name ?? '临时'}</span>
+          </button>
+        )}
         {children}
         <button
           className="icon-button"

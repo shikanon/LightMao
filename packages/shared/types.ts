@@ -458,6 +458,11 @@ export type ToolOutputGuardReceipt = {
   inputLimitBytes: number;
 };
 export interface ToolDetail {
+  feedback?: {
+    call: 'completed' | 'failed';
+    task: 'failed' | 'unsupported' | 'unknown' | 'uncovered' | 'partial';
+    hint: string;
+  };
   sourceMutation?: import('./source-mutation.ts').SourceMutationReceipt;
   exactPage?: boolean;
   outputGuard?: ToolOutputGuardReceipt;

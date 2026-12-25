@@ -1,3 +1,4 @@
+import { taskDetails } from './tool-feedback.ts';
 import { createHash } from 'node:crypto';
 import { referenceScopeError } from './reference-scope-recovery.ts';
 import { referenceFramePage, referenceFrameIndexEntrySchema, type referenceFramePageOptions } from './reference-frame-page.ts';
@@ -445,7 +446,7 @@ export function createReferenceFrameTools(options: {
 }): AgentTool[] {
   const result = (value: unknown, failed = false) => ({
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
-    details: failed ? { failed: true } : {},
+    details: taskDetails(value, failed),
   });
   async function resolveSelection(input: z.infer<typeof frameSelector>, signal?: AbortSignal) {
     const { referenceId, observation } = input;

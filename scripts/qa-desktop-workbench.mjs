@@ -104,7 +104,7 @@ try {
     const input = page.getByLabel('添加对话附件', { exact: true });
     const attachment = page.locator('.conversation-attachment');
     await input.setInputFiles({ name: 'sample.wav', mimeType: 'audio/wav', buffer: silentWav() });
-    await attachment.getByText('已添加', { exact: true }).waitFor();
+    await attachment.getByText('本机引用', { exact: true }).waitFor();
     await button('移除附件 sample.wav').click();
     await attachment.waitFor({ state: 'detached' });
     console.log('Verified Windows composer upload and audio processing without external FFmpeg');

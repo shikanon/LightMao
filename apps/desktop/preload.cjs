@@ -56,6 +56,15 @@ contextBridge.exposeInMainWorld(
     backendStatus: () => ipcRenderer.invoke('lightmao:backend-status'),
     probeBackend: (url) => ipcRenderer.invoke('lightmao:probe-backend', url),
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
+    systemPermissions: ['darwin', 'win32'].includes(process.platform)
+      ? Object.freeze({
+          first: () => ipcRenderer.invoke('lightmao:system-permissions', 'first'),
+          check: () => ipcRenderer.invoke('lightmao:system-permissions', 'check'),
+          reviewed: () => ipcRenderer.invoke('lightmao:system-permissions', 'reviewed'),
+          settings: (pane) => ipcRenderer.invoke('lightmao:system-permissions', 'settings', pane),
+          locateAndQuit: () => ipcRenderer.invoke('lightmao:system-permissions', 'locate-and-quit'),
+        })
+      : undefined,
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
     previewVideo: {
       info: url => ipcRenderer.invoke('preview-export:info', url),

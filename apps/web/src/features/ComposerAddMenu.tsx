@@ -144,7 +144,7 @@ function CommandRows({
           : mode === 'upload'
             ? {
                 autoFocus: true,
-                'aria-label': '上传图片、文件、录屏或音频',
+                'aria-label': '添加本机图片、文件、录屏或音频',
               }
             : isMode
               ? { 'aria-pressed': checked }

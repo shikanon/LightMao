@@ -271,3 +271,178 @@
     max-width: calc(var(--browser-left, 100vw) - 32px);
   }
 }
+
+.browser-selected-profile,
+.profile-chip {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 7px;
+  font-size: var(--type-caption);
+  padding: 4px 7px;
+}
+.profile-chip {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 28px;
+}
+.browser-selected-profile,
+.profile-chip span,
+.browser-profiles nav span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100px;
+}
+.browser-selected-profile {
+  max-width: 138px;
+}
+.browser-profiles {
+  margin: auto;
+  padding: 0;
+  width: min(592px, 94vw);
+  max-height: 90vh;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--page-surface);
+  color: var(--text);
+  font-size: var(--type-ui);
+  box-shadow: 0 14px 64px #131c3829;
+}
+.browser-profiles::backdrop {
+  background: #141d303b;
+}
+.browser-profiles header,
+.browser-profiles footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.browser-profiles header {
+  padding: 13px 16px 13px 21px;
+  border-bottom: 1px solid var(--line);
+  font-size: 16px;
+}
+.profile-body {
+  display: grid;
+  grid-template-columns: 154px 1fr;
+  min-height: 284px;
+}
+.browser-profiles nav {
+  padding: 12px 9px;
+  background: var(--page-subtle);
+  max-height: 65vh;
+  overflow: auto;
+}
+.browser-profiles nav button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 10px;
+  border-radius: 9px;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+.browser-profiles nav span {
+  flex: 1;
+}
+.browser-profiles nav button[aria-pressed='true'],
+.browser-profiles nav button:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.browser-profiles nav button:last-child {
+  color: var(--accent);
+}
+.browser-profiles form {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+}
+.browser-profiles label {
+  font-weight: 550;
+}
+.browser-profiles label .input {
+  display: block;
+  background: var(--page-subtle);
+  color: var(--text);
+  border: 1px solid var(--line);
+  font: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  margin-top: 6px;
+  width: 100%;
+  font-weight: 400;
+}
+.browser-profiles label .input:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+.browser-profiles details,
+.browser-profiles small,
+.browser-profiles p {
+  font-size: var(--type-caption);
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.browser-profiles summary {
+  cursor: pointer;
+}
+.browser-profiles .profile-access {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 1.55;
+  font-weight: 400;
+}
+.profile-access input {
+  accent-color: var(--accent);
+  flex: none;
+}
+.browser-profiles footer {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.browser-profiles footer button {
+  border-radius: 9px;
+  background: var(--accent);
+  color: white;
+  padding: 8px 12px;
+}
+.browser-profiles .profile-clear,
+.profile-confirm button:first-of-type,
+.browser-profiles [role='alert'] {
+  color: #c34646;
+  align-self: flex-start;
+  font-size: var(--type-caption);
+}
+.profile-confirm button {
+  margin: 8px 10px 0 0;
+}
+@media (max-width: 540px) {
+  .profile-body {
+    grid-template-columns: 1fr;
+  }
+  .browser-profiles nav {
+    display: flex;
+    max-height: 120px;
+    flex-wrap: wrap;
+  }
+  .browser-profiles nav button {
+    width: auto;
+  }
+  .browser-profiles form {
+    padding: 14px;
+  }
+  .profile-chip span {
+    display: none;
+  }
+}

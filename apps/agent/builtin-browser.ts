@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { AgentMessage, AgentTool } from '@earendil-works/pi-agent-core';
@@ -8,7 +9,7 @@ import { z } from 'zod';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { BrowserDriver, type BrowserInput, type BrowserView } from './browser-driver.ts';
 import { browserIntent } from './browser-intent.ts';
-import { webAddress } from './computer/browser.ts';
+import { publicAddress } from './computer/browser.ts';
 import type { ComputerHost } from './computer/host.ts';
 import { captureEngineSnapshot, verifiedArtifactBytes } from './engine-files.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
@@ -51,7 +52,7 @@ const tools = {
   browser_open: [
     open,
     '打开内置浏览器',
-    '可见的隔离窗口。项目内 HTML 传 path（默认 index.html），公开 HTTPS 传 url，二选一。相同项目版本复用窗口，restart 可重新开始。成功后使用 browser_action 和 browser_observe。',
+    '可见的隔离窗口。项目内 HTML 传 path（默认 index.html），公开 HTTP 或 HTTPS 网页传完整 url，二选一。相同项目版本复用窗口，restart 可重新开始。成功后使用 browser_action 和 browser_observe。',
   ],
   browser_observe: [
     z.object(watch).strict(),
@@ -71,6 +72,7 @@ const tools = {
 } as const;
 type Name = keyof typeof tools;
 type Options = {
+  fullAccess?: boolean;
   panel?: (entry?: string) => import('./panel-browser.ts').BrowserSurface;
   key: string;
   run: string;
@@ -95,6 +97,33 @@ type WindowState = {
   close: () => Promise<void>;
 };
 class UsageError extends Error {}
+
+// Tool calls sometimes retain the Markdown wrapper of a link in chat.
+// Only unwrap a single complete link. Never extract a URL from surrounding prose.
+export function browserAddress(raw: string) {
+  const value = raw.replace(/^[\s\u200B]+|[\s\u200B]+$/gu, '');
+  const href =
+    /^\[[^\]\n]*\]\((https?:\/\/\S+)\)$/i.exec(value)?.[1] ??
+    /^<([^<>]+)>$/.exec(value)?.[1] ??
+    /^`([^`]+)`$/.exec(value)?.[1] ??
+    value;
+  let url: URL;
+  try {
+    url = new URL(href.startsWith('//') ? 'https:' + href : href);
+  } catch {
+    throw new UsageError('网址格式不完整，请传完整的 HTTP 或 HTTPS 链接。项目页面请传 path。');
+  }
+  if (!['https:', 'http:'].includes(url.protocol))
+    throw new UsageError('网页支持 HTTP 和 HTTPS 链接。项目页面请传 path。');
+  if (url.username || url.password) throw new UsageError('请移除网址中嵌入的账号或密码。');
+  if (
+    (isIP(url.hostname) && !publicAddress(url.hostname)) ||
+    !url.hostname.includes('.') ||
+    /\.(?:internal|localhost|local)\.?$/.test(url.hostname)
+  )
+    throw new UsageError('请使用公网地址。项目页面请传 path，本机或内网地址无法访问。');
+  return url;
+}
 
 // Only a local project preview may outlive its turn. A subsequent turn must
 // reauthorize, explicitly open the same entry and verify the source to reuse it.
@@ -173,6 +202,7 @@ async function launch(o: Options, entry: string, remote: URL | undefined, signal
     try {
       const view = await driver.initBrowser(remote?.href ?? surface!.url, {
         resourceScope: surface?.resourceScope,
+        fullAccess: !!remote && o.fullAccess === true,
       });
       signal.throwIfAborted();
       if (!view.sandbox || !view.contextIsolation || view.nodeIntegration)
@@ -327,7 +357,7 @@ export class BuiltinBrowser {
   ) {
     const { host, run, stop } = this.o;
     if (!host) throw new UsageError('外部网站需要桌面端确认。');
-    if (!(await host.ask(run, { target: origin, kind, detail }, signal, stop, false))) {
+    if (!(await host.ask(run, { target: origin, kind, detail }, signal, stop, this.o.fullAccess === true))) {
       this.denied = true;
       await this.win?.close();
       throw new UsageError('未获授权，已停止访问。');
@@ -407,13 +437,9 @@ export class BuiltinBrowser {
           throw new UsageError('只允许项目内的 HTML 相对路径，例如 index.html。');
         let remote: URL | undefined;
         if (a.url) {
-          try {
-            remote = webAddress(a.url);
-          } catch {
-            throw new UsageError('只允许公开 HTTPS。项目页面请传 path，不传 URL。');
-          }
+          remote = browserAddress(a.url);
           if (
-            this.intent.scoped &&
+            this.intent.projectPreview &&
             !o.prompt
               .toLowerCase()
               .split(/[^a-z0-9.-]+/)
@@ -480,6 +506,8 @@ export class BuiltinBrowser {
       signal.throwIfAborted();
       if (!view.visible || !view.sandbox || !view.contextIsolation || view.nodeIntegration)
         throw new UsageError('未确认可见的隔离窗口，请检查内置窗口并重新观察。');
+      // Keep subsequent approval prompts in sync with an HTTP-to-HTTPS upgrade.
+      if (this.win.origin) this.win.origin = new URL(view.observation.url).origin;
       this.view = view;
       this.pendingObservation = false;
       this.version++;
@@ -503,7 +531,7 @@ export class BuiltinBrowser {
       }
       const receipt = {
         visible: true,
-        mode: this.win.local ? 'project' : 'https',
+        mode: this.win.origin?.split(':')[0] ?? 'project',
         view: 'v' + this.version,
         viewport: view.viewport,
         canGoBack: view.canGoBack,

@@ -33,6 +33,9 @@ let win,
   audioRecorder,
   videoRecorder,
   prefix,
+  allowedPage,
+  canBrowse,
+  redirectFailure,
   monitor = false,
   requestedViewport,
   lastObservationId,
@@ -129,9 +132,12 @@ function controlTextIssue(control) {
     return { reason: 'control-contrast', bounds: [left, top, right, bottom] };
   }
 }
-function installObserver(generic = false) {
+function installObserver(generic = false, crossSite = false) {
   if (globalThis.__lightmaoObserved) return;
-  const documentIdentity = crypto.randomUUID(),
+  // Plain HTTP documents lack randomUUID but still expose getRandomValues.
+  const observationKey = () => crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const documentIdentity = observationKey(),
     nodes = new Map(),
     ids = new WeakMap(),
     guardFailures = new WeakMap();
@@ -587,7 +593,7 @@ function installObserver(generic = false) {
       actions.push({ id: 'scroll-down', operation: 'SCROLL_DOWN', label: '向下滚动' });
     actions.push({ id: 'wait', operation: 'WAIT', label: generic ? '等待 1 秒' : '等待1秒后重新观察页面与游戏状态' });
     last = {
-      id: crypto.randomUUID(),
+      id: observationKey(),
       documentIdentity,
       forms: formSignature(),
       layout: [innerWidth, innerHeight, scrollX, scrollY],
@@ -621,8 +627,8 @@ function installObserver(generic = false) {
     const link = target?.closest('a[href],area[href]');
     if (!link) return;
     const url = URL.parse(link.getAttribute('href'), document.baseURI);
-    if (!url || url.origin !== location.origin || url.protocol !== location.protocol ||
-        url.username || url.password || link.getAttribute('target')?.toLowerCase() === '_blank')
+    if (!url || !['http:', 'https:'].includes(url.protocol) ||
+        (!crossSite && url.origin !== location.origin) || url.username || url.password || link.getAttribute('target')?.toLowerCase() === '_blank')
       rejectGuard('navigation-outside-preview');
   }
   function validate(id, point) {
@@ -712,7 +718,7 @@ function installObserver(generic = false) {
 async function evaluate(expression, stage) {
   atStage(stage);
   if (!win || win.isDestroyed()) throw rpcFailure('window-closed');
-  if (!win.webContents.getURL().startsWith(prefix))
+  if (!allowedPage(win.webContents.getURL()))
     throw rpcFailure('navigation-outside-preview');
   let result;
   try {
@@ -721,8 +727,9 @@ async function evaluate(expression, stage) {
         ')}}catch(error){return {ok:false,reason:globalThis.__lightmaoObserved?.failureReason(error)||"observer-exception"}}})()',
     }]);
   } catch {
-    throw rpcFailure('renderer-evaluation-failed');
+    throw redirectFailure ?? rpcFailure('renderer-evaluation-failed');
   }
+  if (redirectFailure) throw redirectFailure;
   if (!result?.ok) {
     const reasons = ['stale-observation', 'unobserved-action', 'stale-game-action', 'navigation-outside-preview',
       'stale-target', 'occluded-target', 'stale-target-label', 'stale-option'];
@@ -823,7 +830,7 @@ function requireGameViewport(receipt) {
 async function observe() {
   const viewport = await viewportReceipt();
   requireGameViewport(viewport);
-  await evaluate('(' + installObserver.toString() + ')(' + builtIn + ')', 'observer-install');
+  await evaluate('(' + installObserver.toString() + ')(' + builtIn + ',' + canBrowse() + ')', 'observer-install');
   let contexts = [];
   if (!builtIn && !monitor && win?.webContents.getURL().startsWith(prefix)) {
     try {
@@ -961,7 +968,7 @@ async function handle(input) {
     const url = new URL(input.url);
     monitor = !builtIn && input.monitor === true;
     const publicSite = builtIn && (url.protocol === 'https:' ||
-      (panel?.manual && url.protocol === 'http:' && url.hostname !== '127.0.0.1'));
+      (url.protocol === 'http:' && url.hostname !== '127.0.0.1'));
     if (
       !builtIn && (monitor
         ? !['http:', 'https:'].includes(url.protocol) || url.username || url.password
@@ -973,6 +980,8 @@ async function handle(input) {
     prefix = monitor || publicSite
       ? url.origin + '/'
       : url.origin + url.pathname.slice(0, url.pathname.indexOf('/', 1) + 1);
+    canBrowse = () => publicSite && (input.fullAccess === true || !!panel?.manual || !!panel?.detached?.());
+    allowedPage = publicSite ? browser.navigationFor(url, canBrowse) : target => target.startsWith(prefix);
     await app.whenReady();
     requestedViewport = {
       width: input.viewport?.width ?? 1040,
@@ -990,13 +999,27 @@ async function handle(input) {
         width: Math.max(240, Math.min(1920, Number(requestedViewport.width) || 1040)),
         height: Math.max(240, Math.min(1920, Number(requestedViewport.height) || 760)),
       };
-    const partition = session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
-    partition.on('will-download', (event) => event.preventDefault());
-    partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
-    partition.setPermissionCheckHandler(() => false);
-    if (panel) await partition.setProxy({mode:'direct'});
-    if (builtIn) await browser.secureBrowser(partition, url, input.resourceScope, panel?.manual);
-    partition.webRequest.onBeforeRequest((details, callback) => {
+    const saved = publicSite && panel?.partition;
+    if (saved && input.resourceScope !== undefined) throw Error('项目预览不能使用账号档案');
+    const partition = saved || session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
+    let registerView;
+    if (saved) {
+      registerView = await require('./browser-profiles.cjs').prepareProfile(partition);
+    } else {
+      partition.on('will-download', (event) => event.preventDefault());
+      partition.setPermissionRequestHandler((_w, _p, callback) => callback(false));
+      partition.setPermissionCheckHandler(() => false);
+      if (panel) await partition.setProxy({mode:'direct'});
+      if (builtIn) await browser.secureBrowser(partition, url, input.resourceScope, panel?.manual, canBrowse);
+    }
+    const redirects = publicSite && browser.redirectGuard();
+    const checkRequest = (details, callback) => {
+      if (redirects && details.resourceType === 'mainFrame' && /^https?:/.test(details.url) &&
+          redirects.repeated(details.url)) {
+        redirectFailure = rpcFailure('redirect-loop');
+        panel?.reportError?.(browser.browserMessage(redirectFailure, false));
+        return callback({ cancel: true });
+      }
       // Root-relative build assets resolve beside the selected entry page.
       // Keep navigation and the independent resource-scope header unchanged.
       if (!monitor && (input.visualAssets === true || builtIn) && input.resourceScope &&
@@ -1005,16 +1028,16 @@ async function handle(input) {
         const path = details.url.slice(url.origin.length + 1);
         return callback({ redirectURL: new URL('.', url).href + path });
       }
-      const asset = panel?.manual && publicSite &&
-        !['mainFrame','subFrame'].includes(details.resourceType) && details.url.startsWith('https://');
+      const asset = publicSite && browser.publicAsset(details);
       callback({
         cancel:
-          !asset && !details.url.startsWith(prefix) &&
+          !asset && !allowedPage(details.url) &&
           !details.url.startsWith('data:') &&
           !details.url.startsWith('blob:') &&
           details.url !== 'about:blank',
       });
-    });
+    };
+    if (!saved) partition.webRequest.onBeforeRequest(checkRequest);
     if (!monitor && input.resourceScope !== undefined) {
       if (typeof input.resourceScope !== 'string' || !/^[a-f0-9]{48}$/.test(input.resourceScope))
         throw Error('Invalid playtest resource scope');
@@ -1063,9 +1086,11 @@ async function handle(input) {
         backgroundThrottling: false,
       },
     });
+    registerView?.(win.webContents, checkRequest);
     if (!panel) win.setMenu(null);
     if (builtIn) {
-      navigationBlocks = await browser.configureWindow(win, url);
+      navigationBlocks = await browser.configureWindow(win, url, canBrowse, panel?.manual);
+      if (redirects) win.webContents.on('dom-ready', redirects.reset);
       win.webContents.on('did-start-navigation', (event) => {
         if (event.isMainFrame) lastObservationId = undefined;
       });
@@ -1100,18 +1125,31 @@ async function handle(input) {
     atStage('preview-load');
     const started = process.hrtime.bigint();
     try {
-      await win.loadURL(input.url, {
-        extraHeaders: 'Cache-Control: no-cache, no-store\nPragma: no-cache',
-      });
+      const options = { extraHeaders: 'Cache-Control: no-cache, no-store\nPragma: no-cache' };
+      if (publicSite)
+        await browser.loadPublicPage(win.webContents, input.url, options, allowedPage);
+      else await win.loadURL(input.url, options);
       if (builtIn) win.webContents.navigationHistory.clear();
     } catch {
-      throw rpcFailure('preview-load-failed');
+      throw redirectFailure ?? rpcFailure('preview-load-failed');
     }
     const loadMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
     if (motionArgument) motionDocumentId = (await readMotionSample())?.documentId;
     if (monitor) await new Promise((done) => setTimeout(done, 150));
     ready = true;
     if (panel?.manual) return;
+    if (publicSite) {
+      // loadURL may finish before an SPA populates its application root.
+      await evaluate(`new Promise(resolve => {
+        const deadline = Date.now() + 1500;
+        function check() {
+          if (document.body?.innerText.trim() || document.querySelector('input,button,canvas,video') ||
+              Date.now() >= deadline) resolve(true);
+          else setTimeout(check, 75);
+        }
+        check();
+      })`, 'observer-install');
+    }
     if (builtIn) return browserView();
     return {
       pid: process.pid,

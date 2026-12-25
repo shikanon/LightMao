@@ -176,7 +176,7 @@ async function nativeShell(command: string, cwd: string, signal?: AbortSignal): 
 
 export async function launchShell(
   executor: IsolatedExecutor,
-  request: { root: string; command: string; cwd?: string; protectedPaths?: readonly string[] },
+  request: { root: string; command: string; cwd?: string; protectedPaths?: readonly string[]; attachmentPaths?: ReadonlySet<string> },
   signal?: AbortSignal,
 ): Promise<IsolatedProcess> {
   signal?.throwIfAborted();
@@ -194,6 +194,7 @@ export async function launchShell(
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {
     root, cwd, writable: true, ...tools, protectedPaths: request.protectedPaths,
+    readPaths: [...tools.readPaths, ...(request.attachmentPaths || [])],
     env: { GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   });
 }

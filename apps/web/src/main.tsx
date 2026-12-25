@@ -1,3 +1,4 @@
+import { SystemPermissionCheck } from './features/SystemPermissions';
 import React from 'react';
 import { version } from '../../../package.json';
 import { createRoot } from 'react-dom/client';
@@ -25,6 +26,7 @@ function render() {
     <React.StrictMode>
       <UpdateConfirmation />
       <LogoFilters />
+      <SystemPermissionCheck first />
       {window.lightmaoDesktop?.showWindowMenu ? (
         <WindowsCaption showMenu={window.lightmaoDesktop.showWindowMenu}>
           <App />

@@ -1,3 +1,4 @@
+import { inventoryPage, inventoryPath } from './system-inventory.ts';
 import { nativeSearchPath } from './native-search.ts';
 import { locateProjectSymbols } from './project-symbols.ts';
 import { FileEdits, type FileChangeHooks } from './file-change-journal.ts';
@@ -375,6 +376,7 @@ export function createProjectTools(
   delivery?: DerivedDelivery,
   checkWrite?: import('./game-write-check.ts').GameWriteCheck,
   hooks?: FileChangeHooks,
+  globalDir?: string,
 ): AgentTool[] {
   const searchReuse: SearchReuse = {};
   const nativeSearch = !!nativeSearchPath();
@@ -674,6 +676,7 @@ export function createProjectTools(
       },
       label: '读取项目文件',
       description:
+        (globalDir ? '本机系统及软件快照用 path='+inventoryPath+'，可选 query 按软件名筛选，offset/limit 按条分页。' : '') +
         'Check existence with list_files. Omit limit (4000). Follow offset=nextOffset to null. line is 1-based. Over 512KiB use search_project fileSha256 + charOffset as offset (literal to 8MiB). JSON only: RFC6901 jsonPointer, follow jsonSelection.nextValueOffset via valueOffset. Exact source pages archived for read_tool_result.' +
         (delivery?.ordered ? ' derive: pass only left, op, right to calculate capacity from current JSON keys. Ordered counts and output are supplied by the host.' :
           delivery ? ' derive: compute field=left op right (JSON integer keys), target=output JSON or JS/TS const path. Optional listField[i]=ceil(counts[i]/field).' : '') +
@@ -681,6 +684,7 @@ export function createProjectTools(
       parameters: Type.Object({
         path: Type.String(),
         offset: Type.Optional(Type.Integer({ minimum: 0 })),
+        ...(globalDir && { query: Type.Optional(Type.String({maxLength: 128})) }),
         fileSha256: Type.Optional(Type.String({ pattern: '^[a-f0-9]{64}$' })),
         limit: textPageLimit.parameter,
         line: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -704,6 +708,13 @@ export function createProjectTools(
       }),
       execute: async (_, p, signal) => {
         const args = p as Record<string, unknown>;
+        if (globalDir && args.path === inventoryPath) {
+          try {
+            return result(await inventoryPage(globalDir, args));
+          } catch (error) {
+            return {...result({error:String(error)}),details:{failed:true,outcome:'failed'}};
+          }
+        }
         if (args.fileSha256 !== undefined && (args.derive !== undefined || args.check !== undefined ||
             args.jsonPointer !== undefined || args.line !== undefined))
           return {...result({error:'fileSha256 请与 offset 配合使用'}),details:{failed:true,outcome:'failed'}};

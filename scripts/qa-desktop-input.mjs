@@ -362,13 +362,15 @@ try {
   await page
     .getByRole('listitem')
     .filter({ hasText: 'drag-proof.md' })
-    .getByText('已添加', { exact: true })
+    .getByText('本机引用', { exact: true })
     .waitFor();
-  assert(api.store.list('asset', owner).some((v) => v.name === 'drag-proof.md'));
+  const localAssets = () => local.store.list('conversation-local-attachment', owner).map(row=>row.asset);
+  assert(localAssets().some((v) => v.name === 'drag-proof.md'));
+  assert(!api.store.list('asset',owner).some(v=>v.name==='drag-proof.md'));
   await page.getByRole('button', { name: '移除附件 drag-proof.md', exact: true }).click();
   assert.equal(await page.getByRole('listitem').filter({ hasText: 'drag-proof.md' }).count(), 0);
   record(
-    'HTML5 file drop uploads actual document bytes and removing a reference preserves the stored source',
+    'HTML5 file drop creates a local reference without a cloud upload',
   );
   await page.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -386,8 +388,8 @@ try {
   await editor.focus();
   await page.keyboard.press(mod + '+V');
   const clip = page.getByRole('listitem').filter({ hasText: '截图-' });
-  await clip.getByText('已添加', { exact: true }).waitFor();
-  imageAssetId = api.store.list('asset', owner).findLast((v) => v.name.startsWith('截图-')).id;
+  await clip.getByText('本机引用', { exact: true }).waitFor();
+  imageAssetId = localAssets().findLast((v) => v.name.startsWith('截图-')).id;
   await editor.fill('INPUT_VISION 请查看粘贴的截图。');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
   const run = await until(
@@ -400,11 +402,13 @@ try {
   );
   assert.equal(run.status, 'completed', run.error);
   assert.equal(counts.vision, 1);
+  assert(!api.store.get('asset',imageAssetId,owner));
   assert(requests.at(-1).assetIds.includes(imageAssetId));
   record(
     'Clipboard screenshot becomes a real message asset and reaches the independent vision tool through the actual Pi loop',
   );
-  await page.route('**/api/assets', async (route) => {
+  await page.route('**/local/projects/*/attachments', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
     if (!failedUpload) {
       failedUpload = true;
       await route.fulfill({
@@ -415,7 +419,7 @@ try {
     } else await route.continue();
   });
   await page.getByRole('button', { name: '添加技能或资料', exact: true }).click();
-  await page.getByRole('button', { name: '上传图片、文件、录屏或音频', exact: true }).click();
+  await page.getByRole('button', { name: '添加本机图片、文件、录屏或音频', exact: true }).click();
   await page.getByLabel('添加对话附件', { exact: true }).setInputFiles({
     name: 'retry-proof.txt',
     mimeType: 'text/plain',
@@ -426,12 +430,12 @@ try {
   await editor.fill('不要在附件未就绪时发送');
   assert(await page.getByRole('button', { name: '发送消息', exact: true }).isDisabled());
   await retryRow.getByRole('button', { name: '重试附件 retry-proof.txt' }).click();
-  await retryRow.getByText('已添加', { exact: true }).waitFor();
+  await retryRow.getByText('本机引用', { exact: true }).waitFor();
   assert.equal(
-    api.store.list('asset', owner).filter((v) => v.name === 'retry-proof.txt').length,
+    localAssets().filter((v) => v.name === 'retry-proof.txt').length,
     1,
   );
-  await page.unroute('**/api/assets');
+  await page.unroute('**/local/projects/*/attachments');
   await page.getByRole('button', { name: '移除附件 retry-proof.txt', exact: true }).click();
   record(
     'An unfinished attachment blocks send; explicit retry reconciles the intent and yields exactly one stored asset',
@@ -439,7 +443,8 @@ try {
   let uploadCaptured = false,
     releaseUpload;
   const uploadGate = new Promise((r) => (releaseUpload = r));
-  await page.route('**/api/assets', async (route) => {
+  await page.route('**/local/projects/*/attachments', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
     uploadCaptured = true;
     await uploadGate;
     await route.abort('aborted').catch(() => {});
@@ -456,7 +461,7 @@ try {
     await page
       .getByRole('listitem')
       .filter({ hasText: 'cancel-proof.txt' })
-      .getByText('上传中', { exact: true })
+      .getByText('本机准备中', { exact: true })
       .isVisible(),
   );
   await page.getByRole('button', { name: '移除附件 cancel-proof.txt', exact: true }).click();
@@ -464,7 +469,7 @@ try {
   await delay(150);
   assert.equal(await page.getByRole('listitem').filter({ hasText: 'cancel-proof.txt' }).count(), 0);
   assert(!api.store.list('asset', owner).some((v) => v.name === 'cancel-proof.txt'));
-  await page.unroute('**/api/assets');
+  await page.unroute('**/local/projects/*/attachments');
   record(
     'Removing an in-flight attachment cancels waiting and a late error never brings the row back',
   );
@@ -504,7 +509,7 @@ try {
     [...videoBytes],
   );
   const videoRow = page.getByRole('listitem').filter({ hasText: 'input-reference.mp4' });
-  await videoRow.getByText('已添加', { exact: true }).waitFor({ timeout: 30000 });
+  await videoRow.getByText('本机引用', { exact: true }).waitFor({ timeout: 30000 });
   const reference = local.store
     .list('reference-media', owner)
     .find((v) => v.name === 'input-reference.mp4');
@@ -638,6 +643,7 @@ try {
       LIGHTMAO_API_URL: api.app.listeningOrigin,
       API_PORT: String(api.app.server.address().port),
       LIGHTMAO_USER_DATA_DIR: profile,
+      LIGHTMAO_QA_PROFILE: profile,
       LIGHTMAO_DATA_DIR: join(root, 'agent'),
       LIGHTMAO_DEMO: 'false',
     };

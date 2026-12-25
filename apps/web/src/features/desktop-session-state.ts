@@ -13,6 +13,7 @@ export interface ConversationAttachment {
   bytes: number;
   status: AttachmentState;
   assetId?: string;
+  local?: boolean;
   referenceId?: string;
   sha256?: string;
   error?: string;
@@ -66,11 +67,12 @@ function attachment(value: unknown): ConversationAttachment | undefined {
     mime: typeof a.mime === 'string' ? a.mime.slice(0, 160) : '',
     bytes: Number(a.bytes),
     status,
+    ...(a.local === true ? { local: true } : {}),
     ...(typeof a.assetId === 'string' ? { assetId: a.assetId.slice(0, 100) } : {}),
     ...(typeof a.referenceId === 'string' ? { referenceId: a.referenceId.slice(0, 100) } : {}),
     ...(typeof a.sha256 === 'string' ? { sha256: a.sha256.slice(0, 64) } : {}),
     ...(status === 'unknown'
-      ? { error: '处理曾中断，将先核对已有上传结果。' }
+      ? { error: '处理曾中断，将先核对已有附件。' }
       : typeof a.error === 'string'
         ? { error: a.error.slice(0, 300) }
         : {}),

@@ -1,15 +1,10 @@
 const { BrowserWindow, screen, shell, systemPreferences, nativeTheme } = require('electron');
 const { join } = require('node:path');
 
-const panes = {
-  accessibility: 'Privacy_Accessibility',
-  screen: 'Privacy_ScreenCapture',
-};
+const { privacyURL, macPermissions } = require('./system-permissions.cjs');
 function permissions() {
-  return {
-    accessibility: systemPreferences.isTrustedAccessibilityClient(false),
-    screen: systemPreferences.getMediaAccessStatus('screen') === 'granted',
-  };
+  const { accessibility, screen } = macPermissions(systemPreferences);
+  return { accessibility: accessibility === 'granted', screen: screen === 'granted' };
 }
 
 // The only source of answers is this local, sandboxed window. Neither the
@@ -78,10 +73,10 @@ function showRequest(approval, { signal, shortcut, onCreate, fullAccess } = {}) 
         if (approval.permission && !permissions()[approval.permission]) return refresh();
         finish(true);
       } else if (action === 'refresh') refresh();
-      else if (action === 'settings' && guide && Object.hasOwn(panes, value)) {
+      else if (action === 'settings' && guide && ['accessibility', 'screen'].includes(value)) {
         // This fixed link is opened only in response to a local user click.
         void shell
-          .openExternal('x-apple.systempreferences:com.apple.preference.security?' + panes[value])
+          .openExternal(privacyURL(value))
           .catch(() => refresh(true));
       }
     });

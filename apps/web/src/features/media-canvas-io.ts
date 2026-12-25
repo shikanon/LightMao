@@ -73,6 +73,8 @@ export async function readMedia(
   } else if (source.type === 'local') path = `${localMediaPath(source.sessionId || sessionId, source.id)}?projectId=${encodeURIComponent(projectId)}`;
   else if (source.type === 'reference')
     path = `/local/references/${encodeURIComponent(source.id)}/${original ? 'canvas-original' : 'preview'}`;
+  else if (source.localAttachment)
+    path = `/local/projects/${encodeURIComponent(projectId)}/attachments/${encodeURIComponent(source.id)}/content`;
   else path = `/api/assets/${encodeURIComponent(source.id)}/content`;
   const response = await authenticatedFetch(path, { signal });
   if (!response.ok)

@@ -24,7 +24,7 @@ export const browserFailureDiagnosticSchema = z.object({
     'occluded-target', 'stale-target-label', 'stale-option', 'observer-exception',
     'renderer-evaluation-failed', 'window-closed', 'navigation-outside-preview',
     'viewport-measurement-unavailable', 'capture-dimensions-unavailable',
-    'viewport-size-mismatch', 'capture-failed', 'preview-load-failed',
+    'viewport-size-mismatch', 'capture-failed', 'preview-load-failed', 'redirect-loop',
     'unsupported-command', 'host-operation-failed', 'browser-replay-command-mismatch',
     'worker-ended', 'rpc-timeout', 'driver-closed',
   ]),

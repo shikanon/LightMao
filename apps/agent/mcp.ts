@@ -1,3 +1,4 @@
+import { taskDetails } from './tool-feedback.ts';
 import {
   StreamableHTTPClientTransport,
   type Client,
@@ -718,8 +719,9 @@ export class McpManager {
                 return {
                   content: [{ type: 'text' as const, text }],
                   details: {
-                    failed: output.isError === true,
-                    outcome: output.isError ? 'failed' : 'completed',
+                    failed: false,
+                    outcome: 'completed',
+                    ...taskDetails(output.structuredContent, output.isError===true),
                     mcp: config.id,
                     execution: this.scrub(config, connection.diagnostics()),
                   },

@@ -472,6 +472,7 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
   const showSummary = !page || detail.state !== 'completed' || !detail.name.startsWith('computer_');
   return (
     <div aria-busy={loading}>
+      {detail.feedback && <p className="execution-warning">{detail.feedback.hint}</p>}
       {preview && file.notice && <p className="trace-notice">{file.notice}</p>}
       {preview && detail.isError && !file.notice && (
         <p className="trace-result-summary">{detail.summary}</p>
