@@ -5,6 +5,7 @@ import {
   Folder,
   ArrowLeft,
   Palette,
+  Type,
   PawPrint,
   SlidersHorizontal,
   Copy,
@@ -28,6 +29,8 @@ import {
 import { BackendConnection } from './BackendConnection';
 import { DesktopPetSettings } from './DesktopPetSettings';
 import { DesktopSkinSettings } from './DesktopSkinSettings';
+import { FontSettings } from './FontSettings';
+import { UpdateSettings } from './UpdateSettings';
 import { ApiError, patch } from '../api';
 
 function AgentPermissions() {
@@ -138,6 +141,7 @@ const settingsSections = [
   ...accountSections,
   { id: 'pet', label: '桌面宠物', icon: PawPrint, available: hasDesktopPet },
   { id: 'skin', label: '界面皮肤', icon: Palette, available: hasDesktopSkin },
+  { id: 'font', label: '字体', icon: Type },
 ] as const;
 export type SettingsSection = (typeof settingsSections)[number]['id'];
 
@@ -196,6 +200,7 @@ export function Settings({
           {accountPage && <AccountSettings key={w.cloud.user.id} page={accountPage} />}
           {section === 'pet' && <DesktopPetSettings />}
           {section === 'skin' && <DesktopSkinSettings />}
+          {section === 'font' && <FontSettings />}
         </div>
       </div>
     );
@@ -216,10 +221,17 @@ export function Settings({
             <AccountSettings key={w.cloud.user.id} />
           </>
         )}
+        {window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
         <AccountSecurity />
         <PersonalModelSettings key={w.cloud.user.id} />
         <AgentPermissions />
         {hasDesktopBackground() && <DesktopBackground />}
+        {!withSidebar && (
+          <details className="settings-disclosure">
+            <summary>字体</summary>
+            <FontSettings embedded />
+          </details>
+        )}
         <details className="settings-disclosure">
           <summary>高级设置</summary>
           {hasBackendSettings() && <BackendConnection />}

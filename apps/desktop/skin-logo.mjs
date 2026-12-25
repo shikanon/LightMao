@@ -1,4 +1,4 @@
-export const builtInLogos = ['lightmao-silhouette', 'lightmao', 'lightmao-coral'];
+export const builtInLogos = ['lightmao-silhouette', 'lightmao-orange', 'lightmao', 'lightmao-coral'];
 
 export const logoInks = { black: '#000000', white: '#ffffff', orange: '#fb6e01', blue: '#3484f6' };
 

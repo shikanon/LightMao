@@ -1,5 +1,5 @@
 :root {
-  font-family:
+  --system-font:
     Inter,
     -apple-system,
     BlinkMacSystemFont,
@@ -7,6 +7,7 @@
     'PingFang SC',
     'Microsoft YaHei',
     sans-serif;
+  font-family: var(--system-font);
   color: var(--text);
   background: var(--window-frame, var(--sidebar));
   font-synthesis: none;

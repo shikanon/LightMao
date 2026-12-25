@@ -25,6 +25,7 @@ const artworkIds = Object.keys(skinArtwork) as (keyof typeof skinArtwork)[];
 const initialStrength = 76;
 const logoNames: Record<BuiltInLogo, string> = {
   'lightmao-silhouette': '月弧',
+  'lightmao-orange': '剪影猫',
   lightmao: '浅蓝轻喵',
   'lightmao-coral': '珊瑚轻喵',
 };
