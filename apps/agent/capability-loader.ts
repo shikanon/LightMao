@@ -64,6 +64,7 @@ export function capabilityLoader(
     browserConnected?: () => boolean;
     ready?: (name: string) => boolean;
     gameTeamActive?: boolean;
+    contentCreation?: boolean;
     onLoaded?: (groups: string[]) => void;
   } = {},
 ) {
@@ -155,9 +156,14 @@ export function capabilityLoader(
     }
   // Shared job lookup/import tools do not provide image or video generation.
   // Keep them in the audio group without advertising two spurious groups.
-  if (options.gameTeamActive === false && groups.audio) {
-    if (!groups.image?.some(name => !groups.audio.includes(name))) delete groups.image;
-    if (!groups.video?.some(name => !groups.audio.includes(name))) delete groups.video;
+  if (options.gameTeamActive === false) {
+    for (const kind of ['image', 'video'])
+      if (!groups[kind]?.includes('generate_' + kind)) delete groups[kind];
+    // When no generator is configured the remaining declarations still support history.
+    if (options.contentCreation && !groups.audio?.includes('generate_audio')) {
+      if (!groups.image && !groups.video && groups.audio) groups.media = groups.audio;
+      delete groups.audio;
+    }
   }
   const groupNames = Object.keys(groups);
   // An unavailable group may be queried for a reason, never made executable.
@@ -187,6 +193,16 @@ export function capabilityLoader(
     if (/记忆|笔记|经验|避坑|更正|复盘|memory|note|retrospect/i.test(intent)) load('memory');
     for (const group of options.loadedGroups || [])
       load(group);
+    if (options.contentCreation) {
+      if (/讲解|知识|文字|排版|代码|动画|3D|UI|渲染|剪辑|导出/i.test(intent)) {
+        load('project');
+        load('terminal');
+      }
+      if (/搜索|搜集|查找|上网|找.{0,10}素材|网络素材|search/i.test(intent)) load('browser');
+      if (/实拍|镜头|真人|电影|光影|运镜|玄幻|战斗|视频|video/i.test(intent)) load('video');
+      if (/插图|封面|配图|分镜图|首帧|尾帧|生图|image/i.test(intent)) load('image');
+      if (/旁白|配音|对白|语音|口播|解说|朗读|narrat|voice.?over|speech/i.test(intent)) load('audio');
+    }
     if (codeIntent) load('code');
     if (codeIntent || /编译|构建|单测|测试|语法|npm|yarn|\b(?:test|build|check|typescript)\b|\.[cm]?[jt]sx?\b/i.test(intent)) load('verification');
     if (options.goal || /取舍|并行|会审|协作|独立评审|排障|反复|换方案|second opinion|independent review/i.test(intent)) load('consultation');

@@ -1,3 +1,4 @@
+import { contentCreationSkills } from './content-creation-skills.ts';
 import { shellToolNames } from './shell-tools.ts';
 import { browserPlugin } from './builtin-browser.ts';
 import { computerPlugin, computerSkill } from './computer-use.ts';
@@ -535,6 +536,7 @@ ${gameAssetPreparation}`,
   gameVisualReviewSkill,
 ];
 export const defaultSkills: Skill[] = [
+  ...contentCreationSkills,
   computerSkill,
   {
     id: 'level-design',

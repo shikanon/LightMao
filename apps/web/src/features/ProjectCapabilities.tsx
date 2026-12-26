@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentPlugin } from '../../../../packages/shared/content-creation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Lightbulb, Puzzle, Search } from 'lucide-react';
 import { api, patch } from '../api';
@@ -89,7 +90,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
       entries.push({
         kind: 'plugins',
         id: plugin.id,
-        name: plugin.name,
+        name: teamId === contentCreationTeam.id ? contentPlugin(plugin).name : plugin.name,
         enabled: plugin.enabled && plugin.available !== false,
         unavailable: plugin.available === false ? <Status>已下架</Status> : undefined,
         source: (

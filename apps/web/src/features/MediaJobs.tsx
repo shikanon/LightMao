@@ -1,3 +1,4 @@
+import { contentMedia } from '../../../../packages/shared/content-creation';
 import { useEffect, useState } from 'react';
 import { Image, Film, Music, Download, RefreshCw, SquarePen } from 'lucide-react';
 import { api, post, assetMediaUrl, downloadAsset } from '../api';
@@ -15,7 +16,7 @@ const labels = {
 };
 const mediaKinds = {
   image: { icon: <Image size={18} />, label: '角色 / 场景图片' },
-  video: { icon: <Film size={18} />, label: 'Seedance 2.5 视频' },
+  video: { icon: <Film size={18} />, label: '视频' },
   audio: { icon: <Music size={18} />, label: 'Seed-Audio 配乐 / 音效' },
 };
 function MediaPreview({ asset }: { asset: Asset }) {
@@ -100,7 +101,7 @@ export function MediaJobs({ sessionId, active, openCanvas }: {
             <span>{labels[job.status]}</span>
           </header>
           <p className="form-hint">
-            {mediaKinds[job.kind].label} · {new Date(job.createdAt).toLocaleTimeString('zh-CN')}
+            {job.model === contentMedia[job.kind].modelId ? contentMedia[job.kind].name : mediaKinds[job.kind].label} · {new Date(job.createdAt).toLocaleTimeString('zh-CN')}
           </p>
           {job.error && (
             <p role="alert" className="workflow-error">

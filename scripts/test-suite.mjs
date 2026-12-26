@@ -13,6 +13,7 @@ const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',
+  'tests/content-creation.test.ts',
   'tests/shell-processes.test.ts',
   'tests/shell-launcher.test.ts',
   'tests/shell-host.test.ts',

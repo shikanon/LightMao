@@ -103,6 +103,11 @@ const generalTasks = [
   { icon: FileText, label: '整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
   { icon: Lightbulb, label: '制定计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
 ];
+const contentTasks = [
+  { icon: Code2, label: '知识动画', text: '用代码制作一段 30 秒的知识视频，用文字和 UI 动画讲清浏览器如何加载网页，配中文旁白和字幕，导出横屏 MP4 和源码。' },
+  { icon: Film, label: '电影镜头', text: '用视频模型直接生成一段 8 秒横屏真人玄幻镜头。雨夜的剑客冲过石桥，镜头贴地跟拍，绕到身侧再升高，露出云海中的山城。' },
+  { icon: Image, label: '混合剪辑', text: '制作一段介绍潮汐的竖屏视频。搜索可用的海岸实景素材，用代码绘制 3D 日月地球示意动画，配旁白并标注素材来源。' },
+];
 const gameTasks = [
   { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
   { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
@@ -486,7 +491,8 @@ export function Workbench({
       await w.refresh();
     }, '已恢复为项目默认工作台');
   };
-  const quickTasks = gameTeamActive ? gameTasks : generalTasks;
+  const contentActive = activeTeam === 'content-creation';
+  const quickTasks = contentActive ? contentTasks : gameTeamActive ? gameTasks : generalTasks;
   const firstTask = useMemo(
     () => (s?.id ? Math.floor(Math.random() * quickTasks.length) : 0),
     [s?.id, quickTasks],
@@ -1053,7 +1059,7 @@ export function Workbench({
                 <GitBranch size={13} /><span>{s.worktree.branch}</span>
               </button>
             )}
-            {gameTeamActive && activeTeam && (() => {
+            {activeTeam && (() => {
               const team = expertTeamById(activeTeam);
               const short = team?.name.includes('·')
                 ? `${team.name.split('·').pop()?.trim()} 工作台`
@@ -1063,7 +1069,7 @@ export function Workbench({
                   className={`active-team-chip${pinnedTeam ? ' pinned' : ''}`}
                   data-tooltip={team?.name}
                 >
-                  <Gamepad2 size={13} aria-hidden="true" />
+                  {contentActive ? <Film size={13} aria-hidden="true" /> : <Gamepad2 size={13} aria-hidden="true" />}
                   <span className="active-team-chip-label">{short}</span>
                   {s.activeRunId ? null : pinnedTeam ? (
                     <button
@@ -1774,6 +1780,7 @@ export function Workbench({
           {!unavailable && project && ((preview && tab === 'canvas') || visitedCanvas === artifactTabs.key) && (
             <CanvasBoundary key={artifactTabs.key} active={preview && tab === 'canvas'}>
               <MediaCanvas
+                contentCreation={contentActive}
                 state={artifactTabs.value.canvas}
                 projectId={project.id}
                 sessionId={s.id}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Box,
+  Clapperboard,
   Gamepad2,
   Layers,
   Lightbulb,
@@ -13,12 +14,13 @@ import {
   bundledGameSkill,
   expertTeamMatchesEngine,
   gameExpertTeam,
-  gameProductionTeams,
+  workbenchTeams,
   mcpScope,
   skillScope,
   type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
+import { contentCreationTeam } from '../../../../packages/shared/content-creation';
 import type { McpPlugin, Project } from '../../../../packages/shared/types';
 import { api } from '../api';
 import { Plugins } from './Plugins';
@@ -35,6 +37,7 @@ type Connections = { state: 'loading' | 'error' } | { state: 'loaded'; items: Mc
 
 const teamIcons: Record<ExpertTeamId, LucideIcon> = {
   'game-development': Layers,
+  'content-creation': Clapperboard,
   'game-canvas-2d': Palette,
   'game-threejs-3d': Box,
   'game-godot': Gamepad2,
@@ -92,7 +95,7 @@ export function ExpertTeams() {
       return !bundledGameSkill(skill) && scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id;
     });
   const teams: TeamDef[] = [
-    ...gameProductionTeams,
+    ...workbenchTeams,
     ...(installed && showLegacy ? [gameExpertTeam] : []),
   ];
 
@@ -237,7 +240,8 @@ function TeamDetailModal({
 }) {
   const Icon = teamIcon(team.id);
   const { skills, tools } = useTeamMembers(team, connections);
-  const ctx = currentCapabilities(useWorkspace());
+  const w = useWorkspace();
+  const ctx = currentCapabilities(w);
   const selected = ctx.team === team.id;
   return (
     <Modal wide title={team.name} onClose={onClose}>
@@ -251,6 +255,7 @@ function TeamDetailModal({
         <p className="team-hint">
           {selected ? '当前会话正在使用此工作台。' : '选用此工作台后，以下扩展才会生效。'}
           仍遵循全局开关和项目设置。
+          {team.id === contentCreationTeam.id && '图片、语音和视频生成通过 LightMao 官方后台统一计费。'}
         </p>
 
         <section className="workbench-detail-section">
@@ -290,9 +295,9 @@ function TeamDetailModal({
               {tools.map((entry) => {
                 const state = entry.kind === 'mcp'
                   ? mcpState(entry.plugin, ctx)
-                  : builtinState(entry.plugin, ctx);
+                  : builtinState(entry.plugin, ctx, w.cloud.features, team.id);
                 const off = !entry.plugin.enabled || (entry.kind === 'plugins' && entry.plugin.available === false)
-                  || (selected && !state.active);
+                  || 'backendUnavailable' in state || (selected && !state.active);
                 return (
                   <span key={entry.kind + ':' + entry.plugin.id} className={`wb-chip${off ? ' is-off' : ''}`}>
                     {entry.plugin.name}

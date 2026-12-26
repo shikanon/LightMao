@@ -1,3 +1,4 @@
+import { contentMedia } from './content-creation.ts';
 import type { Usage } from './types.ts';
 
 export type PriceUnit = 'tokens' | 'image' | 'video' | 'minute';
@@ -146,8 +147,9 @@ export function quote(
         BigInt(hitAudio) * fixed(r.cachedAudio ?? 0));
   } else if (unit === 'image') {
     if (!usage.imagePixels?.length || !count(usage.referenceCount)) return skip('missing-usage');
-    // Seedream 5 includes the first reference. Layers are priced individually.
-    cost = BigInt(Math.max(0, usage.referenceCount - 1)) * fixed(rates[0].input);
+    // Seedream 5.5 charges every reference, including the first.
+    const included = usage.model === contentMedia.image.modelId ? 0 : 1;
+    cost = BigInt(Math.max(0, usage.referenceCount - included)) * fixed(rates[0].input);
     for (const pixels of usage.imagePixels) {
       if (!count(pixels) || !pixels) return skip('missing-usage');
       const r = tier(rates, pixels);

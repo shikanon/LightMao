@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentPlugin } from '../../../../packages/shared/content-creation';
 import { useCallback, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { patch } from '../api';
@@ -46,14 +47,14 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
     : !computer ? '当前客户端没有电脑操作宿主，请使用桌面端。'
     : (computer.nativeWindows ? '支持 Mac 应用窗口。' : '仅支持独立网页，不能接管已有窗口。') +
       (browserNames ? '已检测到 ' + browserNames + '，不共享登录状态。' : '未检测到 Edge 或 Chrome。');
-  const plugins = (teamId ? w.cloud.plugins : pluginsInExpertScope(w.cloud.plugins, null)).map((plugin) => ({
+  const plugins = (teamId === contentCreationTeam.id ? w.cloud.plugins.map(contentPlugin) : teamId ? w.cloud.plugins : pluginsInExpertScope(w.cloud.plugins, null)).map((plugin) => ({
     plugin: plugin.id === 'frontend-engine' && !teamId ? { ...plugin, category: '开发工具' } : plugin.id !== 'computer-use' ? plugin : {
       ...plugin, description: computerHint + ' 仅限已授权的普通交互会话。',
       capabilities: computer?.nativeWindows ? plugin.capabilities :
         [computerHint, ...(browserNames ? ['读取网页控件和截图，点击、填写、滚动与下载文件'] : [])],
     },
     ...builtinPluginToolsByScope(plugin, teamId),
-    state: builtinState(plugin, ctx),
+    state: builtinState(plugin, ctx, w.cloud.features, teamId),
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
   const scoped = plugins.filter(({ expertTeam }) => !teamId || expertTeam.length > 0);
@@ -61,9 +62,9 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
   const needle = query.trim().toLowerCase();
   const visible = enabledFirst(
     scoped.filter(
-      ({ plugin: p, global, expertTeam }) =>
+      ({ plugin: p, global }) =>
         (filter === 'all' || p.installed === (filter === 'installed')) &&
-        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${expertTeam.length ? '游戏制作工作台' : ''}`
+        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${teamId ? expertTeamById(teamId)?.name : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -136,7 +137,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
                       pluginIcon={plugin.icon}
                       name={plugin.name}
                       description={plugin.description}
-                      summary={expertTeam.length
+                      summary={teamId === contentCreationTeam.id ? plugin.description : expertTeam.length
                         ? global.length
                           ? plugin.id === 'frontend-engine' ? 'Web 指南通用 · 引擎限 Three.js 3D' : '通用功能与工作台扩展'
                           : teamRange((id) => builtinPluginToolsByScope(plugin, id).expertTeam.length > 0)

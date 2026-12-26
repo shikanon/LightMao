@@ -1,3 +1,4 @@
+import { contentMedia } from '../../packages/shared/content-creation.ts';
 import { defaultFoodPerYuan } from '../../packages/shared/account.ts';
 import { z } from 'zod';
 import {
@@ -105,6 +106,20 @@ function rate(
 ): Rate {
   return { input, cached, output, audio, cachedAudio };
 }
+// 720p video without video inputs, and speech without video. Use regular rates,
+// not a temporary promotion. Preserve any administrator-specified prices.
+function contentPrices(): ModelPrice[] {
+  return [
+    { model: contentMedia.video.modelId, unit: 'video', rates: [rate(0, 0, 28)] },
+    { model: contentMedia.audio.modelId, unit: 'minute', rates: [rate(0, 0, 1)] },
+    { model: contentMedia.image.modelId, unit: 'image', rates: [
+      { ...rate(0.05, 0, 0.13), upTo: 2610000 },
+      { ...rate(0.05, 0, 0.23), upTo: 4630000 },
+      rate(0.05, 0, 0.52),
+    ] },
+  ];
+}
+
 // Ark regular online rates. https://docs.volcengine.com/docs/ark/model-pricing?lang=zh
 // Seed Audio 1.0 reference rate: https://docs.volcengine.com/docs/doubao-voice/billing-instructions?lang=zh
 export function initialPrices(at: string): PriceVersion {
@@ -169,6 +184,7 @@ export function initialPrices(at: string): PriceVersion {
     },
     { model: 'doubao-seedream-5-0-flash-260915', unit: 'image', rates: [rate(0, 0, 0.12)] },
     { model: 'doubao-seedance-2-5-260628', unit: 'video', rates: [rate(0, 0, 70)] },
+    ...contentPrices(),
     { model: 'seed-audio-1.0', unit: 'minute', rates: [rate(0, 0, 1)] },
   );
   return {
@@ -195,6 +211,21 @@ export class PriceCatalog {
         .prepare("INSERT OR IGNORE INTO records(kind,id,owner,data) VALUES(?,'1','system',?)")
         .run(kind, JSON.stringify(initial));
     }
+    const configured = new Set(this.read().models.map(m => m.model));
+    if (contentPrices().some(row => !configured.has(row.model))) {
+      this.store.db.exec('BEGIN IMMEDIATE');
+      try {
+        const prior = this.read();
+        const missing = contentPrices().filter(row => !prior.models.some(m => m.model === row.model));
+        if (missing.length) this.publish({
+          revision: prior.revision,
+          note: '补充内容创作工作台方舟模型常规在线价格',
+          book: { foodPerYuan: prior.foodPerYuan, multiplier: prior.multiplier,
+            quiet: prior.quiet, models: [...prior.models, ...missing] },
+        }, 'system');
+        this.store.db.exec('COMMIT');
+      } catch (error) { this.store.db.exec('ROLLBACK'); throw error; }
+    }
   }
   read(revision?: number): PriceVersion {
     if (revision !== undefined) {
@@ -219,7 +250,7 @@ export class PriceCatalog {
       .filter((m): m is string => !!m);
     return {
       current,
-      configured: [...new Set(configured)],
+      configured: [...new Set([...configured, ...contentPrices().map(row => row.model)])],
       history: versions.map(({ revision, at, note, actor }) => ({ revision, at, note, actor })),
     };
   }

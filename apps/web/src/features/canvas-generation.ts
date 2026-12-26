@@ -101,7 +101,7 @@ async function tailFrame(item: CanvasItem, scope: Scope, signal: AbortSignal) {
   }
 }
 
-type Scope = { projectId: string; sessionId: string };
+type Scope = { projectId: string; sessionId: string; profile?: 'content-creation' };
 
 async function pictureGuide(item: CanvasItem, job: Exclude<CanvasGeneration, { type: 'extend' }>, scope: Scope, signal: AbortSignal) {
   const image = await loadImage(await canvasItemFile(item, scope.sessionId, scope.projectId, signal), signal);

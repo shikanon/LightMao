@@ -47,6 +47,7 @@ export const toolLabels: Record<string, string> = {
   discover_capabilities: '发现可用能力',
   request_capability: '请求启用能力',
   complete_goal: '核对目标证据',
+  generate_audio: '创建音频生成任务',
   generate_image: '创建图片生成任务',
   generate_video: '创建视频生成任务',
   wait_media_job: '等待同一媒体任务',

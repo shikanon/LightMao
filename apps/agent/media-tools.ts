@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentMedia } from '../../packages/shared/content-creation.ts';
 import { taskDetails } from './tool-feedback.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
@@ -62,6 +63,7 @@ export function createMediaTools(options: {
   generationHistory?: boolean;
   nativeLayerSource?: (assetId: string) => ReturnType<typeof readNativeReferenceCrop>;
   audioGeneration?: boolean;
+  contentCreation?: boolean;
   /** Shared job tools must not expose specialist jobs after leaving a team. */
   audioOnly?: boolean;
   imageMultipleReferences?: boolean;
@@ -224,6 +226,8 @@ export function createMediaTools(options: {
       throw error;
     }
   }
+  const content = !!options.contentCreation;
+  const maxDuration = content ? 30 : 12;
   const tools: AgentTool[] = [];
   for (const operation of [
     'generate_image',
@@ -234,6 +238,7 @@ export function createMediaTools(options: {
     const kind =
       operation === 'generate_video' ? 'video' : operation === 'generate_audio' ? 'audio' : 'image';
     if (options.audioOnly && kind !== 'audio') continue;
+    if (content && operation === 'decompose_reference_image') continue;
     if (kind === 'audio' && !options.audioGeneration) continue;
     const needsReference = kind !== 'audio' && options.requireReferenceAsset;
     const promptLimit = kind === 'audio' ? 3000 : 6000;
@@ -245,7 +250,7 @@ export function createMediaTools(options: {
     const changeAlphaPadding = composeAlpha && options.videoAlphaAnchorPadding;
     tools.push({
       name: operation,
-      label: decomposing
+      label: content ? contentMedia[kind].name : decomposing
         ? '将实际参考图拆为透明素材图层'
         : kind === 'image'
           ? '生成角色或场景图片'
@@ -253,8 +258,9 @@ export function createMediaTools(options: {
             ? '生成大招或过场视频'
             : '生成音乐或音效',
       executionMode: 'sequential',
-      description:
-        (needsReference && !decomposing
+      description: content
+        ? contentMedia[kind].hint + ' 通过官方后台统一计费。只提交一次，用 wait_media_job 查询同一 jobId，完成后导入项目。'
+        : (needsReference && !decomposing
           ? (kind === 'video'
               ? '当前参考复刻目标需要已授权的首图referenceAssetId或已完成的referenceLayer。'
               : '当前参考复刻目标必须传真实referenceAssetId。') +
@@ -300,6 +306,7 @@ export function createMediaTools(options: {
           : {}),
         ...(kind === 'video'
           ? {
+              ...(content ? { generateAudio: Type.Optional(Type.Boolean()) } : {
               referenceLayer: Type.Optional(Type.Object({
                 jobId: Type.String({ format: 'uuid' }),
                 layerZIndex: Type.Integer({ minimum: 1, maximum: 16 }),
@@ -318,8 +325,9 @@ export function createMediaTools(options: {
                     maximum: maxVideoAnchorPaddingPercent,
                   })) }
                 : {}),
+              }),
               ...(options.videoLastFrame ? { lastFrameAssetId: Type.Optional(Type.String()) } : {}),
-              duration: Type.Optional(Type.Integer({ minimum: 4, maximum: 12 })),
+              duration: Type.Optional(Type.Integer({ minimum: 4, maximum: maxDuration })),
               ratio: Type.Optional(
                 Type.Union([Type.Literal('16:9'), Type.Literal('9:16'), Type.Literal('1:1')]),
               ),
@@ -341,7 +349,8 @@ export function createMediaTools(options: {
                     })
                   : Type.String({
                       maxLength: 16,
-                      description: '1K/2K或明确宽x高，例如4列2行方格用2048x1024；总像素921600~4624220',
+                      description: content ? '1K、2K 或明确宽x高，如 1920x1080' :
+                        '1K/2K或明确宽x高，例如4列2行方格用2048x1024；总像素921600~4624220',
                     }),
               ),
             }
@@ -371,11 +380,14 @@ export function createMediaTools(options: {
               lastFrameAssetId: z.uuid().optional(),
               background: z.enum(['transparent', 'opaque']).optional(),
               size: (decomposing ? layerImageSize : imageSize).optional(),
-              duration: z.number().int().min(4).max(12).optional(),
+              duration: z.number().int().min(4).max(maxDuration).optional(),
+              ...(content && kind === 'video' ? { generateAudio: z.boolean().optional() } : {}),
               ratio: z.enum(['16:9', '9:16', '1:1']).optional(),
             })
             .strict()
             .parse(raw);
+          if (content && (referenceLayer || videoPurpose || alphaAnchorCanvas || alphaAnchorPaddingPercent))
+            throw Error('请使用本工作台支持的首尾帧参数');
           let resolvedReferenceLayer: { jobId: string; layerZIndex: number; assetId: string; sha256: string } | undefined;
           if (referenceLayer) {
             if (kind !== 'video') throw Error('referenceLayer只用于视频首帧');
@@ -407,7 +419,7 @@ export function createMediaTools(options: {
               args.additionalReferenceAssetIds.includes(args.referenceAssetId))
           )
             throw Error('多图参考需要受支持的常规图片生成、已选首图及互不重复的参考图');
-          if (args.additionalReferenceAssetIds && args.background === 'transparent')
+          if (!content && args.additionalReferenceAssetIds && args.background === 'transparent')
             return result(
               {
                 code: 'MEDIA_TRANSPARENT_MULTI_REFERENCE',
@@ -673,6 +685,7 @@ export function createMediaTools(options: {
             signal,
             {
               ...args,
+              ...(content ? { profile: contentCreationTeam.id } : {}),
               ...(referenceImageHashes ? { referenceImageHashes } : {}),
               ...(videoAlphaAnchors ? { videoAlphaAnchors } : {}),
               ...(decomposing ? { layerDecomposition: true } : {}),
@@ -705,6 +718,7 @@ export function createMediaTools(options: {
           options.report(job);
           return result({
             jobId: job.id,
+            ...(content ? { requestId: job.requestId, model: job.model } : {}),
             status: job.status,
             ...(resolvedReferenceLayer ? { resolvedReferenceLayer } : {}),
             ...(videoAlphaAnchors ? { videoAlphaAnchors } : {}),
@@ -738,7 +752,10 @@ export function createMediaTools(options: {
     tools.push({
       name: wait ? 'wait_media_job' : 'get_media_job',
       label: wait ? '等待同一媒体任务' : '查看媒体任务',
-      description: options.audioOnly
+      description: content
+        ? (wait ? '按 jobId 等待原媒体任务，最长120秒。超时可继续查询，勿重新生成。'
+          : '按 jobId 或原 requestId 查询，省略两者列本会话任务。结果未知时核对原任务，支持恢复时传 reconcile:true。')
+        : options.audioOnly
         ? (wait ? '按 jobId 等待原音频任务，最多120秒。停止等待不会取消或退费。'
           : '按 jobId 或原 requestId 核对音频任务，省略两者分页列出本会话任务。结果未知时先核对原任务，不要重提。')
         : wait
@@ -945,7 +962,9 @@ export function createMediaTools(options: {
     name: 'import_generated_asset',
     label: '将生成素材导入项目',
     executionMode: 'sequential',
-    description: options.audioOnly
+    description: content
+      ? '将本会话已完成的图片、视频或语音按哈希校验导入项目相对路径，需要写入权限，不覆盖不同内容。'
+      : options.audioOnly
       ? '将本会话已完成的音频任务按字节校验导入项目相对路径，需写入权限，不覆盖不同内容。'
       : '把当前Goal已完成任务的素材按字节校验导入项目相对路径。分层用layerZIndex选指定层。layer.placement.drawRect给出实际目标画布的[x,y,width,height]，用同一素材路径和矩形接入同阶段场景。不同画布用get_media_job传placementViewport。layer.size仅是图层像素尺寸，局部图层不要拉伸铺满。角色动画共用固定pivot。需要目录写授权，不覆盖不同既有内容。',
     parameters: Type.Object({
@@ -1029,8 +1048,9 @@ export function createMediaTools(options: {
           lastFrameSha256: job.lastFrameSha256,
           videoAlphaAnchors: job.videoAlphaAnchors,
           originalReference: false,
-          referenceUse:
-            job.kind === 'audio'
+          referenceUse: content
+            ? '核对导入素材的实际画面或声音及时长，再按分镜合成并验证成片。'
+            : job.kind === 'audio'
               ? '这是生成音轨。用同阶段原录屏采样和当前试玩的实际音频核对。'
               : job.kind === 'video'
                 ? '要做透明角色演出，用本次导入路径调用prepare_game_asset，kind为ultimate_video。检查实际Alpha、锚点及相邻动作帧后，再接入游戏并对照原片试玩。'

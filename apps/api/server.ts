@@ -1,3 +1,4 @@
+import { contentCreationSkills } from '../../packages/shared/content-creation-skills.ts';
 import { transportCode } from '../../packages/shared/transport-code.ts';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
@@ -67,7 +68,7 @@ import {
 } from '../../packages/shared/catalog.ts';
 import { skillSummary } from '../../packages/skills/format.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
-import { bundledGameSkill } from '../../packages/shared/expert-teams.ts';
+import { fixedWorkbenchSkill } from '../../packages/shared/expert-teams.ts';
 import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
 import { computerSkill } from '../../packages/shared/computer-use.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
@@ -476,7 +477,7 @@ export async function createApi(options: ApiOptions) {
   const generations = new GenerationService(store, assets, {
     ...options,
     accounting: billing,
-    generationKey: (kind) => credential(kind),
+    generationKey: (kind) => credential(kind === 'audio' ? 'ark' : kind),
     get voiceKey() {
       return credential('voice');
     },
@@ -805,6 +806,20 @@ export async function createApi(options: ApiOptions) {
   }
   async function seed(user: User) {
     // Migrate existing accounts exactly once. Later user edits, pauses and deletions win.
+    const contentMarker = user.id + ':content-creation-v1';
+    if (!store.get('skill-upgrade', contentMarker, user.id)) {
+      store.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id)) {
+          const existing = store.list<Skill>('skill', user.id);
+          for (const skill of contentCreationSkills)
+            if (!existing.some(s => s.slug === skill.slug || s.name === skill.name))
+              store.put('skill', user.id, { ...skill, id: randomUUID(), updatedAt: now() });
+        }
+        store.put('skill-upgrade', user.id, { id: contentMarker });
+        store.db.exec('COMMIT');
+      } catch (error) { store.db.exec('ROLLBACK'); throw error; }
+    }
     if (!store.get('computer-use-v1', user.id, user.id)) {
       if ((store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id)) &&
           !store.list<Skill>('skill', user.id).some(s => s.slug === computerSkill.slug))
@@ -1185,6 +1200,7 @@ export async function createApi(options: ApiOptions) {
       features: {
         systemOne: true,
         generations: true,
+        contentGeneration: generations.contentAvailability(),
         generationConfigured: { image: !!credential('image'), video: !!credential('video') },
         generationHistory: true,
         referenceLayerHistory: true,
@@ -1225,6 +1241,7 @@ export async function createApi(options: ApiOptions) {
         publications: true,
         systemOne: true,
         generations: true,
+        contentGeneration: generations.contentAvailability(),
         generationConfigured: { image: !!credential('image'), video: !!credential('video') },
         generationHistory: true,
         referenceLayerHistory: true,
@@ -1287,7 +1304,7 @@ export async function createApi(options: ApiOptions) {
     const s = store.get<Skill>('skill', req.params.id, actor(req).id);
     if (!s) return fail(404, '技能不存在');
     const { revision, ...change } = skillPatchSchema.parse(req.body);
-    if (change.scope && bundledGameSkill(s)) fail(400, '内置游戏技能的工作台范围固定');
+    if (change.scope && fixedWorkbenchSkill(s)) fail(400, '内置工作台技能的适用范围固定');
     if (revision !== undefined && revision !== (s.revision || 0))
       fail(409, '技能已被修改，请重新打开编辑');
     const next = { ...s, ...change, revision: (s.revision || 0) + 1, updatedAt: now() };
