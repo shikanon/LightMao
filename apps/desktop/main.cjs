@@ -584,6 +584,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         }
         browserPanels.register();
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
+        require('./phone.cjs').registerPhone({ ipcMain, win, trusted });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);

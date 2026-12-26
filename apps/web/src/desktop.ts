@@ -9,6 +9,14 @@ import type {
 type Result<T> =
   { ok: true; value: T } | { ok: false; status: number; code?: string; error: string };
 
+export interface PhoneStatus {
+  addresses: string[];
+  address?: string;
+  code?: string;
+  paired?: boolean;
+  internet?: boolean;
+  online?: boolean;
+}
 export interface DesktopRuntimeStatus {
   keepRunning: boolean;
   trayAvailable: boolean;
@@ -56,6 +64,8 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      phone?: (action: 'start' | 'stop' | 'status', host?: string, ticket?: string) => Promise<PhoneStatus>;
+      onPhoneCommand?: (handler: (message: unknown) => Promise<unknown>) => () => void;
       target?: string;
       startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;
       updateState?: () => Promise<UpdateState>;

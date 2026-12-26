@@ -81,6 +81,8 @@ const unitTests = new Set([
   'tests/project-memory-search.test.ts',
   'tests/memory-history-dedup.test.ts',
   'tests/desktop-rpc.test.ts',
+  'tests/desktop-phone.test.ts',
+  'tests/phone-relay.test.ts',
   'tests/computer-use.test.ts',
   'tests/run-steering.test.ts',
   'tests/desktop-update.test.ts',

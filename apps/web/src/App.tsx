@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { usePhoneRemote } from './features/PhoneRemote';
 import {
   PanelLeft,
   PanelLeftClose,
@@ -357,6 +358,7 @@ function WorkspaceApp() {
     }
   }, [select, acceptSession, clearMissingSession]);
 
+  usePhoneRemote(cloud?.user.id, refresh);
   useIdleDream(
     cloud?.user.id,
     local?.sessions.find(s => s.id === activeSessionId && !s.archivedAt)?.projectId,

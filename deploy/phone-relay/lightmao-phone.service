@@ -1,0 +1,24 @@
+[Unit]
+Description=LightMao encrypted phone relay
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=lightmao-phone
+StateDirectoryMode=0700
+ExecStart=/opt/qingjian-cn/node/bin/node /opt/lightmao-phone/server.cjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
