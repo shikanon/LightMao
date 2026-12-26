@@ -1,6 +1,16 @@
 import { nativeInputSummary } from '../../../../packages/shared/model-budget';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, FileText, GitBranch, Plus, Sparkles, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  FileText,
+  GitBranch,
+  Plus,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { resolveExpertTeam, skillAvailable } from '../../../../packages/shared/expert-teams';
 import type {
   BoardLane,
@@ -19,7 +29,7 @@ import { Modal, Spinner } from '../components/UI';
 import { useWorkspace } from '../context';
 import { slashSelection } from './slash-composer';
 
-export const modeLabels: Record<WorkMode, string> = { act: 'Act', plan: 'Plan', goal: 'Goal' };
+export const modeLabels: Record<WorkMode, string> = { act: '执行', plan: '计划', goal: '目标' };
 
 function SessionPicker({
   board,
@@ -99,6 +109,7 @@ function TaskEditor({
   draft,
   index,
   count,
+  initialFocus,
   skills,
   change,
   remove,
@@ -107,6 +118,7 @@ function TaskEditor({
   draft: Draft;
   index: number;
   count: number;
+  initialFocus: boolean;
   skills: Choice[];
   change: (value: Partial<BoardTaskInput>) => void;
   remove: () => void;
@@ -116,6 +128,11 @@ function TaskEditor({
   const [picker, setPicker] = useState<'skillIds' | 'assetIds'>();
   const [query, setQuery] = useState('');
   const options = { skillIds: skills, assetIds: w.cloud.assets };
+  const matches = picker
+    ? options[picker].filter((item) =>
+        item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+      )
+    : [];
   const selected = picker ? (draft[picker] ?? []) : [];
   const label = '任务 ' + (index + 1);
   const routing = w.cloud.agentModelRouting;
@@ -123,13 +140,14 @@ function TaskEditor({
   const models = routing?.availableModels ?? [];
   return (
     <div className="tb-editor">
-      <div className="tb-editor-title">
-        <strong>{label}</strong>
-        {count > 1 && (
+      {count > 1 && (
+        <div className="tb-editor-title">
+          <strong>{label}</strong>
           <div className="tb-actions">
             <button
               className="icon-button"
               aria-label={'上移' + label}
+              data-tooltip="上移"
               disabled={index === 0}
               onClick={() => move(-1)}
             >
@@ -138,23 +156,30 @@ function TaskEditor({
             <button
               className="icon-button"
               aria-label={'下移' + label}
+              data-tooltip="下移"
               disabled={index === count - 1}
               onClick={() => move(1)}
             >
               <ArrowDown size={14} />
             </button>
-            <button className="icon-button" aria-label={'移除' + label} onClick={remove}>
+            <button
+              className="icon-button"
+              aria-label={'移除' + label}
+              data-tooltip="移除"
+              onClick={remove}
+            >
               <X size={14} />
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
       <textarea
+        data-initial-focus={initialFocus || undefined}
         aria-label={label}
         rows={2}
         value={draft.prompt}
         maxLength={16000}
-        placeholder="描述要交给 Agent 的工作，可输入 /plan 或 /goal 切换模式"
+        placeholder="要完成什么任务？"
         onChange={(e) => {
           const text = e.target.value;
           const slash =
@@ -170,11 +195,11 @@ function TaskEditor({
           value={draft.workMode ?? 'act'}
           onChange={(e) => change({ workMode: e.target.value as WorkMode })}
         >
-          <option value="act">执行 · Act</option>
+          <option value="act">执行</option>
           {w.local.runtime.workflowModes && (
             <>
-              <option value="plan">计划 · Plan</option>
-              <option value="goal">目标 · Goal</option>
+              <option value="plan">计划</option>
+              <option value="goal">目标</option>
             </>
           )}
         </select>
@@ -184,7 +209,12 @@ function TaskEditor({
           onChange={(e) => change({ modelId: e.target.value || undefined })}
         >
           <option value="">
-            跟随账号 · {w.local.personalModel?.enabled ? w.local.personalModel.modelId : routing?.mode === 'smart' ? '智能选择' : main.label || main.modelId}
+            跟随账号 ·{' '}
+            {w.local.personalModel?.enabled
+              ? w.local.personalModel.modelId
+              : routing?.mode === 'smart'
+                ? '智能选择'
+                : main.label || main.modelId}
           </option>
           {draft.modelId && !models.some((m) => m.modelId === draft.modelId) && (
             <option value={draft.modelId}>{draft.modelId} · 不可用</option>
@@ -237,32 +267,33 @@ function TaskEditor({
                 {picker === 'skillIds' ? '当前项目暂无可用技能' : '暂无可用资料'}
               </span>
             )}
-            {options[picker]
-              .filter((item) =>
-                item.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-              )
-              .map((item) => {
-                const checked = selected.includes(item.id);
-                return (
-                  <button
-                    key={item.id}
-                    role="checkbox"
-                    aria-checked={checked}
-                    data-tooltip={'description' in item ? item.description : item.name}
-                    disabled={!checked && selected.length >= 8}
-                    onClick={() =>
-                      change({
-                        [picker]: checked
-                          ? selected.filter((id) => id !== item.id)
-                          : [...selected, item.id],
-                      })
-                    }
-                  >
-                    {checked && <Check size={13} />}
-                    {item.name}
-                  </button>
-                );
-              })}
+            {!!options[picker].length && !matches.length && (
+              <span className="tb-note" role="status">
+                没有匹配项 <button onClick={() => setQuery('')}>清空搜索</button>
+              </span>
+            )}
+            {matches.map((item) => {
+              const checked = selected.includes(item.id);
+              return (
+                <button
+                  key={item.id}
+                  role="checkbox"
+                  aria-checked={checked}
+                  data-tooltip={'description' in item ? item.description : item.name}
+                  disabled={!checked && selected.length >= 8}
+                  onClick={() =>
+                    change({
+                      [picker]: checked
+                        ? selected.filter((id) => id !== item.id)
+                        : [...selected, item.id],
+                    })
+                  }
+                >
+                  {checked && <Check size={13} />}
+                  {item.name}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -289,6 +320,7 @@ export function BoardComposer({
   project,
   board,
   lane,
+  newLane = false,
   task,
   busy,
   error,
@@ -298,6 +330,7 @@ export function BoardComposer({
   project: Project;
   board: TaskBoardData;
   lane?: BoardLane;
+  newLane?: boolean;
   task?: BoardTask;
   busy: boolean;
   error: string;
@@ -327,7 +360,11 @@ export function BoardComposer({
   const panel = useRef<HTMLDivElement>(null);
   const selected = board.lanes.find((l) => l.id === laneId);
   const creating = !laneId;
-  const emptyLane = creating && drafts.length === 1 && !drafts[0].prompt.trim();
+  const emptyLane = newLane && drafts.length === 1 && !drafts[0].prompt.trim();
+  const suggestedName = Array.from(drafts[0].prompt.trim().replace(/\s+/g, ' '))
+    .slice(0, 28)
+    .join('');
+  const laneName = name.trim() || suggestedName;
   const targetSession = selected
     ? w.local.sessions.find((s) => s.id === selected.sessionId)
     : chosen;
@@ -344,7 +381,7 @@ export function BoardComposer({
   const editable = !task || task.status === 'pending' || task.status === 'blocked';
   const valid =
     editable &&
-    (creating ? !!name.trim() && (!existing || !!sessionId) : !!selected) &&
+    (creating ? !!laneName && (!existing || !!sessionId) : !!selected) &&
     tasks.every((t) => t.prompt);
   function submit() {
     if (!valid || busy) return;
@@ -352,7 +389,7 @@ export function BoardComposer({
     else if (creating)
       void save('POST', '/lanes', {
         projectId: project.id,
-        name: name.trim(),
+        name: laneName,
         ...(existing ? { sessionId } : { worktree }),
         paused,
         tasks,
@@ -385,113 +422,148 @@ export function BoardComposer({
       ? '创建泳道'
       : (creating ? paused : selected?.paused)
         ? '加入队列'
-        : creating
+        : newLane
           ? '创建并分发'
-          : '分发任务';
+          : creating
+            ? '开始执行'
+            : '分发任务';
+  const laneOptions = creating && (
+    <>
+      <div className="tb-new-lane">
+        <label>
+          泳道名称
+          <input
+            data-initial-focus={newLane || undefined}
+            value={name}
+            maxLength={100}
+            placeholder={suggestedName || (newLane ? '例如，登录流程' : '自动使用首项任务名称')}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <div className="tb-tabs">
+          <button
+            aria-pressed={!existing}
+            onClick={() => {
+              setExisting(false);
+              setChosen(undefined);
+            }}
+          >
+            新建会话
+          </button>
+          <button aria-pressed={existing} onClick={() => setExisting(true)}>
+            已有会话
+          </button>
+        </div>
+      </div>
+      {existing ? (
+        <SessionPicker board={board} value={sessionId} select={setChosen} />
+      ) : (
+        <label className="tb-check">
+          <input
+            type="checkbox"
+            checked={worktree}
+            onChange={(e) => setWorktree(e.target.checked)}
+          />
+          <GitBranch size={14} />
+          独立 Git Worktree
+          <span>从当前提交创建分支，隔离并行改动</span>
+        </label>
+      )}
+      <label className="tb-check">
+        <input type="checkbox" checked={paused} onChange={(e) => setPaused(e.target.checked)} />
+        暂停分发
+        <span>只排队，手动恢复后再执行</span>
+      </label>
+    </>
+  );
   return (
     <Modal
       wide
-      title={task ? '编辑任务' : creating ? '新建泳道' : '新建任务'}
-      description={project.name + ' · 同一泳道的任务按顺序执行，不同泳道可以并行'}
+      title={task ? '编辑任务' : newLane ? '新建泳道' : '新建任务'}
+      description={newLane ? project.name + ' · 不同泳道可并行执行' : project.name}
       onClose={close}
     >
-      <fieldset className="tb-form" disabled={busy || !editable}>
-        {!task && board.lanes.length > 0 && (
-          <label>
-            目标泳道
-            <select value={laneId} onChange={(e) => setLaneId(e.target.value)}>
-              <option value="">＋ 新建泳道</option>
-              {board.lanes.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                  {l.paused ? ' · 已暂停' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {creating ? (
-          <>
-            <div className="tb-new-lane">
-              <label>
-                泳道名称
-                <input
-                  value={name}
-                  maxLength={100}
-                  placeholder="例如，登录流程"
-                  onChange={(e) => setName(e.target.value)}
-                />
-              </label>
-              <div className="tb-tabs">
-                <button
-                  aria-pressed={!existing}
-                  onClick={() => {
-                    setExisting(false);
-                    setChosen(undefined);
-                  }}
-                >
-                  新建会话
-                </button>
-                <button aria-pressed={existing} onClick={() => setExisting(true)}>
-                  已有会话
-                </button>
-              </div>
-            </div>
-            {existing ? (
-              <SessionPicker board={board} value={sessionId} select={setChosen} />
-            ) : (
-              <label className="tb-check">
-                <input
-                  type="checkbox"
-                  checked={worktree}
-                  onChange={(e) => setWorktree(e.target.checked)}
-                />
-                <GitBranch size={14} />
-                独立 Git Worktree
-                <span>从当前提交创建分支，隔离并行改动</span>
-              </label>
-            )}
-          </>
-        ) : (
-          selected && (
+      <div className="tb-form">
+        <fieldset disabled={busy || !editable}>
+          {!task && !newLane && board.lanes.length > 0 && (
+            <label>
+              目标泳道
+              <select value={laneId} onChange={(e) => setLaneId(e.target.value)}>
+                <option value="">＋ 新建泳道</option>
+                {board.lanes.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                    {l.paused ? ' · 已暂停' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {newLane && laneOptions}
+          {selected && (task || selected.worktree || selected.paused) && (
             <p className="tb-note">
-              将使用「{selected.name}」绑定的会话
+              {selected.name}
               {selected.worktree ? ' · ' + selected.worktree.branch : ''}
-              {selected.paused && ' · 泳道已暂停，恢复后开始分发'}
+              {selected.paused && ' · 恢复后开始执行'}
             </p>
-          )
-        )}
-        <div className="tb-editors" ref={panel}>
-          {drafts.map((draft, i) => (
-            <TaskEditor
-              key={draft.key}
-              draft={draft}
-              index={i}
-              count={drafts.length}
-              skills={skills}
-              change={(value) =>
-                setDrafts(drafts.map((d) => (d === draft ? { ...d, ...value } : d)))
-              }
-              remove={() => setDrafts(drafts.filter((d) => d !== draft))}
-              move={(step) => {
-                const next = [...drafts];
-                next.splice(i, 1);
-                next.splice(i + step, 0, draft);
-                setDrafts(next);
-              }}
-            />
-          ))}
-        </div>
-        {!task && (
-          <div className="tb-compose-more">
-            <button className="tb-quiet" disabled={drafts.length >= 50} onClick={append}>
-              <Plus size={15} />
-              再加一项
-            </button>
-            <span>{emptyLane ? '也可以先创建空泳道' : '共 ' + drafts.length + ' 项'}</span>
+          )}
+          <div className="tb-editors" ref={panel}>
+            {drafts.map((draft, i) => (
+              <TaskEditor
+                key={draft.key}
+                draft={draft}
+                index={i}
+                count={drafts.length}
+                initialFocus={i === 0 && !newLane}
+                skills={skills}
+                change={(value) =>
+                  setDrafts(drafts.map((d) => (d === draft ? { ...d, ...value } : d)))
+                }
+                remove={() => setDrafts(drafts.filter((d) => d !== draft))}
+                move={(step) => {
+                  const next = [...drafts];
+                  next.splice(i, 1);
+                  next.splice(i + step, 0, draft);
+                  setDrafts(next);
+                }}
+              />
+            ))}
           </div>
-        )}
-      </fieldset>
+          {!task && (
+            <div className="tb-compose-more">
+              <button className="tb-quiet" disabled={drafts.length >= 50} onClick={append}>
+                <Plus size={15} />
+                再加一项
+              </button>
+              <span role="status">
+                {emptyLane
+                  ? '可先创建空泳道'
+                  : drafts.length > 1
+                    ? drafts.length + ' 项按顺序执行'
+                    : '按顺序执行'}
+              </span>
+            </div>
+          )}
+          {creating && !newLane && (
+            <details
+              className="tb-lane-options"
+              onToggle={(e) => {
+                if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' });
+              }}
+            >
+              <summary>
+                <ChevronRight size={14} />
+                <span>
+                  {existing ? chosen?.title || '请选择已有会话' : '新会话'}
+                  {!existing && worktree && ' · 独立 Git Worktree'}
+                  {paused && ' · 暂停分发'} · 更多设置
+                </span>
+              </summary>
+              {laneOptions}
+            </details>
+          )}
+        </fieldset>
+      </div>
       {!editable && (
         <p className="tb-failure" role="alert">
           任务已经开始，无法继续编辑。
@@ -503,17 +575,6 @@ export function BoardComposer({
         </p>
       )}
       <footer className="tb-submit">
-        {creating && (
-          <label className="tb-check">
-            <input
-              type="checkbox"
-              checked={paused}
-              disabled={busy}
-              onChange={(e) => setPaused(e.target.checked)}
-            />
-            暂停分发
-          </label>
-        )}
         <button className="button secondary" disabled={busy} onClick={close}>
           取消
         </button>

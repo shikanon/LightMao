@@ -25,6 +25,7 @@ const PdfDocumentPreview = lazy(() => import('./PdfDocumentPreview'));
 const WordDocumentPreview = lazy(() => import('./WordDocumentPreview'));
 const CanvasDocumentPreview = lazy(() => import('./CanvasDocumentPreview'));
 type CanvasActionProps = {
+  readOnly?: boolean;
   openOriginal?: (item: CanvasInput) => void;
   reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
   refresh?: () => void;
@@ -193,6 +194,7 @@ export function MediaPlayer({
 }
 function FileBody({
   item,
+  readOnly,
   sessionId,
   active = true,
   viewState,
@@ -222,7 +224,7 @@ function FileBody({
   if (!url) return <p className="form-hint">正在读取预览快照…</p>;
   if (item.kind === 'canvas')
     return <Suspense fallback={<p className="form-hint" role="status">正在打开画布…</p>}>
-      <CanvasDocumentPreview url={url} item={item} sessionId={sessionId || ''}
+      <CanvasDocumentPreview url={url} item={item} sessionId={sessionId || ''} readOnly={readOnly}
         active={active} openOriginal={openOriginal} reference={reference} refresh={refresh} />
     </Suspense>;
   if (item.kind === 'pdf' || item.kind === 'docx') {
@@ -311,8 +313,19 @@ function MarkdownPreview({ text }: { text: string }) {
     </div>
   );
 }
-function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, active }: {
+function PreviewError({ error, onShowAnswer }: { error: string; onShowAnswer?: () => void }) {
+  if (!onShowAnswer) return <p className="inline-error" role="alert">{error}</p>;
+  return (
+    <div role="alert">
+      <p>{/ENOENT|不存在|找不到|已删除|已移[动除]/i.test(error) ? '找不到文件，可能已移动或删除。' : '暂时无法预览文件。'}</p>
+      <button className="text-button" onClick={onShowAnswer}>查看原回答</button>
+    </div>
+  );
+}
+function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, active, readOnly, onShowAnswer }: {
   active:boolean;
+  readOnly?: boolean;
+  onShowAnswer?: () => void;
   projectId: string; path: string; checkout?: string; resultSessionId?: string; resultRunId?: string;
 }) {
   const links=useContext(BrowserLinks);
@@ -328,7 +341,7 @@ function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, a
       disposed = true;
     };
   }, [projectId, path, open, checkout, resultSessionId, resultRunId]);
-  const slots = !checkout && preview && !preview.historicalEntry && <GameAssetSlotsPanel
+  const slots = !readOnly && !checkout && preview && !preview.historicalEntry && <GameAssetSlotsPanel
         compact={!!links}
         projectId={projectId}
         sourceSha256={preview?.sourceSha256}
@@ -357,9 +370,7 @@ function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, a
           referrerPolicy="no-referrer"
         />
       ) : error ? (
-        <p role="alert" className="inline-error">
-          {error}
-        </p>
+        <PreviewError error={error} onShowAnswer={onShowAnswer} />
       ) : (
         <p role="status">正在准备隔离网页…</p>
       )}
@@ -368,6 +379,9 @@ function WebPreview({ projectId, path, checkout, resultSessionId, resultRunId, a
 }
 export function ArtifactViewer({
   projectId,
+  worktree,
+  readOnly,
+  onShowAnswer,
   sessionId,
   resultRunId,
   path,
@@ -377,10 +391,13 @@ export function ArtifactViewer({
   openOriginal,
   reference,
   refresh,
-}: { projectId: string; sessionId?: string; resultRunId?: string | null; path: string } & PreviewStateProps & CanvasActionProps) {
+}: {
+  projectId: string; sessionId?: string; resultRunId?: string | null; path: string;
+  worktree?: boolean; onShowAnswer?: () => void;
+} & PreviewStateProps & CanvasActionProps) {
   const [state, setState] = useState<{ item?: ProjectArtifact; markdown?: string; error?: string }>({});
   const { local, session } = useWorkspace();
-  const checkout = session?.worktree && session.id === sessionId ? sessionId : undefined;
+  const checkout = worktree || (session?.worktree && session.id === sessionId) ? sessionId : undefined;
   const nativeMarkdown = !!window.lightmaoDesktop?.previewMarkdown &&
     local.runtime.isolation?.available === false && /^[^/\\:]+\.(md|markdown)$/i.test(path);
   const html = isWebDocument(path);
@@ -409,17 +426,14 @@ export function ArtifactViewer({
   }, [projectId, path, html, nativeMarkdown, sessionId]);
   if (state.markdown !== undefined) return <MarkdownPreview text={state.markdown} />;
   if (html) return <WebPreview active={active} key={projectId + path} projectId={projectId} path={path} checkout={checkout}
+    readOnly={readOnly} onShowAnswer={onShowAnswer}
     resultSessionId={!checkout && resultRunId !== null ? sessionId : undefined}
     resultRunId={!checkout && sessionId ? resultRunId ?? undefined : undefined} />;
-  if (state.error)
-    return (
-      <p className="inline-error" role="alert">
-        {state.error}
-      </p>
-    );
+  if (state.error) return <PreviewError error={state.error} onShowAnswer={onShowAnswer} />;
   return state.item ? (
     <FileBody
       key={state.item.id}
+      readOnly={readOnly}
       item={state.item}
       sessionId={sessionId}
       active={active}

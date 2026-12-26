@@ -88,6 +88,7 @@ try {
     ...local.store.get('project', project.id, owner),
     expertTeamId: 'game-godot',
   });
+  await call('/local/sessions', { projectId: project.id, title: '普通会话', expertTeamChoice: 'none' });
   a = await call('/local/sessions', { projectId: project.id, title: 'Slash会话A' });
   b = await call('/local/sessions', { projectId: project.id, title: 'Slash会话B' });
   for (const session of [a, b])
@@ -120,6 +121,16 @@ try {
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/v1/'))
       receipt.modelRequests.push(new URL(request.url()).pathname);
+  });
+  // One known, account-visible asset keeps the small-menu fixture deterministic.
+  await page.route('**/api/bootstrap', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.assets = [{
+      id: 'qa-notes', name: '测试资料.md', mime: 'text/markdown', size: 100,
+      sha256: '0'.repeat(64), createdAt: new Date().toISOString(),
+    }];
+    await route.fulfill({ response, json: body });
   });
   await page.route('**/local/bootstrap', async (route) => {
     const response = await route.fetch();
@@ -242,7 +253,7 @@ try {
   const rowNames = (menu, state) =>
     menu.locator(`button:${state} > span:not([aria-hidden])`).allTextContents();
   const names = await rowNames(slashMenu, 'enabled');
-  const unavailable = await rowNames(slashMenu, 'disabled');
+  assert.deepEqual(await rowNames(slashMenu, 'disabled'), []);
   assert.deepEqual(names.slice(0, 3), ['添加本机文件', '目标', '计划模式']);
   await page.keyboard.press('Escape');
   const addButton = page.getByRole('button', { name: '添加技能或资料' });
@@ -259,14 +270,22 @@ try {
   await addButton.click();
   const addMenu = page.getByRole('dialog', { name: '添加', exact: true });
   await addHint.waitFor({ state: 'hidden' });
-  assert.deepEqual(await rowNames(addMenu, 'enabled'), names);
-  // The add menu groups disabled skills under a collapsed disclosure.
-  assert.deepEqual(await rowNames(addMenu.locator('details'), 'disabled'), unavailable);
+  assert.deepEqual(await rowNames(addMenu, 'enabled'), [...names.slice(0, 3), '工作台', ...names.slice(3)]);
+  assert.deepEqual(await rowNames(addMenu, 'disabled'), []);
+  const teams = addMenu.getByRole('button', { name: /工作台.*新建会话/ });
+  await teams.press('ArrowRight');
+  const workbenches = page.getByRole('dialog', { name: '用工作台新建会话' });
+  await workbenches.waitFor();
+  assert.equal(await workbenches.getByRole('button', { name: /新建会话/ }).count(), 2);
+  assert.equal(await workbenches.getByRole('button', { name: /Three.js 3D/ }).count(), 0);
+  await page.keyboard.press('Escape');
+  await teams.waitFor();
+  await until(async () => teams.evaluate((button) => button === document.activeElement), 'Workbench focus');
   await page.keyboard.press('Escape');
   await editor().fill('@');
   await slashMenu.waitFor();
   assert.deepEqual(await rowNames(slashMenu, 'enabled'), names);
-  assert.deepEqual(await rowNames(slashMenu, 'disabled'), unavailable);
+  assert.deepEqual(await rowNames(slashMenu, 'disabled'), []);
   assert.deepEqual(await slashMenu.locator('kbd').allInnerTexts(), ['@upload', '@goal', '@plan']);
   await editor().fill('demo@example.com');
   assert.equal(await slashMenu.count(), 0);
@@ -276,6 +295,89 @@ try {
   await pill('Plan').click();
   assert.equal(receipt.runs.length, 0);
   mark('The add tooltip and @ picker match the slash menu and preserve existing text');
+  await editor().fill('待编辑的草稿');
+  await editor().evaluate((node) => node.setSelectionRange(1, 3));
+  await addButton.click();
+  const search = addMenu.getByRole('searchbox', { name: '搜索技能或资料' });
+  const recent = addMenu.getByRole('group', { name: '最近使用' });
+  await search.waitFor();
+  assert.equal(await recent.count(), 0);
+  await page.keyboard.press('/');
+  assert(await search.evaluate((node) => node === document.activeElement));
+  const searchTop = (await search.boundingBox()).y;
+  await search.fill('关卡设计');
+  assert.equal((await search.boundingBox()).y, searchTop);
+  const level = addMenu.getByRole('checkbox', { name: /^关卡设计/ });
+  await level.waitFor();
+  await search.dispatchEvent('compositionstart', { data: '设计' });
+  await search.press('Enter');
+  assert.equal(await level.isChecked(), false);
+  await search.dispatchEvent('compositionend', { data: '设计' });
+  await search.press('Enter');
+  assert.equal(await level.isChecked(), true);
+  await search.press('Enter');
+  assert.equal(await level.isChecked(), false);
+  await addMenu.getByRole('button', { name: '资料', exact: true }).click();
+  await addMenu.getByRole('button', { name: '清除筛选' }).click();
+  assert.equal(await search.inputValue(), '');
+  await addMenu.getByRole('button', { name: '资料', exact: true }).click();
+  assert.deepEqual(await rowNames(addMenu, 'enabled'), ['测试资料.md']);
+  await search.press('ArrowDown');
+  await page.keyboard.press('Space');
+  const asset = addMenu.getByRole('checkbox', { name: /测试资料.md/ });
+  assert(await asset.isChecked());
+  await asset.uncheck();
+  await page.keyboard.press('Escape');
+  assert(await search.isVisible());
+  await page.keyboard.press('Escape');
+  assert.equal(await addMenu.count(), 0);
+  assert.equal(await editor().inputValue(), '待编辑的草稿');
+  assert(await editor().evaluate((el) => el === document.activeElement &&
+    el.selectionStart === 1 && el.selectionEnd === 3));
+  await selectSession('Slash会话B');
+  await addButton.click();
+  await recent.waitFor();
+  assert.deepEqual(await rowNames(recent, 'enabled'), ['测试资料.md', '关卡设计']);
+  assert.equal(await level.count(), 1);
+  await page.screenshot({ path: join(gallery, 'add-recent.png') });
+  await search.fill('关卡设计');
+  assert.equal(await recent.count(), 0);
+  assert.equal(await level.count(), 1);
+  await page.screenshot({ path: join(gallery, 'add-search.png') });
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await selectSession('普通会话');
+  await page.setViewportSize({ width: 1512, height: 1100 });
+  await addButton.click();
+  await addMenu.waitFor();
+  assert.equal(await level.count(), 0);
+  assert.equal(await search.count(), 0);
+  await page.screenshot({ path: join(gallery, 'add-short.png') });
+  await page.setViewportSize({ width: 390, height: 490 });
+  await page.locator('.sidebar-holder').waitFor({ state: 'hidden' });
+  await search.waitFor();
+  assert.equal(await level.count(), 0);
+  assert.deepEqual(await rowNames(recent, 'enabled'), ['测试资料.md']);
+  const withinWindow = async (menu) => menu.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth &&
+      rect.height > 80 && node.scrollWidth <= node.clientWidth;
+  });
+  assert(await withinWindow(addMenu));
+  assert(await teams.evaluate((button) =>
+    button.getBoundingClientRect().bottom <= button.closest('.composer-add-results').getBoundingClientRect().bottom
+  ));
+  await page.screenshot({ path: join(gallery, 'add-narrow.png') });
+  await page.keyboard.press('Escape');
+  await editor().fill('@');
+  await slashMenu.waitFor();
+  assert(await withinWindow(slashMenu));
+  await editor().fill('');
+  await page.setViewportSize({ width: 1512, height: 960 });
+  await selectSession('Slash会话A');
+  assert.equal(await editor().inputValue(), '待编辑的草稿');
+  assert.equal(receipt.runs.length, 0);
+  mark('Add search follows available space, preserves IME, drafts and focus, and filters project recents by workbench');
   // Removing the mode pill can leave the pointer over the model picker.
   await page.mouse.move(1, 1);
   await editor().fill('/上传');

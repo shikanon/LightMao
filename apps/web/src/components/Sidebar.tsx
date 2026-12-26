@@ -6,7 +6,6 @@ import {
   Kanban,
   LoaderCircle,
   Wrench,
-  Clock3,
   Plus,
   Settings,
   ChevronRight,
@@ -30,11 +29,13 @@ import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
 import { switchDesktopProfile } from '../desktop';
 import { DesktopUpdate } from './DesktopUpdate';
+import { expertTeamById } from '../../../../packages/shared/expert-teams';
+import { workbenchLabels } from '../features/workbench-labels';
 import { sessionRunning } from '../features/session-notifications';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: LucideIcon }[] = [
-  { id: 'task-board', label: '任务看板', icon: Kanban },
+  { id: 'task-board', label: '任务', icon: Kanban },
   { id: 'plugins', label: '工具', icon: Wrench },
   { id: 'assets', label: '资源', icon: Archive },
 ];
@@ -242,7 +243,8 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
       </button>
       <nav aria-label="主导航">
         {nav.map(({ id, label, icon: Icon }) => {
-          const active = id === 'plugins' ? isToolPage(w.page) : w.page === id;
+          const active = id === 'plugins' ? isToolPage(w.page)
+            : w.page === id || (id === 'task-board' && w.page === 'schedules');
           return (
             <button
               key={id}
@@ -266,16 +268,6 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
         >
           项目
           <ChevronRight size={12} />
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          aria-label="定时任务"
-          aria-current={w.page === 'schedules' ? 'page' : undefined}
-          data-tooltip="定时任务"
-          onClick={() => navigate('schedules')}
-        >
-          <Clock3 size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
         {w.page !== 'projects' && <button
           className="icon-button"
@@ -343,18 +335,24 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                 {!isClosed &&
                   sessions.map((s) => {
                     const selected = w.activeSessionId === s.id && w.page === 'workspace';
+                    const workbench = !s.messageCount && s.title === '新会话'
+                      ? expertTeamById(s.expertTeamChoice) : undefined;
                     return (
                       <div key={s.id} className={`session-row ${selected ? 'selected' : ''}`}>
                         <button
                           className="session-item"
                           aria-current={selected ? 'true' : undefined}
-                          data-tooltip={s.title}
+                          aria-description={workbench?.name}
+                          data-tooltip={workbench ? `${s.title} · ${workbench.name}` : s.title}
                           onClick={() => {
                             w.openSession(s.id);
                             close();
                           }}
                         >
-                          <span>{s.title}</span>
+                          <span>
+                            {s.title}
+                            {workbench && <small aria-hidden="true"> · {workbenchLabels[workbench.id].name}</small>}
+                          </span>
                           {s.pinned && (
                             <Pin className="session-pin" size={12} aria-label="已置顶" role="img" />
                           )}
@@ -369,6 +367,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                           type="button"
                           className="session-row-more icon-button"
                           aria-label={`快速管理会话 ${s.title}`}
+                          aria-description={workbench?.name}
                           aria-haspopup="dialog"
                           data-tooltip="管理会话"
                           onClick={() => setManagedSession(s)}

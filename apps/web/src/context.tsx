@@ -30,11 +30,18 @@ export interface WorkspaceContext {
   page: Page;
   setPage: (p: Page, resourceSource?: 'official' | 'user') => void;
   openBilling: () => void;
-  openSession: (id: string, messageId?: string) => void;
+  openSession: (id: string, messageId?: string, draft?: string) => void;
+  pendingDraft?: string;
+  consumeDraft: () => void;
   refresh: () => Promise<void>;
   notify: (s: string) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
-  newSession: (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode']) => Promise<void>;
+  newSession: (
+    projectId?: string,
+    expertTeamChoice?: ExpertTeamChoice,
+    browserMode?: SessionView['browserMode'],
+    draft?: string,
+  ) => Promise<boolean | undefined>;
   creatingSession: boolean;
   logout: () => void;
 }

@@ -1,9 +1,32 @@
-.has-task-hint textarea {
-  field-sizing: content;
-  min-width: 0;
+.composer-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0 0 9px;
 }
-.has-task-hint textarea::placeholder {
-  opacity: 0.62;
+.composer-examples > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--page-surface);
+  color: var(--muted);
+  font-size: var(--type-caption);
+  white-space: nowrap;
+}
+.composer-examples > button:is(:hover, :focus-visible) {
+  background: var(--page-subtle);
+  color: var(--text);
+}
+:is(.composer-examples, .suggestions) kbd {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--muted);
+  font: var(--type-compact)/16px system-ui;
 }
 .composer-add-menu[role='dialog']:not(:hover) button:focus,
 .slash-command-menu [role='option'][aria-selected='true'] {
@@ -134,4 +157,50 @@
   padding: 8px;
   background: var(--page-subtle);
   border-radius: 7px;
+}
+
+/* Keep the same editor mounted while the user types and the suggestions disappear. */
+.conversation.is-start {
+  --conversation-width: 792px;
+}
+.conversation.is-start::after {
+  content: '';
+  flex: 0 1 clamp(0px, 58dvh - 212px, 36dvh);
+  pointer-events: none;
+}
+.conversation.is-start > .messages {
+  flex: 1 0 0;
+  min-height: 0;
+  padding-block: 0;
+}
+.conversation.is-start .composer-examples {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.conversation.is-start .composer-examples button {
+  padding-inline: 12px;
+  font-size: var(--type-ui);
+  min-height: 33px;
+}
+.composer-examples button {
+  min-width: 0;
+  max-width: 100%;
+}
+.composer-examples button span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: 20ch;
+}
+.composer-examples button svg {
+  flex-shrink: 0;
+}
+@media (max-width: 720px), (max-height: 580px) {
+  .conversation.is-start::after {
+    display: none;
+  }
+  .conversation.is-start .composer-examples button {
+    font-size: var(--type-caption);
+    padding-inline: 8px;
+  }
 }

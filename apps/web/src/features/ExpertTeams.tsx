@@ -1,18 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  Box,
-  Clapperboard,
-  Gamepad2,
-  Layers,
-  Lightbulb,
-  MoreHorizontal,
-  Palette,
-  Puzzle,
-  type LucideIcon,
-} from 'lucide-react';
+import { Info, Lightbulb, Puzzle, SquarePen } from 'lucide-react';
+import { teamIcon, workbenchLabels, workbenchProjects } from './workbench-labels';
 import {
   bundledGameSkill,
-  expertTeamMatchesEngine,
   gameExpertTeam,
   workbenchTeams,
   mcpScope,
@@ -21,7 +11,7 @@ import {
 } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import { contentCreationTeam } from '../../../../packages/shared/content-creation';
-import type { McpPlugin, Project } from '../../../../packages/shared/types';
+import type { McpPlugin } from '../../../../packages/shared/types';
 import { api } from '../api';
 import { Plugins } from './Plugins';
 import { Skills } from './Skills';
@@ -34,18 +24,6 @@ export type TeamMemberList = 'skills' | 'tools';
 type TeamDef = { id: ExpertTeamId; name: string; description: string };
 
 type Connections = { state: 'loading' | 'error' } | { state: 'loaded'; items: McpPlugin[] };
-
-const teamIcons: Record<ExpertTeamId, LucideIcon> = {
-  'game-development': Layers,
-  'content-creation': Clapperboard,
-  'game-canvas-2d': Palette,
-  'game-threejs-3d': Box,
-  'game-godot': Gamepad2,
-};
-
-function teamIcon(id: ExpertTeamId): LucideIcon {
-  return teamIcons[id] ?? Gamepad2;
-}
 
 function useTeamMembers(team: TeamDef, connections: Connections) {
   const w = useWorkspace();
@@ -101,7 +79,8 @@ export function ExpertTeams() {
 
   const needle = query.trim().toLowerCase();
   const visible = installed ? teams : teams.filter(team =>
-    (team.name + ' ' + team.description).toLowerCase().includes(needle));
+    [team.name, team.description, workbenchLabels[team.id].example]
+      .some(value => value.toLowerCase().includes(needle)));
   if (management) return (
     <>
       <div className="team-management">
@@ -123,8 +102,11 @@ export function ExpertTeams() {
           </nav>
           {!installed && <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索工作台…" />}
         </div>
-        <p className="team-hint">{installed ? '已安装的工作台仅在选用时生效。' : '以下工作台已内置，选择工作台即可在新会话中使用。'}</p>
-        {!visible.length && <Empty title="没有匹配的工作台" />}
+        {!visible.length && (
+          <Empty title="没有匹配的工作台" action={
+            <button className="button secondary" onClick={() => setQuery('')}>清空关键词</button>
+          } />
+        )}
         <div className="expert-team-grid">
           {visible.map((team) => (
             <WorkbenchCard
@@ -162,6 +144,35 @@ export function ExpertTeams() {
   );
 }
 
+function StartTeamButton({ team, onChoose, onClose }: {
+  team: TeamDef;
+  onChoose: () => void;
+  onClose?: () => void;
+}) {
+  const w = useWorkspace();
+  const { direct } = workbenchProjects(team.id, w.local.projects);
+  const offline = !w.local.runtime.online;
+  return (
+    <button
+      key={direct?.id ?? 'picker'}
+      type="button"
+      className={`button ${onClose ? 'primary' : 'secondary'} workbench-use-button`}
+      aria-haspopup={direct ? undefined : 'dialog'}
+      disabled={w.creatingSession || (!!direct && offline)}
+      data-tooltip={direct ? `在「${direct.name}」新建会话` : undefined}
+      onClick={async () => {
+        if (w.creatingSession) return;
+        if (!direct) return onChoose();
+        if (await w.newSession(direct.id, team.id)) onClose?.();
+      }}
+    >
+      <SquarePen size={15} aria-hidden="true" />
+      {direct && offline ? '本机离线' : '新建会话'}
+      {direct && <span>· {direct.name}</span>}
+    </button>
+  );
+}
+
 function WorkbenchCard({
   team,
   connections,
@@ -187,7 +198,9 @@ function WorkbenchCard({
           <h3 id={`${team.id}-team-name`}>{team.name}</h3>
         </div>
       </div>
-      <p className="workbench-card-desc">{team.description}</p>
+      <p className="workbench-card-desc">
+        <span>示例</span>{workbenchLabels[team.id].example}
+      </p>
       <div className="workbench-card-meta">
         <span data-tooltip="包含技能">
           <Lightbulb size={13} aria-hidden="true" />
@@ -205,9 +218,7 @@ function WorkbenchCard({
         </div>
       )}
       <div className="workbench-card-actions">
-        <button type="button" className="button primary workbench-use-button" onClick={onUse}>
-          使用
-        </button>
+        <StartTeamButton team={team} onChoose={onUse} />
         <button
           type="button"
           className="icon-button workbench-more-button"
@@ -216,7 +227,7 @@ function WorkbenchCard({
           data-tooltip="查看介绍"
           onClick={onOpenDetail}
         >
-          <MoreHorizontal size={19} aria-hidden="true" />
+          <Info size={17} aria-hidden="true" />
         </button>
       </div>
     </article>
@@ -252,11 +263,10 @@ function TeamDetailModal({
           </div>
           <p>{team.description}</p>
         </div>
-        <p className="team-hint">
-          {selected ? '当前会话正在使用此工作台。' : '选用此工作台后，以下扩展才会生效。'}
-          仍遵循全局开关和项目设置。
-          {team.id === contentCreationTeam.id && '图片、语音和视频生成通过 LightMao 官方后台统一计费。'}
-        </p>
+        {selected && <p className="team-hint">当前会话已选用</p>}
+        {team.id === contentCreationTeam.id && (
+          <p className="team-hint">图片、语音和视频生成通过 LightMao 官方后台统一计费。</p>
+        )}
 
         <section className="workbench-detail-section">
           <div className="workbench-detail-heading">
@@ -331,43 +341,27 @@ function TeamDetailModal({
               管理工具
             </button>
           </div>
-          <button type="button" className="button primary" onClick={onUse}>使用</button>
+          <StartTeamButton team={team} onChoose={onUse} onClose={onClose} />
         </div>
       </div>
     </Modal>
   );
 }
 
-type ProjectChoice = { project: Project; compatible: boolean };
-
 function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void }) {
   const w = useWorkspace();
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
-  const projects = useMemo<ProjectChoice[]>(() => {
-    return w.local.projects
-      .filter((project) => project.status !== 'archived' && project.access !== 'revoked')
-      .map((project) => ({
-        project,
-        compatible: expertTeamMatchesEngine(team.id, project.engine),
-      }))
-      .sort((a, b) => Number(b.compatible) - Number(a.compatible));
-  }, [w.local.projects, team.id]);
-  const compatibleProjects = projects.filter((choice) => choice.compatible);
-  useEffect(() => {
-    const current = projects.find((choice) => choice.project.id === selectedId);
-    if (current?.compatible) return;
-    const preferred =
-      compatibleProjects.find((choice) => choice.project.id === w.session?.projectId)
-      ?? compatibleProjects[0];
-    if (preferred) setSelectedId(preferred.project.id);
-  }, [projects, compatibleProjects, selectedId, w.session?.projectId]);
-  const selected = projects.find((choice) => choice.project.id === selectedId);
-  const compatibleSelected = selected?.compatible ?? false;
+  const { choices: projects, compatible: compatibleProjects } = useMemo(
+    () => workbenchProjects(team.id, w.local.projects), [team.id, w.local.projects],
+  );
+  const [selectedId, setSelectedId] = useState(() =>
+    (compatibleProjects.find(choice => choice.project.id === w.session?.projectId)
+      ?? compatibleProjects[0])?.project.id,
+  );
+  const selected = compatibleProjects.find(choice => choice.project.id === selectedId);
 
-  const confirm = () => {
-    if (!selected || !compatibleSelected || w.creatingSession) return;
-    void w.newSession(selected.project.id, team.id);
-    onClose();
+  const confirm = async () => {
+    if (!selected || w.creatingSession || !w.local.runtime.online) return;
+    if (await w.newSession(selected.project.id, team.id)) onClose();
   };
 
   const goCreate = () => {
@@ -376,29 +370,34 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
   };
 
   return (
-    <Modal title={`使用「${team.name}」`} description="选择一个项目，进入带该工作台的新会话。" onClose={onClose}>
+    <Modal title={team.name} onClose={onClose}>
       <div className="use-team-modal">
         {projects.length === 0 ? (
           <div className="use-team-empty">
-            <p>还没有可使用的项目，请先创建或连接一个项目目录。</p>
+            <p>暂无可用项目</p>
             <button type="button" className="button primary" onClick={goCreate}>
-              去创建项目
+              创建项目
             </button>
           </div>
         ) : compatibleProjects.length === 0 ? (
           <div className="use-team-empty">
             <p>
-              现有项目的引擎都与「{team.name}」不匹配。可以新建通用项目，或改用其他工作台。
+              没有与此工作台匹配的项目
             </p>
             <button type="button" className="button primary" onClick={goCreate}>
-              去创建项目
+              创建项目
             </button>
           </div>
         ) : (
           <>
+            <strong>选择项目</strong>
             <ul className="use-team-projects" role="radiogroup" aria-label="选择项目">
               {projects.map(({ project, compatible }) => {
-                const active = selectedId === project.id;
+                const active = selected?.project.id === project.id;
+                const details = [
+                  project.engine !== '通用' && projectEngineLabel(project.engine),
+                  project.access === 'read' && '只读',
+                ].filter(Boolean).join(' · ');
                 return (
                   <li key={project.id}>
                     <button
@@ -413,14 +412,9 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
                       <span className="use-team-radio" aria-hidden="true" />
                       <span className="use-team-project-info">
                         <strong>{project.name}</strong>
-                        <small>
-                          {projectEngineLabel(project.engine || '通用')}
-                          {project.access === 'read' ? ' · 只读' : ''}
-                        </small>
+                        {details && <small>{details}</small>}
                       </span>
-                      <span className={`use-team-badge${compatible ? ' ok' : ' off'}`}>
-                        {compatible ? '适配' : '引擎不匹配'}
-                      </span>
+                      {!compatible && <span className="use-team-badge">引擎不匹配</span>}
                     </button>
                   </li>
                 );
@@ -431,10 +425,10 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
               <button
                 type="button"
                 className="button primary"
-                disabled={!compatibleSelected || w.creatingSession}
+                disabled={!selected || w.creatingSession || !w.local.runtime.online}
                 onClick={confirm}
               >
-                {w.creatingSession ? '正在进入…' : '进入对话'}
+                {!w.local.runtime.online ? '本机离线' : w.creatingSession ? '正在创建…' : '新建会话'}
               </button>
             </div>
           </>

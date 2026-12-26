@@ -152,7 +152,8 @@ try {
   const nav = page.getByRole('navigation', { name: '主导航' });
   assert.equal(await nav.getByRole('button', { name: '运行与验证', exact: true }).count(), 0);
   assert.equal(await nav.getByRole('button', { name: '定时任务', exact: true }).count(), 0);
-  assert.equal(await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).count(), 1);
+  assert.equal(await nav.getByRole('button', { name: '任务', exact: true }).count(), 1);
+  assert.equal(await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).count(), 0);
   assert.deepEqual(report.errors, []);
   assert.deepEqual(report.httpErrors, []);
   const auth401 = report.consoleErrors.filter(

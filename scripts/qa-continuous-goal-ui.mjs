@@ -231,7 +231,8 @@ try {
   const nav = page.getByRole('navigation', { name: '主导航' });
   assert.equal(await nav.getByRole('button', { name: '运行与验证', exact: true }).count(), 0);
   assert.equal(await nav.getByRole('button', { name: '定时任务', exact: true }).count(), 0);
-  assert.equal(await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).count(), 1);
+  assert.equal(await nav.getByRole('button', { name: '任务', exact: true }).count(), 1);
+  assert.equal(await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).count(), 0);
   assert.equal(receipt.modelRequests.length, 0);
   assert.deepEqual(receipt.errors, []);
   mark('No console/page errors or paid model requests');

@@ -41,8 +41,8 @@ import { WorkspaceToolbar } from './components/WindowsCaption';
 import { useIdleDream } from './features/useIdleDream';
 import { useSessionNotifications } from './features/useSessionNotifications';
 import { Workbench } from './features/Workbench';
+import { seedConversationDraft } from './features/useDesktopComposer';
 import { Assets } from './features/Assets';
-import { Schedules } from './features/Schedules';
 import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
 import { Settings, SettingsNavigation, type SettingsSection } from './features/Settings';
@@ -239,7 +239,13 @@ function WorkspaceApp() {
     setSettingsCollapsed(false);
   }, [page]);
   const [creatingSession, setCreatingSession] = useState(false);
-  const [focus, setFocus] = useState<{ sessionId: string; messageId?: string }>();
+  const [focus, setFocus] = useState<{ sessionId: string; messageId?: string; owner: string; draft?: string }>();
+  const consumeDraft = useCallback(() => {
+    setFocus(value => value?.draft ? { ...value, draft: undefined } : value);
+  }, []);
+  useEffect(() => {
+    if (page !== 'workspace') consumeDraft();
+  }, [page, consumeDraft]);
   const mobileNavTrigger = useRef<HTMLButtonElement>(null);
   const closeNav = () => {
     if (!navOpen) return;
@@ -522,9 +528,9 @@ function WorkspaceApp() {
       .finally(() => setLoading(false));
   }, [refresh]);
   const openSession = useCallback(
-    (id: string, messageId?: string) => {
+    (id: string, messageId?: string, draft?: string) => {
       setPaletteOpen(false);
-      setFocus({ sessionId: id, messageId });
+      setFocus({ sessionId: id, messageId, draft, owner: currentAuthUser() });
       if (selection.current.id === id && selection.current.owner === currentAuthUser()) {
         setPage('workspace');
         void refresh().catch((error) => setSessionError(error.message));
@@ -556,8 +562,8 @@ function WorkspaceApp() {
     [notify],
   );
   const newSession = useCallback(
-    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode']) => {
-      if (!local?.runtime.online || creatingSession) return;
+    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode'], draft?: string) => {
+      if (!local?.runtime.online || !cloud || creatingSession) return;
       const usable = local.projects.filter(
         (p) => p.status !== 'archived' && p.access !== 'revoked',
       );
@@ -572,20 +578,29 @@ function WorkspaceApp() {
       }
       setCreatingSession(true);
       try {
-        await perform(async () => {
+        return await perform(async () => {
           const s = await post<Session>('/local/sessions', {
             projectId: selected.id,
             browserMode,
             ...(expertTeamChoice !== undefined ? { expertTeamChoice } : {}),
           });
+          if (draft && currentAuthUser() === cloud.user.id) {
+            seedConversationDraft({
+              ownerId: cloud.user.id,
+              backendId: local.runtime.deviceId ? `device:${local.runtime.deviceId}` : window.location.origin,
+              projectId: selected.id,
+              sessionId: s.id,
+            }, draft);
+          }
           await refresh();
           openSession(s.id);
+          return true;
         });
       } finally {
         setCreatingSession(false);
       }
     },
-    [local, activeSessionId, perform, refresh, openSession, creatingSession, notify],
+    [local, cloud, activeSessionId, perform, refresh, openSession, creatingSession, notify],
   );
   const logout = useCallback(async () => {
     try {
@@ -692,6 +707,8 @@ function WorkspaceApp() {
         sessionLoading,
         sessionError,
         focusMessageId: focus?.sessionId === activeSessionId ? focus.messageId : undefined,
+        pendingDraft: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.draft : undefined,
+        consumeDraft,
         activeSessionId,
         page,
         setPage: setPageRoute,
@@ -789,14 +806,9 @@ function WorkspaceApp() {
                 onPreviewChange={togglePreview}
               />
             )}
-            {page === 'task-board' && <TaskBoard />}
+            {(page === 'task-board' || page === 'schedules') && <TaskBoard />}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}
-            {page === 'schedules' && (
-              <section className="tool-center" aria-label="定时任务">
-                <Schedules />
-              </section>
-            )}
             {page === 'sessions' && (
               <Sessions
                 key={historyTarget.key}

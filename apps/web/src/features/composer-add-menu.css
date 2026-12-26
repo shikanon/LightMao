@@ -16,7 +16,8 @@
   bottom: calc(100% + 5px);
   left: -1px;
   right: -1px;
-  max-height: min(326px, 46dvh, max(96px, 100dvh - 100% - 120px));
+  --composer-menu-height: min(326px, 46dvh, var(--composer-menu-room, 100dvh));
+  max-height: var(--composer-menu-height);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -79,14 +80,13 @@
   font-size: var(--type-ui);
   color: color-mix(in srgb, var(--muted) 82%, var(--page-surface));
 }
+.composer-add-menu .composer-team-count {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
 .composer-add-menu button:disabled {
   opacity: 1;
-  color: var(--muted);
-}
-.composer-add-menu .skill-unavailable {
-  flex: 0 0 auto;
-  margin-left: auto;
-  font-size: var(--type-caption);
   color: var(--muted);
 }
 .composer-add-menu kbd,
@@ -105,21 +105,88 @@
   border-color: var(--page-border);
   box-shadow: 0 4px 18px #00000008;
 }
-.composer-unavailable summary {
+
+.composer-add-menu[data-below] {
+  top: calc(100% + 5px);
+  bottom: auto;
+}
+.composer-add-menu:has(.composer-add-results) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.composer-add-menu:has(.composer-add-filters) {
+  /* Keep the search field under the pointer as results narrow. */
+  height: var(--composer-menu-height);
+}
+.composer-add-filters + .composer-add-results:not([data-filtered])
+  > [role='group']:first-child .composer-add-heading {
+  display: none;
+}
+.composer-add-results {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.composer-add-filters,
+.composer-add-filters label,
+.composer-add-filters [role='group'],
+.composer-add-empty {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 7px 8px;
-  cursor: pointer;
+}
+.composer-add-filters {
+  flex: none;
+  gap: 6px;
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.composer-add-filters label {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--page-subtle);
+  color: var(--muted);
+}
+.composer-add-filters label:focus-within {
+  outline: 1px solid var(--accent);
+}
+.composer-add-filters input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+}
+.composer-add-filters:focus-within + .composer-add-results[data-filtered]:not(:hover)
+  > [role='group']:first-child button:first-of-type:not([aria-checked='true']) {
+  background: var(--page-subtle);
+}
+.composer-add-filters input::placeholder {
+  color: var(--muted);
+}
+.composer-add-filters button,
+.composer-add-empty button {
+  width: auto;
+  padding-inline: 7px;
+  white-space: nowrap;
   font-size: var(--type-caption);
   color: var(--muted);
 }
-.composer-unavailable summary::-webkit-details-marker {
-  display: none;
+.composer-add-empty {
+  justify-content: center;
+  padding: 10px;
+  gap: 6px;
+  color: var(--muted);
 }
-.composer-unavailable[open] summary svg {
-  transform: rotate(90deg);
-}
-.composer-unavailable summary:hover {
-  color: var(--text);
+.composer-add-empty button {
+  color: var(--accent);
 }

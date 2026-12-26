@@ -12,6 +12,7 @@ import {
   Clock3,
   Folder,
   GitBranch,
+  Kanban,
   Layers,
   ListOrdered,
   LoaderCircle,
@@ -31,14 +32,17 @@ import type { BoardLane, BoardTask, TaskBoardData } from '../../../../packages/s
 import type { Project, SessionView } from '../../../../packages/shared/types';
 import { api } from '../api';
 import { Empty, Modal, Spinner } from '../components/UI';
+import { ToolTabs } from '../components/ToolTabs';
 import { useWorkspace } from '../context';
 import { BoardComposer, modeLabels } from './BoardComposer';
+import { BoardResultButton, BoardResultPanel } from './BoardResult';
+import { Schedules } from './Schedules';
 import './task-board.css';
 
 type Dialog =
-  | { kind: 'compose'; laneId?: string; taskId?: string }
+  | { kind: 'compose'; laneId?: string; taskId?: string; newLane?: boolean }
   | { kind: 'manage'; laneId: string }
-  | { kind: 'detail' | 'stop' | 'remove'; laneId: string; taskId: string };
+  | { kind: 'detail' | 'result' | 'stop' | 'remove'; laneId: string; taskId: string };
 
 const columns = [
   { status: 'pending', title: '待执行', Icon: CircleDashed },
@@ -193,7 +197,10 @@ function LaneRow({
           </small>
         </button>
         {lane.worktree && (
-          <span className="tb-branch" data-tooltip={lane.worktree.branch + '\n' + lane.worktree.path}>
+          <span
+            className="tb-branch"
+            data-tooltip={lane.worktree.branch + '\n' + lane.worktree.path}
+          >
             <GitBranch size={13} /> <span>{lane.worktree.branch}</span>
           </span>
         )}
@@ -282,12 +289,18 @@ function LaneRow({
                               已完成
                             </b>
                           )}
-                          <span>{modeLabels[task.workMode]}</span>
-                          <span>{model?.label || task.modelId || '默认模型'}</span>
+                          {status === 'completed' ? (
+                            <MoreHorizontal size={16} aria-label="任务详情" />
+                          ) : (
+                            <>
+                              <span>{modeLabels[task.workMode]}</span>
+                              <span>{model?.label || task.modelId || '默认模型'}</span>
+                            </>
+                          )}
                         </span>
                         <span className="tb-prompt">{task.prompt}</span>
                         {blocked && task.error && <span className="tb-failure">{task.error}</span>}
-                        {(task.assetIds.length > 0 || task.skillIds.length > 0) && (
+                        {status !== 'completed' && (task.assetIds.length > 0 || task.skillIds.length > 0) && (
                           <span className="tb-tags">
                             {task.skillIds.map((id) => (
                               <span key={id}>{w.skills.find((s) => s.id === id)?.name ?? id}</span>
@@ -297,7 +310,9 @@ function LaneRow({
                         )}
                       </button>
                       <div className="tb-card-footer">
-                        {blocked ? (
+                        {status === 'completed' ? (
+                          <BoardResultButton task={task} open={() => show({ kind: 'result', ...target })} />
+                        ) : blocked ? (
                           <button
                             className="tb-quiet"
                             disabled={busy}
@@ -307,7 +322,7 @@ function LaneRow({
                             重试
                           </button>
                         ) : status === 'pending' ? (
-                          <span>排队中</span>
+                          <span>{lane.paused ? '等待恢复' : '排队中'}</span>
                         ) : (
                           <span
                             data-tooltip={
@@ -359,7 +374,7 @@ function LaneRow({
                             停止
                           </button>
                         ) : (
-                          <span>{time(task.endedAt)}</span>
+                          <span data-tooltip={time(task.endedAt, true)}>{time(task.endedAt)}</span>
                         )}
                       </div>
                     </article>
@@ -552,7 +567,7 @@ function ProjectBoard({
   const missing =
     dialog && ((dialog.laneId && !lane) || ('taskId' in dialog && dialog.taskId && !task));
   const hasUnfinished = lane?.tasks.some((t) => t.status !== 'completed');
-  const newLane = () => show({ kind: 'compose' });
+  const newTask = () => show({ kind: 'compose', laneId: board?.lanes[0]?.id });
   const issue = error && (
     <p className="tb-failure" role="alert">
       {error}
@@ -562,7 +577,6 @@ function ProjectBoard({
     <div className="page-scroll tb-page">
       <div className="tb-wrap">
         <header className="tb-toolbar">
-          <h1>任务看板</h1>
           <label className="tb-project">
             <Folder size={15} />
             <span>{project.name}</span>
@@ -581,18 +595,21 @@ function ProjectBoard({
             </select>
           </label>
           <div className="tb-controls">
-            <button className="button secondary" disabled={!board || busy} onClick={newLane}>
+            <button
+              className="button secondary"
+              disabled={!board || busy}
+              data-tooltip="不同泳道的任务可并行执行"
+              onClick={() => show({ kind: 'compose', newLane: true })}
+            >
               <Layers size={15} />
               新建泳道
             </button>
-            <button
-              className="button primary"
-              disabled={!board || busy}
-              onClick={() => show({ kind: 'compose', laneId: board?.lanes[0]?.id })}
-            >
-              <Plus size={16} />
-              新建任务
-            </button>
+            {!!board?.lanes.length && (
+              <button className="button primary" disabled={busy} onClick={newTask}>
+                <Plus size={16} />
+                新建任务
+              </button>
+            )}
           </div>
         </header>
         {loadError && (
@@ -609,25 +626,25 @@ function ProjectBoard({
             <Spinner />
           </div>
         )}
-        {board && (
-          <>
-            <Summary stats={board.stats} />
-            <div className="tb-grid tb-head">
-              {columns.map(({ status, title, Icon }) => (
-                <div key={status} className={'tb-' + status}>
-                  <Icon size={16} />
-                  {title}
-                  <span>
-                    {board.stats[status] + (status === 'pending' ? board.stats.blocked : 0)}
-                  </span>
-                  {status === 'pending' && board.stats.blocked > 0 && (
-                    <small>{board.stats.blocked} 项需处理</small>
-                  )}
-                </div>
-              ))}
-            </div>
-            {board.lanes.length ? (
-              board.lanes.map((l) => (
+        {board &&
+          (board.lanes.length ? (
+            <>
+              <Summary stats={board.stats} />
+              <div className="tb-grid tb-head">
+                {columns.map(({ status, title, Icon }) => (
+                  <div key={status} className={'tb-' + status}>
+                    <Icon size={16} />
+                    {title}
+                    <span>
+                      {board.stats[status] + (status === 'pending' ? board.stats.blocked : 0)}
+                    </span>
+                    {status === 'pending' && board.stats.blocked > 0 && (
+                      <small>{board.stats.blocked} 项需处理</small>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {board.lanes.map((l) => (
                 <LaneRow
                   key={l.id}
                   lane={l}
@@ -635,40 +652,35 @@ function ProjectBoard({
                   show={show}
                   update={(path, body) => void save('PATCH', path, body)}
                 />
-              ))
-            ) : (
-              <div className="tb-start">
-                <div className="tb-diagram" aria-hidden="true">
-                  <div>
-                    <ListOrdered size={17} />
-                    <i />
-                    <i />
-                  </div>
-                  <div>
-                    <MessageSquare size={17} />
-                    <i />
-                    <i />
-                  </div>
-                  <div>
-                    <CircleCheck size={17} />
-                    <i />
-                    <i />
-                  </div>
+              ))}
+            </>
+          ) : (
+            <div className="tb-start">
+              <div className="tb-diagram" aria-hidden="true">
+                <div>
+                  <ListOrdered size={17} />
+                  <i />
+                  <i />
                 </div>
-                <h2>创建第一条泳道</h2>
-                <p>
-                  每条泳道绑定一个会话，Agent 会按顺序执行其中的任务。
-                  <br />
-                  不同泳道可以并行开发，也可以通过 Git Worktree 隔离改动。
-                </p>
-                <button className="button primary" onClick={newLane}>
-                  <Plus size={16} />
-                  创建泳道
-                </button>
+                <div>
+                  <MessageSquare size={17} />
+                  <i />
+                  <i />
+                </div>
+                <div>
+                  <CircleCheck size={17} />
+                  <i />
+                  <i />
+                </div>
               </div>
-            )}
-          </>
-        )}
+              <h2>安排一批任务</h2>
+              <p className="tb-start-tip">同一泳道依次执行，不同泳道可并行。</p>
+              <button className="button primary" disabled={busy} onClick={newTask}>
+                <Plus size={16} />
+                新建任务
+              </button>
+            </div>
+          ))}
       </div>
       {missing ? (
         <Modal title="看板已更新" onClose={close}>
@@ -678,6 +690,7 @@ function ProjectBoard({
         <BoardComposer
           project={project}
           board={board}
+          newLane={dialog.newLane}
           lane={lane}
           task={task}
           busy={busy}
@@ -749,6 +762,8 @@ function ProjectBoard({
             )}
           </footer>
         </Modal>
+      ) : lane && task && dialog?.kind === 'result' ? (
+        <BoardResultPanel key={task.id} task={task} lane={lane} close={close} />
       ) : lane && task && dialog?.kind === 'detail' ? (
         <TaskDetail task={task} lane={lane} close={close} />
       ) : (
@@ -785,6 +800,11 @@ function ProjectBoard({
   );
 }
 
+const taskSections = [
+  { id: 'task-board', label: '批量任务', icon: Kanban },
+  { id: 'schedules', label: '定时任务', icon: Clock3 },
+] as const;
+
 export function TaskBoard() {
   const w = useWorkspace();
   const [id, setId] = useState(w.session?.projectId);
@@ -792,22 +812,34 @@ export function TaskBoard() {
     (p) => p.status !== 'archived' && p.access !== 'revoked',
   );
   const project = projects.find((p) => p.id === id) ?? projects[0];
-  if (!project)
-    return (
-      <div className="page-scroll tb-center">
-        <Empty
-          icon={<Folder size={24} />}
-          title="先选择一个项目"
-          description="创建或导入项目后，就可以为它分发任务。"
-          action={
-            <button className="button primary" onClick={() => w.setPage('projects')}>
-              项目管理
-            </button>
-          }
-        />
-      </div>
-    );
   return (
-    <ProjectBoard key={project.id} project={project} projects={projects} switchProject={setId} />
+    <section className="tool-center task-center" aria-label="任务">
+      <ToolTabs
+        label="任务类型"
+        items={taskSections}
+        variant="segment"
+        selected={w.page === 'schedules' ? 'schedules' : 'task-board'}
+        onSelect={(page) => w.setPage(page)}
+      >
+        {w.page === 'schedules' ? (
+          <Schedules defaultProjectId={project?.id} />
+        ) : project ? (
+          <ProjectBoard key={project.id} project={project} projects={projects} switchProject={setId} />
+        ) : (
+          <div className="page-scroll tb-center">
+            <Empty
+              icon={<Folder size={24} />}
+              title="先选择一个项目"
+              description="创建或导入项目后，就可以为它分发任务。"
+              action={
+                <button className="button primary" onClick={() => w.setPage('projects')}>
+                  项目管理
+                </button>
+              }
+            />
+          </div>
+        )}
+      </ToolTabs>
+    </section>
   );
 }

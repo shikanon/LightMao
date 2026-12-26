@@ -1,4 +1,12 @@
-import type { WorkMode } from './types.ts';
+import type { Mode, WorkMode } from './types.ts';
+
+export interface BoardResult {
+  runId: string;
+  messageId?: string;
+  text: string;
+  mode: Mode;
+  files: string[];
+}
 
 export interface BoardTaskInput {
   prompt: string;
@@ -23,6 +31,8 @@ export interface BoardTask extends BoardTaskInput {
   startedAt?: string;
   endedAt?: string;
   runId?: string;
+  /** Small completion receipt for cards. The full answer stays in its original session. */
+  result?: { runId: string; fileCount: number; firstFile?: string };
   error?: string;
   attempts: number;
 }

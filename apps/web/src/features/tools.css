@@ -161,24 +161,27 @@
 }
 .workbench-card-title h3 {
   margin: 0;
-  overflow: hidden;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--type-body);
   font-weight: 650;
   line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .workbench-card-desc {
-  display: -webkit-box;
-  min-height: 38px;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
   margin: 0;
-  overflow: hidden;
-  color: var(--muted);
+  color: var(--text);
   font-size: 12.5px;
   line-height: 1.6;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+}
+.workbench-card-desc > span {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--type-caption);
 }
 .workbench-card-meta {
   display: flex;
@@ -204,8 +207,19 @@
   gap: 8px;
   margin-top: 2px;
 }
-.workbench-use-button {
+.workbench-card-actions .workbench-use-button {
   flex: 1;
+}
+.workbench-use-button {
+  min-width: 0;
+  max-width: 100%;
+}
+.workbench-use-button svg {
+  flex: none;
+}
+.workbench-use-button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .workbench-more-button {
   display: inline-grid;
@@ -408,12 +422,6 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-}
-.use-team-badge.ok {
-  background: color-mix(in srgb, var(--green) 16%, transparent);
-  color: color-mix(in srgb, var(--green) 72%, var(--text));
-}
-.use-team-badge.off {
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -764,6 +772,14 @@
   background: var(--page-subtle);
   color: var(--text);
 }
+.catalog-action.market-install {
+  width: auto;
+  min-width: 50px;
+  padding-inline: 12px;
+  font-size: var(--type-caption);
+  font-weight: 550;
+  border-radius: 999px;
+}
 .catalog-action:hover:enabled {
   background: var(--accent-soft);
   color: var(--accent);
@@ -820,6 +836,7 @@
   color: var(--text);
 }
 .capability-setting-row strong {
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 650;
 }
