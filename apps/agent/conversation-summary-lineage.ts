@@ -22,7 +22,7 @@ const identifier = z
   .max(256)
   .regex(/^[^\u0000-\u001f\u007f]+$/u);
 const role = z.enum(['user', 'assistant']);
-const origin = z.enum(['goal-supervisor', 'host-diagnostic']).optional();
+const origin = z.enum(['goal-supervisor', 'host-diagnostic', 'browser-delegation']).optional();
 const authority = z.enum(['user', 'data']);
 const integer = z.number().int().nonnegative().safe();
 const positive = z.number().int().positive().safe();

@@ -1004,8 +1004,6 @@ async function handle(input) {
     const partition = saved || session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
     let registerView;
     // Public sign-in flows need Chromium's native cookie jar across redirects.
-    // Use the same per-view network checks as a profile, but keep an unshared
-    // panel's random in-memory partition for the lifetime of this tab only.
     if (saved || (panel && publicSite && input.fullAccess === true && input.resourceScope === undefined)) {
       registerView = await require('./browser-profiles.cjs').prepareProfile(partition);
     } else {

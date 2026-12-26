@@ -7,7 +7,7 @@ import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import { browserIntent, continueBrowserIntent } from '../apps/agent/browser-intent.ts';
+import { browserIntent, continueBrowserIntent, isolatedBrowserIntent } from '../apps/agent/browser-intent.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { catalog } from '../packages/shared/catalog.ts';
 import { pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
@@ -196,6 +196,17 @@ for (const approved of [true, false])
     },
   );
 
+test('account delegation is scoped to account requests, not arbitrary new chats', () => {
+  assert(isolatedBrowserIntent('发起新会话并配置成隔离，扫码登录'));
+  assert(isolatedBrowserIntent('两个账号分别操作'));
+  assert(isolatedBrowserIntent('请另开一个对话，用浏览器登录'));
+  assert(!isolatedBrowserIntent('新建会话整理项目说明'));
+  assert(!isolatedBrowserIntent('用原网页继续，不要新建隔离会话'));
+  assert(!isolatedBrowserIntent('就用刚才已登录的页面'));
+  assert(browserIntent('分别用两个账号登录').requested);
+  assert(!browserIntent('不要用浏览器，列出多个账号名称').requested);
+});
+
 test('explicit system browser, informational request, prohibition and local execution are distinct', () => {
   assert.equal(browserIntent('打开默认浏览器，在系统浏览器上操作给我看').scoped, false);
   assert(browserIntent(continueBrowserIntent('继续', prompt)).scoped);
@@ -252,6 +263,7 @@ test('browser inputs never persist URLs or typed values, even for a malformed ca
       key: 'private-key',
       url: 'https://example.org/?q=secret',
       extra: 'sensitive',
+      newSession: { title: 'private-title', task: 'private-task' },
     });
     assert(!/private|secret|sensitive|example/.test(JSON.stringify(result)));
   }
@@ -386,6 +398,23 @@ test('account partitions bind the environment, owner and stable profile id, neve
   assert.notEqual(profileKey('production', 'one', shared), key);
   assert.throws(() => profileKey('production', 'one', { ...work, id: '../other' }));
   assert.throws(() => profileKey('production', 'one', { ...work, userAgent: 'one\r\nOther: two' }));
+});
+
+test('isolated browser logins follow a chat, shared profiles keep the original partition', () => {
+  const shared = { id: 'shared', name: '共享', userAgent: '' };
+  const isolated = { ...shared, id: 'isolated', name: '隔离' };
+  const scope = { project: 'project', session: 'chat', run: 'first' };
+  const key = profileKey('production', 'one', isolated, scope);
+  assert.match(key, /^persist:lightmao-web-[a-f0-9]{64}$/);
+  assert.equal(profileKey('production', 'one', isolated, { ...scope, run: 'next' }), key);
+  assert.notEqual(profileKey('production', 'one', isolated, { ...scope, session: 'other' }), key);
+  assert.notEqual(profileKey('production', 'one', isolated, { ...scope, project: 'other' }), key);
+  assert.notEqual(profileKey('production', 'two', isolated, scope), key);
+  assert.notEqual(profileKey('dev', 'one', isolated, scope), key);
+  assert.notEqual(profileKey('production', 'one', shared, scope), key);
+  assert.equal(profileKey('production', 'one', shared, scope), profileKey('production', 'one', shared));
+  assert.throws(() => profileKey('production', 'one', isolated));
+  assert.throws(() => profileKey('production', 'one', isolated, { ...scope, session: '' }));
 });
 
 test('saved tabs check the destination, including mixed DNS and local addresses', async () => {

@@ -325,7 +325,8 @@ export function Workbench({
   const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
   const embedded = !!window.lightmaoDesktop?.browserPanel;
   const profiles = useBrowserProfiles(w.cloud.user.id,s?.projectId,s?.id);
-  const choice = useBrowserChoice(w.cloud.user.id, s?.messages ?? []);
+  const choice = useBrowserChoice(w.cloud.user.id, s?.messages ?? [],
+    profiles.selected.id === 'isolated' ? s?.id : undefined);
   const [expandedWeb, expandWeb] = useState('');
   const updateCanvas = useCallback(
     (update: (board: CanvasState) => CanvasState) =>
@@ -848,7 +849,7 @@ export function Workbench({
     const url = webTarget(value);
     if (!url) return w.notify('网址无效或包含登录凭据。');
     if (forceExternal || choice.mode === 'system') void w.perform(() => external(url));
-    else pages.openUrl(url,profile===undefined ? profiles.selected : profile??undefined);
+    else pages.openUrl(url,profile ?? profiles.selected);
   };
   const openFile = (name: string, refresh = false, resultRunId?: string | null,
     intent: 'click' | 'delivery' | 'external' = 'click', suffix = '') => {
@@ -1235,6 +1236,11 @@ export function Workbench({
                     >
                       {m.text}
                     </div>}
+                    {m.origin === 'browser-delegation' && s.browserParentId && (
+                      <button className="message-meta text-button" onClick={() => w.openSession(s.browserParentId!)}>
+                        主 Agent 分配 · 返回主会话
+                      </button>
+                    )}
                     {m.steering && !m.steering.applied && (
                       s.activeRunId !== m.runId
                         ? <span className="message-meta">运行已结束，这条指令未送达</span>

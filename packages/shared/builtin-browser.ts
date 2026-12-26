@@ -14,7 +14,7 @@ export const browserPlugin: Plugin = {
   capabilities: [
     '从当前项目的只读副本加载 HTML',
     '连续点击、输入、按键、滚动与截图',
-    '临时浏览或使用用户授权的本机档案，不读取系统浏览器登录状态',
+    '共享档案可跨会话使用登录状态，隔离档案仅限当前会话，均保存在本机',
   ],
   installed: true,
   enabled: true,

@@ -106,7 +106,7 @@ declare global {
         onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
       };
       browserPanel?: {
-        command: (op: 'profile-grant'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
+        command: (op: 'profile-select'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
         subscribe: (callback: (event: BrowserPanelEvent) => void) => () => void;
       };
       openWebUrl?: (url: string) => Promise<void>;
@@ -249,6 +249,7 @@ export function selectSkillDirectory(replaceId?: string) {
 export type BrowserProfile = { id: string; name: string; userAgent: string };
 export type PanelTarget = {owner:string; project:string; session:string; run:string; entry?:string};
 export type BrowserPanelEvent = {token:string} & (
+  | {type:'activate'; target:PanelTarget}
   | {type:'agent'; target:PanelTarget; address?:string; profile?:BrowserProfile}
   | {type:'closed'}
   | {type:'error';error:string}

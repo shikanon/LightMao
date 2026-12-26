@@ -14,7 +14,7 @@ const identifier = z
 const sha = z.string().regex(/^[a-f0-9]{64}$/u);
 const integer = z.number().int().nonnegative().safe();
 const positive = z.number().int().positive().safe();
-const origin = z.enum(['goal-supervisor', 'host-diagnostic']).optional();
+const origin = z.enum(['goal-supervisor', 'host-diagnostic', 'browser-delegation']).optional();
 const role = z.enum(['user', 'assistant']);
 const outcome = z.enum([
   'running',

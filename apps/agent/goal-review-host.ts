@@ -333,7 +333,7 @@ export function mainReviewSnapshot(
   parseGoalReviewInput(base, capacity);
   let lastCapacityError: GoalReviewCapacityError | undefined;
   for (const m of messages.slice().reverse()) {
-    if (m.origin === 'goal-supervisor' || m.origin === 'host-diagnostic') continue;
+    if (m.origin) continue;
     if (!['user', 'assistant'].includes(m.role) || !m.text.trim()) continue;
     const text =
       m.text.length <= 6000

@@ -395,17 +395,6 @@
 .browser-profiles summary {
   cursor: pointer;
 }
-.browser-profiles .profile-access {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  line-height: 1.55;
-  font-weight: 400;
-}
-.profile-access input {
-  accent-color: var(--accent);
-  flex: none;
-}
 .browser-profiles footer {
   margin-top: auto;
   padding-top: 14px;

@@ -536,6 +536,11 @@ function WorkspaceApp() {
     },
     [select, refresh],
   );
+  useEffect(() => window.lightmaoDesktop?.browserPanel?.subscribe((event) => {
+    if (event.type !== 'activate' || event.target.owner !== cloud?.user.id) return;
+    openSession(event.target.session);
+    void refresh().catch(() => {});
+  }), [cloud?.user.id, openSession, refresh]);
   const perform = useCallback(
     async <T,>(work: () => Promise<T>, success?: string) => {
       try {
@@ -550,7 +555,7 @@ function WorkspaceApp() {
     [notify],
   );
   const newSession = useCallback(
-    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice) => {
+    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode']) => {
       if (!local?.runtime.online || creatingSession) return;
       const usable = local.projects.filter(
         (p) => p.status !== 'archived' && p.access !== 'revoked',
@@ -569,6 +574,7 @@ function WorkspaceApp() {
         await perform(async () => {
           const s = await post<Session>('/local/sessions', {
             projectId: selected.id,
+            browserMode,
             ...(expertTeamChoice !== undefined ? { expertTeamChoice } : {}),
           });
           await refresh();

@@ -305,7 +305,7 @@ export class ComputerSession {
       stop: () => void;
       native?: typeof nativeTarget;
       web?: (...args: Parameters<typeof browserTarget>) => Promise<Target>;
-      panel?: Pick<import('../builtin-browser.ts').BuiltinBrowser, 'handoff' | 'connected'>;
+      panel?: Pick<import('../builtin-browser.ts').BuiltinBrowser, 'handoff' | 'connected' | 'resumable'>;
       prompt?: string;
     },
   ) {}
@@ -494,16 +494,16 @@ export class ComputerSession {
         const resume = !target ? 'unbound' : this.browser ? 'browser' : 'window';
         const { panel } = this.options;
         const detail = safeLine(input.text!, 120);
+        const webStep = /浏览器|网页|扫码|登[录陆]|browser|sign in|log in/i.test(detail);
         const url = input.url ?? this.browserUrl ?? handoffLink(detail) ??
-          (!panel?.connected && /浏览器|网页|扫码|登[录陆]|browser|sign in|log in/i.test(detail)
-            ? handoffLink(this.options.prompt ?? '') : undefined);
+          (!panel?.connected && webStep ? handoffLink(this.options.prompt ?? '') : undefined);
         // Forget the old frame before yielding control. A headless context cannot
         // be operated by the user or silently promoted to a personal browser.
         this.view = undefined;
         this.live = undefined;
         if (resume === 'browser') await this.close();
         signal.throwIfAborted();
-        if (resume !== 'window' && panel && (url || panel.connected)) {
+        if (resume !== 'window' && panel && (url || panel.connected || (webStep && panel.resumable))) {
           const result = await panel.handoff(id, detail, signal, this.options.validate, url);
           signal.throwIfAborted();
           if (result) return result;

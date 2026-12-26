@@ -251,6 +251,7 @@ test('web handoff on Windows uses the sidebar even when no window has been bound
     { nativeWindows: false, browsers: ['msedge'] },
     {
       connected: false,
+      get resumable() { return addresses.length > 0; },
       async handoff(id, _, signal, validate, url) {
         assert.match(id, /^id-/);
         await validate();
@@ -270,7 +271,9 @@ test('web handoff on Windows uses the sidebar even when no window has been bound
   await f.step('session', { action, url, text: '请扫码' });
   await f.step('session', { action: 'open', url });
   await f.step('session', { action, text: '请扫码' });
-  assert.deepEqual(addresses, ['https://www.douyin.com/', url, url]);
+  const resumed = await f.step('session', { action, text: '请在刚才的网页扫码' });
+  assert.equal(resumed.fields.source, 'browser-panel');
+  assert.deepEqual(addresses, ['https://www.douyin.com/', url, url, undefined]);
   assert.equal(f.state.closed, 1);
   assert(!f.session.connected);
   assert.deepEqual(f.prompts, []);
