@@ -2,6 +2,8 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+  push:
+    branches: [release/v0.2.2]
 
 permissions:
   contents: read
@@ -14,12 +16,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 65c8bfd18fe6994ee27124930a61b69968389d7f
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test tests/site-updater.test.ts tests/portable-update.test.ts
       - run: pnpm exec install-electron
       - run: pnpm package:desktop
         env:
@@ -50,12 +54,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 65c8bfd18fe6994ee27124930a61b69968389d7f
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test tests/site-updater.test.ts tests/portable-update.test.ts
       - run: pnpm exec install-electron
       - run: pnpm build
       - run: node scripts/package-windows.mjs
@@ -77,6 +83,7 @@ jobs:
           compression-level: 0
 
   backend:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -85,6 +92,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 65c8bfd18fe6994ee27124930a61b69968389d7f
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -108,3 +116,46 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'shikanon/LightMao' && github.ref == 'refs/heads/release/v0.2.2'
+    needs: [package, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify archives and publish v0.2.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: 65c8bfd18fe6994ee27124930a61b69968389d7f
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v0.2.1
+          mac=LightMao-0.2.2-macos-arm64.dmg
+          win=LightMao-0.2.2-win32-x64.zip
+          gh run download "$GITHUB_RUN_ID" --name LightMao-macos-arm64 --dir mac
+          gh run download "$GITHUB_RUN_ID" --name LightMao-win32-x64 --dir win
+          (cd mac && sha256sum -c SHA256SUMS)
+          (cd win && sha256sum -c SHA256SUMS)
+          unzip -p "win/$win" LightMao/resources/app/dist/web/runtime.json | jq -e '.version=="0.2.2" and (.runtime | length == 64)'
+          unzip -p "win/$win" LightMao/resources/app/package.json | jq -e '.version=="0.2.2"'
+          cat > notes.txt <<'NOTES'
+          新增内容创作工作台和 Android 手机遥控功能，可在电脑端的「设置 → 常规 → 手机遥控」中配对。
+
+          修复了运行中补充指令时截图和文字分开发送的问题。改进内置浏览器登录后的任务接续，优化项目目录、工具市场和桌面设置。
+
+          Mac 版适用于 Apple 芯片、macOS 13 及以上版本，仅有临时签名，未经 Apple 公证。Windows x64 版未进行代码签名，请完整解压 ZIP 后运行 LightMao.exe。请从官网或本次 GitHub 发布页下载。
+          NOTES
+          gh release create v0.2.2 --draft --target "$SOURCE" --title 'LightMao v0.2.2' --notes-file notes.txt "mac/$mac" "win/$win"
+          id=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="v0.2.2" and .draft) | .id')
+          test -n "$id"
+          gh api "repos/$GH_REPO/releases/$id" > release.json
+          jq -e --arg ref "$SOURCE" '.draft and (.target_commitish==$ref) and (.assets|length==2)' release.json
+          for file in "mac/$mac" "win/$win"; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$sum" '.assets[] | select(.name==$name and .state=="uploaded" and .digest==$digest) | .name' release.json
+          done
+          gh release edit v0.2.2 --draft=false --latest
