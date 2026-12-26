@@ -10,6 +10,14 @@
 4. 验证原站首页、/api/health 和 /updates/stable.json。未携带凭据 POST /api/phone/v2/open、/phone/v2/call 和 /phone/v2/next 应返回 401。登录桌面端、选择公网、扫码，确认可在 Wi-Fi 和移动数据之间切换。运行 `node --import tsx --test tests/phone-relay.test.ts` 可本机测试，不会访问线上服务。
 5. 回滚时还原原站配置或移除独立的 include，检查 nginx -t 后重载，再执行 systemctl disable --now lightmao-phone。无需重启原有轻喵 API。
 
+## 安卓安装包
+
+桌面端的下载二维码指向固定地址 `https://lightmao.tensorbytes.com/downloads/android/LightMao.apk`。该地址由上述 Nginx 配置直接提供文件，独立于桌面端更新清单和中继认证。只发布使用轻喵 Android 发布证书签名的 APK。更新前核对应用 ID `dev.lightmao.remote`、递增的版本号和 `apksigner verify --verbose --print-certs` 输出的签名证书指纹。签名密钥保存在发布机上。
+
+从 0.2.0 开始，发布证书的 SHA-256 指纹为 `a157f707d2b236a6b64a8044c46f503085662c97991855218a9d18bf0469f067`。此前安装调试版的手机需先卸载调试版，再安装发布版并重新配对。
+
+在服务器创建 root 管理的 `/opt/lightmao-android` 目录，备份旧包，在同一目录暂存新包并核对 SHA-256。将新文件权限设为 0644，再原子重命名为 `LightMao.apk`。通过公网下载并复核 SHA-256 和签名。仅替换 APK 无需重启中继或重新加载 Nginx。
+
 ## 请求与有效期
 
 - 只有 /api/phone/v2/open 可签发新的桌面票据。Nginx 先用原有 /api/me 验证当前账号，再清除登录头和 Cookie 后转发。桌面端使用票据调用 ready、next、reply 和 close。手机使用独立的票据摘要调用 call。票据均通过请求头传递，禁止记录配对码或授权头。

@@ -36,9 +36,28 @@ try {
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu().getMenuItemById('settings').click(),
   );
+  const download = page.getByRole('img', { name: '安卓安装包下载二维码' });
+  await download.waitFor();
+  await download.screenshot({ path: join(dataDir, 'android-download.png') });
+  assert.equal((await status()).address, undefined);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text) => (window.copiedDownload = text) },
+    });
+  });
+  await page.getByRole('button', { name: '复制下载链接' }).click();
+  assert.equal(
+    await page.evaluate(() => {
+      delete navigator.clipboard;
+      return window.copiedDownload;
+    }),
+    'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk',
+  );
   await page.getByLabel('电脑网络地址').selectOption('127.0.0.1');
   await page.getByRole('button', { name: '开启配对' }).click();
   await page.getByRole('img', { name: '手机配对二维码' }).waitFor();
+  assert.equal(await download.count(), 0);
   const [, address, , invite] = (await status()).code.split('|');
   assert.match(address, /^127\.0\.0\.1:\d+$/);
   // The separate desktop-phone unit test verifies the generated certificate fingerprint.
