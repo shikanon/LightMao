@@ -29,6 +29,17 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    phone: (action, host, ticket) => ipcRenderer.invoke('lightmao:phone', action, host, ticket),
+    onPhoneCommand: (handler) => {
+      const listener = async (_, id, message) => {
+        let result;
+        try { result = await handler(message); }
+        catch { result = { error: '请求未完成，请在电脑上检查' }; }
+        ipcRenderer.send('lightmao:phone-result', id, result);
+      };
+      ipcRenderer.on('lightmao:phone-command', listener);
+      return () => ipcRenderer.removeListener('lightmao:phone-command', listener);
+    },
     productionLabel: process.argv.includes('--lightmao-custom-backend') ? '自定义环境' : '生产环境',
     profile: process.argv.includes('--lightmao-developer') ? 'developer' : 'personal',
     switchProfile: process.argv.includes('--lightmao-profiles')

@@ -1,4 +1,5 @@
 import { SystemPermissionCheck } from './SystemPermissions';
+import { PhoneRemote } from './PhoneRemote';
 import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
@@ -228,6 +229,7 @@ export function Settings({
           </>
         )}
         {window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
+        {window.lightmaoDesktop?.phone && <PhoneRemote />}
         <AccountSecurity />
         <PersonalModelSettings key={w.cloud.user.id} />
         <AgentPermissions />

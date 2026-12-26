@@ -1,0 +1,35 @@
+# Include inside the LightMao HTTPS server only.
+location = /_lightmao_phone_auth {
+    internal;
+    proxy_pass http://127.0.0.1:4318/api/me;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host $host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Cookie "";
+    access_log off;
+}
+location = /api/phone/v2/open {
+    auth_request /_lightmao_phone_auth;
+    client_max_body_size 1k;
+    proxy_pass http://127.0.0.1:4326/api/phone/v2/open;
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_set_header Origin "";
+    proxy_next_upstream off;
+    access_log off;
+}
+location ^~ /phone/v2/ {
+    # Always forward the normalized prefix, never a client-controlled upstream path.
+    proxy_pass http://127.0.0.1:4326/phone/v2/;
+    proxy_http_version 1.1;
+    proxy_set_header Cookie "";
+    proxy_set_header Connection "";
+    client_max_body_size 6m;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 35s;
+    proxy_next_upstream off;
+    access_log off;
+}

@@ -1,0 +1,247 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Smartphone } from 'lucide-react';
+import qrcode from 'qrcode-generator';
+import type {
+  LocalBootstrap,
+  Run,
+  SessionPage,
+  SessionView,
+} from '../../../../packages/shared/types';
+import { api, post, currentAuthUser } from '../api';
+import { copyText } from '../clipboard';
+import type { PhoneStatus } from '../desktop';
+
+function id(value: unknown) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(value))
+    throw Error('无效的编号');
+  return value;
+}
+
+// Only typed operations and projections cross the bridge. The renderer retains
+// desktop authentication and uses the normal local Agent transport.
+async function command(input: unknown, changed: () => void) {
+  const q = input as Record<string, unknown>;
+  switch (q?.action) {
+    case 'projects': {
+      const local = await api<LocalBootstrap>('/local/bootstrap');
+      return {
+        projects: local.projects
+          .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
+          .map(({ id, name }) => ({ id, name })),
+      };
+    }
+    case 'sessions': {
+      const params = new URLSearchParams({
+        projectId: id(q.project),
+        limit: '50',
+      });
+      if (typeof q.cursor === 'string' && q.cursor) params.set('cursor', q.cursor);
+      const page = await api<SessionPage>('/local/sessions?' + params);
+      return {
+        sessions: page.items.map(({ id, title, status, preview }) => ({
+          id,
+          title,
+          status,
+          preview: preview?.slice(0, 120),
+        })),
+        cursor: page.nextCursor || '',
+      };
+    }
+    case 'create': {
+      const session = await post<SessionView>('/local/sessions', {
+        projectId: id(q.project),
+      });
+      changed();
+      return { id: session.id };
+    }
+    case 'view': {
+      const session = await api<SessionView>('/local/sessions/' + id(q.session));
+      const last = session.messages.at(-1);
+      const runId = session.activeRunId || (session.status === 'failed' ? last?.runId : undefined);
+      const run = runId ? await api<Run>('/local/runs/' + id(runId)) : undefined;
+      return {
+        title: session.title,
+        status: session.status,
+        run: session.activeRunId || '',
+        progress: session.activeRunId ? run?.text?.slice(-12000) : '',
+        tools: run?.toolCount || 0,
+        failure: run?.error?.slice(0, 500),
+        older: session.messages.length > 50,
+        messages: session.messages.slice(-50).map(({ role, text }) => ({
+          role,
+          text: text.length > 16000 ? text.slice(0, 16000) + '…（完整内容见电脑）' : text,
+        })),
+      };
+    }
+    case 'send': {
+      if (typeof q.prompt !== 'string' || !q.prompt.trim() || q.prompt.length > 16000)
+        throw Error('请输入 1 至 16000 字');
+      const run = await post<Run>('/local/sessions/' + id(q.session) + '/runs', {
+        mode: 'ark',
+        prompt: q.prompt,
+      });
+      changed();
+      return { run: run.id };
+    }
+    case 'stop':
+      await post('/local/runs/' + id(q.run) + '/stop');
+      changed();
+      return { ok: true };
+    default:
+      throw Error('不支持的操作');
+  }
+}
+
+export function usePhoneRemote(owner: string | undefined, refresh: () => Promise<void>) {
+  useEffect(() => {
+    const desktop = window.lightmaoDesktop;
+    if (!owner || !desktop?.onPhoneCommand) return;
+    const stop = () => void desktop.phone?.('stop');
+    const off = desktop.onPhoneCommand(async (input) => {
+      if (owner !== currentAuthUser()) return { error: '请重新配对' };
+      try {
+        return await command(input, () => void refresh().catch(() => {}));
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : '请求失败' };
+      }
+    });
+    window.addEventListener('lightmao:auth-cleared', stop);
+    return () => {
+      off();
+      stop();
+      window.removeEventListener('lightmao:auth-cleared', stop);
+    };
+  }, [owner, refresh]);
+}
+
+function PairCode({ code }: { code: string }) {
+  const { path, size } = useMemo(() => {
+    const qr = qrcode(0, 'M');
+    qr.addData(code);
+    qr.make();
+    const n = qr.getModuleCount();
+    let path = '';
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++)
+        if (qr.isDark(y, x)) path += 'M' + (x + 4) + ' ' + (y + 4) + 'h1v1h-1z';
+    return { path, size: n + 8 };
+  }, [code]);
+  return (
+    <svg
+      width={size * 4}
+      height={size * 4}
+      role="img"
+      aria-label="手机配对二维码"
+      viewBox={'0 0 ' + size + ' ' + size}
+      shapeRendering="crispEdges"
+    >
+      <rect width="100%" height="100%" fill="white" />
+      <path d={path} fill="black" />
+    </svg>
+  );
+}
+
+export function PhoneRemote() {
+  const [state, setState] = useState<PhoneStatus>({ addresses: [] });
+  const [host, setHost] = useState('internet');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const phone = window.lightmaoDesktop!.phone!;
+  useEffect(() => {
+    if (busy) return;
+    let active = true;
+    const check = () =>
+      void phone('status')
+        .then((s) => {
+          if (active) setState(s);
+        })
+        .catch(() => {});
+    check();
+    const timer = setInterval(check, 2000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [busy, phone]);
+  async function toggle() {
+    setBusy(true);
+    setNote('');
+    try {
+      const owner = currentAuthUser();
+      const ticket =
+        !state.address && host === 'internet'
+          ? (await post<{ ticket: string }>('/api/phone/v2/open')).ticket
+          : undefined;
+      if (!owner || owner !== currentAuthUser()) return;
+      setState(await phone(state.address ? 'stop' : 'start', host, ticket));
+    } catch {
+      setNote(
+        host === 'internet'
+          ? '无法连接轻喵中继，请确认已登录正式服务，或选择局域网地址。'
+          : '无法开启，请检查本机网络和防火墙。',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="settings-section">
+      <h2>手机遥控</h2>
+      <div className="setting-row">
+        <Smartphone size={22} />
+        <div>
+          <strong>
+            {state.internet && !state.online
+              ? '网络中断，正在重新连接中继…'
+              : state.paired
+                ? '手机已配对'
+                : state.code
+                  ? '用轻喵 Android 扫码，3 分钟内有效'
+                  : '连接安卓手机'}
+          </strong>
+          <p>
+            {(state.address ? state.internet : host === 'internet')
+              ? '外出前先扫码，手机使用流量也能连接。请保持电脑联网、唤醒并运行轻喵。任务和回复端到端加密。'
+              : '手机和电脑需连接同一局域网。'}
+            配对手机可查看会话并使用电脑的 Agent 权限。请勿分享配对码。
+          </p>
+          {state.address ? (
+            <p>{state.address} · 退出账号或关闭连接即失效，最长 12 小时</p>
+          ) : (
+            <select
+              aria-label="电脑网络地址"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+            >
+              <option value="internet">公网 · 手机流量或 Wi-Fi</option>
+              {state.addresses.map((ip) => (
+                <option key={ip} value={ip}>
+                  {ip === '127.0.0.1' ? 'USB 调试 · ' + ip : '局域网 · ' + ip}
+                </option>
+              ))}
+            </select>
+          )}
+          {state.code && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <PairCode code={state.code} />
+              <button
+                className="text-button"
+                onClick={() =>
+                  void copyText(state.code!)
+                    .then(() => setNote('配对码已复制'))
+                    .catch(() => setNote('复制失败'))
+                }
+              >
+                复制配对码
+              </button>
+            </div>
+          )}
+          {note && <p role="status">{note}</p>}
+        </div>
+        <button className="text-button" disabled={busy || !state.addresses.length} onClick={toggle}>
+          {state.address ? '关闭连接' : '开启配对'}
+        </button>
+      </div>
+    </section>
+  );
+}
