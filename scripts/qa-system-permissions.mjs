@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
+import { createProjectTools } from '../apps/agent/sandbox.ts';
+import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'lightmao-permissions-'));
@@ -44,9 +46,10 @@ try {
     await button('检查系统权限').click();
     await dialog().waitFor();
   };
-  await dialog().locator('.os-item').first().waitFor();
+  assert.equal(await dialog().count(), 0);
   await page.screenshot({ path: join(output, 'first.png') });
-  assert.equal(await page.evaluate(() => window.lightmaoDesktop.systemPermissions.first()), true);
+  await settings();
+  await dialog().locator('.os-item').first().waitFor();
   if (process.platform === 'win32') {
     // Check the real, running pair when this suite runs on Windows.
     const status = await page.evaluate(() => window.lightmaoDesktop.systemPermissions.check());
@@ -80,11 +83,71 @@ try {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await dialog().locator('.os-state[data-state=granted]').nth(2).waitFor();
   }
-  await button('继续使用').click();
+  await button('完成').click();
   await dialog().waitFor({ state: 'hidden' });
   await desktop.close();
   page = await launch();
-  assert.equal(await page.evaluate(() => window.lightmaoDesktop.systemPermissions.first()), false);
+  assert.equal(await dialog().count(), 0);
+  // Simulate a denied file operation on the live task stream without touching OS permissions.
+  const [tool] = createProjectTools(dir, ['list_files'], {
+    async file() {
+      throw Object.assign(Error('目录不可访问'), { code: 'EACCES' });
+    },
+  });
+  const result = await tool.execute('denied', {});
+  assert.equal(result.details.failed, true);
+  const detail = new ToolContextArchive(api.store).save(
+    { ownerId: 'qa', projectId: 'qa', sessionId: 'qa', runId: 'qa' },
+    { id: 'denied', name: tool.name, arguments: {} },
+    result,
+    true,
+    new Date().toISOString(),
+  );
+  assert.equal(detail.systemPermission, 'files');
+  await page.locator('button.new-chat').click();
+  await page.evaluate((detail) => {
+    const original = window.fetch;
+    window.fetch = async (path, init) => {
+      const match = String(path).match(/\/local\/runs\/([^/]+)\/stream\?/);
+      if (!match) return original(path, init);
+      const runId = match[1];
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            let seq = 0;
+            window.sendPermissionEvent = () => {
+              const data = { name: detail.name, isError: detail.isError, detail };
+              const event = {
+                runId,
+                seq: ++seq,
+                id: runId + ':' + seq,
+                type: 'tool.finished',
+                at: new Date().toISOString(),
+                data,
+              };
+              controller.enqueue(
+                new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'),
+              );
+            };
+          },
+        }),
+      );
+    };
+  }, detail);
+  await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('查看目录');
+  await button('发送消息').click();
+  await page.waitForFunction(() => !!window.sendPermissionEvent);
+  await page.evaluate(() => window.sendPermissionEvent());
+  await dialog()
+    .getByText(/任务访问文件或文件夹时被拒绝/)
+    .waitFor();
+  await dialog().locator('.os-item').first().waitFor();
+  await page.screenshot({ path: join(output, 'task-denied.png') });
+  await button('返回对话').click();
+  await page.evaluate(() => window.sendPermissionEvent());
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   assert.equal(await dialog().count(), 0);
   await settings();
   await button('重新检查').click();
@@ -126,19 +189,15 @@ try {
       assert.equal(await dialog().getByRole('alert').count(), state === 'high' ? 0 : 1);
       await page.screenshot({ path: join(output, 'windows-simulated-' + state + '.png') });
     }
-  }
+  } else await button('检查系统权限').click();
   await button('完成').click();
   await dialog().waitFor({ state: 'hidden' });
   await desktop.close();
   await signedOut.app.listen({ host: '127.0.0.1', port: 0 });
   page = await launch(true);
-  await dialog().locator('.os-item').first().waitFor();
-  await page
-    .getByRole('button', { name: '登录', exact: true, includeHidden: true })
-    .waitFor({ state: 'attached' });
-  await page.screenshot({ path: join(output, 'before-login.png') });
-  await button('继续使用').click();
   await button('登录').waitFor();
+  assert.equal(await dialog().count(), 0);
+  await page.screenshot({ path: join(output, 'before-login.png') });
   console.log('System permissions QA passed');
 } finally {
   await desktop?.close();

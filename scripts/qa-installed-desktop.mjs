@@ -741,11 +741,6 @@ try {
     ARK_API_KEY: 'MUST_NOT_REACH_RENDERER_' + id,
   });
   await launchControlled(env);
-  const permissions = page.getByRole('dialog', { name: '系统权限检查' });
-  await permissions.getByText('辅助功能', { exact: true }).waitFor();
-  await shot('installed-system-permissions.jpg');
-  await permissions.getByRole('button', { name: '继续使用' }).click();
-  await permissions.waitFor({ state: 'hidden' });
   assert.equal(await app.evaluate(({ app }) => app.isPackaged), true);
   assert.equal(
     await app.evaluate(() =>
@@ -761,6 +756,7 @@ try {
   });
   assert(!rendererEnv.includes('MUST_NOT_REACH_RENDERER_'));
   await page.getByRole('button', { name: '登录', exact: true }).waitFor();
+  assert.equal(await page.getByRole('dialog', { name: '系统权限检查' }).count(), 0);
   assert.equal(await page.getByLabel('后端服务地址', { exact: true }).count(), 0);
   const initial = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
   assert.equal(initial.value.url, 'https://lightmao.tensorbytes.com');

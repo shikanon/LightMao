@@ -400,11 +400,7 @@ async function launchApp() {
     timeout: 30000,
   });
   await page.waitForLoadState('load');
-  if (await page.evaluate(() => window.lightmaoDesktop?.systemPermissions?.first())) {
-    const permissions = page.getByRole('dialog', { name: '系统权限检查' });
-    await permissions.getByRole('button', { name: '继续使用' }).click();
-    await permissions.waitFor({ state: 'hidden' });
-  }
+  assert.equal(await page.getByRole('dialog', { name: '系统权限检查' }).count(), 0);
 }
 async function closeApp() {
   if (currentPid && alive(currentPid)) {

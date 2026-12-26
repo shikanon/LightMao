@@ -573,6 +573,8 @@ export function createProjectTools(
         details: {
           failed: true,
           outcome: signal?.aborted || /^TOOL_/.test(e.code || '') ? 'unknown' : 'failed',
+          ...(!signal?.aborted && (e.code === 'EACCES' || e.code === 'EPERM')
+            ? { systemError: e.code } : {}),
           ...(observation ? { directoryObservation: observation } : {}),
         },
       };

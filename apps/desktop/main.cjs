@@ -568,16 +568,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             app, win, dialog, shell,
             busy: () => changingBackend || shuttingDown,
             prepare: () => control('/local/native/prepare-shutdown', { requireIdle: true }),
-            recheck: () => saveDesktopSettings({ permissionsReviewed: false }),
           });
           ipcMain.handle('lightmao:system-permissions', async (event, action, pane) => {
             trusted(event);
-            if (action === 'first')
-              return !process.env.LIGHTMAO_QA_PROFILE && desktopSettings.permissionsReviewed !== true;
-            if (action === 'reviewed') {
-              saveDesktopSettings({ permissionsReviewed: true });
-              return;
-            }
             if (action === 'check')
               return process.platform === 'darwin'
                 ? macPermissions(systemPreferences)

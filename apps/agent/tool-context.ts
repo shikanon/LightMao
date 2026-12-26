@@ -1,4 +1,4 @@
-import { recoveryDigest, toolFeedback } from './tool-feedback.ts';
+import { recoveryDigest, systemPermissionIssue, toolFeedback } from './tool-feedback.ts';
 import type { ActProgress } from './act-progress.ts';
 import type { MemoryRequest, RunWorkingMemory } from './working-memory.ts';
 import { readPageLimit, textPageLimit, textPageMessageLimit } from './read-page-limit.ts';
@@ -2137,6 +2137,7 @@ export class ToolContextArchive {
     const source = textOf(result);
     const feedback = toolFeedback(call.name,source,result.details,isError);
     if (feedback && feedback.task !== 'partial') isError=true;
+    const systemPermission = systemPermissionIssue(call.name, source, result.details, isError);
     const nativeMutation = (result.details as { sourceMutation?: unknown } | undefined)?.sourceMutation;
     const sourceMutation = sourceMutationReceipt(nativeMutation);
     if (nativeMutation !== undefined && (!sourceMutation ||
@@ -2424,6 +2425,7 @@ export class ToolContextArchive {
       argsSummary: clip(json(compactArguments(call.arguments)), 700),
       summary,
       ...(feedback ? {feedback} : {}),
+      ...(systemPermission ? { systemPermission } : {}),
       isError,
       state:
         feedback?.task === 'unknown' || (result.details as { outcome?: string } | undefined)?.outcome === 'unknown'
