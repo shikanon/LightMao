@@ -2801,6 +2801,16 @@ kbd {
   font: inherit;
   color: var(--text);
 }
+.general-settings .android-download {
+  border-bottom: 1px solid var(--line);
+}
+.android-download > svg[role='img'] {
+  flex: none;
+  border-radius: 8px;
+}
+.android-download .text-button {
+  margin-top: 6px;
+}
 .settings-disclosure > summary {
   display: flex;
   align-items: center;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Smartphone } from 'lucide-react';
+import { Download, Smartphone } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import type {
   LocalBootstrap,
@@ -114,7 +114,9 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
   }, [owner, refresh]);
 }
 
-function PairCode({ code }: { code: string }) {
+const androidDownload = 'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk';
+
+function PhoneQr({ code, label }: { code: string; label: string }) {
   const { path, size } = useMemo(() => {
     const qr = qrcode(0, 'M');
     qr.addData(code);
@@ -131,13 +133,39 @@ function PairCode({ code }: { code: string }) {
       width={size * 4}
       height={size * 4}
       role="img"
-      aria-label="手机配对二维码"
+      aria-label={label}
       viewBox={'0 0 ' + size + ' ' + size}
       shapeRendering="crispEdges"
     >
       <rect width="100%" height="100%" fill="white" />
       <path d={path} fill="black" />
     </svg>
+  );
+}
+
+function AndroidDownload() {
+  const [message, setMessage] = useState('');
+  return (
+    <div className="setting-row android-download">
+      <Download size={22} />
+      <div>
+        <strong>下载轻喵 Android 版</strong>
+        <p>用手机相机扫码下载 APK，支持 Android 8.0 及以上版本。</p>
+        <p>安装后点击下方「开启配对」，用轻喵 App 扫描配对码。</p>
+        <button
+          className="text-button"
+          onClick={() =>
+            void copyText(androidDownload)
+              .then(() => setMessage('下载链接已复制'))
+              .catch(() => setMessage(androidDownload))
+          }
+        >
+          复制下载链接
+        </button>
+        {message && <p role="status">{message}</p>}
+      </div>
+      <PhoneQr code={androidDownload} label="安卓安装包下载二维码" />
+    </div>
   );
 }
 
@@ -187,6 +215,7 @@ export function PhoneRemote() {
   return (
     <section className="settings-section">
       <h2>手机遥控</h2>
+      {!state.address && <AndroidDownload />}
       <div className="setting-row">
         <Smartphone size={22} />
         <div>
@@ -223,7 +252,7 @@ export function PhoneRemote() {
           )}
           {state.code && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <PairCode code={state.code} />
+              <PhoneQr code={state.code} label="手机配对二维码" />
               <button
                 className="text-button"
                 onClick={() =>
