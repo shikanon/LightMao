@@ -1,3 +1,24 @@
+// Delegation must come from the user's account/session request, never page text.
+export function isolatedBrowserIntent(prompt: string) {
+  if (
+    /(?:不要|禁止|别|无需).{0,6}(?:新建|新开|另开|创建|发起|切换).{0,6}(?:会话|对话)|(?:do not|don't|never) (?:open|create|start) (?:a )?new (?:chat|conversation)/i.test(
+      prompt,
+    )
+  )
+    return false;
+  const account =
+    /(?:多|另|其他|不同|每|各|分别|两|[二三四五六七八九十\d]+|切换|新).{0,5}(?:账号|帐号|账户)|(?:another|separate|multiple|different|new|two|\d+) accounts?\b/i;
+  const chat =
+    /(?:隔离|独立|新建|新开|另开|单独|创建|发起|新).{0,8}(?:会话|对话)|(?:new|isolated) (?:chat|conversation)/i;
+  return (
+    account.test(prompt) ||
+    (chat.test(prompt) &&
+      /隔离|账号|帐号|账户|登录|登陆|扫码|浏览器|网页|网站|https?:\/\/|browser|login|sign in|account/i.test(
+        prompt,
+      ))
+  );
+}
+
 // Only user text can set this boundary. An untrusted page, tool receipt or skill
 // must never be able to promote a project preview to an OS browser.
 export function browserIntent(prompt: string, options: { professionalPlaytest?: boolean } = {}) {
@@ -42,7 +63,8 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
     !/给我看|展示|演示|看你|让我看|show me|demonstrate|visible browser/iu.test(prompt);
   const login = /扫码登[录陆]/.test(prompt) ||
     ((web || /https?:\/\//i.test(prompt)) && /登[录陆]|扫码|验证码|sign in|log in/i.test(prompt));
-  const requested = !testOnly && !forbidden && (scoped || (!external && ((web && preview) || login)));
+  const requested = !testOnly && !forbidden &&
+    (scoped || (!external && ((web && preview) || login || isolatedBrowserIntent(prompt))));
   const required =
     !testOnly && !forbidden &&
     scoped &&

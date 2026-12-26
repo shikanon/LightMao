@@ -97,7 +97,7 @@ const outcome = z.enum([
   'sample',
   'unknown',
 ]);
-const origin = z.enum(['goal-supervisor', 'host-diagnostic']).optional();
+const origin = z.enum(['goal-supervisor', 'host-diagnostic', 'browser-delegation']).optional();
 const messageSchema = z
   .object({
     id,

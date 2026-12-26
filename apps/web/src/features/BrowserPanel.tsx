@@ -9,6 +9,7 @@ import {
   Globe,
   PanelRight,
   RotateCw,
+  Shield,
   UserRound,
 } from 'lucide-react';
 import type { useBrowserProfiles } from './BrowserProfiles';
@@ -25,8 +26,10 @@ type PageTab = {
   target?: PanelTarget;
   name: string;
 };
-export function useBrowserChoice(owner: string, messages: ChatMessage[]) {
-  const key = 'lightmao.browser.default.' + owner;
+export function useBrowserChoice(owner: string, messages: ChatMessage[], isolatedSession?: string) {
+  // A new isolated chat starts in the panel even when system links are the
+  // user's normal preference. Explicit changes stay local to this chat.
+  const key = 'lightmao.browser.default.' + owner + (isolatedSession ? '.' + isolatedSession : '');
   const [stored, store] = useState<{ key: string; mode: BrowserMode }>();
   const [dismissed, dismiss] = useState('');
   let preference: BrowserMode = 'panel';
@@ -88,7 +91,7 @@ export function BrowserChoice({
         {mode === 'panel' && profiles.selected && (
           <span className="browser-selected-profile">
             {profiles.selected.name}
-            {profiles.authorized ? ' · Agent' : ''}
+            {profiles.selected.id !== 'shared' && profiles.selected.id !== 'isolated' && ' · 共享'}
           </span>
         )}
         <ChevronDown size={13} />
@@ -130,14 +133,27 @@ export function BrowserChoice({
             <span>
               浏览器档案
               <small>
-                {profiles.selected?.name ?? '临时'} ·{' '}
-                {profiles.authorized ? 'Agent 共用' : 'Agent 独立'}
+                {profiles.selected.id === 'isolated'
+                  ? '隔离 · 仅本会话使用登录状态'
+                  : '共享 · 跨会话使用登录状态'}
               </small>
+            </span>
+          </button>
+          <button
+            disabled={profiles.creating}
+            onClick={() => {
+              set(false);
+              void profiles.newIsolated();
+            }}
+          >
+            <Shield size={17} />
+            <span>
+              新建隔离会话<small>使用另一个账号，保留当前登录</small>
             </span>
           </button>
           <p>
             {mode !== preference
-              ? '本次任务已指定内置预览，重新选择可结束临时设置。'
+              ? '本次任务已指定内置预览，重新选择可恢复默认设置。'
               : '此设置适用于点击链接和 HTML 文件。轻喵交付的网页始终在右栏展示。'}
           </p>
         </section>
@@ -241,7 +257,7 @@ export function useBrowserTabs(
       remove(e.token);
     }
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!enabled) {
       set({ scope, tabs: [], selected: '' });
       return;
@@ -292,7 +308,10 @@ export function BrowserPage({
   children?: React.ReactNode;
 }) {
   const api = window.lightmaoDesktop!.browserPanel!;
-  const owner = useWorkspace().cloud.user.id;
+  const workspace = useWorkspace();
+  const owner = workspace.cloud.user.id;
+  const project = workspace.session?.projectId;
+  const session = workspace.session?.id;
   const surface = useRef<HTMLDivElement>(null);
   const [token, setToken] = useState(''),
     [attempt, retry] = useState(0);
@@ -316,7 +335,7 @@ export function BrowserPage({
     });
     if (!agent)
       void api
-        .command(entry ? 'preview' : 'open', id, !entry && profile ? { owner, url, profile } : url)
+        .command(entry ? 'preview' : 'open', id, !entry && profile ? { owner, project, session, url, profile } : url)
         .catch(() => {
           if (alive) fail('无法打开网页，请检查地址或关闭其他标签后重试。');
         });
@@ -325,7 +344,7 @@ export function BrowserPage({
       stop();
       if (!agent) void api.command('close', id);
     };
-  }, [agent, api, url, entry, attempt, owner, profile]);
+  }, [agent, api, url, entry, attempt, owner, project, session, profile]);
   useLayoutEffect(() => {
     if (!token || !active || error) return;
     let prev = '',
@@ -418,15 +437,15 @@ export function BrowserPage({
             onFocus={(e) => e.target.select()}
           />
         </div>
-        {manage && !entry && (
+        {manage && !entry && profile && (
           <button
             className="profile-chip"
             aria-label="切换浏览器档案"
-            data-tooltip={'当前档案 · ' + (profile?.name ?? '临时')}
+            data-tooltip={'当前档案 · ' + profile.name}
             onClick={manage}
           >
             <UserRound size={14} />
-            <span>{profile?.name ?? '临时'}</span>
+            <span>{profile.name}</span>
           </button>
         )}
         {children}

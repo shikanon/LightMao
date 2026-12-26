@@ -18,6 +18,8 @@ export type PanelTarget = {
   session: string;
   run: string;
   entry?: string;
+  browserMode?: 'shared' | 'isolated';
+  delegated?: boolean;
 };
 
 // Private utility-process channel. Neither tool input nor the UI chooses a

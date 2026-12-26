@@ -4,14 +4,14 @@ const { createHash } = require('node:crypto');
 const { isIP } = require('node:net');
 const { publicAddress } = require('./builtin-browser.cjs');
 
-function profileKey(environment, owner, profile) {
+function profileKey(environment, owner, profile, scope) {
   if (
     !owner ||
     typeof owner !== 'string' ||
     owner.length > 200 ||
     !profile ||
     typeof profile.id !== 'string' ||
-    !/^(?:shared|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(profile.id) ||
+    !/^(?:shared|isolated|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(profile.id) ||
     typeof profile.name !== 'string' ||
     !profile.name.trim() ||
     profile.name.length > 32 ||
@@ -19,10 +19,18 @@ function profileKey(environment, owner, profile) {
     !/^[ -~]{0,512}$/.test(profile.userAgent)
   )
     throw Error('浏览器档案无效');
+  // Keep the original key for every shared (including named) profile.
+  const identity = [environment, owner, profile.id];
+  if (profile.id === 'isolated') {
+    if (![scope?.project, scope?.session].every(id =>
+      typeof id === 'string' && id.trim() && id.length <= 128))
+      throw Error('隔离档案需要有效的项目和会话');
+    identity.push(scope.project, scope.session);
+  }
   return (
     'persist:lightmao-web-' +
     createHash('sha256')
-      .update(JSON.stringify([environment, owner, profile.id]))
+      .update(JSON.stringify(identity))
       .digest('hex')
   );
 }

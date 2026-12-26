@@ -40,7 +40,10 @@ const upstream = createServer(async (req, res) => {
     }
     const user = req.headers.cookie?.includes('demo=work')
       ? '工作账号'
+      : req.headers.cookie?.includes('demo=second') ? '第二账号已登录'
       : req.headers.cookie?.includes('demo=shared') ? '共享账号已登录' : '未登录';
+    if (req.url === '/?login=2')
+      res.setHeader('Set-Cookie', 'demo=second; HttpOnly; Path=/; Max-Age=3600');
     if (req.url === '/?login=1')
       res.setHeader('Set-Cookie', 'demo=shared; HttpOnly; Path=/; Max-Age=3600');
     if (req.headers['user-agent'] === 'LightMaoQA/1.0')
@@ -403,7 +406,7 @@ try {
         host: new URL(webContents.getURL()).hostname,
       };
     });
-    assert.equal(runtime.persistent, false);
+    assert.equal(runtime.persistent, true);
     assert.equal(runtime.host, customPermissions ? new URL(url).hostname : 'accounts.taptap.cn');
     console.log('Public tab', runtime);
     assert.equal((await opened()).length, 3);
@@ -419,7 +422,7 @@ try {
     const picker = page.getByRole('dialog', { name: '浏览器档案' });
     const apply = () => picker.locator('button[type=submit]').click();
     const account = async (name, ua) => {
-      await button('新建档案').click();
+      await button('新建共享档案').click();
       await picker.getByLabel('档案名称').fill(name);
       await picker.getByLabel('User-Agent', { exact: true }).fill(ua);
     };
@@ -441,23 +444,31 @@ try {
         'continue-after-scan',
         '已进入工作区。');
       await visible('扫码登录');
-      const approval = () => desktop.windows().find(w => w.url().endsWith('/computer-request.html'));
+      const approval = () =>
+        desktop.windows().find((w) => w.url().endsWith('/computer-request.html'));
       await until(async () => !!approval());
       const request = approval();
       await request.locator('body[data-kind="handoff"] #target').waitFor();
       assert.equal(await request.locator('#target').innerText(), new URL(testSite).origin);
       assert.match(await request.locator('#title').innerText(), /右侧/);
       const tab = (await views())[0];
-      assert(await desktop.evaluate(({ BrowserWindow }) => {
-        const dialog = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/computer-request.html'));
-        const box = dialog.getBounds();
-        const pane = host.contentView.children.find(v => v.webContents && v.getVisible());
-        return !pane.webContents.session.isPersistent() && box.x + box.width <= host.getContentBounds().x + pane.getBounds().x;
-      }));
+      assert(
+        await desktop.evaluate(({ BrowserWindow }) => {
+          const dialog = BrowserWindow.getAllWindows().find((w) =>
+            w.webContents.getURL().endsWith('/computer-request.html'),
+          );
+          const box = dialog.getBounds();
+          const pane = host.contentView.children.find((v) => v.webContents && v.getVisible());
+          return (
+            pane.webContents.session.isPersistent() &&
+            box.x + box.width <= host.getContentBounds().x + pane.getBounds().x
+          );
+        }),
+      );
       await shot('handoff');
       await request.screenshot({ path: join(output, 'handoff-request.png') });
       await desktop.evaluate(async () => {
-        const view = host.contentView.children.find(v => v.webContents && v.getVisible());
+        const view = host.contentView.children.find((v) => v.webContents && v.getVisible());
         await view.webContents.executeJavaScript("document.querySelector('button').click()");
       });
       await visible('扫码验证已完成');
@@ -471,7 +482,39 @@ try {
       assert.match(handoffResult, /"resumed":true/);
       assert.match(continuedResult, /已打开工作区/);
       await shot('handoff-resumed');
-      await button('关闭 ' + new URL(testSite).host).click();
+      // A new run must re-observe the original tab, including its in-page state.
+      await button('关闭预览面板').click();
+      await send(
+        '就用刚才登录好的页面，查看工作区。',
+        { name: 'browser_observe', args: {} },
+        '已核对原标签。',
+      );
+      await visible('已打开工作区');
+      await page.getByText('已核对原标签。', { exact: true }).first().waitFor();
+      assert.equal((await views())[0].id, tab.id);
+      await send(
+        '用内置浏览器打开 ' + testSite + 'scan 。',
+        { name: 'browser_open', args: { url: testSite + 'scan' } },
+        '已复用登录页。',
+      );
+      await page.getByText('已复用登录页。', { exact: true }).first().waitFor();
+      await visible('已打开工作区');
+      assert.equal((await views())[0].id, tab.id);
+      await button('关闭预览面板').click();
+      await send(
+        '请用电脑操作，让我在刚才的网页完成验证。',
+        { name: 'computer_session', args: { action: 'handoff', text: '请在网页完成扫码验证。' } },
+        '已接回网页。',
+      );
+      await until(async () => !!approval());
+      const next = approval();
+      await next.locator('body[data-kind="handoff"] #target').waitFor();
+      assert.equal(await next.locator('#target').innerText(), new URL(testSite).origin);
+      await visible('已打开工作区');
+      assert.equal((await views())[0].id, tab.id);
+      await next.locator('#confirm').click();
+      await page.getByText('已接回网页。', { exact: true }).first().waitFor();
+      await button('关闭 共享 · ' + new URL(testSite).host).click();
     }
     // No profile selection: a server login in one tab must be visible in the next.
     const sharedTab = '共享 · ' + new URL(testSite).host;
@@ -482,12 +525,92 @@ try {
     assert.equal(await page.getByRole('tab', { name: sharedTab }).count(), 2);
     await shot('shared-default');
     for (let i = 0; i < 2; i++)
-      await button('关闭 ' + sharedTab).first().click();
+      await button('关闭 ' + sharedTab)
+        .first()
+        .click();
+    if (!customPermissions) {
+      // This journey exceeds 30 model calls. Allow the real local API's
+      // one-minute rate window to roll over without modifying the limit.
+      page.setDefaultTimeout(90000);
+      // A normal chat must see the original shared cookie, even on the first Agent call.
+      const chooseSession = async (title) => {
+        await page.locator('.session-item').filter({ hasText: title }).first().click();
+        await page
+          .locator('.session-row.selected .session-item')
+          .filter({ hasText: title })
+          .waitFor();
+      };
+      const visit = async (prompt, expected, url = testSite) => {
+        const response = '核验完成 · ' + prompt;
+        await send(
+          prompt + '，用内置浏览器打开 ' + url + ' 。',
+          { name: 'browser_open', args: { url } },
+          response,
+        );
+        await page.getByText(response, { exact: true }).first().waitFor();
+        await visible(expected);
+      };
+      await page.locator('button.new-chat').click();
+      await page
+        .locator('.session-row.selected .session-item')
+        .filter({ hasText: '新会话' })
+        .waitFor();
+      await visit('跨会话验证', '共享账号已登录');
+      await shot('agent-cross-chat');
+      await page.locator('.browser-choice>button').click();
+      await page.getByRole('button', { name: /新建隔离会话/ }).click();
+      await page.locator('.browser-selected-profile').filter({ hasText: '隔离' }).waitFor();
+      await visit('手动隔离账号', '未登录', testSite + '?login=2');
+      await visit('登录后再访问', '第二账号已登录');
+      await page.reload();
+      await page.locator('.browser-selected-profile').filter({ hasText: '隔离' }).waitFor();
+      await visit('重载后再访问', '第二账号已登录');
+      await shot('manual-isolated');
+      await chooseSession('跨会话验证');
+      await page.locator('.browser-selected-profile').filter({ hasText: '共享' }).waitFor();
+      // The parent must wait for each isolated run. No account data or live
+      // tab is copied from the parent or the first child into its sibling.
+      const delegate = (title, url) => ({
+        name: 'browser_open',
+        args: {
+          url,
+          newSession: { title, task: '只查看当前账号状态。' },
+        },
+      });
+      await send(
+        '用内置浏览器为两个账号分别新建隔离会话，按顺序核对账号。',
+        delegate('账号甲', testSite + '?login=2'),
+        { name: 'browser_open', args: { url: testSite + '?login=2' } },
+        '已处理甲。',
+        delegate('账号乙', testSite),
+        { name: 'browser_open', args: { url: testSite } },
+        '已处理乙。',
+        '两个会话均已结束。',
+      );
+      await page
+        .locator('.session-row.selected .session-item')
+        .filter({ hasText: '账号乙' })
+        .waitFor();
+      await page.getByText('已处理乙。', { exact: true }).first().waitFor();
+      await visible('未登录');
+      assert.equal(await page.locator('.browser-selected-profile').innerText(), '隔离');
+      await shot('delegated');
+      await button('主 Agent 分配 · 返回主会话').click();
+      await page.getByText('两个会话均已结束。', { exact: true }).first().waitFor();
+      await chooseSession('账号甲');
+      await page.getByText('已处理甲。', { exact: true }).first().waitFor();
+      await visit('回到账号甲', '第二账号已登录');
+      await chooseSession('跨会话验证');
+      await page.getByText('两个会话均已结束。', { exact: true }).first().waitFor();
+      await visit('回到主会话', '共享账号已登录');
+      await chooseSession('列出项目里的日游');
+      await page.getByText('档案测试页', { exact: true }).first().waitFor();
+      page.setDefaultTimeout(12000);
+    }
     await page.locator('.browser-choice>button').click();
     await button('浏览器档案').click();
-    assert.equal(await picker.getByRole('checkbox').isChecked(), false);
+    assert.equal(await picker.getByRole('checkbox').count(), 0);
     await account('工作账号', 'LightMaoQA/1.0');
-    await picker.getByRole('checkbox').check();
     await page.screenshot({ path: join(output, 'profiles.png') });
     await apply();
     await click('档案测试页');
@@ -502,7 +625,6 @@ try {
     await shot('isolated');
     await button('切换浏览器档案').click();
     await picker.getByRole('button', { name: '工作账号' }).click();
-    await picker.getByRole('checkbox').check();
     await page.screenshot({ path: join(output, 'switch.png') });
     await apply();
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
@@ -512,6 +634,14 @@ try {
       { name: 'browser_open', args: { url: testSite } },
       '已检查档案。',
     );
+    if (customPermissions) {
+      const request = () => desktop.windows().find(w => w.url().endsWith('/computer-request.html'));
+      await until(async () => !!request());
+      const approval = request();
+      await approval.locator('body[data-kind="open"] #target').waitFor();
+      await approval.locator('#allow').click();
+      await approval.locator('#confirm').click();
+    }
     await page.getByText('已检查档案。', { exact: true }).first().waitFor();
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
     assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
@@ -523,7 +653,7 @@ try {
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
     assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
     await button('切换浏览器档案').click();
-    assert.equal(await picker.getByRole('checkbox').isChecked(), false);
+    assert.equal(await picker.getByRole('checkbox').count(), 0);
     await picker.getByRole('button', { name: '共享', exact: true }).click();
     await apply();
     await visible('共享账号已登录');
@@ -539,10 +669,14 @@ try {
         .click();
     await page.locator('.browser-choice>button').click();
     await button('浏览器档案').click();
-    await picker.getByRole('button', { name: '临时', exact: true }).click();
+    await picker.getByRole('button', { name: '隔离', exact: true }).click();
+    await picker.getByText(/仅允许 Agent 在当前会话/).waitFor();
+    await page.screenshot({ path: join(output, 'isolated-profile.png') });
     await apply();
     await click('第二页');
-    await page.getByRole('tab', { name: new URL(testSite).host, exact: true }).waitFor();
+    await page.getByRole('tab', { name: '隔离 · ' + new URL(testSite).host, exact: true }).waitFor();
+    await visible('未登录');
+    assert.equal((await read())[1], null);
     await button('切换浏览器档案').click();
     await picker.getByRole('button', { name: '共享', exact: true }).click();
     await button('清除网站数据').click();

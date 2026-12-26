@@ -2,10 +2,11 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Plus, Shield, Users, UserRound, X } from 'lucide-react';
 import type { BrowserProfile } from '../desktop';
+import { patch } from '../api';
 import { useWorkspace } from '../context';
 
 const shared = { id: 'shared', name: '共享', userAgent: '' };
-const temporary = { id: '', name: '临时', userAgent: '' };
+const isolated = { id: 'isolated', name: '隔离', userAgent: '' };
 
 function readProfiles(key: string): BrowserProfile[] {
   try {
@@ -21,7 +22,9 @@ function readProfiles(key: string): BrowserProfile[] {
           typeof p.id === 'string',
       )
     )
-      return list;
+      return list
+        .filter((p) => p.id && p.id !== isolated.id)
+        .map((p) => (p.id === shared.id ? { ...p, name: shared.name } : p));
   } catch {}
   return [shared];
 }
@@ -33,87 +36,96 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
   const selectionKey = 'lightmao.browser.selected.' + scope;
   const [version, refresh] = useState(0);
   const profiles = useMemo(() => readProfiles(key), [key, version]);
-  const [grant, setGrant] = useState('');
+  const mode = w.session?.browserMode;
+  const agentKey = 'lightmao.browser.isolated.ua.' + scope;
   const [dialog, setDialog] = useState<{
     scope: string;
     current?: BrowserProfile;
     open?: (profile?: BrowserProfile) => void;
   }>();
-  let selected: BrowserProfile | undefined;
+  let saved = shared.id;
+  let userAgent = '';
   try {
-    // A missing preference uses the shared profile. An empty ID explicitly selects temporary tabs.
-    const id = localStorage.getItem(selectionKey) ?? shared.id;
-    selected = profiles.find((p) => p.id === id);
+    saved = localStorage.getItem(selectionKey) ?? shared.id;
+    userAgent = localStorage.getItem(agentKey) ?? '';
   } catch {}
-  const authorized = !!selected && !!session && grant === scope + selected.id;
+  // The old empty selection meant the user explicitly avoided a shared login.
+  const privateProfile = { ...isolated, userAgent };
+  const selected =
+    mode === 'isolated' || (mode === undefined && saved === '')
+      ? privateProfile
+      : (profiles.find((p) => p.id === saved) ?? profiles[0]);
   useLayoutEffect(() => {
     const api = window.lightmaoDesktop?.browserPanel;
-    if (!authorized || !api) return;
+    if (!project || !session || !api) return;
     const token = crypto.randomUUID();
     void api
-      .command('profile-grant', token, { owner, project, session, profile: selected })
-      .catch(() => {
-        setGrant('');
-        w.notify('无法授权浏览器档案，Agent 将使用临时标签。');
-      });
+      .command('profile-select', token, { owner, project, session, profile: selected })
+      .catch(() => w.notify('无法连接浏览器档案，请重新选择档案。'));
     return () => {
-      void api.command('profile-grant', token, null);
+      void api.command('profile-select', token, null);
     };
-  }, [authorized, scope, selected?.id, selected?.userAgent]);
+  }, [scope, selected.id, selected.name, selected.userAgent]);
 
   function manage(current?: BrowserProfile, open?: (profile?: BrowserProfile) => void) {
     setDialog({ scope, current: open ? current : selected, open });
   }
   return {
     selected,
-    authorized,
+    newIsolated: () => w.newSession(project, undefined, 'isolated'),
+    creating: w.creatingSession,
     manage,
     dialog: dialog?.scope === scope && (
       <ProfileDialog
-        profiles={profiles}
-        active={dialog.current?.id ?? ''}
-        authorized={authorized ? selected?.id : undefined}
-        canGrant={!!session}
+        profiles={[profiles[0], privateProfile, ...profiles.slice(1)]}
+        active={dialog.current?.id ?? selected.id}
         close={() => setDialog(undefined)}
-        save={async (profile, allow, remove) => {
-          const name = profile.name.trim(),
-            userAgent = profile.userAgent.trim();
-          const item = { ...profile, name, userAgent };
+        save={async (profile, remove) => {
+          const item = {
+            ...profile,
+            name: profile.name.trim(),
+            userAgent: profile.userAgent.trim(),
+          };
+          const isPrivate = item.id === isolated.id;
           const others = profiles.filter((p) => p.id !== item.id);
           if (remove) {
             await window.lightmaoDesktop!.browserPanel!.command(
               'profile-clear',
               crypto.randomUUID(),
-              { owner, profile },
+              { owner, project, session, profile },
             );
-            const list = item.id === shared.id ? [shared, ...others] : others;
-            localStorage.setItem(key, JSON.stringify(list));
-            if (selected?.id === item.id) {
-              setGrant('');
-              localStorage.removeItem(selectionKey);
+            if (isPrivate) localStorage.removeItem(agentKey);
+            else {
+              const list = item.id === shared.id ? [shared, ...others] : others;
+              localStorage.setItem(key, JSON.stringify(list));
+              if (selected.id === item.id) localStorage.removeItem(selectionKey);
             }
           } else {
             if (
-              !name ||
-              others.some((p) => p.name === name) ||
-              (item.id && name === temporary.name)
+              !item.name ||
+              others.some((p) => p.name === item.name) ||
+              (!isPrivate && item.name === isolated.name)
             )
               throw Error('请填写不重复的档案名称。');
-            if (!/^[ -~]{0,512}$/.test(userAgent))
+            if (!/^[ -~]{0,512}$/.test(item.userAgent))
               throw Error('User-Agent 请使用可打印的英文字符，最多 512 个字符。');
-            if (item.id) {
+            const browserMode = isPrivate ? 'isolated' : 'shared';
+            const changeMode = session && mode !== browserMode;
+            if (changeMode) await patch('/local/sessions/' + session, { browserMode });
+            if (isPrivate) localStorage.setItem(agentKey, item.userAgent);
+            else {
               const list = profiles.some((p) => p.id === item.id)
                 ? profiles.map((p) => (p.id === item.id ? item : p))
                 : [...profiles, item];
               localStorage.setItem(key, JSON.stringify(list));
+              localStorage.setItem(selectionKey, item.id);
             }
-            localStorage.setItem(selectionKey, item.id);
-            setGrant(allow && item.id ? scope + item.id : '');
+            if (changeMode) await w.refresh();
             if (
               dialog.open &&
-              (dialog.current?.id !== item.id || dialog.current?.userAgent !== userAgent)
+              (dialog.current?.id !== item.id || dialog.current?.userAgent !== item.userAgent)
             )
-              dialog.open(item.id ? item : undefined);
+              dialog.open(item);
           }
           refresh((v) => v + 1);
           setDialog(undefined);
@@ -127,23 +139,20 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
 function ProfileDialog({
   profiles,
   active,
-  authorized,
   close,
   save,
-  canGrant,
   hasPage,
 }: {
   profiles: BrowserProfile[];
   active: string;
-  authorized?: string;
   close: () => void;
-  save: (item: BrowserProfile, allow: boolean, remove: boolean) => Promise<void>;
-  canGrant: boolean;
+  save: (item: BrowserProfile, remove: boolean) => Promise<void>;
   hasPage: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [item, setItem] = useState(profiles.find((p) => p.id === active) ?? temporary);
-  const [allow, setAllow] = useState(authorized === item.id);
+  const [item, setItem] = useState(profiles.find((p) => p.id === active) ?? shared);
+  const isPrivate = item.id === isolated.id;
+  const builtin = isPrivate || item.id === shared.id;
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -155,14 +164,13 @@ function ProfileDialog({
   }, []);
   function select(p: BrowserProfile) {
     setItem(p);
-    setAllow(authorized === p.id);
     setConfirm(false);
     setError('');
   }
   async function submit(remove = false) {
     setBusy(true);
     try {
-      await save(remove && existing ? existing : item, allow, remove);
+      await save(remove && existing ? existing : item, remove);
     } catch (e) {
       setError(
         remove
@@ -185,8 +193,8 @@ function ProfileDialog({
       </header>
       <div className="profile-body">
         <nav aria-label="本机档案">
-          {[...profiles, temporary].map((p) => {
-            const Icon = !p.id ? Shield : p.id === shared.id ? Users : UserRound;
+          {profiles.map((p) => {
+            const Icon = p.id === isolated.id ? Shield : p.id === shared.id ? Users : UserRound;
             return (
               <button
                 key={p.id}
@@ -206,7 +214,7 @@ function ProfileDialog({
             onClick={() => select({ id: crypto.randomUUID(), name: '', userAgent: '' })}
           >
             <Plus size={16} />
-            新建档案
+            新建共享档案
           </button>
         </nav>
         <form
@@ -215,78 +223,65 @@ function ProfileDialog({
             if (!busy && !confirm) void submit();
           }}
         >
-          {!item.id ? (
-            <>
-              <strong>临时浏览</strong>
-              <p>每个新标签独立登录。关闭后不保留网站数据，Agent 也会单独浏览。</p>
-            </>
+          {builtin ? (
+            <strong>{isPrivate ? '隔离档案' : '共享档案（默认）'}</strong>
           ) : (
-            <>
-              {item.id === shared.id ? (
-                <strong>共享档案（默认）</strong>
-              ) : (
-                <label>
-                  档案名称
-                  <input
-                    className="input"
-                    autoFocus
-                    required
-                    maxLength={32}
-                    placeholder="例如，工作账号"
-                    value={item.name}
-                    onChange={(e) => setItem({ ...item, name: e.target.value })}
-                  />
-                </label>
-              )}
-              <p>同一档案的标签共享登录状态，不同档案相互隔离。数据只保存在本机当前账号下。</p>
-              <label>
-                User-Agent
-                <input
-                  className="input"
-                  maxLength={512}
-                  placeholder="跟随当前浏览器"
-                  value={item.userAgent}
-                  onChange={(e) => setItem({ ...item, userAgent: e.target.value })}
-                />
-              </label>
-              <details>
-                <summary>查看默认 User-Agent</summary>
-                <small>{navigator.userAgent}</small>
-              </details>
-              {canGrant && (
-                <label className="profile-access">
-                  <input
-                    type="checkbox"
-                    checked={allow}
-                    onChange={(e) => setAllow(e.target.checked)}
-                  />
-                  允许 Agent 在当前会话使用此档案的登录状态
-                </label>
-              )}
-              {existing &&
-                (confirm ? (
-                  <div className="profile-confirm">
-                    <p>
-                      将清除该档案的本机登录状态和网站数据
-                      {item.id !== shared.id ? '并删除档案' : ''}。此操作无法撤销。
-                    </p>
-                    <button type="button" disabled={busy} onClick={() => void submit(true)}>
-                      确认清除
-                    </button>
-                    <button type="button" onClick={() => setConfirm(false)}>
-                      取消
-                    </button>
-                  </div>
-                ) : (
-                  <button type="button" className="profile-clear" onClick={() => setConfirm(true)}>
-                    {item.id === shared.id ? '清除网站数据' : '删除档案'}
-                  </button>
-                ))}
-            </>
+            <label>
+              档案名称
+              <input
+                className="input"
+                autoFocus
+                required
+                maxLength={32}
+                placeholder="例如，工作账号"
+                value={item.name}
+                onChange={(e) => setItem({ ...item, name: e.target.value })}
+              />
+            </label>
           )}
+          <p>
+            {isPrivate
+              ? '仅允许 Agent 在当前会话使用此档案的登录状态。切回此会话可继续使用，其他会话互不影响。'
+              : '允许 Agent 在所有会话使用此档案的登录状态。选择同一档案即可共用，数据仅保存在本机当前账号下。'}
+          </p>
+          <label>
+            User-Agent
+            <input
+              className="input"
+              maxLength={512}
+              placeholder="跟随当前浏览器"
+              value={item.userAgent}
+              onChange={(e) => setItem({ ...item, userAgent: e.target.value })}
+            />
+          </label>
+          <details>
+            <summary>查看默认 User-Agent</summary>
+            <small>{navigator.userAgent}</small>
+          </details>
+          {existing &&
+            (confirm ? (
+              <div className="profile-confirm">
+                <p>
+                  {isPrivate
+                    ? '将清除当前会话的隔离登录状态和网站数据'
+                    : '将清除此档案在所有会话的本机登录状态和网站数据'}
+                  {!builtin ? '并删除档案' : ''}。此操作无法撤销。
+                </p>
+                <button type="button" disabled={busy} onClick={() => void submit(true)}>
+                  确认清除
+                </button>
+                <button type="button" onClick={() => setConfirm(false)}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button type="button" className="profile-clear" onClick={() => setConfirm(true)}>
+                {builtin ? '清除网站数据' : '删除档案'}
+              </button>
+            ))}
           {error && <p role="alert">{error}</p>}
           <footer>
-            <small>已有标签保留原档案</small>
+            <small>已有手动标签保留原档案</small>
             <button className="primary" type="submit" disabled={busy || confirm}>
               {hasPage &&
               (item.id !== active || (item.userAgent !== existing?.userAgent && item.id))

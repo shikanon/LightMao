@@ -340,6 +340,7 @@ export class SessionService {
       pinned?: boolean;
       archived?: boolean;
       expertTeamChoice?: Session['expertTeamChoice'];
+      browserMode?: Session['browserMode'];
     },
   ) {
     const session = this.get(id, owner);
@@ -351,6 +352,7 @@ export class SessionService {
       ...(input.archived !== undefined
         ? { archivedAt: input.archived ? session.archivedAt ?? now() : undefined }
         : {}),
+      ...(input.browserMode && { browserMode: input.browserMode }),
       ...(input.expertTeamChoice !== undefined ? { expertTeamChoice: input.expertTeamChoice } : {}),
       revision: (session.revision || 0) + 1,
       updatedAt: now(),
@@ -606,6 +608,7 @@ export class SessionService {
     const branch: Session = {
       id: randomUUID(),
       projectId: source.projectId,
+      ...(source.browserMode && { browserMode: source.browserMode }),
       title: input.title || `${source.title.slice(0, 94)} · 分支`,
       messages,
       transcript,

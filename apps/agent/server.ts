@@ -12,7 +12,7 @@ import { patchPaths } from './project-patch.ts';
 import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
 import { planExecution } from './plan-execution.ts';
 import { ActPlanFiles } from './act-plan-files.ts';
-import { browserIntent, continueBrowserIntent } from './browser-intent.ts';
+import { browserIntent, continueBrowserIntent, isolatedBrowserIntent } from './browser-intent.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { ComputerSession, archivedComputerArgs, redactComputerCalls, privateToolResultSanitize } from './computer/tools.ts';
@@ -2052,7 +2052,8 @@ export async function createLocalAgent(options: AgentOptions) {
       return projects.create(userId, input);
     }
     function createSession(userId: string, projectId: string, title = '新会话', persist = true,
-      worktree?: Session['worktree'], expertTeamChoice?: ExpertTeamChoice) {
+      worktree?: Session['worktree'], expertTeamChoice?: ExpertTeamChoice,
+      browserMode?: Session['browserMode'], browserParentId?: string) {
       const project = getProject(projectId, userId);
       if (project.status === 'archived') fail(409, '项目已归档，请先恢复项目', 'PROJECT_ARCHIVED');
       if (project.access === 'revoked') fail(403, '请先重新连接项目目录', 'PROJECT_AUTH_REQUIRED');
@@ -2065,6 +2066,8 @@ export async function createLocalAgent(options: AgentOptions) {
         projectId,
         title,
         ...(worktree && { worktree }),
+        ...(browserMode && { browserMode }),
+        ...(browserParentId && { browserParentId }),
         ...(expertTeamChoice !== undefined && { expertTeamChoice }),
         messages: [],
         transcript: [],
@@ -2192,7 +2195,7 @@ export async function createLocalAgent(options: AgentOptions) {
       // task description cannot override the parent run's current user constraints.
       const parentMessage = parentSession.messages.find(m =>
         m.runId === activeParentRun?.id && m.role === 'user');
-      const parentInstruction = parentMessage?.origin === 'goal-supervisor' ? '' : activeParentRun?.prompt ?? '';
+      const parentInstruction = parentMessage?.origin ? '' : activeParentRun?.prompt ?? '';
       const initialFilePolicy = projectFilePolicy(parentInstruction, boundGoal);
       const parentFilePolicy = () => {
         if (!boundGoal) return initialFilePolicy;
@@ -3180,6 +3183,8 @@ export async function createLocalAgent(options: AgentOptions) {
         goalIntent?: GoalRequestIntent;
         goalAmendmentScope?: LocalGoalAmendmentScope;
         planApprovalId?: string;
+        /** Host-only first run of a newly created isolated browser session. */
+        browserDelegation?: boolean;
         /** Assigned exclusively by the local FIFO dispatcher. */
         boardTask?: BoardTask;
       },
@@ -3412,7 +3417,8 @@ export async function createLocalAgent(options: AgentOptions) {
       const incomingMessage: Session['messages'][number] = {
         id: userMessageId,
         role: 'user',
-        ...(input.goalId ? { origin: 'goal-supervisor' } : {}),
+        ...(input.goalId ? { origin: 'goal-supervisor' } :
+          input.browserDelegation ? { origin: 'browser-delegation' } : {}),
         text: input.prompt,
         at: now(),
         mode: input.mode,
@@ -3658,12 +3664,40 @@ export async function createLocalAgent(options: AgentOptions) {
             : !allowed.includes('read_file') || !browserNames.every(n => allowed.includes(n))
               ? '当前没有内置浏览器或项目读取授权，检查插件和项目设置。' : undefined;
           if (!browserUnavailable) {
+            let focusBrowserSession = input.browserDelegation;
             browser = new BuiltinBrowser(browserWindows, {
               fullAccess: bootstrap.permissions?.mode === 'full',
               panel: options.panelBrowser ? entry => options.panelBrowser!({
                 owner: userId, project: project.id, session: s.id, run: run.id, entry,
+                browserMode: s.browserMode, delegated: focusBrowserSession,
               }) : undefined,
-              key: JSON.stringify([userId, project.id, s.id, project.root, project.revision]),
+              key: JSON.stringify([userId, project.id, s.id, project.root, project.revision,
+                bootstrap.permissions?.mode, bootstrap.permissions?.revision, s.browserMode]),
+              // One foreground panel, one account at a time. Completing the tool
+              // only after the child settles also serializes two login prompts.
+              delegate: options.panelBrowser && !input.browserDelegation && !goal &&
+                !input.planApprovalId && !s.worktree && isolatedBrowserIntent(input.prompt)
+                ? async (title, task, url, signal) => {
+                  signal.throwIfAborted();
+                  focusBrowserSession = true;
+                  const child = createSession(userId, project.id, title, true, undefined,
+                    teamChoice, 'isolated', s.id);
+                  const job = await startRun(userId, token, child.id, {
+                    prompt: '在本会话的隔离内置浏览器中打开 ' + url + ' 。' + task,
+                    mode: 'ark', workMode: 'act', browserDelegation: true,
+                  });
+                  const childControl = running.get(job.id);
+                  const stop = () => childControl?.controller.abort();
+                  signal.addEventListener('abort', stop, { once: true });
+                  try {
+                    if (signal.aborted) stop();
+                    await childControl?.promise;
+                    signal.throwIfAborted();
+                    return { sessionId: child.id, status: job.status };
+                  } finally {
+                    signal.removeEventListener('abort', stop);
+                  }
+                } : undefined,
               root: project.root, executor, electronPath: electronBinary, dataDir: options.dataDir,
               prompt: browserPrompt, professionalPlaytest: gameTeamActive, signal: control.controller.signal, run: run.id, host: options.computerHost,
               stop: () => control.controller.abort(),
@@ -5280,7 +5314,7 @@ export async function createLocalAgent(options: AgentOptions) {
               engine: gameTeamActive ? project.engine : undefined,
               computerUnavailable,
               browserUnavailable,
-              browserConnected: () => !!browser?.connected,
+              browserConnected: () => !!browser?.connected || !!browser?.resumable,
               ready: name => (name !== 'read_progress' || !!activeStageFile()?.available) &&
                 (!browserNames.includes(name) || (!browserStopped && !!browser?.ready(name))) &&
                 (!computerNames.includes(name) || (!restrictDesktop && (name === 'computer_session' || !!computer?.connected))),
@@ -8780,7 +8814,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     registered: !!registered, executionMode: registered?.executionMode, loadedGroup: group,
                   });
                   const prerequisite = browserNames.includes(event.toolName) && browser
-                    ? !browser.connected ? '请先调用 browser_open 打开当前项目页面，成功后再操作。' :
+                    ? !browser.connected && !browser.resumable ? '请先调用 browser_open 打开页面，成功后再操作。' :
                       !browser.ready(event.toolName) ? '请用 browser_observe 重新读取当前控件。' : undefined
                     : computerNames.includes(event.toolName)
                       ? restrictDesktop ? '当前任务不允许切换到系统窗口。请使用已授权的 browser_open。'
@@ -10164,7 +10198,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // A supervisor's earlier suggestion is not a statement by the main
           // Agent. Feeding it back as assistant prose turns old guesses into
           // self-confirming evidence on the next review.
-          if (m.origin === 'goal-supervisor' || m.origin === 'host-diagnostic') continue;
+          if (m.origin) continue;
           // A host status placeholder is not a main-model statement or evidence.
           const messageRun = m.runId ? store.get<Run>('run', m.runId, owner) : undefined;
           // Host-only Goal status/control runs are logged as Act. Their
@@ -11806,11 +11840,12 @@ export async function createLocalAgent(options: AgentOptions) {
         .object({
           projectId: z.string(),
           title: z.string().max(100).optional(),
+          browserMode: z.enum(['shared', 'isolated']).optional(),
           expertTeamChoice: expertTeamChoiceSchema.optional(),
         })
         .parse(req.body);
       return sessions.view(createSession(
-        actor(req).id, input.projectId, input.title, true, undefined, input.expertTeamChoice,
+        actor(req).id, input.projectId, input.title, true, undefined, input.expertTeamChoice, input.browserMode,
       ));
     });
     app.get<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
@@ -11826,6 +11861,7 @@ export async function createLocalAgent(options: AgentOptions) {
           title: z.string().trim().min(1).max(100).optional(),
           pinned: z.boolean().optional(),
           archived: z.boolean().optional(),
+          browserMode: z.enum(['shared', 'isolated']).optional(),
           expertTeamChoice: expertTeamChoiceSchema.optional(),
         })
         .strict()

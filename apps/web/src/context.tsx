@@ -34,7 +34,7 @@ export interface WorkspaceContext {
   refresh: () => Promise<void>;
   notify: (s: string) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
-  newSession: (projectId?: string, expertTeamChoice?: ExpertTeamChoice) => Promise<void>;
+  newSession: (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode']) => Promise<void>;
   creatingSession: boolean;
   logout: () => void;
 }

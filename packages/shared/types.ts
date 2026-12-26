@@ -321,7 +321,7 @@ export interface ChatMessage {
   /** A user instruction submitted to a live run. Applied when Pi adds it to the context. */
   steering?: { requestId: string; applied: boolean };
   /** Host-created continuation guidance; never user-supplied authority. */
-  origin?: 'goal-supervisor' | 'host-diagnostic';
+  origin?: 'goal-supervisor' | 'host-diagnostic' | 'browser-delegation';
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -333,6 +333,9 @@ export interface ChatMessage {
   referenceIds?: string[];
 }
 export interface Session {
+  /** Local browser storage scope. A delegated chat never inherits its parent's login. */
+  browserMode?: 'shared' | 'isolated';
+  browserParentId?: string;
   worktree?: { branch: string; path: string };
   id: string;
   projectId: string;

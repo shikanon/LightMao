@@ -16,8 +16,34 @@ function frameForPreview(win, url) {
 function browserPanels(getWindow, trusted, environment) {
   const records = new Map();
   const clearing = new Set();
-  let grant;
+  let selected;
+  const waiting = new Map();
   const scope = target => JSON.stringify([target.owner, target.project, target.session]);
+  // Only the active LightMao conversation can mount a visible panel. A delegated
+  // run first asks the host to switch chats, then waits for that chat's profile.
+  async function activeProfile(target, token) {
+    if (target.delegated && (!selected || scope(selected) !== scope(target))) {
+      const mounted = Promise.withResolvers();
+      waiting.set(token, { scope: scope(target), resolve: mounted.resolve });
+      const timer = setTimeout(mounted.resolve, 8000);
+      try {
+        send({ type: 'activate', token, target });
+        await mounted.promise;
+        if (waiting.get(token)?.cancelled || !waiting.has(token)) throw Error('网页请求已取消');
+      } finally {
+        clearTimeout(timer);
+        waiting.delete(token);
+      }
+    }
+    if (
+      !selected ||
+      scope(selected) !== scope(target) ||
+      (target.browserMode &&
+        (target.browserMode === 'isolated') !== (selected.profile.id === 'isolated'))
+    )
+      throw Error('请切回当前会话并检查浏览器档案');
+    return selected;
+  }
   let current;
   function send(message) {
     const win = getWindow();
@@ -80,7 +106,7 @@ function browserPanels(getWindow, trusted, environment) {
     record.rect = rect;
     if (record.view) {
       if (rect) record.view.setBounds(rect);
-      if (!record.child || record.detached) record.view.webContents.setAudioMuted(!rect);
+      if (!record.child || record.detached || record.routing) record.view.webContents.setAudioMuted(!rect);
       record.view.setVisible(!!rect);
       if (rect) record.mounted.resolve();
     }
@@ -105,7 +131,7 @@ function browserPanels(getWindow, trusted, environment) {
   }
   function create(token, url, child, account) {
     if (records.has(token) || records.size >= 16) throw Error('请先关闭其他网页标签。');
-    const key = account && profileKey(environment, account.owner, account.profile);
+    const key = account && profileKey(environment, account.owner, account.profile, account);
     if (key && (projectUrl.test(url) || clearing.has(key))) throw Error('当前档案不可用');
     const partition = key && session.fromPartition(key);
     const record = { token, url, child, key, mounted: Promise.withResolvers() };
@@ -216,7 +242,9 @@ function browserPanels(getWindow, trusted, environment) {
     const win = getWindow();
     channels.set(win, records);
     const clear = () => {
-      grant = undefined;
+      selected = undefined;
+      for (const pending of waiting.values()) pending.resolve();
+      waiting.clear();
       for (const record of records.values()) dispose(record);
     };
     win.on('closed', () => {
@@ -230,26 +258,31 @@ function browserPanels(getWindow, trusted, environment) {
     ipcMain.handle('lightmao:browser-panel', (event, op, token, value) => {
       trusted(event);
       if (typeof token !== 'string' || !/^[\da-f-]{36}$/.test(token)) throw Error('无效标签');
-      if (op === 'profile-grant') {
-        const key = value && profileKey(environment, value.owner, value.profile);
-        if (!value && grant?.token !== token) return;
-        if (grant && (grant.key !== key || scope(grant) !== scope(value))) {
+      if (op === 'profile-select') {
+        const key = value && profileKey(environment, value.owner, value.profile, value);
+        if (!value && selected?.token !== token) return;
+        if (selected && (!value || selected.key !== key || scope(selected) !== scope(value))) {
           for (const r of records.values())
-            if (r.child && !r.detached && r.key === grant.key) dispose(r);
+            if (r.child && !r.detached && r.key === selected.key &&
+                scope(r.tab.target) === scope(selected)) dispose(r);
         }
-        grant = value ? { ...value, key, token } : undefined;
+        selected = value ? { ...value, key, token } : undefined;
+        if (selected) {
+          for (const pending of waiting.values())
+            if (pending.scope === scope(selected)) pending.resolve();
+        }
         return;
       }
       if (op === 'profile-clear') {
-        const key = profileKey(environment, value.owner, value.profile);
+        const key = profileKey(environment, value.owner, value.profile, value);
         if (clearing.has(key) || [...records.values()].some(r => r.key === key))
           throw Error('请先关闭使用此档案的网页标签');
         clearing.add(key);
-        if (grant?.key === key) grant = undefined;
         return session.fromPartition(key).clearData().finally(() => clearing.delete(key));
       }
       if (op === 'open' || op === 'preview') {
         const account = op === 'open' && value?.profile ? value : undefined;
+        if (op === 'open' && !account) throw Error('缺少浏览器档案');
         if (account) value = account.url;
         if (
           typeof value !== 'string' ||
@@ -290,10 +323,10 @@ function browserPanels(getWindow, trusted, environment) {
       if (message.browser === 'detach' || message.browser === 'idle') {
         if (record) {
           record.detached = message.browser === 'detach';
-          if (record.detached && record.view) {
+          if (record.view && !projectUrl.test(record.url)) {
             const wc = record.view.webContents;
             wc.setAudioMuted(!visible(record));
-            if (!projectUrl.test(record.url) && wc.debugger.isAttached())
+            if (wc.debugger.isAttached())
               void wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
           }
           record.routeLinks?.(true);
@@ -301,6 +334,11 @@ function browserPanels(getWindow, trusted, environment) {
         return;
       }
       if (message.browser === 'release') {
+        const pending = waiting.get(token);
+        if (pending) {
+          pending.cancelled = true;
+          pending.resolve();
+        }
         if (record) dispose(record);
         return;
       }
@@ -314,7 +352,7 @@ function browserPanels(getWindow, trusted, environment) {
         if (op === 'init') {
           if (record) throw Error('重复打开');
           if (args.reveal) showWindow();
-          const account = !target.entry && grant && scope(grant) === scope(target) ? grant : undefined;
+          const account = target.entry ? undefined : await activeProfile(target, token);
           record = create(token, args.url, child, account);
           record.tab = { type: 'agent', token, target, profile: account?.profile, address: target.entry ? undefined : args.url };
           send(record.tab);
@@ -333,7 +371,16 @@ function browserPanels(getWindow, trusted, environment) {
           }
           return reply({ ok: true });
         }
-        if (record.routing) record.routeLinks(false);
+        if (record.routing) {
+          const wc = record.view.webContents;
+          if (!projectUrl.test(record.url)) {
+            wc.setAudioMuted(true);
+            await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', {
+              enabled: true, cancel: true,
+            });
+          }
+          record.routeLinks(false);
+        }
         const result = await record.runtime.request(input);
         reply({ ok: true, result });
       } catch (error) {

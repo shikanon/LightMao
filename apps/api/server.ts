@@ -189,7 +189,7 @@ const roleSource = z
   .object({
     messageId: z.string().min(1),
     role: z.enum(['user', 'assistant']),
-    origin: z.enum(['goal-supervisor', 'host-diagnostic']).optional(),
+    origin: z.enum(['goal-supervisor', 'host-diagnostic', 'browser-delegation']).optional(),
     authority: z.enum(['user', 'data']),
     parts: z
       .array(

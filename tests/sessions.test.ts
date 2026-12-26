@@ -149,7 +149,20 @@ test('selected-round forks preserve immutable model context, lineage and receipt
     const source = await good<SessionView>('/local/sessions', {
       projectId: project.id,
       title: '保存分支边界',
+      browserMode: 'shared',
     });
+    assert.equal(source.browserMode, 'shared');
+    assert.equal(
+      (await call('/local/sessions', { projectId: project.id, browserMode: 'temporary' }))
+        .statusCode,
+      400,
+    );
+    const isolated = await good<SessionView>(
+      `/local/sessions/${source.id}`,
+      { browserMode: 'isolated' },
+      'PATCH',
+    );
+    assert.equal(isolated.browserMode, 'isolated');
     const first = await good<Run>(`/local/sessions/${source.id}/runs`, {
       mode: 'ark',
       prompt: 'FIRST_REQUEST 请创建 state.txt，内容 FIRST_TOOL_BODY。',
@@ -189,6 +202,8 @@ test('selected-round forks preserve immutable model context, lineage and receipt
           runs = local.store.list('run', login.user.id).length;
         const request = { messageId: point, title: '第一轮 · 独立分支', requestId: randomUUID() };
         branch = await good<SessionView>(`/local/sessions/${source.id}/fork`, request);
+        assert.equal(branch.browserMode, 'isolated');
+        assert.notEqual(branch.id, source.id);
         assert.equal(
           (await good<SessionView>(`/local/sessions/${source.id}/fork`, request)).id,
           branch.id,
@@ -258,7 +273,7 @@ test('selected-round forks preserve immutable model context, lineage and receipt
         for (let i = 0; i < 100 && !held; i++) await delay(10);
         assert(held);
         assert.equal((await call(`/local/sessions/${source.id}/fork`, {})).statusCode, 409);
-        for (const payload of [{ title: 'busy rename' }, { pinned: true }, { archived: true }])
+        for (const payload of [{ title: 'busy rename' }, { pinned: true }, { archived: true }, { browserMode: 'shared' }])
           assert.equal(
             (await call(`/local/sessions/${source.id}`, payload, 'PATCH')).statusCode,
             409,
