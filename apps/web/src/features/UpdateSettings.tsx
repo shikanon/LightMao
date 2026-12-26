@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { ArrowUpCircle } from 'lucide-react';
 import { version } from '../../../../package.json';
 import { newerVersion } from '../../../../packages/shared/publications';
 import { useUpdateState } from '../components/DesktopUpdate';
@@ -34,7 +33,7 @@ export function UpdateSettings() {
     hot: waiting ? '界面更新已就绪，请等待任务完成。' : '界面更新已就绪。',
     failed: state.phase === 'failed' ? state.message : '',
     idle: !latest
-      ? '检查官网正式版'
+      ? ''
       : available
         ? `发现新版本 v${latest}`
         : info.current === latest
@@ -79,27 +78,28 @@ export function UpdateSettings() {
   }
 
   return (
-    <section className="settings-section" aria-label="版本与更新">
-      <div className="setting-row">
-        <ArrowUpCircle size={18} aria-hidden="true" />
-        <div>
-          <strong>当前版本 v{info.current}</strong>
-          {info.current !== info.installed && <p>桌面程序 v{info.installed}</p>}
-          <p role="status">
-            {error ||
-              (busy && !active
-                ? '正在连接官网…'
-                : state.phase === 'failed' && latest
-                  ? labels.idle
-                  : labels[state.phase])}
-          </p>
-        </div>
-        {state.phase !== 'installed' && (
-          <button className="button secondary" disabled={busy || active || waiting} onClick={run}>
-            {busy || active ? '请稍候…' : action}
-          </button>
-        )}
+    <section className="general-update" aria-label="版本与更新">
+      <div>
+        <span>当前版本 v{info.current}</span>
+        {info.current !== info.installed && <p>桌面程序 v{info.installed}</p>}
+        <p role="status">
+          {error ||
+            (busy && !active
+              ? '正在连接官网…'
+              : state.phase === 'failed' && latest
+                ? labels.idle
+                : labels[state.phase])}
+        </p>
       </div>
+      {state.phase !== 'installed' && (
+        <button
+          className="button secondary small-button"
+          disabled={busy || active || waiting}
+          onClick={run}
+        >
+          {busy || active ? '请稍候…' : action}
+        </button>
+      )}
     </section>
   );
 }

@@ -278,14 +278,6 @@
     color: var(--text);
   }
 
-  & .send-button:hover:not(:disabled):not(.stop) {
-    background-color: var(--skin-hover);
-  }
-
-  & .send-button:disabled:not(.stop) {
-    background-color: #b9786d;
-  }
-
   & .toggle.on {
     background-color: var(--accent);
   }

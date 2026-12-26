@@ -1,12 +1,14 @@
 import { useEffect, useId, useState } from 'react';
-import { Folder, SlidersHorizontal } from 'lucide-react';
-import { api, patch } from '../api';
+import { Copy, Folder, SlidersHorizontal } from 'lucide-react';
+import { api, patch, post } from '../api';
+import { copyText } from '../clipboard';
+import { hasDesktopActions, selectProjectDirectory } from '../desktop';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
 import { expertTeamById, gameExpertTeam, gameProductionTeams, expertTeamMatchesEngine } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
-import type { Project } from '../../../../packages/shared/types';
+import type { Project, ProjectDirectoryGrant } from '../../../../packages/shared/types';
 import { ProjectCapabilityControls } from './ProjectCapabilities';
 import './project-settings.css';
 import { ProjectMemory } from './ProjectMemory';
@@ -17,6 +19,93 @@ const tabs = [
   { id: 'memory', label: '项目经验' },
 ] as const;
 type ProjectSettingsTab = (typeof tabs)[number]['id'];
+
+export function ProjectDirectoryField({
+  project, showName = false, disabled = false, onEditing,
+}: {
+  project: Project;
+  showName?: boolean;
+  disabled?: boolean;
+  onEditing?: (editing: boolean) => void;
+}) {
+  const w = useWorkspace();
+  const [selection, setSelection] = useState<ProjectDirectoryGrant>();
+  const [busy, setBusy] = useState(false);
+  const pending = selection?.projectId === project.id ? selection : undefined;
+  const parts = project.root.split(/[\\/]/);
+  const managed = parts.at(-3) === 'workspaces' && parts.at(-1) === project.id;
+  const editable = hasDesktopActions() && project.status !== 'archived';
+  function preview(next?: ProjectDirectoryGrant) {
+    setSelection(next);
+    onEditing?.(!!next);
+  }
+  function choose() {
+    setBusy(true);
+    void w.perform(async () => {
+      const grant = await selectProjectDirectory(project.access === 'write' ? 'write' : 'read', project.id);
+      if (grant) preview(grant);
+    }).finally(() => setBusy(false));
+  }
+  function confirm(grant: ProjectDirectoryGrant) {
+    setBusy(true);
+    void w.perform(async () => {
+      await post(`/local/projects/${encodeURIComponent(project.id)}/connect`, { grantId: grant.grantId });
+      preview();
+      await w.refresh();
+    }, `「${project.name}」的目录已更新`).finally(() => setBusy(false));
+  }
+  return (
+    <div className="project-directory-field">
+      <div className="project-directory-line">
+        <div>
+          {showName && <strong>{project.name}</strong>}
+          <code title={project.root}>{project.root}</code>
+        </div>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label={`复制${project.name}路径`}
+          title="复制路径"
+          onClick={() => void w.perform(() => copyText(project.root), '项目路径已复制')}
+        >
+          <Copy size={16} />
+        </button>
+        {editable && (
+          <button
+            type="button"
+            className="button secondary small-button"
+            aria-label={`${pending ? '重选' : '修改'}${project.name}的项目目录`}
+            title="在系统窗口中选择文件夹或粘贴目录路径"
+            disabled={disabled || busy}
+            onClick={choose}
+          >
+            {pending ? '重选' : '修改'}
+          </button>
+        )}
+      </div>
+      {pending && (
+        <div className="project-directory-preview">
+          <div aria-live="polite">
+            新目录 · {pending.access === 'write' ? '可读写' : '只读'}
+            <code>{pending.root}</code>
+            <p>仅切换「{project.name}」的目录，原文件不会移动。</p>
+            {managed && pending.root !== project.root && (
+              <p>切换后无法直接选回这个内置目录。需要沿用的文件，请先复制到新目录。</p>
+            )}
+          </div>
+          <div>
+            <button type="button" className="button secondary small-button" disabled={busy} onClick={() => preview()}>
+              取消
+            </button>
+            <button type="button" className="button primary small-button" disabled={disabled || busy || !editable} onClick={() => confirm(pending)}>
+              确认切换
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ProjectIdentityFields({ project }: { project?: Project }) {
   const descriptionLabelId = useId();
@@ -59,7 +148,7 @@ function ProjectDefaultTeamField({ project }: { project: Project }) {
         {teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
         {legacy && <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
       </select>
-      <small>可在发送消息时为单次任务选择其他工作台。</small>
+      <small>跟随项目设置的会话将使用此工作台。</small>
     </label>
   );
 }
@@ -69,6 +158,7 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
   const [tab, setTab] = useState<ProjectSettingsTab>('general');
   const [openedCapabilities, setOpenedCapabilities] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [editingDirectory, setEditingDirectory] = useState(false);
   const archived = project.status === 'archived';
   const disconnected = project.access === 'revoked';
   const [worktree, setWorktree] = useState<{ enabled: boolean; reason: string }>();
@@ -102,6 +192,7 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
+                  if (busy || editingDirectory) return;
                   const values = new FormData(event.currentTarget);
                   const name = String(values.get('name')).trim();
                   const description = String(values.get('description'));
@@ -128,15 +219,15 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                     .finally(() => setBusy(false));
                 }}
               >
-                <details className="project-settings-facts">
-                  <summary>
+                <div className="project-settings-facts">
+                  <div className="project-directory-heading">
                     <span>项目目录</span>
                     <span>{projectEngineLabel(project.engine)}</span>
                     <Status tone={disconnected ? 'orange' : 'neutral'}>
                       {disconnected ? '已断开' : project.access === 'read' ? '只读' : '可读写'}
                     </Status>
-                  </summary>
-                  <code>{project.root}</code>
+                  </div>
+                  <ProjectDirectoryField key={project.id} project={project} disabled={busy} onEditing={setEditingDirectory} />
                   <p
                     className={`project-settings-worktree${worktree?.enabled ? '' : ' muted'}`}
                     aria-disabled={!worktree?.enabled}
@@ -144,11 +235,11 @@ export function ProjectSettings({ project, onClose }: { project: Project; onClos
                     Git worktree：
                     {worktree?.reason ?? (archived || disconnected ? '项目不可用' : '正在检查…')}
                   </p>
-                </details>
+                </div>
                 <ProjectIdentityFields project={project} />
                 <ProjectDefaultTeamField project={project} />
                 <footer>
-                  <button className="button primary" disabled={busy}>
+                  <button className="button primary" disabled={busy || editingDirectory}>
                     {busy && <Spinner />}保存修改
                   </button>
                 </footer>

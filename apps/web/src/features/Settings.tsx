@@ -9,11 +9,12 @@ import {
   Palette,
   PawPrint,
   SlidersHorizontal,
-  Copy,
+  Settings2,
+  Type,
   ArrowUpRight,
 } from 'lucide-react';
 import { useWorkspace } from '../context';
-import { copyText } from '../clipboard';
+import { ProjectDirectoryField } from './ProjectSettings';
 import { PageHeading, Status, Toggle } from '../components/UI';
 import { PersonalModelSettings } from './PersonalModelSettings';
 import { AccountSecurity } from './AccountSecurity';
@@ -41,7 +42,7 @@ function AgentPermissions() {
   const supported = !!w.cloud.features?.permissionDefaults && !!permissions;
   return (
     <section className="settings-section" aria-label="工具权限">
-      <div className="setting-row">
+      <div className="setting-row setting-stack">
         <ShieldCheck size={18} />
         <div>
           <strong>工具权限</strong>
@@ -50,8 +51,8 @@ function AgentPermissions() {
           ) : (
             <p>
               {permissions.mode === 'full'
-                ? '系统命令可读写当前用户有权限访问的整个磁盘。内置浏览器可自动打开和操作公网网页、发送截图给模型。可随时停止。'
-                : '内置浏览器访问公网、操作网页和发送截图时会请求确认。'}
+                ? '可读写用户有权访问的所有文件，自动操作公网网页并向模型发送截图。'
+                : '访问公网、操作网页和发送截图前需确认。'}
             </p>
           )}
         </div>
@@ -216,8 +217,9 @@ export function Settings({
     <div className="page-scroll">
       <div className="page-content settings-page general-settings">
         {withSidebar ? (
-          <div className="page-heading">
+          <div className="general-heading">
             <h1>常规</h1>
+            {window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
           </div>
         ) : (
           <>
@@ -228,66 +230,79 @@ export function Settings({
             <AccountSettings key={w.cloud.user.id} />
           </>
         )}
-        {window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
-        {window.lightmaoDesktop?.phone && <PhoneRemote />}
+        {!withSidebar && window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
         <AccountSecurity />
-        <PersonalModelSettings key={w.cloud.user.id} />
-        <AgentPermissions />
-        <SystemPermissionCheck />
-        {hasDesktopBackground() && <DesktopBackground />}
-        {!hasDesktopSkin() && (
-          <details className="settings-disclosure">
-            <summary>字体</summary>
-            <FontSettings />
-          </details>
-        )}
-        <details className="settings-disclosure">
-          <summary>高级设置</summary>
-          {hasBackendSettings() && <BackendConnection />}
-          <section className="settings-section">
-            <h2>本地运行环境</h2>
-            <div className="setting-row">
-              <Monitor size={22} />
-              <div>
-                <strong>{w.local.runtime.framework}</strong>
-              </div>
-              <Status tone={w.local.runtime.online ? 'green' : 'orange'}>
-                {w.local.runtime.online ? '在线' : '离线'}
-              </Status>
-            </div>
-            <div className="setting-row">
-              <ShieldCheck size={22} />
-              <div>
-                <strong>{w.local.runtime.sandbox}</strong>
-                {w.local.runtime.isolation?.error && <p>{w.local.runtime.isolation.error}</p>}
-              </div>
-              <Status tone={w.local.runtime.isolation?.available ? 'green' : 'orange'}>
-                {w.local.runtime.isolation?.available ? '隔离自检通过' : w.local.runtime.isolation?.projectFiles ? '仅文件工具' : '隔离不可用'}
-              </Status>
-            </div>
-          </section>
-        </details>
-        {w.local.projects.length > 0 && (
-          <details className="settings-disclosure">
-            <summary>项目目录</summary>
-            {w.local.projects.map((p) => (
-              <div className="setting-row project-path" key={p.id}>
-                <Folder size={19} />
-                <div>
-                  <strong>{p.name}</strong>
-                  <code>{p.root}</code>
+        <section className="settings-group">
+          <h2>模型与权限</h2>
+          <div className="settings-block">
+            <PersonalModelSettings key={w.cloud.user.id} />
+            <AgentPermissions />
+            <SystemPermissionCheck />
+          </div>
+        </section>
+        <section className="settings-group">
+          <h2>设备与运行</h2>
+          <div className="settings-block">
+            {window.lightmaoDesktop?.phone && <PhoneRemote />}
+            {hasDesktopBackground() && <DesktopBackground />}
+            {!hasDesktopSkin() && (
+              <details className="settings-disclosure">
+                <summary>
+                  <Type size={17} />
+                  字体
+                </summary>
+                <FontSettings />
+              </details>
+            )}
+            <details className="settings-disclosure">
+              <summary>
+                <Settings2 size={17} />
+                高级设置
+              </summary>
+              {hasBackendSettings() && <BackendConnection />}
+              <section className="settings-section">
+                <h2>本地运行环境</h2>
+                <div className="setting-row">
+                  <Monitor size={22} />
+                  <div>
+                    <strong>{w.local.runtime.framework}</strong>
+                  </div>
+                  <Status tone={w.local.runtime.online ? 'green' : 'orange'}>
+                    {w.local.runtime.online ? '在线' : '离线'}
+                  </Status>
                 </div>
-                <button
-                  className="icon-button"
-                  aria-label={`复制${p.name}路径`}
-                  onClick={() => void w.perform(() => copyText(p.root), '项目路径已复制')}
-                >
-                  <Copy size={16} />
-                </button>
-              </div>
-            ))}
-          </details>
-        )}
+                <div className="setting-row">
+                  <ShieldCheck size={22} />
+                  <div>
+                    <strong>{w.local.runtime.sandbox}</strong>
+                    {w.local.runtime.isolation?.error && <p>{w.local.runtime.isolation.error}</p>}
+                  </div>
+                  <Status tone={w.local.runtime.isolation?.available ? 'green' : 'orange'}>
+                    {w.local.runtime.isolation?.available
+                      ? '隔离自检通过'
+                      : w.local.runtime.isolation?.projectFiles
+                        ? '仅文件工具'
+                        : '隔离不可用'}
+                  </Status>
+                </div>
+              </section>
+            </details>
+            {w.local.projects.length > 0 && (
+              <details className="settings-disclosure">
+                <summary>
+                  <Folder size={17} />
+                  项目目录
+                </summary>
+                {w.local.projects.map((p) => (
+                  <div className="setting-row project-path" key={p.id}>
+                    <Folder size={19} />
+                    <ProjectDirectoryField project={p} showName />
+                  </div>
+                ))}
+              </details>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

@@ -416,6 +416,7 @@ test('signed Native payments match the saved amount and settle orders once throu
   assert.equal(adminOrder.json<BillingOrder>().status, 'paid');
   const account = await f.overview();
   assert.equal(account.remainingTokens, 6000);
+  assert.equal(account.activeFoodTotal, 6000); // Excludes the queued renewal.
   assert.equal(account.current.endsAt, account.next[0].startsAt);
   assert.equal((await f.overview(f.other)).rechargeTokens, 0);
   assert.equal((await f.overview(f.other)).orders.length, 0);
@@ -509,7 +510,9 @@ test('six plans share a rate, demo receives 1M once and other test accounts rece
     completionTokens: 0,
     totalTokens: 127,
   });
-  assert.equal((await f.overview(await login())).testTokens, 999_999.99492);
+  const afterDebit = await f.overview(await login());
+  assert.equal(afterDebit.testTokens, 999_999.99492);
+  assert.equal(afterDebit.activeFoodTotal, 1_000_000);
   assert.equal((await f.overview(f.other)).remainingTokens, 100_000);
   assert.equal((await f.overview(demo)).firstPurchaseAvailable, true);
 });
@@ -713,6 +716,7 @@ test('chat debits the RMB price of metered usage from the plan then recharge, an
     assert.equal(response.statusCode, 200, response.body);
     const account = await f.overview();
     assert.deepEqual([account.current.remaining, account.rechargeTokens], [plan, credit]);
+    assert.equal(account.activeFoodTotal, credit > 0 ? 1100 : 100);
   }
   assert(requestedUsage);
   assert.equal(

@@ -71,15 +71,14 @@ try {
   await page.locator('button.new-chat').click();
   if (modelId) {
     await page.getByRole('button', { name: /^选择模型/ }).click();
-    const selection = page.getByRole('combobox', { name: '模型模式' });
-    const value = `fixed:${modelId}`;
-    await selection.selectOption(value);
-    await page.waitForFunction(
-      (selected) => document.querySelector('select[aria-label="模型模式"]')?.value === selected,
-      value,
-    );
+    const model = page.locator('.model-choice');
+    if (await model.isVisible()) await model.click();
+    const option = page.getByRole('option').and(page.locator('[value="fixed:' + modelId + '"]'));
+    const label = await option.innerText();
+    await option.click();
+    await page.locator('.model-trigger').getByText(label, { exact: true }).waitFor();
     await page.keyboard.press('Escape');
-    await selection.waitFor({ state: 'hidden' });
+    await page.locator('.model-picker').waitFor({ state: 'hidden' });
   }
   for (const [index, [, label]] of samples.entries()) {
     await page

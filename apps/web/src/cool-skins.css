@@ -105,15 +105,10 @@
     color: var(--accent);
   }
 
-  & :is(.button.primary, .send-button:not(.stop)) {
+  & .button.primary {
     color: var(--cool-on-accent);
     background: var(--accent);
     border-color: var(--accent);
-  }
-
-  & .send-button:disabled:not(.stop) {
-    color: var(--muted);
-    background-color: var(--cool-selected);
   }
 
   & :is(.workbench, .conversation) {

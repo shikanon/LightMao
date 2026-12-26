@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { modelImageInput, nativeInputSummary, type ImageInputMode } from '../../../../packages/shared/model-budget';
+import {
+  modelImageInput,
+  nativeInputSummary,
+  type ImageInputMode,
+} from '../../../../packages/shared/model-budget';
 import { Box, ImageIcon } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { ApiError, patch } from '../api';
@@ -67,14 +71,18 @@ export function PersonalModelSettings() {
   );
   return (
     <section className="settings-section" aria-label="模型连接">
-      <div className="setting-row">
+      <div className="setting-row setting-stack">
         <Box size={18} />
         <div>
           <strong>模型连接</strong>
           <p>{saved.enabled ? '自定义 · ' + saved.modelId : '官方 · ' + w.cloud.model.label}</p>
         </div>
         {!saved.enabled && !w.cloud.arkConfigured && <Status tone="neutral">官方服务未配置</Status>}
-        <button type="button" className="text-button" onClick={() => open('edit')}>
+        <button
+          type="button"
+          className="button secondary small-button"
+          onClick={() => open('edit')}
+        >
           {saved.configured ? '编辑 Responses API' : '配置 Responses API'}
         </button>
       </div>
@@ -102,12 +110,16 @@ export function PersonalModelSettings() {
           <ImageIcon size={18} />
           <div>
             <strong>原生图片输入</strong>
-            <p>
-              {active.modelId} · {saved.enabled ? '自定义接口能力以服务商为准' : nativeInputSummary(active.modelId)} · 图片输入{modelImageInput(active) ? '开启' : '关闭'}
-            </p>
-            <p>
-              开启后，本轮所选图片的首帧预览会随对话发送给该模型，可能增加用量。自动模式仅对已识别的视觉模型开启。
-            </p>
+            <details className="setting-info">
+              <summary>图片输入{modelImageInput(active) ? '开启' : '关闭'}</summary>
+              <p>
+                {active.modelId} ·{' '}
+                {saved.enabled ? '自定义接口能力以服务商为准' : nativeInputSummary(active.modelId)}
+              </p>
+              <p>
+                开启后会随对话发送所选图片的首帧预览，可能增加用量。自动模式仅对已识别的视觉模型开启。
+              </p>
+            </details>
           </div>
           <select
             aria-label="原生图片输入"

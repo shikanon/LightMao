@@ -34,23 +34,58 @@
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
-.project-settings summary {
-  cursor: pointer;
+.project-directory-heading {
   color: var(--text);
   font-size: var(--type-caption);
   line-height: 2;
 }
-.project-settings-facts summary > span + span {
+.project-directory-heading > span + span {
   margin-inline: 12px;
   color: var(--muted);
 }
-.project-settings-facts code {
+.project-directory-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.project-directory-line > div {
+  flex: 1;
+  min-width: 0;
+}
+.project-directory-field code {
   display: block;
   user-select: text;
   color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: var(--type-caption)/1.55 'SFMono-Regular', Consolas, monospace;
+}
+.project-directory-field strong + code {
+  margin-top: 4px;
+}
+.project-directory-preview {
   margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--text);
   overflow-wrap: anywhere;
   font-size: var(--type-caption);
+  line-height: 1.6;
+}
+.project-directory-preview code {
+  margin-block: 4px;
+  color: var(--text);
+}
+.project-directory-preview p {
+  color: var(--muted);
+  margin: 0;
+}
+.project-directory-preview > div:last-child {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
 }
 .project-settings-worktree {
   margin: 6px 0 0;

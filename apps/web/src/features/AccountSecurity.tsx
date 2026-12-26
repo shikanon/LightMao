@@ -50,7 +50,7 @@ export function AccountSecurity() {
   };
   return (
     <>
-      <section className="settings-section">
+      <section className="settings-group">
         <div className="account-section-heading">
           <h2>账号与安全</h2>
           <button
@@ -63,105 +63,110 @@ export function AccountSecurity() {
             <RefreshCw size={14} />
           </button>
         </div>
-        {error && (
-          <p className="inline-error" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="setting-row settings-identity">
-          <span className="avatar" aria-hidden="true">
-            {w.cloud.user.name.slice(0, 1)}
-          </span>
-          <div>
-            <strong>{w.cloud.user.name}</strong>
-            <p>{w.cloud.user.email}</p>
-          </div>
-          <button className="button secondary small-button" onClick={() => setModal('profile')}>
-            修改称呼
-          </button>
-          <button className="button secondary small-button" onClick={() => setModal('password')}>
-            修改密码
-          </button>
-        </div>
-        {w.local.runtime.online && (
-          <div className="setting-row">
-            <Laptop size={18} />
+        <div className="settings-block">
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="setting-row settings-identity">
+            <span className="avatar" aria-hidden="true">
+              {w.cloud.user.name.slice(0, 1)}
+            </span>
             <div>
-              <strong>本机授权</strong>
-              {local?.status === 'ready' && <p>到期 {formatTime(local.expiresAt!)}</p>}
+              <strong>{w.cloud.user.name}</strong>
+              <p>{w.cloud.user.email}</p>
             </div>
-            <Status tone={local?.status === 'ready' ? 'green' : 'neutral'}>
-              {local?.status === 'ready' ? '已授权' : '待授权'}
-            </Status>
-            <button
-              className="button secondary small-button"
-              disabled={busy}
-              onClick={() => setModal('authorize')}
-            >
-              {local?.status === 'ready' ? '更新授权' : '授权本机'}
+            <button className="button secondary small-button" onClick={() => setModal('profile')}>
+              修改称呼
+            </button>
+            <button className="button secondary small-button" onClick={() => setModal('password')}>
+              修改密码
             </button>
           </div>
-        )}
-        <details className="settings-disclosure">
-          <summary>设备与登录</summary>
-          <h3 className="account-subheading">已授权设备</h3>
-          {devices
-            .filter((d) => !d.revokedAt)
-            .map((d) => (
-              <div className="setting-row" key={d.id}>
-                <Monitor size={21} />
+          {w.local.runtime.online && (
+            <div className="setting-row">
+              <Laptop size={18} />
+              <div>
+                <strong>本机授权</strong>
+                {local?.status === 'ready' && <p>到期 {formatTime(local.expiresAt!)}</p>}
+              </div>
+              <Status tone={local?.status === 'ready' ? 'green' : 'neutral'}>
+                {local?.status === 'ready' ? '已授权' : '待授权'}
+              </Status>
+              <button
+                className="button secondary small-button"
+                disabled={busy}
+                onClick={() => setModal('authorize')}
+              >
+                {local?.status === 'ready' ? '更新授权' : '授权本机'}
+              </button>
+            </div>
+          )}
+          <details className="settings-disclosure">
+            <summary>
+              <Monitor size={17} />
+              设备与登录
+            </summary>
+            <h3 className="account-subheading">已授权设备</h3>
+            {devices
+              .filter((d) => !d.revokedAt)
+              .map((d) => (
+                <div className="setting-row" key={d.id}>
+                  <Monitor size={21} />
+                  <div>
+                    <strong>
+                      {d.label}
+                      {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
+                    </strong>
+                    <p>
+                      最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
+                    </p>
+                  </div>
+                  <button
+                    className="button danger-quiet small-button"
+                    disabled={busy}
+                    aria-label={`撤销设备${d.label}`}
+                    onClick={() => setRevoke(d)}
+                  >
+                    撤销授权
+                  </button>
+                </div>
+              ))}
+            {!devices.some((d) => !d.revokedAt) && <p className="form-hint">暂无授权设备</p>}
+            <h3 className="account-subheading">网页登录</h3>
+            {sessions.map((s) => (
+              <div className="setting-row" key={s.id}>
+                <ShieldCheck size={20} />
                 <div>
-                  <strong>
-                    {d.label}
-                    {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
-                  </strong>
+                  <strong>{friendlyClient(s.label)}</strong>
                   <p>
-                    最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
+                    最近续期 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
                   </p>
                 </div>
-                <button
-                  className="button danger-quiet small-button"
-                  disabled={busy}
-                  aria-label={`撤销设备${d.label}`}
-                  onClick={() => setRevoke(d)}
-                >
-                  撤销授权
-                </button>
+                {s.current ? (
+                  <Status tone="green">当前</Status>
+                ) : (
+                  <button
+                    className="button secondary small-button"
+                    disabled={busy}
+                    aria-label={`退出登录${s.id}`}
+                    onClick={() =>
+                      void perform(async () => {
+                        await api(`/api/account/sessions/${s.id}`, { method: 'DELETE' });
+                        await load();
+                      }, '已退出该登录')
+                    }
+                  >
+                    <LogOut size={14} />
+                    退出此登录
+                  </button>
+                )}
               </div>
             ))}
-          {!devices.some((d) => !d.revokedAt) && <p className="form-hint">暂无授权设备</p>}
-          <h3 className="account-subheading">网页登录</h3>
-          {sessions.map((s) => (
-            <div className="setting-row" key={s.id}>
-              <ShieldCheck size={20} />
-              <div>
-                <strong>{friendlyClient(s.label)}</strong>
-                <p>
-                  最近续期 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
-                </p>
-              </div>
-              {s.current ? (
-                <Status tone="green">当前</Status>
-              ) : (
-                <button
-                  className="button secondary small-button"
-                  disabled={busy}
-                  aria-label={`退出登录${s.id}`}
-                  onClick={() =>
-                    void perform(async () => {
-                      await api(`/api/account/sessions/${s.id}`, { method: 'DELETE' });
-                      await load();
-                    }, '已退出该登录')
-                  }
-                >
-                  <LogOut size={14} />
-                  退出此登录
-                </button>
-              )}
-            </div>
-          ))}
-          {!sessions.length && <p className="form-hint">重新登录后可查看</p>}
-        </details>
+            {!sessions.length && <p className="form-hint">重新登录后可查看</p>}
+          </details>
+        </div>
       </section>
       {modal === 'authorize' && (
         <Modal

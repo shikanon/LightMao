@@ -1956,31 +1956,6 @@ kbd {
 .composer textarea::placeholder {
   color: var(--muted);
 }
-.composer-team {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 4px;
-  height: 28px;
-  padding: 0 6px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: var(--type-ui);
-}
-.composer-team:hover,
-.composer-team:focus-within {
-  background: var(--page-subtle);
-  color: var(--text);
-}
-.composer-team select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
 .composer-toolbar {
   display: flex;
   gap: 7px;
@@ -2022,12 +1997,16 @@ kbd {
   flex-shrink: 0;
 }
 .send-button:hover {
-  background: var(--accent-hover);
   color: var(--page-on-accent);
 }
+.send-button:enabled:not(.stop):hover {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent);
+}
 .send-button:disabled {
-  background: color-mix(in srgb, var(--accent) 55%, var(--page-surface));
-  opacity: 0.8;
+  opacity: 1;
+}
+.send-button:disabled > svg {
+  opacity: 0.72;
 }
 .send-button.stop {
   background: var(--muted);
@@ -2556,7 +2535,6 @@ kbd {
     text-overflow: ellipsis;
   }
   & .welcome .suggestions > button:hover,
-  & .composer-toolbar .model-trigger:has(+ .model-picker:popover-open),
   & .composer-toolbar .model-select:not(.model-trigger):hover,
   & .composer-toolbar .icon-button:hover {
     background: color-mix(in srgb, var(--accent) 10%, transparent);
@@ -2774,35 +2752,192 @@ kbd {
   height: 43px;
   font-size: var(--type-section);
 }
-.general-settings .settings-section:not(.account-settings) {
+.page-content.general-settings {
+  max-width: 844px;
+  padding: 32px clamp(18px, 4vw, 42px) 40px;
+  container-type: inline-size;
+}
+.general-heading,
+.general-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.general-heading h1 {
+  font-size: var(--type-title);
+  font-weight: 600;
+  color: var(--heading);
+}
+.general-update {
+  color: var(--muted);
+  text-align: right;
+  font-size: var(--type-caption);
+  line-height: 1.5;
+}
+.general-settings .settings-group {
+  margin-top: 20px;
+}
+.settings-group > h2,
+.settings-group .account-section-heading {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin: 0 2px 5px;
+}
+.settings-group > h2,
+.settings-group .account-section-heading h2 {
+  color: var(--heading);
+  font-size: var(--type-body);
+  font-weight: 600;
+}
+.settings-group .account-section-heading .icon-button {
+  width: 28px;
+  height: 28px;
+}
+.settings-block {
+  --divider: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  --settings-inset: 16px;
+  padding-inline: var(--settings-inset);
+}
+.settings-block .settings-disclosure {
+  margin: 6px calc(-1 * var(--settings-inset)) 0;
+  padding-inline: calc(var(--settings-inset) - 1px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--page-surface);
+}
+.general-settings .settings-block > .settings-section {
+  padding: 0;
   margin: 0;
-  padding: 3px 0;
+  border: 0;
+}
+.settings-block > .setting-row + .setting-row,
+.settings-block > .settings-section > .setting-row + .setting-row,
+.general-settings .settings-block > .settings-section:has(> .setting-row:last-child) + .settings-section {
+  border-top: var(--divider);
 }
 .general-settings .setting-row {
-  gap: 12px;
-  min-height: 54px;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 0;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+.settings-block .setting-row > svg:not([role='img']),
+.settings-block .settings-disclosure > summary > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  stroke-width: 1.7;
 }
 .general-settings .setting-row strong {
   font-size: var(--type-ui);
   color: var(--text);
 }
-.general-settings .setting-row p {
+.general-settings .setting-row p,
+.general-settings .setting-info {
   margin-top: 2px;
   font-size: var(--type-caption);
+  line-height: 1.5;
   color: var(--muted);
+}
+.setting-info > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+.setting-info > summary::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.setting-info[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.setting-info > summary:hover {
+  color: var(--accent);
 }
 .general-settings .setting-row select {
   width: auto;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
+  max-width: 100%;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--page-border);
   border-radius: 7px;
+  background: var(--page-surface);
   font: inherit;
+  font-size: var(--type-caption);
   color: var(--text);
 }
-.general-settings .android-download {
-  border-bottom: 1px solid var(--line);
+.general-settings .setting-row p + select {
+  margin-top: 8px;
+}
+.general-settings .settings-block .settings-disclosure > summary {
+  min-height: 44px;
+  gap: 10px;
+  font-weight: 500;
+}
+.general-settings .button.secondary.small-button {
+  padding: 0 10px;
+  min-height: 30px;
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+.settings-block .android-download {
+  padding: 0 0 14px 28px;
+}
+.settings-block svg[role='img'] {
+  max-width: 100%;
+  height: auto;
+}
+@container (max-width: 520px) {
+  .general-settings .settings-block {
+    --settings-inset: 12px;
+  }
+  .general-settings .settings-block .setting-row {
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .settings-block .setting-row > div:first-of-type {
+    flex-basis: 132px;
+  }
+  .settings-block :is(.settings-identity, .setting-stack) > div:first-of-type {
+    flex-basis: calc(100% - 45px);
+  }
+  .settings-block .setting-row.android-download {
+    padding-left: 0;
+    justify-content: center;
+  }
+  .settings-block .android-download > div:first-of-type {
+    flex-basis: 100%;
+  }
+  .general-heading {
+    flex-wrap: wrap;
+  }
+}
+@media (min-width: 740px) and (max-height: 870px) {
+  .page-content.general-settings {
+    padding-block: 18px;
+  }
+  .general-settings .settings-group {
+    margin-top: 12px;
+  }
+  .general-settings .settings-block .setting-row {
+    min-height: 44px;
+    padding-block: 7px;
+  }
+  .general-settings .settings-block .settings-disclosure > summary {
+    min-height: 40px;
+  }
 }
 .android-download > svg[role='img'] {
   flex: none;
@@ -2837,9 +2972,6 @@ kbd {
 .settings-disclosure > summary:hover {
   color: var(--accent);
 }
-.general-settings > .settings-disclosure + .settings-disclosure {
-  border-top: 1px solid var(--line);
-}
 .settings-disclosure .account-subheading,
 .settings-disclosure .settings-section h2 {
   margin: 12px 0 0;
@@ -2848,24 +2980,8 @@ kbd {
 .settings-disclosure .settings-section:last-child {
   border-bottom: 0;
 }
-@media (max-width: 600px) {
-  .general-settings .setting-row {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .general-settings .settings-identity > div {
-    flex-basis: calc(100% - 50px);
-  }
-}
-.project-path code {
-  display: block;
-  overflow: auto;
-  white-space: nowrap;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: var(--type-caption);
-  color: var(--muted);
-  line-height: 1.8;
-  padding-top: 5px;
+.project-path + .project-path {
+  border-top: 1px solid var(--line);
 }
 .back-link {
   display: flex;

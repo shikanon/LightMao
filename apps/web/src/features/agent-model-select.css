@@ -2,9 +2,9 @@
   min-width: 0;
   max-width: min(264px, 100% - 82px);
   border: 0;
-  border-radius: 8px;
-  padding: 0 6px;
-  gap: 6px;
+  border-radius: 999px;
+  padding: 0 9px;
+  gap: 4px;
   background: transparent;
 }
 .model-trigger .selection-label,
@@ -22,177 +22,152 @@
   flex: none;
   color: var(--muted);
 }
-.model-trigger:enabled:hover .model-effort {
-  color: var(--accent);
+.composer-toolbar
+  button.model-select.model-trigger:is(:enabled:hover, :focus-visible, :has(+ :popover-open)) {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
 }
-.composer-toolbar button.model-trigger:has(+ .model-picker:popover-open) {
-  background: var(--accent-soft);
+.model-hint {
+  position: absolute;
+  z-index: 37;
+  bottom: calc(100% + 5px);
+  left: max(50%, 49px);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px;
+  background: #1c1e20;
+  color: white;
+  font: 500 var(--type-caption)/19px var(--system-font);
+  white-space: nowrap;
+  box-shadow: 0 5px 16px #0002;
+  pointer-events: none;
+  visibility: hidden;
 }
-.model-trigger:focus-visible,
-.model-choice:has(select:focus-visible),
-.reasoning-levels button:focus-visible,
-.reasoning-slider input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.model-hint kbd {
+  font: inherit;
+  padding: 0 6px;
+  background: #ffffff38;
+  border-radius: inherit;
 }
-
-/* Leave the draft and its click target clear while adjusting the model. */
-.composer:has(.model-trigger) {
-  anchor-name: --model-composer;
+@media (hover: hover) {
+  .model-trigger:enabled:hover:not(:has(+ :popover-open)) .model-hint {
+    visibility: visible;
+    transition: visibility 0s 250ms;
+  }
+}
+.model-trigger:focus-visible:not(:has(+ :popover-open)) .model-hint {
+  visibility: visible;
 }
 .model-picker {
+  --model-hover: color-mix(in srgb, var(--text) 7%, transparent);
   position: fixed;
   inset: auto;
-  position-anchor: --model-composer;
   position-area: top span-right;
-  position-try-fallbacks: flip-block;
+  position-try-fallbacks: flip-inline;
   justify-self: start;
-  margin: 8px 0;
-  width: min(264px, 100vw - 24px);
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  margin: 7px 0;
+  width: min(256px, 100vw - 24px);
+  max-height: min(322px, 64dvh, 100%);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px 10px;
+  border: 1px solid color-mix(in srgb, var(--text) 11%, transparent);
+  border-radius: 17px;
   background: var(--page-surface);
   color: var(--text);
-  box-shadow: 0 6px 22px color-mix(in srgb, var(--text) 12%, transparent);
+  box-shadow:
+    0 6px 20px #00000012,
+    0 1px 4px #00000006;
 }
 @supports not (position-area: top) {
   .model-picker {
-    inset: auto 0 86px;
+    inset: auto 0 78px;
     margin-inline: auto;
   }
 }
-.model-choice {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 30px;
-  padding: 0 6px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--text);
+.model-picker button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
-.model-choice:is(:hover, :has(select:open)) {
-  background: var(--page-subtle);
+.reasoning-header {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 26px;
+  align-items: start;
+  margin: 0 -7px 9px;
 }
-.model-choice svg {
-  flex: none;
+.reasoning-action {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
   color: var(--muted);
 }
-.model-choice:has(select:open) svg {
-  transform: rotate(180deg);
+.reasoning-action:hover,
+.model-choice:hover,
+button.model-heading:hover {
+  background: var(--model-hover);
+  color: var(--text);
 }
-.model-choice select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
+.model-choice {
+  display: grid;
+  justify-items: center;
+  justify-self: center;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: var(--type-compact);
+  line-height: 14px;
 }
-@supports (appearance: base-select) {
-  .model-choice select,
-  .model-choice select::picker(select) {
-    appearance: base-select;
-  }
-  .model-choice select::picker-icon {
-    display: none;
-  }
-  .model-choice select {
-    align-items: center;
-    line-height: 1.4;
-  }
-  .model-choice select:disabled {
-    cursor: default;
-  }
-  .model-choice select::picker(select) {
-    position-area: top;
-    position-try-fallbacks: flip-block;
-    justify-self: anchor-center;
-    margin-block: 14px;
-    width: min(448px, 100vw - 24px);
-    max-height: min(328px, 60dvh);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line) transparent;
-    padding: 5px;
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    color: var(--text);
-    background: var(--page-surface);
-    box-shadow: 0 5px 22px color-mix(in srgb, var(--text) 10%, transparent);
-    font-family: inherit;
-  }
-  .model-choice option {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 32px;
-    padding: 6px 10px;
-    border-radius: 9px;
-    background: transparent;
-    color: var(--text);
-    font-size: 13px;
-    font-weight: 400;
-    line-height: 1.4;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    cursor: pointer;
-  }
-  .model-choice option:is(:hover, :focus-visible) {
-    outline: none;
-    background: var(--page-subtle);
-  }
-  .model-choice option:checked {
-    color: var(--accent);
-    background: var(--accent-soft);
-    font-weight: 600;
-  }
-  .model-choice option:focus-visible:not(:checked) {
-    box-shadow: inset 0 0 0 1px var(--accent);
-  }
-  .model-choice option::checkmark {
-    order: 1;
-    margin-left: 0;
-    color: var(--accent);
-  }
+.model-choice strong {
+  color: var(--accent);
+  font-size: var(--type-ui);
+  line-height: 20px;
+  font-weight: 600;
 }
-
+.model-choice > span {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 1px;
+}
 .reasoning-slider {
-  --thumb: 16px;
+  --thumb: 27px;
   position: relative;
-  height: 28px;
-  margin: 3px 12px 0;
+  height: var(--thumb);
 }
 .reasoning-track {
   position: absolute;
-  inset: 12px calc(var(--thumb) / 2);
+  inset: 1.5px 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-radius: 2px;
-  background: var(--line);
+  padding-inline: calc(var(--thumb) / 2);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .reasoning-track span {
   position: absolute;
   inset: 0 auto 0 0;
-  border-radius: inherit;
+  border-radius: 999px 0 0 999px;
   background: var(--accent);
 }
 .reasoning-track i {
   position: relative;
-  width: 6px;
-  height: 6px;
-  margin-inline: -3px;
+  width: 4px;
+  height: 4px;
+  margin-inline: -2px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--muted) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 .reasoning-track i.filled {
-  background: var(--accent);
+  background: color-mix(in srgb, var(--page-on-accent) 40%, transparent);
 }
 .reasoning-slider input[type='range'] {
   position: absolute;
@@ -203,90 +178,74 @@
   margin: 0;
   padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 999px;
+  box-shadow: none !important;
   background: transparent;
   cursor: pointer;
   touch-action: pan-y;
+}
+.reasoning-slider input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .reasoning-slider input::-webkit-slider-thumb {
   appearance: none;
   width: var(--thumb);
   height: var(--thumb);
-  background: var(--page-surface);
-  border: 2px solid var(--accent);
+  background: var(--page-on-accent);
   border-radius: 50%;
-  box-shadow: 0 1px 3px #0002;
+  box-shadow:
+    0 1px 3px #0002,
+    0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 .reasoning-slider input::-moz-range-thumb {
-  box-sizing: border-box;
   width: var(--thumb);
   height: var(--thumb);
-  background: var(--page-surface);
-  border: 2px solid var(--accent);
+  border: none;
+  background: var(--page-on-accent);
   border-radius: 50%;
-  box-shadow: 0 1px 3px #0002;
+  box-shadow:
+    0 1px 3px #0002,
+    0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
 }
-.reasoning-levels {
+.model-picker:has(.model-options) {
+  padding: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: #8888 transparent;
+}
+.model-heading {
   display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 2px 0;
+  padding: 4px 8px;
+  font-size: var(--type-caption);
+  color: var(--muted);
+  border-radius: 9px;
+}
+.model-options button {
+  display: flex;
+  width: 100%;
+  align-items: center;
   justify-content: space-between;
+  text-align: left;
+  padding: 5px 10px 5px 8px;
+  gap: 6px;
+  min-height: 29px;
+  border-radius: 12px;
+  font-size: var(--type-ui);
+  line-height: 19px;
+  overflow-wrap: anywhere;
 }
-.reasoning-levels button {
-  width: 40px;
-  height: 24px;
-  padding: 0;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 12px;
+.model-options button:hover,
+.model-options button:focus-visible {
+  background: var(--model-hover);
+  color: var(--text);
 }
-.reasoning-levels button:hover {
-  background: var(--page-subtle);
-}
-.reasoning-levels button[aria-pressed='true'] {
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.model-input-tags {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 5px;
-  margin: 5px 0 7px;
-}
-.model-option-tags {
-  margin-left: auto;
-  display: flex;
-  flex: none;
-  gap: 4px;
-}
-.model-option-tags span,
-.model-input-tags span {
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-.model-input-note {
-  margin: 0 5px 8px;
-  font-size: 12px;
-  line-height: 1.5;
+.model-options small {
+  display: block;
   color: var(--muted);
 }
-.model-option-tags span {
-  padding: 2px 5px;
-  background: var(--page-subtle);
+.model-options svg {
   color: var(--muted);
-}
-.model-choice option:checked .model-option-tags span {
-  color: var(--accent);
-  background: var(--page-surface);
-}
-@media (max-width: 420px) {
-  .model-choice option {
-    flex-wrap: wrap;
-  }
-  .model-option-tags {
-    margin-left: 0;
-  }
 }
