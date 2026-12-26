@@ -7,6 +7,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import { now, type AgentGoal, type Run, type Session } from '../../packages/shared/types.ts';
 import type {
   BoardLane,
+  BoardResult,
   BoardTask,
   BoardTaskInput,
   TaskBoardData,
@@ -21,6 +22,7 @@ type Host = {
   store: Store;
   projects: ProjectService;
   session: (id: string, owner: string) => Session;
+  resultFiles: (owner: string, run: Run) => string[];
   createSession: (
     owner: string,
     projectId: string,
@@ -174,6 +176,14 @@ export class TaskBoard {
       .find((l) => l.sessionId === sessionId);
     if (lane) this.reconcile(lane);
   }
+  private resultFiles(owner: string, run: Run): string[] {
+    // A damaged receipt must not block the queue or hide the original answer.
+    try {
+      return this.host.resultFiles(owner, run);
+    } catch {
+      return [];
+    }
+  }
   private reconcile(lane: Lane) {
     const first = head(lane);
     if (
@@ -201,7 +211,17 @@ export class TaskBoard {
       ? sameGoal && goal.status === 'completed'
       : run?.status === 'completed';
     first.status = success ? 'completed' : 'blocked';
-    if (success) delete first.error;
+    if (success && run) {
+      delete first.error;
+      const last = sameGoal && goal.lastRunId
+        ? this.host.store.get<Run>('run', goal.lastRunId, lane.ownerId)
+        : undefined;
+      const final = last && last.goalId === run.goalId && last.sessionId === lane.sessionId &&
+        last.projectId === lane.projectId && last.status === 'completed' ? last : run;
+      // Avoid scanning tool history on each board refresh.
+      const files = this.resultFiles(lane.ownerId, final);
+      first.result = { runId: final.id, fileCount: files.length, firstFile: files[0] };
+    }
     first.endedAt = (sameGoal && goal.updatedAt) || run?.endedAt || now();
     if (!success)
       first.error =
@@ -222,6 +242,24 @@ export class TaskBoard {
       return visible;
     });
     return { projectId, lanes, stats: stats(lanes.flatMap((l) => l.tasks)) };
+  }
+  private result(owner: string, id: string): BoardResult {
+    const { lane, task } = this.find(owner, id);
+    const runId = task.result?.runId ?? task.runId;
+    if (task.status !== 'completed' || !runId) fail(409, '任务尚未完成');
+    const run = this.host.store.get<Run>('run', runId, owner);
+    if (!run || run.projectId !== lane.projectId || run.sessionId !== lane.sessionId)
+      fail(404, '找不到这次运行，请打开原会话');
+    const session = this.host.session(lane.sessionId, owner);
+    if (session.projectId !== lane.projectId) fail(409, '任务与会话不匹配');
+    const answer = session.messages.findLast(m => m.role === 'assistant' && m.runId === runId);
+    return {
+      runId,
+      messageId: answer?.id,
+      text: answer?.text || run.text,
+      mode: run.mode,
+      files: this.resultFiles(owner, run),
+    };
   }
   private async launch(lane: Lane, task: BoardTask) {
     try {
@@ -331,6 +369,7 @@ export class TaskBoard {
     token: (req: FastifyRequest) => string,
   ) {
     type WithId = { Params: { id: string } };
+    app.get<WithId>('/local/board/tasks/:id/result', req => this.result(user(req), req.params.id));
     app.get('/local/board', (req) =>
       this.snapshot(
         user(req),

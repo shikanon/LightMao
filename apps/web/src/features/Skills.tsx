@@ -173,6 +173,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   );
   const [view, setView] = useState<'library' | 'market'>(teamId ? 'library' : 'market');
   const [marketQuery, setMarketQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
   const [marketEntry, setMarketEntry] = useState<SkillMarketEntry>();
   const [downloadId, setDownloadId] = useState('');
   const [query, setQuery] = useState(''),
@@ -282,10 +283,10 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
       setDownloadId('');
     }
   };
-  const showInstalled = () => {
+  const showLibrary = (source: 'all' | 'local') => {
     setView('library');
     setMarketQuery('');
-    setSource('local');
+    setSource(source);
     setQuery('');
     setScopeFilter('all');
   };
@@ -349,7 +350,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
             </button>
           </nav>
           {view === 'market' && (
-            <SearchBox value={marketQuery} onChange={setMarketQuery} placeholder="搜索市场技能…" />
+            <SearchBox inputRef={search} value={marketQuery} onChange={setMarketQuery} placeholder="搜索市场技能…" />
           )}
           {view === 'library' && (
               <div className="skill-page-actions">
@@ -376,6 +377,10 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
         {view === 'market' ? (
           <SkillMarket
             query={marketQuery}
+            clearQuery={() => {
+              setMarketQuery('');
+              search.current?.focus();
+            }}
             teamId={teamId}
             key={w.cloud.user.id}
             installed={
@@ -387,7 +392,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
             }
             busyId={downloadId}
             onDownload={(entry) => void downloadSkill(entry)}
-            onShowInstalled={showInstalled}
+            onShowLibrary={showLibrary}
           />
         ) : (
           <>
@@ -456,7 +461,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               </div>
               <div className="capability-list-controls">
                 {!teamId && <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} />}
-                <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
+                <SearchBox inputRef={search} value={query} onChange={setQuery} placeholder="搜索技能…" />
               </div>
             </div>
             {busy && (
@@ -465,6 +470,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               </p>
             )}
             <CapabilityContextNote team={ctx.team} filter={teamId} />
+            <span className="sr-only" role="status">共 {list.length} 项技能</span>
             <CapabilityGroups
               key={needle}
               items={list}
@@ -490,7 +496,12 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               <Empty
                 title={needle || scopeFilter !== 'all' || source !== 'all' ? '未找到技能' : '暂无技能'}
                 action={
-                  needle || scopeFilter !== 'all' || source !== 'all' ? (
+                  needle ? (
+                    <button className="button secondary" onClick={() => {
+                      setQuery('');
+                      search.current?.focus();
+                    }}>清空关键词</button>
+                  ) : scopeFilter !== 'all' || source !== 'all' ? (
                     <button
                       className="button secondary"
                       onClick={() => {

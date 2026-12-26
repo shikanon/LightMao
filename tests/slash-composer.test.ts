@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addMenuCommands,
+  readRecentCommands,
+  recentCommandsKey,
+  rememberCommand,
   composerToken,
   composerSkills,
+  composerWorkbenches,
   slashQuery,
   slashSelection,
   matchingCommands,
@@ -42,7 +47,7 @@ test('slash query filtering is bounded to the initial token and never treats a f
     assert.equal(slashQuery(plain), undefined);
 });
 
-test('the composer lists all installed skills with available ones first and preserves scope checks', () => {
+test('the composer only lists actionable skills for the active project and team', () => {
   const base = { enabled: true, description: '', updatedAt: '', category: '工具' };
   const skills = composerSkills(
     [
@@ -64,13 +69,10 @@ test('the composer lists all installed skills with available ones first and pres
   );
   assert.deepEqual(
     skills.map((item) => item.id),
-    ['local', 'cloud', 'other', 'off', 'paused', 'level-design'],
+    ['local', 'cloud'],
   );
   const menu = matchingCommands('技能', { skills, assets: [], skillIds: [], assetIds: [] });
-  assert.deepEqual(
-    menu.map((item) => item.disabledReason),
-    [undefined, undefined, '仅限其他项目', '已停用', '项目已停用', '需选工作台'],
-  );
+  assert.deepEqual(menu.map((item) => item.id), ['local', 'cloud']);
 });
 
 test('switching teams keeps shared skills selectable and removes only the prior team choices', () => {
@@ -88,9 +90,38 @@ test('switching teams keeps shared skills selectable and removes only the prior 
     ['game-threejs-3d', ['threejs-game-loop']], [null, []],
   ] as const) {
     const menu = composerSkills(installed, project, team);
-    assert.deepEqual(menu.filter(s => !s.disabledReason).map(s => s.id), ['shared', 'project', ...extra]);
-    assert.equal(menu.find(s => s.id === 'paused')?.disabledReason, '项目已停用');
+    assert.deepEqual(menu.map(s => s.id), ['shared', 'project', ...extra]);
   }
+});
+
+test('the workbench shortcut previews only usable specialist skills for compatible engines', () => {
+  const base = { enabled: true, description: '', updatedAt: '', category: '工具' };
+  const installed = [
+    { ...base, name: '公共资料', id: 'shared' },
+    { ...base, name: 'Canvas', id: 'browser-game-loop' },
+    { ...base, name: 'Three.js', id: 'threejs-game-loop' },
+    { ...base, name: '关卡设计', id: 'level-design' },
+    { ...base, name: 'Godot', id: 'godot-game-loop', enabled: false },
+    { ...base, name: '视频', id: 'video', scope: { kind: 'expert-team' as const,
+      expertTeamId: 'content-creation' as const } },
+  ];
+  const teams = composerWorkbenches(installed, { id: 'a', engine: '通用' });
+  assert.deepEqual(
+    teams.map(({ id, skills }) => [id, skills.map((s) => s.id)]),
+    [
+      ['game-canvas-2d', ['browser-game-loop', 'level-design']],
+      ['game-threejs-3d', ['threejs-game-loop', 'level-design']],
+      ['game-godot', ['level-design']],
+      ['content-creation', ['video']],
+    ],
+  );
+  const constrained = composerWorkbenches(installed, {
+    id: 'a', engine: 'Three.js', capabilityPauses: { skills: ['level-design'] },
+  });
+  assert.deepEqual(
+    constrained.map(({ id, skills }) => [id, skills.map((s) => s.id)]),
+    [['game-threejs-3d', ['threejs-game-loop']], ['content-creation', ['video']]],
+  );
 });
 
 test('slash search includes upload, Chinese modes and the same skills and assets as Add', () => {
@@ -124,5 +155,79 @@ test('@ opens the same menu, keeps prior draft text and ignores embedded email a
   assert.deepEqual(slashSelection('@plan  计划内容'), { mode: 'plan', body: ' 计划内容' });
   for (const value of ['demo@example.com', '用户@域名', '@@', '普通文字 /plan', '@dir/file']) {
     assert.equal(composerToken(value), undefined);
+  }
+});
+
+
+test('the add menu searches only current choices using the slash and @ matcher', () => {
+  const sources = {
+    skills: [{ id: 'one', name: '图文', description: '生成 Web 页面' }],
+    assets: [{ id: 'one', name: 'Web 说明.md' }],
+    skillIds: ['one'],
+    assetIds: [],
+  };
+  assert.deepEqual(addMenuCommands(sources), matchingCommands('', sources));
+  for (const query of ['web', '说明', '图文', '技能', '资料空间', '不存在', 'goal']) {
+    const matched = matchingCommands(query, sources).filter(
+      (item) => item.mode === 'skill' || item.mode === 'asset',
+    );
+    assert.deepEqual(addMenuCommands(sources, ' ' + query + ' ', 'all', ['skill:one']), matched);
+  }
+  assert.deepEqual(addMenuCommands(sources, 'web', 'skill').map((item) => item.name), ['图文']);
+  assert.deepEqual(addMenuCommands(sources, '', 'asset').map((item) => item.name), ['Web 说明.md']);
+  assert.deepEqual(addMenuCommands(sources, '图文', 'asset'), []);
+});
+
+test('recent choices are limited, de-duplicated and isolated by device, user and project', () => {
+  const data = new Map<string, string>();
+  const store = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value); },
+  };
+  const sources = {
+    skills: ['a', 'b', 'c'].map((id) => ({ id, name: '名称' + id })),
+    assets: [{ id: 'a', name: '参考资料' }], skillIds: [], assetIds: ['a'],
+  };
+  const key = recentCommandsKey('desktop', 'user', 'project');
+  const commands = matchingCommands('', sources);
+  for (const command of commands) rememberCommand(key, command, store);
+  assert.deepEqual(readRecentCommands(key, store), ['asset:a', 'skill:c', 'skill:b']);
+  rememberCommand(key, commands.at(-2)!, store);
+  const recent = readRecentCommands(key, store);
+  assert.deepEqual(recent, ['skill:c', 'asset:a', 'skill:b']);
+  assert(!data.get(key)?.includes('名称'));
+  for (const other of [
+    recentCommandsKey('mobile', 'user', 'project'),
+    recentCommandsKey('desktop', 'second', 'project'),
+    recentCommandsKey('desktop', 'user', 'other'),
+    recentCommandsKey('desktop', 'user'),
+  ]) assert.deepEqual(readRecentCommands(other, store), []);
+  const choices = addMenuCommands(sources, '', 'all', recent).slice(3);
+  assert.deepEqual(choices.map((c) => c.name), ['名称c', '参考资料', '名称b', '名称a']);
+  assert.deepEqual(choices.map((c) => c.group), ['最近使用', '最近使用', '最近使用', '技能']);
+  assert.equal(choices[1].checked, true);
+  data.set(key, 'corrupted');
+  assert.deepEqual(readRecentCommands(key, store), []);
+  assert.doesNotThrow(() => rememberCommand(key, commands.at(-1)!, {
+    ...store, setItem() { throw Error('quota'); },
+  }));
+});
+
+test('recent IDs cannot restore a removed asset, paused skill or former team capability', () => {
+  const base = { enabled: true, description: '', updatedAt: '', category: '工具' };
+  const project = { id: 'a', capabilityPauses: { skills: ['paused'] } };
+  const installed = [
+    { ...base, id: 'paused', name: '暂停' },
+    { ...base, id: 'threejs-game-loop', name: 'Three.js' },
+    { ...base, id: 'shared', name: '公共资料' },
+  ];
+  const recent = ['skill:threejs-game-loop', 'asset:removed', 'skill:paused'];
+  for (const team of ['game-threejs-3d', 'game-canvas-2d', null] as const) {
+    const skills = composerSkills(installed, project, team);
+    const items = addMenuCommands({ skills, assets: [], skillIds: [], assetIds: [] }, '', 'all', recent);
+    assert.deepEqual(
+      items.filter((item) => item.group === '最近使用').map((item) => item.name),
+      team === 'game-threejs-3d' ? ['Three.js'] : [],
+    );
   }
 });

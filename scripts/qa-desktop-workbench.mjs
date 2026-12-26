@@ -75,7 +75,7 @@ try {
   assert.deepEqual(badges.slice(-2), [[2, process.platform === 'win32'], [0, false]]);
   console.log('Verified completion sound and badge IPC on', process.platform);
   assert.deepEqual(await nav.getByRole('button').allTextContents(), [
-    '任务看板', '工具', '资源',
+    '任务', '工具', '资源',
   ]);
   // Exercise the native taskbar/Dock and tray icon paths in the packaged app.
   const original = await page.evaluate(() => window.lightmaoDesktop.appearance());
@@ -140,9 +140,10 @@ try {
     ['资源', '.library-page'],
   ]) {
     const tool = ['插件', '技能', '工作台'].includes(name);
-    const container = name === '定时任务' ? page.locator('.projects-caption') : nav;
-    const entry = container.getByRole('button', { name: tool ? '工具' : name, exact: true });
+    const label = tool ? '工具' : name === '定时任务' ? '任务' : name;
+    const entry = nav.getByRole('button', { name: label, exact: true });
     await entry.click();
+    if (name === '定时任务') await page.getByRole('tab', { name, exact: true }).click();
     if (tool) {
       assert.equal(await page.locator('.tool-hub > h1').count(), 0);
       const tabs = page.getByRole('tablist', { name: '工具分类' });

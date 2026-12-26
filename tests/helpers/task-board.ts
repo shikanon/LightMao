@@ -161,6 +161,7 @@ export async function fixture(
   }
   return {
     api,
+    dir,
     capacity,
     headers,
     project: projects[0],

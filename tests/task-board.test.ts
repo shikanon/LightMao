@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
+import { Store } from '../packages/shared/store.ts';
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import type { BoardResult } from '../packages/shared/task-board.ts';
 import { skillAvailable } from '../packages/shared/expert-teams.ts';
 import { DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
 import { GLM_5_4_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID } from '../packages/shared/model-protocol.ts';
@@ -17,7 +21,7 @@ const lanes = '/local/board/lanes';
 const tasks = '/local/board/tasks';
 
 test('board runs one task at a time in a session, in parallel across lanes and projects', async (t) => {
-  const { api, capacity, headers, projectId, sessionId, requests, release, good, until } =
+  const { api, capacity, headers, projectId, sessionId, requests, release, good, until, call } =
     await fixture(t);
   const cloud = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
   const skill = cloud.skills.find((s) => skillAvailable(s, projectId, null));
@@ -39,6 +43,7 @@ test('board runs one task at a time in a session, in parallel across lanes and p
   });
   await good(lanes, { projectId: other.id, name: 'Other', tasks: [{ prompt: 'BOARD_HOLD_C' }] });
   const active = await until((b) => b.stats.running === 2 && requests.length >= 3);
+  assert.equal((await call(tasks + '/' + active.lanes[0].tasks[0].id + '/result')).statusCode, 409);
   assert.equal(active.stats.pending, 1);
   assert.deepEqual(requests.map((r) => r.prompt).sort(), [
     'BOARD_HOLD_A',
@@ -79,6 +84,12 @@ test('board runs one task at a time in a session, in parallel across lanes and p
     assert.equal(run.sessionId, sessionId);
     assert.equal(run.projectId, projectId);
     assert.equal(run.prompt, task.prompt);
+    const result = await good<BoardResult>(tasks + '/' + task.id + '/result');
+    assert.deepEqual(task.result, { runId: task.runId, fileCount: 0 });
+    assert.equal(result.runId, task.runId);
+    assert.ok(result.messageId);
+    assert.equal(result.text, 'Result of ' + task.prompt);
+    assert.deepEqual(result.files, []);
   }
   const events = await good<RunEvent[]>(`/local/runs/${first.runId}/events`);
   assert.deepEqual(events.find((e) => e.type === 'context.loaded')?.data.selectedSkills, [
@@ -89,6 +100,57 @@ test('board runs one task at a time in a session, in parallel across lanes and p
   assert.match(after.history, /Result of BOARD_HOLD_A/);
   assert.doesNotMatch(after.history, /BOARD_HOLD_[BC]/);
   assert.equal(requests.length, 5);
+});
+
+// Exercise the receipt and file lookup on every host, plus the native writer on macOS.
+for (const native of process.platform === 'darwin' ? [false, true] : [false])
+test(`completed file results survive restart and respect project and file scope (${native ? 'native' : 'receipt'})`, async (t) => {
+  const path = '分镜表.md';
+  const { api, project, headers, good, until, restart, requests, release, dir } = await fixture(t, native ? {
+    name: 'write_file', args: { path, content: '# 分镜表' },
+  } : undefined);
+  const writer = await api.app.inject({
+    method: 'PATCH', url: '/api/plugins/writer', headers, payload: { installed: true, enabled: true },
+  });
+  assert.equal(writer.statusCode, 200);
+  await good(lanes, { projectId: project.id, name: '内容创作',
+    tasks: [{ prompt: native ? 'BOARD_FILE 请创建分镜表.md，内容 # 分镜表' : 'BOARD_HOLD_FILE' }] });
+  if (!native) {
+    const running = await until(b => b.stats.running === 1 && requests.length > 0);
+    const { sessionId, runId } = running.lanes[0].tasks[0];
+    const { user } = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
+    await writeFile(join(project.root, path), '# 分镜表');
+    const store = new Store(join(dir, 'local.sqlite'));
+    try {
+      store.put('tool-detail', user.id, {
+        id: 'fixture-write', ownerId: user.id, projectId: project.id, sessionId, runId,
+        name: 'write_file', toolCallId: 'fixture-write', state: 'completed', isError: false,
+        at: new Date().toISOString(), argsSummary: JSON.stringify({ path }), summary: 'written',
+      });
+    } finally {
+      store.close();
+      release();
+    }
+  }
+  const done = await until(b => !!(b.stats.completed || b.stats.blocked));
+  const task = done.lanes[0].tasks[0];
+  assert.deepEqual(task.result, { runId: task.runId, firstFile: path, fileCount: 1 });
+  await restart();
+  const result = await good<BoardResult>(tasks + '/' + task.id + '/result');
+  assert.deepEqual(result.files, [path]);
+  const empty = await good<SessionView>('/local/sessions', { projectId: project.id });
+  const recent = (id: string) => good<{ path?: string }>('/local/sessions/' + id + '/recent-result');
+  assert.deepEqual(await recent(empty.id), { path });
+  const specialized = await good<SessionView>('/local/sessions', {
+    projectId: project.id, expertTeamChoice: 'content-creation',
+  });
+  assert.deepEqual(await recent(specialized.id), {});
+  assert.deepEqual(await recent(task.sessionId), {});
+  const other = await good<Project>('/local/projects', { name: 'Other project' });
+  const unrelated = await good<SessionView>('/local/sessions', { projectId: other.id });
+  assert.deepEqual(await recent(unrelated.id), {});
+  await rm(join(project.root, path));
+  assert.deepEqual(await recent(empty.id), {});
 });
 
 test('Goal holds its lane through review and continuation; stop targets the live round', async (t) => {

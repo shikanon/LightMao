@@ -62,6 +62,10 @@ function update(key: string, fn: (d: ConversationDraft) => ConversationDraft) {
   mirrors.get(key)?.write(serializeConversationDraft(value) as unknown as Record<string, unknown>);
   emit();
 }
+// Seed a newly created chat through the same draft store as manual typing.
+export function seedConversationDraft(scope: ConversationScope, text: string) {
+  update(conversationStateKey(scope), (draft) => ({ ...draft, text }));
+}
 function clear() {
   epoch++;
   for (const mirror of mirrors.values()) mirror.dispose();

@@ -6,7 +6,7 @@ import {
   type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import { api, ApiError } from '../api';
-import { Check, Plus } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { CatalogIcon, catalogSummary } from './CatalogIcon';
 import { CapabilityGroups } from './CapabilityCard';
 import { Empty, Spinner } from '../components/UI';
@@ -15,18 +15,20 @@ import './skill-market.css';
 
 export function SkillMarket({
   query,
+  clearQuery,
   teamId,
   installed,
   busyId,
   onDownload,
-  onShowInstalled,
+  onShowLibrary,
 }: {
   query: string;
+  clearQuery: () => void;
   teamId?: ExpertTeamId;
   installed: ReadonlySet<string | undefined>;
   busyId: string;
   onDownload: (entry: SkillMarketEntry) => void;
-  onShowInstalled: () => void;
+  onShowLibrary: (source: 'all' | 'local') => void;
 }) {
   const [entries, setEntries] = useState<SkillMarketEntry[]>();
   const [error, setError] = useState('');
@@ -40,7 +42,7 @@ export function SkillMarket({
         setError(
           reason instanceof ApiError && reason.status === 404
             ? '当前服务未提供技能市场。'
-            : '暂时无法载入技能市场，请检查连接后重试。',
+            : '暂时无法载入技能市场。',
         );
       });
     return () => controller.abort();
@@ -57,6 +59,7 @@ export function SkillMarket({
 
   return (
     <section className="skill-market" aria-label="技能市场">
+      {entries && <span className="sr-only" role="status">共 {list.length} 项技能</span>}
       {error ? (
         <div className="skill-market-notice">
           <p role="alert">{error}</p>
@@ -70,18 +73,26 @@ export function SkillMarket({
           >
             重试
           </button>
+          <button type="button" className="text-button" onClick={() => onShowLibrary('all')}>
+            查看我的技能
+          </button>
         </div>
       ) : !entries ? (
         <div className="skill-market-notice" role="status">
           正在载入技能市场…
         </div>
       ) : !list.length ? (
-        <Empty title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'} />
+        <Empty
+          title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'}
+          action={needle
+            ? <button className="button secondary" onClick={clearQuery}>清空关键词</button>
+            : <button className="button secondary" onClick={() => onShowLibrary('all')}>查看我的技能</button>}
+        />
       ) : (
         <CapabilityGroups key={needle} items={list} category={(entry) => entry.category} order={[]}>
           {(entry) => {
             const ready = installed.has(entry.sha256);
-            const action = ready ? '查看本机' : busyId === entry.id ? '正在下载…' : '下载安装';
+            const action = ready ? '查看本机' : busyId === entry.id ? '正在下载…' : '安装';
             const details = `${entry.publisher} · v${entry.version} · ${entry.fileCount} 个文件 · ${skillSize(entry.totalBytes)}`;
             return (
               <article className="skill-market-row" key={entry.id} aria-label={entry.name}>
@@ -93,12 +104,12 @@ export function SkillMarket({
                 </div>
                 <button
                   type="button"
-                  className="catalog-action"
+                  className={ready ? 'catalog-action' : 'catalog-action market-install'}
                   aria-label={action}
                   aria-describedby={`market-title-${entry.id}`}
-                  data-tooltip={ready ? '已安装 · 查看本机' : action}
-                  disabled={!ready && !!busyId}
-                  onClick={() => (ready ? onShowInstalled() : onDownload(entry))}
+                  data-tooltip={ready ? '已安装 · 查看本机' : undefined}
+                  disabled={!!busyId}
+                  onClick={() => (ready ? onShowLibrary('local') : onDownload(entry))}
                 >
                   {ready ? (
                     <>
@@ -108,7 +119,7 @@ export function SkillMarket({
                   ) : busyId === entry.id ? (
                     <Spinner />
                   ) : (
-                    <Plus size={18} aria-hidden="true" />
+                    '安装'
                   )}
                 </button>
               </article>

@@ -7,6 +7,21 @@ import type { Run, ToolDetail } from '../../packages/shared/types.ts';
 import { summarizeResults } from '../../packages/shared/run-results.ts';
 import type { FileChangeJournal } from './file-change-journal.ts';
 
+// Find recent writes, even after a follow-up turn with no files. The tool
+// index keeps this off the full transcripts and ignores sidebar pin order.
+export function recentFileRuns(store: Pick<Store, 'db'>, owner: string, projectId: string) {
+  return store.db.prepare(`
+    SELECT ${field.runId} AS runId, ${field.sessionId} AS sessionId
+    FROM records INDEXED BY ${TOOL_CONTEXT_INDEX}
+    WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1 AND ${field.projectId}=?
+      AND ${field.state}='completed' AND ${field.name} IN ('write_file','edit_file','apply_patch')
+    GROUP BY ${field.runId}, ${field.sessionId}
+    ORDER BY MAX(${field.at}) DESC LIMIT 12`)
+    .all(owner, projectId)
+    .flatMap(({ runId, sessionId }) =>
+      typeof runId === 'string' && typeof sessionId === 'string' ? [{ runId, sessionId }] : []);
+}
+
 export function patchOutputs(journal: FileChangeJournal, detail: ToolDetail) {
   if (detail.name !== 'apply_patch' || detail.state !== 'completed') return;
   const change = journal.find(detail.ownerId, detail.runId, detail.toolCallId, detail.id);

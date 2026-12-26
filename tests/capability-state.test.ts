@@ -4,6 +4,7 @@ import {
   builtinState,
   capabilityContext,
   mcpState,
+  pluginBlockReason,
   skillRange,
   skillState,
   workbenchMembers,
@@ -14,7 +15,35 @@ import {
   pluginsInExpertScope,
   skillAvailable,
 } from '../packages/shared/expert-teams.ts';
-import type { McpPlugin } from '../packages/shared/types.ts';
+import type { McpPlugin, Project } from '../packages/shared/types.ts';
+import { workbenchProjects } from '../apps/web/src/features/workbench-labels.ts';
+
+test('a workbench can skip the picker only for one available, compatible project', () => {
+  const general: Project = {
+    id: 'a', name: '资料整理', engine: '通用', root: '/a', description: '', createdAt: '',
+  };
+  const godot = { ...general, id: 'b', engine: 'Godot' };
+  const three = 'game-threejs-3d';
+  const unavailable = [
+    { ...general, id: 'c', access: 'revoked' as const },
+    { ...general, id: 'd', status: 'archived' as const },
+  ];
+  assert.equal(workbenchProjects(three, unavailable).choices.length, 0);
+  assert.equal(workbenchProjects(three, []).direct, undefined);
+  const mismatch = workbenchProjects(three, [godot]);
+  assert.equal(mismatch.choices.length, 1);
+  assert.equal(mismatch.compatible.length, 0);
+  assert.equal(mismatch.direct, undefined);
+  const projects = [godot, ...unavailable, general];
+  const unique = workbenchProjects(three, projects);
+  assert.equal(unique.direct, general);
+  assert.deepEqual(unique.choices.map(item => item.project.id), ['a', 'b']);
+  assert.equal(workbenchProjects('game-godot', projects).direct, undefined);
+  assert.equal(workbenchProjects('content-creation', projects).direct, undefined);
+  const sameName = { ...general, id: 'e', access: 'read' as const };
+  assert.equal(workbenchProjects(three, [...projects, sameName]).direct, undefined);
+  assert.equal(workbenchProjects(three, [sameName]).direct, sameName);
+});
 
 const project = { id: 'p', engine: 'Three.js', expertTeamId: 'game-threejs-3d' } as const;
 const session = { projectId: 'p', expertTeamChoice: 'none' } as const;
@@ -131,4 +160,18 @@ test('a workbench counts installed extensions once, never skill files or individ
       ['mcp', mcp.id],
     ],
   );
+});
+
+test('plugin readiness reports missing prerequisites independently of global enablement', () => {
+  const shell = plugin('native-shell');
+  const deps = ['workspace', 'writer'].map((id) => ({ plugin: plugin(id), state: { active: true } }));
+  const writable = { access: 'write' } as const;
+  const runtime = { online: true, isolation: { platform: 'darwin', available: true, engine: 'test' } };
+  assert.equal(pluginBlockReason(shell, writable, runtime, deps), undefined);
+  assert.equal(pluginBlockReason(shell, writable, runtime, deps.slice(0, 1)), '需启用文件创作');
+  assert.equal(pluginBlockReason(shell, { access: 'read' }, runtime, deps), '需要可写项目');
+  assert.equal(pluginBlockReason(plugin('writer'), { access: 'read' }, runtime, deps), '需要可写项目');
+  assert.equal(pluginBlockReason(shell, writable, { online: false }, deps), '本地服务离线');
+  runtime.isolation.available = false;
+  assert.equal(pluginBlockReason(shell, writable, runtime, deps), '本机不可用');
 });
