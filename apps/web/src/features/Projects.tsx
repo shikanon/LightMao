@@ -140,7 +140,7 @@ export function ProjectEditor({
                               input.scrollLeft = input.scrollWidth;
                           }}
                           placeholder="输入绝对路径，留空使用默认目录"
-                          title={directory || undefined}
+                          data-tooltip={directory || undefined}
                           value={directory}
                           disabled={busy}
                           spellCheck={false}
@@ -154,7 +154,7 @@ export function ProjectEditor({
                           type="button"
                           className="icon-button"
                           aria-label="清空并使用默认目录"
-                          title="清空并使用默认目录"
+                          data-tooltip="清空并使用默认目录"
                           disabled={busy}
                           onClick={() => {
                             setDirectory('');
@@ -183,7 +183,7 @@ export function ProjectEditor({
                     <button
                       type="button"
                       className="project-source-add"
-                      title={selection?.name ?? '不添加文件夹时使用默认目录'}
+                      data-tooltip={selection?.name ?? '不添加文件夹时使用默认目录'}
                       disabled={busy}
                       onClick={chooseDirectory}
                     >
@@ -290,7 +290,7 @@ function ProjectCardMenu({
       <button
         type="button"
         className="icon-button"
-        title="更多操作"
+        data-tooltip="更多操作"
         aria-label={`更多操作：${project.name}`}
         aria-haspopup="menu"
         aria-expanded={!!trigger}
@@ -416,7 +416,7 @@ export function Projects() {
                   个会话
                 </span>
               </div>
-              <code className="project-root-path" title={p.root}>
+              <code className="project-root-path" data-tooltip={p.root}>
                 {p.root}
               </code>
               <div className="project-card-footer">

@@ -186,11 +186,11 @@ function WorkbenchCard({
       </div>
       <p className="workbench-card-desc">{team.description}</p>
       <div className="workbench-card-meta">
-        <span title="包含技能">
+        <span data-tooltip="包含技能">
           <Lightbulb size={13} aria-hidden="true" />
           {skills.length} 技能
         </span>
-        <span title="已安装的插件和 MCP 连接">
+        <span data-tooltip="已安装的插件和 MCP 连接">
           <Puzzle size={13} aria-hidden="true" />
           {toolCount(tools.length, connections)} 工具
         </span>
@@ -210,7 +210,7 @@ function WorkbenchCard({
           className="icon-button workbench-more-button"
           aria-label={`查看「${team.name}」介绍`}
           aria-haspopup="dialog"
-          title="查看介绍"
+          data-tooltip="查看介绍"
           onClick={onOpenDetail}
         >
           <MoreHorizontal size={19} aria-hidden="true" />
@@ -267,7 +267,7 @@ function TeamDetailModal({
                   <span
                     key={`${skill.origin}-${skill.id}`}
                     className={`wb-chip${off ? ' is-off' : ''}`}
-                    title={skill.description}
+                    data-tooltip={skill.description}
                   >
                     {skill.name}
                     {off && <em>{state.label}</em>}
@@ -403,7 +403,7 @@ function UseTeamModal({ team, onClose }: { team: TeamDef; onClose: () => void })
                       disabled={!compatible}
                       className={`use-team-project${active ? ' selected' : ''}${compatible ? '' : ' incompatible'}`}
                       onClick={() => setSelectedId(project.id)}
-                      title={compatible ? project.name : '该项目引擎与工作台不匹配'}
+                      data-tooltip={compatible ? project.name : '该项目引擎与工作台不匹配'}
                     >
                       <span className="use-team-radio" aria-hidden="true" />
                       <span className="use-team-project-info">

@@ -519,7 +519,7 @@ export function CommandPalette({
                     type="button"
                     className="command-row-action"
                     tabIndex={index === safeIndex ? 0 : -1}
-                    title={item.action.label}
+                    data-tooltip={item.action.label}
                     aria-label={item.action.label}
                     onClick={item.action.run}
                   >

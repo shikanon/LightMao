@@ -269,7 +269,7 @@ export function ArtifactTabStrip({ state, update, visible, pages, onSelect, onLa
             else buttons.current.delete(key);
           }}
           role="tab" aria-selected={key === selected} aria-label={name}
-          tabIndex={(selected || canvas) === key ? 0 : -1} title={page?.target ? 'Agent 演示 · ' + name : name}
+          tabIndex={(selected || canvas) === key ? 0 : -1} data-tooltip={page?.target ? 'Agent 演示 · ' + name : name}
           onClick={() => select(key)}
           onKeyDown={(event) => {
             let next: number | undefined;
@@ -287,7 +287,7 @@ export function ArtifactTabStrip({ state, update, visible, pages, onSelect, onLa
             }
           }}
         >{(tab||page) && <Icon size={14} />}<span>{page ? name : tab ? tab.media?.name || key.split('/').at(-1) : '画布'}</span></button>
-        {(tab||page) && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} title={page || isWebDocument(key) ? '关闭网页标签' : '关闭产物标签'}
+        {(tab||page) && <button className="artifact-tab-close" aria-label={`关闭 ${name}`} data-tooltip={page || isWebDocument(key) ? '关闭网页标签' : '关闭产物标签'}
           onClick={() => close(key)}><X size={12} /></button>}
       </div>;
     })}
@@ -442,7 +442,7 @@ function ArtifactPane({
     >
       <article className="artifact-document">
         <div className="preview-file-name" hidden={!!window.lightmaoDesktop?.browserPanel && isWebDocument(tab.path)}>
-          <span className="artifact-path" title={tab.path}>
+          <span className="artifact-path" data-tooltip={tab.path}>
             {tab.path}
           </span>
           {openCanvas && projectMediaKind(tab.path) && (
@@ -467,7 +467,7 @@ function ArtifactPane({
               <Folder size={14} />
             </button>
           )}
-          <button className="icon-button" aria-label="更新预览" title="更新预览" onClick={refresh}>
+          <button className="icon-button" aria-label="更新预览" data-tooltip="更新预览" onClick={refresh}>
             <RefreshCw size={14} />
           </button>
         </div>

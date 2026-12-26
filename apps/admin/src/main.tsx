@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Tooltips } from '../../../packages/ui/Tooltips';
 import { ShieldCheck, X } from 'lucide-react';
 import type { CloudBootstrap, User } from '../../../packages/shared/types';
 import {
@@ -146,4 +147,9 @@ function Console() {
     </AdminContext.Provider>
   );
 }
-createRoot(document.getElementById('root')!).render(<Console />);
+createRoot(document.getElementById('root')!).render(
+  <>
+    <Tooltips />
+    <Console />
+  </>,
+);

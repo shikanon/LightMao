@@ -200,7 +200,7 @@ function GalleryItem({ item, scope, open }: {
       <ConversationMediaPreview item={item} scope={scope} active={visible} openImage={() => open(item)} />
     </div>
     <figcaption>
-      <button className="text-button" title={item.name} onClick={() => open(item)}>
+      <button className="text-button" data-tooltip={item.name} onClick={() => open(item)}>
         <span>{item.name}</span><ArrowUpRight size={13} />
       </button>
     </figcaption>

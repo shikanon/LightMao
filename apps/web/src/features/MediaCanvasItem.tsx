@@ -219,7 +219,7 @@ function MediaDialog({
             <small>
               {editing ? (item.kind === 'image' ? '图片编辑' : '视频编辑') : '素材预览'}
             </small>
-            <h2 id={titleId} title={item.name}>
+            <h2 id={titleId} data-tooltip={item.name}>
               {item.name}
             </h2>
           </div>
@@ -563,7 +563,7 @@ export function MediaCanvasItem({
           className="canvas-object-target"
           aria-label={`选择 ${item.name}`}
           aria-pressed={selected}
-          title={item.name}
+          data-tooltip={item.name}
           onPointerDown={(event) => pointerDown(event, item)}
           onClick={(event) => { if (event.detail === 0) focus(id); }}
           onDoubleClick={() => {
@@ -612,7 +612,7 @@ export function MediaCanvasItem({
               />
             ))}
           {mediaError ? (
-            <span className="canvas-media-status" title={mediaError}>
+            <span className="canvas-media-status" data-tooltip={mediaError}>
               <AlertCircle size={16} /> 素材无法预览
             </span>
           ) : !media.url ? (
@@ -626,7 +626,7 @@ export function MediaCanvasItem({
               single && selected && !moving ? (
                 <button type="button" className="canvas-play-mark can-play"
                   aria-label={effectsEnabled ? '播放处理后视频' : '在画布播放'}
-                  title={effectsEnabled ? '播放处理后视频' : '在画布播放'} disabled={!canEdit || rendering}
+                  data-tooltip={effectsEnabled ? '播放处理后视频' : '在画布播放'} disabled={!canEdit || rendering}
                   onClick={() => void playInline()}>
                   {rendering ? <span className="canvas-progress" /> : <Play size={15} fill="currentColor" />}
                 </button>
@@ -686,30 +686,30 @@ export function MediaCanvasItem({
               <button className="canvas-effect-action" disabled={!canEdit || busy} onClick={() => setInline('crop')}>
                 <CropIcon size={14} /> 裁剪</button>
               <button className="canvas-effect-action" disabled={!canEdit || busy} onClick={() => setInline('expand')}
-                title="在画布框出范围，由图片模型补绘边缘">
+                data-tooltip="在画布框出范围，由图片模型补绘边缘">
                 <Maximize2 size={14} /> 智能扩图</button>
             </>}
             {!readOnly && item.kind === 'video' && <>
               <button className="canvas-effect-action" disabled={!canEdit || busy || rendering}
-                title="本机放大与锐化"
+                data-tooltip="本机放大与锐化"
                 aria-pressed={!!videoEdit.sharpen} onClick={() => {
                   update({ video: { ...videoEdit, sharpen: !videoEdit.sharpen } });
                   notice(videoEdit.sharpen ? '已取消视频锐化。' : '已应用视频锐化，播放可查看处理结果。');
                 }}><Sparkles size={14} /> 变清晰</button>
               <button className="canvas-effect-action" disabled={!canEdit || busy || rendering}
-                title="框选字幕位置并擦除，复杂背景可能留下痕迹"
+                data-tooltip="框选字幕位置并擦除，复杂背景可能留下痕迹"
                 aria-pressed={!!videoEdit.subtitles} onClick={() => { videoSource.current?.pause(); setEffect('subtitles'); }}>
                 <Subtitles size={14} /> 去字幕</button>
               <button className="canvas-effect-action" disabled={!canEdit || busy || rendering}
                 onClick={() => { videoSource.current?.pause(); setInline('extend'); }}
-                title="以原视频末帧为首帧生成续片，并与原片合并">
+                data-tooltip="以原视频末帧为首帧生成续片，并与原片合并">
                 <Video size={14} /> 视频延长</button>
             </>}
             {!readOnly && <button className="canvas-effect-action" disabled={!ready || busy || rendering} onClick={reference}>
               <Paperclip size={14} /> 引用</button>}
             {mediaError ? (
               <button
-                title={mediaError}
+                data-tooltip={mediaError}
                 onClick={() => {
                   setSize(undefined);
                   setDecodeError('');
@@ -729,16 +729,16 @@ export function MediaCanvasItem({
               >
                 <SquarePen size={15} /> 剪辑
               </button>}
-              {item.kind === 'image' && <button className="canvas-icon" title="旋转、翻转和精确裁边"
+              {item.kind === 'image' && <button className="canvas-icon" data-tooltip="旋转、翻转和精确裁边"
                 aria-label="变换图片" onClick={() => setMode('edit')} disabled={!canEdit || busy}>
                 <RotateCw size={14} /></button>}</>
             )}
-            <button className="canvas-icon" aria-label="预览素材" title="预览素材" disabled={!ready}
+            <button className="canvas-icon" aria-label="预览素材" data-tooltip="预览素材" disabled={!ready}
               onClick={() => { videoSource.current?.pause(); setMode('preview'); }}><Expand size={15} /></button>
             {openOriginal && (
               <button
                 className="canvas-original"
-                title="在文件标签中打开原文件"
+                data-tooltip="在文件标签中打开原文件"
                 onClick={openOriginal}
               >
                 原文件
@@ -748,7 +748,7 @@ export function MediaCanvasItem({
             {!readOnly && <><button
               className="canvas-icon"
               aria-label="导出素材"
-              title={exporting ? '正在导出…' : '导出素材'}
+              data-tooltip={exporting ? '正在导出…' : '导出素材'}
               disabled={!canEdit || exporting || rendering || busy}
               onClick={() => void exportMedia()}
             >
@@ -757,7 +757,7 @@ export function MediaCanvasItem({
             <button
               className="canvas-icon canvas-remove"
               aria-label="从画布移除"
-              title="从画布移除"
+              data-tooltip="从画布移除"
               onClick={remove}
             >
               <Trash2 size={15} />

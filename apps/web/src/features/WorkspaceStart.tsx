@@ -239,7 +239,7 @@ export function WorkspaceStart({
                   tabIndex={-1}
                   aria-selected={active === i}
                   onClick={item.open}
-                  title={item.title + ' · ' + (item.detail || '工作区')}
+                  data-tooltip={item.title + ' · ' + (item.detail || '工作区')}
                 >
                   <item.icon size={15} />
                   <span>{item.title}</span>

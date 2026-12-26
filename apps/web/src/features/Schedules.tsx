@@ -146,7 +146,7 @@ export function Schedules() {
             ))}
           </div>
           <div className="schedule-actions">
-            <span title="按任务时区执行，休眠后合并补跑一次">
+            <span data-tooltip="按任务时区执行，休眠后合并补跑一次">
               <Status tone={loadError ? 'orange' : 'green'}>
                 {loadError ? '状态更新失败' : '调度就绪'}
               </Status>
@@ -209,7 +209,7 @@ export function Schedules() {
                     )}
                     <button
                       className="icon-button"
-                      title="立即运行"
+                      data-tooltip="立即运行"
                       aria-label={`立即运行${s.name}`}
                       disabled={s.mode !== 'ark' || s.authorization === 'required'}
                       onClick={() => void start(s)}
@@ -248,7 +248,7 @@ export function Schedules() {
                   prompt: '读取项目说明和设计文档，梳理已知目标与需要进一步确认的内容。',
                 },
               ].map(({ icon: Icon, title, prompt }) => (
-                <button key={title} title={prompt} onClick={() => edit({ name: title, prompt })}>
+                <button key={title} data-tooltip={prompt} onClick={() => edit({ name: title, prompt })}>
                   <Icon size={17} strokeWidth={1.5} />
                   <strong>{title}</strong>
                   <ArrowUpRight size={16} />

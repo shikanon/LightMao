@@ -85,7 +85,7 @@ export function ProjectFileLink({
       <button
         type="button"
         className="project-file-link"
-        title={title}
+        data-tooltip={title}
         onClick={onOpen}
         onKeyDown={(event) => {
           if (!onFileAction || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;

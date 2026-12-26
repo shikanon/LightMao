@@ -179,7 +179,7 @@ function SlotControls({
                 </select>
               </label>
             </div>
-            <p className="asset-slot-path" title={slot.path}>
+            <p className="asset-slot-path" data-tooltip={slot.path}>
               槽位登记 #{slot.active} · <code>{slot.path}</code>
             </p>
             {candidate && (
@@ -346,10 +346,10 @@ export function GameAssetSlotsPanel({
     cloud.plugins.some((p) => p.id === 'writer' && p.installed && p.enabled);
   return (
     <details className="asset-slot-panel" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary title={compact ? '素材槽位' : undefined} aria-label={compact ? '素材槽位' : undefined}>
+      <summary data-tooltip={compact ? '素材槽位' : undefined} aria-label={compact ? '素材槽位' : undefined}>
         {compact ? <Layers size={16} /> : '素材槽位'}
         {sourceSha256 && (
-          <span title={sourceSha256}>
+          <span data-tooltip={sourceSha256}>
             预览构建 <code>{sourceSha256.slice(0, 8)}</code>
           </span>
         )}

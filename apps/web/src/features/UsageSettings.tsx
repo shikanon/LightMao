@@ -77,7 +77,7 @@ function DailyActivity({ days }: { days: TokenDay[] }) {
                     tabIndex={i === picked ? 0 : -1}
                     aria-label={label}
                     aria-pressed={i === picked}
-                    title={label}
+                    data-tooltip={label}
                     data-tone={tone}
                     onFocus={() => pick(i)}
                     onClick={() => pick(i)}
@@ -155,7 +155,7 @@ function WeeklyActivity({ usage, cumulative }: { usage: AccountUsage; cumulative
             key={group.first}
             aria-label={caption(group)}
             aria-pressed={current === group}
-            title={caption(group)}
+            data-tooltip={caption(group)}
             onFocus={() => setSelected(i)}
             onClick={() => setSelected(i)}
           >
@@ -245,13 +245,13 @@ export function UsageSettings({ version }: { version: number }) {
         </div>
         <div>
           <dt>总用量 · Token</dt>
-          <dd title={data?.measured ? number(data.totalTokens) : undefined}>
+          <dd data-tooltip={data?.measured ? number(data.totalTokens) : undefined}>
             {data?.measured ? compact.format(data.totalTokens) : '—'}
           </dd>
         </div>
         <div>
           <dt>单日峰值 · Token</dt>
-          <dd title={data?.measured ? number(data.peakTokens) : undefined}>
+          <dd data-tooltip={data?.measured ? number(data.peakTokens) : undefined}>
             {data?.measured ? compact.format(data.peakTokens) : '—'}
           </dd>
         </div>

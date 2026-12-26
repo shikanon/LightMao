@@ -202,7 +202,7 @@ export function SlashModePill({ composer }: { composer: ReturnType<typeof useSla
   if (composer.mode === 'act') return null;
   const command = SLASH_COMMANDS.find((item) => item.mode === composer.mode)!;
   return (
-    <span className="slash-mode-pill" title={command.description}>
+    <span className="slash-mode-pill" data-tooltip={command.description}>
       <strong>{command.label}</strong>
       <button type="button" aria-label={`移除${command.label}模式`} onClick={composer.remove}>
         ×

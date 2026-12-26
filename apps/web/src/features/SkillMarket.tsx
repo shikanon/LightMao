@@ -86,7 +86,7 @@ export function SkillMarket({
             return (
               <article className="skill-market-row" key={entry.id} aria-label={entry.name}>
                 <CatalogIcon id={entry.id} />
-                <div className="skill-market-body" title={entry.description + '\n' + details}>
+                <div className="skill-market-body" data-tooltip={entry.description + '\n' + details}>
                   <h3 id={`market-title-${entry.id}`}>{entry.name}</h3>
                   <p>{catalogSummary(entry.id, entry.description)}</p>
                   <small className="catalog-sr">{details}</small>
@@ -96,7 +96,7 @@ export function SkillMarket({
                   className="catalog-action"
                   aria-label={action}
                   aria-describedby={`market-title-${entry.id}`}
-                  title={ready ? '已安装 · 查看本机' : action}
+                  data-tooltip={ready ? '已安装 · 查看本机' : action}
                   disabled={!ready && !!busyId}
                   onClick={() => (ready ? onShowInstalled() : onDownload(entry))}
                 >

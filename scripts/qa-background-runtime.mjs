@@ -680,6 +680,11 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       await checkWindowColors(id, pageColor);
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
       const picker = workbench.getByRole('button', { name: /^选择模型/ });
+      await workbench.locator('.composer-add').hover();
+      const addHint = window.getByRole('tooltip').filter({ hasText: '添加文件等内容' });
+      await addHint.waitFor();
+      assert.equal(await paint(addHint, 'fontSize'), '12px');
+      assert.equal(await paint(addHint, 'fontWeight'), '500');
       await picker.click();
       const sendButton = workbench.locator('.composer-toolbar .send-button:not(.stop)');
       const fill = workbench.locator('.reasoning-track span');
@@ -689,12 +694,9 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       const model = workbench.locator('.model-choice');
       const modelLabel = workbench.locator('.current-model .selection-label');
       const accountName = window.locator('.sidebar-account-text');
-      const addHint = workbench.locator('.composer-add-hint');
       assert.equal(await paint(modelLabel, 'fontSize'), '13px');
       assert.equal(await paint(accountName, 'fontSize'), await paint(modelLabel, 'fontSize'));
       assert.equal(await paint(accountName, 'fontWeight'), await paint(modelLabel, 'fontWeight'));
-      assert.equal(await paint(addHint, 'fontSize'), '12px');
-      assert.equal(await paint(addHint, 'fontWeight'), '400');
       assert.equal(await paint(workbench.locator('.composer textarea'), 'fontSize'), '14px');
       const before = await modelLabel.innerText();
       const panel = workbench.locator('.model-picker');

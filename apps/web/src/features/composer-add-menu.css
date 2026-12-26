@@ -3,45 +3,6 @@
   display: inline-flex;
   flex: none;
 }
-.composer-add-hint {
-  position: absolute;
-  z-index: 37;
-  left: 0;
-  bottom: calc(100% + 6px);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px 4px 11px;
-  border-radius: 999px;
-  background: #1c1e20;
-  color: #fff;
-  font-size: var(--type-caption);
-  font-weight: 400;
-  line-height: 20px;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px #0002, 0 0 0 1px #ffffff14;
-  pointer-events: none;
-  visibility: hidden;
-}
-.composer-add-hint kbd {
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  background: #ffffff38;
-  color: inherit;
-  min-width: 23px;
-  height: 19px;
-  font: 500 var(--type-compact)/1 system-ui;
-}
-.composer-add:focus-visible + .composer-add-hint {
-  visibility: visible;
-}
-@media (hover: hover) {
-  .composer-add:hover + .composer-add-hint {
-    visibility: visible;
-    transition: visibility 0s 200ms;
-  }
-}
 .composer-toolbar .composer-add {
   border-radius: 50%;
 }

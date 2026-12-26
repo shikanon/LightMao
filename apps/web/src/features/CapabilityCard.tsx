@@ -111,7 +111,7 @@ export function CapabilityCard({
         aria-label={`配置：${name}`}
         aria-describedby={caption ? `${descriptionId} ${statusId}` : statusId}
         aria-haspopup="dialog"
-        title={title}
+        data-tooltip={title}
         onClick={(event) => onConfigure(event.currentTarget)}
       />
     </article>

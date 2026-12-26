@@ -164,7 +164,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
     <button
       type="button"
       aria-label={label}
-      title={label}
+      data-tooltip={label}
       onClick={() => void copyText(text).then(
         () => setFeedback('已复制'),
         () => setFeedback('复制失败'),
@@ -1030,10 +1030,10 @@ export function Workbench({
       <section className="conversation">
         <header className="conversation-header">
           <div className="breadcrumb">
-            {compact && <span className="breadcrumb-project-name" title={project?.name}>{project?.name || '项目'}</span>}
+            {compact && <span className="breadcrumb-project-name" data-tooltip={project?.name}>{project?.name || '项目'}</span>}
             <button
               className="breadcrumb-project"
-              title={`配置「${project?.name}」`}
+              data-tooltip={`配置「${project?.name}」`}
               aria-label="项目配置"
               aria-haspopup="dialog"
               disabled={!project}
@@ -1047,7 +1047,7 @@ export function Workbench({
             {s.worktree && (
               <button
                 className="tb-branch"
-                title={s.worktree.branch + '\n' + s.worktree.path + '\n打开任务看板'}
+                data-tooltip={s.worktree.branch + '\n' + s.worktree.path + '\n打开任务看板'}
                 onClick={() => w.setPage('task-board')}
               >
                 <GitBranch size={13} /><span>{s.worktree.branch}</span>
@@ -1061,7 +1061,7 @@ export function Workbench({
               return (
                 <span
                   className={`active-team-chip${pinnedTeam ? ' pinned' : ''}`}
-                  title={team?.name}
+                  data-tooltip={team?.name}
                 >
                   <Gamepad2 size={13} aria-hidden="true" />
                   <span className="active-team-chip-label">{short}</span>
@@ -1070,7 +1070,7 @@ export function Workbench({
                       type="button"
                       className="active-team-chip-clear"
                       aria-label="退出当前工作台，恢复项目默认"
-                      title="退出工作台"
+                      data-tooltip="退出工作台"
                       onClick={() => void unpinTeam()}
                     >
                       <X size={12} aria-hidden="true" />
@@ -1080,7 +1080,7 @@ export function Workbench({
                       type="button"
                       className="active-team-chip-clear"
                       aria-label="在项目配置中更改默认工作台"
-                      title="在项目配置中更改工作台"
+                      data-tooltip="在项目配置中更改工作台"
                       onClick={() => setShowProjectSettings(true)}
                     >
                       <SlidersHorizontal size={12} aria-hidden="true" />
@@ -1098,7 +1098,7 @@ export function Workbench({
             <button
               className="icon-button session-actions-fallback"
               aria-label="会话操作"
-              title="会话操作"
+              data-tooltip="会话操作"
               aria-haspopup="dialog"
               onClick={() => setManage(true)}
             >
@@ -1107,7 +1107,7 @@ export function Workbench({
             {!preview && (
               <button
                 className="icon-button"
-                title="展开预览"
+                data-tooltip="展开预览"
                 aria-expanded={false}
                 aria-label="切换预览面板"
                 onClick={togglePreview}
@@ -1174,7 +1174,7 @@ export function Workbench({
                 {quickTasks.map(({ icon: Icon, label, text }) => (
                   <button
                     key={text}
-                    title={text}
+                    data-tooltip={text}
                     onClick={() => {
                       setPrompt(text);
                       composer.current?.focus();
@@ -1365,7 +1365,7 @@ export function Workbench({
                   {m.role === 'assistant' && (
                     <button
                       type="button"
-                      title="从此处创建分支"
+                      data-tooltip="从此处创建分支"
                       aria-label={`从第 ${roundNumbers.get(m.id)} 轮回答分叉`}
                       onClick={() => setFork({ messageId: m.id })}
                     >
@@ -1537,7 +1537,7 @@ export function Workbench({
                 maxLength={MAX_DRAFT_LENGTH}
                 ref={composer}
                 aria-label="发送消息"
-                title={inputHint}
+                data-tooltip={inputHint}
                 aria-description={taskHint ? `按 Tab 填入建议，按 Esc 跳过。\n${inputHint}` : inputHint}
                 aria-keyshortcuts={taskHint ? 'Tab' : undefined}
                 placeholder={
@@ -1609,7 +1609,7 @@ export function Workbench({
                   key="send"
                   className="send-button"
                   aria-label="发送消息"
-                  title={s.activeRunId ? '补充指令到当前运行' : imageOnly ? '发送并描述图片' : '发送消息'}
+                  data-tooltip={s.activeRunId ? '补充指令到当前运行' : imageOnly ? '发送并描述图片' : '发送消息'}
                   disabled={
                     (!prompt.trim() && !imageOnly) ||
                     busy ||
@@ -1661,13 +1661,13 @@ export function Workbench({
               <div className="workspace-start-tab">
                 <Plus size={16} />
                 <span>新标签页</span>
-                <button aria-label="关闭新标签页" title="返回工作区" onClick={() => setStartKey('')}><X size={13} /></button>
+                <button aria-label="关闭新标签页" data-tooltip="返回工作区" onClick={() => setStartKey('')}><X size={13} /></button>
               </div>
               <button aria-label={expandedStart ? '恢复分栏' : '展开新标签页'}
-                title={expandedStart ? '恢复分栏' : '展开新标签页'} onClick={() => setExpandedStart(!expandedStart)}>
+                data-tooltip={expandedStart ? '恢复分栏' : '展开新标签页'} onClick={() => setExpandedStart(!expandedStart)}>
                 {expandedStart ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
-              <button aria-label="关闭预览面板" title="收起面板" onClick={() => setPreview(false)}><PanelRight size={15} /></button>
+              <button aria-label="关闭预览面板" data-tooltip="收起面板" onClick={() => setPreview(false)}><PanelRight size={15} /></button>
             </header>
             <WorkspaceStart
               key={artifactTabs.key}
@@ -1710,26 +1710,26 @@ export function Workbench({
               key={group.label}
               className={activeGroup === group ? 'active' : ''}
               aria-pressed={activeGroup === group}
-              title={group.items.map((item) => item.label).join('、')}
+              data-tooltip={group.items.map((item) => item.label).join('、')}
               onClick={() => setTab(activeGroup === group ? tab : group.items[0].id)}
             >
               {group.label}
             </button>
           ))}
           {compact && (
-            <button className="icon-button workspace-new-tab" aria-label="新标签页" title="新标签页" onClick={showStart}>
+            <button className="icon-button workspace-new-tab" aria-label="新标签页" data-tooltip="新标签页" onClick={showStart}>
               <Plus size={16} />
             </button>
           )}
           {webVisible && !narrow && <button className="icon-button canvas-panel-expand"
-            aria-label={webExpanded ? '恢复分栏' : '展开网页'} title={webExpanded ? '恢复分栏' : '展开网页'}
+            aria-label={webExpanded ? '恢复分栏' : '展开网页'} data-tooltip={webExpanded ? '恢复分栏' : '展开网页'}
             onClick={() => expandWeb(webExpanded ? '' : artifactTabs.key)}>
             {webExpanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
           </button>}
           {showingCanvas && !webVisible && (
             <button className="icon-button canvas-panel-expand"
               aria-label={canvasExpanded ? '恢复分栏' : '展开画布'}
-              title={canvasExpanded ? '恢复分栏' : '展开画布'}
+              data-tooltip={canvasExpanded ? '恢复分栏' : '展开画布'}
               onClick={() => setExpandedCanvas(canvasExpanded ? '' : canvasViewKey)}>
               {canvasExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
@@ -1737,7 +1737,7 @@ export function Workbench({
           <button
             className="icon-button close-preview"
             aria-label="关闭预览面板"
-            title="收起面板"
+            data-tooltip="收起面板"
             onClick={() => setPreview(false)}
           >
             <PanelRight size={15} />

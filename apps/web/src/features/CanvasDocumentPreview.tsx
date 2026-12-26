@@ -23,7 +23,7 @@ function Editor({ initial, item, sessionId, active, openOriginal, reference, ref
   const { board, change, status, error, retry, discard } = useCanvasFile(initial, item.path, item.sha256, editable, checkout);
   return <div className="canvas-document-preview">
     <div className="document-preview-toolbar">
-      <span role="status" title={error || undefined}>画布 · {editable
+      <span role="status" data-tooltip={error || undefined}>画布 · {editable
         ? { saved: '已保存', saving: '正在保存…', conflict: '文件已在别处修改，草稿已保留', error: '保存失败，草稿已保留' }[status]
         : '项目仅允许预览'}</span>
       {editable && status === 'error' && <button className="text-button" onClick={retry}>重试保存</button>}

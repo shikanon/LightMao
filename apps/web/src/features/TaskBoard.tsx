@@ -106,7 +106,7 @@ function Summary({ stats }: { stats: TaskBoardData['stats'] }) {
               aria-label={days.map((d) => d.date + ' 完成 ' + d.count + ' 项').join('，')}
             >
               {days.map((d) => (
-                <span key={d.date} title={d.date + ' 完成 ' + d.count + ' 项'}>
+                <span key={d.date} data-tooltip={d.date + ' 完成 ' + d.count + ' 项'}>
                   <i
                     style={{
                       height: Math.max(2, (24 * d.count) / max),
@@ -148,7 +148,7 @@ function IconAction({
   return (
     <button
       className="icon-button"
-      title={label}
+      data-tooltip={label}
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
@@ -187,13 +187,13 @@ function LaneRow({
           onClick={() => setCollapsed(!collapsed)}
         >
           {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-          <strong title={lane.name}>{lane.name}</strong>
+          <strong data-tooltip={lane.name}>{lane.name}</strong>
           <small>
             {completed.length} / {lane.tasks.length}
           </small>
         </button>
         {lane.worktree && (
-          <span className="tb-branch" title={lane.worktree.branch + '\n' + lane.worktree.path}>
+          <span className="tb-branch" data-tooltip={lane.worktree.branch + '\n' + lane.worktree.path}>
             <GitBranch size={13} /> <span>{lane.worktree.branch}</span>
           </span>
         )}
@@ -201,7 +201,7 @@ function LaneRow({
         <div className="tb-actions">
           <button
             className="tb-quiet"
-            title={session?.title ?? '打开泳道会话'}
+            data-tooltip={session?.title ?? '打开泳道会话'}
             onClick={() => w.openSession(lane.sessionId)}
           >
             <MessageSquare size={14} /> 会话
@@ -310,7 +310,7 @@ function LaneRow({
                           <span>排队中</span>
                         ) : (
                           <span
-                            title={
+                            data-tooltip={
                               '开始 ' +
                               time(task.startedAt, true) +
                               (task.endedAt ? '\n结束 ' + time(task.endedAt, true) : '')

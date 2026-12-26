@@ -199,9 +199,9 @@ export function CanvasInlineEditor({ item, tool, box, viewport, close, applyCrop
         {[4, 6, 8, 10, 12].map((seconds) => <option key={seconds} value={seconds}>{seconds} 秒</option>)}
       </select></label>}
       {tool === 'edit' && <>
-        <button type="button" className="canvas-icon" aria-label="框选局部" title="框选局部"
+        <button type="button" className="canvas-icon" aria-label="框选局部" data-tooltip="框选局部"
           aria-pressed={method === 'box'} onClick={() => setMethod('box')}><Scan size={15} /></button>
-        <button type="button" className="canvas-icon" aria-label="涂抹局部" title="涂抹局部"
+        <button type="button" className="canvas-icon" aria-label="涂抹局部" data-tooltip="涂抹局部"
           aria-pressed={method === 'brush'} onClick={() => setMethod('brush')}><Pencil size={15} /></button>
         {(hasBox || !!strokes.length) && <button className="canvas-icon" onClick={() => { setHasBox(false); setStrokes([]); }}>清除标记</button>}
       </>}
@@ -214,7 +214,7 @@ export function CanvasInlineEditor({ item, tool, box, viewport, close, applyCrop
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
       <div className="canvas-inline-prompt-row">
         {tool === 'edit' && <button className="canvas-icon" type="button" aria-label="添加参考图"
-          title={multipleReferences ? '添加参考图' : '当前模型未开启多图参考'} disabled={!multipleReferences || references.length >= 3}
+          data-tooltip={multipleReferences ? '添加参考图' : '当前模型未开启多图参考'} disabled={!multipleReferences || references.length >= 3}
           onClick={() => input.current?.click()}><Plus size={18} /></button>}
         <input ref={input} type="file" accept="image/png,image/jpeg,image/webp" hidden multiple
           onChange={(event) => {
@@ -229,7 +229,7 @@ export function CanvasInlineEditor({ item, tool, box, viewport, close, applyCrop
             placeholder={tool === 'edit' ? '描述希望怎样修改图片' : '描述后续动作或镜头（选填）'} />
         </label>
         <button type="button" className="canvas-icon" aria-label={listening ? '停止语音输入' : '语音输入'}
-          title={recognition ? '语音输入' : '当前浏览器不支持语音输入'} disabled={!recognition}
+          data-tooltip={recognition ? '语音输入' : '当前浏览器不支持语音输入'} disabled={!recognition}
           aria-pressed={listening} onClick={startVoice}><Mic size={15} /></button>
         <button type="submit" className="canvas-icon canvas-inline-confirm"
           aria-label={tool === 'edit' ? '发送编辑指令' : '生成续片'}><ArrowUp size={17} /></button>
@@ -237,7 +237,7 @@ export function CanvasInlineEditor({ item, tool, box, viewport, close, applyCrop
       {references.length > 0 && <div className="canvas-inline-references">{references.map((file, index) =>
         <button type="button" key={`${file.name}:${index}`} className="text-button" onClick={() => {
           setReferences((old) => old.filter((_, i) => i !== index));
-        }} title={`移除 ${file.name}`}>{file.name} <X size={12} /></button>)}</div>}
+        }} data-tooltip={`移除 ${file.name}`}>{file.name} <X size={12} /></button>)}</div>}
       {error && <small className="canvas-inline-error" role="alert">{error}</small>}
       {!enabled && !error && <small>启用生成模型后可发送。</small>}
     </form>}

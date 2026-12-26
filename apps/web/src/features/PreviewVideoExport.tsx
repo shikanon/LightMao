@@ -82,7 +82,7 @@ export function PreviewVideoExport({ url, compact }: { url: string; compact?: bo
     : phase === 'saving' ? '正在保存视频…' : '准备录制…';
   return (
     <div className="preview-video">
-      <button type="button" title={busy ? status : '导出视频'} aria-label={busy ? status : '导出视频'}
+      <button type="button" data-tooltip={busy ? status : '导出视频'} aria-label={busy ? status : '导出视频'}
         className={compact ? 'icon-button' : 'button secondary small-button'} onClick={() => void show()}>
         <Film size={15} /> {!compact && (busy ? status : phase === 'done' ? '视频已保存' : '导出视频')}
       </button>

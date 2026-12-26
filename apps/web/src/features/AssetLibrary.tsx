@@ -146,7 +146,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
         <header className="page-heading">
           <div>
             <h1>{trash ? '回收站' : '资源'}</h1>
-            <p title={`${w.cloud.storage?.label || '本地存储'} · 含回收站占用`}>
+            <p data-tooltip={`${w.cloud.storage?.label || '本地存储'} · 含回收站占用`}>
               {trash
                 ? '永久删除后释放空间'
                 : `${w.cloud.assets.length} 份 · ${storageSize(used)} / ${storageSize(quota)}`}
@@ -177,7 +177,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
                 </button>
                 <button
                   className="button primary"
-                  title={`支持拖放，单文件最大 ${limit}`}
+                  data-tooltip={`支持拖放，单文件最大 ${limit}`}
                   disabled={busy}
                   onClick={() => input.current?.click()}
                 >
@@ -233,7 +233,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
           <div className="library-location">
             <button
               className="icon-button"
-              title="上一级"
+              data-tooltip="上一级"
               aria-label="上一级"
               onClick={() => setFolderId(current.parentId)}
             >

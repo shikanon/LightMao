@@ -63,6 +63,7 @@ function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () 
         type="button"
         className={`cat-food-button${low ? ' low' : ''}`}
         aria-label={`${label}，查看套餐`}
+        data-tooltip={label}
         onPointerEnter={hideMenu}
         onFocus={hideMenu}
         onClick={onOpen}
@@ -76,7 +77,6 @@ function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () 
           )}
         </svg>
       </button>
-      <span className="cat-food-hint" role="tooltip">{label}</span>
     </>
   );
 }
@@ -112,7 +112,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
         {w.cloud.user.name.slice(0, 1)}
       </span>
       <strong className="sidebar-account-text">{w.cloud.user.name}</strong>
-      {developer && <span className="environment-dev" title="开发环境">DEV</span>}
+      {developer && <span className="environment-dev" data-tooltip="开发环境">DEV</span>}
     </>
   );
   const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
@@ -261,7 +261,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
           className="project-manage-link"
           aria-label="管理项目"
           aria-current={w.page === 'projects' ? 'page' : undefined}
-          title="查看全部项目，包括已归档项目"
+          data-tooltip="查看全部项目，包括已归档项目"
           onClick={() => navigate('projects')}
         >
           项目
@@ -272,7 +272,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
           className="icon-button"
           aria-label="定时任务"
           aria-current={w.page === 'schedules' ? 'page' : undefined}
-          title="定时任务"
+          data-tooltip="定时任务"
           onClick={() => navigate('schedules')}
         >
           <Clock3 size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -280,7 +280,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
         {w.page !== 'projects' && <button
           className="icon-button"
           aria-label="新建项目"
-          title="新建项目"
+          data-tooltip="新建项目"
           onClick={() => setModal(true)}
         >
           <Plus size={16} />
@@ -309,7 +309,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                   className="project-name"
                   aria-expanded={!isClosed}
                   aria-controls={sessionListId}
-                  title={p.name}
+                  data-tooltip={p.name}
                   onKeyDown={(event) => {
                     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
                     event.preventDefault();
@@ -330,7 +330,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                   type="button"
                   className="project-row-more icon-button"
                   data-empty={!sessions.length || undefined}
-                  title="项目配置与新建会话"
+                  data-tooltip="项目配置与新建会话"
                   aria-label={`项目操作：${p.name}`}
                   aria-haspopup="menu"
                   aria-expanded={projectMenu?.id === p.id}
@@ -348,7 +348,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                         <button
                           className="session-item"
                           aria-current={selected ? 'true' : undefined}
-                          title={s.title}
+                          data-tooltip={s.title}
                           onClick={() => {
                             w.openSession(s.id);
                             close();
@@ -362,7 +362,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                             <LoaderCircle className="session-running spin" size={13} strokeWidth={2.5}
                               aria-label="正在执行" role="img" />
                           ) : completedSessions.has(s.id) ? (
-                            <span className="session-complete" aria-label="任务已完成" role="img" title="任务已完成" />
+                            <span className="session-complete" aria-label="任务已完成" role="img" data-tooltip="任务已完成" />
                           ) : null}
                         </button>
                         <button
@@ -370,7 +370,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                           className="session-row-more icon-button"
                           aria-label={`快速管理会话 ${s.title}`}
                           aria-haspopup="dialog"
-                          title="管理会话"
+                          data-tooltip="管理会话"
                           onClick={() => setManagedSession(s)}
                         >
                           <MoreHorizontal size={16} />
@@ -396,7 +396,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
           }}
         >
           {nativeFileMenu && !canSwitch ? (
-            <div className="account" title={w.cloud.user.name}>
+            <div className="account" data-tooltip={w.cloud.user.name}>
               {identity}
             </div>
           ) : (

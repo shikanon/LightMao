@@ -26,40 +26,6 @@
   button.model-select.model-trigger:is(:enabled:hover, :focus-visible, :has(+ :popover-open)) {
   background: color-mix(in srgb, var(--text) 7%, transparent);
 }
-.model-hint {
-  position: absolute;
-  z-index: 37;
-  bottom: calc(100% + 5px);
-  left: max(50%, 49px);
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 6px 5px 12px;
-  border-radius: 999px;
-  background: #1c1e20;
-  color: white;
-  font: 500 var(--type-caption)/19px var(--system-font);
-  white-space: nowrap;
-  box-shadow: 0 5px 16px #0002;
-  pointer-events: none;
-  visibility: hidden;
-}
-.model-hint kbd {
-  font: inherit;
-  padding: 0 6px;
-  background: #ffffff38;
-  border-radius: inherit;
-}
-@media (hover: hover) {
-  .model-trigger:enabled:hover:not(:has(+ :popover-open)) .model-hint {
-    visibility: visible;
-    transition: visibility 0s 250ms;
-  }
-}
-.model-trigger:focus-visible:not(:has(+ :popover-open)) .model-hint {
-  visibility: visible;
-}
 .model-picker {
   --model-hover: color-mix(in srgb, var(--text) 7%, transparent);
   position: fixed;

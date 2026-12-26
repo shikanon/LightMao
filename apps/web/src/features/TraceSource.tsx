@@ -38,7 +38,7 @@ function SourceBlock({ path, label, text }: { path: string; label: string; text:
     <section className="trace-source">
       <header>
         <FileCode2 size={15} />
-        <strong title={path}>{path}</strong>
+        <strong data-tooltip={path}>{path}</strong>
         <span>{label} · {lines} 行</span>
         <button type="button" aria-pressed={wrapped} onClick={() => setWrapped(!wrapped)}>
           <WrapText size={14} />换行

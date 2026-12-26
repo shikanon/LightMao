@@ -59,13 +59,13 @@ export function ProjectDirectoryField({
       <div className="project-directory-line">
         <div>
           {showName && <strong>{project.name}</strong>}
-          <code title={project.root}>{project.root}</code>
+          <code data-tooltip={project.root}>{project.root}</code>
         </div>
         <button
           type="button"
           className="icon-button"
           aria-label={`复制${project.name}路径`}
-          title="复制路径"
+          data-tooltip="复制路径"
           onClick={() => void w.perform(() => copyText(project.root), '项目路径已复制')}
         >
           <Copy size={16} />
@@ -75,7 +75,7 @@ export function ProjectDirectoryField({
             type="button"
             className="button secondary small-button"
             aria-label={`${pending ? '重选' : '修改'}${project.name}的项目目录`}
-            title="在系统窗口中选择文件夹或粘贴目录路径"
+            data-tooltip="在系统窗口中选择文件夹或粘贴目录路径"
             disabled={disabled || busy}
             onClick={choose}
           >

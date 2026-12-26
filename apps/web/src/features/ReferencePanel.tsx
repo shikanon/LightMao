@@ -26,7 +26,7 @@ function Thumbnail({
     <button
       className="reference-frame"
       onClick={() => onSeek(frame.seconds)}
-      title={'定位到 ' + frame.seconds.toFixed(1) + ' 秒'}
+      data-tooltip={'定位到 ' + frame.seconds.toFixed(1) + ' 秒'}
     >
       {url && <img src={url} alt={'参考画面 ' + frame.seconds.toFixed(1) + ' 秒'} />}
       <span>{frame.seconds.toFixed(1)}s</span>
@@ -336,7 +336,7 @@ export function ReferencePanel({
                 ))}
                 {allowPlaytestScoring && selectedRef.frames.length > 0 && <button
                   className="button secondary"
-                  title="对比最近试玩并评分"
+                  data-tooltip="对比最近试玩并评分"
                   disabled={busy}
                   onClick={() =>
                     void act(async () => {
