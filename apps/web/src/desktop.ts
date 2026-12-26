@@ -82,9 +82,7 @@ declare global {
         replaceId?: string;
       }) => Promise<Result<SkillImportPreview | null>>;
       systemPermissions?: {
-        first(): Promise<boolean>;
         check(): Promise<SystemPermissions>;
-        reviewed(): Promise<void>;
         settings(pane: PrivacyPane): Promise<void>;
         locateAndQuit(): Promise<'busy' | 'cancel' | 'quitting'>;
       };

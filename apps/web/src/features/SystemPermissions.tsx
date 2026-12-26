@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { PrivacyPane, SystemPermissions } from '../desktop';
+import type { RunEvent, ToolDetail } from '../../../../packages/shared/types';
 import './system-permissions.css';
 
 const labels = {
@@ -26,14 +27,46 @@ const labels = {
   manual: '按需授权',
 };
 
+export type PermissionIssue = NonNullable<ToolDetail['systemPermission']>;
+
+// The active stream can replay prior failures when reconnecting or restoring a session.
+const prompted = new Set<string>();
+export function taskPermissionIssue(event: RunEvent): PermissionIssue | undefined {
+  if (
+    !window.lightmaoDesktop?.systemPermissions ||
+    prompted.has(event.runId) ||
+    Date.parse(event.at) < performance.timeOrigin
+  )
+    return;
+  const { data } = event;
+  let issue: PermissionIssue | undefined;
+  if (event.type === 'tool.finished' && data.isError === true) {
+    issue = (data.detail as ToolDetail | undefined)?.systemPermission;
+  } else if (
+    event.type === 'run.finished' &&
+    data.status === 'failed' &&
+    typeof data.error === 'string' &&
+    /^(?:Error: )?(?:EACCES: permission denied|EPERM: operation not permitted), (?:open|mkdir|scandir|rename|unlink|stat|copyfile|rmdir)\b/i.test(
+      data.error,
+    )
+  ) {
+    issue = 'files';
+  }
+  if (issue !== 'files' && issue !== 'command') return;
+  prompted.add(event.runId);
+  return issue;
+}
+
 function PermissionList({
   result,
   settings,
   quit,
+  issue,
 }: {
   result: SystemPermissions;
   settings: (pane: PrivacyPane) => void;
   quit: () => void;
+  issue?: PermissionIssue;
 }) {
   if (result.platform === 'win32') {
     const { main, agent } = result;
@@ -90,6 +123,7 @@ function PermissionList({
     <>
       <div className="os-list">
         {rows.map(([key, Icon, name, desc]) => {
+          if (issue && key !== 'files') return null;
           const state = key === 'files' ? 'manual' : result[key];
           return (
             <div className="os-item" key={key}>
@@ -121,7 +155,7 @@ function PermissionList({
   );
 }
 
-function PermissionDialog({ close, first }: { close: () => void; first: boolean }) {
+export function PermissionDialog({ close, issue }: { close: () => void; issue?: PermissionIssue }) {
   const api = window.lightmaoDesktop!.systemPermissions!;
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<SystemPermissions>();
@@ -162,11 +196,6 @@ function PermissionDialog({ close, first }: { close: () => void; first: boolean 
     }
     setQuitting(false);
   }
-  async function dismiss() {
-    if (quitting) return;
-    if (first) await api.reviewed().catch(() => {});
-    close();
-  }
   return (
     <dialog
       className="os-permissions"
@@ -174,17 +203,27 @@ function PermissionDialog({ close, first }: { close: () => void; first: boolean 
       aria-labelledby="os-title"
       onCancel={(event) => {
         event.preventDefault();
-        void dismiss();
+        if (!quitting) close();
       }}
     >
       <header>
         <ShieldCheck size={23} />
         <h2 id="os-title">系统权限检查</h2>
       </header>
-      <p>聊天和内置浏览器可直接使用。按任务需要授权，随时可在「设置 → 常规」重新检查。</p>
+      {issue ? (
+        <p>
+          {issue === 'files'
+            ? '任务访问文件或文件夹时被拒绝。'
+            : '任务执行本地命令时遇到权限限制。'}
+          请先确认目标位置允许访问，或改用有权限的目录。调整后可回到对话重试。
+        </p>
+      ) : (
+        <p>聊天和内置浏览器可直接使用。请按任务需要授权。</p>
+      )}
       {result && (
         <PermissionList
           result={result}
+          issue={issue}
           quit={quit}
           settings={(pane) => {
             setError('');
@@ -199,48 +238,33 @@ function PermissionDialog({ close, first }: { close: () => void; first: boolean 
         <button className="text-button" onClick={check} disabled={checking || quitting}>
           <RefreshCw size={14} /> {checking ? '正在检查' : '重新检查'}
         </button>
-        <button className="button primary" disabled={quitting} onClick={dismiss}>
-          {first ? '继续使用' : '完成'}
+        <button className="button primary" disabled={quitting} onClick={close}>
+          {issue ? '返回对话' : '完成'}
         </button>
       </footer>
     </dialog>
   );
 }
 
-export function SystemPermissionCheck({ first = false }: { first?: boolean }) {
+export function SystemPermissionCheck() {
   const api = window.lightmaoDesktop?.systemPermissions;
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!first || !api) return;
-    let active = true;
-    void api
-      .first()
-      .then((show) => {
-        if (active) setOpen(show);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [api, first]);
   if (!api) return null;
   return (
     <>
-      {!first && (
-        <section className="settings-section" aria-label="系统权限">
-          <div className="setting-row">
-            <ShieldCheck size={18} />
-            <div>
-              <strong>系统权限</strong>
-              <p>检查这台电脑的授权状态，查看受影响的功能和设置步骤。</p>
-            </div>
-            <button className="button small-button secondary" onClick={() => setOpen(true)}>
-              检查系统权限
-            </button>
+      <section className="settings-section" aria-label="系统权限">
+        <div className="setting-row">
+          <ShieldCheck size={18} />
+          <div>
+            <strong>系统权限</strong>
+            <p>检查这台电脑的授权状态，查看受影响的功能和设置步骤。</p>
           </div>
-        </section>
-      )}
-      {open && <PermissionDialog first={first} close={() => setOpen(false)} />}
+          <button className="button small-button secondary" onClick={() => setOpen(true)}>
+            检查系统权限
+          </button>
+        </div>
+      </section>
+      {open && <PermissionDialog close={() => setOpen(false)} />}
     </>
   );
 }

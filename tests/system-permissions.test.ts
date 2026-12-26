@@ -1,10 +1,49 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { systemPermissionIssue } from '../apps/agent/tool-feedback.ts';
 
 const { macPermissions, windowsPermissions, privacyURL, createExitGuide } = createRequire(
   import.meta.url,
 )('../apps/desktop/system-permissions.cjs');
+
+test('only local access failures trigger system permission guidance', () => {
+  for (const systemError of ['EACCES', 'EPERM']) {
+    const meta = { systemError, failed: true };
+    assert.equal(systemPermissionIssue('write_file', '', meta, true), 'files');
+    assert.equal(systemPermissionIssue('read_file', '', meta, false), undefined);
+    assert.equal(systemPermissionIssue('browser_open', '', meta, true), undefined);
+    assert.equal(
+      systemPermissionIssue('read_file', '', { ...meta, outcome: 'unknown' }, true),
+      undefined,
+    );
+  }
+  for (const text of [
+    '项目只读',
+    '需要管理员权限',
+    '用户拒绝授权',
+    'ENOENT: missing',
+    'HTTP 403',
+  ]) {
+    assert.equal(systemPermissionIssue('write_file', text, {}, true), undefined);
+  }
+});
+
+test('command guidance distinguishes OS diagnostics from unrelated or successful output', () => {
+  const failed = { status: 'failed', failed: true };
+  const check = (name: string, output: string) =>
+    systemPermissionIssue(name, JSON.stringify({ output }), failed, true);
+  assert.equal(check('powershell', '请求的操作需要提升。'), 'command');
+  assert.equal(check('powershell', 'System.UnauthorizedAccessException'), 'command');
+  assert.equal(check('bash', 'bash: /private/test: Permission denied'), 'command');
+  assert.equal(check('process_read', 'EPERM: operation not permitted'), 'command');
+  assert.equal(check('bash', 'git@example.org: Permission denied (publickey).'), undefined);
+  assert.equal(check('powershell', 'HTTP 403 Forbidden'), undefined);
+  assert.equal(check('computer_session', 'EACCES'), undefined);
+  assert.equal(systemPermissionIssue('powershell', '{"output":"EPERM"}', {}, false), undefined);
+  assert.equal(systemPermissionIssue('bash', '{"command":"echo EPERM"}', failed, true), undefined);
+  assert.equal(systemPermissionIssue('bash', 'EPERM', failed, true), undefined);
+});
 
 test('Windows checks the main and Agent processes independently, ignoring other elevated processes', () => {
   const agent = process.pid + 1;
@@ -69,7 +108,7 @@ test('only known Apple privacy panes can be opened', () => {
     assert.throws(() => privacyURL(invalid));
 });
 
-test('Windows exit guide respects cancellation and active tasks and rechecks after a clean exit', async () => {
+test('Windows exit guide respects cancellation and active tasks and locates the app on exit', async () => {
   const calls: string[] = [];
   let response = 0;
   let running = true;
@@ -88,7 +127,6 @@ test('Windows exit guide respects cancellation and active tasks and rechecks aft
       if (running) throw Object.assign(Error('busy'), { status: 409 });
       calls.push('idle');
     },
-    recheck: () => calls.push('recheck'),
   });
   assert.equal(await guide(), 'cancel');
   response = 1;
@@ -96,5 +134,5 @@ test('Windows exit guide respects cancellation and active tasks and rechecks aft
   assert.deepEqual(calls, []);
   running = false;
   assert.deepEqual(await Promise.all([guide(), guide()]), ['quitting', 'busy']);
-  assert.deepEqual(calls, ['idle', 'recheck', 'LightMao.exe', 'quit']);
+  assert.deepEqual(calls, ['idle', 'LightMao.exe', 'quit']);
 });
