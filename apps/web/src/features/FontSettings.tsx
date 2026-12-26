@@ -5,9 +5,9 @@ import './font-settings.css';
 
 const fonts = [
   { id: 'system', name: '系统默认', detail: '跟随系统' },
-  { id: 'mao-hand', name: '轻喵手写', detail: '预览版 · 60 字' },
+  { id: 'mao-hand', name: '轻喵手写', detail: '预览版 · 120 字' },
 ] as const;
-const example = '轻喵，明日晴。\n新建会话　定时任务　资料空间　发送消息';
+const example = '轻喵手写　我的工作区　新建会话\n查看项目文件　搜索消息　检查更新';
 
 export function FontSettings({ children }: { children?: ReactNode }) {
   const [font, setFont] = useState(currentInterfaceFont);
@@ -32,7 +32,7 @@ export function FontSettings({ children }: { children?: ReactNode }) {
         {fonts.map(({ id, name, detail }) => (
           <label className="typeface-option" key={id} data-font={id}>
             <span className="typeface-specimen" aria-hidden="true">
-              林间明月
+              轻喵手写
             </span>
             <span className="typeface-label">
               <input
