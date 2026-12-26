@@ -34,6 +34,7 @@ function fixture(
   handoff?: (p: Approval, signal: AbortSignal) => Promise<boolean>,
   fullAccess?: boolean,
   platform?: ComputerPlatform,
+  panel?: ConstructorParameters<typeof ComputerSession>[0]['panel'],
 ) {
   const state = {
     active: true,
@@ -81,6 +82,7 @@ function fixture(
   const automatic: string[] = [];
   const session = new ComputerSession({
     fullAccess,
+    panel,
     run: 'qa',
     host: {
       platform,
@@ -239,6 +241,62 @@ test('handoff with no window or a hidden browser requires opening a newly approv
     await f.open();
     assert.equal(f.prompts.at(-1), 'open');
   }
+});
+
+test('web handoff on Windows uses the sidebar even when no window has been bound', async () => {
+  const addresses: (string | undefined)[] = [];
+  const f = fixture(
+    undefined,
+    true,
+    { nativeWindows: false, browsers: ['msedge'] },
+    {
+      connected: false,
+      async handoff(id, _, signal, validate, url) {
+        assert.match(id, /^id-/);
+        await validate();
+        signal.throwIfAborted();
+        addresses.push(url);
+        return { resumed: true, verify: true, next: 'browser_action', source: 'browser-panel', view: 'v2', hint: '已接回原标签页' };
+      },
+    },
+  );
+  const action = 'handoff';
+  const text = '请在浏览器中打开 https://www.douyin.com/ 并自行扫码或验证码登录。';
+  const done = await f.step('session', { action, text });
+  assert.equal(done.fields.next, 'browser_action');
+  assert.equal(done.fields.view, 'v2');
+  assert.doesNotMatch(done.text, /douyin/);
+  const url = 'https://example.org/login?from=qa';
+  await f.step('session', { action, url, text: '请扫码' });
+  await f.step('session', { action: 'open', url });
+  await f.step('session', { action, text: '请扫码' });
+  assert.deepEqual(addresses, ['https://www.douyin.com/', url, url]);
+  assert.equal(f.state.closed, 1);
+  assert(!f.session.connected);
+  assert.deepEqual(f.prompts, []);
+  assert.deepEqual(archivedComputerArgs('computer_session', { action, url, text }), {
+    action,
+    url: '[已隐藏]',
+    text: '[已隐藏]',
+  });
+});
+
+test('native handoff can immediately act in the original window with its refreshed controls', async () => {
+  const f = fixture(async () => {
+    f.state.version++;
+    return true;
+  }, true);
+  const old = await f.open();
+  const resumed = await f.step('session', { action: 'handoff', text: '请完成验证' });
+  assert.notEqual(resumed.fields.view, old.fields.view);
+  assert.equal(resumed.fields.next, 'computer_action');
+  assert.equal(resumed.fields.source, 'native-window');
+  const action = await f.step('action', { action: 'click', ref: '@sa:e1', view: resumed.fields.view });
+  assert.match(action.live, /已验证/);
+  assert.equal(f.state.closed, 0);
+  assert.equal(f.actions.length, 1);
+  assert.deepEqual(f.automatic, ['open', 'action']);
+  assert.deepEqual(f.prompts, ['handoff']);
 });
 
 test('reinspection accepts only a current view after handoff', async () => {

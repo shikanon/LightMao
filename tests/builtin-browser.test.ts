@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
-import { browserAddress } from '../apps/agent/builtin-browser.ts';
+import { browserAddress, BrowserWindows, BuiltinBrowser } from '../apps/agent/builtin-browser.ts';
+import type { BrowserView } from '../apps/agent/browser-driver.ts';
+import { IsolatedExecutor } from '../apps/agent/isolation.ts';
+import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { browserIntent, continueBrowserIntent } from '../apps/agent/browser-intent.ts';
@@ -45,6 +48,154 @@ test('a local demonstration stays in the visible renderer through loading and to
     groups: ['browser'],
   });
 });
+test('login requests prefer a visible browser and a computer handoff loads the observer', () => {
+  assert(browserIntent('帮我在浏览器中登录抖音，等我扫码').requested);
+  assert(!browserIntent('在已登录的 Chrome 浏览器中查看').requested);
+  let connected = false;
+  const loader = capabilityLoader(pool, '电脑操作', false, undefined, {
+    browserConnected: () => connected,
+    ready: (name) => name !== 'browser_action',
+  });
+  assert(!names(loader.select()).includes('browser_observe'));
+  connected = true;
+  assert(names(loader.select()).includes('browser_observe'));
+  assert(!names(loader.select()).includes('browser_action'));
+});
+
+for (const approved of [true, false])
+  test(
+    'panel handoff clears the old view and ' +
+      (approved ? 'resumes on the same tab' : 'stops on denial'),
+    async (t) => {
+      const executor = new IsolatedExecutor(tmpdir());
+      let waiting!: () => void;
+      let resume!: (value: boolean) => void;
+      const entered = new Promise<void>((resolve) => {
+        waiting = resolve;
+      });
+      const answer = new Promise<boolean>((resolve) => {
+        resume = resolve;
+      });
+      const calls: string[] = [];
+      const url = 'https://example.org/login';
+      const view: BrowserView = {
+        visible: true,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        viewport: { width: 640, height: 480 },
+        canGoBack: false,
+        canGoForward: false,
+        observation: { id: '1', url, title: '登录', text: '扫码', actions: [] },
+      };
+      const browser = new BuiltinBrowser(new BrowserWindows(), {
+        root: tmpdir(),
+        dataDir: tmpdir(),
+        key: 'test',
+        run: 'test',
+        prompt: '在内置浏览器扫码登录',
+        signal: new AbortController().signal,
+        executor,
+        fullAccess: true,
+        authorize: async () => {},
+        stop() {},
+        images: () => false,
+        host: {
+          async ask(_, request, _signal, _stop, auto) {
+            calls.push(request.kind);
+            if (request.kind === 'open' || request.kind === 'action') return !!auto;
+            assert.deepEqual(request, {
+              kind: 'handoff',
+              target: 'https://example.org',
+              detail: '请扫码',
+              resume: 'panel',
+            });
+            assert.equal(auto, false);
+            waiting();
+            return answer;
+          },
+          end() {},
+          async chooseFile() {
+            throw Error();
+          },
+          async preview() {
+            throw Error();
+          },
+        },
+        panel: () => ({
+          done: new Promise<void>(() => {}),
+          async initBrowser() {
+            calls.push('init');
+            return view;
+          },
+          async reveal() {
+            calls.push('reveal');
+          },
+          async browserObserve() {
+            calls.push('read');
+            return {
+              ...view,
+              observation: {
+                ...view.observation, id: '2', text: '登录已完成',
+                actions: [{ id: 'node-2:click', operation: 'CLICK', label: '打开工作区' }],
+              },
+            };
+          },
+          async browserVisible() {
+            return true;
+          },
+          async browserInput(id, input) {
+            assert.equal(id, '2');
+            assert.equal(input.action, 'activate');
+            assert.equal(input.actionId, 'node-2:click');
+            calls.push('clicked');
+            return view;
+          },
+          async screenshot() {
+            throw Error();
+          },
+          async close() {},
+        }),
+      });
+      t.after(async () => {
+        await browser.release(false);
+        await executor.close();
+      });
+      const run = (name: string, args = {}) =>
+        browser
+          .tools()
+          .find((tool) => tool.name === name)!
+          .execute(name, args);
+      await run('browser_open', { url });
+      assert(browser.workingMemoryVersion('browser_open'));
+      const pause = run('browser_action', { action: 'handoff', text: '请扫码' });
+      await entered;
+      assert(!browser.workingMemoryVersion('browser_open'));
+      assert(!browser.ready('browser_action'));
+      assert.match(JSON.stringify(await run('browser_observe')), /上一步浏览器操作/);
+      assert.deepEqual(calls, ['open', 'init', 'reveal', 'handoff']);
+      resume(approved);
+      const receipt = await pause;
+      if (!approved) {
+        assert.match(JSON.stringify(receipt), /用户未继续/);
+        assert(!browser.connected);
+        assert.deepEqual(calls, ['open', 'init', 'reveal', 'handoff']);
+        return;
+      }
+      assert.doesNotMatch(JSON.stringify(receipt), /登录已完成|打开工作区/);
+      const part = receipt.content[0];
+      assert.equal(part.type, 'text');
+      const fresh = JSON.parse(part.text);
+      assert.equal(fresh.resumed, true);
+      assert.equal(fresh.next, 'browser_action');
+      assert.equal(fresh.view, 'v2');
+      assert(browser.ready('browser_action'));
+      assert.deepEqual(calls, ['open', 'init', 'reveal', 'handoff', 'reveal', 'read']);
+      await run('browser_action', { action: 'click', ref: 'node-2:click', view: fresh.view });
+      assert.deepEqual(calls.slice(-2), ['action', 'clicked']);
+    },
+  );
+
 test('explicit system browser, informational request, prohibition and local execution are distinct', () => {
   assert.equal(browserIntent('打开默认浏览器，在系统浏览器上操作给我看').scoped, false);
   assert(browserIntent(continueBrowserIntent('继续', prompt)).scoped);

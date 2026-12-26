@@ -6,7 +6,7 @@ import { ComputerError, type Rect } from './target.ts';
 export type Approval = { target: string; detail: string } & (
   | { kind: 'open' | 'action' | 'screenshot'; permission?: 'accessibility' | 'screen' }
   | { kind: 'download'; native: boolean }
-  | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' }
+  | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' | 'panel' }
 );
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
 export interface ComputerHost {

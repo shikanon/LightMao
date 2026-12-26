@@ -61,6 +61,7 @@ export function capabilityLoader(
     loadedGroups?: readonly string[];
     computerUnavailable?: string;
     browserUnavailable?: string;
+    browserConnected?: () => boolean;
     ready?: (name: string) => boolean;
     gameTeamActive?: boolean;
     onLoaded?: (groups: string[]) => void;
@@ -314,6 +315,8 @@ export function capabilityLoader(
     },
   };
   function select() {
+    // computer_session can bring a background task into the visible panel.
+    if (!planning && options.browserConnected?.()) load('browser');
     const names = new Set([...loaded].flatMap((g) => groups[g]));
     if (options.selectedAttachments) names.add('analyze_attachment');
     if (!planning && options.stagedAct?.())

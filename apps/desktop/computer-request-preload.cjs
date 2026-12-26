@@ -49,11 +49,13 @@ ipcRenderer.once('computer:show', (_, data) => {
   const guide = kind === 'permissions';
   document.body.dataset.kind = kind;
   el('type').textContent = label;
-  el('title').textContent = kind === 'open' && !permission ? '允许打开独立网页吗？' : title;
+  el('title').textContent = resume === 'panel' ? '请在右侧浏览器中操作'
+    : kind === 'open' && !permission ? '允许打开独立网页吗？' : title;
   el('target').hidden = !target;
   el('target').textContent = target || '';
   const next = {
-    window: '继续后会重新读取原窗口，请先收起敏感信息。',
+    panel: '请先收起敏感信息。点击继续后，LightMao 会接回当前标签页，核对结果并继续任务。',
+    window: '请先收起敏感信息。点击继续后，LightMao 会接回原窗口，核对结果并继续任务。',
     unbound: '继续后会按当前权限连接目标窗口，请先收起敏感信息。',
     browser: '后台网页已关闭。请在自己的浏览器打开目标页，继续后会重新连接窗口。',
   };

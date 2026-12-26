@@ -9,15 +9,19 @@ function permissions() {
 
 // The only source of answers is this local, sandboxed window. Neither the
 // workbench renderer nor an inspected web page has a channel to approve.
-function showRequest(approval, { signal, shortcut, onCreate, fullAccess } = {}) {
+function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWindow } = {}) {
   if (signal?.aborted) return Promise.resolve(false);
-  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const width = Math.min(464, area.width - 32);
+  const sidebar = approval.kind === 'handoff' && approval.resume === 'panel';
+  const area = sidebar && mainWindow && !mainWindow.isDestroyed()
+    ? screen.getDisplayMatching(mainWindow.getBounds()).workArea
+    : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const maxWidth = sidebar ? Math.max(320, Math.floor(area.width * 0.4)) : 464;
+  const width = Math.min(464, maxWidth, area.width - 32);
   const panel = new BrowserWindow({
     title: 'LightMao · 电脑操作',
     width,
     height: 330,
-    x: area.x + area.width - width - 16,
+    x: sidebar ? area.x + 16 : area.x + area.width - width - 16,
     y: area.y + 16,
     show: false,
     alwaysOnTop: true,

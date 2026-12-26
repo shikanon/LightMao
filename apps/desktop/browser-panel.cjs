@@ -36,6 +36,19 @@ function browserPanels(getWindow, trusted, environment) {
       !record.view.webContents.isDestroyed()
     );
   }
+  async function waitForLayout(record) {
+    const { promise, resolve } = record.mounted;
+    const timer = setTimeout(resolve, 8000);
+    await promise;
+    clearTimeout(timer);
+    if (!visible(record)) throw Error('未显示网页标签');
+  }
+  function showWindow() {
+    const win = getWindow();
+    if (!win || win.isDestroyed()) throw Error('窗口已关闭');
+    if (win.isMinimized()) win.restore();
+    win.show();
+  }
   function layout(record, rect) {
     const win = getWindow();
     if (rect) {
@@ -182,12 +195,7 @@ function browserPanels(getWindow, trusted, environment) {
           record.mounted.resolve();
         }
         // Wait for the real layout before measuring controls or claiming visibility.
-        if (child) {
-          const timer = setTimeout(() => record.mounted.resolve(), 8000);
-          await record.mounted.promise;
-          clearTimeout(timer);
-          if (!visible(record)) throw Error('未显示网页标签');
-        }
+        if (child) await waitForLayout(record);
         return {
           webContents: wc,
           loadURL: (...args) => wc.loadURL(...args),
@@ -305,11 +313,26 @@ function browserPanels(getWindow, trusted, environment) {
       try {
         if (op === 'init') {
           if (record) throw Error('重复打开');
+          if (args.reveal) showWindow();
           const account = !target.entry && grant && scope(grant) === scope(target) ? grant : undefined;
           record = create(token, args.url, child, account);
-          send({ type: 'agent', token, target, profile: account?.profile, address: target.entry ? undefined : args.url });
+          record.tab = { type: 'agent', token, target, profile: account?.profile, address: target.entry ? undefined : args.url };
+          send(record.tab);
         }
         if (!record) throw Error('标签已关闭');
+        if (op === 'reveal') {
+          // Re-select this run's live WebContentsView, even if the sidebar was
+          // collapsed or another tab was selected. Never reload a login page.
+          if (!record.view) throw Error('标签已关闭');
+          showWindow();
+          record.runtime.invalidate();
+          if (!visible(record)) {
+            record.mounted = Promise.withResolvers();
+            send(record.tab);
+            await waitForLayout(record);
+          }
+          return reply({ ok: true });
+        }
         if (record.routing) record.routeLinks(false);
         const result = await record.runtime.request(input);
         reply({ ok: true, result });

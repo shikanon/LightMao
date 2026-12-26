@@ -11,7 +11,7 @@ export type BrowserSurface = Pick<
   | 'screenshot'
   | 'done'
   | 'close'
-> & { detach?: () => void; idle?: () => void };
+> & { detach?: () => void; idle?: () => void; reveal?: () => Promise<void> };
 export type PanelTarget = {
   owner: string;
   project: string;
@@ -85,6 +85,7 @@ export function panelBrowsers(port: ParentPort) {
     return {
       done,
       initBrowser: (url, options) => request<BrowserView>('init', { url, ...options }),
+      reveal: () => request<void>('reveal'),
       browserObserve: () => request<BrowserView>('browser_observe'),
       browserVisible: () => request<boolean>('browser_observe', { visibilityOnly: true }),
       browserInput: (observationId: string, input: BrowserInput) =>
