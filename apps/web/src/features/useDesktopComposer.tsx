@@ -530,10 +530,10 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       update(currentKey.current, (d) => ({ ...d, text: text.slice(0, MAX_DRAFT_LENGTH) })),
     [],
   );
-  const prepareSend = useCallback(({ textOnly = false }: { textOnly?: boolean } = {}) => {
+  const prepareSend = useCallback(() => {
     const sentKey = currentKey.current,
       sent = read(sentKey),
-      attachments = textOnly ? [] : sent.attachments,
+      attachments = sent.attachments,
       sentIds = new Set(attachments.map((a) => a.id));
     return () => {
       for (const a of attachments) {
