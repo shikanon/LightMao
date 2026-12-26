@@ -1,5 +1,5 @@
 import { SystemPermissionCheck } from './SystemPermissions';
-import { PhoneRemote } from './PhoneRemote';
+import { AndroidDownloadSettings, PhoneRemote } from './PhoneRemote';
 import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
@@ -17,7 +17,8 @@ import { useWorkspace } from '../context';
 import { ProjectDirectoryField } from './ProjectSettings';
 import { PageHeading, Status, Toggle } from '../components/UI';
 import { PersonalModelSettings } from './PersonalModelSettings';
-import { AccountSecurity } from './AccountSecurity';
+import { SettingHelp } from './SettingHelp';
+import { AccountSecurity, DevicesAndLogins, useAccountSecurity } from './AccountSecurity';
 import { AccountSettings, accountSections } from './AccountSettings';
 import {
   desktopRuntimeStatus,
@@ -46,14 +47,17 @@ function AgentPermissions() {
         <ShieldCheck size={18} />
         <div>
           <strong>工具权限</strong>
-          {!supported ? (
-            <p>当前服务暂不支持</p>
+          {supported ? (
+            <SettingHelp
+              label="工具权限说明"
+              text={
+                permissions.mode === 'full'
+                  ? '可读写用户有权访问的所有文件，\n自动操作公网网页并向模型发送截图。'
+                  : '访问公网、操作网页和发送截图前需确认。'
+              }
+            />
           ) : (
-            <p>
-              {permissions.mode === 'full'
-                ? '可读写用户有权访问的所有文件，自动操作公网网页并向模型发送截图。'
-                : '访问公网、操作网页和发送截图前需确认。'}
-            </p>
+            <p>当前服务暂不支持</p>
           )}
         </div>
         <button className="text-button" onClick={() => w.setPage('plugins')}>
@@ -213,6 +217,15 @@ export function Settings({
       </div>
     );
   }
+  return <GeneralSettings key={w.cloud.user.id} withSidebar={withSidebar} />;
+}
+
+function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
+  const w = useWorkspace();
+  const security = useAccountSecurity();
+  const [phoneActive, setPhoneActive] = useState(false);
+  const hasPhone = !!window.lightmaoDesktop?.phone;
+  const hasBackground = hasDesktopBackground();
   return (
     <div className="page-scroll">
       <div className="page-content settings-page general-settings">
@@ -231,7 +244,7 @@ export function Settings({
           </>
         )}
         {!withSidebar && window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
-        <AccountSecurity />
+        <AccountSecurity security={security} />
         <section className="settings-group">
           <h2>模型与权限</h2>
           <div className="settings-block">
@@ -240,11 +253,20 @@ export function Settings({
             <SystemPermissionCheck />
           </div>
         </section>
+        {(hasPhone || hasBackground) && (
+          <section className="settings-group">
+            <h2>设备与运行</h2>
+            <div className="settings-block">
+              {hasPhone && <PhoneRemote onActiveChange={setPhoneActive} />}
+              {hasBackground && <DesktopBackground />}
+            </div>
+          </section>
+        )}
         <section className="settings-group">
-          <h2>设备与运行</h2>
-          <div className="settings-block">
-            {window.lightmaoDesktop?.phone && <PhoneRemote />}
-            {hasDesktopBackground() && <DesktopBackground />}
+          <h2>更多设置</h2>
+          <div className="settings-block settings-more">
+            <DevicesAndLogins security={security} />
+            {hasPhone && !phoneActive && <AndroidDownloadSettings />}
             {!hasDesktopSkin() && (
               <details className="settings-disclosure">
                 <summary>

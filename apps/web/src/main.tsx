@@ -1,6 +1,7 @@
 import React from 'react';
 import { version } from '../../../package.json';
 import { createRoot } from 'react-dom/client';
+import { Tooltips } from '../../../packages/ui/Tooltips';
 import { App } from './App';
 import { WindowsCaption } from './components/WindowsCaption';
 import { LogoFilters } from './components/UI';
@@ -26,6 +27,7 @@ function render() {
     <React.StrictMode>
       <UpdateConfirmation />
       <LogoFilters />
+      <Tooltips />
       {window.lightmaoDesktop?.showWindowMenu ? (
         <WindowsCaption showMenu={window.lightmaoDesktop.showWindowMenu}>
           <App />
