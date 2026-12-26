@@ -111,6 +111,10 @@ async function settings(target = page) {
   await target.getByRole('button', { name: '设置', exact: true }).click();
   await target.getByRole('heading', { name: '账号与安全', exact: true }).waitFor();
 }
+async function openSchedules() {
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '任务', exact: true }).click();
+  await page.getByRole('tab', { name: '定时任务', exact: true }).click();
+}
 async function login() {
   await page.getByLabel('邮箱', { exact: true }).fill(email);
   await page.getByLabel('密码', { exact: true }).fill(password);
@@ -291,15 +295,15 @@ try {
   await page.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   await page.getByRole('heading', { name: '账号与安全' }).scrollIntoViewIfNeeded();
   await screenshot('authorization-desktop');
-  await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).click();
-  await page.getByRole('button', { name: '创建任务', exact: true }).click();
+  await openSchedules();
+  await page.getByRole('button', { name: '新建定时任务', exact: true }).click();
   const dialog = page.getByRole('dialog');
   assert.equal(await dialog.getByLabel('模型模式').count(), 0);
   await dialog.getByLabel('任务名称', { exact: true }).fill('授权续期联调');
   await dialog.getByLabel('交给 Agent 的任务', { exact: true }).fill('检查项目目录并汇总结果。');
   await dialog.getByLabel('运行频率', { exact: true }).selectOption('interval');
   await dialog.getByLabel('间隔（分钟）', { exact: true }).fill('60');
-  await dialog.getByRole('button', { name: '保存任务', exact: true }).click();
+  await dialog.getByRole('button', { name: '保存并启用', exact: true }).click();
   await page.getByRole('heading', { name: '授权续期联调', exact: true }).waitFor();
   taskId = local.store.list('schedule', userId)[0].id;
   await page.getByRole('button', { name: /账户菜单$/ }).click();
@@ -323,7 +327,7 @@ try {
   local.store.put('schedule', userId, { ...task, nextRunAt: new Date(0).toISOString() });
   await local.tick();
   assert.equal(local.store.get('schedule', taskId, userId).authorization, 'required');
-  await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).click();
+  await openSchedules();
   await page.getByRole('button', { name: '重新授权', exact: true }).waitFor();
   await page.getByRole('button', { name: '重新授权', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '授权并启用', exact: true }).click();
@@ -331,6 +335,12 @@ try {
   await runDue();
   await page.getByRole('heading', { name: '授权续期联调' }).waitFor();
   record('Device revocation pauses the task and explicit UI reauthorization restores execution');
+  const lastResult = page.getByRole('button', { name: '上次结果：授权续期联调', exact: true });
+  await lastResult.waitFor();
+  await screenshot('schedule-last-result');
+  await lastResult.click();
+  await page.locator('.assistant-body').first().waitFor();
+  record('The scheduled task links directly to its completed conversation');
 
   await settings();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -470,7 +480,7 @@ try {
     });
   }
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).click();
+  await openSchedules();
   await page.getByRole('button', { name: /运行记录/ }).click();
   await page.getByText('浏览器联调失败 29：尚未开始执行', { exact: true }).waitFor();
   assert.equal(await page.locator('tbody tr').count(), 25);

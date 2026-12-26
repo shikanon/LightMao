@@ -1,5 +1,10 @@
 import { useEffect, useId, useRef, useState, type RefObject, type KeyboardEvent } from 'react';
+import { useWorkspace } from '../context';
 import {
+  addMenuCommands,
+  type AddCategory,
+  recentCommandsKey,
+  rememberCommand,
   SLASH_COMMANDS,
   composerToken,
   slashSelection,
@@ -11,6 +16,28 @@ import {
 } from './slash-composer';
 import './slash-composer.css';
 
+// Keep unsent skill and asset selections with the original conversation when
+// opening a new workbench from the add menu. Do not persist them across logins.
+export function useComposerSelection(key: string) {
+  const [sessions, setSessions] = useState(() => new Map<string, string[]>());
+  useEffect(() => {
+    const clear = () => setSessions(new Map());
+    window.addEventListener('lightmao:auth-cleared', clear);
+    return () => window.removeEventListener('lightmao:auth-cleared', clear);
+  }, []);
+  const update = (change: string[] | ((current: string[]) => string[])) => {
+    setSessions((previous) => {
+      const next = new Map(previous);
+      const ids = typeof change === 'function' ? change(previous.get(key) ?? []) : change;
+      next.delete(key);
+      if (ids.length) next.set(key, ids);
+      if (next.size > 48) next.delete(next.keys().next().value!);
+      return next;
+    });
+  };
+  return [sessions.get(key) ?? [], update] as const;
+}
+
 interface Options extends ComposerSources {
   scopeKey: string;
   prompt: string;
@@ -21,6 +48,8 @@ interface Options extends ComposerSources {
   notify: (message: string) => void;
 }
 export function useSlashComposer(options: Options) {
+  const w = useWorkspace();
+  const recentKey = recentCommandsKey(w.local.runtime.deviceId, w.cloud.user.id, w.session?.projectId);
   const latest = useRef(options);
   latest.current = options;
   const selections = useRef(new Map<string, { mode: SlashMode; revision: number }>()),
@@ -57,7 +86,6 @@ export function useSlashComposer(options: Options) {
   };
   const focus = () => latest.current.composerRef.current?.focus({ preventScroll: true });
   const choose = (item: ComposerCommand, fromSlash = true) => {
-    if (item.disabledReason) return;
     const value = latest.current;
     const next = item.mode;
     if (next === 'goal' || next === 'plan') {
@@ -69,7 +97,11 @@ export function useSlashComposer(options: Options) {
     } else if (next === 'skill' || next === 'asset') {
       const ids = next === 'skill' ? value.skillIds : value.assetIds;
       const select = next === 'skill' ? value.onSkills : value.onAssets;
-      select(ids.includes(item.id) ? ids.filter((id) => id !== item.id) : [...ids, item.id]);
+      const selected = ids.includes(item.id);
+      const available = next === 'skill' ? value.skills : value.assets;
+      if (!available.some((entry) => entry.id === item.id)) return;
+      select(selected ? ids.filter((id) => id !== item.id) : [...ids, item.id]);
+      if (!selected) rememberCommand(recentKey, item);
       if (!fromSlash) return;
     }
     if (fromSlash && token) value.setPrompt(value.prompt.slice(0, token.start));
@@ -104,7 +136,12 @@ export function useSlashComposer(options: Options) {
     setActive,
     id,
     choose,
-    addItems: () => matchingCommands('', options),
+    focus,
+    recentKey,
+    addItems: (query?: string, category?: AddCategory, recent?: string[]) =>
+      addMenuCommands(options, query, category, recent),
+    hasSkills: options.skills.length > 0,
+    hasAssets: options.assets.length > 0,
     close,
     remove: () => {
       setMode('act');

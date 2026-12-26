@@ -1,15 +1,38 @@
+.tool-center.task-center {
+  --tools-max: 1520px;
+  --tools-gutter: clamp(14px, 3cqi, 42px);
+}
+.task-center > .tool-tabs-segment {
+  flex: none;
+  margin-top: 20px;
+  margin-left: calc(max(0px, (100cqi - var(--tools-max)) / 2) + var(--tools-gutter));
+}
+.task-center > .tool-tab-panel {
+  flex: 1;
+  min-height: 0;
+}
+.task-center .page-scroll {
+  height: 100%;
+}
+.task-center .tb-start-tip {
+  max-width: 32em;
+  margin: -8px auto 20px;
+  line-height: 1.65;
+  font-size: var(--type-ui);
+  color: var(--muted);
+  text-wrap: balance;
+}
 .tb-page {
   --tb-bg: var(--page-background, var(--page-surface));
   --tb-muted: color-mix(in srgb, var(--muted) 85%, var(--text));
   --tb-column: color-mix(in srgb, var(--page-subtle) 72%, var(--tb-bg));
-  --tb-gutter: clamp(14px, 3cqi, 42px);
   container: board / inline-size;
   font-variant-numeric: tabular-nums;
 }
 .tb-wrap {
-  max-width: 1520px;
+  max-width: var(--tools-max);
   margin: auto;
-  padding: 0 var(--tb-gutter) 60px;
+  padding: 0 var(--tools-gutter) 60px;
 }
 .tb-center {
   display: grid;
@@ -45,12 +68,6 @@
   gap: 20px;
   padding-block: 16px;
   border-bottom: 1px solid var(--line);
-}
-.tb-toolbar h1 {
-  font-size: var(--type-title);
-  font-weight: 620;
-  letter-spacing: -0.5px;
-  white-space: nowrap;
 }
 .tb-controls {
   margin-left: auto;
@@ -422,15 +439,9 @@ button.tb-blank {
   padding: clamp(42px, 12vh, 132px) 0 30px;
 }
 .tb-start h2 {
-  margin: 24px 0 10px;
+  margin: 24px 0 18px;
   font-size: var(--type-section);
   font-weight: 580;
-}
-.tb-start p {
-  color: var(--muted);
-  font-size: var(--type-ui);
-  line-height: 1.9;
-  margin-bottom: 21px;
 }
 .tb-diagram {
   display: inline-flex;
@@ -502,10 +513,28 @@ button.tb-blank {
 .modal .tb-failure {
   margin-top: 10px;
 }
+.modal:has(> .tb-form) {
+  display: flex;
+  flex-direction: column;
+  max-height: min(90dvh, 100%);
+  overflow: hidden;
+}
+.modal:has(> .tb-form) > header {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
 .modal .tb-form {
-  border: none;
+  margin: 0 -8px;
+  padding: 3px 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-padding: 6px;
+}
+.modal .tb-form > fieldset {
   margin: 0;
   padding: 0;
+  border: none;
   min-width: 0;
 }
 .modal .tb-form label {
@@ -544,8 +573,7 @@ button.tb-blank {
   background: var(--page-surface);
   box-shadow: 0 1px 4px #13203d18;
 }
-.modal .tb-form .tb-check,
-.modal footer .tb-check {
+.modal .tb-form .tb-check {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -554,11 +582,7 @@ button.tb-blank {
   cursor: pointer;
   margin-right: auto;
 }
-.modal footer .tb-check {
-  margin-bottom: 0;
-}
-.modal .tb-form label.tb-check input,
-.modal footer label.tb-check input {
+.modal .tb-form label.tb-check input {
   margin: 0;
   padding: 0;
   width: 14px;
@@ -626,7 +650,7 @@ button.tb-blank {
 .tb-options select {
   padding: 5px 7px;
   font-size: var(--type-caption);
-  max-width: min(46%, 240px);
+  max-width: min(52%, 320px);
   text-overflow: ellipsis;
 }
 .tb-options select + select {
@@ -666,12 +690,48 @@ button.tb-blank {
   background: var(--accent-soft);
 }
 .tb-compose-more {
-  margin-top: 10px;
+  margin-top: 8px;
+  justify-content: space-between;
   color: var(--muted);
   font-size: var(--type-caption);
 }
+.tb-lane-options {
+  margin-top: 6px;
+}
+.tb-lane-options summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: var(--type-ui);
+}
+.tb-lane-options summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-lane-options summary::-webkit-details-marker {
+  display: none;
+}
+.tb-lane-options summary:hover {
+  background: var(--page-subtle);
+  color: var(--text);
+}
+.tb-lane-options[open] summary {
+  margin-bottom: 8px;
+}
+.tb-lane-options[open] summary svg {
+  transform: rotate(90deg);
+}
+.modal .tb-lane-options label.tb-check:last-child {
+  margin-bottom: 4px;
+}
 .modal .tb-submit {
   margin-top: 14px;
+  padding-top: 14px;
 }
 @container board (max-width: 770px) {
   .tb-lane > header {
@@ -688,9 +748,6 @@ button.tb-blank {
   }
   .tb-toolbar {
     gap: 8px;
-  }
-  .tb-toolbar h1 {
-    font-size: var(--type-title);
   }
   .tb-cell {
     padding: 5px;

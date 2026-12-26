@@ -28,12 +28,15 @@ function selectedSkill(messages: Completion['messages']) {
   }
 }
 
-export function mockCompletion(body: Completion, res: ServerResponse) {
+type WriteFixture = { path: string; content: string };
+export function mockCompletion(body: Completion, res: ServerResponse, output?: WriteFixture) {
   const id = randomUUID();
   const available = new Set(body.tools?.map((tool) => tool.function.name));
   const last = body.messages.findLastIndex((message) => message.role === 'user');
   const results = body.messages.slice(last + 1).filter((message) => message.role === 'tool');
   const names = ['list_files', 'inspect_project'].filter((name) => available.has(name));
+  if (output && available.has('write_file') && JSON.stringify(body.messages[last]?.content ?? '').includes(output.path))
+    names.splice(0, names.length, 'write_file');
   const skillId = selectedSkill(body.messages);
   if (skillId && available.has('read_skill_resource')) names.push('read_skill_resource');
   const calls = results.length
@@ -45,7 +48,7 @@ export function mockCompletion(body: Completion, res: ServerResponse) {
         function: {
           name,
           arguments: JSON.stringify(
-            name === 'read_skill_resource'
+            name === 'write_file' ? output : name === 'read_skill_resource'
               ? { skillId, path: 'SKILL.md' }
               : name === 'list_files'
                 ? { path: '.' }
@@ -79,7 +82,7 @@ export function mockCompletion(body: Completion, res: ServerResponse) {
   res.end('data: [DONE]\n\n');
 }
 
-export async function startMockModel() {
+export async function startMockModel(output?: WriteFixture) {
   const arkKey = randomUUID();
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/chat/completions') return res.writeHead(404).end();
@@ -89,7 +92,7 @@ export async function startMockModel() {
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
       if (body.stream !== true || !Array.isArray(body.messages)) return res.writeHead(400).end();
-      mockCompletion(body, res);
+      mockCompletion(body, res, output);
     } catch {
       if (!res.headersSent) res.writeHead(400);
       res.end();
@@ -114,8 +117,9 @@ export async function startMockModel() {
 export async function createMockApi(
   options: Omit<ApiOptions, 'arkBase' | 'arkKey'>,
   factory = createApi,
+  output?: WriteFixture,
 ) {
-  const { close, ...upstream } = await startMockModel();
+  const { close, ...upstream } = await startMockModel(output);
   try {
     const api = await factory({ ...options, ...upstream });
     api.app.addHook('onClose', close);

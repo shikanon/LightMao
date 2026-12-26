@@ -198,8 +198,8 @@ export function CommandPalette({
       },
       {
         id: 'task-board',
-        label: '任务看板',
-        hint: '泳道与任务分发',
+        label: '批量任务',
+        hint: '任务看板与泳道',
         icon: <Kanban size={15} />,
         keywords: 'tasks board kanban 任务看板 泳道 并行 分发',
       },

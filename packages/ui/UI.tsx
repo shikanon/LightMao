@@ -10,23 +10,35 @@ export function SearchBox({
   onChange,
   placeholder = '搜索…',
   textOnly = false,
+  inputRef,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   textOnly?: boolean;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }) {
+  const internalRef = useRef<HTMLInputElement>(null);
+  const field = inputRef ?? internalRef;
   return (
     <div className="searchbox">
       {!textOnly && <Search size={17} />}
       <input
+        ref={field}
         aria-label={placeholder}
         placeholder={placeholder}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       />
       {value && (
-        <button aria-label="清空搜索" onClick={() => onChange('')}>
+        <button
+          type="button"
+          aria-label="清空搜索"
+          onClick={() => {
+            field.current?.focus();
+            onChange('');
+          }}
+        >
           {textOnly ? '清空' : <X size={14} />}
         </button>
       )}
@@ -95,7 +107,8 @@ export function Modal({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const element = ref.current;
-    const initial = element?.querySelector<HTMLElement>('[data-initial-focus]') ??
+    const initial =
+      element?.querySelector<HTMLElement>('[data-initial-focus]') ??
       element?.querySelector<HTMLElement>('input,textarea,select,button');
     initial?.focus();
     const key = (e: KeyboardEvent) => {

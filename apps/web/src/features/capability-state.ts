@@ -15,6 +15,7 @@ import {
 } from '../../../../packages/shared/expert-teams';
 import type {
   CloudBootstrap,
+  LocalBootstrap,
   McpPlugin,
   Plugin,
   Project,
@@ -109,6 +110,35 @@ export function builtinState(
     return active;
   if (!global.length) return needsTeam(ctx);
   return { ...active, label: '仅通用部分', tone: 'neutral' as const };
+}
+
+// Separate the global switch from known project and device prerequisites.
+// A run can still narrow its own tool set (for example in planning mode).
+export function pluginBlockReason(
+  plugin: Plugin,
+  project: Pick<Project, 'access' | 'status'> | undefined,
+  runtime: Pick<LocalBootstrap['runtime'], 'online' | 'isolation' | 'computer'>,
+  dependencies: { plugin: Plugin; state: { active: boolean } }[],
+) {
+  if (!runtime.online) return '本地服务离线';
+  if (project?.status === 'archived' || project?.access === 'revoked') return '项目不可用';
+  if (plugin.id === 'writer' || plugin.id === 'native-shell') {
+    if (!project) return '未选择项目';
+    if (project.access !== 'write') return '需要可写项目';
+  }
+  if (plugin.id === 'native-shell') {
+    const { isolation } = runtime;
+    if (isolation?.platform === 'darwin' && !isolation.available) return '本机不可用';
+    if (isolation && !plugin.tools.includes(isolation.platform === 'win32' ? 'powershell' : 'bash'))
+      return '本机不可用';
+    for (const [id, tool, name] of [['workspace', 'read_file', '项目文件'], ['writer', 'write_file', '文件创作']]) {
+      const dep = dependencies.find((entry) => entry.plugin.id === id);
+      if (!dep?.state.active || !dep.plugin.tools.includes(tool)) return '需启用' + name;
+    }
+  }
+  const host = runtime.computer;
+  if (plugin.id === 'computer-use' && host !== undefined && !host?.nativeWindows && !host?.browsers.length)
+    return '本机不可用';
 }
 
 export function mcpState(plugin: McpPlugin, ctx?: Context) {

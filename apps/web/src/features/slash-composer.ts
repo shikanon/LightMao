@@ -1,5 +1,10 @@
-import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
-import { skillState } from './capability-state';
+import {
+  expertTeamMatchesEngine,
+  skillAvailable,
+  skillScope,
+  workbenchTeams,
+  type ExpertTeamId,
+} from '../../../../packages/shared/expert-teams';
 import type { Project, SkillSummary } from '../../../../packages/shared/types';
 
 export type SlashMode = 'act' | 'plan' | 'goal';
@@ -39,26 +44,32 @@ type Item = {
   slug?: string;
   name: string;
   description?: string;
-  disabledReason?: string;
 };
 
-// Show the full library while preserving the agent's project and team checks.
+// The composer only offers actions available in this conversation.
 export function composerSkills(
   skills: readonly SkillSummary[],
   project: Pick<Project, 'id' | 'capabilityPauses'> | undefined,
   team: ExpertTeamId | null,
 ): Item[] {
-  const available: Item[] = [];
-  const unavailable: Item[] = [];
-  const context = { projectId: project?.id ?? '', team, pauses: project?.capabilityPauses };
-  for (const skill of skills) {
-    const { id, slug, name, description } = skill;
-    const state = skillState(skill, context);
-    if (state.active) available.push({ id, slug, name, description });
-    else unavailable.push({ id, slug, name, description, disabledReason: state.label });
-  }
-  return [...available, ...unavailable];
+  return skills.filter((skill) =>
+    skillAvailable(skill, project?.id ?? '', team, project?.capabilityPauses),
+  );
 }
+
+export function composerWorkbenches(
+  skills: readonly SkillSummary[],
+  project: Pick<Project, 'id' | 'engine' | 'capabilityPauses'>,
+) {
+  const specialized = skills.filter((skill) => skillScope(skill).kind === 'expert-team');
+  return workbenchTeams
+    .filter((team) => expertTeamMatchesEngine(team.id, project.engine))
+    .map((team) => ({
+      ...team,
+      skills: composerSkills(specialized, project, team.id),
+    }));
+}
+
 export interface ComposerSources {
   skills: Item[];
   assets: Item[];
@@ -77,7 +88,6 @@ export type ComposerCommand = {
   description?: string;
   command?: string;
   checked?: boolean;
-  disabledReason?: string;
 };
 
 export function matchingCommands(
@@ -101,7 +111,7 @@ export function matchingCommands(
       ['skill', '技能', sources.skills, sources.skillIds],
       ['asset', '资料空间', sources.assets, sources.assetIds],
     ] as const) {
-      for (const { id, slug, name, description, disabledReason } of items)
+      for (const { id, slug, name, description } of items)
         commands.push({
           mode,
           group,
@@ -109,7 +119,6 @@ export function matchingCommands(
           slug,
           name,
           description,
-          disabledReason,
           checked: selected.includes(id),
         });
     }
@@ -123,4 +132,67 @@ export function matchingCommands(
       item.description?.toLowerCase().includes(term) ||
       (!item.command && (item.mode.startsWith(term) || item.id.toLowerCase() === term)),
   );
+}
+
+export type AddCategory = 'all' | 'skill' | 'asset';
+const recentLimit = 3;
+type RecentStore = Pick<Storage, 'getItem' | 'setItem'>;
+
+export function recentCommandsKey(deviceId: string | undefined, userId: string, projectId?: string) {
+  return projectId ? 'lightmao.add-menu.v1:' + JSON.stringify([deviceId, userId, projectId]) : '';
+}
+
+export function readRecentCommands(key: string, store?: RecentStore): string[] {
+  if (!key) return [];
+  try {
+    const items = JSON.parse((store ?? localStorage).getItem(key) || '[]');
+    return Array.isArray(items)
+      ? items.filter((item) => typeof item === 'string').slice(0, recentLimit)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function commandKey(item: ComposerCommand) {
+  return item.mode + ':' + item.id;
+}
+
+export function rememberCommand(key: string, item: ComposerCommand, store?: RecentStore) {
+  if (!key || (item.mode !== 'skill' && item.mode !== 'asset')) return;
+  const recent = new Set([commandKey(item), ...readRecentCommands(key, store)]);
+  try {
+    (store ?? localStorage).setItem(key, JSON.stringify([...recent].slice(0, recentLimit)));
+  } catch {
+    // Storage can be disabled or full. Selection must still work.
+  }
+}
+
+// Never hydrate command data from history. Resolve IDs against this conversation's
+// current permissions, and promote rather than duplicate items in the full list.
+export function addMenuCommands(
+  sources: Pick<ComposerSources, 'skills' | 'assets' | 'skillIds' | 'assetIds'>,
+  query = '',
+  category: AddCategory = 'all',
+  recent: string[] = [],
+) {
+  const commands = matchingCommands(query.trim(), sources);
+  const filtered = category !== 'all' || !!query.trim();
+  if (!filtered && !recent.length) return commands;
+  const actions: ComposerCommand[] = [];
+  const library = new Map<string, ComposerCommand>();
+  for (const command of commands) {
+    if (command.mode === 'skill' || command.mode === 'asset') {
+      if (category === 'all' || category === command.mode) library.set(commandKey(command), command);
+    } else if (!filtered) actions.push(command);
+  }
+  if (!filtered) {
+    for (const key of recent.slice(0, recentLimit)) {
+      const command = library.get(key);
+      if (!command) continue;
+      actions.push({ ...command, group: '最近使用' });
+      library.delete(key);
+    }
+  }
+  return [...actions, ...library.values()];
 }

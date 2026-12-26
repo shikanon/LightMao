@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { _electron as electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
 import { Store } from '../packages/shared/store.ts';
+import { skillScope } from '../packages/shared/expert-teams.ts';
 import { decodePng } from '../packages/shared/rgba-png.ts';
 import { TaskJournal } from '../apps/agent/task-journal.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -418,30 +419,22 @@ async function checkWorkspace() {
   record('Brand search switches sessions, remains available with sidebar collapsed and supports Ctrl+K');
   {
     const editor = window.getByRole('textbox', { name: '发送消息', exact: true });
-    const hint = window.locator('.has-task-hint textarea');
+    const hint = window.getByRole('group', { name: '快捷任务' });
     await hint.waitFor();
-    assert.equal(await window.locator('.suggestions, .task-hint-key').count(), 0);
-    const initialHint = await editor.getAttribute('placeholder');
-    await until(async () => (await editor.getAttribute('placeholder')) !== initialHint, 'Empty draft did not rotate');
-    const placeholder = await editor.getAttribute('placeholder');
-    const suggested = placeholder.replace(/（按\sTab\s填\u2060?入）$/, '');
-    assert.notEqual(suggested, placeholder);
-    assert([
-      '阅读项目说明和目录，概括项目目标、结构和下一步。',
-      '按主题整理现有资料，列出要点和对应的来源文件。',
-      '根据项目现状，拟一份包含步骤和验收标准的工作计划。',
-    ].includes(suggested));
-    assert(await editor.evaluate((node) => Number(getComputedStyle(node, '::placeholder').opacity) < 1));
+    assert.deepEqual(await hint.locator('button > span').allTextContents(), ['梳理项目结构', '按主题整理资料', '制定工作计划']);
+    assert.equal(await editor.getAttribute('placeholder'), '输入任务…');
     assert.equal(await editor.inputValue(), '');
     await editor.press('Tab');
-    assert.equal(await editor.inputValue(), suggested);
+    assert.equal(await editor.inputValue(), '阅读项目说明和目录，概括项目目标、结构和下一步。');
     assert(await hint.isHidden());
     assert(await editor.evaluate((node) => node === document.activeElement && node.selectionStart === node.value.length));
-    await delay(5200);
-    assert.equal(await editor.inputValue(), suggested);
     await editor.fill('');
     await hint.waitFor();
-    assert.equal(await editor.getAttribute('placeholder'), placeholder);
+    await hint.getByRole('button', { name: '制定工作计划' }).click();
+    assert.match(await editor.inputValue(), /步骤和验收标准/);
+    assert(await hint.isHidden());
+    await editor.fill('');
+    await hint.waitFor();
     await editor.press('Escape');
     await hint.waitFor({ state: 'hidden' });
     await editor.press('Tab');
@@ -455,7 +448,7 @@ async function checkWorkspace() {
     assert.equal(await window.getByRole('combobox', { name: '工作台', exact: true }).count(), 0);
     await window.getByRole('button', { name: /^选择模型/ }).waitFor();
     assert.equal(await window.getByRole('slider', { name: '思考深度' }).isVisible(), false);
-    record('Quick tasks and multiline input work; team selection stays in project settings');
+    record('Quick tasks work with click and Tab, hide while editing, and support Escape');
   }
   const openHistory = async () => {
     await button('打开命令面板').click();
@@ -499,16 +492,16 @@ async function checkWorkspace() {
   await button('展开侧边栏').click();
   assert(await window.locator('.session-history-page').isVisible());
   const mainNav = window.getByRole('navigation', { name: '主导航' });
-  const destinations = ['任务看板', '工具', '资源'];
+  const destinations = ['任务', '工具', '资源'];
   assert.deepEqual(await mainNav.getByRole('button').allTextContents(), destinations);
   const sessionEntry = window.locator('.project-tree .session-item').filter({ hasText: '角色移动与交互' });
   for (const label of ['历史会话', ...destinations, '定时任务']) {
     if (label !== '历史会话') {
-      const container = label === '定时任务' ? window.locator('.projects-caption') : mainNav;
-      const entry = container.getByRole('button', { name: label, exact: true });
+      const entry = mainNav.getByRole('button', { name: label === '定时任务' ? '任务' : label, exact: true });
       await entry.click();
+      if (label === '定时任务') await window.getByRole('tab', { name: label, exact: true }).click();
       assert.equal(await entry.getAttribute('aria-current'), 'page');
-      assert.equal(await mainNav.locator('[aria-current]').count(), label === '定时任务' ? 0 : 1);
+      assert.equal(await mainNav.locator('[aria-current]').count(), 1);
       assert.equal(await window.getByRole('tablist', { name: '工具分类' }).count(), label === '工具' ? 1 : 0);
     }
     await sessionEntry.click();
@@ -935,7 +928,9 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       await add.click();
       const skillGroup = picker.getByRole('group', { name: '技能', exact: true });
       const listed = await skillGroup.locator('button span').allTextContents();
-      for (const skill of api.store.list('skill', owner)) assert(listed.includes(skill.name), skill.name);
+      for (const skill of api.store.list('skill', owner)) {
+        if (skill.enabled && skillScope(skill).kind === 'global') assert(listed.includes(skill.name), skill.name);
+      }
       const choices = picker.getByRole('checkbox', { disabled: false });
       const chips = workbench.locator('.context-chips button');
       await choices.first().check();
@@ -1180,7 +1175,8 @@ async function checkBackgroundTasks() {
     const o = journal.enqueue(owner, task.id, 'manual');
     journal.failed(owner, o.id, { statusCode: 400, message: `QA 触发失败 ${i + 1}：运行尚未创建` });
   }
-  await window.locator('.projects-caption').getByRole('button', { name: '定时任务', exact: true }).click();
+  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '任务', exact: true }).click();
+  await window.getByRole('tab', { name: '定时任务', exact: true }).click();
   await window.getByRole('button', { name: /运行记录/ }).click();
   await window.getByText('QA 触发失败 29：运行尚未创建', { exact: true }).waitFor();
   assert.equal(await window.locator('tbody tr').count(), 25);

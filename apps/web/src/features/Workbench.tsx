@@ -31,7 +31,6 @@ import {
   Maximize2,
   Minimize2,
   SlidersHorizontal,
-  Gamepad2,
 } from 'lucide-react';
 import { defaultUrlTransform } from 'react-markdown';
 import { Markdown } from '../components/MarkdownContent';
@@ -76,7 +75,7 @@ import { ConversationAttachments, ComposerShortcutHint } from './ConversationAtt
 import { desktopShortcutLabels } from './useDesktopShortcuts';
 import { modelImageInput } from '../../../../packages/shared/model-budget';
 import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
-import { useSlashComposer, SlashModePill } from './useSlashComposer';
+import { useComposerSelection, useSlashComposer, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
 import { WorkspaceStart } from './WorkspaceStart';
 import { TracePanel } from './TracePanel';
@@ -93,25 +92,25 @@ import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { agentRequestMode } from '../../../../packages/shared/agent-request-mode';
 import {
-  isGameExpertTeam, expertTeamById, resolveExpertTeam, skillAvailable,
+  isGameExpertTeam, expertTeamById, resolveExpertTeam,
 } from '../../../../packages/shared/expert-teams';
 import { composerSkills } from './slash-composer';
-// Keep the shortcut together when a narrow composer wraps the placeholder.
-const taskHintSuffix = '（按\u00a0Tab\u00a0填\u2060入）';
+import { teamIcon } from './workbench-labels';
+
 const generalTasks = [
-  { icon: Files, label: '梳理项目', text: '阅读项目说明和目录，概括项目目标、结构和下一步。' },
-  { icon: FileText, label: '整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
-  { icon: Lightbulb, label: '制定计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
+  { icon: Files, label: '梳理项目结构', text: '阅读项目说明和目录，概括项目目标、结构和下一步。' },
+  { icon: FileText, label: '按主题整理资料', text: '按主题整理现有资料，列出要点和对应的来源文件。' },
+  { icon: Lightbulb, label: '制定工作计划', text: '根据项目现状，拟一份包含步骤和验收标准的工作计划。' },
 ];
 const contentTasks = [
-  { icon: Code2, label: '知识动画', text: '用代码制作一段 30 秒的知识视频，用文字和 UI 动画讲清浏览器如何加载网页，配中文旁白和字幕，导出横屏 MP4 和源码。' },
-  { icon: Film, label: '电影镜头', text: '用视频模型直接生成一段 8 秒横屏真人玄幻镜头。雨夜的剑客冲过石桥，镜头贴地跟拍，绕到身侧再升高，露出云海中的山城。' },
-  { icon: Image, label: '混合剪辑', text: '制作一段介绍潮汐的竖屏视频。搜索可用的海岸实景素材，用代码绘制 3D 日月地球示意动画，配旁白并标注素材来源。' },
+  { icon: Code2, label: '制作知识动画', text: '用代码制作一段 30 秒动画，讲清浏览器如何加载网页，配中文旁白和字幕。' },
+  { icon: Film, label: '把脚本拆成分镜', text: '把项目里的视频脚本拆成分镜表，列出每个镜头的时长、景别、画面和旁白。' },
+  { icon: Image, label: '剪辑竖屏视频', text: '将海岸实拍与日月地球动画剪在一起，做一段解释潮汐的竖屏视频。' },
 ];
 const gameTasks = [
-  { icon: Code2, label: '检查项目', text: '检查当前项目的目录和引擎配置' },
-  { icon: Lightbulb, label: '设计关卡', text: '帮我设计一个循序渐进的新手关卡' },
-  { icon: Image, label: '整理素材', text: '整理这个项目的素材命名规范' },
+  { icon: Code2, label: '检查引擎配置', text: '检查当前项目的目录和引擎配置' },
+  { icon: Lightbulb, label: '设计新手关卡', text: '帮我设计一个循序渐进的新手关卡' },
+  { icon: Image, label: '统一素材命名', text: '整理这个项目的素材命名规范，列出重命名前后的对照表。' },
 ];
 class CanvasBoundary extends Component<{ active: boolean; children: ReactNode }> {
   state = { failed: false };
@@ -238,8 +237,6 @@ export function Workbench({
     [busy, setBusy] = useState(false),
     [runEvents, setRunEvents] = useState<RunEvent[]>([]),
     [streamText, setStreamText] = useState(''),
-    [skillIds, setSkillIds] = useState<string[]>([]),
-    [assetIds, setAssetIds] = useState<string[]>([]),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
   const [permissionIssue, setPermissionIssue] = useState<PermissionIssue>();
@@ -430,16 +427,29 @@ export function Workbench({
     projectId: project?.id || '',
     sessionId: s?.id || w.activeSessionId,
   };
+  const scopeKey = conversationStateKey(conversationScope);
+  const [skillIds, setSkillIds] = useComposerSelection(scopeKey);
+  const [selectedAssetIds, setAssetIds] = useComposerSelection(scopeKey);
+  const assetIds = selectedAssetIds.filter((id) => w.cloud.assets.some((asset) => asset.id === id));
   const input = useDesktopComposer({
     scope: conversationScope,
     composerRef: composer,
-    onNewSession: () => w.newSession(),
+    onNewSession: async () => { await w.newSession(); },
     onEscape: () => escapeSlash.current(),
     disabled: unavailable || w.creatingSession || !s,
     notify: w.notify,
     persistent: persistentUi,
   });
   const { prompt, setPrompt } = input;
+  // Apply the task reference only after the original session's saved draft has loaded.
+  useEffect(() => {
+    if (!s || !w.pendingDraft || input.restoring || unavailable || w.sessionLoading) return;
+    const text = prompt ? prompt + '\n' + w.pendingDraft : w.pendingDraft;
+    if (text.length > MAX_DRAFT_LENGTH) w.notify('草稿已满，已保留原文');
+    else if (!prompt.endsWith(w.pendingDraft)) setPrompt(text);
+    w.consumeDraft();
+    composer.current?.focus({ preventScroll: true });
+  }, [s?.id, w.pendingDraft, w.sessionLoading, input.restoring, unavailable, prompt, setPrompt, w.consumeDraft]);
   const openFiles = () => {
     composer.current?.focus({ preventScroll: true });
     input.openFiles();
@@ -483,30 +493,43 @@ export function Workbench({
   const pinnedTeam = sessionTeamChoice !== 'project' && sessionTeamChoice !== 'none'
     ? expertTeamById(sessionTeamChoice)
     : undefined;
+  const exitChoice = activeTeam === project?.expertTeamId ? 'none' : 'project';
   const unpinTeam = async () => {
-    if (!s) return;
+    if (!s || s.activeRunId || unavailable) return;
     await w.perform(async () => {
       await api(`/local/sessions/${s.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ expertTeamChoice: 'project' }),
+        body: JSON.stringify({ expertTeamChoice: exitChoice }),
       });
       await w.refresh();
-    }, '已恢复为项目默认工作台');
+    }, exitChoice === 'project' && project?.expertTeamId ? '已恢复项目默认工作台' : '已退出工作台');
   };
   const contentActive = activeTeam === 'content-creation';
-  const quickTasks = contentActive ? contentTasks : gameTeamActive ? gameTasks : generalTasks;
-  const firstTask = useMemo(
-    () => (s?.id ? Math.floor(Math.random() * quickTasks.length) : 0),
-    [s?.id, quickTasks],
-  );
-  const [taskOffset, setTaskOffset] = useState(0);
+  const examples = contentActive ? contentTasks : gameTeamActive ? gameTasks : generalTasks;
+  const emptySession = !!s && !s.messages.length && !s.activeRunId && !unavailable;
+  const recentScope = emptySession && !s.worktree ? JSON.stringify([scopeKey, activeTeam]) : '';
+  const [recent, setRecent] = useState<{ scope: string; path: string }>();
+  useEffect(() => {
+    if (!recentScope || !s) return;
+    const request = new AbortController();
+    void api<{ path?: string }>(`/local/sessions/${s.id}/recent-result`, { signal: request.signal })
+      .then(({ path }) => {
+        if (!request.signal.aborted) setRecent(path ? { scope: recentScope, path } : undefined);
+      })
+      .catch(() => { /* Optional on older local agents. */ });
+    return () => request.abort();
+  }, [recentScope, s?.id]);
+  const quickTasks = recent?.scope === recentScope ? [
+    ...examples.slice(0, 2),
+    { icon: FileText, label: '继续编辑 ' + recent.path.split('/').at(-1), text: '继续编辑「' + recent.path + '」，' },
+  ] : examples;
   const [dismissedTask, setDismissedTask] = useState('');
   const skills = useMemo(
     () => composerSkills(w.skills, project, activeTeam),
     [w.skills, project, activeTeam],
   );
   const availableSkillIds = skillIds.filter((id) =>
-    skills.some((skill) => skill.id === id && !skill.disabledReason));
+    skills.some((skill) => skill.id === id));
   const slash = useSlashComposer({
     openFiles,
     skills,
@@ -515,7 +538,7 @@ export function Workbench({
     assetIds,
     onSkills: setSkillIds,
     onAssets: setAssetIds,
-    scopeKey: conversationStateKey(conversationScope),
+    scopeKey,
     prompt,
     setPrompt,
     composerRef: composer,
@@ -544,26 +567,34 @@ export function Workbench({
     modelImageInput(w.local.personalModel?.enabled ? w.local.personalModel :
       (w.cloud.agentModelRouting?.roles.main ?? w.cloud.model));
   const showTaskHint =
-    compact && s && s.messages.length === 0 && !s.activeRunId && !unavailable &&
+    s && s.messages.length === 0 && !s.activeRunId && !unavailable &&
     !w.creatingSession && !input.restoring && !prompt && !slash.composing && workMode === 'act' &&
     !input.attachments.length && !availableSkillIds.length && !assetIds.length &&
     dismissedTask !== s.id;
-  const taskHint = showTaskHint ? quickTasks[(firstTask + taskOffset) % quickTasks.length].text : '';
-  useEffect(() => {
-    if (!showTaskHint) return;
-    const timer = window.setInterval(() => {
-      setTaskOffset((offset) => (offset + 1) % quickTasks.length);
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [showTaskHint, s?.id, quickTasks]);
+  const taskHint = showTaskHint ? quickTasks[0].text : '';
+  const fillExample = (text: string) => {
+    const editor = composer.current;
+    if (!showTaskHint || !editor || editor.disabled || editor.value) return;
+    editor.focus({ preventScroll: true });
+    setPrompt(text);
+  };
+  const taskSuggestions = showTaskHint && (
+    <div className="composer-examples" role="group" aria-label="快捷任务">
+      {quickTasks.map(({ icon: Icon, label, text }, index) => (
+        <button type="button" key={text} data-tooltip={text} onClick={() => fillExample(text)}>
+          <Icon size={14} aria-hidden="true" />
+          <span>{label}</span>
+          {index === 0 && <kbd aria-hidden="true">Tab</kbd>}
+        </button>
+      ))}
+    </div>
+  );
   useEffect(() => {
     const el = composer.current;
     if (!el) return;
     el.style.height = 'auto';
-    // Let Chromium reflow the hint when the conversation pane is resized.
-    if (taskHint && CSS.supports('field-sizing: content')) return;
     el.style.height = `${Math.min(200, Math.max(compact ? 24 : 46, el.scrollHeight))}px`;
-  }, [prompt, s?.id, compact, taskHint]);
+  }, [prompt, s?.id, compact]);
   const viewport = useConversationViewport({
     scope: conversationScope,
     composerRef: composer,
@@ -584,8 +615,6 @@ export function Workbench({
     setRunEvents([]);
     setPermissionIssue(undefined);
     setStreamText('');
-    setSkillIds([]);
-    setAssetIds([]);
     setActivities({});
     setFork(undefined);
     setManage(false);
@@ -1043,7 +1072,7 @@ export function Workbench({
       data-skin-view={s.messages.length > 0 || s.activeRunId ? 'conversation' : 'welcome'}
       {...input.dropProps}
     >
-      <section className="conversation">
+      <section className={emptySession && !preview && !s.parentId ? 'conversation is-start' : 'conversation'}>
         <header className="conversation-header">
           <div className="breadcrumb">
             {compact && <span className="breadcrumb-project-name" data-tooltip={project?.name}>{project?.name || '项目'}</span>}
@@ -1063,7 +1092,7 @@ export function Workbench({
             {s.worktree && (
               <button
                 className="tb-branch"
-                data-tooltip={s.worktree.branch + '\n' + s.worktree.path + '\n打开任务看板'}
+                data-tooltip={s.worktree.branch + '\n' + s.worktree.path + '\n打开批量任务'}
                 onClick={() => w.setPage('task-board')}
               >
                 <GitBranch size={13} /><span>{s.worktree.branch}</span>
@@ -1071,6 +1100,7 @@ export function Workbench({
             )}
             {activeTeam && (() => {
               const team = expertTeamById(activeTeam);
+              const Icon = teamIcon(activeTeam);
               const short = team?.name.includes('·')
                 ? `${team.name.split('·').pop()?.trim()} 工作台`
                 : (team?.name ?? '工作台');
@@ -1079,27 +1109,17 @@ export function Workbench({
                   className={`active-team-chip${pinnedTeam ? ' pinned' : ''}`}
                   data-tooltip={team?.name}
                 >
-                  {contentActive ? <Film size={13} aria-hidden="true" /> : <Gamepad2 size={13} aria-hidden="true" />}
+                  <Icon size={13} aria-hidden="true" />
                   <span className="active-team-chip-label">{short}</span>
-                  {s.activeRunId ? null : pinnedTeam ? (
+                  {!s.activeRunId && !unavailable && (
                     <button
                       type="button"
                       className="active-team-chip-clear"
-                      aria-label="退出当前工作台，恢复项目默认"
+                      aria-label={exitChoice === 'project' ? '退出当前工作台，恢复项目默认' : '退出当前工作台'}
                       data-tooltip="退出工作台"
                       onClick={() => void unpinTeam()}
                     >
                       <X size={12} aria-hidden="true" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="active-team-chip-clear"
-                      aria-label="在项目配置中更改默认工作台"
-                      data-tooltip="在项目配置中更改工作台"
-                      onClick={() => setShowProjectSettings(true)}
-                    >
-                      <SlidersHorizontal size={12} aria-hidden="true" />
                     </button>
                   )}
                 </span>
@@ -1108,7 +1128,7 @@ export function Workbench({
           </div>
           <div>
             {embedded && <BrowserChoice {...choice} profiles={profiles} />}
-            {profiles.dialog}
+            {profiles.dialog(pages.tabs)}
             {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button
@@ -1180,29 +1200,7 @@ export function Workbench({
               </button>
             </div>
           )}
-          {s.messages.length === 0 ? !compact && (
-            <div className="welcome">
-              <div className="welcome-mark">
-                <LogoMark size={56} />
-              </div>
-              <h1>想做点什么？</h1>
-              <div className="suggestions" role="group" aria-label="快捷任务">
-                {quickTasks.map(({ icon: Icon, label, text }) => (
-                  <button
-                    key={text}
-                    data-tooltip={text}
-                    onClick={() => {
-                      setPrompt(text);
-                      composer.current?.focus();
-                    }}
-                  >
-                    <Icon size={15} />
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
+          {s.messages.length > 0 && (
             s.messages.map((m) => (
               <div
                 key={m.id}
@@ -1539,6 +1537,7 @@ export function Workbench({
               ))}
             </div>
           )}
+          {taskSuggestions}
           <div
             className="composer"
             onKeyDown={(event) => {
@@ -1550,7 +1549,7 @@ export function Workbench({
             }}
           >
             <ConversationAttachments composer={input} />
-            <div className={`slash-composer-input${taskHint ? ' has-task-hint' : ''}`}>
+            <div className="slash-composer-input">
               <SlashCommandMenu composer={slash} />
               <textarea
                 {...input.pasteProps}
@@ -1559,7 +1558,7 @@ export function Workbench({
                 ref={composer}
                 aria-label="发送消息"
                 data-tooltip={inputHint}
-                aria-description={taskHint ? `按 Tab 填入建议，按 Esc 跳过。\n${inputHint}` : inputHint}
+                aria-description={taskHint ? `按 Tab 填入「${quickTasks[0].label}」，按 Esc 跳过。\n${inputHint ?? ''}` : inputHint}
                 aria-keyshortcuts={taskHint ? 'Tab' : undefined}
                 placeholder={
                   w.creatingSession
@@ -1578,9 +1577,7 @@ export function Workbench({
                         ? '描述目标，先制定计划…'
                         : workMode === 'goal'
                           ? '输入持续执行的目标…'
-                          : taskHint
-                            ? taskHint + taskHintSuffix
-                            : compact ? '输入任务…' : '输入任务，按 / 或 @ 选择命令…'
+                          : compact ? '输入任务…' : '输入任务，按 / 或 @ 选择命令…'
                 }
                 disabled={unavailable || w.creatingSession || input.restoring}
                 value={prompt}
@@ -1599,12 +1596,12 @@ export function Workbench({
                     !e.altKey && !e.repeat && !e.currentTarget.value
                   ) {
                     e.preventDefault();
-                    setPrompt(taskHint);
+                    fillExample(taskHint);
                     return;
                   }
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    void send();
+                    if (!e.repeat) void send();
                   }
                 }}
                 rows={compact ? 1 : 2}

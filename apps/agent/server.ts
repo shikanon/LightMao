@@ -7,7 +7,7 @@ import { gameChildGuidance } from '../../packages/skills/game-collaboration.ts';
 import { ActProgress, actTruncation } from './act-progress.ts';
 import { RunWorkingMemory, workingMemoryTools } from './working-memory.ts';
 import { FileChangeJournal, type AppliedTextChange } from './file-change-journal.ts';
-import { patchOutputs, runResultReader } from './run-results.ts';
+import { patchOutputs, recentFileRuns, runResultReader } from './run-results.ts';
 import { patchPaths } from './project-patch.ts';
 import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
 import { planExecution } from './plan-execution.ts';
@@ -68,7 +68,7 @@ import {
   ActLoopWatchdog, actLoopCheckInterval, actLoopObservation, invalidArgumentStamp,
   type ActLoopCheckpoint, type ActLoopStamp,
 } from './act-loop-watchdog.ts';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -11273,6 +11273,7 @@ export async function createLocalAgent(options: AgentOptions) {
     const board: TaskBoard = new TaskBoard({
       runWithModel: (owner, fixed, work) => personal.run(owner, fixed, work),
       store, projects, session: getSession, authorize: deviceCredential, stop: stopRun,
+      resultFiles: (owner, run) => readResults(owner, run)?.files.map(file => file.path) ?? [],
       createSession: (owner, projectId, title, tree) => createSession(owner, projectId, title, true, tree),
       goal: (owner, sessionId) => workflows.goal(owner, sessionId),
       busy: lane => {
@@ -11853,6 +11854,28 @@ export async function createLocalAgent(options: AgentOptions) {
       const view = sessions.view(getSession(req.params.id, owner));
       if (board.pending(owner, view.id)) view.boardPending = true;
       return view;
+    });
+    app.get<{ Params: { id: string } }>('/local/sessions/:id/recent-result', async (req) => {
+      const owner = actor(req).id;
+      const current = getSession(req.params.id, owner);
+      if (current.worktree || current.archivedAt || current.messages.length) return {};
+      const project = getProject(current.projectId, owner);
+      const team = resolveExpertTeam(current.expertTeamChoice, project.expertTeamId);
+      for (const { runId, sessionId } of recentFileRuns(store, owner, project.id)) {
+        if (sessionId === current.id) continue;
+        const run = store.get<Run>('run', runId, owner);
+        if (!run || run.status !== 'completed' || run.sessionId !== sessionId ||
+          run.projectId !== project.id || (run.expertTeamId ?? null) !== (team ?? null)) continue;
+        const source = sessions.findRuntime(sessionId, owner);
+        if (!source || source.projectId !== project.id || source.archivedAt || source.worktree) continue;
+        const files = readResults(owner, run)?.files ?? [];
+        for (const { path } of files.slice(0, 3)) {
+          const file = await projects.nativeTarget(owner, project.id, path)
+            .then(target => stat(target.path)).catch(() => undefined);
+          if (file?.isFile()) return { path };
+        }
+      }
+      return {};
     });
     app.patch<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
       const owner = actor(req).id;

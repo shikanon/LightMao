@@ -145,7 +145,7 @@ try {
     local = await createLocalAgent({ seedExampleForTests: true, dataDir, apiUrl: apiBase, tickMs: 60000 });
     await local.app.listen({ host: '127.0.0.1', port: 0 });
     proxy = desktop.createDesktopServer({
-      webRoot: resolve('dist/web'),
+      webRoot: resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web'),
       apiBase,
       agentBase: `http://127.0.0.1:${local.app.server.address().port}`,
     });
@@ -186,20 +186,19 @@ try {
   const initialCloudSkills = api.store.list('skill', owner).length,
     initialCloudAssets = api.store.list('asset', owner).length;
   const shortcuts = page.getByRole('group', { name: '快捷任务' });
-  const generalTasks = ['梳理项目', '整理资料', '制定计划'];
+  const generalTasks = ['梳理项目结构', '按主题整理资料', '制定工作计划'];
   const composer = page.getByRole('textbox', { name: '发送消息', exact: true });
   await composer.waitFor();
   await shot('general-workspace');
-  if (native) {
-    // The desktop composer shows inline task hints instead of welcome buttons.
-    assert.equal(await shortcuts.count(), 0);
-  } else {
-    await shortcuts.waitFor();
-    assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
-    await shortcuts.getByRole('button', { name: '整理资料' }).click();
-    assert.match(await composer.inputValue(), /要点和对应的来源文件/);
-    await composer.fill('');
-  }
+  await shortcuts.waitFor();
+  const shortcutLabels = () => shortcuts.locator('button > span').allTextContents();
+  assert.deepEqual(await shortcutLabels(), generalTasks);
+  await shortcuts.getByRole('button', { name: '按主题整理资料', exact: true }).click();
+  assert.match(await composer.inputValue(), /要点和对应的来源文件/);
+  assert(await composer.evaluate((editor) => editor === document.activeElement));
+  assert(await shortcuts.isHidden());
+  await composer.fill('');
+  await shortcuts.waitFor();
   await navigate('插件');
   const checkCatalog = async (selector) => {
     const tools = page.locator('.tool-center');
@@ -219,12 +218,35 @@ try {
   const teamCard = page.getByRole('article', { name: threeTeam, exact: true });
   for (const name of [canvasTeam, threeTeam, godotTeam, contentTeam])
     await page.getByRole('heading', { name, exact: true }).waitFor();
+  assert.equal(await page.locator('.workbench-card-desc').count(), 4);
+  await teamCard.getByText(/山路赛道/).waitFor();
+  const startDirect = teamCard.getByRole('button', { name: /新建会话.*我的工作区/ });
+  assert.equal(await startDirect.getAttribute('aria-haspopup'), null);
+  const priorSessions = db.list('session', owner).map(s => s.id);
+  const priorRuns = db.list('run', owner).length;
+  await page.mouse.move(0, 0);
+  await shot('workbench-single-project');
+  await teamCard.locator('.workbench-more-button').click();
+  await page.getByRole('dialog').getByRole('button', { name: /新建会话.*我的工作区/ }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(db.list('session', owner).length, priorSessions.length);
+  await startDirect.click();
+  await page.locator('.active-team-chip').getByText('Three.js 3D 工作台').waitFor();
+  assert.equal(await page.getByRole('radiogroup', { name: '选择项目' }).count(), 0);
+  const newSessions = db.list('session', owner).filter(s => !priorSessions.includes(s.id));
+  assert.equal(newSessions.length, 1);
+  assert.equal(newSessions[0].expertTeamChoice, 'game-threejs-3d');
+  assert.equal(db.get('project', newSessions[0].projectId, owner).name, '我的工作区');
+  assert.equal(db.list('run', owner).length, priorRuns);
+  assert.equal(await composer.inputValue(), '');
+  record('One compatible project appears on the workbench button and opens only an empty session after a click');
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   const projectDialog = page.getByRole('dialog');
   assert.equal(await projectDialog.getByLabel('项目类型').count(), 0);
   assert.equal(await projectDialog.getByLabel(/默认工作台/).count(), 0);
   await projectDialog.getByLabel('项目名称', { exact: true }).fill('工作台界面验证');
   await projectDialog.getByRole('button', { name: '创建项目', exact: true }).click();
+  await projectDialog.waitFor({ state: 'hidden' });
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
   const levelChoice = page.getByRole('dialog').getByRole('checkbox', { name: /^关卡设计/ });
   await contextPicker.waitFor();
@@ -232,8 +254,7 @@ try {
   const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
   const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
   await setProjectTeam('content-creation');
-  if (!native)
-    assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['知识动画', '电影镜头', '混合剪辑']);
+  assert.deepEqual(await shortcutLabels(), ['制作知识动画', '把脚本拆成分镜', '剪辑竖屏视频']);
   await page.locator('.active-team-chip').getByText(contentTeam, { exact: true }).waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('content-team-workspace');
@@ -244,8 +265,7 @@ try {
   await page.keyboard.press('Escape');
   record('Content creation offers two specialist skills in project settings');
   await setProjectTeam('game-threejs-3d');
-  if (!native)
-    assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
+  assert.deepEqual(await shortcutLabels(), ['检查引擎配置', '设计新手关卡', '统一素材命名']);
   await shot('game-team-workspace');
   assert.equal(await page.getByRole('combobox', { name: '工作台', exact: true }).count(), 0);
   await contextPicker.click();
@@ -258,16 +278,48 @@ try {
     await projectCapabilities.waitFor({ state: 'hidden' });
   }
   await setProjectTeam('');
-  if (!native) {
-    assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
-    record('Quick tasks follow the current project team, including when it is cleared');
-  }
+  assert.deepEqual(await shortcutLabels(), generalTasks);
+  record('Quick tasks follow the current project team and only populate an empty draft');
+  await composer.fill('保留当前会话的草稿');
   await contextPicker.click();
   assert.equal(await levelChoice.count(), 0);
-  await page.locator('.composer-unavailable summary').click();
-  assert(await levelChoice.isDisabled());
+  assert.equal(await page.getByText('暂不可用的技能').count(), 0);
+  const addMenu = page.getByRole('dialog', { name: '添加', exact: true });
+  const sourceSessions = sidebar.locator('.project-group[data-current="true"] .session-item');
+  assert.equal(await sourceSessions.count(), 1);
+  await addMenu.getByRole('button', { name: /工作台.*新建会话/ }).click();
+  const workbenches = page.getByRole('dialog', { name: '用工作台新建会话' });
+  await workbenches.getByText('工作台界面验证', { exact: true }).waitFor();
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await shot('composer-workbenches');
+  await workbenches.getByRole('button', { name: `用${threeTeam}新建会话` }).click();
+  await page.locator('.active-team-chip').getByText('Three.js 3D 工作台').waitFor();
+  await shortcuts.waitFor();
+  assert.equal(await sourceSessions.count(), 2);
+  const teamSession = sidebar.locator('.session-item[aria-current="true"]');
+  const checkTeamLabel = async () => {
+    assert.match(await teamSession.innerText(), /新会话.*Three.js/);
+    assert.equal(await teamSession.getAttribute('aria-description'), threeTeam);
+    assert(await teamSession.locator('span').first().evaluate((el) => el.scrollWidth <= el.clientWidth));
+  };
+  await checkTeamLabel();
+  if (!native) {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '展开导航', exact: true }).click();
+    await checkTeamLabel();
+    await shot('composer-workbench-sidebar-mobile');
+    await page.getByRole('button', { name: '收起导航', exact: true }).click();
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  assert.equal(await composer.inputValue(), '');
+  await contextPicker.click();
+  assert(await levelChoice.isEnabled());
   await page.keyboard.press('Escape');
-  record('The workbench is selected in project settings and absent from the composer');
+  await sidebar.locator('.project-group[data-current="true"] .session-item:not([aria-current])').click();
+  await until(async () => (await composer.inputValue()) === '保留当前会话的草稿', 'Draft not restored');
+  assert(await page.locator('.active-team-chip').isHidden());
+  await composer.fill('');
+  record('A workbench opens in a new conversation without changing the project or prior draft');
   await setProjectTeam('game-threejs-3d');
   const starDewRow = sidebar.getByRole('button', { name: '星露秘境', exact: true });
   const starDewMore = sidebar.getByRole('button', { name: '项目操作：星露秘境', exact: true });
@@ -344,8 +396,7 @@ try {
   await projectCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   await contextPicker.click();
   assert.equal(await levelChoice.count(), 0);
-  await page.locator('.composer-unavailable summary').click();
-  assert(await levelChoice.isDisabled());
+  assert.equal(await page.getByText('暂不可用的技能').count(), 0);
   await page.keyboard.press('Escape');
   await openProjectSettings();
   await projectCapabilityTab.click();
@@ -398,9 +449,12 @@ try {
   assert.equal(await configDialog().getByText('已启用', { exact: true }).count(), 0);
   await configDialog().getByRole('button', { name: '取消', exact: true }).click();
   await navigate('工作台');
-  await teamCard.getByRole('button', { name: '使用', exact: true }).click();
+  const beforeProjectPicker = db.list('session', owner).length;
+  await teamCard.getByRole('button', { name: '新建会话', exact: true }).click();
+  assert(await page.getByRole('radio', { name: /星露秘境/ }).isDisabled());
+  assert.equal(db.list('session', owner).length, beforeProjectPicker);
   await page.getByRole('radio', { name: /工作台界面验证/ }).click();
-  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '新建会话', exact: true }).click();
   await composer.waitFor();
   await manage('管理技能');
   await statusFor('关卡设计', '已启用');
@@ -428,9 +482,9 @@ try {
   await statusFor('关卡设计', '已启用');
   await setProjectTeam('');
   await navigate('工作台');
-  await teamCard.getByRole('button', { name: '使用', exact: true }).click();
+  await teamCard.getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('radio', { name: /工作台界面验证/ }).click();
-  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('button', { name: '退出当前工作台，恢复项目默认' }).click();
   await page.locator('.active-team-chip').waitFor({state:'hidden'});
   await manage('管理技能');
@@ -469,6 +523,9 @@ try {
   const globalTools = builtinDetails.locator('.plugin-scope-groups > div').filter({
     has: page.getByText('全局', { exact: true }),
   });
+  await builtinDetails.waitFor();
+  assert.equal(await globalTools.getByText('search_web_guidance', { exact: true }).isVisible(), false);
+  await builtinDetails.locator('summary').filter({ hasText: '查看工具' }).click();
   await globalTools.getByText('search_web_guidance', { exact: true }).waitFor();
   assert.equal(await globalTools.getByText('prepare_frontend_engine', { exact: true }).count(), 0);
   const teamTools = builtinDetails.locator('.plugin-scope-groups > div').filter({
@@ -477,16 +534,18 @@ try {
   assert.equal(await teamTools.count(), 0);
   assert.equal(await teamTools.count(), 0);
   await shot('plugin-configuration');
-  await builtinDetails.getByText('全局启停', { exact: true }).waitFor();
-  await builtinDetails.getByRole('button', { name: '全局停用', exact: true }).click();
+  const enabled = builtinDetails.getByRole('switch', { name: /^全局启用/ });
+  assert(await enabled.isChecked());
+  await enabled.click();
+  await builtinDetails.getByRole('switch', { checked: false }).waitFor();
   await builtinDetails.getByText('已停用', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await builtinDetails.waitFor({ state: 'hidden' });
   assert(await configButton(builtin).evaluate((button) => button === document.activeElement));
   await assertEnabledFirst();
   await configButton(builtin).click();
-  await builtinDetails.getByRole('button', { name: '全局启用', exact: true }).click();
-  await builtinDetails.getByText('已允许', { exact: true }).waitFor();
+  await enabled.click();
+  await builtinDetails.getByRole('switch', { checked: true }).waitFor();
   await builtinDetails.getByRole('button', { name: '关闭', exact: true }).click();
   assert.equal(await scopeFilter().count(), 0);
   await page.getByRole('heading', { name: 'Sub-Agent 协作', exact: true }).waitFor();
@@ -537,9 +596,9 @@ try {
   await contentDetail.getByText(/官方后台统一计费/).waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('content-team-detail');
-  await contentDetail.getByRole('button', { name: '使用', exact: true }).click();
+  await contentDetail.getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('radio', { name: /工作台界面验证/ }).click();
-  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '新建会话', exact: true }).click();
   const pinnedContent = page.locator('.active-team-chip').getByText(contentTeam, { exact: true });
   await pinnedContent.waitFor();
   await page.reload();
@@ -549,9 +608,9 @@ try {
     await statusFor(name, '已启用');
   await navigate('工作台');
   await page.getByRole('article', { name: contentTeam, exact: true })
-    .getByRole('button', { name: '使用', exact: true }).click();
+    .getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('radio', { name: /工作台界面验证/ }).click();
-  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '新建会话', exact: true }).click();
   await page.getByRole('button', { name: '退出当前工作台，恢复项目默认' }).click();
   await pinnedContent.waitFor({ state: 'hidden' });
   await navigate('工作台');
@@ -986,9 +1045,15 @@ try {
   const marketRow = page.locator('.skill-market-row').filter({
     has: page.getByRole('heading', { name: '试玩观察记录', exact: true }),
   });
-  const marketDownload = marketRow.getByRole('button', { name: '下载安装', exact: true });
+  const marketDownload = marketRow.getByRole('button', { name: '安装', exact: true });
   const beforeMarket = api.store.list('skill', owner).length;
   expectedFailure = true;
+  await market.click();
+  await page.getByRole('alert').filter({ hasText: '暂时无法载入技能市场' }).waitFor();
+  await shot('market-offline');
+  await page.getByRole('button', { name: '查看我的技能', exact: true }).click();
+  await page.getByRole('button', { name: '创建技能', exact: true }).waitFor();
+  assert.equal(await market.getAttribute('aria-pressed'), 'false');
   await market.click();
   await page.getByRole('alert').filter({ hasText: '暂时无法载入技能市场' }).waitFor();
   expectedFailure = false;
@@ -999,6 +1064,10 @@ try {
   await marketSearch.fill('不会匹配的搜索');
   await page.getByRole('heading', { name: '没有匹配的市场技能' }).waitFor();
   await checkCatalog('.skill-market .empty');
+  await page.getByRole('button', { name: '清空关键词', exact: true }).click();
+  assert.equal(await marketSearch.inputValue(), '');
+  assert(await marketSearch.evaluate((input) => document.activeElement === input));
+  await marketSearch.fill('不会匹配的搜索');
   await page.getByRole('button', { name: '清空搜索', exact: true }).click();
   assert.equal(await marketSearch.inputValue(), '');
   await marketSearch.fill('内容创作');
@@ -1006,7 +1075,7 @@ try {
     const row = page.locator('.skill-market-row').filter({
       has: page.getByRole('heading', { name, exact: true }),
     });
-    await row.getByRole('button', { name: '下载安装', exact: true }).click();
+    await row.getByRole('button', { name: '安装', exact: true }).click();
     const preview = page.getByRole('dialog', { name: '安装本机技能' });
     assert.equal(await preview.getByLabel('分类', { exact: true }).inputValue(), '内容创作');
     assert.equal(await preview.getByRole('combobox', { name: /安装范围/ }).inputValue(), 'global');
@@ -1037,7 +1106,7 @@ try {
     await card.waitFor({ state: 'detached' });
     await market.click();
     await marketSearch.fill('内容创作');
-    await row.getByRole('button', { name: '下载安装', exact: true }).waitFor();
+    await row.getByRole('button', { name: '安装', exact: true }).waitFor();
   }
   assert.equal(api.store.list('skill', owner).length, beforeMarket);
   await page.locator('.toast').waitFor({ state: 'hidden' });
