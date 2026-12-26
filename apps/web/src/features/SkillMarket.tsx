@@ -1,16 +1,28 @@
 import { useEffect, useState } from 'react';
 import type { SkillMarketEntry } from '../../../../packages/shared/types';
+import {
+  skillInScope,
+  skillScope,
+  type ExpertTeamId,
+} from '../../../../packages/shared/expert-teams';
 import { api, ApiError } from '../api';
-import { Empty, SearchBox } from '../components/UI';
+import { Check, Plus } from 'lucide-react';
+import { CatalogIcon, catalogSummary } from './CatalogIcon';
+import { CapabilityGroups } from './CapabilityCard';
+import { Empty, Spinner } from '../components/UI';
 import { skillSize } from './SkillResources';
 import './skill-market.css';
 
 export function SkillMarket({
+  query,
+  teamId,
   installed,
   busyId,
   onDownload,
   onShowInstalled,
 }: {
+  query: string;
+  teamId?: ExpertTeamId;
   installed: ReadonlySet<string | undefined>;
   busyId: string;
   onDownload: (entry: SkillMarketEntry) => void;
@@ -18,7 +30,6 @@ export function SkillMarket({
 }) {
   const [entries, setEntries] = useState<SkillMarketEntry[]>();
   const [error, setError] = useState('');
-  const [query, setQuery] = useState('');
   const [attempt, retry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -36,18 +47,16 @@ export function SkillMarket({
   }, [attempt]);
 
   const needle = query.trim().toLowerCase();
-  const list = (entries ?? []).filter(({ name, description, category, publisher }) =>
-    [name, description, category, publisher].some((text) => text.toLowerCase().includes(needle)),
-  );
+  const list = (entries ?? []).filter((entry) => {
+    const specialized = skillScope(entry).kind === 'expert-team';
+    if (teamId ? !specialized || !skillInScope(entry, '', teamId) : specialized) return false;
+    return [entry.name, entry.description, entry.category, entry.publisher].some((text) =>
+      text.toLowerCase().includes(needle),
+    );
+  });
 
   return (
-    <section className="skill-market" aria-labelledby="skill-market-heading">
-      <div className="skill-market-toolbar">
-        <div>
-          <h2 id="skill-market-heading">技能市场</h2>
-        </div>
-        <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索市场技能…" />
-      </div>
+    <section className="skill-market" aria-label="技能市场">
       {error ? (
         <div className="skill-market-notice">
           <p role="alert">{error}</p>
@@ -67,48 +76,45 @@ export function SkillMarket({
           正在载入技能市场…
         </div>
       ) : !list.length ? (
-        <Empty
-          title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'}
-        />
+        <Empty title={needle ? '没有匹配的市场技能' : '暂无可下载的技能'} />
       ) : (
-        <div className="skill-market-list">
-          {list.map((entry) => {
+        <CapabilityGroups key={needle} items={list} category={(entry) => entry.category} order={[]}>
+          {(entry) => {
             const ready = installed.has(entry.sha256);
+            const action = ready ? '查看本机' : busyId === entry.id ? '正在下载…' : '下载安装';
+            const details = `${entry.publisher} · v${entry.version} · ${entry.fileCount} 个文件 · ${skillSize(entry.totalBytes)}`;
             return (
-              <article className="skill-market-row" key={entry.id}>
-                <div className="skill-market-body">
-                  <div className="skill-market-entry-title">
-                    <h3>{entry.name}</h3>
-                    <span>{entry.category}</span>
-                  </div>
-                  <p>{entry.description}</p>
-                  <small>
-                    {entry.publisher} · v{entry.version} · {entry.fileCount} 个文件 ·{' '}
-                    {skillSize(entry.totalBytes)}
-                  </small>
+              <article className="skill-market-row" key={entry.id} aria-label={entry.name}>
+                <CatalogIcon id={entry.id} />
+                <div className="skill-market-body" title={entry.description + '\n' + details}>
+                  <h3 id={`market-title-${entry.id}`}>{entry.name}</h3>
+                  <p>{catalogSummary(entry.id, entry.description)}</p>
+                  <small className="catalog-sr">{details}</small>
                 </div>
-                <div className="skill-market-entry-actions">
+                <button
+                  type="button"
+                  className="catalog-action"
+                  aria-label={action}
+                  aria-describedby={`market-title-${entry.id}`}
+                  title={ready ? '已安装 · 查看本机' : action}
+                  disabled={!ready && !!busyId}
+                  onClick={() => (ready ? onShowInstalled() : onDownload(entry))}
+                >
                   {ready ? (
                     <>
-                      <span className="skill-market-installed">已安装</span>
-                      <button className="button secondary" onClick={onShowInstalled}>
-                        查看本机
-                      </button>
+                      <Check size={17} aria-hidden="true" />
+                      <span className="catalog-sr">已安装</span>
                     </>
+                  ) : busyId === entry.id ? (
+                    <Spinner />
                   ) : (
-                    <button
-                      className="button secondary"
-                      disabled={!!busyId}
-                      onClick={() => onDownload(entry)}
-                    >
-                      {busyId === entry.id ? '正在下载…' : '下载安装'}
-                    </button>
+                    <Plus size={18} aria-hidden="true" />
                   )}
-                </div>
+                </button>
               </article>
             );
-          })}
-        </div>
+          }}
+        </CapabilityGroups>
       )}
     </section>
   );

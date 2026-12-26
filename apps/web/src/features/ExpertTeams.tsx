@@ -21,7 +21,9 @@ import {
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import type { McpPlugin, Project } from '../../../../packages/shared/types';
 import { api } from '../api';
-import { Modal, Spinner } from '../components/UI';
+import { Plugins } from './Plugins';
+import { Skills } from './Skills';
+import { Empty, SearchBox, Modal, Spinner } from '../components/UI';
 import { useWorkspace } from '../context';
 import { builtinState, currentCapabilities, mcpState, skillState, workbenchMembers } from './capability-state';
 
@@ -53,7 +55,10 @@ function toolCount(count: number, connections: Connections) {
   return connections.state === 'error' ? count + '+' : count;
 }
 
-export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, team: ExpertTeamId) => void }) {
+export function ExpertTeams() {
+  const [installed, setInstalled] = useState(false);
+  const [query, setQuery] = useState('');
+  const [management, setManagement] = useState<{ team: TeamDef; list: TeamMemberList }>();
   const w = useWorkspace();
   const [connections, setConnections] = useState<Connections>({ state: 'loading' });
   const [retry, setRetry] = useState(0);
@@ -88,17 +93,40 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
     });
   const teams: TeamDef[] = [
     ...gameProductionTeams,
-    ...(showLegacy ? [gameExpertTeam] : []),
+    ...(installed && showLegacy ? [gameExpertTeam] : []),
   ];
 
+  const needle = query.trim().toLowerCase();
+  const visible = installed ? teams : teams.filter(team =>
+    (team.name + ' ' + team.description).toLowerCase().includes(needle));
+  if (management) return (
+    <>
+      <div className="team-management">
+        <button className="text-button" onClick={() => setManagement(undefined)}>← 返回工作台</button>
+        <strong>{management.team.name} · {management.list === 'skills' ? '技能' : '工具'}</strong>
+      </div>
+      {management.list === 'skills'
+        ? <Skills teamId={management.team.id} />
+        : <Plugins teamId={management.team.id} />}
+    </>
+  );
   return (
     <div className="page-scroll">
       <div className="page-content tools-page">
-        <p className="team-hint">选用工作台后，会话可使用对应的技能和工具。原有的通用能力继续可用。</p>
+        <div className="skills-toolbar">
+          <nav className="skill-view-nav" aria-label="工作台页面">
+            <button aria-pressed={!installed} onClick={() => setInstalled(false)}>工作台市场</button>
+            <button aria-pressed={installed} onClick={() => setInstalled(true)}>我的工作台</button>
+          </nav>
+          {!installed && <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索工作台…" />}
+        </div>
+        <p className="team-hint">{installed ? '已安装的工作台仅在选用时生效。' : '以下工作台已内置，选择工作台即可在新会话中使用。'}</p>
+        {!visible.length && <Empty title="没有匹配的工作台" />}
         <div className="expert-team-grid">
-          {teams.map((team) => (
+          {visible.map((team) => (
             <WorkbenchCard
               key={team.id}
+              onManage={installed ? list => setManagement({ team, list }) : undefined}
               team={team}
               connections={connections}
               onOpenDetail={() => setDetail(team)}
@@ -114,7 +142,10 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
           connections={connections}
           onRetry={() => setRetry((value) => value + 1)}
           onClose={() => setDetail(null)}
-          onManage={(list) => onManage(list, detail.id)}
+          onManage={(list) => {
+            setManagement({ team: detail, list });
+            setDetail(null);
+          }}
           onUse={() => {
             setDetail(null);
             setPicker(detail);
@@ -131,11 +162,13 @@ export function ExpertTeams({ onManage }: { onManage: (members: TeamMemberList, 
 function WorkbenchCard({
   team,
   connections,
+  onManage,
   onOpenDetail,
   onUse,
 }: {
   team: TeamDef;
   connections: Connections;
+  onManage?: (list: TeamMemberList) => void;
   onOpenDetail: () => void;
   onUse: () => void;
 }) {
@@ -162,6 +195,12 @@ function WorkbenchCard({
           {toolCount(tools.length, connections)} 工具
         </span>
       </div>
+      {onManage && (
+        <div className="workbench-manage-links">
+          <button className="text-button" onClick={() => onManage('skills')}>管理技能</button>
+          <button className="text-button" onClick={() => onManage('tools')}>管理工具</button>
+        </div>
+      )}
       <div className="workbench-card-actions">
         <button type="button" className="button primary workbench-use-button" onClick={onUse}>
           使用

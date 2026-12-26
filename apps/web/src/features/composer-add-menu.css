@@ -54,44 +54,44 @@
   z-index: 36;
   bottom: calc(100% + 5px);
   left: -1px;
-  width: min(380px, 100% + 2px);
-  max-height: min(312px, 46dvh, max(96px, 100dvh - 100% - 120px));
+  right: -1px;
+  max-height: min(326px, 46dvh, max(96px, 100dvh - 100% - 120px));
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
-  padding: 5px;
+  padding: 6px;
   border: 1px solid var(--line);
   border-radius: 15px;
   background: var(--page-surface);
   color: var(--text);
-  box-shadow: 0 5px 22px color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow: 0 3px 14px color-mix(in srgb, var(--text) 5%, transparent);
   font-size: var(--type-ui);
   text-align: left;
 }
 .composer-add-heading {
-  padding: 4px 8px;
+  padding: 5px 8px 3px;
   color: var(--muted);
   font-size: var(--type-caption);
   line-height: 18px;
 }
-.composer-add-menu [role='group'] {
+.composer-add-menu [role='group'] + [role='group'] {
   margin-top: 5px;
 }
 .composer-add-menu button {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
   min-height: 30px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   font: inherit;
+  line-height: 20px;
   color: inherit;
   border-radius: 11px;
   text-align: left;
 }
-.composer-add-menu button:enabled:is(:hover, :focus-visible),
-.composer-add-menu:not(:hover) > button:focus {
+.composer-add-menu button:enabled:is(:hover, :focus-visible) {
   background: var(--page-subtle);
 }
 .composer-add-menu button:is([aria-checked='true'], [aria-pressed='true']) {
@@ -104,8 +104,8 @@
   flex: none;
   stroke-width: 1.8;
 }
-.composer-add-menu [role='group'] svg {
-  color: var(--accent);
+.composer-add-menu [role='group'] button > svg:not(.add-check) {
+  color: var(--muted);
 }
 .composer-add-menu :is(span, small) {
   overflow: hidden;
@@ -114,7 +114,8 @@
 }
 .composer-add-menu small {
   flex: 1 1 0;
-  font-size: var(--type-caption);
+  min-width: 0;
+  font-size: var(--type-ui);
   color: color-mix(in srgb, var(--muted) 82%, var(--page-surface));
 }
 .composer-add-menu button:disabled {
@@ -122,8 +123,9 @@
   color: var(--muted);
 }
 .composer-add-menu .skill-unavailable {
-  flex: none;
+  flex: 0 0 auto;
   margin-left: auto;
+  font-size: var(--type-caption);
   color: var(--muted);
 }
 .composer-add-menu kbd,
@@ -136,4 +138,27 @@
   padding: 0 6px;
   border-radius: 9px;
   background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.composer:focus-within:has(.composer-add-menu) {
+  border-color: var(--page-border);
+  box-shadow: 0 4px 18px #00000008;
+}
+.composer-unavailable summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px;
+  cursor: pointer;
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.composer-unavailable summary::-webkit-details-marker {
+  display: none;
+}
+.composer-unavailable[open] summary svg {
+  transform: rotate(90deg);
+}
+.composer-unavailable summary:hover {
+  color: var(--text);
 }

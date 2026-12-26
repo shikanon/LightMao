@@ -1,14 +1,28 @@
-import { SlidersHorizontal, type LucideIcon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Check, ChevronRight } from 'lucide-react';
+import { useId, type ReactNode } from 'react';
+import { CatalogIcon, catalogSummary } from './CatalogIcon';
 import { Status } from '../components/UI';
 import { teamLabel } from './capability-state';
 import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
 
 export function CapabilityStatus({ state }: { state: { label: string; tone: string } }) {
+  if (state.label === '已启用')
+    return (
+      <span className="catalog-enabled">
+        <Check size={17} aria-hidden="true" />
+        <span className="catalog-sr">{state.label}</span>
+      </span>
+    );
   return <Status tone={state.tone}>{state.label}</Status>;
 }
 
-export function CapabilityContextNote({ team, filter }: { team: ExpertTeamId | null; filter?: ExpertTeamId }) {
+export function CapabilityContextNote({
+  team,
+  filter,
+}: {
+  team: ExpertTeamId | null;
+  filter?: ExpertTeamId;
+}) {
   return (
     <p className="capability-context">
       {filter && <>正在查看 {teamLabel(filter)} · </>}
@@ -26,7 +40,12 @@ export function enabledFirst<T>(items: readonly T[], enabled: (item: T) => boole
   return [...active, ...other];
 }
 
-export function CapabilityGroups<T>({ items, category, order, children }: {
+export function CapabilityGroups<T>({
+  items,
+  category,
+  order,
+  children,
+}: {
   items: T[];
   category: (item: T) => string;
   order: string[];
@@ -41,89 +60,60 @@ export function CapabilityGroups<T>({ items, category, order, children }: {
   }
   return (
     <div className="capability-groups">
-      {[...groups].map(([name, members]) => members.length > 0 && (
-        <details open key={name} className="capability-group">
-          <summary>
-            {name}
-            <span>{members.length}</span>
-          </summary>
-          <div className="capability-grid">{members.map(children)}</div>
-        </details>
-      ))}
+      {[...groups].map(
+        ([name, members]) =>
+          members.length > 0 && (
+            <details open key={name} className="capability-group">
+              <summary>
+                {name}
+                <ChevronRight size={15} aria-hidden="true" />
+                <span>{members.length}</span>
+              </summary>
+              <div className="capability-grid">{members.map(children)}</div>
+            </details>
+          ),
+      )}
     </div>
-  );
-}
-
-export function PluginRow({
-  name,
-  description,
-  summary,
-  status,
-  onConfigure,
-}: {
-  name: string;
-  description?: string;
-  summary?: string;
-  status: ReactNode;
-  onConfigure: (button: HTMLButtonElement) => void;
-}) {
-  return (
-    <article className="capability-card plugin-row">
-      <div className="capability-card-copy">
-        <h2>{name}</h2>
-        {summary && <p title={summary}>{summary}</p>}
-      </div>
-      <div className="capability-card-status">{status}</div>
-      <button
-        type="button"
-        aria-label={`配置：${name}`}
-        aria-haspopup="dialog"
-        title={description || summary || `配置：${name}`}
-        onClick={(event) => onConfigure(event.currentTarget)}
-      />
-    </article>
   );
 }
 
 export function CapabilityCard({
   name,
-  summary,
+  catalogId,
+  pluginIcon,
   description,
-  icon: Icon,
+  summary,
   status,
   onConfigure,
 }: {
   name: string;
-  summary?: string;
+  catalogId: string;
+  pluginIcon?: string;
   description?: string;
-  icon?: LucideIcon;
+  summary?: string;
   status: ReactNode;
   onConfigure: (button: HTMLButtonElement) => void;
 }) {
+  const descriptionId = useId();
+  const statusId = useId();
+  const caption = catalogSummary(catalogId, description) || summary;
+  const title = [name, description, summary].filter(Boolean).join('\n');
   return (
     <article className="capability-card">
-      {Icon && (
-        <div className="plugin-icon violet">
-          <Icon size={19} strokeWidth={1.75} aria-hidden="true" />
-        </div>
-      )}
+      <CatalogIcon id={catalogId} pluginIcon={pluginIcon} />
       <div className="capability-card-copy">
-        <div className="capability-card-title">
-          <h2 title={description ? name + '\n' + description : name}>{name}</h2>
-          <div className="capability-card-status">{status}</div>
-        </div>
-        {summary && <p title={description}>{summary}</p>}
+        <h2>{name}</h2>
+        {caption && <p id={descriptionId}>{caption}</p>}
       </div>
+      <div id={statusId} className="capability-card-status">{status}</div>
       <button
         type="button"
-        className="button secondary capability-configure"
         aria-label={`配置：${name}`}
+        aria-describedby={caption ? `${descriptionId} ${statusId}` : statusId}
         aria-haspopup="dialog"
+        title={title}
         onClick={(event) => onConfigure(event.currentTarget)}
-      >
-        {Icon && <SlidersHorizontal size={14} aria-hidden="true" />}
-        配置
-      </button>
+      />
     </article>
   );
 }

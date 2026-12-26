@@ -171,12 +171,13 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   const scopeProjects = w.local.projects.filter(
     (project) => project.status !== 'archived' && project.access !== 'revoked',
   );
-  const [view, setView] = useState<'library' | 'market'>('library');
+  const [view, setView] = useState<'library' | 'market'>(teamId ? 'library' : 'market');
+  const [marketQuery, setMarketQuery] = useState('');
   const [marketEntry, setMarketEntry] = useState<SkillMarketEntry>();
   const [downloadId, setDownloadId] = useState('');
   const [query, setQuery] = useState(''),
     [source, setSource] = useState('all');
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
   const [configuredSkill, setConfiguredSkill] = useState<SkillSummary>();
   const configured =
     configuredSkill &&
@@ -215,9 +216,11 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
     }, [preview?.grantId]),
     closeResources = useCallback(() => setResources(undefined), []),
     closeDelete = useCallback(() => setDeleting(undefined), []);
-  const scoped = w.skills.filter((skill) => scopeFilter === 'all' ||
-    (skillScope(skill).kind === scopeFilter &&
-      (scopeFilter !== 'expert-team' || !teamId || skillInScope(skill, '', teamId))));
+  const scoped = w.skills.filter((skill) => {
+    const scope = skillScope(skill);
+    if (teamId) return scope.kind === 'expert-team' && skillInScope(skill, '', teamId);
+    return scope.kind !== 'expert-team' && (scopeFilter === 'all' || scope.kind === scopeFilter);
+  });
   const activeProject = w.local.projects.find((project) => project.id === w.session?.projectId);
   const ctx = currentCapabilities(w);
   const activeTeam = ctx.team ?? gameProductionTeamForEngine(activeProject?.engine)?.id;
@@ -281,6 +284,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   };
   const showInstalled = () => {
     setView('library');
+    setMarketQuery('');
     setSource('local');
     setQuery('');
     setScopeFilter('all');
@@ -330,17 +334,23 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
       <div className="page-content skills-page">
         <div className="skills-toolbar">
           <nav className="skill-view-nav" aria-label="技能页面">
-            <button
-              aria-pressed={view === 'library'}
-              disabled={!!downloadId}
-              onClick={() => setView('library')}
-            >
-              我的技能
-            </button>
             <button aria-pressed={view === 'market'} onClick={() => setView('market')}>
               技能市场
             </button>
+            <button
+              aria-pressed={view === 'library'}
+              disabled={!!downloadId}
+              onClick={() => {
+                setView('library');
+                setMarketQuery('');
+              }}
+            >
+              我的技能
+            </button>
           </nav>
+          {view === 'market' && (
+            <SearchBox value={marketQuery} onChange={setMarketQuery} placeholder="搜索市场技能…" />
+          )}
           {view === 'library' && (
               <div className="skill-page-actions">
                 <button
@@ -365,6 +375,8 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
         </div>
         {view === 'market' ? (
           <SkillMarket
+            query={marketQuery}
+            teamId={teamId}
             key={w.cloud.user.id}
             installed={
               new Set(
@@ -443,8 +455,8 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 ))}
               </div>
               <div className="capability-list-controls">
-                <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} />
-                <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索技能…" />
+                {!teamId && <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} />}
+                <SearchBox value={query} onChange={setQuery} placeholder="搜索技能…" />
               </div>
             </div>
             {busy && (
@@ -452,7 +464,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 正在检查技能包…
               </p>
             )}
-            <CapabilityContextNote team={ctx.team} filter={scopeFilter === 'expert-team' ? teamId : undefined} />
+            <CapabilityContextNote team={ctx.team} filter={teamId} />
             <CapabilityGroups
               key={needle}
               items={list}
@@ -462,6 +474,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               {(skill) => (
                 <CapabilityCard
                   key={`${skill.origin}-${skill.id}`}
+                  catalogId={skill.slug || skill.id}
                   name={skill.name}
                   summary={[skill.origin === 'local' ? '本机' : '云端', range(skill)].filter(Boolean).join(' · ')}
                   description={skill.description}
@@ -585,7 +598,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               scope={(() => {
                 const existing = w.skills.find((skill) => skill.id === preview.replaceId);
                 if (existing) return skillScope(existing);
-                if (scopeFilter === 'expert-team') return expertScope(teamId ?? activeTeam);
+                if (teamId) return expertScope(teamId);
                 const suggested = skillScope({ id: marketEntry?.id ?? '', slug: preview.name });
                 return suggested.kind === 'expert-team' && suggested.expertTeamId === gameExpertTeam.id
                   ? expertScope(activeTeam)
@@ -716,7 +729,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
             {!editor?.id && (
               <CapabilityScopeFields
                 scope={
-                  scopeFilter === 'expert-team' ? expertScope(teamId) : skillScope(editor ?? { id: '' })
+                  teamId ? expertScope(teamId) : skillScope(editor ?? { id: '' })
                 }
                 projects={scopeProjects}
                 defaultProjectId={w.session?.projectId}

@@ -1,26 +1,13 @@
-import { useState } from 'react';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Plugins } from './Plugins';
 import { Skills } from './Skills';
-import { ExpertTeams, type TeamMemberList } from './ExpertTeams';
-import type { ExpertTeamId } from '../../../../packages/shared/expert-teams';
+import { ExpertTeams } from './ExpertTeams';
 import { isToolPage, toolSections } from './toolNavigation';
 import './tools.css';
 
 export function ToolCenter() {
   const { page, setPage } = useWorkspace();
-  const [members, setMembers] = useState<{
-    page: 'skills' | 'plugins';
-    team: ExpertTeamId;
-  }>();
-  // The team filter belongs only to the page opened from the roster.
-  if (members && members.page !== page) setMembers(undefined);
-  const openMembers = (list: TeamMemberList, team: ExpertTeamId) => {
-    const target = list === 'skills' ? 'skills' : 'plugins';
-    setMembers({ page: target, team });
-    setPage(target);
-  };
   if (!isToolPage(page)) return null;
   return (
     <section className="tool-center tool-hub" aria-label="工具">
@@ -31,9 +18,9 @@ export function ToolCenter() {
         variant="segment"
         onSelect={(id) => setPage(id)}
       >
-        {page === 'plugins' && <Plugins teamId={members?.team} />}
-        {page === 'skills' && <Skills teamId={members?.team} />}
-        {page === 'expert-teams' && <ExpertTeams onManage={openMembers} />}
+        {page === 'plugins' && <Plugins />}
+        {page === 'skills' && <Skills />}
+        {page === 'expert-teams' && <ExpertTeams />}
       </ToolTabs>
     </section>
   );

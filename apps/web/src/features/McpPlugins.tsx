@@ -21,7 +21,7 @@ import {
 } from './CapabilityScopeDisplay';
 import { McpConnectionStatus } from './McpConnectionStatus';
 import { currentCapabilities, mcpState, teamRange } from './capability-state';
-import { CapabilityStatus, PluginRow, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityStatus, CapabilityCard, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { useWorkspace } from '../context';
 import { api as get, api, post, patch } from '../api';
 import { hasDesktopActions, selectMcpFile } from '../desktop';
@@ -381,7 +381,7 @@ export function McpPlugins({ teamId }: { teamId?: ExpertTeamId }) {
     (p) => p.status !== 'archived' && p.access !== 'revoked',
   );
   const [requestedProject, setRequestedProject] = useState(w.session?.projectId);
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all');
   const projectSelect = useRef<HTMLSelectElement>(null);
   function selectProject(id: string) {
     const hasFocus = document.activeElement === projectSelect.current;
@@ -462,8 +462,8 @@ function McpProjectConnections({
   const visible = enabledFirst(
     items.filter((plugin) => {
       const scope = mcpScope(plugin);
-      return scopeFilter === 'all' || (scope.kind === scopeFilter &&
-        (scope.kind !== 'expert-team' || !teamId || scope.expertTeamId === teamId));
+      if (teamId) return scope.kind === 'expert-team' && scope.expertTeamId === teamId;
+      return scope.kind !== 'expert-team' && (scopeFilter === 'all' || scope.kind === scopeFilter);
     }),
     (plugin) => mcpState(plugin, ctx).active,
   );
@@ -552,7 +552,7 @@ function McpProjectConnections({
             ))}
           </select>
         </label>
-        <CapabilityScopeFilter value={scopeFilter} onChange={onScopeFilter} />
+        {!teamId && <CapabilityScopeFilter value={scopeFilter} onChange={onScopeFilter} />}
         <button
           className="button primary"
           disabled={loading || !!pending}
@@ -600,8 +600,10 @@ function McpProjectConnections({
                 ? new URL(plugin.endpoint).host
                 : undefined;
             return (
-              <PluginRow
+              <CapabilityCard
                 key={plugin.id}
+                catalogId={plugin.id}
+                pluginIcon="MCP"
                 name={plugin.name}
                 summary={
                   [scope.kind === 'expert-team' ? teamRange((id) => scope.expertTeamId === id) : '',
@@ -708,7 +710,7 @@ function McpProjectConnections({
         <McpEditor
           projectId={projectId}
           plugin={editor.plugin}
-          teamMembers={scopeFilter === 'expert-team'}
+          teamMembers={!!teamId}
           teamId={teamId}
           onClose={closeEditor}
           onSaved={async () => {

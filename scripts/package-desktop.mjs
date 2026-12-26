@@ -1,3 +1,4 @@
+import { cleanupDesktopBuilds } from './cleanup-desktop-builds.mjs';
 import { checkBrowserPackage } from './check-browser-package.mjs';
 import { desktopIcon } from './desktop-icon.mjs';
 import sharp from 'sharp';
@@ -250,6 +251,7 @@ try {
     JSON.stringify(audited.files, null, 2) + '\n',
   );
   await writeFile(resolve('release/latest-desktop.json'), JSON.stringify(receipt, null, 2) + '\n');
+  await cleanupDesktopBuilds().catch(error => console.warn('Desktop cleanup skipped', error.message));
   console.log(JSON.stringify(receipt));
 } finally {
   await rm(work, { recursive: true, force: true });
