@@ -48,7 +48,7 @@ function windowsPermissions(app, agentPid) {
 }
 
 // Finish the single instance before the user starts a new one through Windows.
-function createExitGuide({ app, win, dialog, shell, busy, prepare, recheck }) {
+function createExitGuide({ app, win, dialog, shell, busy, prepare }) {
   let confirming = false;
   return async () => {
     if (confirming || busy()) return 'busy';
@@ -58,7 +58,7 @@ function createExitGuide({ app, win, dialog, shell, busy, prepare, recheck }) {
         type: 'question',
         message: '退出轻喵并在文件夹中显示应用？',
         detail:
-          '请先保存工作。等待托盘图标消失后，右键点击选中的程序，选择“以管理员身份运行”，并确认 Windows 提示。下次打开将重新检查权限。',
+          '请先保存工作。等待托盘图标消失后，右键点击选中的程序，选择“以管理员身份运行”，并确认 Windows 提示。',
         buttons: ['取消', '定位并退出'],
         defaultId: 0,
         cancelId: 0,
@@ -72,11 +72,6 @@ function createExitGuide({ app, win, dialog, shell, busy, prepare, recheck }) {
         throw error;
       }
       // Once prepared the local Agent is shutting down. Always complete exit.
-      try {
-        recheck();
-      } catch {
-        console.warn('未能保存下次启动权限检查设置');
-      }
       try {
         shell.showItemInFolder(app.getPath('exe'));
       } finally {

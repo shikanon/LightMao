@@ -28,6 +28,51 @@ export function taskDetails(value: unknown, failed = false) {
   return {};
 }
 
+const localFileTools = new Set([
+  'list_files', 'search_project', 'read_file', 'write_file', 'edit_file', 'delete_file',
+  'apply_patch', 'inspect_project', 'asset_inventory',
+]);
+const commandDiagnostics = [
+  /\b(?:EACCES|EPERM|UnauthorizedAccessException|ERROR_ELEVATION_REQUIRED)\b/i,
+  /requires elevation|请求的操作需要提升|需要提升权限|需要以管理员身份运行/i,
+  /\[WinError (?:5|740)\]|PermissionError: \[Errno (?:1|13)\]/i,
+  /对路径.+的访问被拒绝|Access to the path .+ is denied/i,
+  /^(?:Access is denied|拒绝访问)[.。]?\s*$/im,
+  /(?:^|: )(?:\/|[A-Z]:\\|\.\/).+: (?:Permission denied|Operation not permitted)\s*$/im,
+];
+
+// Only annotate failed local operations. This is a UI hint, never authorization.
+export function systemPermissionIssue(
+  name: string,
+  source: string,
+  details: unknown,
+  isError: boolean,
+): ToolDetail['systemPermission'] {
+  if (!isError) return;
+  const meta = object(details);
+  if (meta?.outcome === 'unknown') return;
+  if (localFileTools.has(name)) {
+    if (
+      meta?.systemError === 'EACCES' || meta?.systemError === 'EPERM' ||
+      /^(?:Error: )?(?:EACCES: permission denied|EPERM: operation not permitted),/i.test(source)
+    )
+      return 'files';
+    return;
+  }
+  if (
+    !['powershell', 'bash', 'process_read', 'process_write'].includes(name) ||
+    meta?.status !== 'failed' || meta.failed !== true
+  ) return;
+  // Inspect only process diagnostics, never the command, arguments or model text.
+  try {
+    const result = object(JSON.parse(source));
+    const log = [result?.error, result?.output].filter(s => typeof s === 'string').join('\n');
+    if (commandDiagnostics.some(pattern => pattern.test(log))) return 'command';
+  } catch {
+    // A malformed process receipt doesn't establish a permission failure.
+  }
+}
+
 export function toolFeedback(
   name: string,
   source: string,

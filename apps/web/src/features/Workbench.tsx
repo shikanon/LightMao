@@ -54,6 +54,7 @@ import type {
 } from '../../../../packages/shared/types';
 import { pendingDecision, UserDecision } from './UserDecision';
 import { useVisualReviews } from './useVisualReviews';
+import { PermissionDialog, taskPermissionIssue, type PermissionIssue } from './SystemPermissions';
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
@@ -237,6 +238,7 @@ export function Workbench({
     [assetIds, setAssetIds] = useState<string[]>([]),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
+  const [permissionIssue, setPermissionIssue] = useState<PermissionIssue>();
   const [undoRevision, setUndoRevision] = useState(0);
   useEffect(() => {
     const refresh = () => setUndoRevision((n) => n + 1);
@@ -576,6 +578,7 @@ export function Workbench({
   useEffect(() => setOverlaySession(''), [artifactTabs.key]);
   useEffect(() => {
     setRunEvents([]);
+    setPermissionIssue(undefined);
     setStreamText('');
     setTurnTeam(undefined);
     setSkillIds([]);
@@ -636,6 +639,11 @@ export function Workbench({
     void watchRun(
       s.activeRunId,
       (e) => {
+        if (abort.signal.aborted) return;
+        if (e.type === 'tool.finished' || e.type === 'run.finished') {
+          const issue = taskPermissionIssue(e);
+          if (issue) setPermissionIssue(issue);
+        }
         if (e.type !== 'text.delta')
           setRunEvents((old) => (old.some((x) => x.id === e.id) ? old : [...old, e]));
         if (e.type === 'text.started' || e.type === 'progress.message') setStreamText('');
@@ -1966,6 +1974,9 @@ export function Workbench({
       </aside>
       </BrowserLinks.Provider>
       {visual.dialog}
+      {permissionIssue && (
+        <PermissionDialog issue={permissionIssue} close={() => setPermissionIssue(undefined)} />
+      )}
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
       {showProjectSettings && parentProject && (
