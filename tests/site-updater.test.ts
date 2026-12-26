@@ -60,7 +60,9 @@ async function setup() {
     publicKey,
     now: () => now,
     refresh: () => events.push('reload'),
-    progress: (event: { phase: string }) => events.push(event.phase),
+    progress: (event: { phase: string; percent?: number; version?: string }) => {
+      events.push(event.percent === 0 ? `start:${event.version}` : event.phase);
+    },
     request: async (url: string) => {
       urls.push(url);
       if (url.endsWith('/updates/stable.json')) return Response.json(server.envelope);
@@ -74,22 +76,24 @@ async function setup() {
     urls,
     server,
     settings,
-    nextDay: () => (now += 86400000),
+    advance: (ms = 30 * 60_000) => (now += ms),
     close: () => rm(dir, { recursive: true, force: true }),
   };
 }
 
-test('manual check verifies the current manifest without downloading or changing the daily timer', async (t) => {
+test('manual check verifies the current manifest without downloading or changing the timer', async (t) => {
   const a = await setup();
   t.after(a.close);
   Object.assign(a.server, fixture('0.2.1'));
   const monitor = createMonitor(a.settings);
   await monitor.init();
   await monitor.check();
+  a.advance(10 * 60_000);
   Object.assign(a.server, fixture('0.2.2'));
   const result = await fetchManifest(a.settings.request, publicKey);
   assert.equal(result.release.version, '0.2.2');
   assert.equal(monitor.due(), false);
+  assert.equal(monitor.delay(), 20 * 60_000);
   assert.equal(monitor.pending(), false);
   assert.deepEqual(a.urls, Array(2).fill('https://lightmao.tensorbytes.com/updates/stable.json'));
   a.server.envelope.signature = '';
@@ -97,7 +101,34 @@ test('manual check verifies the current manifest without downloading or changing
   await assert.rejects(fetchManifest(async () => new Response(null, { status: 502 })), /官网/);
 });
 
-test('a local build newer than the website skips the download and checks again tomorrow', async (t) => {
+test('startup ignores old persisted deadlines and checks again exactly 30 minutes later', async (t) => {
+  const a = await setup();
+  t.after(a.close);
+  Object.assign(a.server, fixture('0.2.1'));
+  await writeFile(join(a.dir, 'status.json'), JSON.stringify({
+    installed: '0.2.1', highest: '0.2.1', nextAt: a.settings.now() + 86400000,
+  }));
+  const m = createMonitor(a.settings);
+  await m.init();
+  assert.equal(m.due(), true);
+  await m.check();
+  assert.equal(a.urls.length, 1);
+  a.advance(30 * 60_000 - 1);
+  await m.check();
+  assert.equal(a.urls.length, 1);
+  assert.equal(m.delay(), 1);
+  a.advance(1);
+  await m.check();
+  assert.equal(a.urls.length, 2);
+  Object.assign(a.server, fixture('0.2.2'));
+  const restart = createMonitor(a.settings);
+  await restart.init();
+  await restart.check();
+  assert.equal(a.urls.length, 4);
+  assert.equal(restart.pending(), true);
+});
+
+test('a local build newer than the website skips the download and checks again in 30 minutes', async (t) => {
   const a = await setup();
   t.after(a.close);
   Object.assign(a.server, fixture('0.2.0'));
@@ -107,11 +138,11 @@ test('a local build newer than the website skips the download and checks again t
   assert.equal(m.due(), false);
   assert.equal(a.urls.length, 1);
   assert.deepEqual(a.events, []);
-  a.nextDay();
+  a.advance();
   assert.equal(m.due(), true);
 });
 
-test('signed UI downloads once per day, swaps the live renderer and survives restart', async (t) => {
+test('signed UI downloads once per version, swaps the live renderer and survives restart', async (t) => {
   const a = await setup();
   t.after(a.close);
   const m = createMonitor(a.settings);
@@ -120,7 +151,11 @@ test('signed UI downloads once per day, swaps the live renderer and survives res
   assert.equal(m.pending(), true);
   assert.equal(m.version(), '0.2.1');
   assert.ok(a.urls[1].endsWith('/downloads/v0.2.2/LightMao-0.2.2-web.json.gz'));
-  assert.deepEqual(a.events, ['download', 'verify', 'hot']);
+  assert.deepEqual(a.events, ['start:0.2.2', 'download', 'verify', 'hot']);
+  a.advance();
+  await m.check();
+  assert.equal(a.urls.length, 3);
+  assert.equal(a.events.length, 4);
   await m.apply();
   assert.equal(a.events.at(-1), 'reload');
   let handle!: (r: Request) => Promise<Response>;
@@ -144,12 +179,12 @@ test('signed UI downloads once per day, swaps the live renderer and survives res
   await restart.init();
   assert.equal(restart.version(), '0.2.2');
   await restart.check();
-  assert.equal(a.urls.length, 2);
-  a.nextDay();
+  assert.equal(a.urls.length, 4);
+  a.advance();
   await restart.check();
-  assert.equal(a.urls.length, 3);
+  assert.equal(a.urls.length, 5);
   Object.assign(a.server, fixture('0.2.1'));
-  a.nextDay();
+  a.advance();
   await assert.rejects(restart.check(), /降级/);
 });
 
@@ -168,8 +203,18 @@ test('interrupted hot update restores bundled UI and retries as a full download'
   assert.deepEqual(await readFile(await restart.check()), native);
   const second = createMonitor(a.settings);
   assert.ok((await second.init()).endsWith('win32-x64.zip'));
-  await second.check();
-  assert.equal(a.urls.length, 4);
+  assert.equal(await second.check(), undefined);
+  assert.equal(a.urls.length, 5);
+  a.advance();
+  assert.equal(await second.check(), undefined);
+  assert.equal(a.urls.length, 6);
+  assert.equal(a.urls.filter((url) => url.endsWith('.zip')).length, 1);
+  await rm(join(a.settings.downloads, 'LightMao-0.2.2-win32-x64.zip'));
+  a.advance();
+  assert.deepEqual(await readFile(await second.check()), native);
+  Object.assign(a.server, fixture('0.2.3', 'b'.repeat(64)));
+  a.advance();
+  assert.ok((await second.check()).endsWith('0.2.3-win32-x64.zip'));
 });
 
 test('refuses bad signatures, corrupt updates and incompatible runtime; Mac gets DMG', async (t) => {
@@ -180,6 +225,8 @@ test('refuses bad signatures, corrupt updates and incompatible runtime; Mac gets
   assert.throws(() => readRelease(a.server.envelope), /签名/);
   a.server.envelope.payload += ' ';
   await assert.rejects(m.check(), /签名/);
+  assert.equal(m.delay(), 30 * 60_000);
+  assert.deepEqual(a.events, []);
   Object.assign(a.server, fixture('0.2.2'), { fail: true });
   await assert.rejects(m.check(true), /校验/);
   assert.equal(m.pending(), false);

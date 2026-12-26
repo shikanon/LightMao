@@ -35,6 +35,7 @@ import { Workspace, type CatFoodBalance, type Page } from './context';
 import type { AccountUsage, BillingOverview } from '../../../packages/shared/account';
 import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
+import { UpdateNotice } from './components/DesktopUpdate';
 import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
 import { useIdleDream } from './features/useIdleDream';
@@ -838,6 +839,7 @@ function WorkspaceApp() {
           }
         />
       )}
+      {window.lightmaoDesktop?.onUpdateProgress && <UpdateNotice />}
       {toast && <Toast text={toast} />}
     </Workspace.Provider>
   );
