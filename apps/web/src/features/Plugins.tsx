@@ -8,18 +8,16 @@ import type { Plugin } from '../../../../packages/shared/types';
 import {
   builtinPluginToolsByScope,
   expertTeamById,
-  gameProductionTeams,
+  pluginsInExpertScope,
   type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import {
   CapabilityScopeBadge,
-  CapabilityScopeFilter,
   expertScope,
   globalScope,
-  type ScopeFilter,
 } from './CapabilityScopeDisplay';
 import { builtinState, currentCapabilities, teamRange } from './capability-state';
-import { CapabilityContextNote, CapabilityStatus, PluginRow, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
+import { CapabilityContextNote, CapabilityStatus, CapabilityCard, CapabilityGroups, CapabilitySettingRow, enabledFirst, globalEnablementHint } from './CapabilityCard';
 import { McpPlugins } from './McpPlugins';
 
 const sources = [
@@ -37,7 +35,6 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
   const w = useWorkspace();
   const ctx = currentCapabilities(w);
   const [source, setSource] = useState<(typeof sources)[number]['id']>('builtin');
-  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>(teamId ? 'expert-team' : 'all');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [detailId, setDetailId] = useState<string>();
@@ -49,21 +46,17 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
     : !computer ? '当前客户端没有电脑操作宿主，请使用桌面端。'
     : (computer.nativeWindows ? '支持 Mac 应用窗口。' : '仅支持独立网页，不能接管已有窗口。') +
       (browserNames ? '已检测到 ' + browserNames + '，不共享登录状态。' : '未检测到 Edge 或 Chrome。');
-  const plugins = w.cloud.plugins.map((plugin) => ({
-    plugin: plugin.id !== 'computer-use' ? plugin : {
+  const plugins = (teamId ? w.cloud.plugins : pluginsInExpertScope(w.cloud.plugins, null)).map((plugin) => ({
+    plugin: plugin.id === 'frontend-engine' && !teamId ? { ...plugin, category: '开发工具' } : plugin.id !== 'computer-use' ? plugin : {
       ...plugin, description: computerHint + ' 仅限已授权的普通交互会话。',
       capabilities: computer?.nativeWindows ? plugin.capabilities :
         [computerHint, ...(browserNames ? ['读取网页控件和截图，点击、填写、滚动与下载文件'] : [])],
     },
-    ...builtinPluginToolsByScope(plugin, scopeFilter === 'expert-team' ? teamId : undefined),
+    ...builtinPluginToolsByScope(plugin, teamId),
     state: builtinState(plugin, ctx),
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
-  const scoped = plugins.filter(
-    ({ global, expertTeam }) =>
-      scopeFilter === 'all' ||
-      (scopeFilter === 'global' ? global.length > 0 : expertTeam.length > 0),
-  );
+  const scoped = plugins.filter(({ expertTeam }) => !teamId || expertTeam.length > 0);
   const installed = scoped.filter(({ plugin }) => plugin.installed).length;
   const needle = query.trim().toLowerCase();
   const visible = enabledFirst(
@@ -120,8 +113,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
                 <option value="installed">已安装 {installed}</option>
                 <option value="uninstalled">未安装 {scoped.length - installed}</option>
               </select>
-              <CapabilityScopeFilter value={scopeFilter} onChange={setScopeFilter} builtin />
-              <SearchBox textOnly value={query} onChange={setQuery} placeholder="搜索插件…" />
+              <SearchBox value={query} onChange={setQuery} placeholder="搜索插件…" />
             </div>
           )}
         >
@@ -129,17 +121,19 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
             <McpPlugins teamId={teamId} />
           ) : (
             <>
-              <CapabilityContextNote team={ctx.team} filter={scopeFilter === 'expert-team' ? teamId : undefined} />
+              <CapabilityContextNote team={ctx.team} filter={teamId} />
               {visible.length ? (
                 <CapabilityGroups
-                  key={[needle, scopeFilter, filter].join(':')}
+                  key={[needle, teamId, filter].join(':')}
                   items={visible}
                   order={['游戏引擎', '开发工具', '素材制作', '质量检查']}
                   category={({ plugin }) => pluginGroup(plugin.category)}
                 >
                   {({ plugin, state, global, expertTeam }) => (
-                    <PluginRow
+                    <CapabilityCard
                       key={plugin.id}
+                      catalogId={plugin.id === 'frontend-engine' && !teamId ? 'modern-web-guidance' : plugin.id}
+                      pluginIcon={plugin.icon}
                       name={plugin.name}
                       description={plugin.description}
                       summary={expertTeam.length
@@ -157,20 +151,19 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
               ) : (
                 <Empty
                   title={
-                    needle || scopeFilter !== 'all' || filter === 'uninstalled'
+                    needle || filter === 'uninstalled'
                       ? '没有匹配的插件'
                       : filter === 'installed'
                         ? '还没有安装插件'
                         : '暂无内置插件'
                   }
                   action={
-                    needle || filter !== 'all' || scopeFilter !== 'all' ? (
+                    needle || filter !== 'all' ? (
                       <button
                         className="button secondary"
                         onClick={() => {
                           setQuery('');
                           setFilter('all');
-                          setScopeFilter('all');
                         }}
                       >
                         查看全部
@@ -222,7 +215,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
                 tools: detail.global,
                 hint: '插件启用后，主 Agent 可在所有项目中发现。',
               },
-              ...(scopeFilter === 'expert-team' && teamId ? [expertTeamById(teamId)!] : gameProductionTeams)
+              ...(teamId ? [expertTeamById(teamId)!] : [])
                 .map((team) => ({
                   scope: expertScope(team.id),
                   tools: builtinPluginToolsByScope(detail.plugin, team.id).expertTeam,

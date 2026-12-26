@@ -649,6 +649,7 @@ async function checkSkins({ mainNav, openHistory, pet }) {
             ['技能', '搜索技能…', '程序开发'],
           ]) {
             await window.getByRole('tab', { name: tab, exact: true }).click();
+            if (tab === '技能') await button('我的技能').click();
             const groups = window.locator('.capability-group');
             const heading = groups.locator('summary').filter({ hasText: category });
             await heading.waitFor();

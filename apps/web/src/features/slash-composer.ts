@@ -34,7 +34,13 @@ export function slashSelection(text: string): { mode: CommandMode; body: string 
   if (!match) return;
   return { mode: match[1].toLowerCase() as CommandMode, body: match[3] };
 }
-type Item = { id: string; name: string; description?: string; disabledReason?: string };
+type Item = {
+  id: string;
+  slug?: string;
+  name: string;
+  description?: string;
+  disabledReason?: string;
+};
 
 // Show the full library while preserving the agent's project and team checks.
 export function composerSkills(
@@ -46,10 +52,10 @@ export function composerSkills(
   const unavailable: Item[] = [];
   const context = { projectId: project?.id ?? '', team, pauses: project?.capabilityPauses };
   for (const skill of skills) {
-    const { id, name, description } = skill;
+    const { id, slug, name, description } = skill;
     const state = skillState(skill, context);
-    if (state.active) available.push({ id, name, description });
-    else unavailable.push({ id, name, description, disabledReason: state.label });
+    if (state.active) available.push({ id, slug, name, description });
+    else unavailable.push({ id, slug, name, description, disabledReason: state.label });
   }
   return [...available, ...unavailable];
 }
@@ -65,6 +71,7 @@ export interface ComposerSources {
 export type ComposerCommand = {
   mode: CommandMode | 'upload' | 'skill' | 'asset';
   id: string;
+  slug?: string;
   group: string;
   name: string;
   description?: string;
@@ -94,8 +101,17 @@ export function matchingCommands(
       ['skill', '技能', sources.skills, sources.skillIds],
       ['asset', '资料空间', sources.assets, sources.assetIds],
     ] as const) {
-      for (const { id, name, description, disabledReason } of items)
-        commands.push({ mode, group, id, name, description, disabledReason, checked: selected.includes(id) });
+      for (const { id, slug, name, description, disabledReason } of items)
+        commands.push({
+          mode,
+          group,
+          id,
+          slug,
+          name,
+          description,
+          disabledReason,
+          checked: selected.includes(id),
+        });
     }
   }
   if (!term) return commands;

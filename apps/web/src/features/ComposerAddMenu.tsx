@@ -7,7 +7,8 @@ import {
   type MouseEvent,
   type KeyboardEvent,
 } from 'react';
-import { Check, FileText, Lightbulb, Paperclip, Plus, Sparkles, Target } from 'lucide-react';
+import { CatalogIcon, catalogSummary } from './CatalogIcon';
+import { Check, ChevronRight, FileText, Lightbulb, Paperclip, Plus, Target } from 'lucide-react';
 import { desktopShortcutLabels } from './useDesktopShortcuts';
 import type { useSlashComposer } from './useSlashComposer';
 import './composer-add-menu.css';
@@ -16,7 +17,6 @@ const icons = {
   upload: Paperclip,
   goal: Target,
   plan: Lightbulb,
-  skill: Sparkles,
   asset: FileText,
 };
 
@@ -48,8 +48,10 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'));
-    const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+    const rows = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, summary'),
+    );
+    const current = rows.indexOf(document.activeElement as HTMLElement);
     const step = event.key === 'ArrowDown' ? 1 : -1;
     const next =
       event.key === 'Home'
@@ -112,6 +114,7 @@ function CommandRows({
 }) {
   const items = fromSlash ? slash.commands : slash.addItems();
   if (!items.length) return <p className="slash-command-empty">没有匹配的命令</p>;
+  const unavailable: ReactElement[] = [];
   const groups = new Map<string, ReactElement[]>();
   items.forEach((item, index) => {
     const { mode, id, group, name, description } = item;
@@ -120,8 +123,11 @@ function CommandRows({
     if (!fromSlash && isMode && !slash.supported) return;
     const disabled = !!item.disabledReason || (isMode && !slash.supported);
     const checked = isMode ? slash.mode === mode : item.checked;
-    const Icon = icons[mode];
-    const rows = groups.get(group) ?? [];
+    const Icon = mode === 'skill' ? undefined : icons[mode];
+    const catalogId = item.slug || id;
+    const caption = mode === 'skill' ? catalogSummary(catalogId, description) : description;
+    const folded = !fromSlash && mode === 'skill' && !!item.disabledReason;
+    const rows = folded ? unavailable : (groups.get(group) ?? []);
     rows.push(
       <button
         type="button"
@@ -154,30 +160,40 @@ function CommandRows({
           slash.choose(item, fromSlash);
         }}
       >
-        <Icon />
+        {Icon ? <Icon aria-hidden="true" /> : <CatalogIcon id={catalogId} compact />}
         <span>{name}</span>
         {item.disabledReason ? (
           <small className="skill-unavailable">{item.disabledReason}</small>
         ) : disabled ? (
           <small>当前版本暂不支持，请先升级</small>
         ) : (
-          description && <small>{description}</small>
+          caption && (fromSlash || mode !== 'upload') && <small>{caption}</small>
         )}
         {fromSlash && command && <kbd>{command}</kbd>}
         {!fromSlash && mode === 'upload' && <kbd>{desktopShortcutLabels().upload}</kbd>}
         {checked && <Check className="add-check" aria-label="已选" />}
       </button>,
     );
-    groups.set(group, rows);
+    if (!folded) groups.set(group, rows);
   });
-  return Array.from(groups, ([label, rows]) => (
-    <div role="group" aria-label={label} key={label}>
-      <div className="composer-add-heading">
-        {label}{label === '技能' && `（${rows.length}）`}
-      </div>
-      {rows}
-    </div>
-  ));
+  return (
+    <>
+      {Array.from(groups, ([label, rows]) => (
+        <div role="group" aria-label={label} key={label}>
+          <div className="composer-add-heading">{label}</div>
+          {rows}
+        </div>
+      ))}
+      {unavailable.length > 0 && (
+        <details className="composer-unavailable">
+          <summary>
+            暂不可用的技能 <ChevronRight size={13} aria-hidden="true" />
+          </summary>
+          {unavailable}
+        </details>
+      )}
+    </>
+  );
 }
 
 export function SlashCommandMenu({ composer }: { composer: ReturnType<typeof useSlashComposer> }) {

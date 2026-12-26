@@ -55,11 +55,9 @@ export function CapabilityScopeRow({
 export function CapabilityScopeFilter({
   value,
   onChange,
-  builtin = false,
 }: {
   value: ScopeFilter;
   onChange: (value: ScopeFilter) => void;
-  builtin?: boolean;
 }) {
   return (
     <select
@@ -70,7 +68,7 @@ export function CapabilityScopeFilter({
     >
       <option value="all">全部范围</option>
       {scopeTypes
-        .filter(({ id }) => !builtin || id !== 'project')
+        .filter(({ id }) => id !== 'expert-team')
         .map(({ id, label }) => (
           <option key={id} value={id}>
             {label}

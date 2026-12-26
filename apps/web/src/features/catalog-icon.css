@@ -1,0 +1,17 @@
+.catalog-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  background: var(--page-subtle);
+  border-radius: 10px;
+}
+.catalog-icon.compact {
+  width: 16px;
+  height: 16px;
+  background: transparent;
+}
+.catalog-icon svg {
+  color: color-mix(in srgb, currentColor 86%, var(--text));
+}
