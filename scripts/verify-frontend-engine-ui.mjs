@@ -69,9 +69,14 @@ try {
     assert.equal(await card.locator('.project-card-meta span').first().textContent(), '通用');
     await card.getByRole('button', { name: '打开项目', exact: true }).click();
     await page.getByRole('textbox', { name: '发送消息', exact: true }).waitFor();
-    const workbench = page.getByLabel('本次工作台', { exact: true });
-    await workbench.selectOption(team);
-    assert.equal(await workbench.inputValue(), team);
+    assert.equal(await page.getByLabel('本次工作台', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: '项目操作：' + name, exact: true }).click();
+    await page.getByRole('menuitem', { name: '配置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: name + ' · 项目配置' });
+    await settings.getByLabel(/默认工作台/).selectOption(team);
+    await settings.getByRole('button', { name: '保存修改' }).click();
+    await settings.waitFor({ state: 'hidden' });
+    await page.locator('.active-team-chip').waitFor();
     record({ engine, projectId: project.id, createdThroughUI: true, persistedAfterReload: true });
   }
   await page.setViewportSize({ width: 390, height: 844 });

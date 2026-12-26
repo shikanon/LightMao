@@ -257,7 +257,6 @@ export function SystemPermissionCheck() {
           <ShieldCheck size={18} />
           <div>
             <strong>系统权限</strong>
-            <p>检查这台电脑的授权状态，查看受影响的功能和设置步骤。</p>
           </div>
           <button className="button small-button secondary" onClick={() => setOpen(true)}>
             检查系统权限

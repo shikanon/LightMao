@@ -327,13 +327,12 @@ try {
   await depth.waitFor({ timeout: 5000 });
   assert.equal(await depth.getAttribute('aria-valuetext'), '高');
   const modelPanel = page.getByRole('dialog', { name: '模型与思考深度' });
-  assert.deepEqual(await modelPanel.getByRole('button').allInnerTexts(), [
-    '关闭',
-    '低',
-    '高',
-    '最高',
-  ]);
-  await modelPanel.getByRole('button', { name: '低', exact: true }).click();
+  assert.equal(await modelPanel.locator('.model-choice strong').innerText(), '高');
+  await modelPanel.getByRole('button', { name: '使用最低推理强度' }).click();
+  await page.locator('.reasoning-slider input[aria-disabled="false"][aria-valuetext="关闭"]').waitFor();
+  await modelPanel.getByRole('button', { name: '恢复默认推理强度' }).click();
+  await page.locator('.reasoning-slider input[aria-disabled="false"][aria-valuetext="高"]').waitFor();
+  await depth.press('ArrowLeft');
   await page
     .locator('.reasoning-slider input[aria-disabled="false"][aria-valuetext="低"]')
     .waitFor({ timeout: 5000 });

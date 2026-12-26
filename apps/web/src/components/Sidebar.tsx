@@ -49,9 +49,14 @@ function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () 
           ? '<0.001'
           : remaining?.toLocaleString('zh-CN')) ?? '—');
   const label = remaining === undefined ? '猫粮余额暂不可用' : `剩余猫粮 ${amount}`;
-  const percent = typeof remaining === 'number' && catFood?.total
-    ? Math.min(100, remaining / catFood.total * 100) : undefined;
-  const low = remaining === 0 || (percent !== undefined && percent <= 10);
+  const percent = remaining === 0 ? 0
+    : typeof remaining === 'number' && catFood?.total && catFood.total > 0
+      ? Math.max(0, Math.min(100, (remaining / catFood.total) * 100))
+      : undefined;
+  // At this radius, the rounded caps cover 1.8px of the gap. Leave another
+  // ~2px visible when a nearly full balance would otherwise look full.
+  const gap = percent === undefined || percent === 100 ? 0 : Math.max(6, 100 - percent);
+  const low = remaining === 0 || (!catFood?.estimated && percent !== undefined && percent <= 10);
   return (
     <>
       <button
@@ -62,16 +67,13 @@ function CatFoodButton({ onOpen, hideMenu }: { onOpen: () => void; hideMenu: () 
         onFocus={hideMenu}
         onClick={onOpen}
       >
-        <svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"
-            strokeWidth="2" opacity={percent === undefined ? 0.55 : 0.2} />
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor"
+          strokeWidth="1.8" aria-hidden="true">
+          <circle cx="13" cy="13" r="11" opacity={percent === undefined ? 0.45 : 0.2} />
           {percent !== undefined && percent > 0 && (
-            <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor"
-              strokeWidth="2" pathLength="100" strokeDasharray={`${percent} 100`}
-              strokeLinecap="round" transform="rotate(-90 12 12)" />
+            <circle cx="13" cy="13" r="11" pathLength="100" transform="rotate(-90 13 13)"
+              strokeDasharray="100 100" strokeDashoffset={gap} strokeLinecap="round" />
           )}
-          <rect x="8.5" y="8.5" width="7" height="7" rx="1.5"
-            fill="currentColor" opacity="0.8" transform="rotate(45 12 12)" />
         </svg>
       </button>
       <span className="cat-food-hint" role="tooltip">{label}</span>
@@ -422,9 +424,6 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                 role="group"
                 aria-label="账户操作"
               >
-                <div className="account-role">{w.cloud.user.name} · {{
-                  admin: '管理员', member: '成员', developer: '开发者',
-                }[w.cloud.user.role]}</div>
                 {canSwitch && (
                   <>
                     <button className="nav-item" type="button" aria-expanded={selectingEnvironment}

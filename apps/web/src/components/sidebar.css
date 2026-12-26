@@ -540,13 +540,9 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
   background: #ffead1;
   font: 650 11px/1.4 system-ui;
 }
-.account-role {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 7px 10px;
-  color: var(--muted);
+.sidebar .account-menu :is(.nav-item, .environment-choice, small) {
   font-size: var(--type-caption);
+  font-weight: 400;
 }
 .account-menu .nav-item small { margin-left: auto; color: var(--muted); }
 .environment-choice {

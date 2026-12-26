@@ -137,7 +137,7 @@ try {
   const capabilities = await response.json();
   assert.equal(capabilities.reviews.length, 0);
   await page.waitForFunction(() =>
-    document.querySelector('.model-trigger')?.title.includes('独立视觉评审'),
+    document.querySelector('.model-trigger')?.getAttribute('aria-description')?.includes('独立视觉评审'),
   );
   assert.equal(await button('查看视觉评审').count(), 0);
 

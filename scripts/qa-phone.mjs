@@ -36,6 +36,7 @@ try {
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu().getMenuItemById('settings').click(),
   );
+  await page.getByText('下载 Android 版', { exact: true }).click();
   const download = page.getByRole('img', { name: '安卓安装包下载二维码' });
   await download.waitFor();
   await download.screenshot({ path: join(dataDir, 'android-download.png') });

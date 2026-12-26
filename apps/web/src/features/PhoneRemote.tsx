@@ -147,11 +147,9 @@ function AndroidDownload() {
   const [message, setMessage] = useState('');
   return (
     <div className="setting-row android-download">
-      <Download size={22} />
       <div>
-        <strong>下载轻喵 Android 版</strong>
         <p>用手机相机扫码下载 APK，支持 Android 8.0 及以上版本。</p>
-        <p>安装后点击下方「开启配对」，用轻喵 App 扫描配对码。</p>
+        <p>安装后点击「开启配对」，用轻喵 App 扫码连接。</p>
         <button
           className="text-button"
           onClick={() =>
@@ -214,42 +212,51 @@ export function PhoneRemote() {
   }
   return (
     <section className="settings-section">
-      <h2>手机遥控</h2>
-      {!state.address && <AndroidDownload />}
-      <div className="setting-row">
-        <Smartphone size={22} />
+      <div className={state.paired ? 'setting-row' : 'setting-row setting-stack'}>
+        <Smartphone size={18} />
         <div>
-          <strong>
-            {state.internet && !state.online
-              ? '网络中断，正在重新连接中继…'
-              : state.paired
-                ? '手机已配对'
-                : state.code
-                  ? '用轻喵 Android 扫码，3 分钟内有效'
-                  : '连接安卓手机'}
-          </strong>
-          <p>
-            {(state.address ? state.internet : host === 'internet')
-              ? '外出前先扫码，手机使用流量也能连接。请保持电脑联网、唤醒并运行轻喵。任务和回复端到端加密。'
-              : '手机和电脑需连接同一局域网。'}
-            配对手机可查看会话并使用电脑的 Agent 权限。请勿分享配对码。
-          </p>
+          <strong>手机遥控</strong>
           {state.address ? (
-            <p>{state.address} · 退出账号或关闭连接即失效，最长 12 小时</p>
+            <details className="setting-info">
+              <summary>
+                {state.internet && !state.online
+                  ? '网络中断，正在重连…'
+                  : state.paired
+                    ? '手机已配对'
+                    : '用轻喵 Android 扫码，3 分钟内有效'}
+                {state.paired && (state.internet ? ' · 公网' : ' · 局域网')}
+              </summary>
+              <p>{state.address} · 退出账号或关闭连接即失效，最长 12 小时</p>
+              <p>
+                {state.internet
+                  ? '请保持电脑联网、唤醒并运行轻喵。任务和回复端到端加密。'
+                  : '手机和电脑需连接同一局域网。'}
+              </p>
+              {state.paired && <p>配对手机可查看会话并使用电脑的 Agent 权限。</p>}
+            </details>
           ) : (
-            <select
-              aria-label="电脑网络地址"
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-            >
-              <option value="internet">公网 · 手机流量或 Wi-Fi</option>
-              {state.addresses.map((ip) => (
-                <option key={ip} value={ip}>
-                  {ip === '127.0.0.1' ? 'USB 调试 · ' + ip : '局域网 · ' + ip}
-                </option>
-              ))}
-            </select>
+            <>
+              <p>配对手机可查看会话并使用电脑的 Agent 权限。请勿分享配对码。</p>
+              <p>
+                {host === 'internet'
+                  ? '请保持电脑联网、唤醒并运行轻喵。'
+                  : '手机和电脑需连接同一局域网。'}
+              </p>
+              <select
+                aria-label="电脑网络地址"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+              >
+                <option value="internet">公网 · 手机流量或 Wi-Fi</option>
+                {state.addresses.map((ip) => (
+                  <option key={ip} value={ip}>
+                    {ip === '127.0.0.1' ? 'USB 调试 · ' + ip : '局域网 · ' + ip}
+                  </option>
+                ))}
+              </select>
+            </>
           )}
+          {state.code && <p>请勿分享配对码。配对手机可查看会话并使用电脑的 Agent 权限。</p>}
           {state.code && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <PhoneQr code={state.code} label="手机配对二维码" />
@@ -267,10 +274,23 @@ export function PhoneRemote() {
           )}
           {note && <p role="status">{note}</p>}
         </div>
-        <button className="text-button" disabled={busy || !state.addresses.length} onClick={toggle}>
+        <button
+          className="button secondary small-button"
+          disabled={busy || !state.addresses.length}
+          onClick={toggle}
+        >
           {state.address ? '关闭连接' : '开启配对'}
         </button>
       </div>
+      {!state.address && (
+        <details className="settings-disclosure">
+          <summary>
+            <Download size={17} />
+            下载 Android 版
+          </summary>
+          <AndroidDownload />
+        </details>
+      )}
     </section>
   );
 }

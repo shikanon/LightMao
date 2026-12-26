@@ -227,9 +227,10 @@ try {
   const contextPicker = page.getByRole('button', { name: '添加技能或资料', exact: true });
   const levelChoice = page.getByRole('dialog').getByRole('checkbox', { name: /^关卡设计/ });
   await contextPicker.waitFor();
-  const turnTeam = page.getByRole('combobox', { name: '本次工作台' });
-  assert.equal(await turnTeam.inputValue(), '');
-  await turnTeam.selectOption('game-threejs-3d');
+  assert.equal(await page.getByLabel('本次工作台', { exact: true }).count(), 0);
+  const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
+  const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
+  await setProjectTeam('game-threejs-3d');
   if (!native)
     assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
   await shot('game-team-workspace');
@@ -237,15 +238,13 @@ try {
   await contextPicker.click();
   assert(await levelChoice.isEnabled());
   await page.keyboard.press('Escape');
-  const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
-  const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
   async function setProjectTeam(value) {
     await openProjectSettings();
     await projectCapabilities.getByLabel(/默认工作台/).selectOption(value);
     await projectCapabilities.getByRole('button', { name: '保存修改', exact: true }).click();
     await projectCapabilities.waitFor({ state: 'hidden' });
   }
-  await turnTeam.selectOption('');
+  await setProjectTeam('');
   if (!native) {
     assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), generalTasks);
     record('Quick tasks follow the current project team, including when it is cleared');
@@ -255,7 +254,7 @@ try {
   await page.locator('.composer-unavailable summary').click();
   assert(await levelChoice.isDisabled());
   await page.keyboard.press('Escape');
-  record('New projects start with a general Agent and support a per-message workbench');
+  record('The workbench is selected in project settings and absent from the composer');
   await setProjectTeam('game-threejs-3d');
   const starDewRow = sidebar.getByRole('button', { name: '星露秘境', exact: true });
   const starDewMore = sidebar.getByRole('button', { name: '项目操作：星露秘境', exact: true });

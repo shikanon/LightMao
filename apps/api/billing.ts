@@ -307,10 +307,8 @@ export class BillingService {
 
   overview(owner: string): BillingOverview {
     const now = this.clock();
-    const { all, date, current, rechargeTokens, testTokens, remainingTokens } = this.ledger(
-      owner,
-      now,
-    );
+    const { all, date, current, credits, rechargeTokens, testTokens, remainingTokens } =
+      this.ledger(owner, now);
     const firstPurchaseAvailable = !this.hasPaid(owner);
     const firstOrder = firstPurchaseAvailable ? this.firstPending(owner) : undefined;
     const campaigns = this.activeCampaigns(now);
@@ -338,6 +336,9 @@ export class BillingService {
       testTokens,
       firstPurchaseAvailable,
       ...(firstOrder && { firstOrder: publicOrder(firstOrder) }),
+      activeFoodTotal: current.tokens === null
+        ? null
+        : current.tokens + credits.reduce((sum, grant) => sum + grant.tokens, 0),
       remainingTokens,
       orders: orders.map(({ data }) => publicOrder(JSON.parse(data))),
     };

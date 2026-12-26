@@ -41,6 +41,7 @@ export interface WorkspaceContext {
 export interface CatFoodBalance {
   remaining: number | null;
   total?: number;
+  estimated?: boolean;
   checkedFor?: string;
 }
 export const Workspace = createContext<WorkspaceContext | null>(null);

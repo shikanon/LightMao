@@ -32,7 +32,7 @@ import {
   ApiError,
 } from './api';
 import { Workspace, type CatFoodBalance, type Page } from './context';
-import type { BillingOverview } from '../../../packages/shared/account';
+import type { AccountUsage, BillingOverview } from '../../../packages/shared/account';
 import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
 import { CommandPalette } from './components/CommandPalette';
@@ -117,9 +117,16 @@ export function App() {
   return <WorkspaceApp />;
 }
 function useCatFood(owner: string | undefined, activeRuns: string, checkedFor?: string) {
+  const estimate = useRef<{
+    owner: string;
+    end?: string;
+    remaining: number;
+    total: number;
+  } | undefined>(undefined);
   const [balance, setBalance] = useState<CatFoodBalance & { owner: string }>();
   useEffect(() => {
     if (!owner) {
+      estimate.current = undefined;
       setBalance(undefined);
       return;
     }
@@ -130,15 +137,40 @@ function useCatFood(owner: string | undefined, activeRuns: string, checkedFor?: 
       if (document.hidden || pending) return;
       pending = true;
       try {
-        const { remainingTokens, current } = await api<BillingOverview>('/api/account/billing', { signal });
+        const { remainingTokens, current, activeFoodTotal } = await api<BillingOverview>(
+          '/api/account/billing', { signal },
+        );
         if (signal.aborted) return;
         if (remainingTokens !== null && !Number.isFinite(remainingTokens)) {
           setBalance(undefined);
           return;
         }
-        // Extra grants contribute to the balance but have no published starting amount.
-        const total = current?.tokens && current.remaining === remainingTokens ? current.tokens : undefined;
-        setBalance({ owner, remaining: remainingTokens, total, checkedFor });
+        // Older servers only publish the starting amount for the plan itself.
+        const extra = remainingTokens !== null && remainingTokens > 0 &&
+          current?.remaining !== remainingTokens;
+        const total = activeFoodTotal ?? (!extra ? current?.tokens : undefined) ?? undefined;
+        const balance = { owner, remaining: remainingTokens, total, checkedFor };
+        if (!extra || total !== undefined || remainingTokens === null) {
+          estimate.current = undefined;
+          setBalance(balance);
+          return;
+        }
+        // For legacy mixed balances, reuse the estimate while spending down the
+        // same pool. Don't query the full usage history on every polling tick.
+        const previous = estimate.current;
+        if (previous?.owner === owner && previous.end === current?.endsAt &&
+            remainingTokens <= previous.remaining) {
+          previous.remaining = remainingTokens;
+          setBalance({ ...balance, total: previous.total, estimated: true });
+          return;
+        }
+        setBalance(balance);
+        const usage = await api<AccountUsage>('/api/account/usage', { signal }).catch(() => undefined);
+        const spent = usage?.deductedFood;
+        if (signal.aborted || spent === undefined || !Number.isFinite(spent) || spent < 0) return;
+        const estimatedTotal = remainingTokens + spent;
+        estimate.current = { owner, end: current?.endsAt, remaining: remainingTokens, total: estimatedTotal };
+        setBalance({ ...balance, total: estimatedTotal, estimated: true });
       } catch {
         if (!signal.aborted) setBalance(undefined);
       } finally {

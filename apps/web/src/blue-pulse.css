@@ -363,16 +363,6 @@
     border-color: var(--pulse-edge);
   }
 
-  & .send-button:not(.stop) {
-    background: #71d8ff;
-    color: #021627;
-  }
-
-  & .send-button:disabled:not(.stop) {
-    background: #27465e;
-    color: #9bc8e7;
-  }
-
   & :is(.workbench, .sidebar, .skin-settings) :is(a, button):focus-visible {
     outline-color: var(--accent);
   }

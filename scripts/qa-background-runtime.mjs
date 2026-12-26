@@ -373,9 +373,8 @@ async function checkWorkspace() {
     await projectMenu.getByRole('menuitem', { name: '配置' }).click();
     await dialog.getByText('项目目录', { exact: true }).waitFor();
     await dialog.getByLabel(/默认工作台/).waitFor();
-    assert.equal(await dialog.locator('.project-settings-facts code').isVisible(), false);
+    await dialog.getByRole('button', { name: '修改星露秘境的项目目录' }).waitFor();
     await dialog.screenshot({ path: join(artifacts, 'settings-compact.png'), scale: 'css', animations: 'disabled' });
-    await dialog.locator('summary').first().click();
     await dialog.locator('.project-settings-facts code').waitFor();
     for (const label of ['技能与工具', '项目经验']) {
       await dialog.getByRole('tab', { name: label }).click();
@@ -682,7 +681,12 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       await window.screenshot({ path: join(artifacts, id + '-frame.png'), scale: 'css' });
       const picker = workbench.getByRole('button', { name: /^选择模型/ });
       await picker.click();
-      const model = workbench.getByRole('combobox', { name: '模型模式' });
+      const sendButton = workbench.locator('.composer-toolbar .send-button:not(.stop)');
+      const fill = workbench.locator('.reasoning-track span');
+      await fill.waitFor({ state: 'attached' });
+      assert.equal(await paint(sendButton, 'backgroundColor'), await paint(fill, 'backgroundColor'), id);
+      assert.equal(await paint(sendButton, 'opacity'), '1', id);
+      const model = workbench.locator('.model-choice');
       const modelLabel = workbench.locator('.current-model .selection-label');
       const accountName = window.locator('.sidebar-account-text');
       const addHint = workbench.locator('.composer-add-hint');
@@ -692,64 +696,49 @@ async function checkSkins({ mainNav, openHistory, pet }) {
       assert.equal(await paint(addHint, 'fontSize'), '12px');
       assert.equal(await paint(addHint, 'fontWeight'), '400');
       assert.equal(await paint(workbench.locator('.composer textarea'), 'fontSize'), '14px');
-      const before = await model.inputValue();
-      const hoverMenu = workbench.getByRole('listbox', { name: '选择模型' });
-      const editor = workbench.locator('.composer textarea').first();
-      assert.equal(await workbench.locator('.current-model > svg').count(), 0);
-      await editor.focus();
-      await model.hover();
-      await hoverMenu.waitFor();
-      assert(await editor.evaluate((node) => node === document.activeElement));
-      assert.deepEqual(
-        await hoverMenu.getByRole('option').allTextContents(),
-        await model.locator('option').allTextContents(),
-      );
-      const box = await model.boundingBox();
-      await window.mouse.move(box.x + box.width / 2, box.y - 3);
-      assert(await hoverMenu.isVisible());
-      await hoverMenu.getByRole('option').first().hover();
-      await window.mouse.move(box.x - 12, box.y + box.height / 2);
-      await hoverMenu.waitFor({ state: 'hidden' });
-      assert.equal(await model.inputValue(), before);
+      const before = await modelLabel.innerText();
+      const panel = workbench.locator('.model-picker');
+      const list = panel.getByRole('listbox', { name: '选择模型' });
+      const options = list.getByRole('option');
       await model.click();
-      await workbench.locator('.model-choice select:open').waitFor();
-      assert.equal(await paint(model, 'appearance'), 'base-select');
-      const options = model.locator('option');
-      await options.first().waitFor();
-      const labels = await options.allTextContents();
-      assert.deepEqual(labels, ['DeepSeek V4.1 Flash · 261017', 'Kimi K3.1 Pro', 'Doubao Seed Evolving', 'GLM 5.4', 'Coze 2.2 Turbo', 'DeepSeek V4.1 Flash · 261214']);
-      assert.equal(await model.locator('optgroup').count(), 0);
-      const first = await options.first().boundingBox();
-      const last = await options.last().boundingBox();
-      const trigger = await model.boundingBox();
-      assert(first && last && first.y >= 0 && last.y + last.height <= trigger.y, id + ' picker must open above the input');
-      const selected = model.locator('option:checked');
-      assert.notEqual(await paint(selected, 'backgroundColor'), 'rgba(0, 0, 0, 0)');
-      await window.screenshot({ path: join(artifacts, id + '-model.png'), scale: 'css',
-        clip: { x: Math.max(0, first.x - 25), y: first.y - 20, width: 315, height: trigger.y - first.y + 65 } });
+      await list.waitFor();
+      assert.equal(await options.first().locator('small').innerText(), '跟随服务端配置');
+      assert.deepEqual((await options.allTextContents()).slice(1), [
+        'DeepSeek V4.1 Flash · 261017', 'Kimi K3.1 Pro', 'Doubao Seed Evolving', 'GLM 5.4',
+        'Coze 2.2 Turbo', 'DeepSeek V4.1 Flash · 261214', 'DeepSeek V4.1 Flash Economy · 261214',
+        'Doubao Seed 2.2 Turbo',
+      ]);
+      const selected = list.getByRole('option', { selected: true });
+      const original = await selected.getAttribute('value');
+      assert.equal(await selected.locator('svg').count(), 1);
+      const box = await panel.boundingBox();
+      const trigger = await picker.boundingBox();
+      assert(box && trigger && box.y >= 0 && box.y + box.height <= trigger.y);
+      await panel.screenshot({ path: join(artifacts, id + '-model.png'), scale: 'css' });
       await window.keyboard.press('ArrowDown');
       await window.keyboard.press('Escape');
-      await workbench.locator('.model-choice select:open').waitFor({ state: 'hidden' });
-      assert.equal(await model.inputValue(), before);
+      await panel.waitFor({ state: 'hidden' });
+      assert.equal(await modelLabel.innerText(), before);
       if (id === moonlitPreset) {
-        const second = await options.nth(1).getAttribute('value');
+        await window.keyboard.press('Control+Shift+M');
         await model.click();
+        await list.waitFor();
         await window.keyboard.press('Home');
         await window.keyboard.press('ArrowDown');
+        await window.keyboard.press('ArrowDown');
         await window.keyboard.press('Enter');
-        await until(async () => (await model.inputValue()) === second && await model.isEnabled(), 'Keyboard model selection failed');
-        assert.equal(await workbench.locator('.current-model .selection-label').innerText(), labels[1]);
+        await model.waitFor();
+        assert.equal(await modelLabel.innerText(), 'Kimi K3.1 Pro');
         await model.click();
-        await options.first().waitFor();
-        await window.screenshot({ path: join(artifacts, 'selected-model.png'), scale: 'css',
-          clip: { x: Math.max(0, first.x - 34), y: first.y - 28, width: 320, height: trigger.y - first.y + 77 } });
-        await window.keyboard.press('Home');
-        await window.keyboard.press('Enter');
-        await until(async () => (await model.inputValue()) === before && await model.isEnabled(), 'Initial model did not restore');
-        record('Only model names appear in the picker and keyboard selection updates the checked model');
+        assert.equal(await selected.innerText(), 'Kimi K3.1 Pro');
+        await panel.screenshot({ path: join(artifacts, 'selected-model.png'), scale: 'css' });
+        await list.locator('button[value="' + original + '"]').click();
+        await model.waitFor();
+        assert.equal(await modelLabel.innerText(), before);
+        await window.keyboard.press('Escape');
+        await panel.waitFor({ state: 'hidden' });
+        record('Model picker shortcut, cancellation, keyboard selection and restoration');
       }
-      await picker.click();
-      await model.waitFor({ state: 'hidden' });
     }
     if (!(await workbench.locator('.preview-panel').isVisible()))
       await button('切换预览面板').click();

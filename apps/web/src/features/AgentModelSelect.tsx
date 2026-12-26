@@ -1,11 +1,8 @@
-import { useId, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, Zap } from 'lucide-react';
 import type { AgentModelRouting, AgentReasoningEffort } from '../../../../packages/shared/types';
-import {
-  modelImageInput,
-  nativeInputLabels,
-  nativeInputSummary,
-} from '../../../../packages/shared/model-budget';
+import { modelImageInput, nativeInputSummary } from '../../../../packages/shared/model-budget';
+import { mainReasoning } from '../../../../packages/shared/agent-model-routing';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
 import { hasDesktopActions } from '../desktop';
@@ -14,10 +11,16 @@ import './agent-model-select.css';
 const effortLabels = { none: '关闭', low: '低', high: '高', max: '最高' };
 
 function ReasoningSlider({
+  label,
+  description,
+  openModels,
   reasoning,
   saving,
   save,
 }: {
+  label: string;
+  description: string;
+  openModels: () => void;
   reasoning: NonNullable<AgentModelRouting['reasoning']>;
   saving: boolean;
   save: (value: AgentReasoningEffort) => Promise<void>;
@@ -27,6 +30,8 @@ function ReasoningSlider({
   const [draft, setDraft] = useState<AgentReasoningEffort>();
   const value = draft ?? effort;
   const index = levels.indexOf(value);
+  const progress = index / Math.max(1, levels.length - 1);
+  const initial = mainReasoning(reasoning.modelId)?.effort ?? effort;
   async function commit(next: AgentReasoningEffort) {
     if (saving) return;
     setDraft(next);
@@ -38,9 +43,48 @@ function ReasoningSlider({
   }
   return (
     <>
+      <div className="reasoning-header">
+        <button
+          type="button"
+          className="reasoning-action"
+          title={'快速响应 · ' + effortLabels[levels[0]]}
+          aria-label="使用最低推理强度"
+          disabled={saving}
+          onClick={() => void commit(levels[0])}
+        >
+          <Zap size={15} />
+        </button>
+        <button
+          type="button"
+          className="model-choice"
+          onClick={openModels}
+          aria-label={'更换模型，' + label}
+          aria-description={description}
+        >
+          <strong aria-live="polite">{effortLabels[value]}</strong>
+          <span>
+            <span className="selection-label">{label}</span>
+            <ChevronRight size={12} />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="reasoning-action"
+          title={'恢复默认 · ' + effortLabels[initial]}
+          aria-label="恢复默认推理强度"
+          disabled={saving}
+          onClick={() => void commit(initial)}
+        >
+          <RotateCcw size={15} />
+        </button>
+      </div>
       <div className="reasoning-slider">
         <div className="reasoning-track" aria-hidden="true">
-          <span style={{ width: (index / (levels.length - 1)) * 100 + '%' }} />
+          <span
+            style={{
+              width: 'calc(' + progress * 100 + '% + var(--thumb) * ' + (0.5 - progress) + ')',
+            }}
+          />
           {levels.map((level, i) => (
             <i key={level} className={i < index ? 'filled' : ''} />
           ))}
@@ -77,19 +121,6 @@ function ReasoningSlider({
           }}
         />
       </div>
-      <div className="reasoning-levels" role="group" aria-label="思考深度档位">
-        {levels.map((level) => (
-          <button
-            type="button"
-            key={level}
-            aria-pressed={level === value}
-            aria-disabled={saving}
-            onClick={() => void commit(level)}
-          >
-            {effortLabels[level]}
-          </button>
-        ))}
-      </div>
     </>
   );
 }
@@ -104,6 +135,44 @@ export function AgentModelSelect({
   const w = useWorkspace();
   const picker = useId();
   const [saving, setSaving] = useState(false);
+  const [showModels, setShowModels] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const routing = w.cloud.agentModelRouting;
+  const reasoning = routing?.reasoning;
+  const listOpen = showModels || !reasoning;
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      const button = trigger.current;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        event.altKey ||
+        !(mac ? event.metaKey : event.ctrlKey) ||
+        !event.shiftKey ||
+        event.code !== 'KeyM' ||
+        !button?.getClientRects().length ||
+        button.disabled ||
+        document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')
+      )
+        return;
+      event.preventDefault();
+      button.focus();
+      button.click();
+    }
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [mac]);
+  function focusSelection() {
+    const root = panel.current;
+    if (!root?.matches(':popover-open')) return;
+    const control = root.querySelector<HTMLElement>('[aria-selected="true"], input[type="range"]');
+    control?.focus({ preventScroll: true });
+    control?.scrollIntoView({ block: 'nearest' });
+  }
+  useEffect(focusSelection, [listOpen]);
   if (w.local.personalModel?.enabled)
     return (
       <button
@@ -119,13 +188,10 @@ export function AgentModelSelect({
         <ChevronDown size={14} />
       </button>
     );
-  const routing = w.cloud.agentModelRouting;
-  const modelsOnly = hasDesktopActions();
+  const desktop = hasDesktopActions();
   const configured = routing?.configuredModel ?? w.cloud.model;
   const models = routing?.availableModels ?? [];
-  const includeConfigured =
-    !modelsOnly || !models.some((model) => model.modelId === configured.modelId);
-  const modeValue =
+  const value =
     routing?.mode === 'smart'
       ? 'smart'
       : routing?.mode === 'fixed'
@@ -133,8 +199,6 @@ export function AgentModelSelect({
         : 'ark';
   const main = routing?.roles.main ?? w.cloud.model;
   const current = models.find((model) => model.modelId === main.modelId);
-  const modelValue = current ? 'fixed:' + current.modelId : 'ark';
-  const value = modelsOnly ? modelValue : modeValue;
   const suffix = w.cloud.model.enabled ? '' : ' · 已停用';
   const title = !w.cloud.arkConfigured
     ? '模型服务尚未配置，请联系管理员。'
@@ -173,96 +237,130 @@ export function AgentModelSelect({
   }
   const label =
     (value === 'smart' ? '智能选择' : current?.label || main.label || main.modelId) + suffix;
-  const triggerLabel = value === 'ark' && !modelsOnly && routing ? '默认 · ' + label : label;
-  const capabilities = nativeInputLabels(main.modelId);
-  function optionInputs(id: string) {
-    const tags = nativeInputLabels(id);
-    const disabled =
-      (routing?.imageInputs?.[id] ?? (id === main.modelId ? main.imageInput : undefined)) === 'off';
+  const triggerLabel = value === 'ark' && !desktop && routing ? '默认 · ' + label : label;
+  const depth = reasoning && effortLabels[reasoning.effort];
+  const description = [
+    title,
+    nativeInputSummary(main.modelId),
+    '图片随对话发送已' + (modelImageInput(main) ? '开启' : '关闭'),
+    visionHint,
+  ]
+    .filter(Boolean)
+    .join('\n');
+  function option(id: string, name: string, detail?: string, hint?: string) {
+    const selected = value === id;
     return (
-      <span className="model-option-tags">
-        {(tags.length ? tags : ['原生能力未确认']).map((tag) => (
-          <span key={tag}>
-            {' '}
-            {tag}
-            {disabled && tag === '原生图片' ? '已关' : ''}
-          </span>
-        ))}
-      </span>
+      <button
+        key={id}
+        type="button"
+        role="option"
+        value={id}
+        aria-selected={selected}
+        tabIndex={selected ? 0 : -1}
+        aria-disabled={saving}
+        aria-description={hint}
+        onClick={async () => {
+          if (saving) return;
+          if (!selected) await choose(id);
+          if (reasoning) setShowModels(false);
+          else panel.current?.hidePopover();
+        }}
+      >
+        <span>
+          {name}
+          {detail && <small>{detail}</small>}
+        </span>
+        {selected && <Check size={16} aria-hidden="true" />}
+      </button>
     );
   }
-  const choice = (
-    <label className="model-choice">
-      <span className="selection-label">{label}</span>
-      <ChevronDown size={14} aria-hidden="true" />
-      <select
-        aria-label="模型模式"
-        value={value}
-        onChange={(e) => void choose(e.target.value)}
-        disabled={running || saving}
-      >
-        {includeConfigured && (
-          <option value="ark">
-            <span>
-              {!modelsOnly && routing ? '默认 · ' : ''}
-              {configured.label || configured.modelId}
-              {suffix}
-            </span>
-            {optionInputs(configured.modelId)}
-          </option>
-        )}
-        {!modelsOnly && routing && <option value="smart">智能选择{suffix} · 按角色分配</option>}
-        {models.map((model) => (
-          <option key={model.modelId} value={'fixed:' + model.modelId}>
-            <span>
-              {model.label}
-              {suffix}
-            </span>
-            {optionInputs(model.modelId)}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-  const reasoning = routing?.reasoning;
-  const depth = reasoning && effortLabels[reasoning.effort];
   return (
     <>
       <button
         type="button"
+        ref={trigger}
         className="model-select current-model model-trigger"
-        title={[title, nativeInputSummary(main.modelId), visionHint].filter(Boolean).join('\n')}
-        aria-description={visionHint}
-        aria-label={`选择模型，${triggerLabel}${depth ? '，思考深度' + depth : ''}`}
+        aria-description={description}
+        aria-label={`选择模型，${triggerLabel}${depth ? '，推理强度' + depth : ''}`}
+        aria-keyshortcuts={mac ? 'Meta+Shift+M' : 'Control+Shift+M'}
         aria-haspopup="dialog"
         popoverTarget={picker}
         disabled={running || !routing}
       >
         <span className="selection-label">{triggerLabel}</span>
         {depth && <span className="model-effort">{depth}</span>}
+        <span className="model-hint" role="tooltip">
+          {reasoning ? '选择推理强度' : '选择模型'}
+          <kbd>{mac ? '⌘⇧M' : 'Ctrl+Shift+M'}</kbd>
+        </span>
       </button>
       {!running && (
         <div
+          ref={panel}
           id={picker}
           popover="auto"
           role="dialog"
           aria-label="模型与思考深度"
           className="model-picker"
+          onToggle={(event) => {
+            if (event.currentTarget.matches(':popover-open')) focusSelection();
+            else setShowModels(false);
+          }}
         >
-          {choice}
-          <div className="model-input-tags" aria-label="主控模型原生输入能力">
-            {capabilities.length ? (
-              capabilities.map((tag) => <span key={tag}>{tag}</span>)
-            ) : (
-              <span>原生能力未确认</span>
-            )}
-          </div>
-          <p className="model-input-note">
-            图片随对话发送已{modelImageInput(main) ? '开启' : '关闭'}。音视频按需由感知工具处理。
-          </p>
-          {reasoning && (
+          {listOpen ? (
+            <>
+              {reasoning ? (
+                <button
+                  type="button"
+                  className="model-heading"
+                  aria-label="返回推理强度"
+                  onClick={() => setShowModels(false)}
+                >
+                  <ChevronLeft size={13} />
+                  选择模型
+                </button>
+              ) : (
+                <div className="model-heading">选择模型</div>
+              )}
+              <div
+                className="model-options"
+                role="listbox"
+                aria-label="选择模型"
+                onKeyDown={(event) => {
+                  const options = Array.from(event.currentTarget.querySelectorAll('button'));
+                  const index = options.indexOf(document.activeElement as HTMLButtonElement);
+                  const last = options.length - 1;
+                  const next: Record<string, number> = {
+                    ArrowDown: Math.min(last, index + 1),
+                    ArrowUp: Math.max(0, index - 1),
+                    Home: 0,
+                    End: last,
+                  };
+                  if (Object.hasOwn(next, event.key)) {
+                    event.preventDefault();
+                    options[next[event.key]].focus();
+                  }
+                }}
+              >
+                {option('ark', '默认', '跟随服务端配置', configured.label || configured.modelId)}
+                {(!desktop || value === 'smart') && option('smart', '智能选择', '按角色分配')}
+                {models.map((model) =>
+                  option(
+                    'fixed:' + model.modelId,
+                    model.label + suffix,
+                    undefined,
+                    nativeInputSummary(model.modelId) +
+                      (routing?.imageInputs?.[model.modelId] === 'off' ? ' · 图片输入已关' : ''),
+                  ),
+                )}
+              </div>
+            </>
+          ) : (
             <ReasoningSlider
               key={reasoning.modelId}
+              label={label}
+              description={description}
+              openModels={() => setShowModels(true)}
               reasoning={reasoning}
               saving={saving}
               save={(reasoningEffort) => update({ modelId: main.modelId, reasoningEffort })}

@@ -76,6 +76,8 @@ export interface BillingOverview {
   testTokens: number;
   firstPurchaseAvailable: boolean;
   firstOrder?: BillingOrder;
+  /** Starting amount of the current plan and credit grants with a live balance. */
+  activeFoodTotal?: number | null;
   remainingTokens: number | null;
   orders: BillingOrder[];
 }
