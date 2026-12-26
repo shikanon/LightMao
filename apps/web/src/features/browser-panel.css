@@ -287,8 +287,7 @@
   height: 28px;
 }
 .browser-selected-profile,
-.profile-chip span,
-.browser-profiles nav span {
+.profile-chip span {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -300,7 +299,7 @@
 .browser-profiles {
   margin: auto;
   padding: 0;
-  width: min(592px, 94vw);
+  width: min(440px, 94vw);
   max-height: 90vh;
   border: 1px solid var(--line);
   border-radius: 18px;
@@ -320,54 +319,103 @@
   gap: 12px;
 }
 .browser-profiles header {
-  padding: 13px 16px 13px 21px;
-  border-bottom: 1px solid var(--line);
+  padding: 16px 16px 0 22px;
   font-size: 16px;
-}
-.profile-body {
-  display: grid;
-  grid-template-columns: 154px 1fr;
-  min-height: 284px;
-}
-.browser-profiles nav {
-  padding: 12px 9px;
-  background: var(--page-subtle);
-  max-height: 65vh;
-  overflow: auto;
-}
-.browser-profiles nav button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  padding: 10px;
-  border-radius: 9px;
-  margin-bottom: 4px;
-  color: var(--text);
-}
-.browser-profiles nav span {
-  flex: 1;
-}
-.browser-profiles nav button[aria-pressed='true'],
-.browser-profiles nav button:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.browser-profiles nav button:last-child {
-  color: var(--accent);
 }
 .browser-profiles form {
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 12px;
-  padding: 22px;
+  padding: 16px 22px 20px;
+}
+.profile-modes {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 11px;
+  background: var(--page-subtle);
+}
+.profile-modes button,
+.shared-profile-list button,
+.shared-profile-heading button,
+.profile-advanced > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.profile-modes button {
+  flex: 1;
+  justify-content: center;
+  border-radius: 8px;
+  padding: 8px;
+  font-weight: 550;
+}
+.profile-modes button[aria-pressed='true'] {
+  background: var(--page-surface);
+  color: var(--text);
+  box-shadow: 0 1px 4px #00000018;
+}
+.shared-profile-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 2px 0 6px;
+}
+.shared-profile-heading button {
+  gap: 3px;
+  font-size: var(--type-caption);
+  padding: 5px 7px;
+  border-radius: 7px;
+}
+.shared-profile-list {
+  max-height: min(190px, 28vh);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 4px;
+}
+.shared-profile-list button {
+  width: 100%;
+  border-radius: 7px;
+  padding: 9px;
+  text-align: left;
+  color: var(--text);
+}
+.shared-profile-list span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shared-profile-heading button:hover,
+.shared-profile-list button:hover {
+  background: var(--page-subtle);
+}
+.shared-profile-list button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.profile-advanced > summary {
+  list-style: none;
+  padding-block: 4px;
+}
+.profile-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+.profile-advanced[open] > summary svg {
+  transform: rotate(90deg);
+}
+.profile-modes button:hover,
+.profile-advanced > summary:hover {
+  color: var(--text);
 }
 .browser-profiles label {
   font-weight: 550;
+  color: var(--text);
 }
-.browser-profiles label .input {
+.browser-profiles .input {
   display: block;
   background: var(--page-subtle);
   color: var(--text);
@@ -379,7 +427,7 @@
   width: 100%;
   font-weight: 400;
 }
-.browser-profiles label .input:focus {
+.browser-profiles .input:focus {
   outline: 2px solid var(--accent-soft);
   border-color: var(--accent);
 }
@@ -391,6 +439,10 @@
   margin: 0;
   line-height: 1.65;
   overflow-wrap: anywhere;
+}
+.browser-profiles .profile-advanced > :not(summary) {
+  display: block;
+  margin-top: 10px;
 }
 .browser-profiles summary {
   cursor: pointer;
@@ -417,16 +469,8 @@
   margin: 8px 10px 0 0;
 }
 @media (max-width: 540px) {
-  .profile-body {
-    grid-template-columns: 1fr;
-  }
-  .browser-profiles nav {
-    display: flex;
-    max-height: 120px;
-    flex-wrap: wrap;
-  }
-  .browser-profiles nav button {
-    width: auto;
+  .browser-profiles header {
+    padding: 14px 14px 0;
   }
   .browser-profiles form {
     padding: 14px;

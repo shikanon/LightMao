@@ -199,6 +199,12 @@ for (const approved of [true, false])
 test('account delegation is scoped to account requests, not arbitrary new chats', () => {
   assert(isolatedBrowserIntent('发起新会话并配置成隔离，扫码登录'));
   assert(isolatedBrowserIntent('两个账号分别操作'));
+  assert(isolatedBrowserIntent('用内置浏览器为两个账号分别新建隔离会话，按顺序核对账号。'));
+  assert(!isolatedBrowserIntent('两个账号，别新建隔离会话'));
+  assert(!isolatedBrowserIntent('两个账号不要分别新建隔离会话'));
+  assert(browserIntent('两个账号分别用内置浏览器登录').requested);
+  assert(browserIntent('别用内置浏览器登录').forbidden);
+  assert(browserIntent('不要分别用内置浏览器登录').forbidden);
   assert(isolatedBrowserIntent('请另开一个对话，用浏览器登录'));
   assert(!isolatedBrowserIntent('新建会话整理项目说明'));
   assert(!isolatedBrowserIntent('用原网页继续，不要新建隔离会话'));
