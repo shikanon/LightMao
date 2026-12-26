@@ -10,6 +10,7 @@ import type {
 import { api, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
+import { SettingHelp } from './SettingHelp';
 
 function id(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(value))
@@ -167,12 +168,27 @@ function AndroidDownload() {
   );
 }
 
-export function PhoneRemote() {
+export function AndroidDownloadSettings() {
+  return (
+    <details className="settings-disclosure">
+      <summary>
+        <Download size={17} />
+        下载 Android 版
+      </summary>
+      <AndroidDownload />
+    </details>
+  );
+}
+
+export function PhoneRemote({ onActiveChange }: { onActiveChange: (active: boolean) => void }) {
   const [state, setState] = useState<PhoneStatus>({ addresses: [] });
   const [host, setHost] = useState('internet');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const phone = window.lightmaoDesktop!.phone!;
+  useEffect(() => {
+    onActiveChange(!!state.address);
+  }, [state.address, onActiveChange]);
   useEffect(() => {
     if (busy) return;
     let active = true;
@@ -210,53 +226,34 @@ export function PhoneRemote() {
       setBusy(false);
     }
   }
+  const internet = state.address ? state.internet : host === 'internet';
+  const help = [
+    '配对手机可查看会话并使用电脑的 Agent 权限。',
+    internet ? '请保持电脑联网、唤醒并运行轻喵。' : '手机和电脑需连接同一局域网。',
+  ];
+  if (state.address) {
+    if (internet) help.push('任务和回复端到端加密。');
+    help.push(state.address + ' · 退出账号或关闭连接即失效，最长 12 小时');
+  }
+  help.push('请勿分享配对码。');
   return (
     <section className="settings-section">
       <div className={state.paired ? 'setting-row' : 'setting-row setting-stack'}>
         <Smartphone size={18} />
         <div>
           <strong>手机遥控</strong>
-          {state.address ? (
-            <details className="setting-info">
-              <summary>
-                {state.internet && !state.online
-                  ? '网络中断，正在重连…'
-                  : state.paired
-                    ? '手机已配对'
-                    : '用轻喵 Android 扫码，3 分钟内有效'}
-                {state.paired && (state.internet ? ' · 公网' : ' · 局域网')}
-              </summary>
-              <p>{state.address} · 退出账号或关闭连接即失效，最长 12 小时</p>
-              <p>
-                {state.internet
-                  ? '请保持电脑联网、唤醒并运行轻喵。任务和回复端到端加密。'
-                  : '手机和电脑需连接同一局域网。'}
-              </p>
-              {state.paired && <p>配对手机可查看会话并使用电脑的 Agent 权限。</p>}
-            </details>
-          ) : (
-            <>
-              <p>配对手机可查看会话并使用电脑的 Agent 权限。请勿分享配对码。</p>
-              <p>
-                {host === 'internet'
-                  ? '请保持电脑联网、唤醒并运行轻喵。'
-                  : '手机和电脑需连接同一局域网。'}
-              </p>
-              <select
-                aria-label="电脑网络地址"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-              >
-                <option value="internet">公网 · 手机流量或 Wi-Fi</option>
-                {state.addresses.map((ip) => (
-                  <option key={ip} value={ip}>
-                    {ip === '127.0.0.1' ? 'USB 调试 · ' + ip : '局域网 · ' + ip}
-                  </option>
-                ))}
-              </select>
-            </>
+          <SettingHelp label="手机遥控说明" text={help.join('\n')} />
+          {state.address && (
+            <p>
+              {state.internet && !state.online
+                ? '网络中断，正在重连…'
+                : state.paired
+                  ? '手机已配对'
+                  : '用轻喵 Android 扫码，3 分钟内有效'}
+              {state.paired && (state.internet ? ' · 公网' : ' · 局域网')}
+            </p>
           )}
-          {state.code && <p>请勿分享配对码。配对手机可查看会话并使用电脑的 Agent 权限。</p>}
+          {state.code && <p>请勿分享配对码。</p>}
           {state.code && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
               <PhoneQr code={state.code} label="手机配对二维码" />
@@ -274,6 +271,16 @@ export function PhoneRemote() {
           )}
           {note && <p role="status">{note}</p>}
         </div>
+        {!state.address && (
+          <select aria-label="电脑网络地址" value={host} onChange={(e) => setHost(e.target.value)}>
+            <option value="internet">公网 · 手机流量或 Wi-Fi</option>
+            {state.addresses.map((ip) => (
+              <option key={ip} value={ip}>
+                {ip === '127.0.0.1' ? 'USB 调试 · ' + ip : '局域网 · ' + ip}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           className="button secondary small-button"
           disabled={busy || !state.addresses.length}
@@ -282,15 +289,6 @@ export function PhoneRemote() {
           {state.address ? '关闭连接' : '开启配对'}
         </button>
       </div>
-      {!state.address && (
-        <details className="settings-disclosure">
-          <summary>
-            <Download size={17} />
-            下载 Android 版
-          </summary>
-          <AndroidDownload />
-        </details>
-      )}
     </section>
   );
 }

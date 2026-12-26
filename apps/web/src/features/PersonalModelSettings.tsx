@@ -8,6 +8,7 @@ import { Box, ImageIcon } from 'lucide-react';
 import { useWorkspace } from '../context';
 import { ApiError, patch } from '../api';
 import { Modal, Status, Toggle } from '../components/UI';
+import { SettingHelp } from './SettingHelp';
 
 export function PersonalModelSettings() {
   const w = useWorkspace();
@@ -110,16 +111,17 @@ export function PersonalModelSettings() {
           <ImageIcon size={18} />
           <div>
             <strong>原生图片输入</strong>
-            <details className="setting-info">
-              <summary>图片输入{modelImageInput(active) ? '开启' : '关闭'}</summary>
-              <p>
-                {active.modelId} ·{' '}
-                {saved.enabled ? '自定义接口能力以服务商为准' : nativeInputSummary(active.modelId)}
-              </p>
-              <p>
-                开启后会随对话发送所选图片的首帧预览，可能增加用量。自动模式仅对已识别的视觉模型开启。
-              </p>
-            </details>
+            <SettingHelp
+              label="图片输入说明"
+              text={[
+                active.modelId +
+                  ' · ' +
+                  (saved.enabled ? '自定义接口能力以服务商为准' : nativeInputSummary(active.modelId)),
+                '开启后会随对话发送所选图片的首帧预览，可能增加用量。',
+                '自动模式仅对已识别的视觉模型开启。',
+              ].join('\n')}
+            />
+            <p>图片输入{modelImageInput(active) ? '开启' : '关闭'}</p>
           </div>
           <select
             aria-label="原生图片输入"

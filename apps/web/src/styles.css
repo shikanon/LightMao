@@ -2800,8 +2800,13 @@ kbd {
   --settings-inset: 16px;
   padding-inline: var(--settings-inset);
 }
-.settings-block .settings-disclosure {
-  margin: 6px calc(-1 * var(--settings-inset)) 0;
+.settings-more {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-inline: 0;
+}
+.settings-more > .settings-disclosure {
   padding-inline: calc(var(--settings-inset) - 1px);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -2814,7 +2819,7 @@ kbd {
 }
 .settings-block > .setting-row + .setting-row,
 .settings-block > .settings-section > .setting-row + .setting-row,
-.general-settings .settings-block > .settings-section:has(> .setting-row:last-child) + .settings-section {
+.general-settings .settings-block > .settings-section + .settings-section {
   border-top: var(--divider);
 }
 .general-settings .setting-row {
@@ -2836,34 +2841,27 @@ kbd {
   font-size: var(--type-ui);
   color: var(--text);
 }
-.general-settings .setting-row p,
-.general-settings .setting-info {
+.general-settings .setting-row p {
   margin-top: 2px;
   font-size: var(--type-caption);
   line-height: 1.5;
   color: var(--muted);
 }
-.setting-info > summary {
-  display: flex;
+.setting-help {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: fit-content;
-  list-style: none;
-  cursor: pointer;
+  justify-content: center;
+  vertical-align: middle;
+  width: 24px;
+  height: 24px;
+  margin-block: -3px;
+  border-radius: 50%;
+  color: var(--muted);
+  cursor: help;
 }
-.setting-info > summary::after {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border: solid currentColor;
-  border-width: 0 1px 1px 0;
-  transform: translateY(-1px) rotate(45deg);
-}
-.setting-info[open] > summary::after {
-  transform: translateY(2px) rotate(225deg);
-}
-.setting-info > summary:hover {
+.setting-help:is(:hover, :focus-visible) {
   color: var(--accent);
+  background: var(--page-subtle);
 }
 .general-settings .setting-row select {
   width: auto;
@@ -2876,9 +2874,6 @@ kbd {
   font: inherit;
   font-size: var(--type-caption);
   color: var(--text);
-}
-.general-settings .setting-row p + select {
-  margin-top: 8px;
 }
 .general-settings .settings-block .settings-disclosure > summary {
   min-height: 44px;

@@ -10,17 +10,13 @@ import type {
   User,
 } from '../../../../packages/shared/types';
 
-export function AccountSecurity() {
+export function useAccountSecurity() {
   const w = useWorkspace();
   const [devices, setDevices] = useState<DeviceAuthorization[]>([]),
     [sessions, setSessions] = useState<LoginSession[]>([]),
     [local, setLocal] = useState<LocalAuthorization>(),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState(''),
-    [modal, setModal] = useState<'authorize' | 'profile' | 'password'>(),
-    [revoke, setRevoke] = useState<DeviceAuthorization>();
-  const close = useCallback(() => setModal(undefined), []),
-    closeRevoke = useCallback(() => setRevoke(undefined), []);
+    [error, setError] = useState('');
   const load = async () => {
     setError('');
     const [d, s, l] = await Promise.all([
@@ -48,6 +44,16 @@ export function AccountSecurity() {
     await w.perform(work, success);
     setBusy(false);
   };
+  return { devices, sessions, local, busy, error, load, perform };
+}
+
+type SecurityProps = { security: ReturnType<typeof useAccountSecurity> };
+
+export function AccountSecurity({ security }: SecurityProps) {
+  const w = useWorkspace();
+  const { local, busy, error, load, perform } = security;
+  const [modal, setModal] = useState<'authorize' | 'profile' | 'password'>();
+  const close = useCallback(() => setModal(undefined), []);
   return (
     <>
       <section className="settings-group">
@@ -56,7 +62,7 @@ export function AccountSecurity() {
           <button
             className="icon-button"
             aria-label="刷新状态"
-            title="刷新状态"
+            data-tooltip="刷新状态"
             disabled={busy}
             onClick={() => void perform(load, '授权状态已更新')}
           >
@@ -103,69 +109,6 @@ export function AccountSecurity() {
               </button>
             </div>
           )}
-          <details className="settings-disclosure">
-            <summary>
-              <Monitor size={17} />
-              设备与登录
-            </summary>
-            <h3 className="account-subheading">已授权设备</h3>
-            {devices
-              .filter((d) => !d.revokedAt)
-              .map((d) => (
-                <div className="setting-row" key={d.id}>
-                  <Monitor size={21} />
-                  <div>
-                    <strong>
-                      {d.label}
-                      {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
-                    </strong>
-                    <p>
-                      最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
-                    </p>
-                  </div>
-                  <button
-                    className="button danger-quiet small-button"
-                    disabled={busy}
-                    aria-label={`撤销设备${d.label}`}
-                    onClick={() => setRevoke(d)}
-                  >
-                    撤销授权
-                  </button>
-                </div>
-              ))}
-            {!devices.some((d) => !d.revokedAt) && <p className="form-hint">暂无授权设备</p>}
-            <h3 className="account-subheading">网页登录</h3>
-            {sessions.map((s) => (
-              <div className="setting-row" key={s.id}>
-                <ShieldCheck size={20} />
-                <div>
-                  <strong>{friendlyClient(s.label)}</strong>
-                  <p>
-                    最近续期 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
-                  </p>
-                </div>
-                {s.current ? (
-                  <Status tone="green">当前</Status>
-                ) : (
-                  <button
-                    className="button secondary small-button"
-                    disabled={busy}
-                    aria-label={`退出登录${s.id}`}
-                    onClick={() =>
-                      void perform(async () => {
-                        await api(`/api/account/sessions/${s.id}`, { method: 'DELETE' });
-                        await load();
-                      }, '已退出该登录')
-                    }
-                  >
-                    <LogOut size={14} />
-                    退出此登录
-                  </button>
-                )}
-              </div>
-            ))}
-            {!sessions.length && <p className="form-hint">重新登录后可查看</p>}
-          </details>
         </div>
       </section>
       {modal === 'authorize' && (
@@ -280,6 +223,80 @@ export function AccountSecurity() {
           </form>
         </Modal>
       )}
+    </>
+  );
+}
+
+export function DevicesAndLogins({ security }: SecurityProps) {
+  const w = useWorkspace();
+  const { devices, sessions, busy, load, perform } = security;
+  const [revoke, setRevoke] = useState<DeviceAuthorization>();
+  const closeRevoke = useCallback(() => setRevoke(undefined), []);
+  return (
+    <>
+      <details className="settings-disclosure">
+        <summary>
+          <Monitor size={17} />
+          设备与登录
+        </summary>
+        <h3 className="account-subheading">已授权设备</h3>
+        {devices
+          .filter((d) => !d.revokedAt)
+          .map((d) => (
+            <div className="setting-row" key={d.id}>
+              <Monitor size={21} />
+              <div>
+                <strong>
+                  {d.label}
+                  {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
+                </strong>
+                <p>
+                  最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
+                </p>
+              </div>
+              <button
+                className="button danger-quiet small-button"
+                disabled={busy}
+                aria-label={`撤销设备${d.label}`}
+                onClick={() => setRevoke(d)}
+              >
+                撤销授权
+              </button>
+            </div>
+          ))}
+        {!devices.some((d) => !d.revokedAt) && <p className="form-hint">暂无授权设备</p>}
+        <h3 className="account-subheading">网页登录</h3>
+        {sessions.map((s) => (
+          <div className="setting-row" key={s.id}>
+            <ShieldCheck size={20} />
+            <div>
+              <strong>{friendlyClient(s.label)}</strong>
+              <p>
+                最近续期 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
+              </p>
+            </div>
+            {s.current ? (
+              <Status tone="green">当前</Status>
+            ) : (
+              <button
+                className="button secondary small-button"
+                disabled={busy}
+                aria-label={`退出登录${s.id}`}
+                onClick={() =>
+                  void perform(async () => {
+                    await api(`/api/account/sessions/${s.id}`, { method: 'DELETE' });
+                    await load();
+                  }, '已退出该登录')
+                }
+              >
+                <LogOut size={14} />
+                退出此登录
+              </button>
+            )}
+          </div>
+        ))}
+        {!sessions.length && <p className="form-hint">重新登录后可查看</p>}
+      </details>
       {revoke && (
         <Modal
           title="撤销这台设备的授权？"
@@ -310,6 +327,7 @@ export function AccountSecurity() {
     </>
   );
 }
+
 function friendlyClient(label: string) {
   return label.includes('Electron')
     ? 'LightMao 桌面端'
