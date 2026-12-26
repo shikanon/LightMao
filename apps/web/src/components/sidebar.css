@@ -327,6 +327,16 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 .session-tree:empty {
   display: none;
 }
+.sidebar .desktop-update {
+  padding-block: 6px;
+}
+.desktop-update .update-version {
+  display: block;
+  color: var(--rail-muted);
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 .desktop-update i {
   border-radius: 50%;
   width: 7px;
@@ -346,6 +356,7 @@ body:has(> .project-context-menu[data-near-bottom]) .toast {
 .desktop-update .update-ring.spin { animation: update-spin .95s linear infinite; }
 @keyframes update-spin { to { transform: rotate(360deg); } }
 .desktop-update small { margin-left: auto; color: var(--rail-muted); font-variant-numeric: tabular-nums; }
+.desktop-update small + i { margin-left: 0; }
 .sidebar-bottom {
   margin-top: 8px;
 }

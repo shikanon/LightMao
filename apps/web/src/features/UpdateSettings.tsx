@@ -10,7 +10,8 @@ export function UpdateSettings() {
   const workspace = useWorkspace();
   const [state] = useUpdateState();
   const [info, setInfo] = useState({ current: version, installed: version, automatic: false });
-  const [latest, setLatest] = useState('');
+  const [manualVersion, setManualVersion] = useState('');
+  const latest = state.latest || manualVersion;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -35,10 +36,10 @@ export function UpdateSettings() {
     idle: !latest
       ? ''
       : available
-        ? `发现新版本 v${latest}`
+        ? '发现新版本'
         : info.current === latest
           ? '已是最新版本'
-          : `当前版本高于官网版本 v${latest}`,
+          : '当前版本高于官网版本',
   };
   const action =
     state.phase === 'hot'
@@ -63,12 +64,12 @@ export function UpdateSettings() {
           return;
         await desktop.startUpdate!({ target: '', version: '', url: '' });
       } else if (canPrepare) {
-        setLatest('');
+        setManualVersion('');
         await desktop.prepareUpdate!();
       } else {
-        setLatest('');
+        setManualVersion('');
         setInfo(await desktop.updateInfo!());
-        setLatest(await desktop.checkForUpdates!());
+        setManualVersion(await desktop.checkForUpdates!());
       }
     } catch {
       setError('无法完成更新操作，请检查网络后重试。');
@@ -81,12 +82,18 @@ export function UpdateSettings() {
     <section className="general-update" aria-label="版本与更新">
       <div>
         <span>当前版本 v{info.current}</span>
+        {latest && <span> · 官网最新 v{latest}</span>}
         {info.current !== info.installed && <p>桌面程序 v{info.installed}</p>}
+        {state.checkedAt && (
+          <p>上次成功检查 {new Date(state.checkedAt).toLocaleString('zh-CN', {
+            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+          })}</p>
+        )}
         <p role="status">
           {error ||
             (busy && !active
               ? '正在连接官网…'
-              : state.phase === 'failed' && latest
+              : state.phase === 'failed' && manualVersion && !state.checkedAt
                 ? labels.idle
                 : labels[state.phase])}
         </p>

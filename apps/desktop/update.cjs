@@ -147,9 +147,25 @@ async function registerUpdater({
   let state = { phase: 'idle' },
     running = false,
     file;
+  let checking, latest, checkedAt;
   function progress(next) {
-    state = next;
+    const version = next.phase === 'idle' ? undefined : next.version ?? state.version;
+    state = { ...next, version, latest, checkedAt };
     if (!win.isDestroyed()) win.webContents.send('lightmao:update-progress', state);
+  }
+  const request = (url, init) => net.fetch(url, init);
+  // A manual check can share the in-flight signed manifest without starting a second transfer.
+  function getManifest() {
+    checking ??= require('./site-updater.cjs')
+      .fetchManifest(request)
+      .then((result) => {
+        latest = result.release.version;
+        checkedAt = Date.now();
+        progress(state);
+        return result;
+      })
+      .finally(() => { checking = undefined; });
+    return checking;
   }
   const target = process.platform + '-' + process.arch;
   const installed = require('../../package.json').version;
@@ -167,7 +183,8 @@ async function registerUpdater({
       installed,
       runtime,
       progress,
-      request: (url, init) => net.fetch(url, init),
+      request,
+      getManifest,
       refresh: () => {
         if (!win.isDestroyed()) win.webContents.reloadIgnoringCache();
       },
@@ -189,40 +206,51 @@ async function registerUpdater({
     }
     try {
       file = await monitor.init();
-      if (file) {
-        running = true;
-        void finishPackage(file).finally(() => {
-          running = false;
-        });
-      }
     } catch (error) {
       console.warn('Update cache:', error.message);
     }
+    let timeout, stopped = false;
+    function schedule() {
+      clearTimeout(timeout);
+      if (stopped || win.isDestroyed()) return;
+      timeout = setTimeout(() => void tick(), monitor.delay() || (running ? 1000 : 0));
+    }
     const tick = async (force = false) => {
-      if (running || win.isDestroyed() || (!force && !monitor.due())) return;
+      if (stopped || win.isDestroyed()) return;
+      if (running || (!force && !monitor.due())) return schedule();
+      clearTimeout(timeout);
       running = true;
+      const previous = state;
       try {
         const next = await monitor.check(force);
         if (next) {
           await finishPackage(next);
-        } else if (!monitor.pending() && !file && state.phase === 'failed')
+        } else if (monitor.pending()) file = undefined;
+        else if (!file && state.phase === 'failed')
           progress({ phase: 'idle' });
       } catch (error) {
-        if (file) progress({ phase: 'ready' });
+        if (file || monitor.pending()) progress(previous);
         else
           progress({ phase: 'failed', message: '官网检查或下载失败，点击重试。' + error.message });
       } finally {
         running = false;
+        schedule();
       }
     };
     monitor.retry = () => tick(true);
-    const first = setTimeout(() => void tick(), 15000);
-    const interval = setInterval(() => void tick(), 5 * 60_000);
+    if (file) {
+      running = true;
+      progress({ phase: 'install', version: monitor.prepared() });
+      void finishPackage(file).finally(() => {
+        running = false;
+        void tick();
+      });
+    } else void tick();
     const wake = () => void tick();
     powerMonitor.on('resume', wake);
     app.once('before-quit', () => {
-      clearTimeout(first);
-      clearInterval(interval);
+      stopped = true;
+      clearTimeout(timeout);
       powerMonitor.removeListener('resume', wake);
     });
     ipcMain.on('lightmao:renderer-ready', (event, version) => {
@@ -237,20 +265,16 @@ async function registerUpdater({
         .catch((error) => console.warn('Update confirmation:', error.message));
     });
   }
-  // Manual checks never change the daily schedule or download a package. Only
-  // the existing signed update pipeline can stage files after a user opts in.
-  let checking;
+  // Manual checks do not change the automatic schedule or start a download.
   ipcMain.handle('lightmao:update-info', (event) => {
     trusted(event);
     return { installed, current: monitor?.version() || installed, automatic: !!monitor };
   });
-  ipcMain.handle('lightmao:update-check', (event) => {
+  ipcMain.handle('lightmao:update-check', async (event) => {
     trusted(event);
-    checking ??= require('./site-updater.cjs')
-      .fetchManifest((url, init) => net.fetch(url, init))
-      .then(({ release }) => release.version)
-      .finally(() => { checking = undefined; });
-    return checking;
+    const { release } = await getManifest();
+    if (!running && state.phase === 'failed') progress({ phase: 'idle' });
+    return release.version;
   });
   ipcMain.handle('lightmao:update-prepare', async (event) => {
     trusted(event);
@@ -272,7 +296,7 @@ async function registerUpdater({
       return;
     }
     running = true;
-    progress({ phase: 'check' });
+    progress({ phase: 'check', version: input.version });
     try {
       file = await download({
         input,
