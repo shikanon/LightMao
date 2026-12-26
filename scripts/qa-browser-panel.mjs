@@ -420,10 +420,17 @@ try {
     );
     await page.getByText('档案测试页', { exact: true }).first().waitFor();
     const picker = page.getByRole('dialog', { name: '浏览器档案' });
+    const modes = picker.getByRole('group', { name: '登录状态使用范围' });
+    const profiles = picker.getByRole('region', { name: '共享档案' });
+    const switchMode = (name) => modes.getByRole('button', { name, exact: true }).click();
+    const capturePicker = (name) =>
+      picker.screenshot({ path: join(output, name + '.png'), animations: 'disabled' });
+    const advanced = () => picker.getByText('高级设置', { exact: true }).click();
     const apply = () => picker.locator('button[type=submit]').click();
     const account = async (name, ua) => {
-      await button('新建共享档案').click();
+      await profiles.getByRole('button', { name: '新建共享档案' }).click();
       await picker.getByLabel('档案名称').fill(name);
+      await advanced();
       await picker.getByLabel('User-Agent', { exact: true }).fill(ua);
     };
     const read = (mark = false) =>
@@ -610,7 +617,11 @@ try {
     await page.locator('.browser-choice>button').click();
     await button('浏览器档案').click();
     assert.equal(await picker.getByRole('checkbox').count(), 0);
+    assert.deepEqual(await modes.getByRole('button').allTextContents(), ['共享', '隔离']);
+    assert.equal(await profiles.getByRole('button', { pressed: true }).innerText(), '默认档案');
+    await capturePicker('shared-settings');
     await account('工作账号', 'LightMaoQA/1.0');
+    assert.equal(await picker.locator('button[type=submit]').innerText(), '新建并使用');
     await page.screenshot({ path: join(output, 'profiles.png') });
     await apply();
     await click('档案测试页');
@@ -624,7 +635,21 @@ try {
     assert.deepEqual(await read(), ['LightMaoQA/2.0', null]);
     await shot('isolated');
     await button('切换浏览器档案').click();
-    await picker.getByRole('button', { name: '工作账号' }).click();
+    await profiles.getByRole('button', { name: '工作账号' }).click();
+    await switchMode('隔离');
+    assert.equal(await profiles.count(), 0);
+    assert.equal(await picker.getByRole('button', { name: '新建共享档案' }).count(), 0);
+    await capturePicker('isolated-settings');
+    await switchMode('共享');
+    assert.equal(await profiles.getByRole('button', { pressed: true }).innerText(), '工作账号');
+    await profiles.getByRole('button', { name: '新建共享档案' }).click();
+    await picker.getByLabel('档案名称').fill('未保存的档案');
+    assert.equal(await picker.locator('button[type=submit]').innerText(), '新建并打开原链接');
+    await capturePicker('new-profile');
+    await button('取消新建').click();
+    assert.equal(await profiles.getByRole('button', { pressed: true }).innerText(), '工作账号');
+    assert.equal(await profiles.getByRole('button', { name: '未保存的档案' }).count(), 0);
+    await capturePicker('shared-accounts');
     await page.screenshot({ path: join(output, 'switch.png') });
     await apply();
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
@@ -654,7 +679,8 @@ try {
     assert.deepEqual(await read(), ['LightMaoQA/1.0', 'one']);
     await button('切换浏览器档案').click();
     assert.equal(await picker.getByRole('checkbox').count(), 0);
-    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    assert.equal(await profiles.getByRole('button', { pressed: true }).innerText(), '工作账号');
+    await profiles.getByRole('button', { name: '默认档案' }).click();
     await apply();
     await visible('共享账号已登录');
     assert.equal((await read())[1], null);
@@ -669,7 +695,7 @@ try {
         .click();
     await page.locator('.browser-choice>button').click();
     await button('浏览器档案').click();
-    await picker.getByRole('button', { name: '隔离', exact: true }).click();
+    await switchMode('隔离');
     await picker.getByText(/仅允许 Agent 在当前会话/).waitFor();
     await page.screenshot({ path: join(output, 'isolated-profile.png') });
     await apply();
@@ -678,12 +704,13 @@ try {
     await visible('未登录');
     assert.equal((await read())[1], null);
     await button('切换浏览器档案').click();
-    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    await switchMode('共享');
+    await advanced();
     await button('清除网站数据').click();
     await button('确认清除').click();
     await picker.waitFor({ state: 'hidden' });
     await button('切换浏览器档案').click();
-    await picker.getByRole('button', { name: '共享', exact: true }).click();
+    await switchMode('共享');
     await apply();
     await visible('未登录');
     assert.equal((await read())[1], null);

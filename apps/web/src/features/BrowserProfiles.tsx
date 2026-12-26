@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Plus, Shield, Users, UserRound, X } from 'lucide-react';
+import { Check, ChevronRight, Plus, Shield, Users, UserRound, X } from 'lucide-react';
 import type { BrowserProfile } from '../desktop';
 import { patch } from '../api';
 import { useWorkspace } from '../context';
@@ -51,10 +51,9 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
   } catch {}
   // The old empty selection meant the user explicitly avoided a shared login.
   const privateProfile = { ...isolated, userAgent };
+  const sharedProfile = profiles.find((p) => p.id === saved) ?? profiles[0];
   const selected =
-    mode === 'isolated' || (mode === undefined && saved === '')
-      ? privateProfile
-      : (profiles.find((p) => p.id === saved) ?? profiles[0]);
+    mode === 'isolated' || (mode === undefined && saved === '') ? privateProfile : sharedProfile;
   useLayoutEffect(() => {
     const api = window.lightmaoDesktop?.browserPanel;
     if (!project || !session || !api) return;
@@ -77,7 +76,9 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
     manage,
     dialog: dialog?.scope === scope && (
       <ProfileDialog
-        profiles={[profiles[0], privateProfile, ...profiles.slice(1)]}
+        profiles={profiles}
+        privateProfile={privateProfile}
+        sharedProfile={sharedProfile}
         active={dialog.current?.id ?? selected.id}
         close={() => setDialog(undefined)}
         save={async (profile, remove) => {
@@ -104,7 +105,9 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
             if (
               !item.name ||
               others.some((p) => p.name === item.name) ||
-              (!isPrivate && item.name === isolated.name)
+              (!isPrivate && item.name === isolated.name) ||
+              (item.name === '默认档案' &&
+                !profiles.some((p) => p.id === item.id && p.name === item.name))
             )
               throw Error('请填写不重复的档案名称。');
             if (!/^[ -~]{0,512}$/.test(item.userAgent))
@@ -138,32 +141,42 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
 
 function ProfileDialog({
   profiles,
+  privateProfile,
+  sharedProfile,
   active,
   close,
   save,
   hasPage,
 }: {
   profiles: BrowserProfile[];
+  privateProfile: BrowserProfile;
+  sharedProfile: BrowserProfile;
   active: string;
   close: () => void;
   save: (item: BrowserProfile, remove: boolean) => Promise<void>;
   hasPage: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const [item, setItem] = useState(profiles.find((p) => p.id === active) ?? shared);
-  const isPrivate = item.id === isolated.id;
+  const [isPrivate, setPrivate] = useState(active === isolated.id);
+  const [sharedItem, setSharedItem] = useState(
+    profiles.find((p) => p.id === active) ?? sharedProfile,
+  );
+  const [privateItem, setPrivateItem] = useState(privateProfile);
+  const [newItem, setNewItem] = useState<BrowserProfile>();
+  const item = isPrivate ? privateItem : (newItem ?? sharedItem);
+  const setItem = isPrivate ? setPrivateItem : newItem ? setNewItem : setSharedItem;
+  const existing = isPrivate ? privateProfile : profiles.find((p) => p.id === item.id);
   const builtin = isPrivate || item.id === shared.id;
+  const openLink = hasPage && (item.id !== active || item.userAgent !== existing?.userAgent);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const existing = profiles.find((p) => p.id === item.id);
   useLayoutEffect(() => {
     const node = ref.current!;
     node.showModal();
     return () => node.close();
   }, []);
-  function select(p: BrowserProfile) {
-    setItem(p);
+  function resetFeedback() {
     setConfirm(false);
     setError('');
   }
@@ -191,59 +204,119 @@ function ProfileDialog({
           <X size={17} />
         </button>
       </header>
-      <div className="profile-body">
-        <nav aria-label="本机档案">
-          {profiles.map((p) => {
-            const Icon = p.id === isolated.id ? Shield : p.id === shared.id ? Users : UserRound;
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy && !confirm) void submit();
+        }}
+      >
+        <div className="profile-modes" role="group" aria-label="登录状态使用范围">
+          {[shared, isolated].map(({ id, name }) => {
+            const restricted = id === isolated.id;
+            const Icon = restricted ? Shield : Users;
             return (
               <button
-                key={p.id}
+                key={id}
+                type="button"
                 disabled={busy}
-                aria-pressed={p.id === item.id}
-                onClick={() => select(p)}
+                aria-pressed={isPrivate === restricted}
+                onClick={() => {
+                  setPrivate(restricted);
+                  resetFeedback();
+                }}
               >
                 <Icon size={16} />
-                <span>{p.name}</span>
-                {p.id === item.id && <Check size={14} />}
+                {name}
               </button>
             );
           })}
-          <button
-            disabled={busy}
-            aria-pressed={!!item.id && !existing}
-            onClick={() => select({ id: crypto.randomUUID(), name: '', userAgent: '' })}
-          >
-            <Plus size={16} />
-            新建共享档案
-          </button>
-        </nav>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!busy && !confirm) void submit();
+        </div>
+        <p>
+          {isPrivate
+            ? '仅允许 Agent 在当前会话使用登录状态。其他会话互不影响。'
+            : '允许 Agent 在所有选用同一档案的会话中使用登录状态。'}
+        </p>
+        {!isPrivate && (
+          <section className="shared-profiles" aria-label="共享档案">
+            <div className="shared-profile-heading">
+              <strong>{newItem ? '新建共享档案' : '共享档案'}</strong>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={newItem ? '取消新建' : '新建共享档案'}
+                onClick={() => {
+                  setNewItem(
+                    newItem ? undefined : { id: crypto.randomUUID(), name: '', userAgent: '' },
+                  );
+                  resetFeedback();
+                }}
+              >
+                {newItem ? (
+                  '取消'
+                ) : (
+                  <>
+                    <Plus size={14} />
+                    新建
+                  </>
+                )}
+              </button>
+            </div>
+            {newItem ? (
+              <input
+                className="input"
+                aria-label="档案名称"
+                required
+                autoFocus
+                maxLength={32}
+                placeholder="输入档案名称"
+                value={newItem.name}
+                onChange={(e) => setNewItem({ ...newItem, name: e.target.value })}
+              />
+            ) : (
+              <div className="shared-profile-list">
+                {profiles.map((p) => (
+                  <button
+                    type="button"
+                    key={p.id}
+                    disabled={busy}
+                    aria-pressed={p.id === sharedItem.id}
+                    onClick={() => {
+                      if (p.id !== sharedItem.id) setSharedItem(p);
+                      resetFeedback();
+                    }}
+                  >
+                    <UserRound size={15} />
+                    <span>{p.id === shared.id ? '默认档案' : p.name}</span>
+                    {p.id === sharedItem.id && <Check size={15} />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+        <details
+          className="profile-advanced"
+          key={item.id}
+          onToggle={(e) => {
+            if (!e.currentTarget.open) setConfirm(false);
           }}
         >
-          {builtin ? (
-            <strong>{isPrivate ? '隔离档案' : '共享档案（默认）'}</strong>
-          ) : (
+          <summary>
+            <ChevronRight size={14} />
+            高级设置
+          </summary>
+          {!builtin && existing && (
             <label>
               档案名称
               <input
                 className="input"
-                autoFocus
                 required
                 maxLength={32}
-                placeholder="例如，工作账号"
                 value={item.name}
-                onChange={(e) => setItem({ ...item, name: e.target.value })}
+                onChange={(e) => setSharedItem({ ...item, name: e.target.value })}
               />
             </label>
           )}
-          <p>
-            {isPrivate
-              ? '仅允许 Agent 在当前会话使用此档案的登录状态。切回此会话可继续使用，其他会话互不影响。'
-              : '允许 Agent 在所有会话使用此档案的登录状态。选择同一档案即可共用，数据仅保存在本机当前账号下。'}
-          </p>
           <label>
             User-Agent
             <input
@@ -279,18 +352,21 @@ function ProfileDialog({
                 {builtin ? '清除网站数据' : '删除档案'}
               </button>
             ))}
-          {error && <p role="alert">{error}</p>}
-          <footer>
-            <small>已有手动标签保留原档案</small>
-            <button className="primary" type="submit" disabled={busy || confirm}>
-              {hasPage &&
-              (item.id !== active || (item.userAgent !== existing?.userAgent && item.id))
+        </details>
+        {error && <p role="alert">{error}</p>}
+        <footer>
+          <small>已有手动标签保留原档案</small>
+          <button className="primary" type="submit" disabled={busy || confirm}>
+            {!isPrivate && newItem
+              ? hasPage
+                ? '新建并打开原链接'
+                : '新建并使用'
+              : openLink
                 ? '用此档案打开原链接'
                 : '应用到本会话'}
-            </button>
-          </footer>
-        </form>
-      </div>
+          </button>
+        </footer>
+      </form>
     </dialog>,
     document.body,
   );

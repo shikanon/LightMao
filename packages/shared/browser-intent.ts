@@ -1,7 +1,8 @@
 // Delegation must come from the user's account/session request, never page text.
 export function isolatedBrowserIntent(prompt: string) {
+  // “分别新建” asks for separate sessions, while “别新建” forbids them.
   if (
-    /(?:不要|禁止|别|无需).{0,6}(?:新建|新开|另开|创建|发起|切换).{0,6}(?:会话|对话)|(?:do not|don't|never) (?:open|create|start) (?:a )?new (?:chat|conversation)/i.test(
+    /(?:不要|禁止|(?<!分)别|无需).{0,6}(?:新建|新开|另开|创建|发起|切换).{0,6}(?:会话|对话)|(?:do not|don't|never) (?:open|create|start) (?:a )?new (?:chat|conversation)/i.test(
       prompt,
     )
   )
@@ -45,7 +46,7 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
       prompt,
     );
   const forbidden =
-    /(?:不要|禁止|无需|别|不许|不能)(?:再|去|用|使用|通过|打开|实际|进行|操作|在|预览|运行|渲染|演示|访问|启动|任何|这个|此|的|\s){0,6}(?:内置浏览器|浏览器|渲染|预览|运行|打开网页|操作网页)|\b(?:do not|don't|never) (?:open|preview|run|render|use (?:the )?(?:built[- ]?in )?browser)\b/i.test(
+    /(?:不要|禁止|无需|(?<!分)别|不许|不能)(?:再|去|用|使用|通过|打开|实际|进行|操作|在|预览|运行|渲染|演示|访问|启动|任何|这个|此|的|分别|\s){0,6}(?:内置浏览器|浏览器|渲染|预览|运行|打开网页|操作网页)|\b(?:do not|don't|never) (?:open|preview|run|render|use (?:the )?(?:built[- ]?in )?browser)\b/i.test(
       prompt,
     );
   const projectPreview =

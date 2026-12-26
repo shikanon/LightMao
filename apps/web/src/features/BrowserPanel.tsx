@@ -90,8 +90,8 @@ export function BrowserChoice({
         {name}
         {mode === 'panel' && profiles.selected && (
           <span className="browser-selected-profile">
+            {profiles.selected.id !== 'shared' && profiles.selected.id !== 'isolated' && '共享 · '}
             {profiles.selected.name}
-            {profiles.selected.id !== 'shared' && profiles.selected.id !== 'isolated' && ' · 共享'}
           </span>
         )}
         <ChevronDown size={13} />
