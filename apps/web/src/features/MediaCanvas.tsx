@@ -1,3 +1,5 @@
+import { contentCreationTeam } from '../../../../packages/shared/content-creation';
+import { capabilityPaused } from '../../../../packages/shared/expert-teams';
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import {
   Download,
@@ -100,6 +102,7 @@ const overlaps = (a: Frame, b: Frame, gap = 0) =>
   a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
 
 export function MediaCanvas({
+  contentCreation,
   state,
   projectId,
   sessionId,
@@ -110,6 +113,7 @@ export function MediaCanvas({
   openOriginal,
   reference,
 }: {
+  contentCreation?: boolean;
   state: CanvasState;
   projectId: string;
   sessionId: string;
@@ -121,9 +125,12 @@ export function MediaCanvas({
   reference?: (items: CanvasItem[], signal: AbortSignal) => Promise<void>;
 }) {
   const stage = useRef<HTMLDivElement>(null);
-  const { cloud } = useWorkspace();
+  const { cloud, local } = useWorkspace();
+  const pauses = local.projects.find(p => p.id === projectId)?.capabilityPauses;
   const canGenerate = (kind: 'image' | 'video') => !!(
-    (cloud.features?.generationConfigured?.[kind] ?? cloud.arkConfigured) && cloud.features?.generations &&
+    (contentCreation ? cloud.features?.contentGeneration?.[kind] :
+      cloud.features?.generationConfigured?.[kind] ?? cloud.arkConfigured) && cloud.features?.generations &&
+    !capabilityPaused(pauses, 'plugins', kind + '-generation') &&
     cloud.plugins.some((plugin) => plugin.id === `${kind}-generation` && plugin.installed && plugin.enabled)
   );
   const fileInput = useRef<HTMLInputElement>(null);
@@ -333,7 +340,7 @@ export function MediaCanvas({
     updateJobs((items) => [...items.filter((entry) => !entry.error || entry.source !== source).slice(-7),
       { id, source, kind, frame, label: `正在准备${label}…` }]);
     const { signal } = controller;
-    void generateCanvasItem(item, job, { projectId, sessionId }, signal, (next) => {
+    void generateCanvasItem(item, job, { projectId, sessionId, ...(contentCreation && { profile: contentCreationTeam.id }) }, signal, (next) => {
       if (!signal.aborted) updateJobs((items) => items.map((entry) => entry.id === id ? { ...entry, label: next } : entry));
     }, async (file, mediaKind) => {
       const mediaId = crypto.randomUUID();

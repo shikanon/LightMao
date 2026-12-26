@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { expertTeamById, gameExpertTeam, gameProductionTeams, type CapabilityScope } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameExpertTeam, workbenchTeams, type CapabilityScope } from '../../../../packages/shared/expert-teams';
 import {
   CapabilityScopeRow,
   scopeTypes,
@@ -10,7 +10,7 @@ export function readCapabilityScope(values: FormData): CapabilityScope {
   const kind = values.get('scopeKind');
   if (kind === 'project') return { kind, projectId: String(values.get('scopeProjectId') || '') };
   if (kind === 'expert-team')
-    return { kind, expertTeamId: expertTeamById(values.get('scopeExpertTeamId'))?.id ?? gameProductionTeams[0].id };
+    return { kind, expertTeamId: expertTeamById(values.get('scopeExpertTeamId'))?.id ?? workbenchTeams[0].id };
   return { kind: 'global' };
 }
 
@@ -29,7 +29,7 @@ export function CapabilityScopeFields({
 }) {
   const [kind, setKind] = useState(scope.kind);
   const [teamId, setTeamId] = useState(
-    scope.kind === 'expert-team' ? scope.expertTeamId : gameProductionTeams[0].id,
+    scope.kind === 'expert-team' ? scope.expertTeamId : workbenchTeams[0].id,
   );
   const [projectId, setProjectId] = useState(
     scope.kind === 'project'
@@ -121,7 +121,7 @@ export function CapabilityScopeFields({
             setTeamId(team.id);
             onChange?.({ kind: 'expert-team', expertTeamId: team.id });
           }}>
-            {gameProductionTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+            {workbenchTeams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
             {scope.kind === 'expert-team' && scope.expertTeamId === gameExpertTeam.id &&
               <option value={gameExpertTeam.id}>{gameExpertTeam.name}</option>}
           </select>

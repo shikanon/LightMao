@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentPlugin, contentPluginTools, contentPluginKind, contentSkillIds } from './content-creation.ts';
 import type { Plugin, SkillSummary } from './types.ts';
 
 export const gameExpertTeam = {
@@ -14,7 +15,8 @@ export const gameProductionTeams = [
   { id: 'game-godot', engine: 'Godot', name: '游戏制作工作台 · Godot',
     description: '用 Godot 制作游戏，通过已授权的本机引擎检查脚本、场景与实际试玩。' },
 ] as const;
-const expertTeams = [gameExpertTeam, ...gameProductionTeams] as const;
+export const workbenchTeams = [...gameProductionTeams, contentCreationTeam] as const;
+const expertTeams = [gameExpertTeam, ...workbenchTeams] as const;
 export const expertTeamIds = expertTeams.map(({ id }) => id);
 export type GameProductionTeamId = (typeof gameProductionTeams)[number]['id'];
 export type ExpertTeamId = (typeof expertTeams)[number]['id'];
@@ -30,7 +32,7 @@ export function gameProductionTeamForEngine(engine: string | undefined) {
   return gameProductionTeams.find((team) => team.engine === engine);
 }
 export function expertTeamMatchesEngine(team: ExpertTeamId | null | undefined, engine: string) {
-  return !team || team === gameExpertTeam.id ||
+  return !team || team === contentCreationTeam.id || team === gameExpertTeam.id ||
     gameProductionTeams.some(candidate => candidate.id === team && (engine === '通用' || candidate.engine === engine));
 }
 
@@ -121,6 +123,13 @@ export function bundledGameSkill(skill: SkillIdentity) {
   return skill.origin !== 'local' && gameTeamSkill(skill);
 }
 
+function bundledContentSkill(skill: SkillIdentity) {
+  return skill.origin !== 'local' && contentSkillIds.some(id => id === (skill.slug || skill.id));
+}
+export function fixedWorkbenchSkill(skill: SkillIdentity) {
+  return bundledGameSkill(skill) || bundledContentSkill(skill);
+}
+
 function bundledSkillRoute(skill: SkillIdentity): GameProductionTeamId | undefined {
   const key = skill.slug || skill.id;
   if (key === 'godot-game-loop' || skill.name === 'Godot原生游戏制作与试玩') return 'game-godot';
@@ -130,6 +139,7 @@ function bundledSkillRoute(skill: SkillIdentity): GameProductionTeamId | undefin
 
 type ScopedSkill = SkillIdentity & Pick<SkillSummary, 'scope'>;
 export function skillScope(skill: ScopedSkill): CapabilityScope {
+  if (bundledContentSkill(skill)) return { kind: 'expert-team', expertTeamId: contentCreationTeam.id };
   if (skill.scope && !bundledGameSkill(skill)) return skill.scope;
   return gameTeamSkill(skill)
     ? { kind: 'expert-team', expertTeamId: bundledSkillRoute(skill) ?? gameExpertTeam.id }
@@ -204,6 +214,11 @@ const browserTools = new Set(['start_game_preview', 'list_game_previews', 'close
 const godotTools = new Set(['run_godot', 'run_godot_playtest', 'read_engine_log', 'inspect_godot_integration']);
 
 export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, team?: ExpertTeamId) {
+  // In this workbench the three independent media plugins use a different
+  // backend profile. Do not expose sprite, layer or game inspection tools.
+  if (team === contentCreationTeam.id && contentPluginKind(plugin.id)) {
+    return { global: [], expertTeam: contentPluginTools(plugin) };
+  }
   const specialized = (tool: string) => gamePlugins.has(plugin.id) || gameTools.has(tool);
   const belongsToTeam = (tool: string) => {
     if (!team || team === gameExpertTeam.id) return true;
@@ -222,8 +237,9 @@ export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, 
 export function pluginsInExpertScope(plugins: Plugin[], team: ExpertTeamId | null) {
   return plugins.flatMap((plugin) => {
     const { global, expertTeam } = builtinPluginToolsByScope(plugin, team ?? undefined);
-    const tools = isGameExpertTeam(team) ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
+    const tools = team ? plugin.tools.filter((tool) => global.includes(tool) || expertTeam.includes(tool)) : global;
     if (!tools.length) return [];
+    if (team === contentCreationTeam.id && contentPluginKind(plugin.id)) return [contentPlugin(plugin)];
     if (plugin.id === 'frontend-engine' && !tools.includes('prepare_frontend_engine'))
       return [
         {

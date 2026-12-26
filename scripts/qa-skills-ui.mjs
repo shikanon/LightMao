@@ -212,11 +212,12 @@ try {
   };
   await checkCatalog('.capability-card');
   await navigate('工作台');
+  const contentTeam = '内容创作工作台';
   const canvasTeam = '游戏制作工作台 · Canvas 2D';
   const threeTeam = '游戏制作工作台 · Three.js 3D';
   const godotTeam = '游戏制作工作台 · Godot';
   const teamCard = page.getByRole('article', { name: threeTeam, exact: true });
-  for (const name of [canvasTeam, threeTeam, godotTeam])
+  for (const name of [canvasTeam, threeTeam, godotTeam, contentTeam])
     await page.getByRole('heading', { name, exact: true }).waitFor();
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click();
   const projectDialog = page.getByRole('dialog');
@@ -230,6 +231,18 @@ try {
   assert.equal(await page.getByLabel('本次工作台', { exact: true }).count(), 0);
   const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
   const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
+  await setProjectTeam('content-creation');
+  if (!native)
+    assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['知识动画', '电影镜头', '混合剪辑']);
+  await page.locator('.active-team-chip').getByText(contentTeam, { exact: true }).waitFor();
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await shot('content-team-workspace');
+  await contextPicker.click();
+  for (const name of [/^代码制作视频/, /^视频模型直出/])
+    assert(await page.getByRole('dialog').getByRole('checkbox', { name }).isEnabled());
+  assert.equal(await levelChoice.count(), 0);
+  await page.keyboard.press('Escape');
+  record('Content creation offers two specialist skills in project settings');
   await setProjectTeam('game-threejs-3d');
   if (!native)
     assert.deepEqual(await shortcuts.getByRole('button').allTextContents(), ['检查项目', '设计关卡', '整理素材']);
@@ -490,7 +503,7 @@ try {
   await mcpScope.selectOption('expert-team');
   assert.equal(await mcpDialog.getByRole('combobox', { name: /安装到项目/ }).count(), 0);
   const mcpTeam = mcpDialog.getByLabel(/安装到工作台/);
-  assert.deepEqual(await mcpTeam.locator('option').allTextContents(), [canvasTeam, threeTeam, godotTeam]);
+  assert.deepEqual(await mcpTeam.locator('option').allTextContents(), [canvasTeam, threeTeam, godotTeam, contentTeam]);
   await mcpTeam.selectOption('game-threejs-3d');
   await mcpDialog.getByLabel('连接名称', { exact: true }).fill('工作台工具连接');
   await mcpDialog.getByLabel('MCP 连接方式', { exact: true }).selectOption('http');
@@ -516,6 +529,33 @@ try {
     await dialog.waitFor();
     return dialog;
   };
+  const contentDetail = await openTeamDetail(contentTeam);
+  for (const text of ['代码制作视频', '视频模型直出', '视频生成 · Seedance 2.6 Flash',
+    '语音生成 · Seed-Audio 1.5', '图片生成 · Seedream 5.5'])
+    await contentDetail.getByText(text, { exact: true }).waitFor();
+  assert.equal(await contentDetail.locator('.wb-chip').count(), 5);
+  await contentDetail.getByText(/官方后台统一计费/).waitFor();
+  await page.locator('.toast').waitFor({ state: 'hidden' });
+  await shot('content-team-detail');
+  await contentDetail.getByRole('button', { name: '使用', exact: true }).click();
+  await page.getByRole('radio', { name: /工作台界面验证/ }).click();
+  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  const pinnedContent = page.locator('.active-team-chip').getByText(contentTeam, { exact: true });
+  await pinnedContent.waitFor();
+  await page.reload();
+  await pinnedContent.waitFor();
+  await manage('管理工具', contentTeam);
+  for (const name of ['视频生成 · Seedance 2.6 Flash', '语音生成 · Seed-Audio 1.5', '图片生成 · Seedream 5.5'])
+    await statusFor(name, '已启用');
+  await navigate('工作台');
+  await page.getByRole('article', { name: contentTeam, exact: true })
+    .getByRole('button', { name: '使用', exact: true }).click();
+  await page.getByRole('radio', { name: /工作台界面验证/ }).click();
+  await page.getByRole('button', { name: '进入对话', exact: true }).click();
+  await page.getByRole('button', { name: '退出当前工作台，恢复项目默认' }).click();
+  await pinnedContent.waitFor({ state: 'hidden' });
+  await navigate('工作台');
+  record('Content workbench shows two skills, restores three official plugins and exits');
   const threeDetail = await openTeamDetail(threeTeam);
   await threeDetail.getByText('纯前端游戏引擎', { exact: true }).waitFor();
   assert.deepEqual(await threeDetail.locator('.workbench-detail-section h4').allTextContents(), ['技能', '工具']);
@@ -565,6 +605,14 @@ try {
     'Expert roster shows only its own tools, links to the filtered MCP list, and reflects scope edits',
   );
   if (native) {
+    // The scope edit above moved the pending connection out of this workbench.
+    // Restore it so the sort check compares two rows in the same filtered list.
+    await configButton(mcpRow).click();
+    await configDialog().getByRole('button', { name: '编辑连接', exact: true }).click();
+    await mcpScope.selectOption('expert-team');
+    await mcpTeam.selectOption('game-threejs-3d');
+    await mcpDialog.getByRole('button', { name: '保存连接', exact: true }).click();
+    await mcpRow.waitFor({ state: 'hidden' });
     await app.evaluate(({ dialog }, pluginFile) => {
       globalThis.originalSkillPicker = dialog.showOpenDialog;
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [pluginFile] });
@@ -591,6 +639,7 @@ try {
     await statusFor('游戏素材 MCP', '需选工作台');
     await setProjectTeam('game-threejs-3d');
     await statusFor('游戏素材 MCP', '已启用');
+    await statusFor('工作台工具连接', '待探测');
     await assertEnabledFirst();
     await openProjectSettings();
     await projectCapabilityTab.click();

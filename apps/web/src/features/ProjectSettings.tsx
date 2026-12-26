@@ -6,7 +6,7 @@ import { hasDesktopActions, selectProjectDirectory } from '../desktop';
 import { useWorkspace } from '../context';
 import { ToolTabs } from '../components/ToolTabs';
 import { Modal, Spinner, Status } from '../components/UI';
-import { expertTeamById, gameExpertTeam, gameProductionTeams, expertTeamMatchesEngine } from '../../../../packages/shared/expert-teams';
+import { expertTeamById, gameExpertTeam, workbenchTeams, expertTeamMatchesEngine } from '../../../../packages/shared/expert-teams';
 import { projectEngineLabel } from '../../../../packages/shared/game-engines';
 import type { Project, ProjectDirectoryGrant } from '../../../../packages/shared/types';
 import { ProjectCapabilityControls } from './ProjectCapabilities';
@@ -137,7 +137,7 @@ export function ProjectIdentityFields({ project }: { project?: Project }) {
 }
 
 function ProjectDefaultTeamField({ project }: { project: Project }) {
-  const teams = gameProductionTeams.filter(team => expertTeamMatchesEngine(team.id, project.engine));
+  const teams = workbenchTeams.filter(team => expertTeamMatchesEngine(team.id, project.engine));
   const legacy = project.expertTeamId === gameExpertTeam.id;
   if (!legacy && !teams.length) return null;
   return (

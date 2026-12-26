@@ -71,6 +71,8 @@ const catalog: Record<string, Appearance> = {
     color: '#cc6688',
     summary: '把选题或口播稿拆成分镜和拍摄清单',
   },
+  'code-video': { icon: CodeXml, color: '#3574d6' },
+  'cinematic-video': { icon: Film, color: '#9860c8' },
   'interface-state-map': {
     icon: LayoutTemplate,
     color: '#7880cf',

@@ -1210,6 +1210,7 @@ export interface CloudBootstrap {
   features?: {
     systemOne?: boolean;
     generations?: boolean;
+    contentGeneration?: Record<GenerationKind, boolean>;
     generationConfigured?: { image: boolean; video: boolean };
     generationHistory?: boolean;
     referenceLayerHistory?: boolean;

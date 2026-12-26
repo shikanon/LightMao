@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentPluginKind } from '../../packages/shared/content-creation.ts';
 import type { CloudBootstrap } from '../../packages/shared/types.ts';
 import { shellCommandNames } from '../../packages/shared/shell-tools.ts';
 import { shellName } from './shell-launcher.ts';
@@ -17,19 +18,50 @@ const commonPolicy =
  * authorization, history, verification and scheduling stay with the host. */
 export function agentRuntime(team: ExpertTeamId | null) {
   const gameTeamActive = isGameExpertTeam(team);
+  const contentActive = team === contentCreationTeam.id;
   return {
     gameTeamActive,
+    contentActive,
     scope(backend: CloudBootstrap, pauses: ProjectCapabilityPauses | undefined): CloudBootstrap {
       return {
         ...backend,
-        plugins: pluginsInExpertScope(backend.plugins, team).filter(
-          (p) => !capabilityPaused(pauses, 'plugins', p.id),
-        ).map(p => p.id === 'native-shell'
-          ? { ...p, tools: p.tools.filter(name => !shellCommandNames.includes(name) || name === shellName) }
-          : p),
+        ...(contentActive && {
+          features: {
+            ...backend.features,
+            audioGeneration: !!backend.features?.contentGeneration?.audio,
+            imageMultipleReferences: !!backend.features?.contentGeneration?.image,
+          },
+        }),
+        plugins: pluginsInExpertScope(backend.plugins, team)
+          .filter((p) => !capabilityPaused(pauses, 'plugins', p.id))
+          .map((p) => {
+            const kind = contentActive && contentPluginKind(p.id);
+            // No implicit fallback to an older backend or a legacy voice endpoint.
+            return kind && !backend.features?.contentGeneration?.[kind]
+              ? { ...p, tools: p.tools.filter((name) => name !== 'generate_' + kind) }
+              : p;
+          })
+          .map((p) =>
+            p.id === 'native-shell'
+              ? {
+                  ...p,
+                  tools: p.tools.filter(
+                    (name) => !shellCommandNames.includes(name) || name === shellName,
+                  ),
+                }
+              : p,
+          ),
       };
     },
     policy(input: Parameters<typeof gameTeamPrompt>[0]) {
+      if (contentActive)
+        return (
+          commonPolicy +
+          '\n当前使用内容创作工作台。优先遵循用户指定的制作方式。根据本次可用技能读取相应 SKILL.md。' +
+          '知识讲解、密集文字、UI 和 3D 用代码逐帧渲染，可用浏览器搜索实景素材或用视频模型生成补充镜头。' +
+          '真人、真实光影、自然运动、玄幻战斗和复杂运镜优先直接用视频模型。混合任务按镜头选择，精确排版放在后期。' +
+          '模型调用只用可用的官方插件，统一计费。不得用终端直连模型。已提交的任务只核对原回执，成片要实际导出并验证。'
+        );
       return gameTeamActive ? commonPolicy + '\n' + gameTeamPrompt(input) : commonPolicy;
     },
   };

@@ -1,3 +1,4 @@
+import { contentMedia } from '../../../../packages/shared/content-creation';
 import { useState } from 'react';
 import { api, post } from '../../../../packages/ui/api';
 import { AccountLoad, useAccountResource } from '../../../../packages/ui/account-view';
@@ -142,7 +143,7 @@ function Editor({ data, reload }: { data: Catalog; reload: () => void }) {
                     {field('cachedAudio', '音频缓存', true)}
                   </>
                 )}
-                {row.unit === 'image' && i === 0 && field('input', '第 2 张起每张参考图')}
+                {row.unit === 'image' && i === 0 && field('input', row.model === contentMedia.image.modelId ? '每张参考图' : '第 2 张起每张参考图')}
                 {field('output', '输出')}
                 {row.unit === 'image' && field('layer', '分层输出', true)}
                 {i < rows.length - 1 && (

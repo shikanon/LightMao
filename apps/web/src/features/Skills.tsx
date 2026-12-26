@@ -7,7 +7,7 @@ import { SearchBox, Status, Toggle, Modal, Empty, formatTime } from '../componen
 import { SkillResources, skillSize } from './SkillResources';
 import { SkillMarket } from './SkillMarket';
 import {
-  bundledGameSkill,
+  fixedWorkbenchSkill,
   gameExpertTeam,
   gameProductionTeamForEngine,
   skillInScope,
@@ -64,7 +64,7 @@ function SkillConfiguration({
   const [enabled, setEnabled] = useState(skill.enabled);
   const [saving, setSaving] = useState(false);
   const [scopeChanged, setScopeChanged] = useState(false);
-  const locked = bundledGameSkill(skill);
+  const locked = fixedWorkbenchSkill(skill);
   const scope = skillScope(skill);
   const busy = loading || importing || saving;
   const dirty = enabled !== skill.enabled || scopeChanged;

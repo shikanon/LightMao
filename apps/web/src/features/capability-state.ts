@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentPlugin, contentPluginKind } from '../../../../packages/shared/content-creation';
 import {
   builtinPluginToolsByScope,
   capabilityInScope,
@@ -13,6 +14,7 @@ import {
   type ExpertTeamId,
 } from '../../../../packages/shared/expert-teams';
 import type {
+  CloudBootstrap,
   McpPlugin,
   Plugin,
   Project,
@@ -50,10 +52,13 @@ export function currentCapabilities(
 type Context = ReturnType<typeof capabilityContext>;
 
 export function teamRange(matches: (id: ExpertTeamId) => boolean) {
+  const content = matches(contentCreationTeam.id);
   const teams = gameProductionTeams.filter(({ id }) => matches(id));
-  if (teams.length === gameProductionTeams.length) return '游戏制作工作台';
-  if (!teams.length) return '旧版游戏工作台';
-  return teams.map(({ name }) => name.split(' · ').at(-1)).join(' / ') + ' 工作台';
+  if (!teams.length) return content ? contentCreationTeam.name : '旧版游戏工作台';
+  const games = teams.length === gameProductionTeams.length
+    ? '游戏制作工作台'
+    : teams.map(({ name }) => name.split(' · ').at(-1)).join(' / ') + ' 工作台';
+  return content ? games + ' / ' + contentCreationTeam.name : games;
 }
 
 export function skillRange(skill: SkillSummary, projects: Pick<Project, 'id' | 'name'>[]) {
@@ -81,11 +86,21 @@ export function skillState(skill: SkillSummary, ctx: Context) {
   return skillScope(skill).kind === 'project' ? inactive('仅限其他项目') : needsTeam(ctx);
 }
 
-export function builtinState(plugin: Plugin, ctx: Context) {
+export function builtinState(
+  plugin: Plugin,
+  ctx: Context,
+  features?: CloudBootstrap['features'],
+  listing = ctx.team,
+) {
   if (plugin.available === false) return { ...inactive('已下架'), tone: 'orange' as const };
   if (!plugin.installed) return inactive('未安装');
   if (!plugin.enabled) return disabled;
   if (capabilityPaused(ctx.pauses, 'plugins', plugin.id)) return paused;
+  const kind = listing === contentCreationTeam.id && contentPluginKind(plugin.id);
+  if (kind && !features?.contentGeneration?.[kind])
+    return { ...inactive('后台未就绪'), tone: 'orange' as const, backendUnavailable: true };
+  // The same switch can be on in a game while its content model is out of scope.
+  if (kind && ctx.team !== listing) return needsTeam(ctx);
   const { global, expertTeam } = builtinPluginToolsByScope(plugin);
   if (
     !expertTeam.length ||
@@ -122,7 +137,7 @@ export function workbenchMembers(
     tools: [
       ...plugins
         .filter((p) => p.installed && builtinPluginToolsByScope(p, team).expertTeam.length > 0)
-        .map((plugin) => ({ kind: 'plugins' as const, plugin })),
+        .map((plugin) => ({ kind: 'plugins' as const, plugin: team === contentCreationTeam.id ? contentPlugin(plugin) : plugin })),
       ...connections
         .filter((p) => {
           const scope = mcpScope(p);

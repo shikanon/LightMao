@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { agentRuntime } from '../apps/agent/agent-runtime.ts';
 import { agentRequestMode } from '../packages/shared/agent-request-mode.ts';
-import { expertTeamIds } from '../packages/shared/expert-teams.ts';
+import { expertTeamIds, isGameExpertTeam } from '../packages/shared/expert-teams.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { browserNames } from '../packages/shared/builtin-browser.ts';
 import { computerNames } from '../packages/shared/computer-use.ts';
@@ -34,17 +34,38 @@ test('every extension adds to the ordinary policy and preserves general Goal adm
     assert.deepEqual(agentRequestMode({ ...base, team, access: 'read' }), { mode: 'act' });
     for (const workMode of ['plan', 'act', 'goal'] as const)
       assert.deepEqual(agentRequestMode({ ...base, team, workMode }), { mode: workMode });
-    if (team)
-      assert.equal(
-        agentRequestMode({ ...base, team, prompt: '制作一个完整的游戏' }).automaticGoal
-          ?.evidencePolicy,
-        'playtest',
-      );
+    const goal = agentRequestMode({ ...base, team, prompt: '制作一个完整的游戏' }).automaticGoal;
+    assert.equal(goal?.evidencePolicy === 'playtest', isGameExpertTeam(team));
   }
 });
 
 const poolOf = (names: string[]) => names.map((name) => ({ name })) as AgentTool[];
 const terminal = [process.platform === 'win32' ? 'powershell' : 'bash', ...shellProcessNames];
+test('a hybrid knowledge video discovers search, rendering and media tools within project permissions', () => {
+  const runtime = agentRuntime('content-creation');
+  const backend = {
+    plugins: catalog.map((p) => ({ ...p, installed: true, enabled: true })),
+    features: { contentGeneration: { audio: true, video: true, image: true } },
+  } as CloudBootstrap;
+  const select = (plugins: string[]) => {
+    const scoped = runtime.scope(backend, { plugins });
+    const tools = poolOf([...new Set(scoped.plugins.flatMap((p) => p.tools))]);
+    return capabilityLoader(
+      tools, '制作潮汐视频，搜索海岸实景素材，用代码绘制 3D 动画，配旁白。', false, undefined,
+      { gameTeamActive: false, contentCreation: true, compactTerminal: true },
+    ).select().map((tool) => tool.name);
+  };
+  const names = select([]);
+  const media = ['browser_open', 'browser_action', 'generate_audio', 'generate_video'];
+  for (const name of [...media, 'write_file', terminal[0], 'import_generated_asset'])
+    assert(names.includes(name), name);
+  for (const name of ['run_browser_playtest', 'prepare_game_asset', 'decompose_reference_image'])
+    assert(!names.includes(name), name);
+  const paused = select(['builtin-browser', 'audio-generation', 'video-generation']);
+  for (const name of media) assert(!paused.includes(name), name);
+  assert(paused.includes(terminal[0]));
+});
+
 test('discovery exposes one native command and small contexts can load idle process tools', async () => {
   for (const team of [null, ...expertTeamIds]) {
     const scoped = agentRuntime(team).scope({ plugins: catalog } as CloudBootstrap, undefined);

@@ -17,7 +17,7 @@ import {
 import type { CloudBootstrap, LocalBootstrap, McpPlugin, Project, Run, Session, Skill, ToolDetail, WorkMode } from '../packages/shared/types.ts';
 
 test('only known game teams select game defaults', () => {
-  for (const id of [undefined, null, 'none', 'project', 'future-specialist']) assert.equal(isGameExpertTeam(id), false);
+  for (const id of [undefined, null, 'none', 'project', 'content-creation', 'future-specialist']) assert.equal(isGameExpertTeam(id), false);
   for (const id of ['game-development', 'game-canvas-2d', 'game-threejs-3d', 'game-godot']) assert.ok(isGameExpertTeam(id));
 });
 
@@ -144,8 +144,28 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
         assert(requests[result.index].tools?.some(entry => entry.function.name === tool));
         assert.equal(local.store.get<Project>('project', generalProject.id, owner)?.engine, '通用');
       }
+      const production = await turn(flexible.id, 'content-creation', '制作真人电影镜头、封面和中文配音', 'act');
+      const modelInput = requests[production.index];
+      const names = modelInput.tools?.map(t => t.function.name) ?? [];
+      for (const name of ['generate_image', 'generate_audio', 'generate_video', 'wait_media_job']) assert(names.includes(name), name);
+      assert(!names.includes('prepare_game_asset'));
+      assert(!names.includes('run_browser_playtest'));
+      assert.match(JSON.stringify(modelInput.messages), /代码制作视频/);
+      assert.match(JSON.stringify(modelInput.messages), /视频模型直出/);
+      assert.doesNotMatch(JSON.stringify(modelInput.tools), /chroma_sprite|referenceLayer|Seedance2.5/);
+      assert.equal(production.run.expertTeamId, 'content-creation');
       const backToGeneral = await turn(flexible.id, undefined, '检查目录', 'act');
       assert.equal(backToGeneral.run.expertTeamId, null);
+      assert(!requests[backToGeneral.index].tools?.some(entry => entry.function.name === 'generate_video'));
+      assert.doesNotMatch(JSON.stringify(requests[backToGeneral.index].messages), /代码制作视频|视频模型直出/);
+      const saved = await post<Session>('/local/sessions', { projectId: generalProject.id, expertTeamChoice: 'content-creation' });
+      const restored = (await local.app.inject({ url: '/local/bootstrap', headers })).json<LocalBootstrap>();
+      assert.equal(restored.sessions.find(s => s.id === saved.id)?.expertTeamChoice, 'content-creation');
+      const restoredRun = await turn(saved.id, undefined, '做一个真人电影镜头', 'act');
+      assert.equal(restoredRun.run.expertTeamId, 'content-creation');
+      assert(requests[restoredRun.index].tools?.some(entry => entry.function.name === 'generate_video'));
+      await post('/local/sessions/' + saved.id, { expertTeamChoice: 'project' }, 'PATCH');
+      assert.equal((await turn(saved.id, undefined, '检查项目目录', 'act')).run.expertTeamId, null);
       assert(!requests[backToGeneral.index].tools?.some(entry => entry.function.name === 'prepare_frontend_engine'));
       return;
     }

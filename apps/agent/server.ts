@@ -2428,7 +2428,8 @@ export async function createLocalAgent(options: AgentOptions) {
             ? (id) => readNativeReferenceCrop(store, owner, task.projectId, referenceIds, id)
             : undefined,
           audioGeneration: !!bootstrap.features?.audioGeneration,
-          audioOnly: !gameTeamActive,
+          audioOnly: !gameTeamActive && !profile.contentActive,
+          contentCreation: profile.contentActive,
           imageMultipleReferences: !!bootstrap.features?.imageMultipleReferences,
           videoLastFrame: !!bootstrap.features?.videoLastFrame,
           videoAlphaAnchors: !!bootstrap.features?.videoAlphaAnchors,
@@ -2438,8 +2439,8 @@ export async function createLocalAgent(options: AgentOptions) {
           budgetRunIds: () => goalMediaRuns(owner, task.sessionId, boundGoal?.id),
           generationBudget: boundGoal?.mediaBudget,
           budgetLedger: generationBudget(owner, boundGoal?.id || task.sessionId),
-          requireReferenceAsset: gameReferenceRequired(boundGoal, referenceIds),
-          ...fidelityHooks({
+          requireReferenceAsset: gameTeamActive && gameReferenceRequired(boundGoal, referenceIds),
+          ...gameTeamActive && fidelityHooks({
             owner,
             project: task.projectId,
             session: task.id,
@@ -4881,7 +4882,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 ? (id) => readNativeReferenceCrop(store, userId, project.id, new Set(referenceIds), id)
                 : undefined,
               audioGeneration: !!bootstrap.features?.audioGeneration,
-              audioOnly: !gameTeamActive,
+              audioOnly: !gameTeamActive && !profile.contentActive,
+              contentCreation: profile.contentActive,
               imageMultipleReferences: !!bootstrap.features?.imageMultipleReferences,
               videoLastFrame: !!bootstrap.features?.videoLastFrame,
               videoAlphaAnchors: !!bootstrap.features?.videoAlphaAnchors,
@@ -4890,8 +4892,8 @@ export async function createLocalAgent(options: AgentOptions) {
               generationBudget: goal?.mediaBudget,
               budgetRunIds: () => goalMediaRuns(userId, s.id, goal?.id),
               budgetLedger: generationBudget(userId, goal?.id || s.id),
-              requireReferenceAsset: gameReferenceRequired(goal, new Set(referenceIds)),
-              ...fidelityHooks({
+              requireReferenceAsset: gameTeamActive && gameReferenceRequired(goal, new Set(referenceIds)),
+              ...gameTeamActive && fidelityHooks({
                 owner: userId,
                 project: project.id,
                 session: s.id,
@@ -5267,6 +5269,7 @@ export async function createLocalAgent(options: AgentOptions) {
               compactTerminal: (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768 &&
                 !shellProcesses.list(shellScope).processes.length,
               gameTeamActive,
+              contentCreation: profile.contentActive,
               engine: gameTeamActive ? project.engine : undefined,
               computerUnavailable,
               browserUnavailable,

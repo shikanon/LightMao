@@ -1,3 +1,4 @@
+import { contentCreationTeam, contentMedia } from '../../packages/shared/content-creation.ts';
 import type { FastifyInstance } from 'fastify';
 import { randomUUID, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
@@ -73,6 +74,8 @@ export const generationInput = z
   .object({
     requestId: z.string().regex(/^[\w:-]{1,160}$/),
     kind: z.enum(['image', 'video', 'audio']),
+    profile: z.literal(contentCreationTeam.id).optional(),
+    generateAudio: z.boolean().optional(),
     projectId: z.uuid(),
     sessionId: z.uuid(),
     name: z.string().trim().min(1).max(120),
@@ -90,11 +93,18 @@ export const generationInput = z
     background: z.enum(['transparent', 'opaque']).optional(),
     // Parse both formats before looking up existing request receipts. New jobs validate by mode.
     size: imageSize.or(layerImageSize).optional(),
-    duration: z.number().int().min(4).max(12).optional(),
+    duration: z.number().int().min(4).max(30).optional(),
     ratio: z.enum(['16:9', '9:16', '1:1']).optional(),
   })
   .strict()
   .superRefine((input, ctx) => {
+    const content = input.profile === contentCreationTeam.id;
+    if (input.duration && input.duration > 12 && (!content || input.kind !== 'video'))
+      ctx.addIssue({ code: 'custom', message: '仅内容创作视频支持超过12秒的镜头' });
+    if (input.generateAudio !== undefined && (!content || input.kind !== 'video'))
+      ctx.addIssue({ code: 'custom', message: '同步声音仅用于内容创作视频' });
+    if (content && (input.layerDecomposition || input.videoAlphaAnchors))
+      ctx.addIssue({ code: 'custom', message: '内容创作不接受分层与透明动画锚图' });
     const extras = input.additionalReferenceAssetIds;
     if (
       extras &&
@@ -102,7 +112,7 @@ export const generationInput = z
         !input.referenceAssetId ||
         extras.includes(input.referenceAssetId) ||
         input.layerDecomposition ||
-        input.background === 'transparent')
+        (!content && input.background === 'transparent'))
     )
       ctx.addIssue({ code: 'custom', message: '多图参考需要不同的首图和附加图片，仅用于常规生图' });
     if (
@@ -166,6 +176,7 @@ type Job = GenerationJob & {
   resultSha256?: string;
   resultMime?: string;
   sourceUrl?: string;
+  arkAudio?: { originalDurationSeconds: number; finalDurationMs?: number };
   pollAfter?: number;
   layerResponse?: unknown;
   layerResponseSha256?: string;
@@ -206,7 +217,7 @@ const layerRecoveryIntentKind = 'generation-layer-recovery-intent',
 export interface GenerationOptions {
   accounting?: import('./billing.ts').BillingService;
   arkKey?: string;
-  generationKey?: (kind: 'image' | 'video') => string | undefined;
+  generationKey?: (kind: GenerationKind) => string | undefined;
   arkBase?: string;
   voiceKey?: string;
   voiceEndpoint?: string;
@@ -226,6 +237,7 @@ const view = ({
   resultSha256: _h,
   resultMime: _m,
   sourceUrl: _s,
+  arkAudio: _audio,
   pollAfter: _a,
   layerResponse: _r,
   layerResponseSha256: _rs,
@@ -247,9 +259,11 @@ const pending = new Set<GenerationJob['status']>([
   'running',
   'ingesting',
 ]);
-function mediaType(data: Buffer, kind: GenerationKind) {
+const arkWavMaxBytes = 360 * 24000 * 4 + 65536;
+function mediaType(data: Buffer, kind: GenerationKind, model: string) {
   if (kind === 'audio') {
-    inspectPcm16Wav(data, seedAudioMaxBytes, 120.25);
+    const ark = model === contentMedia.audio.modelId;
+    inspectPcm16Wav(data, ark ? arkWavMaxBytes : seedAudioMaxBytes, ark ? 360.25 : 120.25);
     return 'audio/wav';
   }
   if (
@@ -586,7 +600,16 @@ export class GenerationService {
       }),
     );
   }
-  private route(kind: GenerationKind) {
+  contentAvailability() {
+    const available = (kind: GenerationKind) =>
+      this.route(kind, contentCreationTeam.id).enabled && !!this.generationKey(kind);
+    return { video: available('video'), image: available('image'), audio: available('audio') };
+  }
+  private route(kind: GenerationKind, profile?: GenerationInput['profile']): {modelId: string; enabled: boolean} {
+    if (profile === contentCreationTeam.id) {
+      // The audio-model config controls understanding, not speech synthesis.
+      return { modelId: contentMedia[kind].modelId, enabled: kind === 'audio' || this.route(kind).enabled };
+    }
     if (kind === 'audio') return { modelId: seedAudioModel, enabled: !!this.options.voiceKey };
     return this.store.get<{ id: string; modelId: string; enabled: boolean }>(
       'config',
@@ -775,6 +798,8 @@ export class GenerationService {
           j.status === 'unknown' &&
           j.sessionId === input.sessionId &&
           j.kind === input.kind &&
+          j.input.profile === input.profile &&
+          (j.input.generateAudio ?? true) === (input.generateAudio ?? true) &&
           j.input.prompt === input.prompt &&
           j.input.referenceAssetId === input.referenceAssetId &&
           JSON.stringify(j.input.additionalReferenceAssetIds) ===
@@ -788,13 +813,13 @@ export class GenerationService {
     if (uncertain) return this.present(uncertain);
     if (this.closing) fail(503, '生成服务正在退出');
     this.options.authorize?.(owner, input.kind);
-    const config = this.route(input.kind);
-    if (!config.enabled || (input.kind === 'audio' ? !this.options.voiceKey : !this.generationKey(input.kind)))
+    const config = this.route(input.kind, input.profile);
+    if (!config.enabled || (input.kind === 'audio' && !input.profile ? !this.options.voiceKey : !this.generationKey(input.kind)))
       fail(503, '对应生成模型尚未配置或已停用');
     this.options.accounting?.begin(owner, config.modelId);
     if (input.layerDecomposition && !layerModels.has(config.modelId))
       fail(400, '当前配置的图片模型不支持Seedream图层拆分，未提交付费请求');
-    if (input.additionalReferenceAssetIds && !this.supportsMultipleImageReferences())
+    if (input.additionalReferenceAssetIds && !input.profile && !this.supportsMultipleImageReferences())
       fail(400, '当前配置的图片模型不支持多图参考，未提交付费请求');
     const jobs = this.store.list<Job>('generation', owner);
     if (jobs.filter((j) => pending.has(j.status)).length >= 2)
@@ -910,14 +935,14 @@ export class GenerationService {
     queueMicrotask(() => this.tick());
     return this.present(job);
   }
-  private generationKey(kind:'image'|'video') {
+  private generationKey(kind: GenerationKind) {
     return this.options.generationKey ? this.options.generationKey(kind) : this.options.arkKey;
   }
   private endpoint(path: string) {
     return `${(this.options.arkBase || 'https://ark.cn-beijing.volces.com/api/v3').replace(/\/$/, '')}/${path}`;
   }
-  private async request(path: string, body: unknown, controller: AbortController) {
-    const key = this.generationKey(path.startsWith('images/') ? 'image' : 'video');
+  private async request(kind: GenerationKind, path: string, body: unknown, controller: AbortController) {
+    const key = this.generationKey(kind);
     if (!key) throw Error('官方生成服务密钥尚未配置');
     const response = await fetch(this.endpoint(path), {
       method: body === undefined ? 'GET' : 'POST',
@@ -1001,7 +1026,7 @@ export class GenerationService {
     if (!id) {
       // Ark transparent mode requires image-to-image with an alpha PNG. This is a
       // deterministic blank template, not an upload of any unselected project file.
-      if (job.kind === 'image' && job.input.background === 'transparent')
+      if (!job.input.profile && job.kind === 'image' && job.input.background === 'transparent')
         return (
           'data:image/png;base64,' +
           encodePng({ width: 1024, height: 1024, data: new Uint8Array(1024 * 1024 * 4) }).toString(
@@ -1014,7 +1039,10 @@ export class GenerationService {
     let bytes: Buffer;
     try {
       ({ asset, bytes } = await this.readReference(job.ownerId, id));
-      if (job.kind === 'audio') inspectPcm16Wav(bytes, seedAudioReferenceLimit, 30);
+      if (job.kind === 'audio') {
+        const wav = inspectPcm16Wav(bytes, seedAudioReferenceLimit, 30);
+        if (job.input.profile && wav.durationSeconds < 2) throw Error('方舟参考语音至少需要2秒');
+      }
       const alpha = job.input.videoAlphaAnchors;
       if (alpha) {
         const attested = alpha.frames[last ? 1 : 0];
@@ -1074,7 +1102,7 @@ export class GenerationService {
         );
       }
     }
-    if (job.kind === 'image' && job.input.background === 'transparent') {
+    if (!job.input.profile && job.kind === 'image' && job.input.background === 'transparent') {
       if (asset.mime !== 'image/png')
         throw Object.assign(
           Error(
@@ -1127,7 +1155,7 @@ export class GenerationService {
         });
       }
     }
-    const mime = mediaType(bytes, job.kind),
+    const mime = mediaType(bytes, job.kind, job.model),
       dir = join(this.options.dataDir, 'generation-cache');
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const path = join(dir, job.id + '.bin'),
@@ -1442,6 +1470,7 @@ export class GenerationService {
         job = this.owned(job.ownerId, job.id);
         if (job.kind === 'image') {
           const raw = await this.request(
+            'image',
             'images/generations',
             {
               model: job.model,
@@ -1510,6 +1539,39 @@ export class GenerationService {
             usage.referenceCount = Array.isArray(reference) ? reference.length : reference ? 1 : 0;
             job = await this.cache(job, bytes);
           }
+        } else if (job.kind === 'audio' && job.input.profile === contentCreationTeam.id) {
+          const raw = await this.request('audio', 'contents/generations', {
+            model: job.model,
+            content: [
+              { type: 'text', text: job.input.prompt },
+              ...(reference ? [{ type: 'audio_url', role: 'reference_audio',
+                audio_url: { url: 'data:audio/wav;base64,' + reference } }] : []),
+            ],
+            output_format: 'wav',
+            audio_config: { sample_rate: 24000 },
+          }, controller);
+          const result = z.object({
+            model: z.literal(job.model).optional(),
+            content: z.object({ audios: z.array(z.object({ url: z.string().url() })).length(1) }),
+            usage: z.object({
+              duration_ms: z.number().int().positive().max(360000),
+              final_duration_ms: z.number().int().positive().optional(),
+            }),
+          }).parse(raw);
+          // Settle the original duration once, even if downloading the signed URL fails.
+          usage.status = 'completed';
+          usage.audioSeconds = result.usage.duration_ms / 1000;
+          if (this.options.accounting) this.options.accounting.recordUsage(usage);
+          else this.store.put('usage', 'system', usage);
+          job = this.save({
+            ...job,
+            status: 'ingesting',
+            sourceUrl: result.content.audios[0].url,
+            arkAudio: {
+              originalDurationSeconds: usage.audioSeconds,
+              finalDurationMs: result.usage.final_duration_ms,
+            },
+          });
         } else if (job.kind === 'audio') {
           if (!this.options.voiceKey)
             throw Object.assign(Error('音频模型尚未配置，未提交请求'), { preSubmit: true });
@@ -1537,6 +1599,7 @@ export class GenerationService {
             job = this.owned(job.ownerId, job.id);
           }
           const raw = await this.request(
+            'video',
             'contents/generations/tasks',
             {
               model: job.model,
@@ -1545,7 +1608,7 @@ export class GenerationService {
               resolution: '720p',
               ratio: reference ? 'adaptive' : job.input.ratio,
               watermark: false,
-              generate_audio: false,
+              generate_audio: job.input.profile ? (job.input.generateAudio ?? true) : false,
             },
             controller,
           );
@@ -1560,6 +1623,7 @@ export class GenerationService {
         }
       } else if (job.upstreamTaskId && ['queued', 'running'].includes(job.status)) {
         const raw = await this.request(
+          'video',
           'contents/generations/tasks/' + encodeURIComponent(job.upstreamTaskId),
           undefined,
           controller,
@@ -1599,8 +1663,11 @@ export class GenerationService {
             usage.totalTokens = result.usage?.total_tokens ?? usage.completionTokens;
           }
           if (!result.content?.video_url) throw Error('视频完成但未返回产物地址');
+          if (job.input.profile && usage) {
+            if (this.options.accounting) this.options.accounting.recordUsage(usage);
+            else this.store.put('usage', 'system', usage);
+          }
           job = this.save({ ...job, sourceUrl: result.content.video_url, status: 'ingesting' });
-          job = await this.cache(job, await this.download(job, controller));
         } else
           job = this.save({
             ...job,
@@ -1614,6 +1681,23 @@ export class GenerationService {
           usage.totalTokens = result.usage.total_tokens;
       }
       if (job.status === 'ingesting') {
+        // A signed URL can be fetched again after a transient failure without
+        // repeating a paid submission. Validate the same receipt on recovery.
+        if (job.sourceUrl && !job.resultPath) {
+          const bytes = await this.download(job, controller);
+          if (job.arkAudio) {
+            const audio = inspectPcm16Wav(bytes, arkWavMaxBytes, 360.25);
+            const { originalDurationSeconds, finalDurationMs } = job.arkAudio;
+            if (audio.sampleRate !== 24000 ||
+                (finalDurationMs && Math.abs(audio.durationSeconds * 1000 - finalDurationMs) > 250))
+              throw Object.assign(Error('音频采样与方舟回执不一致'), { knownOutput: true });
+            job.audioOutput = {
+              durationSeconds: audio.durationSeconds, originalDurationSeconds,
+              sampleRate: audio.sampleRate, channels: audio.channels, rms: audio.rms, peak: audio.peak,
+            };
+          }
+          job = await this.cache(job, bytes);
+        }
         if (job.input.layerDecomposition) {
           // Rehydrate billing from the durable provider receipt after an interrupted download/ingest.
           usage ||= this.store.get<Usage>('usage', job.id);
@@ -1773,12 +1857,11 @@ export class GenerationService {
       await promise;
       return this.get(owner, id);
     }
-    if (
-      job.status === 'unknown' &&
-      job.input.layerDecomposition &&
-      job.layerResponse !== undefined &&
-      !this.closing
-    ) {
+    const resumeDownload = job.input.profile === contentCreationTeam.id &&
+      !!job.sourceUrl && !job.resultPath &&
+      (job.kind === 'video' || (job.kind === 'audio' && !!job.arkAudio));
+    const resumeLayers = job.input.layerDecomposition && job.layerResponse !== undefined;
+    if (job.status === 'unknown' && (resumeLayers || resumeDownload) && !this.closing) {
       await this.active.get(id)?.catch(() => {});
       job = this.owned(owner, id);
       if (job.status !== 'unknown') return this.present(job);
@@ -1816,7 +1899,7 @@ export class GenerationService {
           const bytes = await readFile(cached.resultPath!);
           if (
             hash(bytes) !== cached.resultSha256 ||
-            mediaType(bytes, cached.kind) !== cached.resultMime
+            mediaType(bytes, cached.kind, cached.model) !== cached.resultMime
           )
             throw Error('原生成缓存的类型或哈希不一致');
           this.save({ ...cached, status: 'ingesting' });
