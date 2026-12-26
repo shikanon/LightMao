@@ -189,7 +189,7 @@ try {
   await app.evaluate(({ clipboard }) => { clipboard.writeText = globalThis.originalWrite; });
   assert.equal(await window.locator('.artifact-path').count(), 0);
   await preview.click();
-  await window.locator(`.artifact-path[title="${pagePath}"], .browser-panel:visible`).first().waitFor();
+  await window.locator(`.artifact-path[data-tooltip="${pagePath}"], .browser-panel:visible`).first().waitFor();
   record('Result, Markdown and inline code links share a filename, reveal and copy its path, and preview on left-click');
   assert.equal(await window.locator('#sidebar-account-menu').count(), 0);
   assert.equal(await window.getByRole('button', { name: '管理后台', exact: true }).count(), 0);

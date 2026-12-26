@@ -70,7 +70,7 @@ export function DesktopUpdate() {
     <button
       type="button"
       className="nav-item desktop-update"
-      title={
+      data-tooltip={
         state.phase === 'hot' ? (waiting ? '有任务正在执行，完成后可更新' : '刷新界面至 ' + state.version + '，无需退出客户端') :
         state.phase === 'failed'
           ? state.message

@@ -77,7 +77,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                 <Thumbnail item={item} projectId={composer.projectId} />
               </div>
               <div className="attachment-copy">
-                <strong title={item.name}>{item.name}</strong>
+                <strong data-tooltip={item.name}>{item.name}</strong>
                 <span>
                   {['uploading', 'processing'].includes(item.status) && (
                     <LoaderCircle className="spin" size={12} />
@@ -86,7 +86,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                     <AlertCircle size={12} />
                   ) : null}
                   {item.local && item.status === 'ready' ? (
-                    <span title="原件保存在本机。模型可接收必要的内容，云端生成需要原件时才上传。">
+                    <span data-tooltip="原件保存在本机。模型可接收必要的内容，云端生成需要原件时才上传。">
                       本机引用
                     </span>
                   ) : item.local && item.status === 'uploading' ? (
@@ -94,7 +94,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                   ) : (
                     labels[item.status]
                   )}
-                  {item.error && <small title={item.error}>{item.error}</small>}
+                  {item.error && <small data-tooltip={item.error}>{item.error}</small>}
                 </span>
               </div>
               {(item.status === 'error' || item.status === 'unknown') && (
@@ -102,7 +102,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                   type="button"
                   className="attachment-action"
                   aria-label={'重试附件 ' + item.name}
-                  title="先核对原上传，再重试"
+                  data-tooltip="先核对原上传，再重试"
                   onClick={() => composer.retryAttachment(item.id)}
                 >
                   <RefreshCw size={14} />
@@ -112,7 +112,7 @@ export function ConversationAttachments({ composer }: { composer: Composer }) {
                 type="button"
                 className="attachment-action"
                 aria-label={'移除附件 ' + item.name}
-                title="仅移除本条消息引用"
+                data-tooltip="仅移除本条消息引用"
                 onClick={() => composer.removeAttachment(item.id)}
               >
                 <X size={14} />
@@ -136,7 +136,7 @@ export function ComposerShortcutHint() {
   return (
     <span
       className="composer-shortcut-hint"
-      title={`${labels.focus} 聚焦输入 · ${labels.newSession} 新会话 · Alt+Enter 或 Shift+Enter 换行`}
+      data-tooltip={`${labels.focus} 聚焦输入 · ${labels.newSession} 新会话 · Alt+Enter 或 Shift+Enter 换行`}
     >
       可拖入文件或粘贴截图 <kbd>{labels.focus}</kbd>
     </span>

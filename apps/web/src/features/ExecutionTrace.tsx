@@ -385,7 +385,7 @@ function ToolStep({ step, state }: { step: TraceStep; state: keyof typeof stateL
             <Check size={13} />
           )}
         </span>
-        <span className="trace-tool-name" title={name}>
+        <span className="trace-tool-name" data-tooltip={name}>
           {name}
         </span>
         {seconds !== undefined && seconds > 0 && <small>{seconds} 秒</small>}
@@ -495,7 +495,7 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
           )}
           <div className="trace-raw-heading">
             <span>{detail.name} · 原始输入与输出</span>
-            {detail && <span title={detail.sha256}>SHA-256 {detail.sha256.slice(0, 10)}…</span>}
+            {detail && <span data-tooltip={detail.sha256}>SHA-256 {detail.sha256.slice(0, 10)}…</span>}
           </div>
           {loading && !page ? (
             <p className="trace-loading">

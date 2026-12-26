@@ -79,7 +79,7 @@ function SessionPicker({
         ))}
       </select>
       {error ? (
-        <button className="tb-quiet" title={error} onClick={() => setAttempt(attempt + 1)}>
+        <button className="tb-quiet" data-tooltip={error} onClick={() => setAttempt(attempt + 1)}>
           重试
         </button>
       ) : (
@@ -248,7 +248,7 @@ function TaskEditor({
                     key={item.id}
                     role="checkbox"
                     aria-checked={checked}
-                    title={'description' in item ? item.description : item.name}
+                    data-tooltip={'description' in item ? item.description : item.name}
                     disabled={!checked && selected.length >= 8}
                     onClick={() =>
                       change({

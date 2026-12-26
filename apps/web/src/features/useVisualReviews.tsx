@@ -126,7 +126,7 @@ export function useVisualReviews(events: RunEvent[], unavailable: boolean) {
     entry: current?.failed ? (
       <button
         className="icon-button"
-        title="视觉评审加载失败，重试"
+        data-tooltip="视觉评审加载失败，重试"
         aria-label="重新加载视觉评审"
         onClick={reload}
       >
@@ -138,7 +138,7 @@ export function useVisualReviews(events: RunEvent[], unavailable: boolean) {
           type="button"
           className="vr-entry"
           aria-haspopup="dialog"
-          title={`查看本会话的视觉评审（${reviews.length}）`}
+          data-tooltip={`查看本会话的视觉评审（${reviews.length}）`}
           aria-label="查看视觉评审"
           onClick={() => {
             setSelected((pending ?? reviews[0]).id);
@@ -153,7 +153,7 @@ export function useVisualReviews(events: RunEvent[], unavailable: boolean) {
     request: pending && (
       <div className="vr-request" role="status">
         <GalleryHorizontalEnd size={17} aria-hidden="true" />
-        <span title={pending.requestedPreference}>
+        <span data-tooltip={pending.requestedPreference}>
           {pending.requestedPreference || '请确认视觉偏好'}
         </span>
         <button

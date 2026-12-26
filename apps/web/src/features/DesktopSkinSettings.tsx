@@ -194,7 +194,7 @@ function FontColorSettings({
               <input
                 id={'font-' + key}
                 type="text"
-                title={label + ' HEX 色号'}
+                data-tooltip={label + ' HEX 色号'}
                 spellCheck={false}
                 maxLength={7}
                 aria-invalid={!valid(colors[key])}
@@ -452,7 +452,7 @@ export function DesktopSkinSettings() {
                     {draft.image && <option value="personal">我的图片</option>}
                   </select>
                 </label>
-                <label className="skin-upload" title="上传背景图片">
+                <label className="skin-upload" data-tooltip="上传背景图片">
                   <ImageUp size={17} aria-hidden="true" />
                   <input
                     type="file"
@@ -499,7 +499,7 @@ export function DesktopSkinSettings() {
               <fieldset className="skin-logos" disabled={locked}>
                 <legend>自定义 Logo</legend>
                 <div className="skin-logo-options">
-                  <label title="跟随皮肤">
+                  <label data-tooltip="跟随皮肤">
                     <input
                       type="radio"
                       name="skin-logo"
@@ -510,7 +510,7 @@ export function DesktopSkinSettings() {
                     自动
                   </label>
                   {builtInLogos.map((logo) => (
-                    <label key={logo} title={logoNames[logo]}>
+                    <label key={logo} data-tooltip={logoNames[logo]}>
                       <input
                         type="radio"
                         name="skin-logo"
@@ -522,7 +522,7 @@ export function DesktopSkinSettings() {
                     </label>
                   ))}
                   {draft.logoImage && (
-                    <label title="我的图标">
+                    <label data-tooltip="我的图标">
                       <input
                         type="radio"
                         name="skin-logo"
@@ -535,7 +535,7 @@ export function DesktopSkinSettings() {
                   )}
                   <label
                     className="skin-upload"
-                    title={draft.logoImage ? '更换 Logo' : '上传 Logo'}
+                    data-tooltip={draft.logoImage ? '更换 Logo' : '上传 Logo'}
                   >
                     <input
                       type="file"

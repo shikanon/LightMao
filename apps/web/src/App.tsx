@@ -649,7 +649,8 @@ function WorkspaceApp() {
       aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
       aria-expanded={!sidebarCollapsed}
       aria-controls="workspace-sidebar"
-      title={`${sidebarCollapsed ? '展开' : '收起'}侧边栏 (${navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'})`}
+      data-tooltip={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+      data-tooltip-key={navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}
       onClick={() => setSidebarCollapsed((v) => !v)}
     >
       {sidebarCollapsed ? (
@@ -666,7 +667,8 @@ function WorkspaceApp() {
       aria-label="打开命令面板"
       aria-haspopup="dialog"
       aria-expanded={paletteOpen}
-      title={`搜索会话、项目或命令 (${navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'})`}
+      data-tooltip="搜索会话、项目或命令"
+      data-tooltip-key={navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}
       onClick={() => setPaletteOpen(true)}
     >
       <Search size={size} aria-hidden="true" />
@@ -867,7 +869,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
                 type="button"
                 className="icon-button"
                 aria-label="后端连接设置"
-                title="后端连接设置"
+                data-tooltip="后端连接设置"
                 onClick={() => window.dispatchEvent(new Event('lightmao:configure-backend'))}
               >
                 <Settings2 size={18} aria-hidden="true" />

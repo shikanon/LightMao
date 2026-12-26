@@ -56,7 +56,7 @@ export function AccountSecurity() {
           <button
             className="icon-button"
             aria-label="刷新状态"
-            title="刷新状态"
+            data-tooltip="刷新状态"
             disabled={busy}
             onClick={() => void perform(load, '授权状态已更新')}
           >

@@ -239,20 +239,34 @@ try {
   mark('Alt+Enter inserts a newline over the selection or in the command menu without sending; Shift+Enter still works');
   await editor().fill('/');
   await slashMenu.waitFor();
-  const names = await slashMenu.locator('button > span').allInnerTexts();
+  const rowNames = (menu, state) =>
+    menu.locator(`button:${state} > span:not([aria-hidden])`).allTextContents();
+  const names = await rowNames(slashMenu, 'enabled');
+  const unavailable = await rowNames(slashMenu, 'disabled');
   assert.deepEqual(names.slice(0, 3), ['添加本机文件', '目标', '计划模式']);
   await page.keyboard.press('Escape');
   const addButton = page.getByRole('button', { name: '添加技能或资料' });
   await addButton.hover();
-  await page.getByRole('tooltip').filter({ hasText: '添加文件等内容' }).waitFor();
-  assert.equal(await page.locator('.composer-add-hint kbd').innerText(), '@');
+  const addHint = page.getByRole('tooltip').filter({ hasText: '添加文件等内容' });
+  await addHint.waitFor();
+  assert.equal(await addHint.locator('kbd').innerText(), '@');
+  const tooltipStyle = (el) => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.color, style.borderRadius, style.pointerEvents];
+  };
+  const expectedTooltip = ['rgb(28, 30, 32)', 'rgb(255, 255, 255)', '10px', 'none'];
+  assert.deepEqual(await addHint.evaluate(tooltipStyle), expectedTooltip);
   await addButton.click();
   const addMenu = page.getByRole('dialog', { name: '添加', exact: true });
-  assert.deepEqual(await addMenu.locator('button > span').allInnerTexts(), names);
+  await addHint.waitFor({ state: 'hidden' });
+  assert.deepEqual(await rowNames(addMenu, 'enabled'), names);
+  // The add menu groups disabled skills under a collapsed disclosure.
+  assert.deepEqual(await rowNames(addMenu.locator('details'), 'disabled'), unavailable);
   await page.keyboard.press('Escape');
   await editor().fill('@');
   await slashMenu.waitFor();
-  assert.deepEqual(await slashMenu.locator('button > span').allInnerTexts(), names);
+  assert.deepEqual(await rowNames(slashMenu, 'enabled'), names);
+  assert.deepEqual(await rowNames(slashMenu, 'disabled'), unavailable);
   assert.deepEqual(await slashMenu.locator('kbd').allInnerTexts(), ['@upload', '@goal', '@plan']);
   await editor().fill('demo@example.com');
   assert.equal(await slashMenu.count(), 0);
@@ -542,12 +556,13 @@ try {
   mark('Message actions follow the timestamp, copy only the visible answer or user text, and fork at the selected reply');
   const balance = page.getByRole('button', { name: '剩余猫粮 0，查看套餐', exact: true });
   await balance.waitFor();
-  const hint = page.locator('.cat-food-hint');
+  const hint = page.getByRole('tooltip').filter({ hasText: '剩余猫粮' });
   assert.equal(await balance.innerText(), '');
   assert.equal(await hint.isVisible(), false);
   await balance.hover();
   await hint.waitFor();
   assert.equal(await hint.innerText(), '剩余猫粮 0');
+  assert.deepEqual(await hint.evaluate(tooltipStyle), expectedTooltip);
   assert.equal(await page.locator('#sidebar-account-menu').isVisible(), false);
   await page.getByRole('button', { name: /账户菜单$/ }).hover();
   await page.locator('#sidebar-account-menu').waitFor();

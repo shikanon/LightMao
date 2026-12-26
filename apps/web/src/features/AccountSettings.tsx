@@ -107,7 +107,7 @@ export function AccountSettings({ page }: { page?: AccountSection }) {
           type="button"
           className="icon-button"
           aria-label="刷新账号数据"
-          title="刷新账号数据"
+          data-tooltip="刷新账号数据"
           onClick={() => setVersion((v) => v + 1)}
         >
           <RefreshCw size={16} />

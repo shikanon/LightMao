@@ -69,7 +69,8 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
           type="button"
           ref={trigger}
           className="icon-button composer-add"
-          aria-describedby={!open && !slash.open ? id + '-hint' : undefined}
+          data-tooltip={open || slash.open ? '' : '添加文件等内容'}
+          data-tooltip-key="@"
           aria-label="添加技能或资料"
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -81,11 +82,6 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
         >
           <Plus size={19} />
         </button>
-        {!open && !slash.open && (
-          <span id={id + '-hint'} role="tooltip" className="composer-add-hint">
-            添加文件等内容<kbd>@</kbd>
-          </span>
-        )}
       </span>
       {open && (
         <div
@@ -132,7 +128,7 @@ function CommandRows({
       <button
         type="button"
         key={mode + ':' + id}
-        title={[name, item.disabledReason, description].filter(Boolean).join('\n')}
+        data-tooltip={[name, item.disabledReason, description].filter(Boolean).join('\n')}
         disabled={!!item.disabledReason}
         {...(fromSlash
           ? {

@@ -140,7 +140,7 @@ function BuiltinFiles({ topics, openUser }: { topics: Topic[]; openUser: () => v
         const action = marked ? '取消收藏' : '收藏';
         return (
           <div className="builtin-file" key={t.id}>
-            <button className="builtin-open" onClick={() => setTopicId(t.id)} title={t.intro}>
+            <button className="builtin-open" onClick={() => setTopicId(t.id)} data-tooltip={t.intro}>
               <Icon size={17} />
               <span>{t.title}</span>
               <small>{t.format.toUpperCase()}</small>
@@ -150,7 +150,7 @@ function BuiltinFiles({ topics, openUser }: { topics: Topic[]; openUser: () => v
               aria-pressed={marked}
               disabled={updating}
               onClick={() => void toggle(t.id)}
-              title={action}
+              data-tooltip={action}
               aria-label={action + t.title}
             >
               <Bookmark size={16} fill={marked ? 'currentColor' : 'none'} />

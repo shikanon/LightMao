@@ -174,7 +174,7 @@ export function MemoryImpactPanel({
                   {!lesson && (
                     <p>
                       {{ note: '项目记忆', trial: '试用经验', hint: '失败线索' }[row.kind]} ·{' '}
-                      <code title={row.lesson}>{row.lesson.slice(0, 12)}</code>
+                      <code data-tooltip={row.lesson}>{row.lesson.slice(0, 12)}</code>
                     </p>
                   )}
                   <strong>
@@ -204,7 +204,7 @@ export function MemoryImpactPanel({
                   </small>
                   <p>
                     {row.cost ? (
-                      <span title={'对照运行 ' + row.cost.controlRun}>
+                      <span data-tooltip={'对照运行 ' + row.cost.controlRun}>
                         {delta(row.cost.toolsSaved, '次工具调用')} ·{' '}
                         {delta(row.cost.tokensSaved, 'token')}
                       </span>

@@ -116,7 +116,7 @@ export function WorkflowPanel({
           <Target size={16} />
           <div>
             <strong>Goal · {goalLabels[goal.status]}</strong>
-            <span title={goal.objective}>{goal.objective}</span>
+            <span data-tooltip={goal.objective}>{goal.objective}</span>
             {goal.reason && <small>{goal.reason}</small>}
           </div>
           <span className="goal-budget">
@@ -247,7 +247,7 @@ export function WorkflowPanel({
           <summary>
             <ListChecks size={16} />
             <strong>{pendingReview ? '已保存，画面检查未完成' : presentation.title}</strong>
-            <small title={presentation.label}>{presentation.label}</small>
+            <small data-tooltip={presentation.label}>{presentation.label}</small>
             <span>{presentation.summary}</span>
             <ChevronRight size={15} />
           </summary>

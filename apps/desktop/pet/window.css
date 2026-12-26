@@ -87,6 +87,30 @@ button {
   background: var(--pet-toolbar-hover, #f5e8e5);
 }
 
+.pet-toolbar [data-tooltip]::after {
+  content: attr(data-tooltip) / '';
+  position: fixed;
+  left: 50%;
+  bottom: 40px;
+  transform: translateX(-50%);
+  width: max-content;
+  padding: 5px 11px;
+  border-radius: 10px;
+  background: #1c1e20;
+  color: #fff;
+  box-shadow: 0 5px 16px #0002;
+  font: 500 12px/19px system-ui;
+  pointer-events: none;
+  visibility: hidden;
+}
+.pet-toolbar [data-tooltip]:hover::after {
+  visibility: visible;
+  transition: visibility 0s 200ms;
+}
+.pet-toolbar [data-tooltip]:focus-visible::after {
+  visibility: visible;
+}
+
 .grip {
   app-region: drag;
   -webkit-app-region: drag;

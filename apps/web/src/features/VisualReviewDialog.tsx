@@ -72,7 +72,7 @@ function Evidence({ base, review }: { base: string; review: VisualReviewView }) 
       <select
         aria-label={side === 'left' ? '查看画面' : '对照画面'}
         value={frame.id}
-        title={frameInfo(frame)}
+        data-tooltip={frameInfo(frame)}
         onChange={(e) =>
           choose(
             frames.find((f) => f.id === e.target.value)!,
@@ -223,7 +223,7 @@ function Evidence({ base, review }: { base: string; review: VisualReviewView }) 
                   <button
                     type="button"
                     key={id}
-                    title={frameInfo(frame)}
+                    data-tooltip={frameInfo(frame)}
                     onClick={() => {
                       choose(frame, 'left');
                       setMode('single');

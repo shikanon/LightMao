@@ -37,7 +37,7 @@ const FilePanel = memo(function FilePanel({
       >
         <ChevronRight size={13} />
         <span>{file.label}</span>
-        <bdi title={file.path}>{file.path}</bdi>
+        <bdi data-tooltip={file.path}>{file.path}</bdi>
         <Counts added={file.added} removed={file.removed} />
       </button>
       {open && (

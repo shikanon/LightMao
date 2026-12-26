@@ -82,7 +82,7 @@ export function BrowserChoice({
         }
       }}
     >
-      <button ref={button} aria-expanded={open} title="网页默认打开方式" onClick={() => set(!open)}>
+      <button ref={button} aria-expanded={open} data-tooltip="网页默认打开方式" onClick={() => set(!open)}>
         <Globe size={15} />
         {name}
         {mode === 'panel' && profiles.selected && (
@@ -402,14 +402,14 @@ export function BrowserPage({
             key={op}
             className="icon-button"
             disabled={disabled}
-            title={name}
+            data-tooltip={name}
             aria-label={name}
             onClick={() => (error && !agent ? retry((n) => n + 1) : void api.command(op, token))}
           >
             <Icon size={16} />
           </button>
         ))}
-        <div className="browser-address" title={label}>
+        <div className="browser-address" data-tooltip={label}>
           {entry ? <Folder size={15} /> : <Globe size={15} />}
           <input
             aria-label="当前网页地址"
@@ -422,7 +422,7 @@ export function BrowserPage({
           <button
             className="profile-chip"
             aria-label="切换浏览器档案"
-            title={'当前档案 · ' + (profile?.name ?? '临时')}
+            data-tooltip={'当前档案 · ' + (profile?.name ?? '临时')}
             onClick={manage}
           >
             <UserRound size={14} />
@@ -432,7 +432,7 @@ export function BrowserPage({
         {children}
         <button
           className="icon-button"
-          title="在系统浏览器中打开"
+          data-tooltip="在系统浏览器中打开"
           aria-label="在系统浏览器中打开"
           onClick={() => onBrowse({ address, local: entry ? page?.local : undefined }, true)}
         >

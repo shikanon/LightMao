@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, Zap } from 'lucide-react';
 import type { AgentModelRouting, AgentReasoningEffort } from '../../../../packages/shared/types';
 import { modelImageInput, nativeInputSummary } from '../../../../packages/shared/model-budget';
-import { mainReasoning } from '../../../../packages/shared/agent-model-routing';
+import { mainReasoning, smartAgentModels } from '../../../../packages/shared/agent-model-routing';
 import { ApiError, patch } from '../api';
 import { useWorkspace } from '../context';
 import { hasDesktopActions } from '../desktop';
@@ -10,9 +10,14 @@ import './agent-model-select.css';
 
 const effortLabels = { none: '关闭', low: '低', high: '高', max: '最高' };
 
+function pickerHint(text: string, description = text) {
+  return { 'aria-description': description, 'data-tooltip': text };
+}
+
 function ReasoningSlider({
   label,
   description,
+  inputs,
   openModels,
   reasoning,
   saving,
@@ -20,6 +25,7 @@ function ReasoningSlider({
 }: {
   label: string;
   description: string;
+  inputs: string;
   openModels: () => void;
   reasoning: NonNullable<AgentModelRouting['reasoning']>;
   saving: boolean;
@@ -47,7 +53,7 @@ function ReasoningSlider({
         <button
           type="button"
           className="reasoning-action"
-          title={'快速响应 · ' + effortLabels[levels[0]]}
+          {...pickerHint('最低推理强度 · ' + effortLabels[levels[0]])}
           aria-label="使用最低推理强度"
           disabled={saving}
           onClick={() => void commit(levels[0])}
@@ -59,7 +65,7 @@ function ReasoningSlider({
           className="model-choice"
           onClick={openModels}
           aria-label={'更换模型，' + label}
-          aria-description={description}
+          {...pickerHint(inputs, description)}
         >
           <strong aria-live="polite">{effortLabels[value]}</strong>
           <span>
@@ -70,7 +76,7 @@ function ReasoningSlider({
         <button
           type="button"
           className="reasoning-action"
-          title={'恢复默认 · ' + effortLabels[initial]}
+          {...pickerHint('恢复默认 · ' + effortLabels[initial])}
           aria-label="恢复默认推理强度"
           disabled={saving}
           onClick={() => void commit(initial)}
@@ -177,7 +183,7 @@ export function AgentModelSelect({
     return (
       <button
         className="model-select current-model"
-        title={
+        data-tooltip={
           '自定义 Responses API · 图片输入已' +
           (modelImageInput(w.local.personalModel) ? '开启' : '关闭') +
           ' · 前往设置'
@@ -247,7 +253,12 @@ export function AgentModelSelect({
   ]
     .filter(Boolean)
     .join('\n');
-  function option(id: string, name: string, detail?: string, hint?: string) {
+  function inputHint(modelId: string) {
+    const mode =
+      routing?.imageInputs?.[modelId] ?? (modelId === main.modelId ? main.imageInput : undefined);
+    return nativeInputSummary(modelId) + (mode === 'off' ? '\n图片输入已关闭' : '');
+  }
+  function option(id: string, name: string, hint: string, detail?: string) {
     const selected = value === id;
     return (
       <button
@@ -258,7 +269,8 @@ export function AgentModelSelect({
         aria-selected={selected}
         tabIndex={selected ? 0 : -1}
         aria-disabled={saving}
-        aria-description={hint}
+        {...pickerHint(hint)}
+        data-tooltip-side="right"
         onClick={async () => {
           if (saving) return;
           if (!selected) await choose(id);
@@ -283,16 +295,14 @@ export function AgentModelSelect({
         aria-description={description}
         aria-label={`选择模型，${triggerLabel}${depth ? '，推理强度' + depth : ''}`}
         aria-keyshortcuts={mac ? 'Meta+Shift+M' : 'Control+Shift+M'}
+        data-tooltip={running || !routing ? undefined : reasoning ? '选择推理强度' : '选择模型'}
+        data-tooltip-key={mac ? '⌘⇧M' : 'Ctrl+Shift+M'}
         aria-haspopup="dialog"
         popoverTarget={picker}
         disabled={running || !routing}
       >
         <span className="selection-label">{triggerLabel}</span>
         {depth && <span className="model-effort">{depth}</span>}
-        <span className="model-hint" role="tooltip">
-          {reasoning ? '选择推理强度' : '选择模型'}
-          <kbd>{mac ? '⌘⇧M' : 'Ctrl+Shift+M'}</kbd>
-        </span>
       </button>
       {!running && (
         <div
@@ -342,16 +352,22 @@ export function AgentModelSelect({
                   }
                 }}
               >
-                {option('ark', '默认', '跟随服务端配置', configured.label || configured.modelId)}
-                {(!desktop || value === 'smart') && option('smart', '智能选择', '按角色分配')}
-                {models.map((model) =>
+                {option(
+                  'ark',
+                  '默认',
+                  (configured.label || configured.modelId) + '\n' + inputHint(configured.modelId),
+                  '跟随服务端配置',
+                )}
+                {(!desktop || value === 'smart') &&
                   option(
-                    'fixed:' + model.modelId,
-                    model.label + suffix,
-                    undefined,
-                    nativeInputSummary(model.modelId) +
-                      (routing?.imageInputs?.[model.modelId] === 'off' ? ' · 图片输入已关' : ''),
-                  ),
+                    'smart',
+                    '智能选择',
+                    '主控模型 · ' +
+                      inputHint(value === 'smart' ? main.modelId : smartAgentModels.main),
+                    '按角色分配',
+                  )}
+                {models.map((model) =>
+                  option('fixed:' + model.modelId, model.label + suffix, inputHint(model.modelId)),
                 )}
               </div>
             </>
@@ -360,6 +376,7 @@ export function AgentModelSelect({
               key={reasoning.modelId}
               label={label}
               description={description}
+              inputs={inputHint(main.modelId)}
               openModels={() => setShowModels(true)}
               reasoning={reasoning}
               saving={saving}

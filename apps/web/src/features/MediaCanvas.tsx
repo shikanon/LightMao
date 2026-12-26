@@ -791,7 +791,7 @@ export function MediaCanvas({
           key={id} style={{ left: camera.x + frame.x * camera.zoom, top: camera.y + frame.y * camera.zoom,
             width: frame.w * camera.zoom, height: frame.h * camera.zoom }} role="status">
           {!error && <span className="canvas-progress" />}
-          <span title={label}>{label}</span>
+          <span data-tooltip={label}>{label}</span>
           {error && <button className="canvas-icon" type="button" aria-label="关闭生成提示"
             onClick={() => updateJobs((items) => items.filter((item) => item.id !== id))}>×</button>}
         </div>)}
@@ -819,7 +819,7 @@ export function MediaCanvas({
             <button
               className="canvas-icon"
               aria-label="选择工具"
-              title="选择素材"
+              data-tooltip="选择素材"
               aria-pressed={tool === 'select'}
               onClick={() => setTool('select')}
             >
@@ -828,7 +828,7 @@ export function MediaCanvas({
             <button
               className="canvas-icon"
               aria-label="平移工具"
-              title="拖动平移画布"
+              data-tooltip="拖动平移画布"
               aria-pressed={tool === 'pan'}
               onClick={() => setTool('pan')}
             >
@@ -839,21 +839,21 @@ export function MediaCanvas({
               <button
                 className="canvas-icon"
                 aria-label="从本机导入素材"
-                title="从本机导入素材"
+                data-tooltip="从本机导入素材"
                 disabled={disabled || importing}
                 onClick={() => fileInput.current?.click()}
               >
                 <Upload size={16} />
               </button>
             )}
-            <button className="canvas-icon" aria-label="画布批注" title="在画布上手绘批注"
+            <button className="canvas-icon" aria-label="画布批注" data-tooltip="在画布上手绘批注"
               aria-pressed={tool === 'pen'} disabled={disabled} onClick={() => setTool(tool === 'pen' ? 'select' : 'pen')}>
               <Pencil size={16} />
             </button>
             {tool === 'pen' && !!state.marks?.length && <button className="canvas-icon" onClick={() => {
               record({ changes: [], before: state.selected, after: state.selected, marks: { before: state.marks, after: [] } });
             }}>清除批注</button>}
-            <button className="canvas-icon" aria-label="保存画布文件" title="保存画布文件"
+            <button className="canvas-icon" aria-label="保存画布文件" data-tooltip="保存画布文件"
               disabled={disabled || importing} onClick={() => {
                 downloadCanvasBlob(createCanvasDocument({ projectId, sessionId }, latest.current),
                   `画布-${new Date().toISOString().slice(0, 10)}${CANVAS_DOCUMENT_EXTENSION}`);
@@ -863,27 +863,27 @@ export function MediaCanvas({
             </button></>}
           </div>
           <div className="canvas-dock canvas-zoom" role="group" aria-label="画布缩放">
-            {!readOnly && <><button className="canvas-icon" aria-label="撤销" title="撤销"
+            {!readOnly && <><button className="canvas-icon" aria-label="撤销" data-tooltip="撤销"
               disabled={disabled || !previous.current.length} onClick={() => restore(true)}><Undo2 size={15} /></button>
-            <button className="canvas-icon" aria-label="重做" title="重做"
+            <button className="canvas-icon" aria-label="重做" data-tooltip="重做"
               disabled={disabled || !next.current.length} onClick={() => restore(false)}><Redo2 size={15} /></button>
             <span className="canvas-divider" /></>}
             <button
               className="canvas-icon"
               aria-label="缩小画布"
-              title="缩小"
+              data-tooltip="缩小"
               disabled={camera.zoom <= 0.05}
               onClick={() => zoomAt(camera.zoom / 1.25)}
             >
               <Minus size={15} />
             </button>
-            <button className="canvas-zoom-level" title="设置为实际大小" onClick={() => zoomAt(1)}>
+            <button className="canvas-zoom-level" data-tooltip="设置为实际大小" onClick={() => zoomAt(1)}>
               {Math.round(camera.zoom * 100)}%
             </button>
             <button
               className="canvas-icon"
               aria-label="放大画布"
-              title="放大"
+              data-tooltip="放大"
               disabled={camera.zoom >= 4}
               onClick={() => zoomAt(camera.zoom * 1.25)}
             >
@@ -892,7 +892,7 @@ export function MediaCanvas({
             <button
               className="canvas-icon"
               aria-label="适应视图"
-              title="适应视图"
+              data-tooltip="适应视图"
               onClick={() => change((board) => ({ ...board, camera: undefined }))}
             >
               <Maximize size={15} />
