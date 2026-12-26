@@ -28,7 +28,7 @@ function preview(bytes, clip) {
   }
 }
 
-function installComputerUse(child) {
+function installComputerUse(child, getWindow) {
   let active;
   function end(cancel) {
     const a = active;
@@ -151,6 +151,7 @@ function installComputerUse(child) {
       const yes =
         automatic ||
         (await showRequest(approval, {
+          mainWindow: getWindow?.(),
           signal: a.controller.signal,
           shortcut: a.registered,
           fullAccess: message.fullAccess === true,
@@ -161,7 +162,7 @@ function installComputerUse(child) {
       }
       if (approval.kind === 'download')
         a.nextFile = { mode: approval.native ? 'verify' : 'save', automatic };
-      if ((!automatic || !a.bar) && (!pause || approval.resume === 'window')) indicator(a);
+      if ((!automatic || !a.bar) && (!pause || ['window', 'panel'].includes(approval.resume))) indicator(a);
       return true;
     } finally {
       a.busy = a.waiting = false;

@@ -3707,6 +3707,8 @@ export async function createLocalAgent(options: AgentOptions) {
           if (!computerUnavailable && options.computerHost && computerGuide) {
             computer = new ComputerSession({
               host: options.computerHost, run: run.id, signal: control.controller.signal,
+              panel: options.panelBrowser ? browser : undefined,
+              prompt: input.prompt,
               fullAccess: bootstrap.permissions?.mode === 'full',
               stop: () => control.controller.abort(),
               modelCanSee: () => !!control.agent?.state.model.input.includes('image'),
@@ -5268,6 +5270,7 @@ export async function createLocalAgent(options: AgentOptions) {
               engine: gameTeamActive ? project.engine : undefined,
               computerUnavailable,
               browserUnavailable,
+              browserConnected: () => !!browser?.connected,
               ready: name => (name !== 'read_progress' || !!activeStageFile()?.available) &&
                 (!browserNames.includes(name) || (!browserStopped && !!browser?.ready(name))) &&
                 (!computerNames.includes(name) || (!restrictDesktop && (name === 'computer_session' || !!computer?.connected))),
@@ -7418,9 +7421,10 @@ export async function createLocalAgent(options: AgentOptions) {
               // handoff. The next decision must use the post-resume observation.
               if (restrictDesktop && computerNames.includes(toolCall.name))
                 return { block: true, reason: '本次任务不允许访问系统窗口。' };
-              if (computer) {
+              if (computer || browser) {
                 const handoff = assistantMessage.content.find(part => part.type === 'toolCall' &&
-                  part.name === 'computer_session' && part.arguments.action === 'handoff');
+                  (part.name === 'computer_session' || part.name === 'browser_action') &&
+                  part.arguments.action === 'handoff');
                 if (handoff?.type === 'toolCall' && handoff.id !== toolCall.id)
                   return { block: true, reason: '人工接管需单独执行。请根据接管后的新状态重新判断。' };
               }

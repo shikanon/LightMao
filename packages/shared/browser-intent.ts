@@ -40,7 +40,9 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
   const testOnly = options.professionalPlaytest && !embedded &&
     /试玩|playtest|play the game|play it/iu.test(prompt) &&
     !/给我看|展示|演示|看你|让我看|show me|demonstrate|visible browser/iu.test(prompt);
-  const requested = !testOnly && !forbidden && (scoped || (!external && web && preview));
+  const login = /扫码登[录陆]/.test(prompt) ||
+    ((web || /https?:\/\//i.test(prompt)) && /登[录陆]|扫码|验证码|sign in|log in/i.test(prompt));
+  const requested = !testOnly && !forbidden && (scoped || (!external && ((web && preview) || login)));
   const required =
     !testOnly && !forbidden &&
     scoped &&

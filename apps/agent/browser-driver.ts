@@ -213,6 +213,7 @@ export class BrowserDriver {
   }
   initBrowser(url: string, options: {
     fullAccess?: boolean;
+    reveal?: boolean;
     resourceScope?: string;
     viewport?: { width: number; height: number };
   } = {}) {

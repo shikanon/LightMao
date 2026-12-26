@@ -1003,7 +1003,10 @@ async function handle(input) {
     if (saved && input.resourceScope !== undefined) throw Error('项目预览不能使用账号档案');
     const partition = saved || session.fromPartition('lightmao-playtest-' + randomUUID(), { cache: false });
     let registerView;
-    if (saved) {
+    // Public sign-in flows need Chromium's native cookie jar across redirects.
+    // Use the same per-view network checks as a profile, but keep an unshared
+    // panel's random in-memory partition for the lifetime of this tab only.
+    if (saved || (panel && publicSite && input.fullAccess === true && input.resourceScope === undefined)) {
       registerView = await require('./browser-profiles.cjs').prepareProfile(partition);
     } else {
       partition.on('will-download', (event) => event.preventDefault());
@@ -1037,7 +1040,7 @@ async function handle(input) {
           details.url !== 'about:blank',
       });
     };
-    if (!saved) partition.webRequest.onBeforeRequest(checkRequest);
+    if (!registerView) partition.webRequest.onBeforeRequest(checkRequest);
     if (!monitor && input.resourceScope !== undefined) {
       if (typeof input.resourceScope !== 'string' || !/^[a-f0-9]{48}$/.test(input.resourceScope))
         throw Error('Invalid playtest resource scope');

@@ -8,6 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron } from 'playwright';
+import qrcode from 'qrcode-generator';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 const output = await qaArtifactDirectory('browser-panel');
@@ -16,8 +17,27 @@ const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-panel-'));
 const answers = [];
 let step = 0;
 const profileQA = process.argv.includes('--profiles');
+let handoffResult, continuedResult;
 const upstream = createServer(async (req, res) => {
   if (profileQA && req.headers.host === 'profile.test:' + upstream.address().port) {
+    if (req.url === '/scan' && !req.headers.cookie?.includes('scan=ready')) {
+      return res.writeHead(302, {
+        'Set-Cookie': 'scan=ready; HttpOnly; Path=/scan',
+        Location: '/scan',
+      }).end();
+    }
+    if (req.url === '/scan') {
+      const code = qrcode(0, 'M');
+      code.addData('LightMao QA - browser handoff');
+      code.make();
+      return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(
+        '<title>登录测试</title><style>body{font:16px system-ui;text-align:center;padding-top:10vh}' +
+        'button{display:block;margin:24px auto;padding:8px 20px}</style>' +
+        '<h2>扫码登录</h2>' + code.createSvgTag(7, 28) +
+        '<section><button onclick="this.parentElement.remove();document.querySelector(\'main\').hidden=false">模拟扫码完成</button></section>' +
+        '<main hidden>扫码验证已完成<button onclick="document.body.innerText=\'已打开工作区\'">进入工作区</button></main>',
+      );
+    }
     const user = req.headers.cookie?.includes('demo=work')
       ? '工作账号'
       : req.headers.cookie?.includes('demo=shared') ? '共享账号已登录' : '未登录';
@@ -39,7 +59,22 @@ const upstream = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
   if (!body.stream) return res.writeHead(400).end('{}');
-  const answer = answers.shift();
+  let answer = answers.shift();
+  if (answer === 'continue-after-scan' || answer === '已进入工作区。') {
+    const last = body.messages.findLast(m => m.role === 'tool')?.content;
+    const text = typeof last === 'string' ? last : last?.map(part => part.text).join('\n') ?? '';
+    if (answer === 'continue-after-scan') {
+      // Choose the next action from the fresh handoff result, never a guessed
+      // control ID, a replayed click or a separate browser_observe call.
+      handoffResult = text;
+      const view = text.match(/"view":"(v\d+)"/)?.[1];
+      const ref = text.match(/"ref":"([^"]+)","operation":"CLICK","label":"进入工作区"/)?.[1];
+      answer = view && ref && text.includes('扫码验证已完成') &&
+        body.tools.some(tool => tool.function.name === 'browser_action')
+        ? { name: 'browser_action', args: { action: 'click', view, ref } }
+        : '未接回原标签页。';
+    } else continuedResult = text;
+  }
   if (!answer) return res.writeHead(400).end('{}');
   const call = typeof answer !== 'string';
   const delta = call
@@ -141,18 +176,19 @@ try {
       ),
     );
   const opened = () => desktop.evaluate(() => globalThis.opened);
-  async function until(check) {
-    for (let i = 0; i < 100; i++) {
+  async function until(check, timeout = 10000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
       if (await check()) return;
       await delay(100);
     }
     throw Error('condition failed ' + check + ' ' + JSON.stringify(await views()));
   }
-  const visible = (text) =>
+  const visible = (text, timeout) =>
     until(async () => {
       const list = await views();
       return list.length === 1 && list[0].text?.includes(text);
-    });
+    }, timeout);
   // BrowserWindow.capturePage excludes native child views. Capture both
   // renderers and place the child pixels at their measured content bounds.
   const shot = async (name) => {
@@ -292,7 +328,7 @@ try {
     },
     ...Array(4).fill('已生成 [周末路线](trip.html)，尚未进行运行验证。'),
   );
-  await visible('周末漫游');
+  await visible('周末漫游', 30000);
   assert.equal(await page.locator('.browser-choice>button').innerText(), '系统浏览器');
   assert.equal((await opened()).length, 3);
   assert.equal(
@@ -397,6 +433,46 @@ try {
       }, mark);
     await page.locator('.browser-choice>button').click();
     await page.locator('.browser-choice section button[aria-pressed]').first().click();
+    // A computer handoff without a window must bring up a usable QR page,
+    // even when the only link is in legacy instructions. Do not reload it.
+    if (!customPermissions) {
+      await send('帮我在浏览器中登录测试站点，等我扫码后继续进入工作区。',
+        { name: 'computer_session', args: { action: 'handoff', text: '请打开 ' + testSite + 'scan 并扫码登录。' } },
+        'continue-after-scan',
+        '已进入工作区。');
+      await visible('扫码登录');
+      const approval = () => desktop.windows().find(w => w.url().endsWith('/computer-request.html'));
+      await until(async () => !!approval());
+      const request = approval();
+      await request.locator('body[data-kind="handoff"] #target').waitFor();
+      assert.equal(await request.locator('#target').innerText(), new URL(testSite).origin);
+      assert.match(await request.locator('#title').innerText(), /右侧/);
+      const tab = (await views())[0];
+      assert(await desktop.evaluate(({ BrowserWindow }) => {
+        const dialog = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/computer-request.html'));
+        const box = dialog.getBounds();
+        const pane = host.contentView.children.find(v => v.webContents && v.getVisible());
+        return !pane.webContents.session.isPersistent() && box.x + box.width <= host.getContentBounds().x + pane.getBounds().x;
+      }));
+      await shot('handoff');
+      await request.screenshot({ path: join(output, 'handoff-request.png') });
+      await desktop.evaluate(async () => {
+        const view = host.contentView.children.find(v => v.webContents && v.getVisible());
+        await view.webContents.executeJavaScript("document.querySelector('button').click()");
+      });
+      await visible('扫码验证已完成');
+      assert.equal(handoffResult, undefined);
+      await button('关闭预览面板').click();
+      await until(async () => !(await views()).length);
+      await request.locator('#confirm').click();
+      await visible('已打开工作区');
+      await page.getByText('已进入工作区。', { exact: true }).first().waitFor();
+      assert.equal((await views())[0].id, tab.id);
+      assert.match(handoffResult, /"resumed":true/);
+      assert.match(continuedResult, /已打开工作区/);
+      await shot('handoff-resumed');
+      await button('关闭 ' + new URL(testSite).host).click();
+    }
     // No profile selection: a server login in one tab must be visible in the next.
     const sharedTab = '共享 · ' + new URL(testSite).host;
     await click('登录测试');
