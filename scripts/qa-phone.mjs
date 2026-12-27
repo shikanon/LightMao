@@ -1,5 +1,6 @@
 // End-to-end desktop smoke for the Android protocol, using only a loopback listener.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +9,8 @@ import { createMockApi } from './mock-model.ts';
 import { newVerificationRun } from './verification-output.mjs';
 
 const dataDir = await newVerificationRun('phone');
-const api = await createMockApi({ dataDir, demo: true });
+const choice = { question: '测试项目要创建成哪种类型？', options: ['空文件夹', 'Python 项目', 'Web 项目'] };
+const api = await createMockApi({ dataDir, demo: true }, undefined, choice);
 let desktop, client;
 try {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -29,7 +31,7 @@ try {
     args: ['scripts/qa-desktop-entry.cjs'],
     env,
   });
-  const page = await desktop.firstWindow();
+  const page = await desktop.firstWindow({ timeout: 90_000 });
   const status = () => page.evaluate(() => window.lightmaoDesktop.phone('status'));
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal((await status()).address, undefined);
@@ -48,13 +50,15 @@ try {
     });
   });
   await page.getByRole('button', { name: '复制下载链接' }).click();
-  assert.equal(
-    await page.evaluate(() => {
-      delete navigator.clipboard;
-      return window.copiedDownload;
-    }),
-    'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk',
-  );
+  const copied = await page.evaluate(() => {
+    delete navigator.clipboard;
+    return window.copiedDownload;
+  });
+  const path = await readFile('.lightmao/android-preview.txt', 'utf8').catch(() => '');
+  const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path.trim());
+  const base = 'https://lightmao.tensorbytes.com/downloads/android/';
+  assert.ok(copied === base + (preview ? preview[0] + '/' : '') + 'LightMao.apk');
+  if (preview) await page.getByText('Android ' + preview[1] + ' 预览版').waitFor();
   await page.getByLabel('电脑网络地址').selectOption('127.0.0.1');
   await page.getByRole('button', { name: '开启配对' }).click();
   await page.getByRole('img', { name: '手机配对二维码' }).waitFor();
@@ -64,13 +68,13 @@ try {
   // The separate desktop-phone unit test verifies the generated certificate fingerprint.
   client = await request.newContext({ baseURL: 'https://' + address, ignoreHTTPSErrors: true });
   let credential = invite;
-  async function call(action, data = {}) {
+  async function call(action, data = {}, expected = 200) {
     const response = await client.post('/v1', {
       headers: { Authorization: 'Bearer ' + credential },
       data: { action, ...data },
       maxRedirects: 0,
     });
-    assert.equal(response.status(), 200, action);
+    assert.equal(response.status(), expected, action);
     return response.json();
   }
   credential = (await call('pair')).token;
@@ -80,17 +84,37 @@ try {
   const project = workspace.id;
   const session = (await call('create', { project })).id;
   assert((await call('sessions', { project })).sessions.some((s) => s.id === session));
-  const prompt = '请检查当前项目';
-  await call('send', { session, prompt });
-  const deadline = Date.now() + 45000;
-  let view;
-  do {
-    await delay(500);
-    view = await call('view', { session });
-  } while (view.run && Date.now() < deadline);
-  assert.equal(view.status, 'completed');
-  assert.equal(view.messages.filter((m) => m.text === prompt).length, 1);
-  assert.match(view.messages.at(-1).text, /项目上下文已就绪|检查完成/);
+  const other = (await call('create', { project })).id;
+  async function waitForView(ready) {
+    const deadline = Date.now() + 45000;
+    do {
+      await delay(350);
+      const view = await call('view', { session, decisions: '1' });
+      if (ready(view)) return view;
+    } while (Date.now() < deadline);
+    assert.fail('Timed out waiting for phone view');
+  }
+  for (const answer of [{ index: '1' }, { customText: '先建空目录，后续再决定' }]) {
+    const prompt = '请新建测试项目，先询问类型 ' + Object.keys(answer)[0];
+    const { run } = await call('send', { session, prompt });
+    const view = await waitForView((v) => v.decision || !v.run);
+    assert.ok(view.decision, view.failure || 'Missing question');
+    const { id } = view.decision;
+    assert.deepEqual(view.decision, { id, ...choice });
+    assert.match((await call('view', { session })).progress, /等待你选择/);
+    assert.equal((await call('view', { session: other })).decision, null);
+    const reply = { session, run, id, ...answer };
+    await call('decision', { ...reply, session: other }, 400);
+    await call('decision', { ...reply, index: '1', customText: '不能同时提交' }, 400);
+    await call('decision', { ...reply, id: '00000000-0000-4000-a000-000000000000' }, 400);
+    assert.ok((await call('decision', reply)).ok);
+    await call('decision', reply, 400);
+    const done = await waitForView((v) => !v.run);
+    assert.equal(done.decision, null);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.messages.filter((m) => m.text === prompt).length, 1);
+    assert.match(done.messages.at(-1).text, /项目上下文已就绪|检查完成/);
+  }
   await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('logout').click());
   await page.waitForFunction(async () => !(await window.lightmaoDesktop.phone('status')).address);
   console.log('Verified Android pairing, project/session scope, Agent round trip and logout');

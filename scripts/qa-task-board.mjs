@@ -83,6 +83,8 @@ try {
   const editor = page.getByRole('textbox', { name: '发送消息', exact: true });
   await editor.waitFor();
   await enter();
+  assert.deepEqual(await taskTypes.getByRole('tab').allTextContents(), ['批量任务', '定时任务']);
+  assert.equal(await page.locator('.projects-caption [aria-label="定时任务"]').count(), 0);
   const projects = page.getByLabel('切换项目', { exact: true });
   await projects.selectOption({ label: 'LightMao 桌面端' });
   await page.locator('.tb-start').waitFor();

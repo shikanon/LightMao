@@ -1343,19 +1343,20 @@ kbd {
 .project-source-panel {
   display: flex;
   align-items: center;
+  height: 40px;
   margin-top: 8px;
   border: 1px solid var(--line);
   background: var(--page-surface);
   border-radius: 10px;
+  overflow: hidden;
 }
 .project-create-name > span {
-  height: 40px;
-  margin-bottom: 13px;
+  margin-bottom: 16px;
   border-radius: 12px;
 }
-.project-create-name > span:focus-within {
+.project-create-name > span:focus-within,
+.project-source-panel:has(input:focus) {
   border-color: #0869db;
-  box-shadow: none;
 }
 .project-create-name svg {
   flex: none;
@@ -1364,8 +1365,8 @@ kbd {
   padding: 0 12px;
   border-right: 1px solid var(--line);
 }
-.project-create .project-create-name input {
-  width: 100%;
+.project-create :is(.project-create-name, .project-source-panel) input {
+  flex: 1;
   min-width: 0;
   height: 100%;
   padding: 0 9px;

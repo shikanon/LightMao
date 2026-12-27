@@ -2,19 +2,17 @@ import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useStat
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
-  ChevronDown,
-  ChevronRight,
+  MoreHorizontal,
   ExternalLink,
   Folder,
   Globe,
-  PanelRight,
   RotateCw,
   Shield,
   UserRound,
 } from 'lucide-react';
 import type { useBrowserProfiles } from './BrowserProfiles';
 import type { BrowserPanelEvent, BrowserProfile, PanelTarget } from '../desktop';
+import { SettingHelp } from './SettingHelp';
 import { useWorkspace } from '../context';
 import { previewMode, userTask, type BrowserMode } from './browser-routing';
 import type { ChatMessage } from '../../../../packages/shared/types';
@@ -53,113 +51,145 @@ export function useBrowserChoice(owner: string, messages: ChatMessage[], isolate
   };
 }
 
-export function BrowserChoice({
-  mode,
-  preference,
-  choose,
-  profiles,
-}: ReturnType<typeof useBrowserChoice> & { profiles: ReturnType<typeof useBrowserProfiles> }) {
-  const [open, set] = useState(false),
-    root = useRef<HTMLDivElement>(null),
-    button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) set(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, [open]);
-  const name = mode !== preference ? '本次内置' : mode === 'system' ? '系统浏览器' : '内置浏览器';
-  const profileLabel = profiles.selected.id === 'isolated'
-    ? '隔离 · 仅本会话'
-    : '共享 · ' + (profiles.selected.id === 'shared' ? '默认档案' : profiles.selected.name);
+export function BrowserPreference() {
+  const w = useWorkspace();
+  const choice = useBrowserChoice(w.cloud.user.id, []);
   return (
-    <div
-      className="browser-choice"
-      ref={root}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) set(false);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && open) {
-          e.stopPropagation();
-          set(false);
-          button.current?.focus();
-        }
-      }}
-    >
-      <button ref={button} aria-expanded={open} data-tooltip="网页默认打开方式" onClick={() => set(!open)}>
-        <Globe size={15} />
-        {name}
-        {mode === 'panel' && profiles.selected && (
-          <span className="browser-selected-profile">
-            {profiles.selected.id !== 'shared' && profiles.selected.id !== 'isolated' && '共享 · '}
-            {profiles.selected.name}
-          </span>
-        )}
-        <ChevronDown size={13} />
-      </button>
-      {open && (
-        <section aria-label="网页默认打开方式">
-          <small>链接打开方式</small>
-          {(
-            [
-              ['panel', '内置浏览器', '在右栏打开', PanelRight],
-              ['system', '系统浏览器', '用系统默认浏览器打开', ExternalLink],
-            ] as const
-          ).map(([value, title, hint, Icon]) => (
-            <button
-              key={value}
-              data-tooltip={hint}
-              aria-pressed={value === preference}
-              onClick={() => {
-                choose(value);
-                set(false);
-                button.current?.focus();
-              }}
-            >
-              <Icon size={17} />
-              <span>{title}</span>
-              {value === preference && <Check size={16} />}
-            </button>
-          ))}
-          {mode !== preference && <p>本次任务指定使用内置浏览器</p>}
-          <hr />
-          <button
-            onClick={() => {
-              set(false);
-              profiles.manage();
-            }}
-            aria-label="浏览器档案"
-            aria-haspopup="dialog"
-            aria-description={profileLabel}
-            data-tooltip={profileLabel}
-          >
-            <UserRound size={17} />
-            <span>浏览器档案</span>
-            <small>{profileLabel}</small>
-            <ChevronRight size={14} />
-          </button>
-          <button
-            disabled={profiles.creating}
-            data-tooltip="使用另一个账号，保留当前会话的登录"
-            onClick={() => {
-              set(false);
-              void profiles.newIsolated();
-            }}
-          >
-            <Shield size={17} />
-            <span>新建隔离会话</span>
-          </button>
-          <details>
-            <summary>网页预览规则</summary>
-            <p>上述设置适用于链接和 HTML 文件。轻喵交付的网页始终在右栏展示。</p>
-          </details>
-        </section>
-      )}
+    <div className="setting-row">
+      <Globe size={18} />
+      <div>
+        <strong>网页默认打开方式</strong>
+        <SettingHelp
+          label="网页打开方式说明"
+          text="适用于链接和 HTML 文件。轻喵交付的网页始终在右栏预览。隔离会话单独设置，默认使用内置浏览器。"
+        />
+      </div>
+      <select
+        className="input"
+        style={{ width: 'auto', flexShrink: 0 }}
+        aria-label="网页默认打开方式"
+        value={choice.preference}
+        onChange={(event) => choice.choose(event.target.value as BrowserMode)}
+      >
+        <option value="panel">内置浏览器</option>
+        <option value="system">系统浏览器</option>
+      </select>
     </div>
   );
+}
+
+type Profiles = ReturnType<typeof useBrowserProfiles>;
+
+export function BrowserProfileBadge({ profiles }: { profiles: Profiles }) {
+  const { id, name } = profiles.selected;
+  if (id === 'shared') return null;
+  const isolated = id === 'isolated';
+  return (
+    <button
+      className="browser-selected-profile"
+      aria-label={`会话浏览器档案：${name}`}
+      data-tooltip={isolated ? '仅此会话使用登录状态' : `共享档案 · ${name}`}
+      onClick={() => profiles.manage()}
+    >
+      {isolated ? <Shield size={14} /> : <UserRound size={14} />}
+      <span>{name}</span>
+    </button>
+  );
+}
+
+// Render the actions in the panel flow. A native browser view would cover a floating menu.
+export function useBrowserOptions(
+  enabled: boolean,
+  scope: string,
+  profiles: Profiles,
+  choice: ReturnType<typeof useBrowserChoice>,
+) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => setOpen(false), [scope, enabled]);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (
+        !row.current?.contains(event.target as Node) &&
+        !button.current?.contains(event.target as Node)
+      )
+        setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [open]);
+  const { selected } = profiles;
+  return {
+    trigger: enabled && (
+      <button
+        className="icon-button browser-options-trigger"
+        ref={button}
+        aria-label="浏览器选项"
+        data-tooltip="浏览器选项"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <MoreHorizontal size={17} />
+      </button>
+    ),
+    actions: enabled && open && (
+      <div className="browser-options" ref={row} role="group" aria-label="浏览器选项">
+        <button
+          aria-label="浏览器档案"
+          data-tooltip={`本会话的浏览器档案 · ${selected.name}`}
+          onClick={() => {
+            setOpen(false);
+            profiles.manage();
+          }}
+        >
+          <UserRound size={15} />
+          浏览器档案<span>{selected.name}</span>
+        </button>
+        <button
+          disabled={profiles.creating}
+          data-tooltip="使用另一个账号，保留当前登录"
+          onClick={() => {
+            setOpen(false);
+            void profiles.newIsolated();
+          }}
+        >
+          <Shield size={15} />
+          新建隔离会话
+        </button>
+        {selected.id === 'isolated' && (
+          <select
+            className="input"
+            aria-label="此隔离会话的网页打开方式"
+            value={choice.preference}
+            onChange={(event) => choice.choose(event.target.value as BrowserMode)}
+          >
+            <option value="panel">内置浏览器</option>
+            <option value="system">系统浏览器</option>
+          </select>
+        )}
+        {choice.mode !== choice.preference && (
+          <button
+            data-tooltip="本次任务指定内置预览，点击恢复默认打开方式"
+            onClick={() => choice.choose(choice.preference)}
+          >
+            本次内置 · 恢复默认
+          </button>
+        )}
+      </div>
+    ),
+  };
 }
 
 // Live pages and URLs must never enter persisted artifact paths or sync to another device.

@@ -34,6 +34,7 @@ import { DesktopPetSettings } from './DesktopPetSettings';
 import { DesktopSkinSettings } from './DesktopSkinSettings';
 import { FontSettings } from './FontSettings';
 import { UpdateSettings } from './UpdateSettings';
+import { BrowserPreference } from './BrowserPanel';
 import { ApiError, patch } from '../api';
 
 function AgentPermissions() {
@@ -253,11 +254,12 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
             <SystemPermissionCheck />
           </div>
         </section>
-        {(hasPhone || hasBackground) && (
+        {(hasPhone || hasBackground || window.lightmaoDesktop?.browserPanel) && (
           <section className="settings-group">
             <h2>设备与运行</h2>
             <div className="settings-block">
               {hasPhone && <PhoneRemote onActiveChange={setPhoneActive} />}
+              {window.lightmaoDesktop?.browserPanel && <BrowserPreference />}
               {hasBackground && <DesktopBackground />}
             </div>
           </section>

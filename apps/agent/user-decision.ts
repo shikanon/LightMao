@@ -34,17 +34,25 @@ const answerSchema = z.union([
   z.object({ id: z.uuid(), customText: z.string().trim().min(1).max(4000) }).strict(),
 ]);
 type Answer = z.infer<typeof answerSchema>;
-type Request = { owner: string; id: string; size: number; resolve: (answer: Answer) => void };
+type Request = {
+  owner: string;
+  choice: { id: string; question: string; options: string[] };
+  resolve: (answer: Answer) => void;
+};
 
 /** Ephemeral, cancellable preference. This result never updates access grants,
  * persistent user instructions or the user's Goal contract. */
 export class UserDecisions {
   private pending = new Map<string, Request>();
+  current(owner: string, run: string) {
+    const item = this.pending.get(run);
+    return item?.owner === owner ? item.choice : undefined;
+  }
   answer(owner: string, run: string, body: unknown) {
     const choice = answerSchema.parse(body);
     const item = this.pending.get(run);
-    if (!item || item.owner !== owner || item.id !== choice.id ||
-        ('index' in choice && choice.index >= item.size))
+    if (!item || item.owner !== owner || item.choice.id !== choice.id ||
+        ('index' in choice && choice.index >= item.choice.options.length))
       throw Object.assign(Error('本次选择已失效，请查看当前会话。'), { statusCode: 409 });
     item.resolve(choice);
     return { ok: true };
@@ -88,8 +96,7 @@ export class UserDecisions {
             stop.addEventListener('abort', abort, { once: true });
             this.pending.set(run, {
               owner,
-              id,
-              size: options.length,
+              choice: { id, question, options },
               resolve: (reply) => {
                 this.pending.delete(run);
                 resolve(reply);
@@ -109,7 +116,7 @@ export class UserDecisions {
           return { content: [{ type: 'text', text: JSON.stringify(data) }], details: data };
         } finally {
           stop.removeEventListener('abort', abort);
-          if (this.pending.get(run)?.id === id) this.pending.delete(run);
+          if (this.pending.get(run)?.choice.id === id) this.pending.delete(run);
         }
       },
     };

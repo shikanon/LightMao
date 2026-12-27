@@ -14,7 +14,7 @@ const suffixes = {
   web: 'web.json.gz',
 };
 const stable = /^(0|[1-9]\d{0,7})(\.(0|[1-9]\d{0,7})){2}$/;
-const hour = 3600000;
+const checkInterval = 30 * 60_000;
 const MB = 1024 * 1024;
 
 function newer(next, current) {
@@ -86,7 +86,7 @@ async function fetchAsset(request, release, target, dir, progress) {
   if (result.status !== 200 || !result.body) throw Error('官网暂时无法下载更新');
   const hash = createHash('sha256');
   let total = 0,
-    percent = -1;
+    percent = 0;
   await rm(part, { force: true });
   try {
     await pipeline(
@@ -164,6 +164,7 @@ function createMonitor({
   refresh,
   now = Date.now,
   publicKey = key,
+  getManifest = () => fetchManifest(request, publicKey),
 }) {
   const record = join(dir, 'status.json');
   const current = join(dir, 'active.json');
@@ -171,6 +172,7 @@ function createMonitor({
   const trial = join(dir, 'trial.json');
   let active,
     pending,
+    prepared,
     timer,
     previous,
     blocked,
@@ -187,7 +189,7 @@ function createMonitor({
     return { files, release, envelope };
   }
   async function save() {
-    await atomic(record, { installed, highest, nextAt, blocked });
+    await atomic(record, { installed, highest, blocked });
   }
   async function rollback() {
     if (!timer) return;
@@ -236,7 +238,7 @@ function createMonitor({
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const last = await readJSON(record);
     if (last?.installed === installed) {
-      nextAt = last.nextAt || 0;
+      // Each process checks at startup, including upgrades from the old daily schedule.
       blocked = last.blocked;
       if (newer(last.highest, highest)) highest = last.highest;
     }
@@ -271,26 +273,40 @@ function createMonitor({
         r.version === highest &&
         (await stat(path).catch(() => null))?.size === asset.size &&
         (await hashFile(path)) === asset.sha256
-      )
+      ) {
+        prepared = r.version;
         return path;
-      if (newer(r.version, version())) nextAt = 0;
+      }
     }
   }
+  function delay() {
+    // Wait for a trial renderer to confirm or roll back before checking again.
+    if (timer) return 1000;
+    const remaining = nextAt - now();
+    return remaining > 0 && remaining <= checkInterval ? remaining : 0;
+  }
   async function check(force = false) {
-    if (timer || (!force && nextAt > now() && nextAt <= now() + 24 * hour)) return;
-    nextAt = now() + hour;
+    if (timer || (!force && delay())) return;
+    nextAt = now() + checkInterval;
     try {
-      const { envelope, release } = await fetchManifest(request, publicKey);
+      const { envelope, release } = await getManifest();
       if (newer(highest, release.version)) {
         // A local build can be newer than the latest public release.
         if (highest !== installed) throw Error('拒绝降级');
-        nextAt = now() + 24 * hour;
         return;
       }
       const { files } = release;
       let file;
       if (newer(release.version, version())) {
+        if (pending?.release.version === release.version) return;
+        if (prepared === release.version) {
+          const asset = files[target];
+          const local = await stat(join(downloads, asset.name)).catch(() => null);
+          if (local?.size === asset.size) return;
+          prepared = undefined;
+        }
         highest = release.version;
+        progress({ phase: 'download', version: highest, percent: 0 });
         const hot = runtime && files.web?.runtime === runtime && blocked !== release.version;
         if (pending && pending.release.version !== highest) {
           pending = undefined;
@@ -298,15 +314,16 @@ function createMonitor({
         }
         if (hot) {
           await fetchAsset(request, release, 'web', dir, progress);
-          pending = await load(envelope);
+          const loaded = await load(envelope);
           await atomic(staged, envelope);
+          pending = loaded;
           progress({ phase: 'hot', version: highest });
         } else {
           file = await fetchAsset(request, release, target, downloads, progress);
           await atomic(join(dir, 'installer.json'), envelope);
+          prepared = highest;
         }
       }
-      nextAt = now() + 24 * hour;
       return file;
     } finally {
       await save();
@@ -321,7 +338,9 @@ function createMonitor({
     version,
     files: () => active?.files,
     pending: () => !!pending,
-    due: () => !timer && (nextAt <= now() || nextAt > now() + 24 * hour),
+    prepared: () => prepared,
+    delay,
+    due: () => delay() === 0,
   };
 }
 module.exports = { createMonitor, fetchManifest, readRelease, unpack, newer };

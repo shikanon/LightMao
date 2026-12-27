@@ -2,6 +2,21 @@ const { createServer } = require('node:https');
 const { randomBytes, generateKeyPair, X509Certificate } = require('node:crypto');
 const { promisify } = require('node:util');
 const { networkInterfaces, hostname } = require('node:os');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+// Only a local checkout can opt into an unlisted APK. Never accept a custom origin.
+function androidPreviewArgs(packaged, root) {
+  if (packaged) return [];
+  try {
+    const path = readFileSync(join(root, '.lightmao', 'android-preview.txt'), 'utf8').trim();
+    if (/^\d{1,8}\.\d{1,8}\.\d{1,8}\/[a-f0-9]{32}$/.test(path))
+      return ['--lightmao-android-preview=' + path];
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('Cannot read Android preview configuration');
+  }
+  return [];
+}
 
 function addresses() {
   const local = Object.values(networkInterfaces())
@@ -103,7 +118,7 @@ async function startPhone(host, dispatch) {
         res.once('finish', close);
         return send(200);
       }
-      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop'].includes(message?.action))
+      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision'].includes(message?.action))
         return send(400, { error: '不支持的操作' });
       if (busy) return send(409, { error: '上一项请求仍在处理' });
       busy = true;
@@ -194,4 +209,4 @@ function registerPhone({ ipcMain, win, trusted }) {
   win.webContents.on('render-process-gone', stop);
   win.webContents.once('destroyed', stop);
 }
-module.exports = { registerPhone, startPhone };
+module.exports = { registerPhone, startPhone, androidPreviewArgs };

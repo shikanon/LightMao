@@ -39,9 +39,10 @@ type DesktopPetActivity = 'typing' | 'typing-fast' | 'typing-stop' | 'send' | 'w
 export interface DesktopPetStatus extends DesktopPetPreferences {
   motionStartedAt: number;
 }
-export type UpdateState = {phase:'idle'|'check'|'verify'|'install'|'ready'|'installed'} |
+export type UpdateState = { latest?: string; checkedAt?: number; version?: string } & (
+  {phase:'idle'|'check'|'verify'|'install'|'ready'|'installed'} |
   {phase:'hot';version:string} |
-  {phase:'failed';message:string} | {phase:'download';percent:number};
+  {phase:'failed';message:string} | {phase:'download';percent:number});
 export interface BackendConnectionStatus {
   url: string;
   configured: boolean;
@@ -68,6 +69,7 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      androidPreview?: string;
       phone?: (action: 'start' | 'stop' | 'status', host?: string, ticket?: string) => Promise<PhoneStatus>;
       onPhoneCommand?: (handler: (message: unknown) => Promise<unknown>) => () => void;
       target?: string;

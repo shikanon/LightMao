@@ -18,6 +18,14 @@
 
 在服务器创建 root 管理的 `/opt/lightmao-android` 目录，备份旧包，在同一目录暂存新包并核对 SHA-256。将新文件权限设为 0644，再原子重命名为 `LightMao.apk`。通过公网下载并复核 SHA-256 和签名。仅替换 APK 无需重启中继或重新加载 Nginx。
 
+### 仅供源码桌面端使用的预览包
+
+在未打包的桌面端，仓库本机的 `.lightmao/android-preview.txt` 可指定一行 `版本号/随机标识`。版本号使用三段数字，随机标识为 16 字节安全随机数的小写十六进制。二维码和复制按钮统一使用 `https://lightmao.tensorbytes.com/downloads/android/<版本号>/<随机标识>/LightMao.apk`。缺少配置、格式不符或运行正式安装包时，沿用公开下载地址。修改配置后重启桌面端。
+
+在服务器上按上面的流程校验签名，将预览 APK 存成独立文件。在 `/etc/nginx/snippets/lightmao-android-preview/` 中放置独立的 `.conf`，参照公开路由使用 `location =` 精确匹配预览路径，指定独立文件的 `alias`，关闭访问日志并设置 `Cache-Control: private, no-store`、`X-Robots-Tag: noindex, nofollow, noarchive`。先执行 `nginx -t` 再平滑重载，分别核验两个地址的文件摘要。没有匹配配置时只提供公开包。
+
+持链接者均可下载。请勿将实际标识、二维码截图或安装包提交到 Git。撤销时移除对应的独立配置并重载 Nginx，清除本机预览配置。
+
 ## 请求与有效期
 
 - 只有 /api/phone/v2/open 可签发新的桌面票据。Nginx 先用原有 /api/me 验证当前账号，再清除登录头和 Cookie 后转发。桌面端使用票据调用 ready、next、reply 和 close。手机使用独立的票据摘要调用 call。票据均通过请求头传递，禁止记录配对码或授权头。

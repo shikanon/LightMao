@@ -10,6 +10,10 @@ const args = process.argv.slice(2);
 // Keep this list explicit: desktop state and slash commands exercise conversation
 // behavior, while visual checks belong to the opt-in Electron suites.
 const unitTests = new Set([
+  'tests/shell-output.test.ts',
+  'tests/full-disk-files-native.test.ts',
+  'tests/tool-call-identity.test.ts',
+  'tests/tool-information.test.ts',
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',

@@ -66,7 +66,7 @@ import { linkedProjectFile } from './project-preview-paths';
 import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
 import { useBrowserProfiles } from './BrowserProfiles';
-import { BrowserChoice, BrowserPage, BrowserLinks, useBrowserTabs, useBrowserChoice, type PageLink } from './BrowserPanel';
+import { BrowserProfileBadge, BrowserPage, BrowserLinks, useBrowserTabs, useBrowserChoice, useBrowserOptions, type PageLink } from './BrowserPanel';
 import { deliveredPage, projectPreviewRequest, webTarget } from './browser-routing';
 import { closeArtifact, MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaArtifact, type ArtifactTabState, type WorkspaceSection } from './workspace-tabs';
 import { useDesktopComposer } from './useDesktopComposer';
@@ -353,6 +353,10 @@ export function Workbench({
     () => { if (!artifactTabs.value.tabs.length) setPreview(false); });
   const webPage = !!pages.selected || (tab === 'preview' && isWebDocument(artifactTabs.value.active));
   const webVisible = embedded && !startOpen && webPage && preview;
+  const browserOptions = useBrowserOptions(
+    embedded && preview && !unavailable && (startOpen || webVisible || !compact),
+    artifactTabs.key, profiles, choice,
+  );
   const webExpanded = webVisible && expandedWeb === artifactTabs.key;
   const canvasExpanded = startOpen ? expandedStart : webVisible ? webExpanded :
     showingCanvas && preview && expandedCanvas === canvasViewKey;
@@ -1127,7 +1131,7 @@ export function Workbench({
             })()}
           </div>
           <div>
-            {embedded && <BrowserChoice {...choice} profiles={profiles} />}
+            {embedded && <BrowserProfileBadge profiles={profiles} />}
             {profiles.dialog(pages.tabs)}
             {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
@@ -1681,12 +1685,14 @@ export function Workbench({
                 <span>新标签页</span>
                 <button aria-label="关闭新标签页" data-tooltip="返回工作区" onClick={() => setStartKey('')}><X size={13} /></button>
               </div>
+              {browserOptions.trigger}
               <button aria-label={expandedStart ? '恢复分栏' : '展开新标签页'}
                 data-tooltip={expandedStart ? '恢复分栏' : '展开新标签页'} onClick={() => setExpandedStart(!expandedStart)}>
                 {expandedStart ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
               </button>
               <button aria-label="关闭预览面板" data-tooltip="收起面板" onClick={() => setPreview(false)}><PanelRight size={15} /></button>
             </header>
+            {browserOptions.actions}
             <WorkspaceStart
               key={artifactTabs.key}
               session={s}
@@ -1739,6 +1745,7 @@ export function Workbench({
               <Plus size={16} />
             </button>
           )}
+          {browserOptions.trigger}
           {webVisible && !narrow && <button className="icon-button canvas-panel-expand"
             aria-label={webExpanded ? '恢复分栏' : '展开网页'} data-tooltip={webExpanded ? '恢复分栏' : '展开网页'}
             onClick={() => expandWeb(webExpanded ? '' : artifactTabs.key)}>
@@ -1762,6 +1769,7 @@ export function Workbench({
           </button>
         </header>
         )}
+        {!startOpen && browserOptions.actions}
         {!pages.selected && !startOpen && activeGroup && activeGroup.items.length > 1 && (
           <div className="workspace-sections" role="group" aria-label={activeGroup.label}>
             {activeGroup.items.map((item) => (

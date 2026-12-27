@@ -200,6 +200,7 @@ try {
       const { width, height } = host.getContentBounds();
       const bitmap = (await host.capturePage()).resize({ width, height }).toBitmap();
       const view = host.contentView.children.find((v) => v.webContents && v.getVisible());
+      if (!view) return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG().toString('base64');
       const { x, y, width: w, height: h } = view.getBounds();
       const surface = (await view.webContents.capturePage())
         .resize({ width: w, height: h })
@@ -209,6 +210,21 @@ try {
       return nativeImage.createFromBitmap(bitmap, { width, height }).toPNG().toString('base64');
     });
     await writeFile(join(output, name + '.png'), Buffer.from(png, 'base64'));
+  };
+  const browserPreference = async (expected, next) => {
+    await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
+    const select = page.getByRole('combobox', { name: '网页默认打开方式', exact: true });
+    assert.equal(await select.inputValue(), expected);
+    if (next) await select.selectOption(next);
+    await page.screenshot({ path: join(output, 'browser-preference.png') });
+    await button('返回应用').click();
+    await page.locator('.conversation-header').waitFor();
+  };
+  const browserOptions = async () => {
+    if (await button('切换预览面板').isVisible()) await button('切换预览面板').click();
+    if (!(await button('浏览器选项').isVisible())) await button('新标签页').click();
+    await button('浏览器选项').click();
+    await button('浏览器档案').waitFor();
   };
   await button('管理项目').click();
   await page
@@ -301,8 +317,25 @@ try {
   assert.match(await (await fetch((await opened())[0])).text(), /沿江散步/);
   await button('关闭预览面板').click();
   await until(async () => !(await views()).length);
-  await page.locator('.browser-choice>button').click();
-  await page.locator('.browser-choice section button[aria-pressed]').last().click();
+  assert.equal(await page.locator('.conversation-header .browser-selected-profile').count(), 0);
+  await browserOptions();
+  await shot('browser-options');
+  const panel = page.locator('.preview-panel:visible');
+  await panel.evaluate((element) => { element.style.width = '340px'; });
+  const tabs = panel.locator('.preview-tabs');
+  assert.ok(await tabs.evaluate((element) => element.scrollWidth <= element.clientWidth));
+  await panel.evaluate((element) => { element.style.width = ''; });
+  await page.keyboard.press('Escape');
+  await button('浏览器档案').waitFor({ state: 'hidden' });
+  await button('新标签页').click();
+  await button('关闭新标签页').waitFor();
+  await shot('start-clean');
+  await browserOptions();
+  await shot('start-options');
+  await button('浏览器档案').click();
+  await button('关闭档案设置').click();
+  await button('关闭预览面板').click();
+  await browserPreference('panel', 'system');
   await click('参考站点');
   await click('moon.html');
   await until(async () => (await opened()).length === 3);
@@ -321,7 +354,9 @@ try {
   await clickInPage();
   await visible('月下漫游');
   assert.equal((await opened()).length, 3);
-  assert.match(await page.locator('.browser-choice>button').innerText(), /^本次内置\s*共享$/);
+  await browserOptions();
+  await button('本次内置 · 恢复默认').waitFor();
+  await button('浏览器选项').click();
   await button('关闭预览面板').click();
   await send(
     '制作一份新的周末路线网页，保存为 trip.html。',
@@ -332,7 +367,7 @@ try {
     ...Array(4).fill('已生成 [周末路线](trip.html)，尚未进行运行验证。'),
   );
   await visible('周末漫游', 30000);
-  assert.equal(await page.locator('.browser-choice>button').innerText(), '系统浏览器');
+  assert.equal(await page.locator('.conversation-header .browser-selected-profile').count(), 0);
   assert.equal((await opened()).length, 3);
   assert.equal(
     await desktop.evaluate(
@@ -361,8 +396,8 @@ try {
     assert.equal(status, 200);
   }
   await page.reload();
-  await page.locator('.browser-choice>button').waitFor();
-  assert.equal(await page.locator('.browser-choice>button').innerText(), '系统浏览器');
+  await page.locator('.conversation-header').waitFor();
+  await browserPreference('system', 'panel');
   await page.getByText('trip.html', { exact: true }).first().waitFor();
   assert.equal(await page.locator('.browser-panel:visible').count(), 0);
   // Opt in separately: this exercises a live SPA with CDN scripts and an
@@ -370,8 +405,6 @@ try {
   if (process.argv.includes('--taptap')) {
     answers.length = 0;
     const url = 'https://developer.taptap.cn/developer-apply/authentication';
-    await page.locator('.browser-choice>button').click();
-    await page.locator('.browser-choice section button').first().click();
     await send('给我一个参考链接', '[TapTap 开发者中心](' + url + ')');
     await click('TapTap 开发者中心');
     await visible('手机号登录/注册');
@@ -441,8 +474,6 @@ try {
         if (mark) await wc.executeJavaScript("localStorage.setItem('qa_profile','one')");
         return wc.executeJavaScript("[navigator.userAgent,localStorage.getItem('qa_profile')]");
       }, mark);
-    await page.locator('.browser-choice>button').click();
-    await page.locator('.browser-choice section button[aria-pressed]').first().click();
     // A computer handoff without a window must bring up a usable QR page,
     // even when the only link is in legacy instructions. Do not reload it.
     if (!customPermissions) {
@@ -564,9 +595,18 @@ try {
         .waitFor();
       await visit('跨会话验证', '共享账号已登录');
       await shot('agent-cross-chat');
-      await page.locator('.browser-choice>button').click();
+      await browserOptions();
       await page.getByRole('button', { name: /新建隔离会话/ }).click();
       await page.locator('.browser-selected-profile').filter({ hasText: '隔离' }).waitFor();
+      await browserOptions();
+      const localMode = page.getByLabel('此隔离会话的网页打开方式');
+      assert.equal(await localMode.inputValue(), 'panel');
+      await localMode.selectOption('system');
+      await button('浏览器选项').click();
+      await browserOptions();
+      assert.equal(await localMode.inputValue(), 'system');
+      await localMode.selectOption('panel');
+      await button('浏览器选项').click();
       await visit('手动隔离账号', '未登录', testSite + '?login=2');
       await visit('登录后再访问', '第二账号已登录');
       await page.reload();
@@ -574,7 +614,7 @@ try {
       await visit('重载后再访问', '第二账号已登录');
       await shot('manual-isolated');
       await chooseSession('跨会话验证');
-      await page.locator('.browser-selected-profile').filter({ hasText: '共享' }).waitFor();
+      await page.locator('.browser-selected-profile').waitFor({ state: 'hidden' });
       // The parent must wait for each isolated run. No account data or live
       // tab is copied from the parent or the first child into its sibling.
       const delegate = (title, url) => ({
@@ -614,7 +654,7 @@ try {
       await page.getByText('档案测试页', { exact: true }).first().waitFor();
       page.setDefaultTimeout(12000);
     }
-    await page.locator('.browser-choice>button').click();
+    await browserOptions();
     await button('浏览器档案').click();
     assert.equal(await picker.getByRole('checkbox').count(), 0);
     assert.deepEqual(await modes.getByRole('button').allTextContents(), ['共享', '隔离']);
@@ -637,6 +677,8 @@ try {
     assert.equal(await picker.locator('button[type=submit]').innerText(), '新建并使用');
     await page.screenshot({ path: join(output, 'profiles.png') });
     await apply();
+    await button('会话浏览器档案：工作账号').click();
+    await button('关闭档案设置').click();
     await click('档案测试页');
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);
     assert.deepEqual(await read(true), ['LightMaoQA/1.0', 'one']);
@@ -707,7 +749,7 @@ try {
       await button('关闭 ' + sharedTab)
         .first()
         .click();
-    await page.locator('.browser-choice>button').click();
+    await browserOptions();
     await button('浏览器档案').click();
     await switchMode('隔离');
     await picker.getByText(/仅允许 Agent 在当前会话/).waitFor();
@@ -732,9 +774,10 @@ try {
   assert.deepEqual(errors, []);
   console.log('Browser panel QA passed');
 } catch (e) {
+  console.error(e);
   if (page) {
     console.error((await page.locator('body').innerText()).slice(-900));
-    await page.screenshot({ path: join(output, 'failure.png') });
+    await page.screenshot({ path: join(output, 'failure.png'), timeout: 3000 }).catch(() => {});
   }
   throw e;
 } finally {

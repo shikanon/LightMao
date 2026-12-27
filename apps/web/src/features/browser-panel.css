@@ -1,81 +1,47 @@
-.browser-choice {
-  position: relative;
-  font-size: var(--type-ui);
-  flex: none;
-  -webkit-app-region: no-drag;
+.browser-options-trigger {
+  align-self: center;
+  flex-shrink: 0;
 }
-.browser-choice button {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  padding: 6px;
-  border-radius: 8px;
-  text-align: left;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.browser-choice button:hover,
-.browser-choice button[aria-expanded='true'] {
-  background: var(--page-subtle);
-  color: var(--text);
-}
-.browser-choice section {
-  position: absolute;
-  z-index: 45;
-  right: 0;
-  top: calc(100% + 6px);
-  width: min(272px, 85vw);
-  padding: 6px;
-  background: var(--page-surface);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  box-shadow:
-    0 10px 30px #13223c1c,
-    0 2px 6px #13223c0d;
-}
-.browser-choice section button {
-  width: 100%;
-  padding: 9px 10px;
-  gap: 11px;
-  color: var(--text);
-  font-weight: 550;
-}
-.browser-choice section button[aria-pressed='true'] {
+.browser-options-trigger[aria-expanded='true'],
+.browser-options button:hover,
+.browser-selected-profile:hover {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.browser-choice section button span {
-  flex: 1;
+.preview-tabs > .browser-options-trigger + .canvas-panel-expand,
+.preview-tabs > .browser-options-trigger + .close-preview {
+  margin-left: 0;
 }
-.browser-choice small,
-.browser-choice p {
-  display: block;
-  font-weight: 400;
+.browser-options {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--page-surface);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--type-ui);
+  color: var(--text);
+}
+.browser-options button,
+.browser-selected-profile {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  -webkit-app-region: no-drag;
+}
+.browser-options button span {
   font-size: var(--type-caption);
-  line-height: 1.6;
   color: var(--muted);
+  max-width: 7em;
 }
-.browser-choice section > small,
-.browser-choice p {
-  margin: 6px 9px;
-}
-.browser-choice section button small {
-  max-width: 48%;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
-.browser-choice hr {
-  border: 0;
-  border-top: 1px solid var(--line);
-  margin: 5px 8px;
-}
-.browser-choice details {
-  color: var(--muted);
-  font-size: var(--type-caption);
-}
-.browser-choice summary {
-  cursor: pointer;
-  padding: 7px 10px;
+.browser-options .input {
+  width: auto;
+  padding-block: 4px;
+  font-size: inherit;
 }
 .browser-divider {
   flex: 0 0 8px;
@@ -300,7 +266,8 @@
   align-items: center;
   height: 28px;
 }
-.browser-selected-profile,
+.browser-selected-profile span,
+.browser-options button span,
 .profile-chip span {
   overflow: hidden;
   white-space: nowrap;
@@ -308,7 +275,11 @@
   max-width: 100px;
 }
 .browser-selected-profile {
-  max-width: 138px;
+  max-width: min(138px, 24vw);
+  white-space: nowrap;
+}
+.browser-selected-profile svg {
+  flex: none;
 }
 .browser-profiles {
   margin: auto;

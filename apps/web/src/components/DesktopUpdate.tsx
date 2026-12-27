@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpCircle, CheckCircle2, FolderOpen, RotateCw } from 'lucide-react';
 import { version } from '../../../../package.json';
 import {
@@ -35,6 +35,26 @@ export function useUpdateState() {
   return [state, setState] as const;
 }
 
+// Keep the notice mounted even when settings replaces the workspace sidebar.
+export function UpdateNotice() {
+  const { notify } = useWorkspace();
+  const [state] = useUpdateState();
+  const announced = useRef('');
+  const next = state.latest || state.version;
+  useEffect(() => {
+    if (!next || !newerVersion(next, version) || announced.current === next) return;
+    const announce = () => {
+      if (document.hidden || announced.current === next) return;
+      announced.current = next;
+      notify(`发现新版本 v${next}，可在设置 → 常规查看更新`);
+    };
+    if (!document.hidden) return announce();
+    document.addEventListener('visibilitychange', announce);
+    return () => document.removeEventListener('visibilitychange', announce);
+  }, [next, notify]);
+  return null;
+}
+
 export function DesktopUpdate() {
   const w = useWorkspace();
   const desktop = window.lightmaoDesktop;
@@ -45,12 +65,14 @@ export function DesktopUpdate() {
     5 * 60_000,
   );
   const release = data?.items.find((r) => r.target === desktop?.target);
-  const available =
+  const published =
     release &&
     newerVersion(release.version, version) &&
     validReleaseUrl(release.url, release.version);
   const phase = state.phase;
-  if (!desktop?.startUpdate || (!available && phase === 'idle'))
+  const siteVersion = state.latest && newerVersion(state.latest, version) ? state.latest : undefined;
+  const next = state.version || siteVersion || (published ? release.version : undefined);
+  if (!desktop?.startUpdate || (!next && phase === 'idle'))
     return null;
   const labels = {
     idle: '发现新版本',
@@ -81,8 +103,11 @@ export function DesktopUpdate() {
       disabled={busy || phase === 'installed' || waiting}
       onClick={() => {
         if (state.phase === 'hot' && !window.confirm('现在刷新界面至 v' + state.version + '？请先保存未提交的内容。取消后下次启动自动应用。')) return;
-        void desktop.startUpdate!(release || { target: '', version: '', url: '' }).catch(() =>
-          setState({ phase: 'failed', message: '更新服务暂不可用' }),
+        const action = phase === 'idle' && siteVersion && desktop.prepareUpdate
+          ? desktop.prepareUpdate()
+          : desktop.startUpdate!(release || { target: '', version: '', url: '' });
+        void action.catch(() =>
+          setState({ ...state, phase: 'failed', message: '更新服务暂不可用' }),
         );
       }}
     >
@@ -117,9 +142,12 @@ export function DesktopUpdate() {
       ) : (
         <ArrowUpCircle size={18} />
       )}
-      <span aria-live="polite">{waiting ? '任务结束后更新' : labels[phase]}</span>
+      <span aria-live="polite">
+        {waiting ? '任务结束后更新' : labels[phase]}
+        {next && <span className="update-version">v{next}</span>}
+      </span>
       {percent !== undefined && <small>{percent}%</small>}
-      {phase === 'idle' && <i aria-hidden="true" />}
+      {next && <i aria-hidden="true" />}
     </button>
   );
 }
