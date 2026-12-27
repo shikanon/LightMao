@@ -3,10 +3,13 @@ import type { SearchReuse } from './project-search.ts';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm, symlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
-import { realpathSync } from 'node:fs';
+import { realpathSync as resolveRootSync } from 'node:fs';
+// Use the same native spelling as fs.promises.realpath inside the worker.
+// On Windows the JS resolver can retain 8.3 aliases or different casing.
+const realpathSync = process.platform === 'win32' ? resolveRootSync.native : resolveRootSync;
 import { windowsWorkerRoot } from './windows-file-permissions.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SourceMutationEffect } from '../../packages/shared/source-mutation.ts';
@@ -669,17 +672,15 @@ export class IsolatedExecutor {
   ) {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
+    root = realpathSync(root);
+    if (scratch) scratch = realpathSync(scratch);
     if (!windowsWorkerRoot(root, scope === 'external'))
       failed('请使用规范的 Windows 盘符或共享目录路径。仅全部权限的外部文件工具可指定盘符或共享根目录。', 'PROJECT_PATH_FORBIDDEN');
     const entry = fileWorkerPath(writable, operation, args);
-    // Explicitly include descendants. On Windows an exact directory grant
-    // can pass permission.has(root) while lstat of a new child is denied.
-    const grant = (directory: string, write: boolean) =>
-      [directory, toNamespacedPath(directory)].flatMap(base => [base, join(base, '*')]).flatMap(path => [
-        '--allow-fs-read=' + path, ...(write ? ['--allow-fs-write=' + path] : []),
-      ]);
     const child = spawn(process.execPath, [
-      '--permission', ...grant(root, writable), ...(scratch ? grant(scratch, true) : []), entry,
+      '--permission', '--allow-fs-read=' + root,
+      ...(writable ? ['--allow-fs-write=' + root] : []),
+      ...(scratch ? ['--allow-fs-write=' + scratch, '--allow-fs-read=' + scratch] : []), entry,
     ], {
       cwd: dirname(entry), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {
