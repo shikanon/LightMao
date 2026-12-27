@@ -3,7 +3,7 @@ import type { SearchReuse } from './project-search.ts';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdir, mkdtemp, open, readFile, writeFile, realpath, rename, rm, symlink } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
@@ -675,7 +675,7 @@ export class IsolatedExecutor {
     // Explicitly include descendants. On Windows an exact directory grant
     // can pass permission.has(root) while lstat of a new child is denied.
     const grant = (directory: string, write: boolean) =>
-      [directory, join(directory, '*')].flatMap(path => [
+      [directory, toNamespacedPath(directory)].flatMap(base => [base, join(base, '*')]).flatMap(path => [
         '--allow-fs-read=' + path, ...(write ? ['--allow-fs-write=' + path] : []),
       ]);
     const child = spawn(process.execPath, [
