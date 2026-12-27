@@ -1,4 +1,5 @@
 import { buildNativeSearch } from './build-native-search.mjs';
+import { buildFfmpeg } from './build-ffmpeg.mjs';
 import { buildComputerDriver } from './build-computer-driver.mjs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -6,6 +7,7 @@ import { build } from 'esbuild';
 import { cp, mkdir, rm, readFile } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
 import './build-web-guidance.mjs';
+await buildFfmpeg();
 // Keep the single-threaded audio runtime separate from native tools. Copy
 // one WASM build only, without adding the decoder to the API or macOS bundle.
 if (process.platform === 'win32') {

@@ -10,7 +10,8 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { CatalogIcon, catalogSummary } from './CatalogIcon';
-import { Blocks, Check, ChevronLeft, ChevronRight, FileText, Lightbulb, Paperclip, Plus, Search, SquarePen, Target } from 'lucide-react';
+import { Blocks, Check, ChevronLeft, ChevronRight, CircleDot, FileText, Lightbulb, Paperclip, Plus, Search, SquarePen, Target } from 'lucide-react';
+import { SkillRecorder } from './SkillRecorder';
 import { useWorkspace } from '../context';
 import { composerWorkbenches, readRecentCommands, type AddCategory, type ComposerCommand } from './slash-composer';
 import { useComposerMenuSpace } from './useComposerMenuSpace';
@@ -32,6 +33,7 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
     p.status !== 'archived' && p.access !== 'revoked');
   const [view, setView] = useState<'closed' | 'add' | 'teams'>('closed');
   const open = view !== 'closed';
+  const [recording, setRecording] = useState(false);
   const teamTrigger = useRef<HTMLButtonElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -176,6 +178,13 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
           <Plus size={19} />
         </button>
       </span>
+      {recording && (
+        <SkillRecorder
+          key={w.cloud.user.id}
+          onClose={() => setRecording(false)}
+          onSaved={() => { setRecording(false); slash.focus(); }}
+        />
+      )}
       {open && (
         <div
           ref={panel}
@@ -273,6 +282,16 @@ export function ComposerAddMenu({ slash }: { slash: ReturnType<typeof useSlashCo
                     autoFocus={!hasSearch}
                     close={() => setView('closed')}
                   >
+                    {!filtered && (
+                      <button type="button" aria-label="录制技能" onClick={() => {
+                        setView('closed');
+                        setRecording(true);
+                      }}>
+                        <CircleDot aria-hidden="true" />
+                        <span>录制技能</span>
+                        <small>演示一次，保存为可复用的步骤</small>
+                      </button>
+                    )}
                     {!filtered && project && (
                       <button
                         ref={teamTrigger}

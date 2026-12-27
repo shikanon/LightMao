@@ -22,6 +22,7 @@ const mutations = new Set([
   'delete_file',
   'promote_visual_candidate',
   'import_generated_asset',
+  'export_video_clip',
   'import_reference_frame',
   'prepare_game_asset',
   'prepare_frontend_engine',

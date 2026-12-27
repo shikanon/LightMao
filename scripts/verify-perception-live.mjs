@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
+import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import { newVerificationRun } from './verification-output.mjs';
 const exec = promisify(execFile);
 function wavSeconds(bytes) {
@@ -146,8 +147,10 @@ try {
       ['-v', 'Tingting', '-o', join(root, 'speech-control.aiff'), phrase],
       { timeout: 20000 },
     );
+    const ffmpeg = await detectFfmpeg();
+    assert(ffmpeg, 'Run pnpm build:runtime or set LIGHTMAO_FFMPEG_PATH');
     await exec(
-      '/Users/bytedance/.local/pylibs/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v7.1',
+      ffmpeg.path,
       [
         '-nostdin',
         '-hide_banner',

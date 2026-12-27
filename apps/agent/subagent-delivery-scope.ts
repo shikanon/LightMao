@@ -173,6 +173,7 @@ const mediaAndPerception = new Set([
   'get_media_job',
   'wait_media_job',
   'import_generated_asset',
+  'export_video_clip',
   'import_reference_frame',
   'prepare_game_asset',
   'inspect_game_asset_pixels',

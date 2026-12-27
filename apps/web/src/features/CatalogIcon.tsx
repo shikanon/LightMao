@@ -67,6 +67,9 @@ const catalog: Record<string, Appearance> = {
     summary: '把选题或口播稿拆成分镜和拍摄清单',
   },
   'code-video': { icon: CodeXml, color: '#3574d6' },
+  'video-materials': { icon: Film, color: '#237fc7', summary: '搜索视频、预览原片和导出片段' },
+  'video-material-search': { icon: ScanLine, color: '#237fc7', summary: '找出处、看画面，按时间码选段' },
+  'knowledge-opinion-video': { icon: Clapperboard, color: '#138881', summary: '为口播配实景、图表和字幕' },
   'cinematic-video': { icon: Film, color: '#9860c8' },
   'interface-state-map': {
     icon: LayoutTemplate,

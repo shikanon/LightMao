@@ -214,6 +214,9 @@ const browserTools = new Set(['start_game_preview', 'list_game_previews', 'close
 const godotTools = new Set(['run_godot', 'run_godot_playtest', 'read_engine_log', 'inspect_godot_integration']);
 
 export function builtinPluginToolsByScope(plugin: Pick<Plugin, 'id' | 'tools'>, team?: ExpertTeamId) {
+  if (plugin.id === 'video-materials') {
+    return { global: [], expertTeam: !team || team === contentCreationTeam.id ? plugin.tools : [] };
+  }
   // In this workbench the three independent media plugins use a different
   // backend profile. Do not expose sprite, layer or game inspection tools.
   if (team === contentCreationTeam.id && contentPluginKind(plugin.id)) {

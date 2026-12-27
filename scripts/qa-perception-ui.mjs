@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { qaArtifactDirectory } from './verification-output.mjs';
 // Browser plugin not available. Use isolated Playwright; no user Chrome profile or paid model.
@@ -112,8 +113,10 @@ try {
       reference.id,
     );
   await copyFile(join(mediaFolder, 'frame-1.jpg'), join(project.root, 'qa-art.jpg'));
+  const ffmpeg = await detectFfmpeg();
+  assert(ffmpeg, 'Run pnpm build:runtime or set LIGHTMAO_FFMPEG_PATH');
   await promisify(execFile)(
-    '/Users/bytedance/.local/pylibs/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v7.1',
+    ffmpeg.path,
     [
       '-y',
       '-nostdin',

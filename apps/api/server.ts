@@ -1,4 +1,4 @@
-import { contentCreationSkills } from '../../packages/shared/content-creation-skills.ts';
+import { initialContentSkills, materialSkills } from '../../packages/shared/content-creation-skills.ts';
 import { transportCode } from '../../packages/shared/transport-code.ts';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import multipart from '@fastify/multipart';
@@ -70,7 +70,8 @@ import {
 import { skillSummary } from '../../packages/skills/format.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import { fixedWorkbenchSkill } from '../../packages/shared/expert-teams.ts';
-import { marketPackage, skillMarket } from '../../packages/skills/marketplace.ts';
+import { officialPackage } from '../../packages/skills/official-source.ts';
+import { skillMarket } from '../../packages/skills/marketplace.ts';
 import { computerSkill } from '../../packages/shared/computer-use.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
@@ -810,13 +811,17 @@ export async function createApi(options: ApiOptions) {
   }
   async function seed(user: User) {
     // Migrate existing accounts exactly once. Later user edits, pauses and deletions win.
-    const contentMarker = user.id + ':content-creation-v1';
-    if (!store.get('skill-upgrade', contentMarker, user.id)) {
+    for (const [version, additions] of [
+      ['content-creation-v1', initialContentSkills],
+      ['content-video-materials-v1', materialSkills],
+    ] as const) {
+      const contentMarker = user.id + ':' + version;
+      if (store.get('skill-upgrade', contentMarker, user.id)) continue;
       store.db.exec('BEGIN IMMEDIATE');
       try {
         if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id)) {
           const existing = store.list<Skill>('skill', user.id);
-          for (const skill of contentCreationSkills)
+          for (const skill of additions)
             if (!existing.some(s => s.slug === skill.slug || s.name === skill.name))
               store.put('skill', user.id, { ...skill, id: randomUUID(), updatedAt: now() });
         }
@@ -1286,7 +1291,7 @@ export async function createApi(options: ApiOptions) {
   app.get<{ Params: { id: string; version: string } }>(
     '/api/skill-market/:id/:version',
     async (req) =>
-      marketPackage(req.params.id, req.params.version) ||
+      officialPackage(req.params.id, req.params.version, message => req.log.warn(message)) ||
       fail(404, '该技能版本已不在市场，请刷新目录'),
   );
   app.post('/api/skills', async (req) => {

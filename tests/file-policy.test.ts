@@ -145,3 +145,15 @@ test('scope a quoted protected path to ordinary Act and check every mutation tar
     assert.equal(await projectRunFilePolicy('Do not modify `link.json`.', root), 'read-only');
   }
 });
+
+
+test('material export creates a new file only when the output path and policy permit it', () => {
+  const args = { path: 'cuts/one.mp4' };
+  assert(fileExecutionBlock('read-only', 'export_video_clip', args));
+  assert(fileExecutionBlock('edit-only', 'export_video_clip', args));
+  assert(!fileExecutionBlock('create-only', 'export_video_clip', args));
+  assert(!fileExecutionBlock('no-delete', 'export_video_clip', args));
+  const scoped = { protectedPaths: ['cuts/one.mp4'], shell: false };
+  assert(fileExecutionBlock(scoped, 'export_video_clip', args));
+  assert(!fileExecutionBlock(scoped, 'export_video_clip', { path: 'cuts/two.mp4' }));
+});

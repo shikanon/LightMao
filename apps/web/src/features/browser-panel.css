@@ -480,3 +480,71 @@
     display: none;
   }
 }
+
+/* Keep recording controls in normal flow above the native browser view. */
+.browser-toolbar:has(.browser-record-trigger, .browser-record-bar) {
+  container-type: inline-size;
+}
+.browser-record-trigger,
+.browser-record-bar button,
+.browser-record-bar [role='status'] {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: var(--type-caption);
+}
+.browser-record-trigger,
+.browser-record-bar button {
+  padding: 6px 8px;
+  border-radius: 7px;
+  white-space: nowrap;
+  color: var(--text);
+}
+.browser-record-trigger:hover,
+.browser-record-trigger[aria-expanded='true'],
+.browser-record-bar button:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.browser-record-bar {
+  display: flex;
+  flex: 0 0 100%;
+  order: 3;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 5px;
+  line-height: 1.5;
+  font-size: var(--type-caption);
+}
+.browser-record-bar > span {
+  flex: 1 1 140px;
+  overflow-wrap: anywhere;
+}
+.browser-record-bar [role='status'] {
+  flex: 1 1 96px;
+}
+.browser-record-last {
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  min-width: 0;
+}
+.browser-record-bar [role='alert'] {
+  flex-basis: 100%;
+}
+.browser-record-bar .recording-live,
+.browser-record-bar [role='alert'] {
+  color: var(--danger, #b5483f);
+}
+.browser-record-bar button.primary {
+  color: white;
+  background: var(--accent);
+}
+@container (max-width: 470px) {
+  .browser-record-trigger span,
+  .browser-record-last {
+    display: none;
+  }
+}

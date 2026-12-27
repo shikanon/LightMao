@@ -7,7 +7,7 @@ export const workbenchLabels = {
     icon: Layers, name: '旧版游戏', purpose: '兼容已有项目', example: '给旧游戏补一个教学关卡',
   },
   'content-creation': {
-    icon: Clapperboard, name: '内容创作', purpose: '知识动画、电影镜头', example: '把科普文章做成带旁白的竖屏动画',
+    icon: Clapperboard, name: '内容创作', purpose: '搜视频、做知识短片', example: '给口播稿找实拍素材，做竖屏观点视频',
   },
   'game-canvas-2d': {
     icon: Palette, name: 'Canvas', purpose: '2D 网页游戏', example: '做一款用方向键接水果的网页游戏',

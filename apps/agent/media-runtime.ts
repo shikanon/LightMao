@@ -1,11 +1,13 @@
-import { readFile, mkdir, rename, realpath, lstat } from 'node:fs/promises';
+import { readFile, rename, realpath, lstat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { resolve, join, dirname } from 'node:path';
-import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { resolve, join } from 'node:path';
 import { platform } from 'node:process';
 import type { IsolatedExecutor } from './isolation.ts';
 import { observeContainerDuration } from './media-container-duration.ts';
+
+// Some CJS workers import media helpers without running FFmpeg. Only resolve
+// import.meta.dirname in the ESM agent that actually launches the binary.
+export const bundledMediaDirectory = () => resolve(import.meta.dirname, '../../dist/runtime/media');
 
 export async function captureMediaFile(
   executor: IsolatedExecutor,
@@ -53,20 +55,19 @@ export async function captureMediaFile(
   }
 }
 export async function detectFfmpeg(configured?: string) {
-  const require = createRequire(import.meta.url);
+  const executable = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
   const candidates = [
     configured,
     process.env.LIGHTMAO_FFMPEG_PATH,
-    resolve(import.meta.dirname, '../../dist/tools/ffmpeg'),
-    join(homedir(), '.local/pylibs/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v7.1'),
-    '/opt/homebrew/bin/ffmpeg',
-    '/usr/local/bin/ffmpeg',
+    join(bundledMediaDirectory(), executable),
+    resolve(import.meta.dirname, '../../dist/tools', executable),
+    ...(platform === 'win32' ? [] : ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']),
   ];
   for (const path of candidates.filter((v): v is string => !!v))
     try {
       const canonical = await realpath(path),
         s = await lstat(canonical);
-      if (s.isFile() && s.mode & 0o111)
+      if (s.isFile() && (platform === 'win32' || s.mode & 0o111))
         return {
           path: canonical,
           sha256: createHash('sha256')

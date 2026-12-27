@@ -14,6 +14,7 @@ import type { useBrowserProfiles } from './BrowserProfiles';
 import type { BrowserPanelEvent, BrowserProfile, PanelTarget } from '../desktop';
 import { SettingHelp } from './SettingHelp';
 import { useWorkspace } from '../context';
+import { BrowserSkillRecording } from './BrowserSkillRecording';
 import { previewMode, userTask, type BrowserMode } from './browser-routing';
 import type { ChatMessage } from '../../../../packages/shared/types';
 import './browser-panel.css';
@@ -479,6 +480,15 @@ export function BrowserPage({
           </button>
         )}
         {children}
+        {!agent && !entry && profile && token && api.skillRecording === true && (
+          <BrowserSkillRecording
+            key={token}
+            token={token}
+            profile={profile}
+            active={active}
+            available={!error && !!page?.address && !page.loading}
+          />
+        )}
         <button
           className="icon-button"
           data-tooltip="在系统浏览器中打开"

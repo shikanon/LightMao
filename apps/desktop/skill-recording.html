@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' blob:; worker-src 'self' blob:; style-src 'unsafe-inline'; img-src data:"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          14px system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        user-select: none;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      button {
+        cursor: pointer;
+        padding: 0 14px;
+        height: 32px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        border: none;
+        border-radius: 7px;
+        background: #81899922;
+        color: inherit;
+      }
+      button:hover {
+        background: #81899940;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      button:focus-visible {
+        outline: 2px solid #619cff;
+      }
+      #picker {
+        display: flex;
+        flex-direction: column;
+        padding: 16px 22px;
+        height: 100vh;
+        box-sizing: border-box;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0;
+        font-weight: 600;
+      }
+      p {
+        margin: 6px 0 14px;
+        opacity: 0.75;
+        font-size: 13px;
+      }
+      #sources {
+        flex: 1;
+        overflow: auto;
+        border-block: 1px solid #81899942;
+        padding: 6px 0;
+      }
+      #groups {
+        margin-bottom: 10px;
+      }
+      #groups button {
+        background: transparent;
+      }
+      #groups button[aria-pressed='true'] {
+        background: #4787ee24;
+        color: light-dark(#194dba, #99c0ff);
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 42px;
+        padding: 0 10px;
+        cursor: pointer;
+        border-radius: 8px;
+      }
+      label:hover {
+        background: #81899916;
+      }
+      label:has(:checked) {
+        background: #4787ee24;
+      }
+      input {
+        margin: 0;
+        accent-color: #2769d7;
+      }
+      .badge {
+        flex: none;
+        display: grid;
+        place-items: center;
+        width: 28px;
+        font-size: 12px;
+      }
+      img {
+        width: 24px;
+        height: 24px;
+        object-fit: contain;
+      }
+      .name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      footer {
+        display: flex;
+        gap: 8px;
+        justify-content: end;
+        margin-top: 14px;
+      }
+      #share {
+        color: white;
+        background: #2769d7;
+      }
+      #settings {
+        margin: 0 0 8px;
+        color: #347de8;
+      }
+      #bar {
+        display: flex;
+        align-items: center;
+        -webkit-app-region: drag;
+        height: 48px;
+        background: #202329;
+        color: #f6f7fb;
+        padding: 0 8px 0 14px;
+        gap: 6px;
+      }
+      #bar button {
+        -webkit-app-region: no-drag;
+        padding-inline: 12px;
+      }
+      #bar button:hover {
+        background: #ffffff29;
+      }
+      #status {
+        font-size: 13px;
+        margin-right: auto;
+      }
+      #status::before {
+        content: '';
+        width: 8px;
+        height: 8px;
+        display: inline-block;
+        border-radius: 50%;
+        margin-right: 7px;
+        background: #ff6565;
+      }
+      .paused #status::before {
+        background: #edb257;
+      }
+      #narration {
+        color: #c3cfdf;
+        font-size: 12px;
+      }
+      #narration::before {
+        content: '';
+        display: inline-block;
+        width: 14px;
+        height: 14px;
+        vertical-align: -2px;
+        margin-right: 2px;
+        background: currentColor;
+        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Crect x='9' y='2' width='6' height='12' rx='3'/%3E%3Cpath d='M5 10a7 7 0 0 0 14 0M12 17v5M9 22h6'/%3E%3C/svg%3E");
+      }
+      #bar #stop {
+        background: #bd3746;
+      }
+      #bar #stop:hover {
+        background: #d33c4a;
+      }
+    </style>
+  </head>
+  <body>
+    <section id="picker" hidden>
+      <h1>选择要录制的窗口或屏幕</h1>
+      <p id="hint">未找到可录制的窗口或屏幕。</p>
+      <button id="settings" hidden>看不到所需窗口？打开系统设置允许录屏</button>
+      <div id="groups" role="group" aria-label="来源类型">
+        <button id="windows">应用窗口</button>
+        <button id="screens">整个屏幕</button>
+      </div>
+      <div id="sources" role="radiogroup" aria-label="录制来源"></div>
+      <footer>
+        <button id="cancel">取消</button>
+        <button id="share" disabled>开始录制</button>
+      </footer>
+    </section>
+    <section id="bar" hidden>
+      <span id="status" role="status" title="拖动可移动控制条"></span>
+      <span id="narration" hidden></span>
+      <button id="mark" title="将当前画面标记为关键步骤">标记步骤</button>
+      <button id="pause"></button>
+      <button id="stop">结束</button>
+    </section>
+    <script src="./skill-narration.js"></script>
+  </body>
+</html>

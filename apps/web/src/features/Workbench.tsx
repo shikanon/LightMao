@@ -104,8 +104,8 @@ const generalTasks = [
 ];
 const contentTasks = [
   { icon: Code2, label: '制作知识动画', text: '用代码制作一段 30 秒动画，讲清浏览器如何加载网页，配中文旁白和字幕。' },
-  { icon: Film, label: '把脚本拆成分镜', text: '把项目里的视频脚本拆成分镜表，列出每个镜头的时长、景别、画面和旁白。' },
-  { icon: Image, label: '剪辑竖屏视频', text: '将海岸实拍与日月地球动画剪在一起，做一段解释潮汐的竖屏视频。' },
+  { icon: Film, label: '搜索视频素材', text: '用中英文搜索数据中心机柜走廊和 GPU 装机的真实视频，核对出处和使用条件。预览可用原片，推荐适合竖屏的 3 个片段，标明起止时间和理由。只做选材。' },
+  { icon: Image, label: '制作观点视频', text: '把项目里的口播稿做成一条竖屏知识观点视频。保留我的原文，按论点拆分镜，搜索真实演示画面，搭配数据动画和逐句字幕，交付成片、来源清单和审片页。' },
 ];
 const gameTasks = [
   { icon: Code2, label: '检查引擎配置', text: '检查当前项目的目录和引擎配置' },
@@ -445,15 +445,6 @@ export function Workbench({
     persistent: persistentUi,
   });
   const { prompt, setPrompt } = input;
-  // Apply the task reference only after the original session's saved draft has loaded.
-  useEffect(() => {
-    if (!s || !w.pendingDraft || input.restoring || unavailable || w.sessionLoading) return;
-    const text = prompt ? prompt + '\n' + w.pendingDraft : w.pendingDraft;
-    if (text.length > MAX_DRAFT_LENGTH) w.notify('草稿已满，已保留原文');
-    else if (!prompt.endsWith(w.pendingDraft)) setPrompt(text);
-    w.consumeDraft();
-    composer.current?.focus({ preventScroll: true });
-  }, [s?.id, w.pendingDraft, w.sessionLoading, input.restoring, unavailable, prompt, setPrompt, w.consumeDraft]);
   const openFiles = () => {
     composer.current?.focus({ preventScroll: true });
     input.openFiles();
@@ -534,6 +525,25 @@ export function Workbench({
   );
   const availableSkillIds = skillIds.filter((id) =>
     skills.some((skill) => skill.id === id));
+  // Wait for draft restoration, then check the destination session's actual skill scope.
+  useEffect(() => {
+    const id = w.pendingSkillId;
+    if (!s || (!w.pendingDraft && !id) || input.restoring || unavailable || w.sessionLoading) return;
+    if (id && !skills.some((skill) => skill.id === id)) {
+      w.notify('技能已保存，但当前会话不可用。请检查安装范围和启用状态。');
+      w.consumeDraft();
+      return;
+    }
+    if (id) setSkillIds((ids) => ids.includes(id) ? ids : [...ids, id]);
+    if (w.pendingDraft && (!id || !prompt)) {
+      const text = prompt ? prompt + '\n' + w.pendingDraft : w.pendingDraft;
+      if (text.length > MAX_DRAFT_LENGTH) w.notify('草稿已满，已保留原文');
+      else if (!prompt.endsWith(w.pendingDraft)) setPrompt(text);
+    }
+    w.consumeDraft();
+    composer.current?.focus({ preventScroll: true });
+  }, [s?.id, w.pendingSkillId, w.pendingDraft, w.sessionLoading, input.restoring, unavailable,
+    skills, prompt, setPrompt, w.consumeDraft, w.notify, setSkillIds]);
   const slash = useSlashComposer({
     openFiles,
     skills,

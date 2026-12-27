@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deflateSync } from 'node:zlib';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import {
   encodePng,
   decodePng,
@@ -768,13 +766,8 @@ test('pixel options reject nonfinite/out-of-range inputs before processing', () 
     assert.throws(() => prepareFrame(source, { background: 'alpha', ...bad } as any));
 });
 
-test('codec interoperates with actual local FFmpeg RGB/RGBA PNG and raw RGBA decoding', (t) => {
-  const binary = [
-    process.env.LIGHTMAO_FFMPEG_PATH,
-    join(homedir(), '.local/pylibs/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v7.1'),
-    '/opt/homebrew/bin/ffmpeg',
-    '/usr/local/bin/ffmpeg',
-  ].find((v): v is string => !!v && existsSync(v));
+test('codec interoperates with actual local FFmpeg RGB/RGBA PNG and raw RGBA decoding', async (t) => {
+  const binary = (await detectFfmpeg())?.path;
   if (!binary) {
     t.skip('No installed FFmpeg; no download requested');
     return;

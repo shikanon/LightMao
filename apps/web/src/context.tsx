@@ -17,6 +17,7 @@ export type Page =
   | 'assets'
   | 'schedules'
   | 'settings';
+export type SkillTrial = { skillId: string; task?: string; sharedProfileId?: string };
 export interface WorkspaceContext {
   cloud: CloudBootstrap;
   catFood?: CatFoodBalance;
@@ -32,6 +33,7 @@ export interface WorkspaceContext {
   openBilling: () => void;
   openSession: (id: string, messageId?: string, draft?: string) => void;
   pendingDraft?: string;
+  pendingSkillId?: string;
   consumeDraft: () => void;
   refresh: () => Promise<void>;
   notify: (s: string) => void;
@@ -40,7 +42,7 @@ export interface WorkspaceContext {
     projectId?: string,
     expertTeamChoice?: ExpertTeamChoice,
     browserMode?: SessionView['browserMode'],
-    draft?: string,
+    draft?: string | SkillTrial,
   ) => Promise<boolean | undefined>;
   creatingSession: boolean;
   logout: () => void;

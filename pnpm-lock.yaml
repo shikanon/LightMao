@@ -186,6 +186,18 @@ importers:
         specifier: 8.3.5
         version: 8.3.5(@types/node@24.19.2)(esbuild@0.27.7)(tsx@4.23.15)(yaml@2.9.1)
 
+  native/media:
+    optionalDependencies:
+      '@cherrystudio/ffmpeg-darwin-arm64':
+        specifier: 8.1.3-2
+        version: 8.1.3-2
+      '@cherrystudio/ffmpeg-linux-x64':
+        specifier: 8.1.3-2
+        version: 8.1.3-2
+      '@cherrystudio/ffmpeg-win32-x64':
+        specifier: 8.1.3-2
+        version: 8.1.3-2
+
 packages:
 
   '@anthropic-ai/sandbox-runtime@0.0.81':
@@ -285,6 +297,21 @@ packages:
   '@babel/runtime@7.29.10':
     resolution: {integrity: sha512-NpugTzbKgGrNe45Ui32cN8vCFFMxVtP/9rtfwv0nP5FRDAjvYBxJcLVpYA9mr1jxP6cnIT7x9LUzuDTbWYYNRA==}
     engines: {node: '>=6.9.0'}
+
+  '@cherrystudio/ffmpeg-darwin-arm64@8.1.3-2':
+    resolution: {integrity: sha512-Zw/Tgmz5rearcj9bP0SFiGgkNOETbv8Zx8dW5vcMwCwOoaVKxo4RqU9Vqf7/YyALuuDhSQSk6VSZdF8zyqQHKw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@cherrystudio/ffmpeg-linux-x64@8.1.3-2':
+    resolution: {integrity: sha512-tb8Bdu1kF4oPP+GiwJRA0pUhZNhh1eiwTfrPXDdXkIm+Ude6D3CsNk+ylPaoRwkcEYAQWd4/TO9JsaKbHzDrzg==}
+    cpu: [x64]
+    os: [linux]
+
+  '@cherrystudio/ffmpeg-win32-x64@8.1.3-2':
+    resolution: {integrity: sha512-zy4USzkQBPCHZBEwk0IMlhpmzvycix7Up3eqT573JRkhj6cfAq3zLoatgtMH4M2TpWDk+8rzITKoyCp4U6EkRw==}
+    cpu: [x64]
+    os: [win32]
 
   '@dimforge/rapier3d-compat@0.12.0':
     resolution: {integrity: sha512-uekIGetywIgopfD97oDL5PfeezkFpNhwlzlaEYNOA0N6ghdsOvh/HYjSMek5Q2O1PYvRSDFcqFVJl4r4ZBwOow==}
@@ -2803,6 +2830,15 @@ snapshots:
   '@aws/lambda-invoke-store@0.3.0': {}
 
   '@babel/runtime@7.29.10': {}
+
+  '@cherrystudio/ffmpeg-darwin-arm64@8.1.3-2':
+    optional: true
+
+  '@cherrystudio/ffmpeg-linux-x64@8.1.3-2':
+    optional: true
+
+  '@cherrystudio/ffmpeg-win32-x64@8.1.3-2':
+    optional: true
 
   '@dimforge/rapier3d-compat@0.12.0': {}
 

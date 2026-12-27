@@ -4,10 +4,41 @@ export const contentCreationTeam = {
   id: 'content-creation',
   name: '内容创作工作台',
   description:
-    '用代码制作知识视频、UI 动画和 3D 演示，或用视频模型生成真人与电影镜头。可搭配搜索素材、插图和配音。',
+    '搜索和选取真实视频素材，配合口播、数据图表和字幕制作知识视频。也可用代码制作动画和 3D 演示，或用模型生成电影镜头。',
 } as const;
 
-export const contentSkillIds = ['code-video', 'cinematic-video'] as const;
+export const contentSkillIds = [
+  'code-video',
+  'cinematic-video',
+  'video-material-search',
+  'knowledge-opinion-video',
+] as const;
+
+export const videoMaterialNames = [
+  'search_video_materials',
+  'prepare_video_source',
+  'inspect_video_material',
+  'export_video_clip',
+];
+export const videoMaterialPlugin: Plugin = {
+  id: 'video-materials',
+  name: '视频素材检索与选段',
+  category: '内容创作',
+  version: '1.0.0',
+  publisher: 'LightMao',
+  icon: 'Film',
+  color: 'blue',
+  installed: true,
+  enabled: true,
+  description:
+    '按关键词搜索多平台视频或从原始网页查找视频文件。用内置 FFmpeg 查看时间码与取景，导出静音片段。',
+  capabilities: [
+    '搜索公开视频与核对来源',
+    '按需缓存原片并显示时间码联系表',
+    '按写入授权导出项目内 MP4 片段',
+  ],
+  tools: videoMaterialNames,
+};
 
 // The client selects a workflow only. Routing, model identity and pricing are resolved by the API.
 export const contentMedia = {
@@ -42,12 +73,7 @@ export function contentPluginKind(id: string) {
 export function contentPluginTools(plugin: Pick<Plugin, 'id' | 'tools'>) {
   const kind = contentPluginKind(plugin.id);
   if (!kind) return [];
-  const tools = [
-    'generate_' + kind,
-    'get_media_job',
-    'wait_media_job',
-    'import_generated_asset',
-  ];
+  const tools = ['generate_' + kind, 'get_media_job', 'wait_media_job', 'import_generated_asset'];
   return plugin.tools.filter((tool) => tools.includes(tool));
 }
 
