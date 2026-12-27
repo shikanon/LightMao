@@ -3,7 +3,6 @@ import {
   BookOpen,
   Boxes,
   Clapperboard,
-  ClipboardCheck,
   CodeXml,
   Eye,
   Feather,
@@ -59,13 +58,9 @@ const catalog: Record<string, Appearance> = {
   'audio-generation': { icon: AudioLines, color: '#dc608a', summary: '制作背景音乐和音效' },
   'builtin-browser': { icon: Globe, color: '#428bd8', summary: '打开网页，浏览和操作页面' },
   'computer-use': { icon: MousePointer2, color: '#8b68cf', summary: '操作桌面应用和浏览器' },
-  'project-verification': {
-    icon: ClipboardCheck,
-    color: '#449875',
-    summary: '检查项目构建和测试结果',
-  },
   perception: { icon: Eye, color: '#5486bf', summary: '分析图片、录屏和音频' },
   'natural-writing': { icon: Feather, color: '#219887', summary: '润色文稿，保留原来的口吻' },
+  'music-search': { icon: Music, color: '#ce5079', summary: '搜索歌曲、区分版本，核验本地音频' },
   'short-video-storyboard': {
     icon: Clapperboard,
     color: '#cc6688',

@@ -205,10 +205,12 @@ export class GeneralAcceptance {
       checks.length && this.scope.terminal
         ? '用户指定了项目脚本。可在项目根目录用 ' + this.scope.terminal +
           ' 原样执行指定命令。已启动时用 process_read 核对退出码，避免重复执行。'
-        : checks.length
+        : checks.length && this.tool
         ? '用户指定项目脚本。先用 verify_project 的 static 取得当前版本，再分别验证 ' +
           checks.join('、') +
           '。不要盲目重试未确认的执行。'
+        : checks.length
+        ? '当前无法使用项目终端或隔离检查。请说明指定命令尚未验证。'
         : '',
       this.reminder,
     ]
@@ -221,7 +223,7 @@ export class GeneralAcceptance {
     const scripts = this.scripts;
     if (!this.tool) {
       if (!state.modified.length && scripts.every(script => this.nativePassed(script))) return;
-      return '缺少项目验证或项目文件授权，指定命令未验证。';
+      return '未取得当前项目的检查结果。请核对项目读取权限、隔离环境和命令执行结果。';
     }
     if (!state.checks.static) {
       const response = await this.tool.execute(

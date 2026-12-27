@@ -79,7 +79,6 @@ function fail(reason) {
   end();
   for (const id of ['mute', 'cancel', 'transcript']) byId(id).hidden = true;
   byId('retry').hidden = false;
-  byId('settings').hidden = false;
   byId('error').hidden = false;
   byId('error').textContent = reason;
   updateStatus();
@@ -136,7 +135,6 @@ async function start(nextMode) {
   for (const id of ['mute', 'cancel', 'transcript']) byId(id).hidden = false;
   byId('error').hidden = true;
   byId('retry').hidden = true;
-  byId('settings').hidden = true;
   byId('user').textContent = '';
   byId('assistant').textContent = '';
   transcript.dataset.example = mode === 'control' ? '试试说「向下滚动」' : '想聊点什么？';
@@ -267,6 +265,5 @@ byId('cancel').onclick = () => {
   bridge.cancel();
 };
 byId('retry').onclick = () => start(mode);
-byId('settings').onclick = () => bridge.settings();
 byId('stop').onclick = byId('close').onclick = closeWindow;
 window.addEventListener('pagehide', end);

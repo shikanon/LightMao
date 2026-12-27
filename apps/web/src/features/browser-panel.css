@@ -438,10 +438,26 @@
   border-top: 1px solid var(--line);
 }
 .browser-profiles footer button {
+  margin-inline-start: auto;
   border-radius: 9px;
   background: var(--accent);
   color: white;
   padding: 8px 12px;
+}
+.browser-profiles footer button:disabled {
+  opacity: .45;
+}
+.browser-profiles .input[aria-invalid='true'] {
+  border-color: #c34646;
+}
+.profile-name-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 5px;
+}
+.browser-profiles .profile-name-error [role='alert'] {
+  align-self: center;
 }
 .browser-profiles .profile-clear,
 .profile-confirm button:first-of-type,

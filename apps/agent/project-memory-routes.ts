@@ -70,8 +70,12 @@ export function projectMemoryRoutes(
     return readProjectIntents(store, owner, req.params.id);
   });
   app.post<{ Params: { id: string } }>(path + '/settings', async req => {
-    const { owner } = await authorize(req, req.params.id, true);
-    return saveProjectIntents(store, owner, req.params.id, req.body);
+    const auth = await authorize(req, req.params.id, true);
+    const result = saveProjectIntents(store, auth.owner, req.params.id, req.body);
+    // Settings can shadow or restore an Agent note. Never copy the setting
+    // itself or turn a failed export into a retry of a committed human edit.
+    await service(auth).refreshProjectCopy(auth.owner, req.params.id).catch(() => undefined);
+    return result;
   });
 
   app.get<{ Params: { id: string } }>(path + '/topics', async (req, reply) => {
@@ -89,8 +93,10 @@ export function projectMemoryRoutes(
     return listProjectMemoryTrials(store, owner, req.params.id, q.offset);
   });
   app.post<{Params: {id: string; trialId: string}}>(path + '/trials/:trialId/pause', async req => {
-    const {owner} = await authorize(req, req.params.id, true);
-    return pauseProjectMemoryTrial(store, owner, req.params.id, req.params.trialId);
+    const auth = await authorize(req, req.params.id, true);
+    const result = pauseProjectMemoryTrial(store, auth.owner, req.params.id, req.params.trialId);
+    await service(auth).refreshProjectCopy(auth.owner, req.params.id).catch(() => undefined);
+    return result;
   });
 
   app.post<{Params: {id: string; trialId: string}}>(path + '/trials/:trialId/resume', async req => {

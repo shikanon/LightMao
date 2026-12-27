@@ -113,7 +113,17 @@ contextBridge.exposeInMainWorld(
     },
     appearance: () => ipcRenderer.invoke('lightmao:appearance'),
     setAppearance: (value) => ipcRenderer.invoke('lightmao:set-appearance', value),
-    voiceSettings: (change) => ipcRenderer.invoke('lightmao:voice-settings', change),
+    voiceSettings: (change) => ipcRenderer.invoke('lightmao:voice-settings', { shortcut: change?.shortcut }),
+    onVoiceSession: (handler) => {
+      const listener = async (_, id, mode) => {
+        let result;
+        try { result = await handler(mode); } catch { result = { status: 0 }; }
+        ipcRenderer.send('lightmao:voice-session-result', id, result);
+      };
+      ipcRenderer.on('lightmao:voice-session', listener);
+      return () => ipcRenderer.removeListener('lightmao:voice-session', listener);
+    },
+    endVoiceSession: () => ipcRenderer.send('lightmao:voice-end-session'),
     openVoice: (mode) => ipcRenderer.invoke('lightmao:voice-open-panel', mode),
     onVoiceTask: (listener) => {
       const handler = (_, task) => listener(task);

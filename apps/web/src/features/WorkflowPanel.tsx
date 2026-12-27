@@ -6,6 +6,7 @@ import { reviewIncomplete } from './RunResults';
 import { useWorkspace } from '../context';
 import { signalDesktopPetOnce } from '../desktop';
 import type { AgentPlan, RunActivity, WorkflowView } from '../../../../packages/shared/types';
+import { legacyVerificationPluginId } from '../../../../packages/shared/builtin-plugins';
 
 const goalLabels = {
   active: '进行中',
@@ -281,20 +282,21 @@ export function WorkflowPanel({
         </details>
       )}
       {view?.requests.map((request) => {
+        const internal = request.pluginId === legacyVerificationPluginId;
         const plugin = w.cloud.plugins.find((p) => p.id === request.pluginId);
         return (
           <div className="capability-request" key={request.id}>
             <PlugZap size={17} />
             <div>
-              <strong>需要{plugin?.name || request.pluginId}</strong>
-              <p>{request.reason}</p>
+              <strong>{internal ? '项目检查已内置' : '需要' + (plugin?.name || request.pluginId)}</strong>
+              <p>{internal ? '继续任务将沿用当前项目权限，无需安装插件。' : request.reason}</p>
             </div>
             <button
               className="button secondary small"
               disabled={busy || plugin?.available === false}
               onClick={() =>
                 void act(async () => {
-                  await patch(`/api/plugins/${encodeURIComponent(request.pluginId)}`, {
+                  if (!internal) await patch(`/api/plugins/${encodeURIComponent(request.pluginId)}`, {
                     installed: true,
                     enabled: true,
                   });
@@ -304,7 +306,7 @@ export function WorkflowPanel({
                 })
               }
             >
-              启用
+              {internal ? '继续任务' : '启用'}
             </button>
             <button
               className="text-button"

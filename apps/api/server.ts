@@ -27,6 +27,7 @@ import {
 import { AssetService, registerAssetRoutes } from './assets.ts';
 import { registerPublications } from './publications.ts';
 import { officialCredentials } from './official-credentials.ts';
+import { registerPetVoice } from './pet-voice.ts';
 import { AdminService, registerAdminRoutes } from './admin.ts';
 import { boundedJson, registerDecisionRoutes } from './decisions.ts';
 import { providerFailureSummary } from '../../packages/shared/provider-error.ts';
@@ -113,6 +114,8 @@ export interface ApiOptions {
   voiceKey?: string;
   /** Programmatic protocol fixture only. Deployment uses the fixed Seed-Audio endpoint. */
   voiceEndpoint?: string;
+  /** Test fixture only. The deployed pet voice provider is fixed to Beijing. */
+  petVoiceEndpoint?: string;
   generationPollMs?: number;
   adminEmail?: string;
   adminPassword?: string;
@@ -465,6 +468,7 @@ export async function createApi(options: ApiOptions) {
   const actor = (req: object) => principals.get(req)!.user;
   const principal = (req: object) => principals.get(req)!;
   const credential = officialCredentials(app, store, options, actor, audit);
+  registerPetVoice(app, auth, principal, () => credential('bailian'), options.petVoiceEndpoint);
   const agentModels = new AgentModelSelectionService(store, model);
   agentModels.register(app, actor, audit);
   const decisions = registerDecisionRoutes(app, store, actor, {

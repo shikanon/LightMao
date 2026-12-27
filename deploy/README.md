@@ -12,7 +12,11 @@ node --env-file=/etc/lightmao/server.env dist/api/index.js
 
 API 默认只监听 `127.0.0.1:4318`。使用 `deploy/nginx.conf.example` 和 `deploy/lightmao-api.service` 作为反向代理及 systemd 模板，调整域名、证书、目录和运行账号后再启用。健康检查为 `/api/health`，管理页面为 `/admin`。
 
-管理站「官方密钥」中设置的凭据以 AES-256-GCM 加密。图片、视频、决策和感知未单独配置时使用方舟通用密钥。方舟通用与语音密钥优先使用管理站配置，移除该配置后分别读取 `ARK_API_KEY` 和 `DOUBAO_VOICE_API_KEY`。独立部署管理站时将 `dist/admin` 发布到站点根目录，同源代理 `/api/`，并将管理站的 HTTPS 来源加入 `LIGHTMAO_WEB_ORIGINS`。
+管理站「官方密钥」中设置的凭据以 AES-256-GCM 加密。图片、视频、决策和感知未单独配置时使用方舟通用密钥。方舟通用与豆包语音合成密钥优先使用管理站配置，移除该配置后分别读取 `ARK_API_KEY` 和 `DOUBAO_VOICE_API_KEY`。独立部署管理站时将 `dist/admin` 发布到站点根目录，同源代理 `/api/`，并将管理站的 HTTPS 来源加入 `LIGHTMAO_WEB_ORIGINS`。
+
+桌宠语音需要超级管理员在「官方密钥 → 桌宠实时语音（阿里云百炼）」设置北京地域的 API Key，并开通 `qwen3.5-omni-flash-realtime` 和 `qwen3-asr-flash-realtime`。该项独立于方舟和豆包语音。密钥由 API 服务使用，新连接立即采用更新后的密钥。移除密钥后，后台停止签发语音凭证。
+
+升级时请同步更新 API、管理站、桌面端及反向代理。参考 `deploy/nginx.conf.example` 为 `/api/voice/realtime` 转发 WebSocket 升级请求并保留 `Authorization` 请求头。API 服务需能连接 `wss://dashscope.aliyuncs.com`。客户端先用登录会话向 `POST /api/voice/session` 申请有效期 20 秒的一次性凭证，再连接同一 API 实例。每个账号最多同时连接 2 路，每分钟可申请 30 次。语音供应商费用由配置的百炼账号承担。
 
 若备份命令返回 `separateCredentialKeyRequired: true`，请将数据目录的 `official-credentials.key` 单独存放在受限的密钥备份位置。数据库备份只含密钥文件的指纹。恢复时在下方 restore 命令后加上 `--credential-key-file /secure/official-credentials.key`，工具会校验该文件并以 0600 权限恢复。缺失匹配的文件将无法恢复已保存的官方密钥。
 

@@ -1,4 +1,5 @@
 import { contentCreationTeam, contentPlugin, contentPluginKind } from '../../../../packages/shared/content-creation';
+import { permanentPluginName, permanentPlugins } from '../../../../packages/shared/builtin-plugins';
 import {
   builtinPluginToolsByScope,
   capabilityInScope,
@@ -51,6 +52,18 @@ export function currentCapabilities(
 }
 
 type Context = ReturnType<typeof capabilityContext>;
+
+// Older backends still send the Chinese names and the previous category.
+export function pluginDisplay(plugin: Plugin): Plugin {
+  const name = permanentPluginName(plugin.id);
+  return name ? { ...plugin, name, category: '官方内置' } : plugin;
+}
+
+export function pluginSearchAlias(id: string) {
+  if (id === permanentPlugins.browser.id) return '内置浏览器';
+  if (id === permanentPlugins.computer.id) return '电脑操作';
+  return '';
+}
 
 export function teamRange(matches: (id: ExpertTeamId) => boolean) {
   const content = matches(contentCreationTeam.id);

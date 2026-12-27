@@ -147,6 +147,22 @@ export class LocalSkills {
     const file = skill.manifest.find((f) => f.path === normalized) || fail(404, '技能资源不存在');
     return { file, bytes: await this.bytes(owner, file) };
   }
+  // Standalone resources are stored by digest. Resolve the installed version,
+  // never the package author's absolute paths or a mutable project mirror.
+  async scriptPaths(owner: string, id: string, expected: string) {
+    const skill = this.get(owner, id);
+    if (!skill.enabled || skillSummary(skill, 'local').sha256 !== expected)
+      fail(409, '技能已更新或停用，请重新选择后开始下一轮', 'SKILL_CHANGED');
+    const paths: Record<string, string> = {};
+    for (const file of skill.manifest) {
+      if (!/^scripts\/[\w.-]+\.py$/.test(file.path)) continue;
+      if (!skill.content.includes('scriptPaths["' + file.path + '"]')) continue;
+      if (Object.keys(paths).length >= 4) break;
+      await this.bytes(owner, file);
+      paths[file.path] = join(this.root(owner), file.sha256);
+    }
+    return Object.keys(paths).length ? paths : undefined;
+  }
   async page(
     owner: string,
     id: string,

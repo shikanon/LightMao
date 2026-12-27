@@ -1132,7 +1132,7 @@ export function Workbench({
           </div>
           <div>
             {embedded && <BrowserProfileBadge profiles={profiles} />}
-            {profiles.dialog}
+            {profiles.dialog(pages.tabs)}
             {visual.entry}
             {project?.access === 'read' && <span className="mode-label">只读项目</span>}
             <button

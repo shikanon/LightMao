@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AudioLines, Check, KeyRound, Keyboard, Monitor, X } from 'lucide-react';
+import { AudioLines, Keyboard, Monitor } from 'lucide-react';
 import { Toggle } from '../components/UI';
 import {
   desktopPetStatus, onDesktopPetChange, updateDesktopPet,
@@ -11,8 +11,6 @@ export function DesktopPetSettings() {
   const desktop = window.lightmaoDesktop;
   const [pet, setPet] = useState<DesktopPetStatus>();
   const [voice, setVoice] = useState<VoiceSettings>();
-  const [editing, setEditing] = useState(false);
-  const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -30,11 +28,6 @@ export function DesktopPetSettings() {
       setError(e instanceof Error ? e.message.replace(/^Error invoking remote method .+?: (Error: )?/, '') : '设置未保存');
     } finally { setBusy(false); }
   };
-  const save = (input: { key?: string | null; shortcut?: boolean }) => change(async () => {
-    setVoice(await desktop!.voiceSettings!(input));
-    setKey('');
-    setEditing(false);
-  });
   return (
     <section className="desktop-pet-settings" aria-labelledby="desktop-pet-heading">
       <div className="pet-preview-card">
@@ -53,7 +46,7 @@ export function DesktopPetSettings() {
             const chat = mode === 'chat';
             const Icon = chat ? AudioLines : Monitor;
             return (
-              <button key={mode} type="button" disabled={busy || !voice.configured}
+              <button key={mode} type="button" disabled={busy}
                 onClick={() => change(async () => { await desktop?.openVoice?.(mode); })}>
                 <Icon size={20} />
                 <strong>{chat ? '语音聊天' : '操作电脑'}</strong>
@@ -62,36 +55,14 @@ export function DesktopPetSettings() {
             );
           })}
         </div>
-        <p className="pet-voice-note">开启时，麦克风音频会发送至阿里云百炼（北京）。操作电脑时，复杂指令由当前会话的 Agent 执行。</p>
+        <p className="pet-voice-note">开启时，麦克风音频会经 LightMao 后台发送至阿里云百炼（北京）。操作电脑时，复杂指令由当前会话的 Agent 执行。</p>
         <div className="pet-voice-row">
           <Keyboard size={17} />
           <span>语音操作快捷键</span>
           <kbd>{voice.mac ? '⌘ ⇧ Space' : 'Ctrl + Shift + Space'}</kbd>
-          <Toggle label="语音操作快捷键" checked={voice.shortcut} disabled={busy || !voice.configured}
-            onChange={() => save({ shortcut: !voice.shortcut })} />
+          <Toggle label="语音操作快捷键" checked={voice.shortcut} disabled={busy}
+            onChange={() => change(async () => setVoice(await desktop!.voiceSettings!({ shortcut: !voice.shortcut })))} />
         </div>
-        <div className="pet-voice-row">
-          <KeyRound size={17} />
-          <span>百炼 API Key</span>
-          {voice.configured && <>
-            <small><Check size={14}/> 已保存在本机</small>
-            <button className="text-button" onClick={() => { setKey(''); setEditing(!editing); }}>
-              {editing ? '取消' : '管理'}
-            </button>
-          </>}
-        </div>
-        {(!voice.configured || editing) && (
-          <form className="pet-voice-key" onSubmit={e => { e.preventDefault(); void save({ key: key.trim() }); }}>
-            <input className="input" type="password" autoComplete="off" spellCheck={false} maxLength={1027}
-              aria-label="百炼 API Key" placeholder={voice.configured ? '输入新密钥' : '输入北京地域 API Key'}
-              value={key} onChange={e => setKey(e.target.value)} />
-            {voice.configured && !key ?
-              <button type="button" className="button secondary" disabled={busy} onClick={() => save({ key: null })}>
-                <X size={14}/> 移除密钥
-              </button> :
-              <button className="button primary" disabled={busy || !key.trim()}>保存</button>}
-          </form>
-        )}
       </>}
       {error && <p className="inline-error" role="alert">{error}</p>}
     </section>

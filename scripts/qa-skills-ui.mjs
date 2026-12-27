@@ -210,6 +210,35 @@ try {
     assert(await tools.locator(selector).first().evaluate((row) => row.scrollWidth <= row.clientWidth));
   };
   await checkCatalog('.capability-card');
+  const official = page.locator('.capability-group').filter({
+    has: page.locator('summary', { hasText: '官方内置' }),
+  });
+  const pluginSearch = page.getByPlaceholder('搜索插件…');
+  assert.deepEqual(await official.getByRole('heading').allTextContents(), ['browser use', 'computer use']);
+  assert.equal(await page.getByRole('heading', { name: '项目技术检查', exact: true }).count(), 0);
+  await page.getByRole('heading', { name: '视觉与音频理解', exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await shot('official-plugins');
+  for (const [name, alias] of [['browser use', '内置浏览器'], ['computer use', '电脑操作']]) {
+    await pluginSearch.fill(alias);
+    await official.getByRole('heading', { name, exact: true }).waitFor();
+    await official.getByRole('button', { name: '配置：' + name, exact: true }).click();
+    const dialog = configDialog();
+    await dialog.getByText(/不可卸载/).waitFor();
+    assert.equal(await dialog.getByRole('button', { name: /卸载/ }).count(), 0);
+    const toggle = dialog.getByRole('switch', { name: '全局启用' + name });
+    assert(await toggle.isEnabled());
+    if (name === 'browser use') await shot('official-plugin-settings');
+    await toggle.click();
+    await dialog.getByRole('switch', { checked: false }).waitFor();
+    await toggle.click();
+    await dialog.getByRole('switch', { checked: true }).waitFor();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  }
+  await pluginSearch.fill('项目技术检查');
+  await page.getByText('没有匹配的插件', { exact: true }).waitFor();
+  await pluginSearch.fill('');
+  record('Official browser and desktop plugins support Chinese search and toggling without uninstall');
   await navigate('工作台');
   const contentTeam = '内容创作工作台';
   const canvasTeam = '游戏制作工作台 · Canvas 2D';
@@ -343,6 +372,28 @@ try {
   assert.equal(await starDew.getByLabel('项目名称', { exact: true }).inputValue(), '星露秘境');
   await starDew.getByText('项目目录', { exact: true }).waitFor();
   await shot('star-dew-project-settings');
+  const directory = starDew.locator('.project-directory-field');
+  const copyPath = directory.getByRole('button', { name: '复制星露秘境路径', exact: true });
+  await copyPath.waitFor();
+  assert.equal(await directory.locator('button, input').count(), 1);
+  const projectPath = db.list('project', owner).find((p) => p.name === '星露秘境').root;
+  await directory.locator('summary').click();
+  await directory.getByText(projectPath, { exact: true }).waitFor();
+  // Observe the copy action without reading or replacing the user's clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { async writeText(value) { this.copied = value; } },
+    });
+  });
+  try {
+    await copyPath.click();
+    await page.waitForFunction((path) => navigator.clipboard.copied === path, projectPath);
+  } finally {
+    await page.evaluate(() => delete navigator.clipboard);
+  }
+  await directory.locator('summary').click();
+  record('Existing projects only expose path inspection and copying for the bound directory');
   await starDew.getByLabel('项目简介', { exact: true }).fill('切换标签时保留尚未保存的修改');
   await starDew.getByRole('tab', { name: '技能与工具', exact: true }).click();
   await starDew.getByRole('tab', { name: '基本信息', exact: true }).click();
@@ -415,6 +466,7 @@ try {
     .getByRole('tab').allTextContents(), ['技能', '工具']);
   await sampleCapabilities.getByRole('tab', { name: '工具', exact: true }).click();
   await sampleCapabilities.getByText('纯前端游戏引擎', { exact: true }).waitFor();
+  assert.equal(await sampleCapabilities.getByText('项目技术检查', { exact: true }).count(), 0);
   await shot('star-dew-project-capabilities');
   await sampleCapabilities.getByRole('button', { name: '关闭对话框', exact: true }).click();
   record('Project and Workbench open capability settings; pauses update skill choices and leave other projects alone');
@@ -524,6 +576,7 @@ try {
     has: page.getByText('全局', { exact: true }),
   });
   await builtinDetails.waitFor();
+  await builtinDetails.getByRole('button', { name: '卸载插件', exact: true }).waitFor();
   assert.equal(await globalTools.getByText('search_web_guidance', { exact: true }).isVisible(), false);
   await builtinDetails.locator('summary').filter({ hasText: '查看工具' }).click();
   await globalTools.getByText('search_web_guidance', { exact: true }).waitFor();
@@ -1071,7 +1124,7 @@ try {
   await page.getByRole('button', { name: '清空搜索', exact: true }).click();
   assert.equal(await marketSearch.inputValue(), '');
   await marketSearch.fill('内容创作');
-  for (const name of ['去AI味', '短视频脚本与分镜']) {
+  for (const name of ['去AI味', '短视频脚本与分镜', 'Music Search']) {
     const row = page.locator('.skill-market-row').filter({
       has: page.getByRole('heading', { name, exact: true }),
     });
@@ -1082,6 +1135,8 @@ try {
     assert.equal(await preview.getByRole('checkbox', { name: /安装后启用/ }).isChecked(), false);
     const files = await preview.locator('.skill-import-files > div').count();
     assert(files > 2);
+    if (name === 'Music Search')
+      await preview.getByText('scripts/music_search.py', { exact: true }).waitFor();
     assert.equal(db.list('local-skill', owner).length, 0);
     await preview.getByRole('button', { name: '确认安装', exact: true }).click();
     await row.getByText('已安装', { exact: true }).waitFor();
@@ -1112,7 +1167,7 @@ try {
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('skill-market-content');
   record(
-    'Both content creation skills require confirmation, start disabled and can be enabled, disabled and removed',
+    'All three content creation skills require confirmation, start disabled and can be enabled, disabled and removed',
   );
   await manage('管理技能', godotTeam);
   await market.click();

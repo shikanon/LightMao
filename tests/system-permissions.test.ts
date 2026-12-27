@@ -62,6 +62,29 @@ test('command guidance distinguishes OS diagnostics from unrelated or successful
   assert.equal(systemPermissionIssue('bash', 'EPERM', failed, true), undefined);
 });
 
+test('shell diagnostics distinguish network policy, OS errors and conflicts without granting access', () => {
+  const output = JSON.stringify({ status: 'failed', stage: 'loopback_bind', code: 'EPERM' });
+  const receipt = JSON.stringify({ output });
+  const failed = { status: 'failed', failed: true };
+  const hint = (shellAccess: string, log = output) => toolFeedback('bash', JSON.stringify({ output: log }),
+    { ...failed, shellAccess }, true)!.hint;
+  assert.match(hint('full'), /已用全部权限/);
+  assert.match(hint('sandbox'), /限制外连/);
+  assert.match(hint('native', 'WinError 10013'), /系统用户终端/);
+  assert.match(hint('full', 'EADDRINUSE'), /端口已被占用/);
+  assert.match(hint('full', 'curl: (60) SSL certificate problem'), /保留证书验证/);
+  if (process.platform === 'darwin') {
+    const missingIssuer = 'curl: (60) SSL certificate problem: unable to get local issuer certificate';
+    assert.match(hint('full', missingIssuer), /CURL_SSL_BACKEND=secure-transport/);
+    assert.doesNotMatch(hint('sandbox', missingIssuer), /CURL_SSL_BACKEND/);
+  }
+  assert.doesNotMatch(hint('native', 'Permission denied (publickey).'), /系统用户终端/);
+  assert.equal(systemPermissionIssue('bash', receipt, failed, true), undefined);
+  assert.equal(systemPermissionIssue('bash', receipt, { ...failed, code: 'EACCES' }, true), 'command');
+  assert.equal(toolFeedback('bash', receipt, { shellAccess: 'full' }, false), undefined);
+  assert.doesNotMatch(toolFeedback('bash', receipt, { ...failed, shellAccess: 'full', outcome: 'unknown' }, true)!.hint, /已用全部权限/);
+});
+
 test('Windows checks the main and Agent processes independently, ignoring other elevated processes', () => {
   const agent = process.pid + 1;
   const metrics = [

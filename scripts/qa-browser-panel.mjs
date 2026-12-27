@@ -660,6 +660,19 @@ try {
     assert.deepEqual(await modes.getByRole('button').allTextContents(), ['共享', '隔离']);
     assert.equal(await profiles.getByRole('button', { pressed: true }).innerText(), '默认档案');
     await capturePicker('shared-settings');
+    await profiles.getByRole('button', { name: '新建共享档案' }).click();
+    const field = picker.getByLabel('档案名称');
+    await field.fill(' 默认档案 ');
+    assert.equal(await field.getAttribute('aria-invalid'), 'true');
+    assert(await picker.locator('button[type=submit]').isDisabled());
+    await picker.getByText('名称已使用', { exact: true }).waitFor();
+    await field.fill('默认档案 2');
+    assert.notEqual(await field.getAttribute('aria-invalid'), 'true');
+    assert.equal(await picker.getByText('名称已使用').count(), 0);
+    assert(await picker.locator('button[type=submit]').isEnabled());
+    await field.fill('默认档案');
+    await picker.getByRole('button', { name: '选择已有档案' }).click();
+    assert(await profiles.getByRole('button', { pressed: true }).evaluate(n => n === document.activeElement));
     await account('工作账号', 'LightMaoQA/1.0');
     assert.equal(await picker.locator('button[type=submit]').innerText(), '新建并使用');
     await page.screenshot({ path: join(output, 'profiles.png') });
@@ -671,6 +684,7 @@ try {
     assert.deepEqual(await read(true), ['LightMaoQA/1.0', 'one']);
     await button('切换浏览器档案').click();
     await account('个人账号', 'LightMaoQA/2.0');
+    await picker.getByText('已手动打开的标签保留原档案', { exact: true }).waitFor();
     await apply();
     await page.getByRole('tab', { name: '个人账号 · ' + new URL(testSite).host }).waitFor();
     await until(async () => ((await views())[0]?.text?.trim().length ?? 0) > 20);

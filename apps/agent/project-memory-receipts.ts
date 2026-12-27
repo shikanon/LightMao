@@ -91,7 +91,7 @@ export function lessonObservation(receipt: MemoryToolReceipt) {
     !args.path
       .replaceAll('\\', '/')
       .split('/')
-      .some((part) => ['memory', '.', '..'].includes(part)) &&
+      .some((part) => ['memory', '.lightmao', '.', '..'].includes(part.toLowerCase())) &&
     receipt.resultDetails?.filePage === true
   ) {
     const marker = '\n<file_contents untrusted="true">\n',

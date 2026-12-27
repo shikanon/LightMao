@@ -1,4 +1,4 @@
-// Dedicated Electron process. Only the provider, key store and OS driver are
+// Dedicated Electron process. Only voice authorization, the provider and OS driver are
 // doubles; permissions, the mic worklet, playback and the IPC path are real.
 const { app, ipcMain, powerMonitor } = require('electron');
 const { createDesktopPet } = require('../apps/desktop/desktop-pet.cjs');
@@ -15,8 +15,8 @@ app.whenReady().then(() => {
   const stats = { modes: [], closed: 0, frames: 0, badFrames: 0, mutes: [], interrupted: 0 };
   const qa = globalThis.voiceQA = { stats };
   const voice = installVoice({
-    profile, ipcMain, powerMonitor,
-    safeStorage: { decryptStringAsync: async () => ({ result: 'offline' }) },
+    ipcMain, powerMonitor,
+    authorize: async () => 'offline',
     driver: { execute: async () => '已向下滚动' },
     connect({ mode, emit }) {
       qa.emit = emit;

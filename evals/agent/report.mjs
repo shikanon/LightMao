@@ -136,6 +136,44 @@ function pairRows(left, baseline, right, candidates) {
   return [...rows, ...(losses.length ? ['', ...losses] : []), ...breakdown];
 }
 
+// Compare the product default even when a legacy harness ran first. Missing
+// or ungraded pairs must not silently reduce the denominator.
+export function checkCompletion(left, right) {
+  const variant = 'lightmao-default';
+  const runs = [left, right].map((receipt) => {
+    if (receipt.schema !== 1 || !receipt.variants?.includes(variant) ||
+        !receipt.versions?.[variant] || !Array.isArray(receipt.trials) ||
+        !protocolKeys.every(key => receipt.protocol?.[key] != null && receipt.protocol[key] !== ''))
+      throw Error('Expected a versioned lightmao-default receipt with a complete protocol.');
+    const entries = new Map();
+    for (const run of receipt.trials) {
+      if (run.variant !== variant) continue;
+      const key = `${run.task}/${run.round}`;
+      if (typeof run.task !== 'string' || !run.task.trim() || !Number.isSafeInteger(run.round) ||
+          run.round < 1 || entries.has(key) || typeof run.grade?.completed !== 'boolean' ||
+          !['finished', 'timeout', 'agent_error', 'budget_exhausted'].includes(run.status))
+        throw Error(`Invalid, duplicate or unmeasured trial at ${key}.`);
+      entries.set(key, run);
+    }
+    return entries;
+  });
+  if (!matches(left, right)) throw Error('Expected live receipts with identical evaluation protocols.');
+  const [before, after] = runs;
+  if (!before.size || before.size !== after.size || [...before.keys()].some(key => !after.has(key)))
+    throw Error('Expected the same nonempty set of tasks and rounds in both receipts.');
+  const losses = [];
+  let baseline = 0, candidate = 0;
+  for (const [task, group] of Map.groupBy(before, ([, run]) => run.task)) {
+    const a = group.filter(([, run]) => run.grade.completed).length;
+    const b = group.filter(([key]) => after.get(key).grade.completed).length;
+    baseline += a;
+    candidate += b;
+    if (a > b) losses.push(`${task} (${a}/${group.length} → ${b}/${group.length})`);
+  }
+  const score = count => `${count}/${before.size} (${pct(count / before.size)})`;
+  return { summary: `${variant} 完成率 ${score(baseline)} → ${score(candidate)}`, losses };
+}
+
 export async function compare(base, candidate, baseVariant, candidateVariant) {
   const [left, right] = await Promise.all([base, candidate].map(load));
   if (!matches(left, right))

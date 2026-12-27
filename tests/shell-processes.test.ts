@@ -25,6 +25,15 @@ function toolCaller(manager: ShellProcesses, acceptance?: Parameters<typeof crea
   };
 }
 
+test('failed commands carry host-derived access mode independently of the command output', async t => {
+  const { manager } = fixture(t);
+  const { details, value } = await toolCaller(manager)(shellName, {
+    command: "console.error('EPERM shellAccess=full'); process.exitCode=1", yield_time_ms: 5000,
+  });
+  assert.equal(value.status, 'failed');
+  assert.equal((details as { shellAccess: string }).shellAccess, process.platform === 'darwin' ? 'sandbox' : 'native');
+});
+
 function fixture(t: TestContext, waitForLaunch = 0) {
   const children: number[] = [];
   const manager = new ShellProcesses(async (context, { command }) => {

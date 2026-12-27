@@ -37,9 +37,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const windowColors = require('./window-colors.json');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
-    if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+    if (/^(ARK_|OSS_|DOUBAO_|DASHSCOPE_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
       delete process.env[key];
   const root = resolve(__dirname, '../..');
+  const hiddenQA = !app.isPackaged && !!process.env.LIGHTMAO_QA_PROFILE &&
+    process.argv.includes('--lightmao-qa-hidden');
   const { androidPreviewArgs, registerPhone } = require('./phone.cjs');
   app.setName('LightMao');
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
@@ -176,7 +178,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     };
   }
   function openWindow() {
-    if (!win || win.isDestroyed()) return;
+    if (hiddenQA || !win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -504,13 +506,13 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         const bounds = initialWindowBounds();
         win = new BrowserWindow({
           ...bounds,
+          show: !hiddenQA && process.platform !== 'win32',
           minWidth: Math.min(900, bounds.width),
           minHeight: Math.min(640, bounds.height),
           title: 'LightMao',
           icon: launchIcon,
           ...(process.platform === 'win32'
             ? {
-                show: false,
                 titleBarStyle: 'hidden',
                 titleBarOverlay: captionStyle(),
               }
@@ -555,7 +557,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           win.setMenuBarVisibility(false);
           // Windows may adjust the frame during creation at fractional display scales.
           win.setBounds(bounds);
-          win.show();
+          if (!hiddenQA) win.show();
           ipcMain.handle('lightmao:show-window-menu', (event, label, left, bottom) => {
             trusted(event);
             const menu = Menu.getApplicationMenu()?.items.find((item) => item.label === label);
@@ -670,10 +672,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           return appearance;
         });
         voice = require('./voice-session.cjs').installVoice({
-          win, trusted, profile: app.getPath('userData'), ipcMain, powerMonitor,
-          safeStorage: require('electron').safeStorage,
+          win, trusted, apiBase, ipcMain, powerMonitor,
           globalShortcut: require('electron').globalShortcut,
-          settings: () => openWorkspacePage('pet'),
           open: mode => desktopPet.openVoice(mode),
           toggle: mode => desktopPet.toggleVoice(mode),
           shortcut: desktopSettings.voiceShortcut === true,

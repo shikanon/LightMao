@@ -24,7 +24,6 @@ async function waitFor(check, message) {
 }
 try {
   await mkdir(output, { recursive: true });
-  await writeFile(join(profile, 'voice-bailian.bin'), 'offline');
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
     if (/^(LIGHTMAO_|DASHSCOPE_|ELECTRON_RUN_AS_NODE$)/.test(name)) delete env[name];

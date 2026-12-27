@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api, patch, post, currentAuthUser } from '../../../../packages/ui/api';
 import { copyText } from '../../../../packages/ui/clipboard';
+import { permanentPluginName } from '../../../../packages/shared/builtin-plugins';
 import { useAdmin } from '../context';
 import { Credentials } from './Credentials';
 import { Publications } from './Publications';
@@ -481,8 +482,8 @@ function PluginList({
               {plugins.map((p) => (
                 <tr key={p.id}>
                   <td data-label="内置插件">
-                    <strong>{p.name}</strong>
-                    <small>v{p.version}</small>
+                    <strong>{permanentPluginName(p.id) ?? p.name}</strong>
+                    <small>{permanentPluginName(p.id) && '官方内置 · 不可卸载 · '}v{p.version}</small>
                   </td>
                   <td data-label="工具">
                     <div className="code-tags">
@@ -496,7 +497,7 @@ function PluginList({
                   </td>
                   <td data-label="上架">
                     <Toggle
-                      label={`上架${p.name}`}
+                      label={`上架${permanentPluginName(p.id) ?? p.name}`}
                       checked={p.available}
                       disabled={!!pending}
                       onChange={() =>

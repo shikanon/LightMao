@@ -1,4 +1,4 @@
-import { dirname } from 'node:path';
+import { checkWindowsFilePermissions } from './windows-file-permissions.ts';
 import {
   listFiles,
   readProjectFile,
@@ -78,13 +78,8 @@ async function main() {
         packagedSurfaces?: PackagedModuleSurface[];
       };
     };
-    if (process.platform === 'win32') {
-      const permissions = process.permission;
-      if (!permissions?.has('fs.read', root) || permissions.has('fs.read', dirname(root)) ||
-          permissions.has('fs.write', root) !== (writable === true) || permissions.has('fs.write', dirname(root)) ||
-          permissions.has('child') || permissions.has('worker') || permissions.has('addons'))
-        throw Error('项目文件权限自检失败');
-    }
+    if (process.platform === 'win32')
+      checkWindowsFilePermissions(root, writable === true, process.permission);
     if (expectedVersion !== undefined &&
         ((expectedVersion === null && operation !== 'write_file') ||
          (expectedVersion !== null && !/^[a-f0-9]{64}$/.test(expectedVersion)) ||
@@ -204,7 +199,11 @@ async function main() {
     const e = error as Error & { code?: string; statusCode?: number; directoryObservation?: unknown };
     const observation = requestedOperation === 'list_files' && e.code === PROJECT_DIRECTORY_MISSING
       ? missingDirectoryObservation(e.directoryObservation, requestedPath) : undefined;
-    const result = { ok: false, error: e.message, code: e.code, statusCode: e.statusCode,
+    const denial = e as Error & { permission?: string; resource?: string };
+    const message = e.code === 'ERR_ACCESS_DENIED'
+      ? [e.message, denial.permission, denial.resource, e.stack?.split('\n').slice(1, 5).join('\n')].filter(Boolean).join('\n')
+      : e.message;
+    const result = { ok: false, error: message, code: e.code, statusCode: e.statusCode,
       ...(observation ? { directoryObservation: observation } : {}) };
     const sourceMutation = workerFileMutationEffect(
       requestedOperation ?? '', requestedArguments, mutationPaths?.files() ?? [], result);

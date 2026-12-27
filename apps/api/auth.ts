@@ -194,17 +194,18 @@ export class AuthService {
       throw error;
     }
   }
+  sessionActive(userId: string, sessionId: string) {
+    const session = this.store.get<StoredSession>('auth-session', sessionId, userId);
+    return !!session && !session.revokedAt && session.expires > this.clock();
+  }
   authenticate(authorization?: string): Principal {
     if (!authorization?.startsWith('Bearer ')) return fail(401, '请先登录', 'AUTH_REQUIRED');
     const token = this.store.get<StoredToken>('token', digest(authorization.slice(7)));
     if (!token || token.expires <= this.clock())
       return fail(401, '登录已过期，请重新登录', 'AUTH_EXPIRED');
     const user = this.user(token.userId);
-    if (token.sessionId) {
-      const session = this.store.get<StoredSession>('auth-session', token.sessionId, user.id);
-      if (!session || session.revokedAt || session.expires <= this.clock())
-        return fail(401, '登录已过期，请重新登录', 'AUTH_EXPIRED');
-    }
+    if (token.sessionId && !this.sessionActive(user.id, token.sessionId))
+      return fail(401, '登录已过期，请重新登录', 'AUTH_EXPIRED');
     if (token.kind === 'device') {
       const grant = this.store.get<StoredDevice>('auth-device', token.deviceGrantId!, user.id);
       if (

@@ -31,6 +31,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import { PROJECT_MEMORY_RECALL_LIMIT, memoryMatchWindow, projectMemoryStartup, rankProjectMemory } from './project-memory-search.ts';
 import { projectPath } from './sandbox.ts';
 import { ProjectService } from './projects.ts';
+import { publishProjectMemoryCopy } from './project-memory-copy.ts';
 import { rankingSignal, writeRankingSignal, type RankingFeedback } from './project-memory-feedback.ts';
 import { noteUsage, reviewPriority, type MemoryAccess, type MemoryUsage } from './project-memory-usage.ts';
 import {
@@ -82,7 +83,8 @@ import {
  * File-first project memory.
  *
  * Project Markdown is the authoring surface for manual drafts. Host-created
- * notes and indexes stay beside the database, even after approval.
+ * originals and indexes stay beside the database, even after approval. The
+ * per-project Markdown exports are one-way copies, outside the draft scanner.
  *
  * Because a model can also rewrite frontmatter (including a self-declared
  * `status: approved`), the host keeps a small trust registry in SQLite:
@@ -784,7 +786,15 @@ export class ProjectMemoryFiles {
     return this.serialized(() => this.syncProject(owner, projectId));
   }
 
-  private async syncProject(owner: string, projectId: string): Promise<{ changed: number }> {
+  /** Explicit write-side reconciliation. Merely opening a project, listing
+   * notes or composing a read-only request must not create project files. */
+  async refreshProjectCopy(owner: string, projectId: string): Promise<void> {
+    const stored = this.store.get<{ root: string; internalTaskId?: string }>('project', projectId, owner);
+    if (!stored || stored.root !== this.root || stored.internalTaskId) return;
+    await this.serialized(() => this.syncProject(owner, projectId, true));
+  }
+
+  private async syncProject(owner: string, projectId: string, publish = false): Promise<{ changed: number }> {
     // A read-only grant can consult the last committed view. It must never
     // replay an intent, import a working file or refresh a derived index.
     if ((await this.access(owner, projectId, false)).access !== 'write') {
@@ -801,7 +811,7 @@ export class ProjectMemoryFiles {
       dirExists = false;
     }
     const regs = this.regs(owner, projectId);
-    if (!dirExists && !regs.length) return { changed: 0 };
+    if (!dirExists && !regs.length && !publish) return { changed: 0 };
     const files = await this.listMarkdownFiles();
     const paths = files.map((abs) => this.relOf(abs)).filter((rel) => !this.hostPath(rel));
     for (const reg of regs) {
@@ -1016,7 +1026,7 @@ export class ProjectMemoryFiles {
       }
     }
 
-    await this.rebuildReadmeIfNeeded(owner, projectId);
+    await this.rebuildReadmeIfNeeded(owner, projectId, publish);
     return { changed };
   }
 
@@ -1171,7 +1181,7 @@ export class ProjectMemoryFiles {
     action: 'demote' | 'restore', reason: string) {
     return this.serialized(async () => {
       const raw = await this.requireDecision(owner, projectId, id, revision);
-      return this.transaction(() => {
+      const result = this.transaction(() => {
         const current = this.requireReg(raw.id, owner, projectId);
         if (current.revision !== revision || current.diskSha !== raw.diskSha) this.revisionConflict();
         const note = this.projectEffective(current) ?? current;
@@ -1180,6 +1190,8 @@ export class ProjectMemoryFiles {
           reason: reason.trim().slice(0, 400), acknowledged: correction && correction.sha256 + ':' + correction.ref });
         return { id: note.id, feedback: this.rankingFeedback(note) };
       });
+      await this.rebuildReadmeIfNeeded(owner, projectId, true);
+      return result;
     });
   }
 
@@ -1431,11 +1443,42 @@ export class ProjectMemoryFiles {
     ].join('\n');
   }
 
-  private async rebuildReadmeIfNeeded(owner: string, projectId: string) {
-    if ((await this.access(owner, projectId, false)).access !== 'write') return;
+  private async rebuildReadmeIfNeeded(owner: string, projectId: string, publish = false) {
+    const project = await this.access(owner, projectId, false);
+    if (project.access !== 'write') return;
     await this.checkFileFacts(owner, projectId);
     const active = this.effectiveRegs(owner, projectId)
       .sort((a, b) => a.path.localeCompare(b.path));
+    if (publish) {
+      const settings = activeIntents(this.store, owner, projectId);
+      const visible = active.filter(note => meaningFor(note, settings).use !== 'shadowed');
+      const conflicts = conflictingRules(visible);
+      const notes = visible.flatMap(note => {
+        // Only the host intake can assign intakeFilename. Hand-authored drafts,
+        // private preferences, provisional claims and raw receipts stay out.
+        if (!note.intakeFilename || !note.body.trim() || note.pendingCorrection || note.pendingLockedEdit)
+          return [];
+        const meaning = this.readMeaning(note, conflicts);
+        if (meaning.use !== 'apply' && meaning.use !== 'reference') return [];
+        return [{ title: note.title, body: note.body, category: note.category,
+          approvalOrigin: note.approvalOrigin, appliesWhen: meaning.appliesWhen, withdrawWhen: meaning.withdrawWhen }];
+      });
+      // Agent proposals can already be recalled before human review. Export
+      // those as references only, separate from confirmed rules and designs.
+      const references = this.regs(owner, projectId).flatMap(note => {
+        const intake = note.intakeFilename?.match(/^intake-([0-9a-f]{64})\.md$/)?.[1];
+        if (!intake || note.status !== 'candidate' || note.provisional?.state !== 'active' ||
+            note.proposedReplacementId || note.pendingCorrection || note.pendingLockedEdit ||
+            meaningFor(note, settings).use === 'shadowed' || !this.provisionalSource(note) ||
+            this.rankingFeedback(note) || suggestedMemoryReplacements(note, visible).length) return [];
+        const origin = this.store.get<{ trigger: string; projectId: string; noteId?: string }>(
+          'project-memory-intake', intake, owner);
+        if (origin?.trigger !== 'agent-proposal' || origin.projectId !== projectId || origin.noteId !== note.id)
+          return [];
+        return [{ title: note.title, body: note.body, ...memoryConditions(note) }];
+      });
+      await publishProjectMemoryCopy(this.store, owner, project, notes, references);
+    }
     const scope = noteIdForScope(owner, projectId, 'readme');
     const path = '_index/' + scope + '/' + INDEX_FILENAME;
     const metaId = `readme:${scope}`;
@@ -1785,7 +1828,7 @@ export class ProjectMemoryFiles {
         this.recordHistory(current, active ? 'provisional-resumed' : 'provisional-paused');
         return this.toView(current, []);
       });
-      if (ownDeclaration) await this.rebuildReadmeIfNeeded(owner, projectId);
+      await this.rebuildReadmeIfNeeded(owner, projectId, true);
       return view;
     });
   }
@@ -2032,7 +2075,7 @@ export class ProjectMemoryFiles {
       ).run(WRITE_KIND, write.id, next.owner, JSON.stringify(write)).changes) this.revisionConflict();
     });
     await this.settleWrite(write, next.owner);
-    await this.rebuildReadmeIfNeeded(next.owner, next.projectId);
+    await this.rebuildReadmeIfNeeded(next.owner, next.projectId, action !== 'intake-created');
     return this.reviewView(next, this.regs(next.owner, next.projectId));
   }
 
@@ -2649,7 +2692,7 @@ export class ProjectMemoryFiles {
         marked++;
       });
     }
-    if (marked) await this.rebuildReadmeIfNeeded(owner, projectId);
+    if (marked) await this.rebuildReadmeIfNeeded(owner, projectId, true);
     return marked;
   }
 
@@ -2726,7 +2769,7 @@ export class ProjectMemoryFiles {
     }
     if (sampled.length < tracked.length)
       this.store.put(META_KIND, owner, { id: cursorId, noteId: sampled.at(-1)!.id });
-    if (changed) await this.rebuildReadmeIfNeeded(owner, projectId);
+    if (changed) await this.rebuildReadmeIfNeeded(owner, projectId, true);
     return changed;
   }
 
@@ -3370,7 +3413,7 @@ export async function reconcileAllProjectMemory(store: Store): Promise<void> {
       if (!project.id || !project.root || project.status === 'archived' || (project.access && project.access !== 'write')) continue;
       await projects.requireAccess(project.id, row.owner, true, project.root);
       const service = new ProjectMemoryFiles(store, project.root);
-      await service.sync(row.owner, project.id);
+      await service.refreshProjectCopy(row.owner, project.id);
       await service.refreshCodeReview(row.owner, project.id);
       await projects.requireAccess(project.id, row.owner, true, project.root);
       await new ProjectMemoryTrials(store, service).publishPending(row.owner, project.id);

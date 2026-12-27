@@ -1,3 +1,4 @@
+import { permanentPlugins } from './builtin-plugins.ts';
 import type { Plugin, Skill } from './types.ts';
 
 export const computerNames = [
@@ -7,9 +8,7 @@ export const computerNames = [
   'computer_wait',
 ];
 export const computerPlugin: Plugin = {
-  id: 'computer-use',
-  name: '电脑操作',
-  category: '运行与验证',
+  ...permanentPlugins.computer,
   publisher: 'LightMao',
   description:
     '在桌面端操作独立 Edge 或 Chrome 网页。Apple Silicon Mac 另支持指定应用窗口。',

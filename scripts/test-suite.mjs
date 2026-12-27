@@ -19,10 +19,13 @@ const unitTests = new Set([
   'tests/agent-runtime.test.ts',
   'tests/content-creation.test.ts',
   'tests/shell-processes.test.ts',
+  'tests/shell-output.test.ts',
   'tests/shell-launcher.test.ts',
+  'tests/windows-access.test.ts',
   'tests/shell-host.test.ts',
   'tests/subagent-role-skills.test.ts',
   'tests/skill-market.test.ts',
+  'tests/music-search.test.ts',
   'tests/capability-state.test.ts',
   'tests/collaboration-team-scope.test.ts',
   'tests/working-memory.test.ts',
@@ -34,6 +37,8 @@ const unitTests = new Set([
   'tests/browser-routing.test.ts',
   'tests/private-tool-archive.test.ts',
   'tests/tool-receipt-recovery.test.ts',
+  'tests/tool-call-identity.test.ts',
+  'tests/tool-information.test.ts',
   'tests/page-guidance.test.ts',
   'tests/visual-recovery.test.ts',
   'tests/file-policy.test.ts',
@@ -56,6 +61,7 @@ const unitTests = new Set([
   'tests/voice-agent.test.ts',
   'tests/voice-control.test.ts',
   'tests/voice-realtime.test.ts',
+  'tests/voice-service.test.ts',
   'tests/board-worktree.test.ts',
   'tests/agent-model-selection.test.ts',
   'tests/personal-model.test.ts',
@@ -86,6 +92,8 @@ const unitTests = new Set([
   'tests/project-memory-intent.test.ts',
   'tests/memory-history-hints.test.ts',
   'tests/project-memory-intake.test.ts',
+  'tests/project-memory-copy.test.ts',
+  'tests/project-skill-files.test.ts',
   'tests/project-memory-search.test.ts',
   'tests/memory-history-dedup.test.ts',
   'tests/desktop-rpc.test.ts',
@@ -121,6 +129,7 @@ const unitTests = new Set([
 if (process.platform === 'darwin') {
   unitTests.add('tests/isolation.test.ts');
   unitTests.add('tests/file-changes-native.test.ts');
+  unitTests.add('tests/full-disk-files-native.test.ts');
   unitTests.add('tests/project-capability-recovery-native.test.ts');
   unitTests.add('tests/execution-feedback-native.test.ts');
   unitTests.add('tests/general-verification-native.test.ts');
@@ -147,7 +156,24 @@ const regressionTests = new Set([
   'tests/model-http-observation.test.ts',
 ]);
 
-const coreTests = new Set([...unitTests, ...regressionTests]);
+// Exercise authorization, delivery and recovery independently of the GUI.
+// Keep the existing fast/native/media selections intact.
+const coreTests = new Set([
+  ...unitTests,
+  ...regressionTests,
+  'tests/admin.test.ts',
+  'tests/assets.test.ts',
+  'tests/device-scheduler.test.ts',
+  'tests/mcp.test.ts',
+  'tests/projects.test.ts',
+  'tests/goal-failure-recovery.test.ts',
+  'tests/goal-parent-continuation.test.ts',
+  'tests/goal-quality.test.ts',
+  'tests/goal-recovery-context.test.ts',
+  'tests/goal-review-authority.test.ts',
+  'tests/goal-review-budget.test.ts',
+]);
+if (process.platform === 'darwin') coreTests.add('tests/goal-coordinator.test.ts');
 
 const heavyPattern =
   /(?:godot|audio|video|media|browser|playtest|render|three|electron|desktop|asset|reference|perception|capture|image|engine|graphic|pixel|frame|sound|movie|recorder|visual)/i;

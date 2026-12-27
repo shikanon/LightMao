@@ -87,15 +87,8 @@ export function ProjectMemoryPolicy({
   }
   return (
     <details className="memory-policy" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>项目约定与近期经验</summary>
-      <p>清理会话后，项目约定仍然有效。移除并保存后，将重新采用仍有效的同名记忆或个人偏好。</p>
-      <details className="memory-policy-help">
-        <summary>如何只在分支或本轮临时修改</summary>
-        <p>在会话中单独发送下面任意一行，项目约定保持不变。</p>
-        <code>本分支：导出格式 = CSV</code>
-        <code>仅本次：导出格式 = PDF</code>
-        <code>本分支：导出格式 = 恢复默认</code>
-      </details>
+      <summary>固定约定与近期经验</summary>
+      <p>固定约定优先于同名经验，清理会话后仍有效。</p>
       {error && <p role="alert">{error}</p>}
       {data && (
         <>
@@ -127,7 +120,6 @@ export function ProjectMemoryPolicy({
               )}
             </div>
           ))}
-          {!data.entries.length && <p>还没有独立保存的约定。</p>}
           {writable && (
             <div className="memory-policy-actions">
               <button
@@ -135,7 +127,7 @@ export function ProjectMemoryPolicy({
                 disabled={busy || data.entries.length >= 8}
                 onClick={() => edit([...data.entries, { title: '', text: '' }])}
               >
-                添加约定
+                添加固定约定
               </button>
               <button
                 className="button primary small-button"
@@ -144,7 +136,7 @@ export function ProjectMemoryPolicy({
                 }
                 onClick={() => void submit()}
               >
-                保存约定
+                保存固定约定
               </button>
               {saved && <span role="status">约定已保存</span>}
             </div>
@@ -164,6 +156,13 @@ export function ProjectMemoryPolicy({
           {dirty ? '放弃修改并重新加载' : '重新加载'}
         </button>
       )}
+      <details className="memory-policy-help">
+        <summary>临时修改与恢复默认值</summary>
+        <p>在会话中单独发送其中一行，固定约定保持不变。</p>
+        <code>本分支：导出格式 = CSV</code>
+        <code>仅本次：导出格式 = PDF</code>
+        <code>本分支：导出格式 = 恢复默认</code>
+      </details>
       <h4>近期检查与修复线索</h4>
       {!hints.length && data && <p>暂无需要核对的线索。</p>}
       {hints.map((h) => (

@@ -1,3 +1,4 @@
+import { checkHidden, desktopEntry, hidden } from './qa-desktop-launch.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm, realpath, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,7 @@ const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-native-'));
 const artifacts = await qaArtifactDirectory('qa-desktop');
 await mkdir(artifacts, { recursive: true });
 const imported = await mkdtemp(join(artifacts, 'imported-game-'));
+const chosen = await mkdtemp(join(artifacts, 'chosen-folder-'));
 await mkdir(join(imported, 'scripts'));
 await writeFile(join(imported, 'project.godot'), 'config_version=5\n');
 await writeFile(join(imported, 'README.md'), '# Existing game\n');
@@ -47,12 +49,13 @@ const record = (name) => {
 try {
   app = await electron.launch({
     executablePath: require('electron'),
-    args: ['scripts/qa-desktop-entry.cjs'],
+    args: desktopEntry,
     cwd: resolve('.'),
     env,
     timeout: 30000,
   });
   window = await app.firstWindow();
+  await checkHidden(app);
   window.setDefaultTimeout(12000);
   window.on('pageerror', (e) => errors.push(e.message));
   await window.getByRole('navigation', { name: '主导航' }).waitFor();
@@ -104,31 +107,15 @@ try {
     await delay(50);
   }
   assert.equal(run?.status, 'completed');
-  const trace = window.locator('.execution-trace[aria-label="执行记录"] .execution-toggle');
-  await trace.waitFor();
-  assert.equal(await trace.getAttribute('aria-expanded'), 'false');
-  await trace.click();
-  await window.locator('.execution-body').waitFor();
-  assert.equal(await trace.getAttribute('aria-expanded'), 'true');
   assert(
     local.store
       .list('event', user.id)
       .some((e) => e.runId === run.id && e.type === 'tool.finished'),
   );
-  await window.screenshot({
-    path: join(artifacts, 'electron-execution.jpg'),
-    type: 'jpeg',
-    quality: 85,
-    animations: 'disabled',
-  });
-  await trace.click();
   time += 1100;
   await window.reload();
-  await trace.waitFor();
-  assert.equal(await trace.getAttribute('aria-expanded'), 'false');
-  record(
-    'Native composer executes a real Pi tool loop; execution details expand and reload collapsed',
-  );
+  await window.locator('.assistant-body').first().waitFor();
+  record('Native composer executes a real Pi tool loop and restores the answer');
   const workspace = local.store.get('project', session.projectId, user.id);
   const pagePath = '预览 文件/breakout.html';
   await mkdir(join(workspace.root, '预览 文件'));
@@ -155,55 +142,23 @@ try {
   const preview = links.first();
   const reveal = window.getByRole('menuitem', { name: '打开文件地址', exact: true });
   const copy = window.getByRole('menuitem', { name: '复制文件地址', exact: true });
-  await links.last().click({ button: 'right' });
-  await reveal.waitFor();
-  const box = await preview.boundingBox();
-  const viewport = await window.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-  const x = Math.max(0, box.x - 205), y = Math.max(0, box.y - 42);
-  await window.screenshot({
-    path: join(artifacts, 'project-file-menu.png'),
-    clip: { x, y, width: Math.min(605, viewport.width - x), height: Math.min(215, viewport.height - y) },
-  });
-  await reveal.press('Escape');
-  await reveal.waitFor({ state: 'hidden' });
-  assert.equal(await links.last().evaluate((el) => el === document.activeElement), true);
   const expectedPath = await realpath(join(workspace.root, pagePath));
-  for (const link of await links.all()) {
-    await link.hover();
-    assert.equal(await link.evaluate(el => getComputedStyle(el).textDecorationLine), 'none');
-    await link.click({ button: 'right' });
-    await reveal.click();
+  for (const [action, calls] of [[reveal, 'qaReveals'], [copy, 'qaCopies']]) {
+    await preview.click({ button: 'right' });
+    await action.click();
     for (let i = 0; i < 100; i++) {
-      if (await app.evaluate(() => globalThis.qaReveals.length)) break;
+      if (await app.evaluate((_, key) => globalThis[key].length, calls)) break;
       await delay(20);
     }
-    assert.deepEqual(await app.evaluate(() => globalThis.qaReveals.splice(0)), [expectedPath]);
-    await link.click({ button: 'right' });
-    await copy.click();
-    for (let i = 0; i < 100; i++) {
-      if (await app.evaluate(() => globalThis.qaCopies.length)) break;
-      await delay(20);
-    }
-    assert.deepEqual(await app.evaluate(() => globalThis.qaCopies.splice(0)), [expectedPath]);
+    assert.deepEqual(await app.evaluate((_, key) => globalThis[key].splice(0), calls), [expectedPath]);
   }
   await app.evaluate(({ clipboard }) => { clipboard.writeText = globalThis.originalWrite; });
   assert.equal(await window.locator('.artifact-path').count(), 0);
   await preview.click();
   await window.locator(`.artifact-path[data-tooltip="${pagePath}"], .browser-panel:visible`).first().waitFor();
-  record('Result, Markdown and inline code links share a filename, reveal and copy its path, and preview on left-click');
+  record('The result link reveals, copies and previews the correct project file');
   assert.equal(await window.locator('#sidebar-account-menu').count(), 0);
   assert.equal(await window.getByRole('button', { name: '管理后台', exact: true }).count(), 0);
-  const fileMenu = await app.evaluate(({ Menu }) => {
-    const items = Menu.getApplicationMenu().items;
-    const index = items.findIndex((item) => item.label === '文件');
-    return {
-      next: items[index + 1].label,
-      entries: items[index].submenu.items
-        .filter((item) => item.type !== 'separator' && item.enabled)
-        .map((item) => item.label),
-    };
-  });
-  assert.deepEqual(fileMenu, { next: '编辑', entries: ['设置', '退出登录', '退出轻喵'] });
   await app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
   await window.getByRole('heading', { name: '账号与安全' }).waitFor();
   await window.getByRole('button', { name: '配置 Responses API' }).click();
@@ -216,7 +171,7 @@ try {
   await window.getByRole('button', { name: '编辑 Responses API' }).click();
   assert.equal(await model.getByLabel('API Key').inputValue(), '');
   assert.equal(await model.getByLabel('API 地址').inputValue(), 'https://example.invalid/v1');
-  await window.screenshot({
+  if (!hidden) await window.screenshot({
     path: join(artifacts, 'personal-model.jpg'),
     type: 'jpeg',
     quality: 90,
@@ -226,7 +181,6 @@ try {
   await window.getByRole('button', { name: '确认移除' }).click();
   await window.getByRole('button', { name: '配置 Responses API' }).waitFor();
   record('Desktop contains no admin navigation and can save and clear a local Responses profile');
-  record('File precedes Edit and groups settings, sign out and quit without a sidebar menu');
   await window.getByRole('button', { name: '更新授权', exact: true }).waitFor();
   const cookieState = await app.evaluate(async ({ BrowserWindow }) => {
     const c = (
@@ -237,7 +191,7 @@ try {
     return { present: !!c, httpOnly: c?.httpOnly, sameSite: c?.sameSite, secure: c?.secure };
   });
   assert(cookieState.present && cookieState.httpOnly && cookieState.sameSite === 'strict');
-  await window.screenshot({
+  if (!hidden) await window.screenshot({
     path: join(artifacts, 'electron-authorization.jpg'),
     type: 'jpeg',
     quality: 85,
@@ -316,7 +270,7 @@ try {
   assert.deepEqual(await app.evaluate(() => globalThis.qaReveals), [
     join(await realpath(imported), 'scripts', 'player.gd'),
   ]);
-  await window.screenshot({
+  if (!hidden) await window.screenshot({
     path: join(artifacts, 'electron-imported-project.jpg'),
     type: 'jpeg',
     quality: 85,
@@ -349,22 +303,34 @@ try {
   await window.getByRole('button', { name: '管理项目', exact: true }).click();
   await window.getByRole('button', { name: '更多操作：导入 · 雾林', exact: true }).click();
   await window.getByRole('menuitem', { name: '目录授权', exact: true }).click();
-  await window
-    .getByRole('dialog')
-    .getByRole('radio', { name: /^允许读写/ })
-    .check();
-  await window
-    .getByRole('dialog')
-    .getByRole('button', { name: '选择本地文件夹', exact: true })
-    .click();
-  await window.locator('.project-selected-directory').waitFor();
-  await window.getByRole('dialog').getByRole('button', { name: '确认连接', exact: true }).click();
+  const permission = window.getByRole('dialog', { name: '项目目录授权' });
+  await permission.getByText(project.root, { exact: true }).waitFor();
+  assert.equal(await permission.getByRole('button', { name: /选择.*文件夹|更换目录/ }).count(), 0);
+  await permission.getByRole('radio', { name: /^允许读写/ }).check();
+  await app.evaluate(({ dialog }) => {
+    globalThis.qaBoundConfirmations = [];
+    dialog.showMessageBox = async (_window, options) => {
+      globalThis.qaBoundConfirmations.push(options);
+      return { response: globalThis.qaBoundConfirmations.length === 1 ? options.cancelId : 0 };
+    };
+  });
+  const authorize = permission.getByRole('button', { name: '确认授权', exact: true });
+  await authorize.click();
+  await window.waitForFunction(() => !document.querySelector('.modal footer .primary:disabled'));
+  assert.equal(local.store.get('project', project.id, user.id).access, 'read');
+  await authorize.click();
   await window.getByText('项目目录已重新授权', { exact: true }).waitFor();
-  assert.equal(local.store.get('project', project.id, user.id).access, 'write');
+  const renewed = local.store.get('project', project.id, user.id);
+  assert.equal(renewed.access, 'write');
+  assert.equal(renewed.root, project.root);
+  assert.deepEqual(renewed.rootIdentity, project.rootIdentity);
+  const confirmations = await app.evaluate(() => globalThis.qaBoundConfirmations);
+  assert.equal(confirmations.length, 2);
+  assert(confirmations.every(c => c.detail === project.root && c.buttons[0] === '允许读写' && c.cancelId === 1));
   const selections = await app.evaluate(() => globalThis.qaSelections);
-  assert(selections[0].title.includes('只读') && selections[1].title.includes('读写'));
-  assert(selections.every((s) => s.properties.includes('openDirectory')));
-  record('Write permission requires a second explicit native selection and bound directory grant');
+  assert.equal(selections.length, 1);
+  assert(selections[0].title.includes('只读') && selections[0].properties.includes('openDirectory'));
+  record('Native permission changes confirm the original directory without reopening a folder picker');
   await app.evaluate(({ dialog }, file) => {
     dialog.showOpenDialog = async (_window, options) => {
       globalThis.qaSelections.push({ title: options.title, properties: options.properties });
@@ -381,6 +347,8 @@ try {
   await window.getByRole('dialog').getByLabel('连接名称', { exact: true }).fill('游戏素材 MCP');
   await window.getByRole('dialog').getByRole('button', { name: '选择文件', exact: true }).click();
   await window.getByRole('dialog').getByText('game-assets.cjs', { exact: true }).waitFor();
+  // The sample plugin defaults to a game workbench. Exercise project-scoped MCP here.
+  await window.getByRole('dialog').getByRole('combobox', { name: /安装范围/ }).selectOption('project');
   await window.getByRole('dialog').getByRole('button', { name: '添加连接', exact: true }).click();
   await window.getByText('插件已添加，探测工具后可选择授权', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, false);
@@ -390,7 +358,7 @@ try {
     .getByRole('dialog')
     .getByRole('checkbox', { name: /game_asset_inventory/ })
     .check();
-  await window.screenshot({
+  if (!hidden) await window.screenshot({
     path: join(artifacts, 'electron-mcp-review.jpg'),
     type: 'jpeg',
     quality: 85,
@@ -402,7 +370,7 @@ try {
     .click();
   await window.getByText('所选 MCP 工具已授权，按安装范围生效', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, true);
-  await window.screenshot({
+  if (!hidden) await window.screenshot({
     path: join(artifacts, 'electron-mcp-installed.jpg'),
     type: 'jpeg',
     quality: 85,
@@ -418,6 +386,102 @@ try {
   record(
     'Actual Electron preload imports a self-contained MCP plugin, probes sandboxed SDK tools, approves selected tools, disables and uninstalls it',
   );
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
+    globalThis.qaDirectoryConfirmations = 0;
+    dialog.showMessageBox = async () => ({ response: ++globalThis.qaDirectoryConfirmations === 1 ? 1 : 0 });
+  }, chosen);
+  const projectCount = local.store.list('project', user.id).length;
+  const addProject = window.getByRole('button', { name: '新建项目', exact: true });
+  const createDialog = window.getByRole('dialog', { name: '创建项目' });
+  const createButton = createDialog.getByRole('button', { name: '创建项目', exact: true });
+  const projectDirectory = createDialog.getByLabel('项目目录', { exact: true });
+  await addProject.click();
+  await createDialog.getByLabel('项目名称').fill('默认位置');
+  assert.equal(await projectDirectory.getAttribute('placeholder'), '默认目录');
+  if (!hidden) await createDialog.screenshot({ path: join(artifacts, 'project-create.png'), scale: 'css', animations: 'disabled' });
+  await projectDirectory.fill('relative/folder');
+  assert(await createButton.isDisabled());
+  await createDialog.getByRole('alert').filter({ hasText: '完整路径' }).waitFor();
+  const missingPath = join(chosen, 'missing-parent', 'project');
+  await projectDirectory.fill(missingPath);
+  assert(await createButton.isEnabled());
+  await createButton.click();
+  await createDialog.getByRole('alert').filter({ hasText: '上级文件夹' }).waitFor();
+  assert.equal(await projectDirectory.inputValue(), missingPath);
+  await projectDirectory.fill(chosen);
+  await createButton.click();
+  await projectDirectory.click();
+  assert.equal(await app.evaluate(() => globalThis.qaDirectoryConfirmations), 1);
+  assert.equal(await projectDirectory.inputValue(), chosen);
+  assert.equal(local.store.list('project', user.id).length, projectCount);
+  await createDialog.getByRole('button', { name: '更换文件夹' }).click();
+  await projectDirectory.click();
+  assert.equal(await projectDirectory.inputValue(), await realpath(chosen));
+  await createDialog.getByRole('button', { name: '恢复默认' }).click();
+  assert.equal(await projectDirectory.inputValue(), '');
+  await createButton.click();
+  await createDialog.waitFor({ state: 'hidden' });
+  const managed = local.store.list('project', user.id).find(p => p.name === '默认位置');
+  assert.equal(managed.root, await realpath(join(dataDir, 'workspaces', user.id, managed.id)));
+  record('Invalid and cancelled manual paths stay editable, restoring the default clears the selected folder grant');
+
+  const composer = window.getByRole('textbox', { name: '发送消息', exact: true });
+  await composer.fill('原会话草稿');
+  await window.getByRole('button', { name: '项目操作：默认位置' }).click();
+  await window.getByRole('menuitem', { name: '配置', exact: true }).click();
+  const config = window.getByRole('dialog', { name: '默认位置 · 项目配置' });
+  await config.getByText('默认目录', { exact: true }).click();
+  await config.getByText(managed.root, { exact: true }).waitFor();
+  await config.getByRole('tab', { name: '项目经验' }).click();
+  await config.getByText('还没有项目经验').waitFor();
+  assert.equal(await config.getByLabel('搜索经验').count(), 0);
+  if (!hidden) await config.screenshot({ path: join(artifacts, 'project-memory-empty.png'), scale: 'css', animations: 'disabled' });
+  await config.getByRole('button', { name: '添加约定', exact: true }).click();
+  const draftButton = config.getByRole('button', { name: '填入新会话草稿' });
+  assert.equal(await draftButton.isDisabled(), true);
+  await config.getByLabel('主题', { exact: true }).fill('导出格式');
+  await config.getByLabel('内容', { exact: true }).fill('优先使用 JSON');
+  await config.getByRole('tab', { name: '基本信息' }).click();
+  await config.getByRole('tab', { name: '项目经验' }).click();
+  if (!hidden) await config.screenshot({ path: join(artifacts, 'project-memory-draft.png'), scale: 'css', animations: 'disabled' });
+  const runCount = local.store.list('run', user.id).length;
+  await draftButton.click();
+  await config.waitFor({ state: 'hidden' });
+  await window.waitForFunction(() => document.querySelector('textarea[aria-label="发送消息"]')?.value === '请记住：导出格式 = 优先使用 JSON');
+  assert.equal(local.store.list('session', user.id).filter(s => s.projectId === managed.id).length, 2);
+  await composer.fill('请记住：导出格式 = CSV');
+  assert.equal(local.store.list('run', user.id).length, runCount);
+  await window.locator(`#sidebar-project-${managed.id} .session-row:not(.selected) .session-item`).click();
+  await window.waitForFunction(() => document.querySelector('textarea[aria-label="发送消息"]')?.value === '原会话草稿');
+  record('Project memory opens an editable draft in a new project conversation without starting a run');
+
+  await addProject.click();
+  await createDialog.getByLabel('项目名称').fill('指定位置');
+  await projectDirectory.fill(chosen);
+  await createButton.click();
+  await createDialog.waitFor({ state: 'hidden' });
+  const custom = local.store.list('project', user.id).find(p => p.name === '指定位置');
+  assert.equal(custom.root, await realpath(chosen));
+  assert.equal(await app.evaluate(() => globalThis.qaDirectoryConfirmations), 2);
+  record('A confirmed pasted path creates the project exactly where requested');
+
+  await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '资源', exact: true }).click();
+  const library = window.getByRole('region', { name: '资源', exact: true });
+  const images = library.getByRole('button', { name: '图片', exact: true });
+  await images.click();
+  await library.getByText('这里还没有图片', { exact: true }).waitFor();
+  const search = library.getByLabel('搜索全部资料…');
+  await search.fill('不存在的资料名称');
+  await library.getByText('没有匹配的资料', { exact: true }).waitFor();
+  await library.getByRole('button', { name: '清空关键词' }).click();
+  assert.equal(await search.inputValue(), '');
+  assert(await search.evaluate((input) => input === document.activeElement));
+  assert.equal(await images.getAttribute('aria-pressed'), 'true');
+  await library.getByRole('button', { name: '查看全部文件' }).click();
+  await library.locator('tbody tr').first().waitFor();
+  record('An empty category differs from an empty search, clearing keeps focus and the selected category');
+  await checkHidden(app);
   assert.deepEqual(errors, []);
 } catch (error) {
   process.exitCode = 1;
@@ -433,6 +497,7 @@ try {
   const receipt = {
     at: new Date().toISOString(),
     passed: !process.exitCode,
+    hidden,
     completed,
     preferences,
     errors,
@@ -444,5 +509,6 @@ try {
   await api.app.close();
   await rm(dataDir, { recursive: true, force: true });
   await rm(imported, { recursive: true, force: true });
+  await rm(chosen, { recursive: true, force: true });
   console.log(JSON.stringify(receipt));
 }

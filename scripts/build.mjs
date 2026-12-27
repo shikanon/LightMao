@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 const target = process.argv[2];
 if (target && !['api', 'agent'].includes(target)) throw Error('Expected api or agent');
 const services = target ? [target] : ['api', 'agent'];
@@ -10,6 +10,9 @@ await Promise.all(
       entryPoints: [`apps/${name}/index.ts`, `apps/${name}/server.ts`,
         ...(name === 'agent' ? ['apps/agent/evaluation-runtime.ts', 'apps/agent/document-worker.ts'] : [])],
       outdir: `dist/${name}`,
+      define: name === 'api' ? {
+        __LIGHTMAO_MUSIC_SEARCH_PY__: JSON.stringify(await readFile('packages/skills/music_search.py', 'utf8')),
+      } : undefined,
       bundle: true,
       platform: 'node',
       format: 'esm',

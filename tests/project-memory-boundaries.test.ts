@@ -129,7 +129,17 @@ for (const git of [false, true]) {
       assert.match(await readFile(join(store.db.location() + '.memory', automatic.path.slice(1)), 'utf8'), /CacheV2/);
       assert.match(await readFile(index, 'utf8'), /CacheV2/);
       assert.equal(await readFile(readme, 'utf8'), '用户自己的说明文档');
-      assert.deepEqual(await fingerprint(), before);
+      const after = await fingerprint();
+      assert.deepEqual({ ...after, excluded: after.excluded.toSorted() }, {
+        ...before,
+        excluded: [...before.excluded, '.lightmao'].sort(),
+        excludedCount: before.excludedCount + 1,
+      });
+      assert.match(await readFile(join(root, '.lightmao', 'MEMORY.md'), 'utf8'), /CacheV2/);
+      if (git) {
+        const status = await promisify(execFile)('git', ['status', '--short', '--', '.lightmao'], { cwd: root });
+        assert.equal(status.stdout, '');
+      }
       await verify();
       const beforePlaytest = () => observer.before('run_browser_playtest', { entry: 'index.html' }, bootstrap);
       assert.equal((await beforePlaytest()).allowed, true);

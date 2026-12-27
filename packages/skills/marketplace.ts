@@ -1,6 +1,7 @@
 import type { SkillMarketEntry, SkillMarketPackage } from '../shared/types.ts';
 import { naturalWriting } from './natural-writing.ts';
 import { shortVideoStoryboard } from './short-video-storyboard.ts';
+import { musicSearch } from './music-search.ts';
 import {
   describeSkillResource,
   packageDigest,
@@ -17,6 +18,7 @@ export interface Publication {
   version: string;
   instructions: string;
   references: Record<string, string>;
+  scripts?: Record<string, string>;
 }
 
 function publish({
@@ -27,6 +29,7 @@ function publish({
   version,
   instructions,
   references,
+  scripts,
 }: Publication): { entry: SkillMarketEntry; bundle: SkillMarketPackage } {
   const source = `---\nname: ${id}\ndescription: ${JSON.stringify(description)}\nmetadata:\n  version: ${JSON.stringify(version)}\n---\n# ${name}\n\n${instructions.trim()}\n`;
   parseSkill(source, id);
@@ -34,6 +37,10 @@ function publish({
     { path: 'SKILL.md', bytes: Buffer.from(source) },
     ...Object.entries(references).map(([filename, text]) => ({
       path: resourcePath(`references/${filename}`),
+      bytes: Buffer.from(text.trim() + '\n'),
+    })),
+    ...Object.entries(scripts ?? {}).map(([filename, text]) => ({
+      path: resourcePath(`scripts/${filename}`),
       bytes: Buffer.from(text.trim() + '\n'),
     })),
   ];
@@ -67,6 +74,7 @@ function publish({
 const publications = [
   publish(naturalWriting),
   publish(shortVideoStoryboard),
+  publish(musicSearch),
   publish({
     id: 'playtest-observation',
     name: '试玩观察记录',

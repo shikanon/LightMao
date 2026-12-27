@@ -1,4 +1,4 @@
-import { dirname } from 'node:path';
+import { checkWindowsFilePermissions } from './windows-file-permissions.ts';
 import { listDirectoryPage } from './project-directory.ts';
 import { projectPath, readProjectFile, listFiles } from './project-file-access.ts';
 import { readTextPage } from './project-read.ts';
@@ -13,19 +13,8 @@ async function main() {
       Buffer.concat(chunks).toString(),
     );
     if (writable || expectedVersion !== undefined) throw Error('只读工具不接受写入参数');
-    if (process.platform === 'win32') {
-      const p = process.permission;
-      if (
-        !p?.has('fs.read', root) ||
-        p.has('fs.read', dirname(root)) ||
-        p.has('fs.write', root) ||
-        p.has('fs.write', dirname(root)) ||
-        p.has('child') ||
-        p.has('worker') ||
-        p.has('addons')
-      )
-        throw Error('项目文件权限自检失败');
-    }
+    if (process.platform === 'win32')
+      checkWindowsFilePermissions(root, false, process.permission);
     let value;
     switch (operation) {
       // The desktop file browser consumes the original array contract.

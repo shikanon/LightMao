@@ -1,5 +1,6 @@
 import type { Store } from '../../packages/shared/store.ts';
 import { catalog } from '../../packages/shared/catalog.ts';
+import { isPermanentPlugin, permanentPlugins } from '../../packages/shared/builtin-plugins.ts';
 import type { Plugin } from '../../packages/shared/types.ts';
 
 export type PermissionMode = 'full' | 'custom';
@@ -37,11 +38,11 @@ export class PermissionService {
       this.store.list<StoredPlugin>('plugin', owner).map((value) => [value.catalogId, value]),
     );
     return catalog.map((base) => {
-      // Older accounts predate the bundled browser. Explicit choices still take precedence.
-      const saved = stored.get(base.id) ?? (base.id === 'builtin-browser' ? base : undefined);
-      // Use current catalogue metadata and keep only account selections from old rows.
-      const installed = full || !!saved?.installed;
-      const enabled = full || !!saved?.enabled;
+      // Preserve the browser's existing default for accounts predating it. Never
+      // turn a previous uninstall or missing computer grant into enabled access.
+      const saved = stored.get(base.id) ?? (base.id === permanentPlugins.browser.id ? base : undefined);
+      const installed = full || isPermanentPlugin(base.id) || !!saved?.installed;
+      const enabled = full || !!(saved?.installed && saved.enabled);
       const available = this.available(base.id);
       return { ...base, installed, enabled: installed && enabled && available, available };
     });
@@ -91,6 +92,8 @@ export class PermissionService {
 
   patchPlugin(owner: string, id: string, change: PluginChange): Plugin {
     if (!catalog.some((plugin) => plugin.id === id)) fail(404, '插件不存在');
+    if (change.installed === false && isPermanentPlugin(id))
+      fail(403, '官方内置插件不可卸载，可通过开关停用');
     return this.transaction(() => {
       const current = this.info(owner);
       if (current.mode === 'full' && (change.enabled === false || change.installed === false)) {

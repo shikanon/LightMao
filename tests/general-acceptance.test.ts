@@ -211,6 +211,17 @@ test('only matching host receipts survive a continuation, not source or contract
   assert.equal(calls, 4);
 });
 
+test('unavailable verification does not suggest a missing tool or accept unverified commands', async t => {
+  const run = new GeneralAcceptance({
+    ...await setup(t),
+    target: () => ({ objective: '运行 npm test' }),
+    currentSource: async () => assert.fail('no project access'), report: () => {},
+  });
+  assert.doesNotMatch(run.hint(), /verify_project/);
+  assert.match(run.hint(), /尚未验证/);
+  assert.match((await run.finish())!, /项目读取权限/);
+});
+
 test('only an observed zero exit of the requested native project command satisfies a script check', async t => {
   let version = 'a';
   const tool = {

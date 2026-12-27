@@ -117,7 +117,7 @@ export function separateFileWorker(
     if (!edits) {
       // The caller performs the final authorization below, after reading the
       // pre-image. Keep version checks local and never journal separate files.
-      edits = new FileEdits(root, executor, { authorize: async () => {}, record: () => {} });
+      edits = new FileEdits(root, executor, { authorize: async () => {}, record: () => {} }, 'external');
       versions.set(root, edits);
     }
     return edits;
@@ -166,7 +166,7 @@ export function separateFileWorker(
         await check();
         committed = guard?.committed;
         return guard?.expectedVersion;
-      } : undefined);
+      } : undefined, undefined, context ? undefined : 'external');
     if (id) committed?.(id);
     if (tool === 'write_file' && dirname(absolute) !== root && typeof input.content === 'string') {
       // A newly created parent will become the narrower root on the next call.

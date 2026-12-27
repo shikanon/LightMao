@@ -25,7 +25,6 @@ export interface DesktopRuntimeStatus {
   resumeAt?: string;
 }
 export interface VoiceSettings {
-  configured: boolean;
   shortcut: boolean;
   mac: boolean;
 }
@@ -121,7 +120,9 @@ declare global {
       onFileMenuAction?: (listener: (action: 'settings' | 'pet' | 'logout') => void) => () => void;
       appearance?: () => Promise<DesktopAppearance>;
       setAppearance?: (value: DesktopAppearance) => Promise<DesktopAppearance>;
-      voiceSettings?: (change?: { key?: string | null; shortcut?: boolean }) => Promise<VoiceSettings>;
+      voiceSettings?: (change?: { shortcut?: boolean }) => Promise<VoiceSettings>;
+      onVoiceSession?: (handler: (mode: 'chat' | 'control') => Promise<{ ticket: string } | { status: number }>) => () => void;
+      endVoiceSession?: () => void;
       openVoice?: (mode: 'chat' | 'control') => Promise<void>;
       onVoiceTask?: (listener: (task: import('./features/voice-agent').VoiceTask) => void) => () => void;
       voiceTaskUpdate?: (value: import('./features/voice-agent').VoiceUpdate) => void;
@@ -226,7 +227,10 @@ async function invoke<T>(work: (token: string) => Promise<Result<T>>) {
   if (!result.ok) throw new ApiError(result.error, result.status, result.code);
   return result.value;
 }
-export function selectProjectDirectory(access: 'read' | 'write', projectId?: string) {
+export function selectProjectDirectory(access: 'read' | 'write') {
+  return invoke((token) => window.lightmaoDesktop!.selectProjectDirectory({ token, access }));
+}
+export function authorizeProjectDirectory(projectId: string, access: 'read' | 'write') {
   return invoke((token) =>
     window.lightmaoDesktop!.selectProjectDirectory({ token, access, projectId }),
   );

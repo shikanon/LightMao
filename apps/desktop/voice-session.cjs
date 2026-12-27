@@ -1,9 +1,8 @@
 const { randomUUID } = require('node:crypto');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { connectVoice } = require('./voice-realtime.cjs');
+const { connectVoice, voiceFailure } = require('./voice-realtime.cjs');
 const { createVoiceControl } = require('./voice-control.cjs');
-const { voiceCredentials } = require('./voice-credentials.cjs');
 
 const page = pathToFileURL(join(__dirname, 'pet', 'voice.html')).href;
 const accelerator = 'CommandOrControl+Shift+Space';
@@ -71,14 +70,31 @@ function voiceCommands({ execute, dispatch, emit }) {
   return { command, update, cancel };
 }
 
-function installVoice({ win, trusted, profile, open, toggle, settings, shortcut, saveShortcut,
-  ipcMain, globalShortcut, powerMonitor, safeStorage, connect = connectVoice, driver = createVoiceControl() }) {
-  const credentials = voiceCredentials(profile, safeStorage);
+function installVoice({ win, trusted, apiBase, open, toggle, shortcut, saveShortcut,
+  ipcMain, globalShortcut, powerMonitor, authorize, connect = connectVoice, driver = createVoiceControl() }) {
+  let pending;
+  function requestSession(mode) {
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) throw Error('请先登录 LightMao。');
+    const id = randomUUID();
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const timer = setTimeout(() => finish({ status: 0 }), 18000);
+    function finish(result) {
+      if (pending?.id !== id) return;
+      clearTimeout(timer);
+      pending = undefined;
+      if (typeof result?.ticket === 'string' && /^[\w-]{43}$/.test(result.ticket)) resolve(result.ticket);
+      else reject(Error(result ? voiceFailure(result.status) : '已结束语音'));
+    }
+    pending = { id, finish };
+    win.webContents.send('lightmao:voice-session', id, mode);
+    return promise;
+  }
   let panel, stream, commands, version = 0, registered = false;
   const valid = event => panel && !panel.isDestroyed() && event.sender === panel.webContents &&
     event.senderFrame === panel.webContents.mainFrame && event.senderFrame?.url === page;
   function stop() {
     version++;
+    pending?.finish();
     stream?.close();
     stream = undefined;
     commands?.cancel();
@@ -108,13 +124,13 @@ function installVoice({ win, trusted, profile, open, toggle, settings, shortcut,
       throw Error('请重新打开语音窗口');
     stop();
     const own = version;
-    const key = await credentials.read();
+    const ticket = await (authorize ?? requestSession)(mode);
     if (own !== version || !valid(event)) throw Error('已结束语音');
     if (mode === 'control') commands = voiceCommands({
       execute: (text, signal) => driver.execute(text, signal), dispatch, emit,
     });
     const connection = connect({
-      mode, key,
+      mode, apiBase, ticket,
       onCommand: text => { if (own === version) void commands?.command(text); },
       emit: payload => {
         if (own !== version) return;
@@ -123,17 +139,25 @@ function installVoice({ win, trusted, profile, open, toggle, settings, shortcut,
       },
     });
     stream = connection;
-    await connection.ready;
+    try {
+      await connection.ready;
+    } catch (error) {
+      if (own === version) stop();
+      throw error;
+    }
   });
   on('lightmao:voice-audio', (event, bytes) => { if (valid(event)) stream?.audio(bytes); });
   on('lightmao:voice-mute', (event, muted) => {
     if (valid(event) && typeof muted === 'boolean') stream?.mute(muted);
   });
   on('lightmao:voice-stop', event => { if (valid(event)) stop(); });
-  on('lightmao:voice-show-settings', event => {
-    if (!valid(event)) return;
+  on('lightmao:voice-session-result', (event, id, result) => {
+    try { trusted(event); } catch { return; }
+    if (pending && pending.id === id) pending.finish(result);
+  });
+  on('lightmao:voice-end-session', event => {
+    try { trusted(event); } catch { return; }
     dismiss();
-    settings();
   });
   on('lightmao:voice-cancel', event => {
     if (!valid(event)) return;
@@ -153,28 +177,22 @@ function installVoice({ win, trusted, profile, open, toggle, settings, shortcut,
       registered = false;
     }
   }
-  if (shortcut && credentials.configured()) register(true);
+  if (shortcut) register(true);
   ipcMain.handle('lightmao:voice-settings', async (event, change = {}) => {
     trusted(event);
-    if (Object.hasOwn(change, 'key')) {
-      await credentials.save(change.key);
-      dismiss();
-      if (change.key === null) {
-        register(false);
-        saveShortcut(false);
-      }
-    }
     if (typeof change.shortcut === 'boolean') {
-      register(change.shortcut && credentials.configured());
+      register(change.shortcut);
       if (change.shortcut && !registered) throw Error('快捷键不可用，请检查是否被其他应用占用。');
       saveShortcut(registered);
     }
-    return { configured: credentials.configured(), shortcut: registered, mac: process.platform === 'darwin' };
+    return { shortcut: registered, mac: process.platform === 'darwin' };
   });
   ipcMain.handle('lightmao:voice-open-panel', (event, mode) => {
     trusted(event);
     if (mode === 'control' || mode === 'chat') open(mode);
   });
+  win?.webContents.on('render-process-gone', dismiss);
+  win?.webContents.on('did-navigate', dismiss);
   for (const event of ['suspend', 'lock-screen']) powerMonitor.on(event, dismiss);
   return {
     attach(window) {
@@ -189,6 +207,8 @@ function installVoice({ win, trusted, profile, open, toggle, settings, shortcut,
       register(false);
       for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener);
       for (const name of ['start', 'settings', 'open-panel']) ipcMain.removeHandler('lightmao:voice-' + name);
+      win?.webContents.off('render-process-gone', dismiss);
+      win?.webContents.off('did-navigate', dismiss);
       for (const event of ['suspend', 'lock-screen']) powerMonitor.off(event, dismiss);
     },
   };

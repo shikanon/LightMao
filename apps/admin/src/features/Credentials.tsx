@@ -53,9 +53,11 @@ export function Credentials({ version }: { version: number }) {
             <small>
               {item.updatedAt
                 ? '更新于 ' + new Date(item.updatedAt).toLocaleString('zh-CN')
-                : item.kind === 'voice'
-                  ? 'Doubao Voice API'
-                  : 'Volcengine Ark'}
+                : item.kind === 'bailian'
+                  ? '北京地域 · 语音聊天与操作电脑'
+                  : item.kind === 'voice'
+                    ? 'Doubao Voice API'
+                    : 'Volcengine Ark'}
             </small>
           </div>
           <Status tone={item.source === 'none' ? 'neutral' : 'green'}>
@@ -114,7 +116,15 @@ export function Credentials({ version }: { version: number }) {
               }
             }}
           >
-            {editing.remove ? (
+            {editing.item.kind === 'bailian' && !editing.remove && (
+              <p>
+                请使用阿里云百炼北京地域的 API
+                Key，并开通实时对话和语音识别模型。保存后，已登录用户即可直接使用桌宠语音。
+              </p>
+            )}
+            {editing.remove && editing.item.kind === 'bailian' ? (
+              <p>移除后，所有用户将无法使用桌宠语音聊天和语音操作。确认移除？</p>
+            ) : editing.remove ? (
               <p>确认移除独立密钥？服务将回到默认配置。如果没有可用的默认密钥，相关调用会停止。</p>
             ) : (
               <label>

@@ -1380,34 +1380,66 @@ kbd {
 .project-create-name input::placeholder {
   opacity: 0.75;
 }
+.project-source-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 22px;
+}
+.project-source-heading .text-button {
+  font-size: var(--type-caption);
+  padding: 2px 0 2px 8px;
+}
 .project-source-panel {
-  padding: 0 5px 0 12px;
+  min-height: 40px;
+  padding: 4px 5px 4px 12px;
+  gap: 10px;
+  margin-top: 6px;
   color: var(--muted);
 }
-.project-source-panel > svg {
+.project-source-panel:focus-within {
+  border-color: #0869db;
+}
+.project-source-panel:has(input[aria-invalid='true']) {
+  border-color: light-dark(#bc3838, #ff9c9c);
+}
+.project-source-panel svg {
   flex: none;
 }
-.project-source-panel > span {
-  padding-left: 10px;
+.project-source-panel input {
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  border: 0;
+  outline: 0;
+  background: transparent;
 }
-.project-source-panel > button {
-  flex: none;
-  height: 28px;
-  border-radius: 7px;
+.project-create .project-source-panel input:focus {
+  box-shadow: none;
+  outline: none;
 }
-.project-source-panel .icon-button {
-  width: 28px;
-  margin-right: 5px;
+.project-source-panel input::placeholder {
+  color: var(--muted);
 }
 .project-source-add {
-  background: color-mix(in srgb, var(--text) 5%, var(--page-surface));
-  padding: 0 10px;
+  flex: none;
+  border-radius: 7px;
+  padding: 5px 10px;
+  background: var(--page-subtle);
   color: var(--text);
   font-size: var(--type-caption);
-  font-weight: 400;
 }
-.project-source-add:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 10%, var(--page-surface));
+.project-source-add:hover {
+  background: var(--accent-soft);
+}
+.modal .project-directory-error {
+  margin: 6px 0 0;
+  color: light-dark(#bc3838, #ff9c9c);
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
 }
 .modal .project-create footer {
   padding: 0;

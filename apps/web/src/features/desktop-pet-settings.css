@@ -37,29 +37,16 @@
 .pet-voice-actions svg { grid-row: span 2; color: var(--accent); }
 .pet-voice-actions button:enabled:hover { background: var(--page-subtle); border-color: var(--accent); }
 .pet-voice-actions button:disabled { opacity: .6; }
-.pet-voice-note, .pet-voice-actions span, .pet-preview-card div span, .pet-voice-row small {
+.pet-voice-note, .pet-voice-actions span, .pet-preview-card div span {
   color: var(--muted);
   font-size: var(--type-caption);
   line-height: 1.6;
 }
 .pet-voice-note { margin: 12px 0 20px; }
-.pet-voice-row, .pet-voice-key {
+.pet-voice-row {
   display: flex;
   align-items: center;
   gap: 10px;
   padding-block: 14px;
 }
-.pet-voice-row + .pet-voice-row { border-top: 1px solid var(--border); }
-.pet-voice-row small { display: inline-flex; align-items: center; gap: 4px; }
 .pet-voice-row kbd { font: inherit; font-size: var(--type-caption); }
-.pet-voice-key { padding-top: 0; }
-.pet-voice-key input {
-  flex: 1;
-  min-width: 0;
-  height: 36px;
-  padding: 0 12px;
-  color: var(--text);
-  background: var(--page-surface);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-}

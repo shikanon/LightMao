@@ -21,6 +21,7 @@ import type {
   SessionView,
 } from '../../../packages/shared/types';
 import type { ExpertTeamChoice } from '../../../packages/shared/expert-teams';
+import { currentPluginCatalog } from '../../../packages/shared/builtin-plugins';
 import {
   api,
   post,
@@ -374,7 +375,7 @@ function WorkspaceApp() {
     )
       return;
     setAuthUser(c.user.id);
-    setCloud(c);
+    setCloud(currentPluginCatalog(c));
     setLocal(l);
     const saved = sessionStorage.getItem(`lightmao.active.${c.user.id}`);
     if (selection.current.owner !== c.user.id || !selection.current.id) {

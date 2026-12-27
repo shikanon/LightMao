@@ -106,13 +106,18 @@ async function host(t: TestContext) {
   return { run, project, dir, login, headers, local, api };
 }
 
-test('full permissions share external paths across file tools and Bash and honor revocation during a run',
-  { skip: process.platform !== 'darwin', timeout: 45_000 }, async (t) => {
+test('full permissions share external paths across file tools and the native shell and honor revocation during a run',
+  { skip: !['win32', 'darwin'].includes(process.platform), timeout: 45_000 }, async (t) => {
     const { run, project, dir, headers, api } = await host(t);
+    const windows = process.platform === 'win32';
+    const name = windows ? 'powershell' : 'bash';
+    const create = windows
+      ? '$folder = New-Item -ItemType Directory -Path 外部; $file = Join-Path $folder.FullName proof.txt; [IO.File]::WriteAllText($file, "verified`n"); Get-Content -LiteralPath $file'
+      : 'mkdir 外部 && cd 外部 && echo verified > proof.txt && ls -la && cat proof.txt';
     await run('在指定的项目外目录执行命令并检查文件。',
-      () => ({ name: 'bash', args: { cwd: dir, command: 'mkdir 外部 && cd 外部 && echo verified > proof.txt && ls -la && cat proof.txt' } }),
+      () => ({ name, args: { cwd: dir, command: create } }),
       body => {
-        const result = receipt(body, 'bash');
+        const result = receipt(body, name);
         assert.equal(result.exit_code, 0, result.output);
         assert.match(result.output, /verified/);
       });
@@ -144,9 +149,10 @@ test('full permissions share external paths across file tools and Bash and honor
     assert.equal(await readFile(file, 'utf8'), 'export default 2;');
     await run('核对上一步的外部文件并删除它。',
       () => ({ name: 'load_capabilities', args: { groups: ['project'] } }),
-      () => ({ name: 'bash', args: { cwd: '~/' + relative(homedir(), outside), command: 'cat sample.js' } }),
+      () => ({ name, args: { cwd: windows ? outside : '~/' + relative(homedir(), outside),
+        command: windows ? '[Console]::Write((Get-Content -LiteralPath sample.js -Raw))' : 'cat sample.js' } }),
       body => {
-        assert.equal(receipt(body, 'bash').output, 'export default 2;');
+        assert.equal(receipt(body, name).output, 'export default 2;');
         return { name: 'read_file', args: { path: file } };
       },
       body => {

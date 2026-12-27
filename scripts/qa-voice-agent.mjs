@@ -1,8 +1,10 @@
 // Exercise real desktop IPC, the authenticated renderer and the local Agent.
-// Only the ASR utterance and upstream model response are fixtures. This test
-// never opens a microphone or reads API keys from the user's desktop profile.
+// Use Chromium's fake microphone and loopback providers with an isolated profile.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { once } from 'node:events';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer } from 'ws';
 import { glob, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -14,7 +16,25 @@ import { qaArtifactDirectory } from './verification-output.mjs';
 const output = await qaArtifactDirectory('voice-agent');
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-voice-'));
 const file = { path: '语音操作.md', content: '# 语音操作\n\n这是测试文件。' };
-const api = await createMockApi({ dataDir, demo: true }, undefined, file);
+const provider = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+await once(provider, 'listening');
+const secret = 'sk-' + randomUUID();
+const providerCalls = [];
+provider.on('connection', (socket, req) => {
+  const call = { authorized: req.headers.authorization === 'Bearer ' + secret, model: req.url, frames: 0 };
+  providerCalls.push(call);
+  const send = (type, data = {}) => socket.send(JSON.stringify({ type, ...data }));
+  socket.on('message', data => {
+    const event = JSON.parse(data.toString());
+    if (event.type === 'session.update') send('session.updated');
+    if (event.type === 'input_audio_buffer.append' && ++call.frames === 1)
+      send('conversation.item.input_audio_transcription.text', { text: '收到模拟音频' });
+  });
+  send('session.created');
+});
+const api = await createMockApi({
+  dataDir, demo: true, petVoiceEndpoint: 'ws://127.0.0.1:' + provider.address().port,
+}, undefined, file);
 const gate = Promise.withResolvers();
 let desktop, hold = false;
 api.app.addHook('onRequest', async (req) => {
@@ -56,7 +76,7 @@ try {
     ? process.platform === 'win32' ? receipt.exe : join(receipt.app, 'Contents/MacOS/LightMao')
     : createRequire(import.meta.url)('electron');
   desktop = await _electron.launch({
-    executablePath, args: packaged ? [] : [entry], cwd: packaged ? dataDir : resolve('.'), env,
+    executablePath, args: [...(packaged ? [] : [entry]), '--use-fake-device-for-media-stream', '--mute-audio'], cwd: packaged ? dataDir : resolve('.'), env,
   });
   assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), packaged);
   const page = await desktop.firstWindow();
@@ -111,20 +131,54 @@ try {
   const stopped = await until('cancel', event => event.status !== 'running');
   assert.equal(stopped.text, '已停止语音任务');
   assert.equal(await editor.inputValue(), draft);
-  // A new profile can get straight from the failed call to the key field.
-  const opened = desktop.waitForEvent('window', { timeout: 8000 });
-  await page.evaluate(() => window.lightmaoDesktop.openVoice('chat'));
-  const panel = await opened;
-  await panel.getByText(/请先在.*百炼 API Key/).waitFor({ timeout: 8000 });
-  await panel.getByRole('button', { name: '语音设置' }).click();
-  await page.getByLabel('百炼 API Key').waitFor();
+  // No profile secret is required. A failed call can be retried immediately
+  // once the administrator enables the service, without restarting the app.
+  await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
+  await page.getByRole('button', { name: '桌面宠物', exact: true }).click();
+  const chat = page.getByRole('button', { name: /语音聊天/ });
+  await chat.waitFor();
+  assert(await chat.isEnabled());
+  assert(await page.getByRole('button', { name: /操作电脑/ }).isEnabled());
+  assert(await page.getByRole('switch', { name: '语音操作快捷键' }).isEnabled());
+  assert.equal(await page.locator('.desktop-pet-settings input[type=password]').count(), 0);
+  assert.doesNotMatch(await page.locator('.desktop-pet-settings').innerText(), /API Key|密钥|已保存在本机/);
   await page.screenshot({ path: join(output, 'voice-setup.png') });
+  const opened = desktop.waitForEvent('window', { timeout: 8000 });
+  await chat.click();
+  const panel = await opened;
+  await panel.getByText(/联系管理员/).waitFor({ timeout: 8000 });
+  assert.equal(providerCalls.length, 0);
+  assert.equal(await panel.locator('#settings').count(), 0);
+  await panel.screenshot({ path: join(output, 'voice-unavailable.png') });
+  const saved = await api.app.inject({
+    method: 'PUT', url: '/api/admin/credentials/bailian',
+    headers: { authorization: 'Bearer ' + login.json().token },
+    payload: { revision: 0, secret },
+  });
+  assert.equal(saved.statusCode, 200);
+  assert(!saved.body.includes(secret));
+  await panel.locator('#retry').click();
+  await panel.locator('#user').getByText('收到模拟音频').waitFor({ timeout: 8000 });
+  await panel.screenshot({ path: join(output, 'voice-connected.png') });
+  await panel.locator('#control').click();
+  await panel.getByText('等待指令', { exact: true }).waitFor({ timeout: 8000 });
+  await panel.locator('#user').getByText('收到模拟音频').waitFor({ timeout: 8000 });
+  assert.equal(providerCalls.length, 2);
+  assert(providerCalls.every(call => call.authorized && call.frames > 0));
+  assert.match(providerCalls[0].model, /omni/);
+  assert.match(providerCalls[1].model, /asr/);
+  await Promise.all([
+    panel.waitForEvent('close', { timeout: 8000 }),
+    desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('logout').click()),
+  ]);
   assert.deepEqual(errors, []);
-  console.log('Verified voice Agent IPC, local file output, draft preservation and cancellation.', output);
+  console.log('Verified Agent IPC, no client key, admin activation, retry, both voice modes and logout.', output);
 } finally {
   gate.resolve();
   await desktop?.close();
   api.app.server.closeAllConnections();
   await api.app.close();
+  for (const socket of provider.clients) socket.terminate();
+  provider.close();
   await rm(dataDir, { recursive: true, force: true });
 }

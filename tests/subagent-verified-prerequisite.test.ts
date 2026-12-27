@@ -260,6 +260,8 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof', 'opposite
       assert.equal(result.candidateId, (await trials.verify(owner, project, 'session-b', 'session-b-run', trial.id, supported.id)).candidateId);
       const note = await files.entry(owner, project, result.candidateId);
       assert.equal(note.status, 'approved'); assert.equal(note.approvalOrigin, 'verified-trial');
+      const projectCopy = join(f.project.root, '.lightmao', 'MEMORY.md');
+      assert.match(await readFile(projectCopy, 'utf8'), /rule = "original"/);
       assert.equal(note.memoryKind, 'fact');
       assert.equal(note.use, 'reference');
       assert.equal(note.source?.kind, 'tool');
@@ -292,6 +294,8 @@ for (const outcome of ['automatic', 'manual-check', 'withdrawn-proof', 'opposite
         assert.equal(changes(), before);
         f.store.put('project', owner, { ...grant, revision: (grant.revision ?? 0) + 2 });
       } else {
+        await nextSession.refreshProjectCopy(owner, project);
+        await assert.rejects(readFile(projectCopy), { code: 'ENOENT' });
         const folder = join(f.project.root, 'memory', 'decisions');
         await mkdir(folder, { recursive: true });
         for (let i = 0; i < 3; i++)

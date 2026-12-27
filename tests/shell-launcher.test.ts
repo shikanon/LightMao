@@ -16,8 +16,8 @@ async function setup(t: TestContext) {
     await executor.close();
     await rm(dir, { force: true, recursive: true });
   });
-  const run = async (command: string, cwd?: string, stdin = '') => {
-    const proc = await launchShell(executor, { root, command, cwd });
+  const run = async (command: string, cwd?: string, stdin = '', fullDisk = false) => {
+    const proc = await launchShell(executor, { root, command, cwd, fullDisk });
     let output = '', error = '';
     try {
       proc.child.stdout.setEncoding('utf8').on('data', data => output += data);
@@ -69,6 +69,36 @@ test('PowerShell preserves native exit codes, fails on cmdlet errors and support
     assert.equal((await run('#' + 'x'.repeat(16000) + '\nWrite-Output long')).output.trim(), 'long');
   });
 
+test('Windows full-access PowerShell and its child can use the current profile, external files and loopback',
+  { skip: process.platform !== 'win32', timeout: 30000 }, async t => {
+    const { root, dir, run } = await setup(t);
+    const outside = join(dir, '外部, 文件');
+    await mkdir(outside);
+    await writeFile(join(outside, 'child.cjs'), [
+      "const assert = require('node:assert/strict'), net = require('node:net');",
+      "assert.ok(process.env.APPDATA && process.env.LOCALAPPDATA && process.env.USERPROFILE);",
+      "assert.equal(process.env.LIGHTMAO_PROJECT_ROOT, " + JSON.stringify(root) + ");",
+      "assert.equal(process.env.LIGHTMAO_SHELL_CREDENTIAL_CANARY, undefined);",
+      "assert.equal(process.env.HTTPS_PROXY, 'http://127.0.0.1:18888');",
+      "const server = net.createServer(socket => { socket.end('ok'); server.close(); });",
+      "server.listen(0, '127.0.0.1', () => {",
+      "  const client = net.connect(server.address().port, '127.0.0.1');",
+      "  client.pipe(require('node:fs').createWriteStream('结果.txt'));",
+      "});",
+    ].join('\n'));
+    const old = { HTTPS_PROXY: process.env.HTTPS_PROXY, LIGHTMAO_SHELL_CREDENTIAL_CANARY: process.env.LIGHTMAO_SHELL_CREDENTIAL_CANARY };
+    t.after(() => {
+      for (const [key, value] of Object.entries(old))
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    });
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:18888';
+    process.env.LIGHTMAO_SHELL_CREDENTIAL_CANARY = 'private';
+    const result = await run("if (-not $env:LOCALAPPDATA) { exit 12 }\n& '" +
+      process.execPath.replaceAll("'", "''") + "' child.cjs", outside, '', true);
+    assert.equal(result.code, 0, result.error);
+    assert.equal(await readFile(join(outside, '结果.txt'), 'utf8'), 'ok');
+  });
+
 test('shell rejects path escapes, non-directories, invalid commands and pre-dispatch cancellation', async t => {
   const { root, dir, executor, run } = await setup(t);
   await writeFile(join(root, 'file'), 'data');
@@ -103,12 +133,39 @@ test('macOS Bash discovers runtime commands, reads Git state and inherits projec
     await assert.rejects(access(join(root, '.git/must-not-write')), { code: 'ENOENT' });
   });
 
-test('scoped protection covers shell descendants and ancestor renames while siblings stay writable',
+test('the project anchor is independent of a custom shell working directory', async t => {
+  const { root, dir, run } = await setup(t);
+  const result = await run(shellName === 'powershell'
+    ? '[Console]::Write($env:LIGHTMAO_PROJECT_ROOT)' : 'printf %s "$LIGHTMAO_PROJECT_ROOT"', dir, '', true);
+  assert.equal(result.code, 0, result.error);
+  assert.equal(result.output.trim(), root);
+});
+
+test('macOS full access can serve loopback without leaking network access across shell launches',
+  { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
+    const { run } = await setup(t);
+    const command = `node -e '
+      const net = require("node:net");
+      const server = net.createServer(socket => socket.end("ok"));
+      server.once("error", e => { console.error(e.code); process.exitCode = 1; });
+      server.listen(0, "127.0.0.1", () => {
+        net.connect(server.address().port, "127.0.0.1").pipe(process.stdout);
+        server.once("connection", () => server.close());
+      });'`;
+    for (const fullDisk of [true, false, true]) {
+      const result = await run(command, undefined, '', fullDisk);
+      assert.equal(result.code, fullDisk ? 0 : 1, result.error);
+      if (fullDisk) assert.equal(result.output, 'ok');
+      else assert.match(result.error, /EPERM|EACCES/);
+    }
+  });
+
+for (const fullDisk of [false, true]) test('scoped protection covers shell descendants and ancestor renames while siblings stay writable, fullDisk=' + fullDisk,
   { timeout: 20000 }, async t => {
     const { root, executor } = await setup(t);
     await mkdir(join(root, 'data'));
     await writeFile(join(root, 'data/source.txt'), 'unchanged');
-    const start = () => launchShell(executor, { root, protectedPaths: ['data/source.txt'],
+    const start = () => launchShell(executor, { root, fullDisk, protectedPaths: ['data/source.txt'],
       command: "sh -c 'echo overwritten > data/source.txt' || :; mv data moved || :; echo ok > data/sibling.txt" });
     if (process.platform !== 'darwin') {
       await assert.rejects(start, /只读/);

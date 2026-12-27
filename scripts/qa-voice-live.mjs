@@ -2,7 +2,7 @@
 // and a disposable desktop profile. Control mode really opens Calculator.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { copyFile, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
@@ -10,9 +10,9 @@ import { qaArtifactDirectory } from './verification-output.mjs';
 import { createMockApi } from './mock-model.ts';
 
 const [mode, clip] = process.argv.slice(2);
-const credential = process.env.LIGHTMAO_QA_VOICE_CREDENTIAL;
+const credential = process.env.LIGHTMAO_QA_VOICE_KEY;
 if (!credential || !['chat', 'control'].includes(mode) || !clip?.endsWith('.wav'))
-  throw Error('Set LIGHTMAO_QA_VOICE_CREDENTIAL to an encrypted test profile credential and specify chat|control plus a WAV file');
+  throw Error('Set LIGHTMAO_QA_VOICE_KEY to a test Bailian key and specify chat|control plus a WAV file');
 const output = await qaArtifactDirectory('voice-live');
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-voice-live-'));
 const api = await createMockApi({ dataDir, demo: true });
@@ -21,7 +21,13 @@ try {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const profile = join(dataDir, 'profile');
   await mkdir(profile);
-  await copyFile(credential, join(profile, 'voice-bailian.bin'));
+  const login = await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} });
+  const saved = await api.app.inject({
+    method: 'PUT', url: '/api/admin/credentials/bailian',
+    headers: { authorization: 'Bearer ' + login.json().token },
+    payload: { revision: 0, secret: credential },
+  });
+  assert.equal(saved.statusCode, 200);
   const env = { ...process.env };
   for (const name of Object.keys(env)) {
     if (/^(ARK_|OSS_|DOUBAO_|DASHSCOPE_|LIGHTMAO_|WECHAT_PAY_|ELECTRON_RUN_AS_NODE$)/.test(name))
@@ -74,7 +80,8 @@ try {
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('settings').click());
   await page.getByRole('button', { name: '桌面宠物', exact: true }).click();
-  await page.getByText('已保存在本机').waitFor();
+  await page.getByRole('button', { name: /语音聊天/ }).waitFor();
+  assert.equal(await page.getByLabel('百炼 API Key').count(), 0);
   const petOpened = desktop.waitForEvent('window');
   await page.getByRole('switch', { name: '显示桌面宠物' }).click();
   const pet = await petOpened;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, relative, sep, win32 } from 'node:path';
+import { join, parse, relative, sep, win32 } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
@@ -96,6 +96,52 @@ test('full access resolves explicit paths but leaves ordinary paths and unrelate
   assert.equal(await resolveFileTarget(root, 'read_file_page', 'src/data.txt'), undefined);
   assert.equal(await resolveFileTarget(root, 'edit_file', join(root, 'data.txt')), 'data.txt');
 });
+
+test('the read-only skill directory snapshot preserves large resources and rejects external links', native, async t => {
+  const { sibling, executor, root } = await fixture(t);
+  const folder = join(sibling, 'local-skill');
+  await mkdir(join(folder, 'scripts'), { recursive: true });
+  await mkdir(join(folder, 'assets'));
+  await writeFile(join(folder, 'SKILL.md'), '---\nname: local-skill\ndescription: test\n---\n');
+  await writeFile(join(folder, 'scripts', 'never-run.js'), 'throw Error("unexpected execution")');
+  const resource = Buffer.alloc(1024 * 1024, 9);
+  await writeFile(join(folder, 'assets', 'large.bin'), resource);
+  const snapshot = () => executor.file<{files: {path: string; base64: string}[]}>(
+    folder, false, 'snapshot_skill', {});
+  const { files } = await snapshot();
+  assert.equal(files.length, 3);
+  assert.deepEqual(Buffer.from(files.find(f => f.path === 'assets/large.bin')!.base64, 'base64'), resource);
+  await writeFile(join(root, 'private.txt'), 'unrelated');
+  const alias = join(folder, 'assets', 'alias.txt');
+  await link(join(root, 'private.txt'), alias);
+  await assert.rejects(snapshot(), /硬链接/);
+  await rm(alias);
+  await fixtureLink(root, join(folder, 'assets', 'link'), true);
+  await assert.rejects(snapshot(), /符号链接/);
+});
+
+test('Windows external paths support a drive listing, comma directories and project-relative backslashes',
+  { skip: process.platform !== 'win32', timeout: 45000 }, async t => {
+    const { root, sibling, executor, call, auth, tools } = await fixture(t);
+    const drive = parse(sibling).root;
+    await assert.rejects(executor.file(drive, false, 'list_files', { path: '.' }),
+      { code: 'PROJECT_PATH_FORBIDDEN' });
+    const listing = await call('list_files', drive);
+    assert.equal(listing.details.externalFile, true, listing.text);
+    assert.ok(auth.includes('list_files ' + drive));
+    const folder = join(sibling, '团队, 资料');
+    await mkdir(folder);
+    const target = join(folder, '文档.txt');
+    const write = await call('write_file', target, { content: 'external-data', createOnly: true });
+    assert.equal(write.details.externalFile, true, write.text);
+    assert.equal(await readFile(target, 'utf8'), 'external-data');
+    assert.match((await call('read_file', target)).text, /external-data/);
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src', 'doc.txt'), 'local-data');
+    const restricted = tools();
+    assert.match((await restricted('read_file', 'src\\doc.txt')).text, /local-data/);
+    assert.equal((await restricted('read_file', target)).details.failed, true);
+  });
 
 test('six file tools use isolated external roots, absolute search cursors and separate versions', native, async t => {
   const { root, sibling, call, auth, changes, executor } = await fixture(t);

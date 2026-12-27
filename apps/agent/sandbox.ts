@@ -432,6 +432,8 @@ export function createProjectTools(
         }
         return result({...value, moduleChecks, uncheckedModules: modules.slice(3).map(f => f.path)});
       }
+      if (process.platform === 'win32' && !separate && typeof args.path === 'string' && args.path.includes('\\'))
+        args = { ...args, path: args.path.replaceAll('\\', '/') };
       if (separate) {
         signal?.throwIfAborted();
         const route = await resolveFileTarget(root, operation, args.path);

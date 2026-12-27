@@ -462,7 +462,7 @@ export type ToolOutputGuardReceipt = {
 };
 export interface ToolDetail {
   deliveryError?: string;
-  systemPermission?: 'files' | 'command';
+  systemPermission?: 'files' | 'command' | 'elevation';
   feedback?: {
     call: 'completed' | 'failed';
     task: 'failed' | 'unsupported' | 'unknown' | 'uncovered' | 'partial';
