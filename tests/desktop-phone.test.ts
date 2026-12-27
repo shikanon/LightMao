@@ -3,8 +3,27 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { request } from 'node:https';
 import type { TLSSocket } from 'node:tls';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const { startPhone } = createRequire(import.meta.url)('../apps/desktop/phone.cjs');
+const { androidPreviewArgs, startPhone } = createRequire(import.meta.url)('../apps/desktop/phone.cjs');
+
+test('APK preview requires an unpackaged checkout and a valid local path', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'lightmao-apk-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(androidPreviewArgs(false, root), []);
+  mkdirSync(join(root, '.lightmao'));
+  const file = join(root, '.lightmao', 'android-preview.txt');
+  const path = '0.2.1/' + 'a'.repeat(32);
+  writeFileSync(file, path + '\r\n');
+  assert.deepEqual(androidPreviewArgs(false, root), ['--lightmao-android-preview=' + path]);
+  assert.deepEqual(androidPreviewArgs(true, root), []);
+  for (const invalid of ['https://example.org/' + path, '../' + path, path + '?x', path.slice(1)]) {
+    writeFileSync(file, invalid);
+    assert.deepEqual(androidPreviewArgs(false, root), []);
+  }
+});
 
 test('desktop pairing is single-use, scoped and revocable', async (t) => {
   const calls: string[] = [];

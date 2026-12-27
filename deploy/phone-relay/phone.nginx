@@ -1,4 +1,7 @@
 # Include inside the LightMao HTTPS server only.
+# Optional exact APK routes managed on the host, outside the published site.
+include /etc/nginx/snippets/lightmao-android-preview/*.conf;
+
 location = /downloads/android/LightMao.apk {
     alias /opt/lightmao-android/LightMao.apk;
     types { }

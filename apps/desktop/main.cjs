@@ -40,6 +40,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
       delete process.env[key];
   const root = resolve(__dirname, '../..');
+  const { androidPreviewArgs, registerPhone } = require('./phone.cjs');
   app.setName('LightMao');
   if (windowsIcon) app.setAppUserModelId(windowsIcon.appId);
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
@@ -519,6 +520,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
             additionalArguments: [
+              ...androidPreviewArgs(app.isPackaged, root),
               ...(profiles ? ['--lightmao-profiles'] : []),
               ...(apiBase === localDeveloper ? ['--lightmao-developer'] : []),
               ...((storedBackend.url || defaultApiUrl) !== defaultApiUrl ? ['--lightmao-custom-backend'] : []),
@@ -589,7 +591,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         }
         browserPanels.register();
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
-        require('./phone.cjs').registerPhone({ ipcMain, win, trusted });
+        registerPhone({ ipcMain, win, trusted });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);

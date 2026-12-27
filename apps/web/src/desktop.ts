@@ -70,6 +70,7 @@ declare global {
   interface Window {
     lightmaoDesktop?: {
       version: number;
+      androidPreview?: string;
       phone?: (action: 'start' | 'stop' | 'status', host?: string, ticket?: string) => Promise<PhoneStatus>;
       onPhoneCommand?: (handler: (message: unknown) => Promise<unknown>) => () => void;
       target?: string;
