@@ -110,7 +110,7 @@ async function internetPhone(ticket, dispatch, fetcher = fetch) {
       }
       return;
     }
-    if (!['projects', 'sessions', 'view', 'create', 'send', 'stop'].includes(message.action))
+    if (!['projects', 'sessions', 'view', 'create', 'send', 'stop', 'decision'].includes(message.action))
       return reply({ error: '不支持的操作' });
     const result = await dispatch(message);
     if (stop.signal.aborted) return;

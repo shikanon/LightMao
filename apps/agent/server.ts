@@ -12307,7 +12307,13 @@ export async function createLocalAgent(options: AgentOptions) {
     );
     app.get<{ Params: { id: string } }>(
       '/local/runs/:id',
-      async (req) => store.get<Run>('run', req.params.id, actor(req).id) || fail(404, '运行不存在'),
+      async (req) => {
+        const owner = actor(req).id;
+        const run = store.get<Run>('run', req.params.id, owner) || fail(404, '运行不存在');
+        // Only expose a live choice. Replaying an old request after cancellation is unsafe.
+        const decision = decisions.current(owner, run.id);
+        return decision ? { ...run, decision } : run;
+      },
     );
     app.get<{ Params: { id: string } }>('/local/sessions/:id/activity', async (req) => {
       const session = getSession(req.params.id, actor(req).id);

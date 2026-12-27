@@ -73,7 +73,9 @@ test('public relay only carries opaque messages, rejects tampering and never rep
   assert.ok((await send(key, seal(key, 'send', Date.now() - 100000))).error);
   assert.ok((await send(key, command)).ok);
   assert.ok((await send(key, command)).error);
-  assert.deepEqual(calls, ['send']);
+  assert.ok((await send(key, seal(key, 'decision'))).ok);
+  assert.ok((await send(key, seal(key, 'approve'))).error);
+  assert.deepEqual(calls, ['send', 'decision']);
   assert.ok((await send(key, seal(key, 'disconnect'))).ok);
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(desktop.status(), {});

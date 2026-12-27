@@ -9,7 +9,8 @@ import { createMockApi } from './mock-model.ts';
 import { newVerificationRun } from './verification-output.mjs';
 
 const dataDir = await newVerificationRun('phone');
-const api = await createMockApi({ dataDir, demo: true });
+const choice = { question: '测试项目要创建成哪种类型？', options: ['空文件夹', 'Python 项目', 'Web 项目'] };
+const api = await createMockApi({ dataDir, demo: true }, undefined, choice);
 let desktop, client;
 try {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -67,13 +68,13 @@ try {
   // The separate desktop-phone unit test verifies the generated certificate fingerprint.
   client = await request.newContext({ baseURL: 'https://' + address, ignoreHTTPSErrors: true });
   let credential = invite;
-  async function call(action, data = {}) {
+  async function call(action, data = {}, expected = 200) {
     const response = await client.post('/v1', {
       headers: { Authorization: 'Bearer ' + credential },
       data: { action, ...data },
       maxRedirects: 0,
     });
-    assert.equal(response.status(), 200, action);
+    assert.equal(response.status(), expected, action);
     return response.json();
   }
   credential = (await call('pair')).token;
@@ -83,17 +84,37 @@ try {
   const project = workspace.id;
   const session = (await call('create', { project })).id;
   assert((await call('sessions', { project })).sessions.some((s) => s.id === session));
-  const prompt = '请检查当前项目';
-  await call('send', { session, prompt });
-  const deadline = Date.now() + 45000;
-  let view;
-  do {
-    await delay(500);
-    view = await call('view', { session });
-  } while (view.run && Date.now() < deadline);
-  assert.equal(view.status, 'completed');
-  assert.equal(view.messages.filter((m) => m.text === prompt).length, 1);
-  assert.match(view.messages.at(-1).text, /项目上下文已就绪|检查完成/);
+  const other = (await call('create', { project })).id;
+  async function waitForView(ready) {
+    const deadline = Date.now() + 45000;
+    do {
+      await delay(350);
+      const view = await call('view', { session, decisions: '1' });
+      if (ready(view)) return view;
+    } while (Date.now() < deadline);
+    assert.fail('Timed out waiting for phone view');
+  }
+  for (const answer of [{ index: '1' }, { customText: '先建空目录，后续再决定' }]) {
+    const prompt = '请新建测试项目，先询问类型 ' + Object.keys(answer)[0];
+    const { run } = await call('send', { session, prompt });
+    const view = await waitForView((v) => v.decision || !v.run);
+    assert.ok(view.decision, view.failure || 'Missing question');
+    const { id } = view.decision;
+    assert.deepEqual(view.decision, { id, ...choice });
+    assert.match((await call('view', { session })).progress, /等待你选择/);
+    assert.equal((await call('view', { session: other })).decision, null);
+    const reply = { session, run, id, ...answer };
+    await call('decision', { ...reply, session: other }, 400);
+    await call('decision', { ...reply, index: '1', customText: '不能同时提交' }, 400);
+    await call('decision', { ...reply, id: '00000000-0000-4000-a000-000000000000' }, 400);
+    assert.ok((await call('decision', reply)).ok);
+    await call('decision', reply, 400);
+    const done = await waitForView((v) => !v.run);
+    assert.equal(done.decision, null);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.messages.filter((m) => m.text === prompt).length, 1);
+    assert.match(done.messages.at(-1).text, /项目上下文已就绪|检查完成/);
+  }
   await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('logout').click());
   await page.waitForFunction(async () => !(await window.lightmaoDesktop.phone('status')).address);
   console.log('Verified Android pairing, project/session scope, Agent round trip and logout');
