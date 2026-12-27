@@ -672,10 +672,14 @@ export class IsolatedExecutor {
     if (!windowsWorkerRoot(root, scope === 'external'))
       failed('请使用规范的 Windows 盘符或共享目录路径。仅全部权限的外部文件工具可指定盘符或共享根目录。', 'PROJECT_PATH_FORBIDDEN');
     const entry = fileWorkerPath(writable, operation, args);
+    // Explicitly include descendants. On Windows an exact directory grant
+    // can pass permission.has(root) while lstat of a new child is denied.
+    const grant = (directory: string, write: boolean) =>
+      [directory, join(directory, '*')].flatMap(path => [
+        '--allow-fs-read=' + path, ...(write ? ['--allow-fs-write=' + path] : []),
+      ]);
     const child = spawn(process.execPath, [
-      '--permission', '--allow-fs-read=' + root,
-      ...(writable ? ['--allow-fs-write=' + root] : []),
-      ...(scratch ? ['--allow-fs-write=' + scratch, '--allow-fs-read=' + scratch] : []), entry,
+      '--permission', ...grant(root, writable), ...(scratch ? grant(scratch, true) : []), entry,
     ], {
       cwd: dirname(entry), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: {
