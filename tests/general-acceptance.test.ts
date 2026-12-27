@@ -84,10 +84,14 @@ test('one-shot choices require a live matching owner and cannot grant privileges
   const args = { question: '先保留哪一版？', options: ['浅色', '深色'] };
   await assert.rejects(tool.execute('0', { ...args, question: '请提供登录验证码' }));
   const pending = tool.execute('1', args);
+  assert.deepEqual(requests.current('me', 'run'), { id, ...args });
+  assert.equal(requests.current('other', 'run'), undefined);
+  assert.equal(requests.current('me', 'other'), undefined);
   await assert.rejects(tool.execute('2', args));
   assert.throws(() => requests.answer('other', 'run', { id, index: 1 }));
   assert.throws(() => requests.answer('me', 'run', { id, index: 2 }));
   requests.answer('me', 'run', { id, index: 1 });
+  assert.equal(requests.current('me', 'run'), undefined);
   assert.deepEqual((await pending).details, {
     index: 1,
     selection: '深色',
@@ -100,6 +104,7 @@ test('one-shot choices require a live matching owner and cannot grant privileges
   const next = tool.execute('4', { ...args, question: '采用哪个背景？' });
   stop.abort();
   await assert.rejects(next);
+  assert.equal(requests.current('me', 'run'), undefined);
   assert.throws(() => requests.answer('me', 'run', { id, index: 0 }));
 });
 

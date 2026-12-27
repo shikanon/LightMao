@@ -118,7 +118,7 @@ async function startPhone(host, dispatch) {
         res.once('finish', close);
         return send(200);
       }
-      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop'].includes(message?.action))
+      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision'].includes(message?.action))
         return send(400, { error: '不支持的操作' });
       if (busy) return send(409, { error: '上一项请求仍在处理' });
       busy = true;

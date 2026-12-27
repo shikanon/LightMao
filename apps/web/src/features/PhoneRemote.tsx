@@ -12,6 +12,8 @@ import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
 import { SettingHelp } from './SettingHelp';
 
+type RunView = Run & { decision?: { id: string; question: string; options: string[] } };
+
 function id(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9_:-]{1,128}$/.test(value))
     throw Error('无效的编号');
@@ -59,12 +61,18 @@ async function command(input: unknown, changed: () => void) {
       const session = await api<SessionView>('/local/sessions/' + id(q.session));
       const last = session.messages.at(-1);
       const runId = session.activeRunId || (session.status === 'failed' ? last?.runId : undefined);
-      const run = runId ? await api<Run>('/local/runs/' + id(runId)) : undefined;
+      const run = runId ? await api<RunView>('/local/runs/' + id(runId)) : undefined;
+      const decision = session.activeRunId ? run?.decision ?? null : null;
+      // Older Android clients only render progress and have no choice controls.
+      const progress = decision && q.decisions !== '1'
+        ? ['等待你选择，请在电脑上回答或更新手机版。', decision.question, ...decision.options].join('\n')
+        : run?.text?.slice(-12000);
       return {
         title: session.title,
         status: session.status,
         run: session.activeRunId || '',
-        progress: session.activeRunId ? run?.text?.slice(-12000) : '',
+        progress: session.activeRunId ? progress : '',
+        decision,
         tools: run?.toolCount || 0,
         failure: run?.error?.slice(0, 500),
         older: session.messages.length > 50,
@@ -83,6 +91,24 @@ async function command(input: unknown, changed: () => void) {
       });
       changed();
       return { run: run.id };
+    }
+    case 'decision': {
+      const run = id(q.run);
+      const choiceId = id(q.id);
+      const session = await api<SessionView>('/local/sessions/' + id(q.session));
+      if (session.activeRunId !== run) throw Error('本次选择已失效，请刷新会话');
+      // Android sends string fields. Forward only a single, validated answer.
+      const index = typeof q.index === 'string' && /^[0-3]$/.test(q.index) ? Number(q.index) : q.index;
+      const customText = typeof q.customText === 'string' ? q.customText.trim() : '';
+      let answer;
+      if (q.customText === undefined && typeof index === 'number' && Number.isInteger(index) && index >= 0 && index <= 3)
+        answer = { id: choiceId, index };
+      else if (q.index === undefined && customText && customText.length <= 4000)
+        answer = { id: choiceId, customText };
+      else throw Error('请选择一项或填写其他回答');
+      await post('/local/runs/' + run + '/decision', answer);
+      changed();
+      return { ok: true };
     }
     case 'stop':
       await post('/local/runs/' + id(q.run) + '/stop');

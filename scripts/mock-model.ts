@@ -28,17 +28,19 @@ function selectedSkill(messages: Completion['messages']) {
   }
 }
 
-type WriteFixture = { path: string; content: string };
-export function mockCompletion(body: Completion, res: ServerResponse, output?: WriteFixture) {
+type ToolFixture = { path: string; content: string } | { question: string; options: string[] };
+export function mockCompletion(body: Completion, res: ServerResponse, output?: ToolFixture) {
   const id = randomUUID();
   const available = new Set(body.tools?.map((tool) => tool.function.name));
   const last = body.messages.findLastIndex((message) => message.role === 'user');
   const results = body.messages.slice(last + 1).filter((message) => message.role === 'tool');
   const names = ['list_files', 'inspect_project'].filter((name) => available.has(name));
-  if (output && available.has('write_file') && JSON.stringify(body.messages[last]?.content ?? '').includes(output.path))
+  if (output && 'path' in output && available.has('write_file') && JSON.stringify(body.messages[last]?.content ?? '').includes(output.path))
     names.splice(0, names.length, 'write_file');
   const skillId = selectedSkill(body.messages);
   if (skillId && available.has('read_skill_resource')) names.push('read_skill_resource');
+  if (output && 'question' in output && available.has('request_user_choice'))
+    names.splice(0, names.length, 'request_user_choice');
   const calls = results.length
     ? []
     : names.map((name, index) => ({
@@ -48,7 +50,7 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: W
         function: {
           name,
           arguments: JSON.stringify(
-            name === 'write_file' ? output : name === 'read_skill_resource'
+            name === 'write_file' || name === 'request_user_choice' ? output : name === 'read_skill_resource'
               ? { skillId, path: 'SKILL.md' }
               : name === 'list_files'
                 ? { path: '.' }
@@ -82,7 +84,7 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: W
   res.end('data: [DONE]\n\n');
 }
 
-export async function startMockModel(output?: WriteFixture) {
+export async function startMockModel(output?: ToolFixture) {
   const arkKey = randomUUID();
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/chat/completions') return res.writeHead(404).end();
@@ -117,7 +119,7 @@ export async function startMockModel(output?: WriteFixture) {
 export async function createMockApi(
   options: Omit<ApiOptions, 'arkBase' | 'arkKey'>,
   factory = createApi,
-  output?: WriteFixture,
+  output?: ToolFixture,
 ) {
   const { close, ...upstream } = await startMockModel(output);
   try {
