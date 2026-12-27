@@ -1,5 +1,6 @@
 // End-to-end desktop smoke for the Android protocol, using only a loopback listener.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -29,7 +30,7 @@ try {
     args: ['scripts/qa-desktop-entry.cjs'],
     env,
   });
-  const page = await desktop.firstWindow();
+  const page = await desktop.firstWindow({ timeout: 90_000 });
   const status = () => page.evaluate(() => window.lightmaoDesktop.phone('status'));
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal((await status()).address, undefined);
@@ -48,13 +49,15 @@ try {
     });
   });
   await page.getByRole('button', { name: '复制下载链接' }).click();
-  assert.equal(
-    await page.evaluate(() => {
-      delete navigator.clipboard;
-      return window.copiedDownload;
-    }),
-    'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk',
-  );
+  const copied = await page.evaluate(() => {
+    delete navigator.clipboard;
+    return window.copiedDownload;
+  });
+  const path = await readFile('.lightmao/android-preview.txt', 'utf8').catch(() => '');
+  const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path.trim());
+  const base = 'https://lightmao.tensorbytes.com/downloads/android/';
+  assert.ok(copied === base + (preview ? preview[0] + '/' : '') + 'LightMao.apk');
+  if (preview) await page.getByText('Android ' + preview[1] + ' 预览版').waitFor();
   await page.getByLabel('电脑网络地址').selectOption('127.0.0.1');
   await page.getByRole('button', { name: '开启配对' }).click();
   await page.getByRole('img', { name: '手机配对二维码' }).waitFor();

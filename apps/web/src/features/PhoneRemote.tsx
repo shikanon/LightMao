@@ -115,8 +115,6 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
   }, [owner, refresh]);
 }
 
-const androidDownload = 'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk';
-
 function PhoneQr({ code, label }: { code: string; label: string }) {
   const { path, size } = useMemo(() => {
     const qr = qrcode(0, 'M');
@@ -146,9 +144,16 @@ function PhoneQr({ code, label }: { code: string; label: string }) {
 
 function AndroidDownload() {
   const [message, setMessage] = useState('');
+  const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(
+    window.lightmaoDesktop?.androidPreview ?? '',
+  );
+  const androidDownload = preview
+    ? `https://lightmao.tensorbytes.com/downloads/android/${preview[0]}/LightMao.apk`
+    : 'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk';
   return (
     <div className="setting-row android-download">
       <div>
+        {preview && <p><strong>Android {preview[1]} 预览版</strong></p>}
         <p>用手机相机扫码下载 APK，支持 Android 8.0 及以上版本。</p>
         <p>安装后点击「开启配对」，用轻喵 App 扫码连接。</p>
         <button

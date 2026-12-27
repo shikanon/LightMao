@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld(
   'lightmaoDesktop',
   Object.freeze({
     version: 1,
+    androidPreview: process.argv.find((arg) => arg.startsWith('--lightmao-android-preview='))?.split('=')[1],
     phone: (action, host, ticket) => ipcRenderer.invoke('lightmao:phone', action, host, ticket),
     onPhoneCommand: (handler) => {
       const listener = async (_, id, message) => {
