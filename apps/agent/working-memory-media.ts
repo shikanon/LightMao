@@ -78,7 +78,9 @@ function pixels({ name, args, result }: ObservationInput): Observation | undefin
         ? [source.playtestId, source.captureId]
         : source.kind === 'reference-frame'
           ? [source.referenceId, source.frameId, source.window?.intentId]
-          : [source.artifactId, source.frameId];
+          : source.kind === 'video-material'
+            ? [source.sourceId, source.argumentsSha256]
+            : [source.artifactId, source.frameId];
   return {
     kind: 'image',
     key: digest([source.kind, ...target]),
@@ -95,6 +97,7 @@ export function mediaObservation(input: ObservationInput): Observation | undefin
   const details = result.details as Record<string, unknown> | undefined;
   if (details?.failed || (details?.outcome && details.outcome !== 'completed')) return;
   if (
+    name === 'inspect_video_material' ||
     name === 'inspect_visual_frame' ||
     name === 'inspect_reference_frame' ||
     (name === 'inspect_playtest_capture' && args.captureKind === 'pixels') ||

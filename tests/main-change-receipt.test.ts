@@ -106,6 +106,21 @@ async function fixture(t: TestContext) {
   };
 }
 
+test('video clip handoff binds the source, file and exact time window without treating a render as acceptance', async (t) => {
+  const f = await fixture(t), run = await f.start();
+  const args = { path: 'shots/test.mp4', sourceId: sha('record'), startSeconds: 1, endSeconds: 4 };
+  const result = { ...args, bytes: 123, sha256: sha('clip'), muted: true,
+    provenance: { sourceId: args.sourceId, sha256: sha('original') } };
+  f.save(run, 'export_video_clip', args, result);
+  f.save(run, 'export_video_clip', { ...args, endSeconds: 3 }, result);
+  f.save(run, 'export_video_clip', { ...args, sourceId: sha('other') }, result);
+  const receipt = readMainChangeReceipt(f.store, f.scope(run));
+  assert.equal(receipt.current!.operations.length, 1);
+  assert.equal(receipt.current!.operations[0].sourceAssetSha256, sha('original'));
+  assert.equal(receipt.current!.operations[0].sha256, sha('clip'));
+  assert.equal(receipt.grantsAcceptance, false);
+});
+
 test('Three runtime installation is a source change with bound manifest identity and no art acceptance', async (t) => {
   const f = await fixture(t), run = await f.start();
   const manifestPath = 'assets/motion/manifest.json', path = 'assets/runtime/three-atlas.mjs';

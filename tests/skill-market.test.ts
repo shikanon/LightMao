@@ -72,3 +72,34 @@ test('market bundles match their manifests and all reference paths resolve on de
     }
   }
 });
+
+test('official downloads are pinned, verified, and recover after a corrupt response', async (t) => {
+  const { officialPackage } = await import('../packages/skills/official-source.ts');
+  const id = 'music-search';
+  const version = '1.0.0';
+  const bundle = marketPackage(id, version)!;
+  const warnings: string[] = [];
+  const warn = (message: string) => warnings.push(message);
+  let corrupt = true;
+  const request = t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.match(
+      url,
+      /^https:\/\/raw\.githubusercontent\.com\/shikanon\/agent-skills\/[a-f0-9]{40}\/lightmao\/music-search\//,
+    );
+    const file = bundle.files.find((f) => url.endsWith('/' + f.path))!;
+    const bytes = Buffer.from(file.base64, 'base64');
+    if (corrupt) bytes[0] ^= 1;
+    return new Response(bytes);
+  });
+  assert.equal(officialPackage('../unknown', version, warn), undefined);
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(await officialPackage(id, version, warn), bundle);
+  assert.match(warnings[0], /摘要不匹配/);
+  corrupt = false;
+  const verified = await officialPackage(id, version, warn);
+  assert.notEqual(verified, bundle);
+  assert.deepEqual(verified, bundle);
+  assert.equal(await officialPackage(id, version, warn), verified);
+  assert.equal(request.mock.callCount(), bundle.files.length * 2);
+  assert.equal(warnings.length, 1);
+});

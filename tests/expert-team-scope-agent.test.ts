@@ -155,8 +155,25 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       assert.match(JSON.stringify(modelInput.messages), /视频模型直出/);
       assert.doesNotMatch(JSON.stringify(modelInput.tools), /chroma_sprite|referenceLayer|Seedance2.5/);
       assert.equal(production.run.expertTeamId, 'content-creation');
+      const footage = await turn(flexible.id, 'content-creation', '搜索数据中心实拍视频素材，预览并推荐片段', 'act');
+      const footageInput = requests[footage.index];
+      const footageNames = footageInput.tools?.map(t => t.function.name) ?? [];
+      for (const name of ['search_video_materials','prepare_video_source','inspect_video_material','export_video_clip'])
+        assert(footageNames.includes(name), name);
+      assert(!footageNames.includes('generate_video'));
+      assert.match(JSON.stringify(footageInput.messages), /视频素材搜索/);
+      const guide = api.store.list<Skill>('skill', owner).find(skill => skill.slug === 'video-material-search')!;
+      for (const [kind, capabilityId] of [['skills', guide.id], ['plugins', 'video-materials']]) {
+        const pause = (paused: boolean) => post('/local/projects/' + generalProject.id + '/capabilities',
+          { kind, capabilityId, paused }, 'PATCH');
+        await pause(true);
+        const restricted = await turn(flexible.id, 'content-creation', '搜索视频素材', 'act');
+        assert(!requests[restricted.index].tools?.some(t => t.function.name === 'search_video_materials'));
+        await pause(false);
+      }
       const backToGeneral = await turn(flexible.id, undefined, '检查目录', 'act');
       assert.equal(backToGeneral.run.expertTeamId, null);
+      assert(!requests[backToGeneral.index].tools?.some(entry => entry.function.name === 'search_video_materials'));
       assert(!requests[backToGeneral.index].tools?.some(entry => entry.function.name === 'generate_video'));
       assert.doesNotMatch(JSON.stringify(requests[backToGeneral.index].messages), /代码制作视频|视频模型直出/);
       const saved = await post<Session>('/local/sessions', { projectId: generalProject.id, expertTeamChoice: 'content-creation' });

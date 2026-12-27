@@ -139,7 +139,7 @@ export function filePolicyHint(policy: FilePolicy) {
     case 'read-only':
       return '用户要求只读。本轮不允许修改项目文件，加载工具不能解除该限制。';
     case 'create-only':
-      return '用户要求保留原文件。本轮只能用 write_file 且传 createOnly:true 新建文件。';
+      return '用户要求保留原文件。只能新建文件。用 write_file 时传 createOnly:true。';
     case 'edit-only':
       return '用户要求不新建文件。本轮仅用 edit_file 局部修改已有文件。';
     case 'no-delete':
@@ -157,6 +157,7 @@ const mutations = new Set([
   'apply_patch',
   'promote_visual_candidate',
   'import_generated_asset',
+  'export_video_clip',
   'import_reference_frame',
   'prepare_game_asset',
   'prepare_frontend_engine',
@@ -175,11 +176,11 @@ const mutations = new Set([
 export function fileToolBlocked(policy: FilePolicy, name: string, executionMode?: string) {
   if (policy === 'normal') return false;
   if (typeof policy === 'object') {
-    if (['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name)) return false;
+    if (writerTools.has(name)) return false;
     if (name === 'bash' || name === 'powershell') return !policy.shell;
     return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
   }
-  if (name === 'write_file') return policy !== 'create-only' && policy !== 'no-delete';
+  if (name === 'write_file' || name === 'export_video_clip') return policy !== 'create-only' && policy !== 'no-delete';
   if (name === 'edit_file') return policy !== 'edit-only' && policy !== 'no-delete';
   return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
 }
@@ -206,7 +207,7 @@ export function fileExecutionBlock(
     return filePolicyHint(policy);
 }
 
-const writerTools = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch']);
+const writerTools = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch', 'export_video_clip']);
 
 /** Pi rejects undeclared calls before beforeToolCall. Explain the actual blocker, never replay. */
 export function missingToolReason(

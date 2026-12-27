@@ -15,6 +15,7 @@ function frameForPreview(win, url) {
 // Public tabs can share a profile, but each view has its own controller.
 function browserPanels(getWindow, trusted, environment) {
   const records = new Map();
+  const recorder = require('./browser-recording.cjs').createBrowserRecorder({ send, visible });
   const clearing = new Set();
   let selected;
   const waiting = new Map();
@@ -100,6 +101,7 @@ function browserPanels(getWindow, trusted, environment) {
         };
     }
     if (current && current !== record && rect) layout(current, null);
+    if (!rect) recorder.stop(record, '网页已隐藏。');
     if (rect) current = record;
     else if (current === record) current = undefined;
     if (JSON.stringify(record.rect) !== JSON.stringify(rect)) record.runtime.invalidate();
@@ -113,6 +115,7 @@ function browserPanels(getWindow, trusted, environment) {
   }
   function dispose(record) {
     if (records.get(record.token) !== record) return;
+    recorder.stop(record, '标签已关闭。');
     records.delete(record.token);
     if (current === record) current = undefined;
     record.mounted.resolve();
@@ -165,6 +168,7 @@ function browserPanels(getWindow, trusted, environment) {
         });
         record.view = view;
         const wc = view.webContents;
+        recorder.attach(record);
         if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
         view.setVisible(false);
         win.contentView.addChildView(view);
@@ -241,6 +245,8 @@ function browserPanels(getWindow, trusted, environment) {
   function register() {
     const win = getWindow();
     channels.set(win, records);
+    for (const event of ['hide', 'close', 'minimize'])
+      win.on(event, () => recorder.stop(undefined, '窗口已隐藏。'));
     const clear = () => {
       selected = undefined;
       for (const pending of waiting.values()) pending.resolve();
@@ -262,6 +268,7 @@ function browserPanels(getWindow, trusted, environment) {
         const key = value && profileKey(environment, value.owner, value.profile, value);
         if (!value && selected?.token !== token) return;
         if (selected && (!value || selected.key !== key || scope(selected) !== scope(value))) {
+          recorder.stop(undefined, '会话或浏览器档案已切换。');
           for (const r of records.values())
             if (r.child && !r.detached && r.key === selected.key &&
                 scope(r.tab.target) === scope(selected)) dispose(r);
@@ -299,6 +306,7 @@ function browserPanels(getWindow, trusted, environment) {
         return;
       }
       const r = records.get(token);
+      if (typeof op === 'string' && op.startsWith('record-')) return recorder.command(r, op);
       if (!r) return;
       if (op === 'layout') return layout(r, value);
       if (op === 'close') return dispose(r);

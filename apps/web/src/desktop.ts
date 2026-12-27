@@ -103,6 +103,15 @@ declare global {
         locateAndQuit(): Promise<'busy' | 'cancel' | 'quitting'>;
       };
       runtimeStatus?: () => Promise<DesktopRuntimeStatus>;
+      skillRecording?: {
+        show(paused: boolean): Promise<void>;
+        hide(discard?: boolean): Promise<void>;
+        narrate(ticket: string): Promise<void>;
+        onNarration(
+          callback: (value: { type: 'text' | 'error' | 'ready'; text: string }) => void,
+        ): () => void;
+        onAction(callback: (action: 'pause' | 'resume' | 'stop' | 'mark') => void): () => void;
+      };
       previewVideo?: {
         info(url: string): Promise<{ format: string; seconds?: number }>;
         save(input: {
@@ -112,7 +121,9 @@ declare global {
         onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
       };
       browserPanel?: {
-        command: (op: 'profile-select'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back', token: string, value?: unknown) => Promise<void>;
+        skillRecording?: boolean;
+        command: (op: 'profile-select'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back'
+          |'record-start'|'record-pause'|'record-resume'|'record-stop'|'record-discard', token: string, value?: unknown) => Promise<void>;
         subscribe: (callback: (event: BrowserPanelEvent) => void) => () => void;
       };
       openWebUrl?: (url: string) => Promise<void>;
@@ -264,6 +275,7 @@ export function selectSkillDirectory(replaceId?: string) {
 export type BrowserProfile = { id: string; name: string; userAgent: string };
 export type PanelTarget = {owner:string; project:string; session:string; run:string; entry?:string};
 export type BrowserPanelEvent = {token:string} & (
+  | {type:'recording';state:'recording'|'paused'|'stopped';steps:{atMs:number;note:string}[];reason?:string}
   | {type:'activate'; target:PanelTarget}
   | {type:'agent'; target:PanelTarget; address?:string; profile?:BrowserProfile}
   | {type:'closed'}

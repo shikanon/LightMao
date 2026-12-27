@@ -11,7 +11,8 @@ const host = pathToFileURL(join(__dirname, 'preview-export.html')).href;
 const sizes = { wide: [1280, 720], tall: [720, 1280], square: [1080, 1080] };
 function encoder() {
   const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  return [process.env.LIGHTMAO_FFMPEG_PATH, resolve(__dirname, '../../dist/tools', name),
+  return [process.env.LIGHTMAO_FFMPEG_PATH, resolve(__dirname, '../../dist/runtime/media', name),
+    resolve(__dirname, '../../dist/tools', name),
     '/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']
     .find(p => p && isAbsolute(p) && existsSync(p));
 }

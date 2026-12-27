@@ -766,7 +766,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           if (target.origin !== origin || target.pathname !== '/')
             event.preventDefault();
         });
-        win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false));
+        require('./skill-recording.cjs').registerSkillRecording(win, trusted, apiBase);
         try {
           tray = new Tray(trayIcon(launchIcon));
           tray.on('double-click', openWindow);

@@ -79,6 +79,21 @@ contextBridge.exposeInMainWorld(
         })
       : undefined,
     runtimeStatus: () => ipcRenderer.invoke('lightmao:runtime-status'),
+    skillRecording: Object.freeze({
+      show: (paused) => ipcRenderer.invoke('skill-recording:show', paused),
+      hide: (discard = false) => ipcRenderer.invoke('skill-recording:hide', discard),
+      narrate: (ticket) => ipcRenderer.invoke('skill-recording:narrate', ticket),
+      onNarration: (callback) => {
+        const listener = (_, value) => callback(value);
+        ipcRenderer.on('skill-recording:narration', listener);
+        return () => ipcRenderer.removeListener('skill-recording:narration', listener);
+      },
+      onAction: (callback) => {
+        const listener = (_, action) => callback(action);
+        ipcRenderer.on('skill-recording:action', listener);
+        return () => ipcRenderer.removeListener('skill-recording:action', listener);
+      },
+    }),
     previewVideo: {
       info: url => ipcRenderer.invoke('preview-export:info', url),
       save: input => ipcRenderer.invoke('preview-export:save', input),
@@ -90,6 +105,7 @@ contextBridge.exposeInMainWorld(
       },
     },
     browserPanel: Object.freeze({
+      skillRecording: true,
       command: (op, token, value) => ipcRenderer.invoke('lightmao:browser-panel', op, token, value),
       subscribe: (callback) => {
         const handler = (_, event) => callback(event);

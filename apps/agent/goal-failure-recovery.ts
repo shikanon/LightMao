@@ -653,6 +653,7 @@ export function goalFailureOperationPolicy(
       'write_file',
       'edit_file',
       'import_generated_asset',
+      'export_video_clip',
       'import_reference_frame',
     ].includes(operation.name)
       ? args.path

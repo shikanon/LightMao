@@ -283,16 +283,16 @@ try {
   const sidebar = page.getByRole('region', { name: '项目与会话', exact: true });
   const projectCapabilities = page.getByRole('dialog', { name: '工作台界面验证 · 项目配置' });
   await setProjectTeam('content-creation');
-  assert.deepEqual(await shortcutLabels(), ['制作知识动画', '把脚本拆成分镜', '剪辑竖屏视频']);
+  assert.deepEqual(await shortcutLabels(), ['制作知识动画', '搜索视频素材', '制作观点视频']);
   await page.locator('.active-team-chip').getByText(contentTeam, { exact: true }).waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('content-team-workspace');
   await contextPicker.click();
-  for (const name of [/^代码制作视频/, /^视频模型直出/])
+  for (const name of [/^代码制作视频/, /^视频模型直出/, /^视频素材搜索/, /^知识观点视频/])
     assert(await page.getByRole('dialog').getByRole('checkbox', { name }).isEnabled());
   assert.equal(await levelChoice.count(), 0);
   await page.keyboard.press('Escape');
-  record('Content creation offers two specialist skills in project settings');
+  record('Content creation offers four specialist skills in project settings');
   await setProjectTeam('game-threejs-3d');
   assert.deepEqual(await shortcutLabels(), ['检查引擎配置', '设计新手关卡', '统一素材命名']);
   await shot('game-team-workspace');
@@ -642,10 +642,10 @@ try {
     return dialog;
   };
   const contentDetail = await openTeamDetail(contentTeam);
-  for (const text of ['代码制作视频', '视频模型直出', '视频生成 · Seedance 2.6 Flash',
+  for (const text of ['代码制作视频', '视频模型直出', '视频素材搜索', '知识观点视频', '视频素材检索与选段', '视频生成 · Seedance 2.6 Flash',
     '语音生成 · Seed-Audio 1.5', '图片生成 · Seedream 5.5'])
     await contentDetail.getByText(text, { exact: true }).waitFor();
-  assert.equal(await contentDetail.locator('.wb-chip').count(), 5);
+  assert.equal(await contentDetail.locator('.wb-chip').count(), 8);
   await contentDetail.getByText(/官方后台统一计费/).waitFor();
   await page.locator('.toast').waitFor({ state: 'hidden' });
   await shot('content-team-detail');
@@ -657,7 +657,7 @@ try {
   await page.reload();
   await pinnedContent.waitFor();
   await manage('管理工具', contentTeam);
-  for (const name of ['视频生成 · Seedance 2.6 Flash', '语音生成 · Seed-Audio 1.5', '图片生成 · Seedream 5.5'])
+  for (const name of ['视频素材检索与选段', '视频生成 · Seedance 2.6 Flash', '语音生成 · Seed-Audio 1.5', '图片生成 · Seedream 5.5'])
     await statusFor(name, '已启用');
   await navigate('工作台');
   await page.getByRole('article', { name: contentTeam, exact: true })
@@ -667,7 +667,7 @@ try {
   await page.getByRole('button', { name: '退出当前工作台，恢复项目默认' }).click();
   await pinnedContent.waitFor({ state: 'hidden' });
   await navigate('工作台');
-  record('Content workbench shows two skills, restores three official plugins and exits');
+  record('Content workbench shows four skills, restores four official plugins and exits');
   const threeDetail = await openTeamDetail(threeTeam);
   await threeDetail.getByText('纯前端游戏引擎', { exact: true }).waitFor();
   assert.deepEqual(await threeDetail.locator('.workbench-detail-section h4').allTextContents(), ['技能', '工具']);

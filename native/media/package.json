@@ -1,0 +1,9 @@
+{
+  "name": "lightmao-media-build",
+  "private": true,
+  "optionalDependencies": {
+    "@cherrystudio/ffmpeg-darwin-arm64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-linux-x64": "8.1.3-2",
+    "@cherrystudio/ffmpeg-win32-x64": "8.1.3-2"
+  }
+}

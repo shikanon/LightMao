@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { IsolatedExecutor, IsolatedProcess } from './isolation.ts';
 import { windowsShellEnvironment } from './windows-shell.ts';
+import { bundledMediaDirectory } from './media-runtime.ts';
 
 export const shellName = process.platform === 'win32' ? 'powershell' : 'bash';
 
@@ -37,7 +38,7 @@ function systemPath() {
 // Homebrew and Xcode toolchains. In restricted mode grant only specific
 // CLI files and their resolved targets from personal PATH entries.
 async function macTools(root: string, fullDisk = false) {
-  const pathEntries = [bundledSearch, resolve(import.meta.dirname, '../../dist/tools'),
+  const pathEntries = [bundledSearch, bundledMediaDirectory(), resolve(import.meta.dirname, '../../dist/tools'),
     '/opt/homebrew/bin', '/usr/local/bin', '/Library/Developer/CommandLineTools/usr/bin',
     '/Applications/Xcode.app/Contents/Developer/usr/bin', '/usr/sbin', '/sbin'];
   const readPaths = [...pathEntries, '/Library/Developer/CommandLineTools', '/Applications/Xcode.app/Contents/Developer',
@@ -126,6 +127,7 @@ async function nativeShell(command: string, root: string, cwd: string, fullDisk:
     };
     const system = env.SystemRoot || 'C:\\Windows';
     const binary = windows ? await windowsPowerShell(system, env) : '/bin/bash';
+    env.PATH = bundledMediaDirectory() + delimiter + env.PATH;
     const args = windows ? await powershellArgs(command, scratch) : bashArgs(command);
     signal?.throwIfAborted();
     const child = spawn(binary, args, { cwd, env, detached: !windows, windowsHide: true, stdio: 'pipe' });

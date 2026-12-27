@@ -1,5 +1,6 @@
 import { cleanupDesktopBuilds } from './cleanup-desktop-builds.mjs';
 import { checkBrowserPackage } from './check-browser-package.mjs';
+import { checkBundledFfmpeg } from './build-ffmpeg.mjs';
 import { desktopIcon } from './desktop-icon.mjs';
 import sharp from 'sharp';
 import { packager } from '@electron/packager';
@@ -194,6 +195,7 @@ try {
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   log('audit-final-package');
   await checkBrowserPackage(join(app, 'Contents/Resources/app'));
+  await checkBundledFfmpeg(join(app, 'Contents/Resources/app'));
   const audited = await auditPackage(app);
   await auditPackage(join(app, 'Contents/Resources/app'), { sourceTree: true });
   log('create-disk-image');

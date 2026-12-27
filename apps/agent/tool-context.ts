@@ -1498,6 +1498,32 @@ function projectReadPath(payload: { arguments: Record<string, unknown>; result?:
   return canonicalFilePath(payload.result?.details?.resolvedProjectPath ?? payload.arguments.path);
 }
 
+// Keep whole, selectable candidates in the model page. The full ranked list,
+// thumbnails, descriptions and original URLs remain available in the archive.
+function videoCandidatePage(source: string) {
+  if (source.length <= textPageMessageLimit) return;
+  const page = JSON.parse(source);
+  if (!Array.isArray(page?.candidates)) return;
+  const { candidates, sources, ...base } = page;
+  const summary = {
+    ...base,
+    sources: sources?.map(({ searchUrl, ...status }: Record<string, unknown>) => status),
+    compact: '候选已精简。用 read_tool_result 回读本次完整结果、说明和原页信息。',
+    omitted: candidates.length,
+    candidates: [] as Record<string, unknown>[],
+  };
+  for (const { thumbnailUrl, description, ...item } of candidates) {
+    summary.candidates.push(item);
+    summary.omitted--;
+    if (JSON.stringify(summary).length > textPageMessageLimit) {
+      summary.candidates.pop();
+      summary.omitted++;
+    }
+  }
+  const result = JSON.stringify(summary);
+  return result.length <= textPageMessageLimit ? result : undefined;
+}
+
 // These host-tagged results are regular bounded tool pages, never evidence
 // about the current version of a project source file.
 function separateReadPage(detail: ToolDetail, payload: { result?: AgentToolResult<Record<string, unknown>>; isError?: boolean }) {
@@ -2262,9 +2288,11 @@ export class ToolContextArchive {
       } catch { /* Invalid inventory pages retain their original archive. */ }
     }
     let mediaList: string | undefined;
-    if (call.name === 'get_media_job' && !isError) {
+    if (['search_video_materials', 'prepare_video_source', 'get_media_job'].includes(call.name) && !isError) {
       try {
-        mediaList = mediaJobListSummary(JSON.parse(source), TOOL_CONTEXT_LIMITS.page + 800);
+        mediaList = call.name === 'get_media_job'
+          ? mediaJobListSummary(JSON.parse(source), TOOL_CONTEXT_LIMITS.page + 800)
+          : videoCandidatePage(source);
       } catch {
         /* Raw output remains archived. */
       }
@@ -2419,6 +2447,10 @@ export class ToolContextArchive {
       godotPage !== undefined ||
       [
         'read_tool_result',
+        'search_video_materials',
+        'prepare_video_source',
+        'inspect_video_material',
+        'export_video_clip',
         // Native export manifests are small source/ROI/asset handoff receipts.
         // Generic object summaries discard nested asset.id and manifest SHA,
         // forcing repeated archive reads before a generation can even start.
@@ -2615,7 +2647,7 @@ export class ToolContextArchive {
     outputGuard?: ToolDetail['outputGuard'];
   }> {
     const pixelRead = detail.state === 'completed' && !detail.isError &&
-      ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame', 'inspect_visual_frame'].includes(detail.name);
+      ['analyze_attachment', 'inspect_playtest_capture', 'inspect_reference_frame', 'inspect_visual_frame', 'inspect_video_material'].includes(detail.name);
     const original = pixelRead ? this.payload(detail, detail.ownerId) : undefined;
     const direct = original?.result &&
       readArchivedDirectImage(detail.name, original.arguments, original.result);

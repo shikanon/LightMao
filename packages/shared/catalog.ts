@@ -1,3 +1,4 @@
+import { videoMaterialPlugin } from './content-creation.ts';
 import { contentCreationSkills } from './content-creation-skills.ts';
 import { shellToolNames } from './shell-tools.ts';
 import { browserPlugin } from './builtin-browser.ts';
@@ -10,6 +11,7 @@ import { gameReferenceImageProductionGuide } from './reference-image-production-
 export const catalog: Plugin[] = [
   browserPlugin,
   computerPlugin,
+  videoMaterialPlugin,
   {
     id: 'native-shell', name: '系统命令', category: '开发工具',
     description: '默认在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。全部权限模式可读写系统用户有权访问的项目外目录、联网并在本机启动临时服务。',

@@ -28,6 +28,7 @@ export interface MainChangeOperation {
     | 'edit_file'
     | 'write_file'
     | 'import_generated_asset'
+    | 'export_video_clip'
     | 'import_reference_frame'
     | 'prepare_game_asset'
     | 'apply_subagent_changes';
@@ -62,7 +63,7 @@ export interface MainChangeOperation {
   frameSize?: { width: number; height: number };
   fps?: number;
   qaIssueCounts?: Record<string, number>;
-  sourceKind?: 'model-generated' | 'model-generated-layer' | 'original-video-frame';
+  sourceKind?: 'model-generated' | 'model-generated-layer' | 'original-video-frame' | 'video-clip';
   originalReference?: boolean;
   layerZIndex?: number;
   reference?: {
@@ -353,6 +354,18 @@ function operation(
     };
   }
   if (!path(args.path, secrets) || value.path !== args.path || !integer(value.bytes)) return;
+  if (name === 'export_video_clip') {
+    const source = object(value.provenance);
+    if (!source || !sha(args.sourceId) || source.sourceId !== args.sourceId ||
+        !sha(source.sha256) || !sha(value.sha256) || value.muted !== true ||
+        typeof args.startSeconds !== 'number' || typeof args.endSeconds !== 'number' ||
+        args.startSeconds < 0 || args.endSeconds <= args.startSeconds ||
+        value.startSeconds !== args.startSeconds || value.endSeconds !== args.endSeconds) return;
+    return {
+      ...base, path: args.path, bytes: value.bytes, sha256: value.sha256,
+      sourceKind: 'video-clip', sourceAssetSha256: source.sha256,
+    };
+  }
   if (name === 'import_reference_frame') {
     const reference = object(value.reference),
       crop = object(reference?.crop);
@@ -615,7 +628,7 @@ export function readMainChangeReceipt(
     if (run.id === current.id) receipt.current = batch;
     const rows = store.db
       .prepare(
-        "SELECT data FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.name') IN ('edit_file','write_file','import_generated_asset','import_reference_frame','prepare_game_asset','apply_subagent_changes') ORDER BY json_extract(data,'$.at') DESC",
+        "SELECT data FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.name') IN ('edit_file','write_file','import_generated_asset','export_video_clip','import_reference_frame','prepare_game_asset','apply_subagent_changes') ORDER BY json_extract(data,'$.at') DESC",
       )
       .all(scope.ownerId, run.id);
     receipt.omitted += Math.max(0, rows.length - MAIN_CHANGE_RECEIPT_LIMITS.toolsPerRun);

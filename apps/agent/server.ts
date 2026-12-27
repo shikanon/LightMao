@@ -274,9 +274,19 @@ import { nativeGoalReviewProjection } from './goal-review-application.ts';
 import { withWorkflowContract } from './workflow-contract.ts';
 import { WorkflowService, workflowTools, goalOptions } from './workflows.ts';
 import { agentRequestMode } from '../../packages/shared/agent-request-mode.ts';
+import { createVideoMaterialTools } from './video-material-tools.ts';
+import { pruneVideoMaterialCache, videoDigest } from './video-material-library.ts';
+import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
 import { createMediaTools, type VisualGenerationReferences } from './media-tools.ts';
 import { GenerationBudget } from './generation-budget.ts';
 import { gatewayFetch } from './gateway-transport.ts';
+import {
+  generateRecordedSkill,
+  recordingRequest,
+  rehearseRecordedSkill,
+  rehearsalRequest,
+  type SkillReviewContext,
+} from './skill-recording.ts';
 import { fingerprintRuntime } from './runtime-identity.ts';
 import { mainProgressContext } from './main-progress-context.ts';
 import {
@@ -538,6 +548,8 @@ export async function createLocalAgent(options: AgentOptions) {
     throw error;
   }
   try {
+    const videoCacheRoot = join(options.dataDir, 'video-materials');
+    void pruneVideoMaterialCache(videoCacheRoot).catch(() => {});
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
     const canVerifyProject = (scoped: CloudBootstrap) => executor.status.available &&
@@ -3649,6 +3661,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'delete_file',
                   'promote_visual_candidate',
                   'import_generated_asset',
+                  'export_video_clip',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -3756,6 +3769,14 @@ export async function createLocalAgent(options: AgentOptions) {
             ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
             ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
           ].slice(0, 64);
+          const videoGuide = profile.contentActive && enabledSkills.find(
+            sk => sk.origin !== 'local' && sk.slug === 'video-material-search',
+          );
+          for (const name of videoMaterialNames) {
+            if (videoGuide && (name !== 'export_video_clip' || allowed.includes('write_file'))) continue;
+            const index = allowed.indexOf(name);
+            if (index >= 0) allowed.splice(index, 1);
+          }
           const computerGuide = enabledSkills.find(sk => sk.origin === 'cloud' && sk.slug === 'computer-use');
           const computerPlatform = options.computerHost?.platform;
           const computerUnavailable = restrictDesktop ? '指定的演示范围不允许接管系统浏览器。'
@@ -4957,6 +4978,41 @@ export async function createLocalAgent(options: AgentOptions) {
                   throw Error('素材处理写入权限已撤回，尚未提交素材包');
               },
             }),
+            ...(videoGuide ? createVideoMaterialTools({
+              root: project.root, executor, allowed, ffmpegPath: options.ffmpegPath,
+              fullAccess: bootstrap.permissions?.mode === 'full',
+              cacheDir: join(videoCacheRoot, videoDigest(JSON.stringify([
+                userId, project.id, project.revision, project.root, s.id,
+                bootstrap.permissions?.mode, bootstrap.permissions?.revision,
+              ]))),
+              canSee: () => !!control.agent?.state.model.input.includes('image'),
+              samplePixels: (bytes, signal) => attachmentService.samplePixels({
+                ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id, token: agentToken,
+              }, bytes, signal),
+              validate: async (name, path) => {
+                control.controller.signal.throwIfAborted();
+                const writing = name === 'export_video_clip';
+                const current = await runBootstrap(agentToken);
+                const fresh = await projects.requireAccess(project.id, userId, writing, project.root);
+                const pauses = projects.capabilityPauses(userId, project.id);
+                const granted = (id: string, tool: string) => current.plugins.some(p =>
+                  p.id === id && p.enabled && p.installed && p.tools.includes(tool));
+                if (fresh.revision !== project.revision || fresh.root !== project.root ||
+                    current.permissions?.mode !== bootstrap.permissions?.mode ||
+                    current.permissions?.revision !== bootstrap.permissions?.revision ||
+                    !granted('video-materials', name) ||
+                    (writing && (!path || !granted('writer', 'write_file'))) ||
+                    (name === 'prepare_video_source' && path && !granted('workspace', 'read_file')) ||
+                    !current.skills.some(sk => sk.id === videoGuide.id && sk.sha256 === videoGuide.sha256 &&
+                      skillAvailable(sk, project.id, expertTeamId, pauses)))
+                  fail(403, '视频素材技能、插件或项目读写授权已改变');
+                if (writing && path) {
+                  collaboration.leases.assertMainWrite(userId, project.id, path);
+                  groundTruth.requireChangesHealthy(userId, project.id, run.id, [path]);
+                }
+                control.controller.signal.throwIfAborted();
+              },
+            }) : []),
             ...createMediaTools({
               ensureCloudAsset: (id, signal) => attachmentService.local.ensureCloud(
                 { ownerId: userId, projectId: project.id, token: agentToken }, id, signal,
@@ -5345,6 +5401,7 @@ export async function createLocalAgent(options: AgentOptions) {
             pool,
             browserPrompt +
               (computer && computerGuide && input.skillIds?.includes(computerGuide.id) ? ' computer-use' : '') +
+              (videoGuide && input.skillIds?.includes(videoGuide.id) ? ' 搜索视频素材' : '') +
               (selectedReferences.length || input.assetIds?.length ? ' 参考录屏 附件 感知' : '') +
               (goal && goal.evidencePolicy !== 'artifact' ? ' game' : '') +
               (collaboration.plan(userId, s.id, run.id) ? ' 协作' : ''),
@@ -7578,7 +7635,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // bypass a failed focused dispatch.
               const needsDependencyCalibration = !!activeExecutionFocus ||
                 shellMutationNames.includes(toolCall.name) ||
-                ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'import_generated_asset', 'import_reference_frame',
+                ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'import_generated_asset', 'export_video_clip', 'import_reference_frame',
                   'prepare_game_asset', 'prepare_frontend_engine', 'edit_game_asset_slot',
                   'apply_subagent_changes', 'rollback_shared_changes', 'delegate_subagent',
                   'run_browser_playtest', 'run_godot_playtest', 'run_godot', 'evaluate_game_visuals'].includes(toolCall.name);
@@ -7897,6 +7954,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'promote_visual_candidate',
                   'propose_project_memory',
                   'import_generated_asset',
+                  'export_video_clip',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -7982,6 +8040,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'dispute_history_summary',
                   'propose_project_memory',
                   'import_generated_asset',
+                  'export_video_clip',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -7996,6 +8055,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'apply_patch',
                   'promote_visual_candidate',
                   'import_generated_asset',
+                  'export_video_clip',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -8050,6 +8110,11 @@ export async function createLocalAgent(options: AgentOptions) {
                 };
               const backend = await cloud<CloudBootstrap>('/api/bootstrap', agentToken);
               const current = scopeBootstrap(backend);
+              if (videoMaterialNames.includes(toolCall.name) &&
+                  (!videoGuide || !current.skills.some(skill =>
+                    skill.id === videoGuide.id && skill.sha256 === videoGuide.sha256 &&
+                    skillAvailable(skill, project.id, expertTeamId, projects.capabilityPauses(userId, project.id)))))
+                return { block: true, reason: '视频素材搜索技能已停用或更新，请重新发起任务。' };
               if (shellToolNames.includes(toolCall.name)) {
                 const fresh = await projects.requireAccess(project.id, userId, true, project.root);
                 if (fresh.revision !== project.revision || fresh.root !== project.root ||
@@ -8062,6 +8127,7 @@ export async function createLocalAgent(options: AgentOptions) {
               if (
                 [
                   'import_generated_asset',
+                  'export_video_clip',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -10331,6 +10397,7 @@ export async function createLocalAgent(options: AgentOptions) {
                         'write_file',
                         'edit_file',
                         'import_generated_asset',
+                        'export_video_clip',
                         'import_reference_frame',
                         'prepare_game_asset',
                       ].includes(name) ||
@@ -11728,6 +11795,28 @@ export async function createLocalAgent(options: AgentOptions) {
         false,
       );
     });
+    function skillReviewRoute<T>(
+      path: string,
+      schema: z.ZodType<T>,
+      review: (input: T, context: SkillReviewContext) => Promise<unknown>,
+    ) {
+      app.post(path, async (req, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const input = schema.parse(req.body);
+        const token = tokenOf(req);
+        const controller = new AbortController();
+        reply.raw.once('close', () => controller.abort());
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+        return personal.run(actor(req).id, undefined, async () =>
+          review(input, {
+            apiUrl: options.apiUrl, token, signal,
+            bootstrap: await cloud<CloudBootstrap>('/api/bootstrap', token, signal),
+          }),
+        );
+      });
+    }
+    skillReviewRoute('/local/skills/draft', recordingRequest, generateRecordedSkill);
+    skillReviewRoute('/local/skills/rehearse', rehearsalRequest, rehearseRecordedSkill);
     app.post('/local/skills/prepare', { bodyLimit: 12 * 1024 * 1024 }, async (req) =>
       localSkills.upload(actor(req).id, uploadSkillSchema.parse(req.body)),
     );

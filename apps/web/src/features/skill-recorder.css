@@ -1,0 +1,242 @@
+.skill-recorder {
+  color: var(--text);
+  font-size: var(--type-ui);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.skill-recorder :is(.recording-intro, .recording-indicator) {
+  display: flex;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 18px;
+  border-radius: 12px;
+  background: var(--page-subtle);
+}
+.recording-intro > svg {
+  flex: none;
+  color: var(--accent);
+}
+.recording-intro p {
+  margin: 5px 0 0;
+  color: var(--muted);
+}
+.skill-recorder .recording-voice,
+.recording-step-row,
+.recording-controls,
+.recording-step-row button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.recording-step-row {
+  margin: 10px 0;
+  flex-wrap: wrap;
+  color: var(--muted);
+}
+.recording-step-row button {
+  gap: 4px;
+}
+.recording-step-row > span,
+.recording-voice > span,
+.recording-indicator strong {
+  margin-right: auto;
+}
+.skill-recorder .recording-indicator {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.recording-indicator > svg {
+  color: #d4564f;
+}
+.recording-indicator[data-paused='true'] > svg {
+  color: var(--muted);
+}
+.recording-indicator > span {
+  color: var(--muted);
+}
+.recording-controls {
+  margin-top: 18px;
+}
+.recording-strip {
+  display: flex;
+  gap: 6px;
+  overflow: auto;
+  padding: 2px;
+  margin-bottom: 12px;
+}
+.recording-strip button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line);
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--page-surface);
+  color: var(--muted);
+}
+.recording-strip button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.recording-strip img {
+  width: 36px;
+  height: 24px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+.recording-preview {
+  overflow: auto;
+  max-height: 42dvh;
+  border-radius: 9px;
+  background: var(--page-subtle);
+}
+.recording-preview button {
+  display: block;
+  width: 100%;
+  cursor: zoom-in;
+}
+.recording-preview img {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  max-height: min(29dvh, 285px);
+}
+.recording-preview button[aria-expanded='true'] {
+  width: max-content;
+  min-width: 100%;
+  cursor: zoom-out;
+}
+.recording-preview button[aria-expanded='true'] img {
+  max-height: none;
+}
+.modal:has(> .skill-recorder) {
+  scroll-padding-bottom: 94px;
+  padding-bottom: 0;
+}
+.modal:has(> .skill-recorder) > header {
+  margin-bottom: 14px;
+}
+.modal .skill-recorder label {
+  margin-bottom: 12px;
+}
+.modal .skill-recorder .recording-text-only {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin: 0;
+}
+.modal .skill-recorder input[type='checkbox'] {
+  margin: 0;
+  width: auto;
+  accent-color: var(--accent);
+}
+.skill-recorder .recording-alert {
+  color: var(--danger, #b5483f);
+  margin: 0 0 14px;
+}
+.modal .skill-recorder footer {
+  flex-wrap: wrap;
+  position: sticky;
+  bottom: 0;
+  background: var(--page-surface);
+  margin-top: 16px;
+  padding-block: 14px 18px;
+}
+.skill-recorder footer .text-button {
+  margin-right: auto;
+}
+@media (max-width: 600px) {
+  .skills-toolbar .skill-page-actions .searchbox {
+    flex: 1;
+    min-width: 130px;
+  }
+}
+.recording-actions ol {
+  padding: 0;
+  list-style: none;
+  max-height: min(32dvh, 310px);
+  overflow-y: auto;
+}
+.recording-actions li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+.recording-actions li span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.modal .recording-actions li label {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+}
+.recording-editor .recording-step-row {
+  color: var(--text);
+}
+.recording-editor textarea {
+  resize: vertical;
+  line-height: 1.55;
+}
+.modal .recording-actions li input {
+  margin: 0;
+  padding: 7px 10px;
+}
+.recording-result {
+  padding: 16px;
+  background: var(--page-subtle);
+  border-radius: 12px;
+}
+.recording-result > strong {
+  color: var(--accent);
+}
+.recording-result h3 {
+  margin: 14px 0 4px;
+  font-size: inherit;
+}
+.recording-result :is(ul, ol) {
+  margin: 6px 0;
+  padding-left: 1.55em;
+}
+.recording-result li + li {
+  margin-top: 5px;
+}
+.recording-result .recording-issues {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+}
+.recording-result summary {
+  cursor: pointer;
+  margin-top: 12px;
+  color: var(--accent);
+  font-weight: 550;
+}
+.recording-result pre {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--page-surface);
+  padding: 12px;
+  border-radius: 8px;
+  max-height: 30dvh;
+  overflow: auto;
+  margin: 6px 0 12px;
+}
+@media (max-width: 600px) {
+  .modal .skill-recorder .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .modal .skill-recorder footer {
+    gap: 8px;
+  }
+  .modal .skill-recorder footer .button {
+    flex: 1 0 auto;
+    padding-inline: 10px;
+  }
+}

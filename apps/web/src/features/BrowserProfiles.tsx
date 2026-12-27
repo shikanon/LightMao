@@ -43,6 +43,15 @@ function readProfiles(key: string): BrowserProfile[] {
   return [shared];
 }
 
+// Bind a newly created trial to the same named profile without copying cookies,
+// page data or a profile identifier into the saved skill.
+export function seedBrowserProfile(owner: string, project: string, session: string, id: string) {
+  if (id === shared.id) return;
+  if (!readProfiles('lightmao.browser.profiles.' + owner).some(p => p.id === id))
+    throw Error('原浏览器档案不可用，请重新选择档案。');
+  localStorage.setItem('lightmao.browser.selected.' + JSON.stringify([owner, project, session]), id);
+}
+
 export function useBrowserProfiles(owner: string, project?: string, session?: string) {
   const w = useWorkspace();
   const key = 'lightmao.browser.profiles.' + owner;

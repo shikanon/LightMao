@@ -18,6 +18,11 @@ const unitTests = new Set([
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',
   'tests/content-creation.test.ts',
+  'tests/video-material-search.test.ts',
+  'tests/video-material-peertube.test.ts',
+  'tests/video-material-tools.test.ts',
+  'tests/video-material-clips.test.ts',
+  'tests/bundled-ffmpeg.test.ts',
   'tests/shell-processes.test.ts',
   'tests/shell-output.test.ts',
   'tests/shell-launcher.test.ts',
@@ -25,6 +30,10 @@ const unitTests = new Set([
   'tests/shell-host.test.ts',
   'tests/subagent-role-skills.test.ts',
   'tests/skill-market.test.ts',
+  'tests/skill-recording.test.ts',
+  'tests/skill-recording-desktop-browser.test.ts',
+  'tests/skill-rehearsal.test.ts',
+  'tests/skill-narration.test.ts',
   'tests/music-search.test.ts',
   'tests/capability-state.test.ts',
   'tests/collaboration-team-scope.test.ts',
@@ -128,6 +137,7 @@ const unitTests = new Set([
 // These end-to-end cases execute real project writes in the macOS sandbox.
 if (process.platform === 'darwin') {
   unitTests.add('tests/isolation.test.ts');
+  unitTests.add('tests/video-material-agent.test.ts');
   unitTests.add('tests/file-changes-native.test.ts');
   unitTests.add('tests/full-disk-files-native.test.ts');
   unitTests.add('tests/project-capability-recovery-native.test.ts');

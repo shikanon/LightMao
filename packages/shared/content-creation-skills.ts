@@ -1,3 +1,4 @@
+import { opinionVideoGuide, videoSearchGuide } from './video-material-skills.ts';
 import { contentCreationTeam, contentSkillIds } from './content-creation.ts';
 import type { Skill } from './types.ts';
 
@@ -23,12 +24,12 @@ function skill(
     enabled: true,
     scope: { kind: 'expert-team', expertTeamId: contentCreationTeam.id },
     format: 'agent-skill',
-    updatedAt: '2026-12-26T00:00:00.000Z',
-    content: `---\nname: ${id}\ndescription: ${description}\n---\n\n# ${name}\n${body}\n${mediaWorkflow}`,
+    updatedAt: id === 'code-video' || id === 'cinematic-video' ? '2026-12-26T00:00:00.000Z' : '2026-12-27T00:00:00.000Z',
+    content: `---\nname: ${id}\ndescription: ${description}\n---\n\n# ${name}\n${body}\n${id === 'video-material-search' ? '' : mediaWorkflow}`,
   };
 }
 
-export const contentCreationSkills = [
+export const initialContentSkills = [
   skill(
     'code-video',
     '代码制作视频',
@@ -90,3 +91,20 @@ try {
 5. 逐镜回看人脸、肢体、接触关系、遮挡、光影与镜头连续性。长片用本地剪辑拼接，精确标题和字幕在后期叠加。仅对已确认存在缺陷且需要重做的镜头新建任务。`,
   ),
 ];
+
+export const materialSkills = [
+  skill(
+    'video-material-search',
+    '视频素材搜索',
+    '用中英文关键词找实拍、访谈和产品演示，解析官网视频，核对出处与使用条件。按时间码预览、选段和导出静音素材。',
+    videoSearchGuide,
+  ),
+  skill(
+    'knowledge-opinion-video',
+    '知识观点视频',
+    '把观点口播做成知识视频。规划论据和分镜，搭配真实素材、数据动画、中文排版和逐句字幕，剪辑并审片。',
+    opinionVideoGuide,
+  ),
+];
+
+export const contentCreationSkills = [...initialContentSkills, ...materialSkills];

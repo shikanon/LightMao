@@ -1,4 +1,5 @@
 import { checkBrowserPackage } from './check-browser-package.mjs';
+import { checkBundledFfmpeg } from './build-ffmpeg.mjs';
 import { createRequire } from 'node:module';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -79,6 +80,7 @@ try {
     JSON.stringify({ name, version, type, main, dependencies }),
   );
   await checkBrowserPackage(source);
+  await checkBundledFfmpeg(source);
   const audit = await auditPackage(source, { sourceTree: true });
   if (audit.links) throw Error('Windows archives cannot rely on symlinks');
   await auditPackage(app);

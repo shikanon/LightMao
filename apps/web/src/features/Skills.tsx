@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
-import { Files, Pencil, RefreshCw } from 'lucide-react';
+import { CircleDot, Files, Pencil, RefreshCw } from 'lucide-react';
+import { SkillRecorder } from './SkillRecorder';
 import { useWorkspace } from '../context';
 import { api, post, patch, currentAuthUser } from '../api';
 import { hasNativeSkillImport, selectSkillDirectory } from '../desktop';
@@ -173,6 +174,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
   );
   const [view, setView] = useState<'library' | 'market'>(teamId ? 'library' : 'market');
   const [marketQuery, setMarketQuery] = useState('');
+  const [recording, setRecording] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const [marketEntry, setMarketEntry] = useState<SkillMarketEntry>();
   const [downloadId, setDownloadId] = useState('');
@@ -349,11 +351,16 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
               我的技能
             </button>
           </nav>
-          {view === 'market' && (
-            <SearchBox inputRef={search} value={marketQuery} onChange={setMarketQuery} placeholder="搜索市场技能…" />
-          )}
-          {view === 'library' && (
-              <div className="skill-page-actions">
+          <div className="skill-page-actions">
+            {view === 'market' ? (
+              <SearchBox
+                inputRef={search}
+                value={marketQuery}
+                onChange={setMarketQuery}
+                placeholder="搜索市场技能…"
+              />
+            ) : (
+              <>
                 <button
                   className="button secondary"
                   disabled={busy}
@@ -368,11 +375,19 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                 >
                   导入 Markdown
                 </button>
-                <button className="button primary" disabled={busy} onClick={() => setEditor(null)}>
+                <button className="button secondary" disabled={busy} onClick={() => setEditor(null)}>
                   创建技能
                 </button>
-              </div>
-          )}
+              </>
+            )}
+            <button
+              className="button primary"
+              disabled={busy || !!downloadId}
+              onClick={() => setRecording(true)}
+            >
+              <CircleDot size={16} aria-hidden="true" /> 录制技能
+            </button>
+          </div>
         </div>
         {view === 'market' ? (
           <SkillMarket
@@ -519,6 +534,14 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
           </>
         )}
       </div>
+      {recording && (
+        <SkillRecorder
+          key={w.cloud.user.id}
+          teamId={teamId}
+          onClose={() => setRecording(false)}
+          onSaved={() => { setRecording(false); showLibrary('all'); }}
+        />
+      )}
       {configured && !resources && !preview && editor === undefined && !deleting && (
         <SkillConfiguration
           key={`${configured.origin}-${configured.id}-${configured.revision}`}

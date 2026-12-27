@@ -1,5 +1,6 @@
 packages:
   - .
+  - native/media
 allowBuilds:
   agent-desktop: false
   '@google/genai': false

@@ -33,7 +33,7 @@ import {
   displayError,
   ApiError,
 } from './api';
-import { Workspace, type CatFoodBalance, type Page } from './context';
+import { Workspace, type CatFoodBalance, type Page, type SkillTrial } from './context';
 import type { AccountUsage, BillingOverview } from '../../../packages/shared/account';
 import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
@@ -44,6 +44,7 @@ import { useIdleDream } from './features/useIdleDream';
 import { useSessionNotifications } from './features/useSessionNotifications';
 import { Workbench } from './features/Workbench';
 import { seedConversationDraft } from './features/useDesktopComposer';
+import { seedBrowserProfile } from './features/BrowserProfiles';
 import { Assets } from './features/Assets';
 import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
@@ -241,9 +242,9 @@ function WorkspaceApp() {
     setSettingsCollapsed(false);
   }, [page]);
   const [creatingSession, setCreatingSession] = useState(false);
-  const [focus, setFocus] = useState<{ sessionId: string; messageId?: string; owner: string; draft?: string }>();
+  const [focus, setFocus] = useState<{ sessionId: string; messageId?: string; owner: string; draft?: string; skillId?: string }>();
   const consumeDraft = useCallback(() => {
-    setFocus(value => value?.draft ? { ...value, draft: undefined } : value);
+    setFocus(value => value?.draft || value?.skillId ? { ...value, draft: undefined, skillId: undefined } : value);
   }, []);
   useEffect(() => {
     if (page !== 'workspace') consumeDraft();
@@ -530,9 +531,9 @@ function WorkspaceApp() {
       .finally(() => setLoading(false));
   }, [refresh]);
   const openSession = useCallback(
-    (id: string, messageId?: string, draft?: string) => {
+    (id: string, messageId?: string, draft?: string, skillId?: string) => {
       setPaletteOpen(false);
-      setFocus({ sessionId: id, messageId, draft, owner: currentAuthUser() });
+      setFocus({ sessionId: id, messageId, draft, skillId, owner: currentAuthUser() });
       if (selection.current.id === id && selection.current.owner === currentAuthUser()) {
         setPage('workspace');
         void refresh().catch((error) => setSessionError(error.message));
@@ -564,7 +565,7 @@ function WorkspaceApp() {
     [notify],
   );
   const newSession = useCallback(
-    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode'], draft?: string) => {
+    async (projectId?: string, expertTeamChoice?: ExpertTeamChoice, browserMode?: SessionView['browserMode'], draft?: string | SkillTrial) => {
       if (!local?.runtime.online || !cloud || creatingSession) return;
       const usable = local.projects.filter(
         (p) => p.status !== 'archived' && p.access !== 'revoked',
@@ -586,7 +587,7 @@ function WorkspaceApp() {
             browserMode,
             ...(expertTeamChoice !== undefined ? { expertTeamChoice } : {}),
           });
-          if (draft && currentAuthUser() === cloud.user.id) {
+          if (typeof draft === 'string' && draft && currentAuthUser() === cloud.user.id) {
             seedConversationDraft({
               ownerId: cloud.user.id,
               backendId: local.runtime.deviceId ? `device:${local.runtime.deviceId}` : window.location.origin,
@@ -595,7 +596,13 @@ function WorkspaceApp() {
             }, draft);
           }
           await refresh();
-          openSession(s.id);
+          if (currentAuthUser() !== cloud.user.id) return false;
+          if (typeof draft === 'object') {
+            if (draft.sharedProfileId && browserMode === 'shared')
+              seedBrowserProfile(cloud.user.id, selected.id, s.id, draft.sharedProfileId);
+            openSession(s.id, undefined, draft.task, draft.skillId);
+          }
+          else openSession(s.id);
           return true;
         });
       } finally {
@@ -712,6 +719,7 @@ function WorkspaceApp() {
         sessionError,
         focusMessageId: focus?.sessionId === activeSessionId ? focus.messageId : undefined,
         pendingDraft: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.draft : undefined,
+        pendingSkillId: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.skillId : undefined,
         consumeDraft,
         activeSessionId,
         page,

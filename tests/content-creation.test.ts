@@ -35,7 +35,7 @@ test('content workbench restores without changing the project engine, permission
   const { skills, tools } = workbenchMembers(profile, defaultSkills, plugins, []);
   assert.deepEqual(
     skills.map((s) => s.id),
-    ['code-video', 'cinematic-video'],
+    ['code-video', 'cinematic-video', 'video-material-search', 'knowledge-opinion-video'],
   );
   for (const skill of skills) {
     assert(skillAvailable(skill, project.id, profile));
@@ -43,12 +43,17 @@ test('content workbench restores without changing the project engine, permission
     assert(!skillAvailable(skill, project.id, 'game-godot'));
     assert(!skillAvailable(skill, project.id, profile, { skills: [skill.id] }));
   }
-  assert.equal(tools.length, 3);
+  assert.equal(tools.length, 4);
   const backend = {
     plugins,
     features: { contentGeneration: { audio: true, video: true, image: true } },
   } as CloudBootstrap;
   const runtime = agentRuntime(profile);
+  const material = plugins.find((p) => p.id === 'video-materials')!;
+  assert.equal(builtinState(material, ctx, {}).active, true);
+  for (const team of [null, 'game-canvas-2d', 'game-godot'] as const)
+    assert(!agentRuntime(team).scope(backend, undefined).plugins.some(p => p.id === material.id));
+  assert(!runtime.scope(backend, { plugins: [material.id] }).plugins.some(p => p.id === material.id));
   const video = plugins.find((p) => p.id === 'video-generation')!;
   assert.equal(builtinState(video, ctx, backend.features).active, true);
   assert.equal(builtinState(video, capabilityContext(project), backend.features, profile).label, '需选工作台');
@@ -60,6 +65,7 @@ test('content workbench restores without changing the project engine, permission
     .scope(backend, { plugins: ['image-generation'] })
     .plugins.flatMap((p) => p.tools);
   for (const name of [
+    ...material.tools,
     'generate_video',
     'generate_audio',
     'get_media_job',
@@ -133,7 +139,7 @@ test('adding new prices preserves old quotes and overrides and only publishes on
   }
 });
 
-test('older accounts receive both skills once, retaining edits, switches and deletions', async () => {
+test('older accounts receive the two material skills once, retaining edits, switches and deletions', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'content-seed-'));
   const api = await createApi({ dataDir, demo: true });
   try {
@@ -145,16 +151,18 @@ test('older accounts receive both skills once, retaining edits, switches and del
       (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
     const current = async () => (await boot()).skills.filter((s) => s.category === '内容创作');
     const stock = await current();
-    assert.equal(stock.length, 2);
-    api.store.remove('skill-upgrade', user.id + ':content-creation-v1', user.id);
-    api.store.remove('skill', stock[0].id, user.id);
-    const saved = api.store.get<Skill>('skill', stock[1].id, user.id)!;
+    assert.equal(stock.length, 4);
+    // Simulate an existing account that removed one original and customized the other.
+    api.store.remove('skill-upgrade', user.id + ':content-video-materials-v1', user.id);
+    for (const skill of stock.filter(s => s.slug !== 'code-video'))
+      api.store.remove('skill', skill.id, user.id);
+    const saved = api.store.get<Skill>('skill', stock.find(s => s.slug === 'code-video')!.id, user.id)!;
     api.store.put('skill', user.id, { ...saved, content: 'custom', enabled: false });
     const upgraded = await current();
-    assert.equal(upgraded.length, 2);
+    assert.deepEqual(upgraded.map(s => s.slug).sort(), ['code-video', 'knowledge-opinion-video', 'video-material-search']);
     assert(!upgraded.find((s) => s.id === saved.id)!.enabled);
     assert.equal(api.store.get<Skill>('skill', saved.id, user.id)?.content, 'custom');
-    const other = upgraded.find((s) => s.id !== saved.id)!;
+    const other = upgraded.find((s) => s.slug === 'video-material-search')!;
     assert.equal(
       (
         await api.app.inject({
@@ -167,7 +175,7 @@ test('older accounts receive both skills once, retaining edits, switches and del
       400,
     );
     api.store.remove('skill', other.id, user.id);
-    assert.equal((await current()).length, 1);
+    assert.equal((await current()).length, 2);
   } finally {
     await api.app.close();
     await rm(dataDir, { recursive: true, force: true });

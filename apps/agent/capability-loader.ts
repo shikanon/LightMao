@@ -1,3 +1,4 @@
+import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
 import { shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { browserIntent } from './browser-intent.ts';
@@ -72,7 +73,9 @@ export function capabilityLoader(
   const builtin = pool.some(t => t.name === 'browser_open');
   const suppressComputer = intentScope.scoped || intentScope.forbidden;
   if (suppressComputer) pool = pool.filter(t => !computerNames.includes(t.name));
+  const materials = options.contentCreation ? videoMaterialNames.filter(name => pool.some(t => t.name === name)) : [];
   const groups: Record<string, string[]> = {
+    ...(materials.length ? { materials } : {}),
     ...(pool.some(t => t.name === 'computer_session') ? { computer: computerNames } : {}),
     ...(pool.some(t => t.name === 'consult_specialists') ? {consultation:['consult_specialists']} : {}),
     ...(pool.some(t => t.name === 'verify_project') ? {verification:['verify_project']} : {}),
@@ -199,7 +202,13 @@ export function capabilityLoader(
         load('terminal');
       }
       if (/搜索|搜集|查找|上网|找.{0,10}素材|网络素材|search/i.test(intent)) load('browser');
-      if (/实拍|镜头|真人|电影|光影|运镜|玄幻|战斗|视频|video/i.test(intent)) load('video');
+      const finding = /素材|实拍|实景|资料片|片段|搜片|取片|选段|影视资料|原片|空镜|口播|解说|访谈|知识|混剪|配画|[搜找].{0,12}视频|视频.{0,8}[搜找]|footage|b[ -]?roll|video search|search.{0,20}videos?|videos? (?:clips?|sources?)/i.test(intent);
+      if (finding && groups.materials) {
+        load('materials');
+        priority = groups.materials;
+      }
+      if ((!finding && /镜头|真人|电影|光影|运镜|玄幻|战斗|视频|video/i.test(intent)) ||
+          /文生视频|图生视频|生成.{0,10}镜头|seedance/i.test(intent)) load('video');
       if (/插图|封面|配图|分镜图|首帧|尾帧|生图|image/i.test(intent)) load('image');
       if (/旁白|配音|对白|语音|口播|解说|朗读|narrat|voice.?over|speech/i.test(intent)) load('audio');
     }
@@ -262,6 +271,7 @@ export function capabilityLoader(
     description: (options.compactTerminal
       ? 'Load authorized groups next turn. No execution or grants.'
       : `Load authorized tools next turn from ${groupNames.join(', ')}. No execution or grants.`) +
+      (groups.materials ? ' materials 搜索原片、按时间码预览和选段，独立于模型生成。' : '') +
       (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
       (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
       (groups.mcp ? ' Load mcp to prioritize authorized external tools when declarations are full.' : '') +

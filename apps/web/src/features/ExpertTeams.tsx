@@ -265,7 +265,7 @@ function TeamDetailModal({
         </div>
         {selected && <p className="team-hint">当前会话已选用</p>}
         {team.id === contentCreationTeam.id && (
-          <p className="team-hint">图片、语音和视频生成通过 LightMao 官方后台统一计费。</p>
+          <p className="team-hint">启用「视频素材搜索」和「视频素材检索与选段」即可搜片。图片、语音和视频生成通过 LightMao 官方后台统一计费。</p>
         )}
 
         <section className="workbench-detail-section">
