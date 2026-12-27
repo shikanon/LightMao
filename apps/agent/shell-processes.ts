@@ -22,15 +22,27 @@ export interface ShellCommand {
   interactive?: boolean;
 }
 type Launcher = (scope: ShellScope, input: ShellCommand, signal: AbortSignal) => Promise<IsolatedProcess>;
-type ReadRequest = { process_id: string; cursor?: number; yield_time_ms?: number };
+type ReadRequest = { process_id: string; cursor?: number; limit?: number; yield_time_ms?: number };
 type WriteRequest = { process_id: string; input: string; eof?: boolean; yield_time_ms?: number };
 type StopReason = 'stopped' | 'timed_out';
 type State = 'starting' | 'running' | 'exited' | 'failed' | StopReason;
 
-const pageSize = 16 * 1024;
+export const shellOutputPageSize = 16 * 1024;
+const pageSize = shellOutputPageSize;
 const maxPages = 16;
 const maxCompleted = 32;
 const hour = 60 * 60 * 1000;
+
+export class ShellRequestError extends Error {
+  constructor(readonly code: string, message: string, readonly fields: Record<string, unknown> = {}) {
+    super(message);
+  }
+}
+
+function errorCode(error: unknown) {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && /^[A-Z][A-Z_0-9]{1,63}$/.test(code) ? code : undefined;
+}
 
 // Offsets count UTF-16 code units in the merged output, starting at zero.
 // The stream decoders handle split UTF-8 input; page edges must not split pairs.
@@ -56,25 +68,40 @@ class Output {
     return this.chunks.slice(-2).join('').slice(-2048).replace(/^[\udc00-\udfff]/, '');
   }
 
-  read(from = this.position) {
-    if (!Number.isSafeInteger(from) || from < 0 || from > this.end) throw Error('进程输出游标无效');
+  validate(from = this.position, limit = pageSize) {
+    if (!Number.isSafeInteger(from) || from < 0 || from > this.end)
+      throw new ShellRequestError('PROCESS_CURSOR_INVALID', '进程输出游标无效，请使用上页返回的 cursor 或省略游标读取未读内容。',
+        { cursor: this.position, total_chars: this.end });
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > pageSize)
+      throw new ShellRequestError('PROCESS_LIMIT_INVALID', '每页输出长度须为 1 至 16384 个 UTF-16 单元。');
+  }
+
+  read(from = this.position, limit = pageSize) {
+    this.validate(from, limit);
     const offset = Math.max(0, from - this.base);
     const i = Math.floor(offset / pageSize);
     const text = this.chunks.slice(i, i + 2).join('');
-    const start = offset % pageSize;
-    let end = Math.min(start + pageSize, text.length);
+    let start = offset % pageSize;
+    if (/[\udc00-\udfff]/.test(text.charAt(start))) {
+      if (offset) throw new ShellRequestError('PROCESS_CURSOR_INVALID', '游标位于字符中间，请使用上一页返回的 cursor。');
+      start++; // The start of the oldest retained chunk lost its high surrogate.
+    }
+    let end = Math.min(start + limit, text.length);
     if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end--;
-    const output = text.slice(start, end).replace(/^[\udc00-\udfff]/, '');
+    if (end === start && start < text.length)
+      throw new ShellRequestError('PROCESS_LIMIT_INVALID', '首个字符占两个 UTF-16 单元，请传 limit 至少为 2。');
+    const output = text.slice(start, end);
     const cursor = this.base + i * pageSize + end;
     this.position = Math.max(this.position, cursor);
-    return { output, cursor, truncated: from < this.base, has_more: cursor < this.end };
+    const output_start = cursor - output.length;
+    return { output, cursor, output_start, truncated: from < output_start, has_more: cursor < this.end };
   }
 }
 
 function milliseconds(value: number | undefined, fallback: number, min: number, max: number) {
   if (value === undefined) return fallback;
   if (!Number.isSafeInteger(value) || value < min || value > max)
-    throw Error(`时间范围为 ${min} 至 ${max} 毫秒`);
+    throw new ShellRequestError('PROCESS_WAIT_INVALID', '时间范围为 ' + min + ' 至 ' + max + ' 毫秒');
   return value;
 }
 
@@ -87,6 +114,9 @@ class Job {
   private reason?: StopReason;
   private status: State = 'starting';
   private error?: string;
+  private code?: string;
+  private statusCode?: number;
+  private stdinCode?: string;
   private exit: Awaited<IsolatedProcess['done']> = { code: null, signal: null };
   private readonly started = Date.now();
   readonly done: Promise<void>;
@@ -96,7 +126,7 @@ class Job {
     readonly scope: ShellScope,
     readonly request: ShellCommand,
     launch: Launcher,
-    timeout: number,
+    private readonly timeout: number,
     signal?: AbortSignal,
   ) {
     const cancel = () => this.stop('stopped');
@@ -116,13 +146,21 @@ class Job {
           });
         }
         const stdin = proc.child.stdin;
-        stdin.on('error', () => stdin.destroy());
+        stdin.on('error', error => {
+          if (request.interactive) this.stdinCode = errorCode(error) ?? 'PROCESS_STDIN_ERROR';
+          stdin.destroy();
+        });
         if (!request.interactive) stdin.end();
         if (this.reason) proc.terminate();
         this.notify();
         this.exit = await proc.done;
       } catch (error) {
-        if (!this.reason) this.error = error instanceof Error ? error.message : '进程启动失败';
+        if (!this.reason) {
+          this.error = error instanceof Error ? error.message : '进程启动失败';
+          this.code = errorCode(error) ?? (this.proc ? 'PROCESS_EXECUTION_FAILED' : 'PROCESS_LAUNCH_FAILED');
+          const status = (error as { statusCode?: number } | null)?.statusCode;
+          if (Number.isInteger(status)) this.statusCode = status;
+        }
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
@@ -185,25 +223,36 @@ class Job {
 
   write(input: string, eof?: boolean) {
     const stdin = this.proc?.child.stdin;
-    if (!this.request.interactive) throw Error('启动时未启用 interactive，标准输入已关闭');
-    if (!stdin?.writable || this.reason || this.finished) throw Error('进程当前不可写，请检查进程状态');
+    if (!this.request.interactive || !stdin?.writable || this.reason || this.finished) {
+      const { command: _, command_truncated: _preview, ...state } = this.summary();
+      if (!this.request.interactive && !this.error)
+        throw new ShellRequestError('PROCESS_NOT_INTERACTIVE', '启动时未启用 interactive，标准输入已关闭', state);
+      throw new ShellRequestError(state.code ?? 'PROCESS_INPUT_CLOSED',
+        this.error ?? '进程当前不可写，请用 process_read 检查进程状态和剩余输出。', state);
+    }
     if (stdin.writableNeedDrain || Buffer.byteLength(input) > 65536)
-      throw Error('进程输入缓冲区已满或输入超过 64 KiB，本次未写入');
+      throw new ShellRequestError('PROCESS_INPUT_LIMIT', '进程输入缓冲区已满或输入超过 64 KiB，本次未写入');
     if (eof) stdin.end(input);
     else stdin.write(input);
   }
 
   summary() {
     return {
-      process_id: this.id, command: this.request.command.slice(0, 240), cwd: this.request.cwd ?? '.',
+      process_id: this.id, command: this.request.command.slice(0, 240).replace(/[\ud800-\udbff]$/, ''),
+      cwd: this.request.cwd ?? '.',
+      ...(this.request.command.length > 240 && { command_truncated: true }),
       status: this.status, exit_code: this.exit.code, signal: this.exit.signal,
       interactive: !!this.request.interactive, elapsed_ms: (this.finished ?? Date.now()) - this.started,
+      ...(this.code && { code: this.code }),
+      ...(this.statusCode !== undefined && { statusCode: this.statusCode }),
+      ...(this.stdinCode && { stdin_code: this.stdinCode }),
+      ...(this.status === 'timed_out' && { code: 'PROCESS_TIMEOUT', timeout_ms: this.timeout }),
       ...(this.error ? { error: this.error } : {}),
     };
   }
 
-  result(cursor?: number) {
-    return { ...this.summary(), ...this.output.read(cursor) };
+  result(cursor?: number, limit?: number) {
+    return { ...this.summary(), ...this.output.read(cursor, limit) };
   }
 }
 
@@ -215,7 +264,7 @@ export class ShellProcesses {
   private get(scope: ShellScope, id: string) {
     const job = this.jobs.get(id);
     if (!job?.matches(scope) || (job.finished && Date.now() - job.finished > hour))
-      throw Error('当前会话没有该进程或输出已过期，请使用 process_list');
+      throw new ShellRequestError('PROCESS_NOT_FOUND', '当前会话没有该进程或输出已过期，请使用 process_list');
     return job;
   }
 
@@ -227,9 +276,9 @@ export class ShellProcesses {
 
   async start(scope: ShellScope, input: ShellCommand, signal?: AbortSignal, onOutput?: (text: string) => void) {
     signal?.throwIfAborted();
-    if (this.closed) throw Error('命令执行器已关闭');
+    if (this.closed) throw new ShellRequestError('SHELL_CLOSED', '命令执行器已关闭');
     if (!input.command.trim() || input.command.includes('\0') || input.command.length > 32768)
-      throw Error('命令不能为空、包含空字符或超过 32768 字符');
+      throw new ShellRequestError('SHELL_COMMAND_INVALID', '命令不能为空、包含空字符或超过 32768 字符');
     const timeout = milliseconds(input.timeout_ms, hour, 1, 24 * hour);
     const wait = milliseconds(input.yield_time_ms, 10000, 0, 30000);
     this.prune();
@@ -240,7 +289,8 @@ export class ShellProcesses {
       j.request.command === input.command && resolve(scope.root, j.request.cwd ?? '.') === cwd &&
       !!j.request.interactive === !!input.interactive);
     if (duplicate) return { ...duplicate.result(), reused: true };
-    if (live.length >= 32 || local.length >= 8) throw Error('并发进程已达上限，请用 process_list 检查运行任务');
+    if (live.length >= 32 || local.length >= 8)
+      throw new ShellRequestError('PROCESS_CAPACITY', '并发进程已达上限，请用 process_list 检查运行任务');
     const job = new Job({ ...scope }, { ...input }, this.launch, timeout, signal);
     this.jobs.set(job.id, job);
     void job.done.then(() => this.prune());
@@ -255,9 +305,11 @@ export class ShellProcesses {
   }
 
   async read(scope: ShellScope, input: ReadRequest, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const job = this.get(scope, input.process_id);
+    job.output.validate(input.cursor, input.limit);
     await job.wait(milliseconds(input.yield_time_ms, 1000, 0, 30000), input.cursor ?? job.output.position, signal);
-    return job.result(input.cursor);
+    return job.result(input.cursor, input.limit);
   }
 
   async write(scope: ShellScope, input: WriteRequest, signal?: AbortSignal) {

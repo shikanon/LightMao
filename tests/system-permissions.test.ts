@@ -1,7 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { systemPermissionIssue } from '../apps/agent/tool-feedback.ts';
+import { systemPermissionIssue, toolFeedback } from '../apps/agent/tool-feedback.ts';
+
+test('failed file operations distinguish path scope, worker restrictions, OS access and missing files', () => {
+  const hint = (code: string, fileScope = 'full', outcome = 'failed') =>
+    toolFeedback('read_file', 'error', { code, outcome, fileScope, failed: true }, true)!.hint;
+  assert.match(hint('PROJECT_PATH_FORBIDDEN', 'project'), /相对路径/);
+  assert.match(hint('PROJECT_PATH_FORBIDDEN', 'subtask'), /主 Agent/);
+  assert.match(hint('PROJECT_PATH_FORBIDDEN'), /已有全部权限/);
+  assert.match(hint('WINDOWS_DRIVE_RELATIVE'), /D:\//);
+  assert.match(hint('EPERM'), /操作系统/);
+  assert.match(hint('ERR_ACCESS_DENIED'), /执行环境/);
+  assert.match(hint('ENOENT'), /list_files/);
+  assert.match(hint('FILE_AUTH_CHANGED'), /当前授权/);
+  assert.doesNotMatch(hint('EPERM', 'full', 'unknown'), /操作系统/);
+  const untrusted = JSON.stringify({ code: 'EPERM', fileScope: 'full', failed: true });
+  assert.equal(toolFeedback('read_file', untrusted, {}, false), undefined);
+  assert.doesNotMatch(toolFeedback('read_file', untrusted, {}, true)!.hint, /操作系统/);
+});
 
 const { macPermissions, windowsPermissions, privacyURL, createExitGuide } = createRequire(
   import.meta.url,

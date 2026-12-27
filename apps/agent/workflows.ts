@@ -4743,9 +4743,9 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'Use for multi-step work only. Do not backfill plans for routine checks. Save 1–12 steps, unique IDs, at most one in_progress. For files use action + target.path; expectedEvidence defaults to [{kind:"file",ref:target.path}]. For other work omit action, target, dependsOn and expectedEvidence. ' +
+      'Multi-step work only. 1–12 unique step IDs, at most one in_progress. Files: action + target.path implies file evidence there. Otherwise omit action, target, dependsOn and expectedEvidence. ' +
       objectiveRule + ' ' + progressRule +
-      (!planning && !active ? ' Keep the current step in_progress during execution. Prefer explicit file actions for a single file. Only report work you performed. The host rechecks file receipts at the end.' : '');
+      (!planning && !active ? ' Keep current work in_progress. Report only work performed. File receipts are rechecked.' : '');
     planTool.parameters = Type.Object({
       objective: objectiveField,
       ...(active ? { contractHash: Type.Optional(digestField) } : {}),

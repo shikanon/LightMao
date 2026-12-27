@@ -2,6 +2,9 @@ import { inventoryPage, inventoryPath } from './system-inventory.ts';
 import { nativeSearchPath } from './native-search.ts';
 import { locateProjectSymbols } from './project-symbols.ts';
 import { FileEdits, type FileChangeHooks } from './file-change-journal.ts';
+import {
+  fullDiskFileTools, resolveFileTarget, separateFileWorker, type ProjectFileOptions, type SeparateFile,
+} from './full-disk-files.ts';
 import { maxProjectPatchBytes } from './project-patch.ts';
 import { denied, projectPath, readProjectFile, maxProjectTextBytes } from './project-file-access.ts';
 export { projectPath, listFiles, readProjectFile, maxProjectTextBytes, maxPagedProjectTextBytes } from './project-file-access.ts';
@@ -377,10 +380,14 @@ export function createProjectTools(
   checkWrite?: import('./game-write-check.ts').GameWriteCheck,
   hooks?: FileChangeHooks,
   globalDir?: string,
+  options: ProjectFileOptions = {},
 ): AgentTool[] {
   const searchReuse: SearchReuse = {};
   const nativeSearch = !!nativeSearchPath();
   const edits = hooks && allowed.includes('read_file') ? new FileEdits(root, executor, hooks) : undefined;
+  const separate = options.fullDisk === true
+    ? separateFileWorker(executor, allowed.includes('read_file'), hooks, options.authorizeExternal)
+    : undefined;
   const pageGuidance = createPageGuidance();
   // A missing optional diagnostic cannot undo an already committed write.
   async function inspectWrittenModule(path: string, signal?: AbortSignal) {
@@ -403,6 +410,8 @@ export function createProjectTools(
     signal?: AbortSignal,
     id?: string,
   ) => {
+    let target: SeparateFile | undefined;
+    let resolvedProjectPath: string | undefined;
     try {
       if (operation === 'apply_patch') {
         if (!edits || !id || delivery || checkWrite) throw Error('当前任务请使用 edit_file 或 write_file');
@@ -423,14 +432,23 @@ export function createProjectTools(
         }
         return result({...value, moduleChecks, uncheckedModules: modules.slice(3).map(f => f.path)});
       }
+      if (separate) {
+        signal?.throwIfAborted();
+        const route = await resolveFileTarget(root, operation, args.path);
+        if (typeof route === 'string') {
+          resolvedProjectPath = route;
+          args = { ...args, path: route };
+        }
+        else target = route;
+      }
       const read = (path: string) => executor.file<string>(root, false, 'read_file', {path}, signal);
-      const binding = delivery && allowed.includes('read_file') && (operation === 'write_file' || operation === 'edit_file')
+      const binding = !target && delivery && allowed.includes('read_file') && (operation === 'write_file' || operation === 'edit_file')
         ? await delivery.prepare(args, operation === 'edit_file', read) : undefined;
       const mutation = ['write_file', 'edit_file', 'delete_file'].includes(operation);
       const workerArgs: Record<string, unknown> = binding?.beforeSha ? {...args, expectedSha256: binding.beforeSha} : { ...args };
       let checked: Awaited<ReturnType<NonNullable<typeof checkWrite>>>;
       let committed: ((callId: string) => void) | undefined;
-      const raw = await executor.file(
+      const raw = target && separate ? await separate(target, operation, args, mutation, signal, id) : await executor.file(
         root, mutation, operation, workerArgs, signal,
         mutation && (checkWrite || hooks) ? async () => {
           if (checkWrite) checked = await checkWrite(operation, workerArgs, signal);
@@ -463,7 +481,7 @@ export function createProjectTools(
           const first = data.matches[0];
           return {
             content: [{ type: 'text' as const, text: JSON.stringify(data) }],
-            details: {
+            details: target?.details ?? {
               projectSearch: true,
               ...(first
                 ? {
@@ -497,14 +515,14 @@ export function createProjectTools(
           end: Number(metadata.offset) + text.length,
           totalChars: metadata.totalChars,
         };
-        if (typeof metadata.sha256 === 'string') edits?.noteRead(String(metadata.path), metadata.sha256);
+        if (!target && typeof metadata.sha256 === 'string') edits?.noteRead(String(metadata.path), metadata.sha256);
         if (args.derive !== undefined) {
           if (!delivery || operation !== 'read_file_page' || metadata.offset !== 0 ||
             metadata.nextOffset !== null || metadata.totalChars !== text.length)
             throw Error('派生计算需要完整的单页 JSON 配置，请勿分页或选择局部内容');
           metadata.derived = delivery.bind(String(args.path),text,args.derive);
         }
-        if (operation === 'read_file_page' && !args.derive && !args.check) {
+        if (!target && operation === 'read_file_page' && !args.derive && !args.check) {
           const guidance = pageGuidance(inspection);
           if (guidance) metadata.readProgress = guidance;
         }
@@ -521,7 +539,8 @@ export function createProjectTools(
           ],
           details: {
             filePage: true,
-            inspection,
+            ...(resolvedProjectPath && { resolvedProjectPath }),
+            ...(target ? target.details : { inspection }),
           },
         };
       }
@@ -541,17 +560,25 @@ export function createProjectTools(
             },
           },
         };
-      if (['write_file', 'edit_file'].includes(operation) && typeof args.path === 'string' &&
+      if (!target && ['write_file', 'edit_file'].includes(operation) && typeof args.path === 'string' &&
           moduleSourceExtension.test(args.path) && allowed.includes('inspect_module_links')) {
         const moduleLinks = await inspectWrittenModule(args.path, signal);
         return result({ ...(value as object), moduleLinks });
       }
       if (operation === 'list_files')
-        return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: {} };
+        return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: target?.details ?? {} };
+      if (target) return { ...result(value), details: target.details };
       return result(value);
     } catch (error) {
-      const e = error as Error & { code?: string; directoryObservation?: unknown };
-      const observation = operation === 'list_files' && e.code === PROJECT_DIRECTORY_MISSING &&
+      const e = error as Error & { code?: string; statusCode?: number; directoryObservation?: unknown };
+      // The worker returns both the diagnostic and the machine-readable cause.
+      // Preserve the original text for inspection. Only host metadata may
+      // select recovery advice for the model and the execution panel.
+      const code = typeof e.code === 'string' && /^[A-Z][A-Z_0-9]{1,63}$/.test(e.code) ? e.code : undefined;
+      const supportsExternal = separate && (fullDiskFileTools.has(operation) ||
+        operation === 'read_file_page' || operation === 'read_file_json');
+      const fileScope = options.subtask ? 'subtask' : supportsExternal ? 'full' : 'project';
+      const observation = !target && operation === 'list_files' && e.code === PROJECT_DIRECTORY_MISSING &&
         !signal?.aborted ? missingDirectoryObservation(e.directoryObservation, args.path) : undefined;
       const text =
         e.code === GAME_ASSET_HANDOFF_INVALID
@@ -562,16 +589,19 @@ export function createProjectTools(
               writeApplied: false,
             })
           : observation ? JSON.stringify({ error: e.message, code: e.code, observation })
-          : e.code === 'ENOENT' && ['read_file_page', 'read_file_json'].includes(operation)
+          : !target && e.code === 'ENOENT' && ['read_file_page', 'read_file_json'].includes(operation)
             ? JSON.stringify({
                 code: 'ENOENT', error: '未找到文件或上级目录。',
-                next: '核对项目路径和最近的 list_files 结果。尚未创建的文件无需先读，创建后再验证。不要反复读取同一路径。',
+                next: '用 list_files 核对上级目录。尚未创建的文件无需先读，创建后再验证。不要反复读取同一路径。',
               })
             : e.message;
       return {
         content: [{ type: 'text' as const, text }],
         details: {
+          ...target?.details,
           failed: true,
+          ...(code && { code, fileScope }),
+          ...(Number.isInteger(e.statusCode) && { statusCode: e.statusCode }),
           outcome: signal?.aborted || /^TOOL_/.test(e.code || '') ? 'unknown' : 'failed',
           ...(!signal?.aborted && (e.code === 'EACCES' || e.code === 'EPERM')
             ? { systemError: e.code } : {}),
@@ -866,6 +896,18 @@ export function createProjectTools(
       },
     },
   ];
+  for (const tool of all) {
+    if (!fullDiskFileTools.has(tool.name)) continue;
+    if (separate) {
+      if (tool.name === 'delete_file')
+        tool.description = 'Delete one ordinary file only on request. No directories or symlinks. Pass expectedSha256 to guard its version.';
+      tool.description += ' Project-relative, absolute, ../ or ~/.';
+    } else {
+      tool.description += options.subtask
+        ? ' 文件路径仅限子任务工作区内，用 / 分隔的相对路径。'
+        : ' 文件路径仅限当前项目，用 / 分隔的相对路径。';
+    }
+  }
   return all.filter((t) => allowed.includes(t.name) && (t.name !== 'apply_patch' ||
     (edits && !checkWrite && !delivery && ['write_file', 'edit_file', 'delete_file'].every(n => allowed.includes(n)))));
 }

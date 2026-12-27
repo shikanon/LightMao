@@ -3,6 +3,8 @@ import type { Download } from 'playwright-core';
 export type Rect = { x: number; y: number; width: number; height: number };
 export interface Snapshot {
   tree: string;
+  /** The driver omitted content before live observation paging. */
+  truncated?: boolean;
   /** Non-actionable document text outside the viewport. Never used for wait or refs. */
   offscreenText?: string;
   refs: Map<string, string>;

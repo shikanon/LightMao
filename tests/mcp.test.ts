@@ -322,6 +322,7 @@ test('remote MCP authenticates only with configured headers and rechecks the too
   let called = 0,
     changed = false,
     dropResponse = false;
+  let reply: { result?: unknown; error?: unknown } | undefined;
   const headers: string[] = [];
   const tool = {
     name: 'remote_inventory',
@@ -355,6 +356,11 @@ test('remote MCP authenticates only with configured headers and rechecks the too
       called++;
       if (dropResponse) {
         res.destroy();
+        return;
+      }
+      if (reply) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: m.id, ...reply }));
         return;
       }
       result = { content: [{ type: 'text', text: 'remote-evidence' }] };
@@ -418,10 +424,80 @@ test('remote MCP authenticates only with configured headers and rechecks the too
     dropResponse = true;
     const interrupted = await freshTools[0].execute('disconnected', {});
     assert.equal((interrupted.details as { outcome: string }).outcome, 'unknown');
+    assert.match(JSON.stringify(interrupted.content), /ECONNRESET/);
     assert.equal(called, 2);
     assert.equal(manager.list('alice')[0].enabled, false, 'unknown outcome suspends the plugin');
     await freshTools[0].execute('no-automatic-retry', {});
     assert.equal(called, 2, 'a captured tool cannot replay an uncertain side effect');
+
+    dropResponse = false;
+    plugin = await manager.probe('alice', plugin.id);
+    await manager.approve('alice', plugin.id, {
+      catalogHash: plugin.catalogHash!, tools: [tool.name],
+    });
+    let [remote] = manager.tools('alice', project, new AbortController().signal);
+    const archive = new ToolContextArchive(store);
+    const scope = { ownerId: 'alice', projectId: project.id, sessionId: 'mcp', runId: 'http' };
+    const record = async (id: string) => {
+      const result = await remote.execute(id, {});
+      const detail = archive.save(scope, { id, name: remote.name, arguments: {} }, result,
+        !!(result.details as {failed: boolean}).failed, new Date().toISOString());
+      let text = '', next: number | null = 0;
+      do {
+        const page = archive.read('alice', project.id, detail.id, {
+          view: 'result', offset: next, limit: 512,
+        });
+        text += page.text;
+        next = page.nextOffset;
+      } while (next !== null);
+      assert.doesNotMatch(JSON.stringify({ detail, result, text }), /configured-mcp-only/);
+      return { detail, data: JSON.parse(text) };
+    };
+    const blocks = [
+      { type: 'text', text: 'external log\n'.repeat(400) },
+      { type: 'image', mimeType: 'image/png', data: 'AQID' },
+      { type: 'audio', mimeType: 'audio/wav', data: 'BAUG' },
+      { type: 'resource', resource: { uri: 'file:///guide', text: 'embedded' } },
+      { type: 'resource_link', uri: 'https://example.org/document', name: 'document' },
+    ];
+    reply = { result: { isError: true, content: blocks, structuredContent: {
+      code: 'INVALID_ITEM', item: { id: 'ITEM-54', token: 'configured-mcp-only' },
+    } } };
+    const mixed = await record('mixed');
+    assert(mixed.detail.isError);
+    assert.deepEqual(mixed.data.content, blocks);
+    assert.equal(mixed.data.structuredContent.item.id, 'ITEM-54');
+    assert.equal(mixed.data.structuredContent.item.token, '[credential removed]');
+    assert(manager.list('alice')[0].enabled, 'a received tool-level error is not a lost response');
+    reply = { error: { code: -32603, message: 'Service failed: Bearer configured-mcp-only',
+      data: { job: 'JOB-UNRESOLVED', reason: 'configured-mcp-only' } } };
+    const rejected = await record('protocol-error');
+    assert.equal(rejected.detail.state, 'unknown');
+    assert.equal(rejected.data.protocol, 'jsonrpc');
+    assert.deepEqual(rejected.data.error, {
+      code: -32603, message: 'Service failed: [credential removed]',
+      data: { job: 'JOB-UNRESOLVED', reason: '[credential removed]' },
+    });
+    assert.equal(manager.list('alice')[0].enabled, false);
+    assert.equal(called, 4);
+    for (const [id, content, reason] of [
+      ['size', { content: [{ type: 'text', text: 'X'.repeat(1024 * 1024) }] }, /单次响应超过 1 MiB/],
+      ['depth', { content: [], structuredContent: { deep:
+        JSON.parse('['.repeat(66) + '0' + ']'.repeat(66)) } }, /结构超限/],
+    ] as const) {
+      plugin = await manager.probe('alice', plugin.id);
+      await manager.approve('alice', plugin.id, {
+        catalogHash: plugin.catalogHash!, tools: [tool.name],
+      });
+      [remote] = manager.tools('alice', project, new AbortController().signal);
+      reply = { result: content };
+      const limited = await record(id);
+      assert.equal(limited.detail.state, 'unknown');
+      assert.match(limited.data.reason, reason);
+      assert.match(archive.modelText(limited.detail), reason);
+      assert.equal(manager.list('alice')[0].enabled, false);
+    }
+    assert.equal(called, 6);
   } finally {
     await manager.close();
     await executor.close();

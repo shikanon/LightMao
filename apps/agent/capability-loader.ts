@@ -257,7 +257,11 @@ export function capabilityLoader(
   const loader: AgentTool = {
     name: 'load_capabilities',
     label: '按需加载能力',
-    description: `Load authorized tools next turn from ${groupNames.join(', ')}. No execution or grants.` +
+    // The parameter enum already lists all available groups. Repeating them on
+    // small windows can crowd the requested history page out of the next turn.
+    description: (options.compactTerminal
+      ? 'Load authorized groups next turn. No execution or grants.'
+      : `Load authorized tools next turn from ${groupNames.join(', ')}. No execution or grants.`) +
       (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
       (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
       (groups.mcp ? ' Load mcp to prioritize authorized external tools when declarations are full.' : '') +

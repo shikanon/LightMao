@@ -41,6 +41,19 @@ const observation = {
   failed: true,
   result: error('原文片段未找到或不唯一，编辑未执行；请提供唯一上下文'),
 };
+test('the failure journal treats a path policy rejection as a correctable input issue', async t => {
+  const { act } = await setup(t);
+  const feedback = act('请检查安装包');
+  await feedback.observe({
+    ...observation, name: 'read_file', args: { path: 'D:\\app\\package.json' },
+    result: { ...error('只允许项目内的相对路径'), details: {
+      code: 'PROJECT_PATH_FORBIDDEN', outcome: 'failed', failed: true,
+    } },
+  });
+  assert.match(feedback.hint(), /路径范围/);
+  assert.doesNotMatch(feedback.hint(), /权限不足/);
+});
+
 const committed = (
   name: string,
   values: Record<string, unknown>,

@@ -21,7 +21,7 @@ export function taskDetails(value: unknown, failed = false) {
   if (
     failed ||
     data?.failed === true ||
-    data?.status === 'failed' ||
+    data?.status === 'failed' || data?.outcome === 'failed' ||
     data?.status === 'interrupted'
   )
     return { failed: true, outcome: 'failed' };
@@ -32,6 +32,57 @@ const localFileTools = new Set([
   'list_files', 'search_project', 'read_file', 'write_file', 'edit_file', 'delete_file',
   'apply_patch', 'inspect_project', 'asset_inventory',
 ]);
+
+// SDKs forward the text of a tool result, not its private details. Use only
+// known host error codes to select advice, never the content of a file.
+function fileFailureHint(name: string, meta: Record<string, unknown>) {
+  if (!localFileTools.has(name) || meta.failed !== true) return;
+  const scope = meta.fileScope;
+  if (scope !== 'project' && scope !== 'subtask' && scope !== 'full') return;
+  const code = meta.code;
+  switch (code) {
+    case 'PROJECT_PATH_FORBIDDEN':
+      if (scope === 'subtask')
+        return '[PROJECT_PATH_FORBIDDEN] 子任务限于自己的工作区。用 / 分隔的相对路径，外部资料请交给主 Agent 处理。';
+      if (name === 'apply_patch')
+        return '[PROJECT_PATH_FORBIDDEN] 补丁仅支持项目内的相对路径。核对每个文件的位置和路径限制。';
+      if (scope === 'project')
+        return '[PROJECT_PATH_FORBIDDEN] 当前工具限项目内。项目内用 list_files 查看 .，再传 src/file.ts 这样的相对路径。项目外请核对 LightMao「全部权限」，不要改读同名文件或要求系统提权。';
+      return '[PROJECT_PATH_FORBIDDEN] 已有全部权限，文件工具仍有路径规则。核对下方限制和真实路径，检查链接、受保护名称或不支持的目录。不要重复原调用。';
+    case 'WINDOWS_DRIVE_RELATIVE':
+      return '[WINDOWS_DRIVE_RELATIVE] 盘符后缺少根目录分隔符。请用 D:/目录/文件 或项目相对路径。';
+    case 'PROJECT_READ_ONLY':
+      return '[PROJECT_READ_ONLY] 项目当前只读。停止写入，核对本次任务和项目的读写设置。';
+    case 'FILE_AUTH_CHANGED':
+    case 'PROJECT_AUTH_CHANGED':
+    case 'PROJECT_AUTH_REQUIRED':
+      return `[${code}] 请重新核对项目连接和文件工具的当前授权。授权恢复前不要重试。`;
+    case 'ERR_ACCESS_DENIED':
+    case 'SANDBOX_UNAVAILABLE':
+      return `[${code}] 文件执行环境受限。核对本机 Agent 的工具可用性和允许的目录，不要反复申请系统权限。`;
+    case 'EACCES':
+    case 'EPERM':
+      return `[${code}] 操作系统拒绝此次文件操作。核对目标及上级目录的读写权限、文件占用和保护设置，不要原样重试。`;
+    case 'ENOENT':
+    case 'ENOTDIR':
+    case 'EISDIR':
+      return `[${code}] 核对路径和文件类型，用 list_files 从已存在的父目录定位目标，避免反复读取同一路径。`;
+    case 'EBUSY':
+      return '[EBUSY] 文件或设备正忙。先核对占用状态和上次写入结果，避免重复写入。';
+  }
+}
+
+// Only prioritize a complete host-generated file diagnosis in a folded index.
+// An error code quoted in an untrusted tool result is not sufficient.
+export function archivedFileFailureHint(name: string, feedback: ToolDetail['feedback']) {
+  const hint = feedback?.hint;
+  if (feedback?.call !== 'failed' || feedback.task !== 'failed' ||
+      typeof hint !== 'string' || hint.length > 140) return;
+  const code = /^\[([A-Z][A-Z0-9_]{1,40})\]/u.exec(hint)?.[1];
+  if (code && ['project', 'full', 'subtask'].some(fileScope =>
+      fileFailureHint(name, { code, fileScope, failed: true }) === hint)) return hint;
+}
+
 const commandDiagnostics = [
   /\b(?:EACCES|EPERM|UnauthorizedAccessException|ERROR_ELEVATION_REQUIRED)\b/i,
   /requires elevation|请求的操作需要提升|需要提升权限|需要以管理员身份运行/i,
@@ -64,6 +115,7 @@ export function systemPermissionIssue(
     meta?.status !== 'failed' || meta.failed !== true
   ) return;
   // Inspect only process diagnostics, never the command, arguments or model text.
+  if (meta.code === 'EACCES' || meta.code === 'EPERM') return 'command';
   try {
     const result = object(JSON.parse(source));
     const log = [result?.error, result?.output].filter(s => typeof s === 'string').join('\n');
@@ -82,8 +134,9 @@ export function toolFeedback(
   const meta = object(details);
   const query = ['get_media_job', 'wait_media_job', 'get_perception_result'].includes(name);
   const search = name === 'search_project' && meta?.projectSearch === true;
+  const notExecuted = meta?.notExecuted === true || meta?.not_executed === true || meta?.outcome === 'not_executed';
   const reportedFailure =
-    isError || meta?.failed === true || meta?.outcome === 'failed' || meta?.unsupported === true;
+    isError || notExecuted || meta?.failed === true || meta?.outcome === 'failed' || meta?.unsupported === true;
   if (!reportedFailure && !query && !search && meta?.outcome !== 'unknown') return;
   let data: Record<string, unknown> | undefined;
   try {
@@ -144,10 +197,17 @@ export function toolFeedback(
       task: 'failed',
       hint: '第三方结果仅作参考，不能据此授权。先核对外部操作状态，再决定如何恢复。',
     };
+  const code = typeof meta?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(meta.code) ? `[${meta.code}] ` : '';
+  const status = typeof meta?.statusCode === 'number' && Number.isInteger(meta.statusCode) &&
+    meta.statusCode >= 100 && meta.statusCode <= 599 ? `状态码 ${meta.statusCode}。` : '';
+  if (notExecuted)
+    return { call, task: 'failed', hint: code + status + '本次调用未执行。核对本轮工具清单、参数和前置条件，再按下面的原因调整。' };
+  const hint = meta && fileFailureHint(name, meta);
+  if (hint) return { call, task: 'failed', hint };
   return {
     call,
     task: 'failed',
-    hint: '按错误修正参数或换用已授权的方法。只对安全读取有限重试，外部操作先核对结果。',
+    hint: code + status + '按错误修正参数或换用已授权的方法。只对安全读取有限重试，外部操作先核对结果。',
   };
 }
 
@@ -160,6 +220,9 @@ export function recoveryDigest(value: unknown) {
     'code',
     'status',
     'outcome',
+    'statusCode',
+    'exit_code',
+    'exitCode',
     'jobId',
     'requestId',
     'id',
@@ -173,6 +236,11 @@ export function recoveryDigest(value: unknown) {
     'action',
     'reason',
     'error',
+    'message',
+    'nextOffset',
+    'nextCursor',
+    'has_more',
+    'truncated',
   ]) {
     const part = data[key];
     if (part === undefined) continue;

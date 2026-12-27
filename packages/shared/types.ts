@@ -461,6 +461,7 @@ export type ToolOutputGuardReceipt = {
   inputLimitBytes: number;
 };
 export interface ToolDetail {
+  deliveryError?: string;
   systemPermission?: 'files' | 'command';
   feedback?: {
     call: 'completed' | 'failed';

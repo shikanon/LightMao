@@ -34,6 +34,7 @@ const mutations = new Set<Tool>([
 ]);
 const reasons = z.enum([
   'missing',
+  'path',
   'permissions',
   'conflict',
   'anchor',
@@ -61,6 +62,7 @@ const failedChecks = new Set<Cause>([
 // host-selected categories, digests and archive references enter the system message.
 const guidance: Record<Cause, string> = {
   missing: '目标缺失，检查实际父目录或搜索位置后再定位。',
+  path: '文件工具拒绝了路径。先核对本轮工具的路径范围、目录和分隔符，修正后再试。不要据此要求系统提权。',
   permissions: '权限不足，停止写入或提交，说明具体缺少的权限。',
   conflict: '创建目标已存在，核对原文件。未经授权不要覆盖。',
   anchor: '锚点不唯一、缺失或重叠，按当前内容重新选择唯一原文。',
@@ -144,8 +146,12 @@ function signature(tool: Tool, args: unknown) {
     ]),
   );
 }
-function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolean): Cause {
+function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolean, code?: unknown): Cause {
   if (unknown) return 'unknown';
+  if (code === 'PROJECT_PATH_FORBIDDEN' || code === 'WINDOWS_DRIVE_RELATIVE') return 'path';
+  if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return 'missing';
+  if (code === 'EACCES' || code === 'EPERM' || code === 'PROJECT_READ_ONLY' || code === 'FILE_AUTH_CHANGED')
+    return 'permissions';
   if (/EACCES|EPERM|权限|授权|停用|只读|锁定|permission denied|Tool [a-z_]+ not found/iu.test(text))
     return 'permissions';
   if (tool === 'complete_goal') return 'evidence';
@@ -420,7 +426,7 @@ export class ExecutionFeedback {
       });
     if (failed || unknown) {
       if (path && unknown && mutations.has(tool)) this.writes.delete(path);
-      const cause = classify(tool, raw.slice(0, 1000), unknown, input.dispatched);
+      const cause = classify(tool, raw.slice(0, 1000), unknown, input.dispatched, details.code);
       if (
         !version &&
         path &&

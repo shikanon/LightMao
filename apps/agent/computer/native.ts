@@ -163,6 +163,7 @@ export async function nativeTarget(app: string, id: string | undefined, signal: 
     // silently binding the old request to a different window.
     if (id ? !list.some((item) => item.id === id) : list.length > 1)
       return {
+        ...(list.length > 24 ? { truncated: true } : {}),
         windows: list
           .slice(0, 24)
           .map((w) => ({ windowId: w.id, title: windowTitle(w.app_name, w.title) })),
@@ -270,6 +271,11 @@ function groupLabel(node: Node) {
 }
 
 export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
+  let truncated = false;
+  const rowText = (text: string) => {
+    if (text.length > 400) truncated = true;
+    return safeLine(text, 400);
+  };
   const lines: string[] = [],
     outside: string[] = [],
     fingerprint: string[] = [],
@@ -277,7 +283,10 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
     focused = new Set<string>();
   const timers = new Set<Node>();
   function visit(n: Node, depth: number, labelled = false) {
-    if (depth > 32) return;
+    if (depth > 32) {
+      truncated = true;
+      return;
+    }
     const secure = privateNode(n);
     const fields = [
       n.role,
@@ -322,7 +331,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
       n.bounds?.width &&
       n.name?.trim()
     )
-      outside.push(safeLine(n.name.trim(), 400));
+      outside.push(rowText(n.name.trim()));
     const label = page && !hidden && !secure ? groupLabel(n) : undefined;
     if (!hidden) {
       if (label) fields[1] = label;
@@ -336,7 +345,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
           ['statictext', 'group', 'image', 'webarea'].includes(n.role)
         )
           fields[3] = '';
-        const row = page ? safeLine(fields.filter(Boolean).join(' '), 400) : line;
+        const row = rowText((page ? fields : [...fields, n.available_actions?.join('/')]).filter(Boolean).join(' '));
         lines.push(' '.repeat(page ? Math.min(depth, 5) : depth) + (ref ? ref + ' ' : '') + row);
       }
     }
@@ -360,6 +369,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
   const text = lines.join('\n');
   return {
     tree: text,
+    ...(truncated ? { truncated } : {}),
     ...(outside.length ? { offscreenText: outside.join('\n') } : {}),
     refs,
     focused,
