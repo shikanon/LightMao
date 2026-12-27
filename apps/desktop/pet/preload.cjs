@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lightmaoPet', {
   openWorkbench: () => ipcRenderer.send('lightmao:pet-action', 'open'),
+  openVoice: () => ipcRenderer.send('lightmao:pet-action', 'voice'),
+  onVoice: (listener) => ipcRenderer.on('lightmao:pet-voice', (_, visible) => listener(visible)),
   hide: () => ipcRenderer.send('lightmao:pet-action', 'hide'),
   onMotion: (listener) => {
     if (typeof listener === 'function')

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; worker-src 'self'">
+  <title>轻喵语音</title>
+  <link rel="stylesheet" href="voice.css">
+  <script defer src="voice.js"></script>
+</head>
+<body>
+  <header>
+    <div role="group" aria-label="语音模式">
+      <button id="chat" aria-pressed="true">
+        <svg viewBox="0 0 24 24"><path d="M3 9v6M8 5v14M13 2v20M18 6v12M23 10v4"/></svg>
+        语音聊天
+      </button>
+      <button id="control" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></svg>
+        操作电脑
+      </button>
+    </div>
+    <button id="close" aria-label="关闭语音" title="关闭语音">
+      <svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </header>
+  <main>
+    <div class="activity">
+      <div id="levels" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <span id="status" role="status">正在连接…</span>
+    </div>
+    <div id="transcript" aria-live="polite">
+      <div id="user"></div>
+      <div id="assistant"></div>
+    </div>
+    <div id="error" role="alert" hidden></div>
+  </main>
+  <footer>
+    <button id="mute" aria-label="麦克风静音" title="麦克风静音" aria-pressed="false">
+      <svg viewBox="0 0 24 24">
+        <rect x="9" y="2" width="6" height="12" rx="3"/>
+        <path d="M5 10a7 7 0 0 0 14 0M12 17v5m-3 0h6"/>
+        <path id="slash" d="M3 3 21 21"/>
+      </svg>
+    </button>
+    <button id="cancel" title="停止当前操作或回答">
+      <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="currentColor"/></svg>
+      打断
+    </button>
+    <button id="retry" hidden>重新连接</button>
+    <button id="settings" hidden>语音设置</button>
+    <button id="stop">
+      <svg viewBox="0 0 24 24"><path d="M2 12q10-8 20 0v4h-5l-1-4q-4-1-8 0l-1 4H2Z"/></svg>
+      结束语音
+    </button>
+  </footer>
+</body>
+</html>

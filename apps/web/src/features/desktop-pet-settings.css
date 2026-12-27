@@ -1,23 +1,65 @@
-.pet-preview-card {
-  display: grid;
-  justify-items: center;
-  gap: 8px;
-  padding: 28px 20px 25px;
-  border: 1px solid #efdcd8;
-  border-radius: 18px;
-  background: radial-gradient(ellipse at center, #fff9f2, #fff2e8 55%, #fbf0fa);
+.desktop-pet-settings {
+  max-width: 680px;
+  margin-inline: auto;
+  font-size: var(--type-ui);
 }
-
+.pet-preview-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 8px 22px 8px 6px;
+  border-radius: 18px;
+  background: linear-gradient(110deg, color-mix(in srgb, #fcaf85 15%, var(--page-surface)), var(--page-subtle));
+}
 .pet-portrait {
-  display: block;
-  width: min(216px, 100%);
+  width: min(112px, 27%);
   aspect-ratio: 1;
   background: url('../../../desktop/pet/life.png') left top / 400% 400% no-repeat;
 }
-
-.pet-preview-card h1 {
-  margin: 0;
+.pet-preview-card > div, .pet-voice-row > span { flex: 1; }
+.pet-preview-card h1 { margin: 0 0 4px; font-size: var(--type-title); }
+.desktop-pet-settings h2 { margin: 30px 0 14px; font-size: var(--type-body); }
+.pet-voice-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+}
+.pet-voice-actions button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  text-align: left;
+  align-items: center;
+  gap: 5px 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.pet-voice-actions svg { grid-row: span 2; color: var(--accent); }
+.pet-voice-actions button:enabled:hover { background: var(--page-subtle); border-color: var(--accent); }
+.pet-voice-actions button:disabled { opacity: .6; }
+.pet-voice-note, .pet-voice-actions span, .pet-preview-card div span, .pet-voice-row small {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  line-height: 1.6;
+}
+.pet-voice-note { margin: 12px 0 20px; }
+.pet-voice-row, .pet-voice-key {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 14px;
+}
+.pet-voice-row + .pet-voice-row { border-top: 1px solid var(--border); }
+.pet-voice-row small { display: inline-flex; align-items: center; gap: 4px; }
+.pet-voice-row kbd { font: inherit; font-size: var(--type-caption); }
+.pet-voice-key { padding-top: 0; }
+.pet-voice-key input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
   color: var(--text);
-  font-size: var(--type-title);
-  font-weight: 650;
+  background: var(--page-surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
 }

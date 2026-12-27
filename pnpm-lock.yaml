@@ -117,6 +117,9 @@ importers:
       word-extractor:
         specifier: 1.0.4
         version: 1.0.4
+      ws:
+        specifier: 8.22.0
+        version: 8.22.0
       yaml:
         specifier: 2.9.1
         version: 2.9.1

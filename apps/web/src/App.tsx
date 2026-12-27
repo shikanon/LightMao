@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { useVoiceAgent } from './features/useVoiceAgent';
 import { usePhoneRemote } from './features/PhoneRemote';
 import {
   PanelLeft,
@@ -624,10 +625,11 @@ function WorkspaceApp() {
     return window.lightmaoDesktop?.onFileMenuAction?.((action) => {
       setPaletteOpen(false);
       setNavOpen(false);
-      if (action === 'settings') {
+      if (action === 'settings' || action === 'pet') {
+        if (action === 'pet') setSettingsSection('pet');
         setSettingsCollapsed(false);
         setPageRoute('settings');
-      } else void logout();
+      } else if (action === 'logout') void logout();
     });
   }, [workspaceReady, logout, setPageRoute]);
   const finishLogin = async () => {
@@ -645,6 +647,7 @@ function WorkspaceApp() {
     sessionData && sessionData.owner === cloud?.user.id && sessionData.value.id === activeSessionId
       ? sessionData.value
       : undefined;
+  useVoiceAgent({ cloud, local, session: sessionError ? undefined : session }, refresh);
   const completedSessions = useSessionNotifications(
     cloud?.user.id, local, page === 'workspace' && !loading && !sessionError ? session?.id : undefined,
   );
