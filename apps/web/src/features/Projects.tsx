@@ -1,9 +1,7 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useLayoutEffect, useRef } from 'react';
 import {
   Folder,
   FolderOpen,
-  FolderPlus,
-  ChevronDown,
   X,
   Plus,
   FolderInput,
@@ -35,15 +33,18 @@ export function ProjectEditor({
   const [busy, setBusy] = useState(false),
     [access, setAccess] = useState<'read' | 'write'>('read'),
     [selection, setSelection] = useState<ProjectDirectoryGrant>(),
-    [directory, setDirectory] = useState(''),
-    [manual, setManual] = useState(false);
+    [directory, setDirectory] = useState('');
+  const directoryInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const input = directoryInput.current;
+    if (selection && input) input.scrollLeft = input.scrollWidth;
+  }, [selection]);
   const directoryMode = mode === 'import' || mode === 'connect';
   function chooseDirectory() {
     setBusy(true);
     void w.perform(async () => {
       const result = await selectProjectDirectory(mode === 'create' ? 'write' : access, project?.id);
       if (result) {
-        setManual(false);
         setSelection(result);
         setDirectory(result.root);
       }
@@ -123,74 +124,52 @@ export function ProjectEditor({
                 />
               </span>
             </label>
-            <div className="project-source" role="group" aria-label="源文件夹">
-              源文件夹
+            <div className="project-source" role="group" aria-label="项目目录">
+              项目目录
               <div className="project-source-panel">
-                {!hasDesktopActions() ? (
-                  <span>将使用默认目录，可在桌面端添加文件夹</span>
-                ) : (
+                <FolderOpen size={16} strokeWidth={1.6} aria-hidden="true" />
+                {hasDesktopActions() ? (
                   <>
-                    {manual || directory ? (
-                      <div className="project-source-path">
-                        <input
-                          aria-label="项目目录"
-                          autoFocus={manual}
-                          ref={(input) => {
-                            if (input && selection && input !== document.activeElement)
-                              input.scrollLeft = input.scrollWidth;
-                          }}
-                          placeholder="输入绝对路径，留空使用默认目录"
-                          data-tooltip={directory || undefined}
-                          value={directory}
-                          disabled={busy}
-                          spellCheck={false}
-                          onChange={(event) => {
-                            setManual(true);
-                            setDirectory(event.target.value);
-                            setSelection(undefined);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label="清空并使用默认目录"
-                          data-tooltip="清空并使用默认目录"
-                          disabled={busy}
-                          onClick={() => {
-                            setDirectory('');
-                            setSelection(undefined);
-                            setManual(false);
-                          }}
-                        >
-                          <X size={15} />
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="project-source-method">
-                        <span>在<strong>此电脑</strong>上添加文件夹</span>
-                        <ChevronDown size={14} />
-                        <select
-                          aria-label="添加文件夹方式"
-                          value="picker"
-                          disabled={busy}
-                          onChange={() => setManual(true)}
-                        >
-                          <option value="picker">在此电脑上添加文件夹</option>
-                          <option value="manual">手动输入路径</option>
-                        </select>
-                      </div>
+                    <input
+                      ref={directoryInput}
+                      aria-label="项目目录"
+                      placeholder="默认目录"
+                      data-tooltip={directory || '可输入绝对路径，留空使用默认目录'}
+                      value={directory}
+                      disabled={busy}
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setDirectory(event.target.value);
+                        setSelection(undefined);
+                      }}
+                    />
+                    {directory && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="清空并使用默认目录"
+                        data-tooltip="清空并使用默认目录"
+                        disabled={busy}
+                        onClick={() => {
+                          setDirectory('');
+                          setSelection(undefined);
+                          directoryInput.current?.focus();
+                        }}
+                      >
+                        <X size={15} />
+                      </button>
                     )}
                     <button
                       type="button"
                       className="project-source-add"
-                      data-tooltip={selection?.name ?? '不添加文件夹时使用默认目录'}
                       disabled={busy}
                       onClick={chooseDirectory}
                     >
-                      <FolderPlus size={15} />
-                      {directory ? '更换文件夹' : '添加'}
+                      {directory ? '更换文件夹' : '选择文件夹'}
                     </button>
                   </>
+                ) : (
+                  <span data-tooltip="可在桌面端选择文件夹">默认目录</span>
                 )}
               </div>
             </div>
