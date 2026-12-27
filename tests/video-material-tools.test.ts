@@ -336,6 +336,15 @@ test('Real FFmpeg, verified direct-image replay and project file worker preserve
   }).invoke(inspect, args);
   assert.equal(textOnly.result.content.length, 1);
   assert(!readArchivedDirectImage(inspect, args, textOnly.result));
+  // Linux has no project file sandbox. Verify that export fails closed after encoding.
+  if (process.platform === 'linux') {
+    await assert.rejects(invoke(exportClip, { ...selection, path: 'clip.mp4' }), {
+      code: 'SANDBOX_UNAVAILABLE',
+    });
+    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await readdir(cacheDir), [source.sourceId]);
+    return;
+  }
   const exported = (await invoke(exportClip, { ...selection, path: 'clip.mp4' })).body;
   assert.deepEqual(exported.crop, sheet.body.crop);
   assert.equal(exported.provenance.sha256, source.sha256);
@@ -422,6 +431,13 @@ test('Local video uses an immutable project snapshot and export rechecks access 
       }
     },
   });
+  if (process.platform === 'linux') {
+    await assert.rejects(invoke(prepare, { localPath }), { code: 'SANDBOX_UNAVAILABLE' });
+    assert.deepEqual(await readFile(join(root, localPath)), original);
+    assert.deepEqual(await readdir(root), [localPath]);
+    assert.deepEqual(downloads, []);
+    return;
+  }
   const source = (await invoke(prepare, { localPath })).body;
   assert.equal(source.provider, 'local');
   assert.equal(source.sha256, videoDigest(original));
