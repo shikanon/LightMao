@@ -7,9 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { createApi, type ApiOptions } from '../apps/api/server.ts';
 import { apiRuntime } from '../apps/api/config.ts';
 import { catalog } from '../packages/shared/catalog.ts';
+import { currentPluginCatalog, isPermanentPlugin, permanentPluginName } from '../packages/shared/builtin-plugins.ts';
 import type { Audit, CloudBootstrap, Plugin, User } from '../packages/shared/types.ts';
 
 type Login = { token: string; user: User };
+const permanent = [
+  ['builtin-browser', 'browser use'],
+  ['computer-use', 'computer use'],
+] as const;
 async function fixture(options: Partial<ApiOptions> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'lightmao-permissions-'));
   let api = await createApi({ ...options, dataDir: dir, demo: true });
@@ -80,6 +85,116 @@ test('fresh startup grants all registered built-ins without executing unconfigur
     }
     assert.equal(f.api.store.list('generation').length, 0);
     assert.equal(f.api.store.list('usage').length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('official browser and computer tools cannot be uninstalled, but can be disabled independently', async () => {
+  const f = await fixture();
+  try {
+    const initial = (await f.call('/api/bootstrap')).json<CloudBootstrap>();
+    assert.deepEqual(initial.plugins.filter(p => isPermanentPlugin(p.id)).map(p => p.id).sort(),
+      permanent.map(([id]) => id));
+    for (const [id, name] of permanent) {
+      const plugin = initial.plugins.find(p => p.id === id)!;
+      assert.equal(permanentPluginName(id), name);
+      assert.equal(plugin.name, name);
+      assert.equal(plugin.category, '官方内置');
+      assert.equal(plugin.publisher, 'LightMao');
+      const denied = await f.call('/api/plugins/' + id, { installed: false, enabled: false });
+      assert.equal(denied.statusCode, 403);
+      assert.match(denied.json().error, /不可卸载/);
+    }
+    assert.deepEqual((await f.call('/api/permissions')).json(), { mode: 'full', revision: 0 });
+    for (const [id] of permanent) {
+      const path = '/api/plugins/' + id;
+      const disabled = await f.call(path, { enabled: false });
+      assert.equal(disabled.statusCode, 200, disabled.body);
+      assert.equal(disabled.json().installed, true);
+      assert.equal(disabled.json().enabled, false);
+      assert.equal((await f.call(path, { installed: false })).statusCode, 403);
+      await f.restart();
+      const cloud = (await f.call('/api/bootstrap')).json<CloudBootstrap>();
+      for (const [other] of permanent) {
+        const plugin = cloud.plugins.find(p => p.id === other)!;
+        assert.equal(plugin.installed, true);
+        assert.equal(plugin.enabled, id !== other);
+      }
+      assert.equal((await f.call(path, { enabled: true })).json().enabled, true);
+      const withdrawal = await f.call('/api/admin/plugins/' + id, { available: false, revision: 0 });
+      assert.equal(withdrawal.statusCode, 200, withdrawal.body);
+      const withdrawn = (await f.call('/api/bootstrap')).json<CloudBootstrap>().plugins.find(p => p.id === id)!;
+      assert(withdrawn.installed && !withdrawn.enabled);
+      assert.equal((await f.call(path, { enabled: true })).statusCode, 403);
+      assert.equal((await f.call('/api/admin/plugins/' + id, { available: true, revision: 1 })).statusCode, 200);
+    }
+    assert.equal(permanentPluginName('native-shell'), undefined);
+    const removable = await f.call('/api/plugins/native-shell', { installed: false });
+    assert.equal(removable.statusCode, 200);
+    assert.equal(removable.json().installed, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test('retired project verification cannot be restored by old account or admin preferences', async () => {
+  const f = await fixture();
+  try {
+    const owner = f.login.user.id;
+    const id = 'project-verification';
+    const key = owner + ':' + id;
+    assert.equal(f.api.store.get('plugin', key, owner), undefined);
+    f.api.store.put('plugin', owner, {
+      id: key, catalogId: id, installed: true, enabled: true, tools: ['verify_project'],
+    });
+    f.api.store.put('plugin-policy', 'system', { id, available: true, revision: 1 });
+    await f.restart();
+    const checkCatalog = (plugins: Pick<Plugin, 'id' | 'tools'>[]) => {
+      assert(plugins.length > 0);
+      assert(!plugins.some(p => p.id === id || p.tools.includes('verify_project')));
+    };
+    checkCatalog(catalog);
+    const cloud = (await f.call('/api/bootstrap')).json<CloudBootstrap>();
+    checkCatalog(cloud.plugins);
+    const legacy = { ...cloud.plugins[0], id, tools: ['verify_project'] };
+    const upgraded = currentPluginCatalog({ ...cloud, plugins: [...cloud.plugins, legacy] });
+    assert.deepEqual(upgraded.plugins, cloud.plugins);
+    checkCatalog((await f.call('/api/admin/plugins')).json());
+    assert.equal((await f.call('/api/plugins/' + id, { installed: false })).statusCode, 404);
+    assert.deepEqual((await f.call('/api/permissions')).json(), { mode: 'full', revision: 0 });
+    await f.call('/api/permissions', { mode: 'custom', revision: 0 });
+    const custom = (await f.call('/api/bootstrap')).json<CloudBootstrap>();
+    assert.equal(custom.permissions?.mode, 'custom');
+    checkCatalog(custom.plugins);
+    assert.equal((await f.call('/api/plugins/' + id, { installed: true, enabled: true })).statusCode, 404);
+    assert.equal((await f.call('/api/admin/plugins/' + id, { available: true, revision: 1 })).statusCode, 404);
+  } finally {
+    await f.close();
+  }
+});
+
+test('legacy custom accounts regain installation without re-enabling removed plugins', async () => {
+  const f = await fixture({ permissionMode: 'custom' });
+  try {
+    const owner = f.login.user.id;
+    for (const [id] of permanent) {
+      const key = owner + ':' + id;
+      const saved = f.api.store.get<Plugin>('plugin', key, owner)!;
+      f.api.store.put('plugin', owner, { ...saved, name: '旧插件', installed: false, enabled: false });
+    }
+    const cloud = (await f.call('/api/bootstrap')).json<CloudBootstrap>();
+    const admin = (await f.call('/api/admin/plugins')).json<{ id: string; installedUsers: number }[]>();
+    for (const [id, name] of permanent) {
+      const plugin = cloud.plugins.find(p => p.id === id)!;
+      assert.equal(plugin.name, name);
+      assert(plugin.installed && !plugin.enabled);
+      assert.equal(admin.find(p => p.id === id)?.installedUsers, 1);
+      assert.equal((await f.call('/api/plugins/' + id, { enabled: true })).json().enabled, true);
+    }
+    f.api.store.remove('plugin', owner + ':computer-use', owner);
+    const missing = (await f.call('/api/bootstrap')).json<CloudBootstrap>().plugins.find(p => p.id === 'computer-use')!;
+    assert(missing.installed && !missing.enabled);
   } finally {
     await f.close();
   }

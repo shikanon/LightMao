@@ -1,0 +1,16 @@
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -298,7 +298,11 @@
+                 const name = toolCall.function?.name ?? toolCall.custom?.name ?? "";
+                 let block = streamIndex !== undefined ? toolCallBlocksByIndex.get(streamIndex) : undefined;
+                 if (!block && toolCall.id) {
+-                    block = toolCallBlocksById.get(toolCall.id);
++                    // A streaming index identifies one call, even if a provider
++                    // reuses the id of a different indexed call in this response.
++                    const byId = toolCallBlocksById.get(toolCall.id);
++                    if (streamIndex === undefined || byId?.streamIndex === undefined)
++                        block = byId;
+                 }
+                 if (!block) {
+                     // Note: the "input" fallback here should/must not be taken.  in case the LLM makes up

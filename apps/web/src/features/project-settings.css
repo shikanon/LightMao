@@ -29,6 +29,14 @@
 .project-settings > .tool-tab-panel:not([hidden]) {
   margin-top: 14px;
 }
+@media (max-width: 440px) {
+  .project-settings > .tool-tabs-segment button {
+    padding-inline: 9px;
+  }
+  .project-settings > .tool-tabs-segment svg {
+    display: none;
+  }
+}
 .project-settings-facts {
   margin-bottom: 12px;
   padding-bottom: 10px;
@@ -43,16 +51,17 @@
   margin-inline: 12px;
   color: var(--muted);
 }
-.project-directory-line {
+.project-directory-field {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.project-directory-line > div {
+.project-directory-field > div {
   flex: 1;
   min-width: 0;
 }
-.project-directory-field code {
+.project-directory-field code,
+.project-full-path {
   display: block;
   user-select: text;
   color: var(--muted);
@@ -60,32 +69,29 @@
   white-space: pre-wrap;
   font: var(--type-caption)/1.55 'SFMono-Regular', Consolas, monospace;
 }
-.project-directory-field strong + code {
-  margin-top: 4px;
-}
-.project-directory-preview {
-  margin-top: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  color: var(--text);
-  overflow-wrap: anywhere;
-  font-size: var(--type-caption);
-  line-height: 1.6;
-}
-.project-directory-preview code {
-  margin-block: 4px;
-  color: var(--text);
-}
-.project-directory-preview p {
-  color: var(--muted);
-  margin: 0;
-}
-.project-directory-preview > div:last-child {
+.project-path-details summary {
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  min-height: 28px;
+}
+.project-path-details summary svg {
+  flex: none;
+  color: var(--muted);
+}
+.project-path-details[open] summary svg {
+  transform: rotate(90deg);
+}
+.project-path-details summary code {
+  color: var(--text);
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-full-path {
+  margin-top: 4px;
 }
 .project-settings-worktree {
   margin: 6px 0 0;
@@ -107,6 +113,37 @@
   font-size: var(--type-caption);
   line-height: 1.7;
   color: var(--text);
+}
+.memory-start {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 24px 0;
+  color: var(--muted);
+}
+.memory-start strong {
+  font-size: var(--type-ui);
+  font-weight: 500;
+  color: var(--text);
+}
+.memory-add {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.project-settings .memory-draft > label > input {
+  color: var(--text);
+}
+.memory-draft [role='alert'] {
+  margin: -4px 0 10px;
+  color: light-dark(#bc3838, #ff9c9c);
+}
+.project-settings section[aria-label='项目经验'] summary {
+  cursor: pointer;
+  padding-block: 4px;
+}
+.memory-management > :not(summary) {
+  margin: 8px 0 8px 12px;
 }
 .project-settings section[aria-label='项目经验'] > details {
   border-top: 1px solid var(--line);

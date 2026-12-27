@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  ChevronRight,
   ExternalLink,
   Folder,
   Globe,
@@ -70,6 +71,9 @@ export function BrowserChoice({
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   const name = mode !== preference ? '本次内置' : mode === 'system' ? '系统浏览器' : '内置浏览器';
+  const profileLabel = profiles.selected.id === 'isolated'
+    ? '隔离 · 仅本会话'
+    : '共享 · ' + (profiles.selected.id === 'shared' ? '默认档案' : profiles.selected.name);
   return (
     <div
       className="browser-choice"
@@ -98,15 +102,16 @@ export function BrowserChoice({
       </button>
       {open && (
         <section aria-label="网页默认打开方式">
-          <small>网页默认打开方式</small>
+          <small>链接打开方式</small>
           {(
             [
-              ['panel', '内置浏览器', '在右栏打开，保留当前页面', PanelRight],
-              ['system', '系统浏览器', '用系统默认浏览器打开新标签', ExternalLink],
+              ['panel', '内置浏览器', '在右栏打开', PanelRight],
+              ['system', '系统浏览器', '用系统默认浏览器打开', ExternalLink],
             ] as const
           ).map(([value, title, hint, Icon]) => (
             <button
               key={value}
+              data-tooltip={hint}
               aria-pressed={value === preference}
               onClick={() => {
                 choose(value);
@@ -115,47 +120,42 @@ export function BrowserChoice({
               }}
             >
               <Icon size={17} />
-              <span>
-                {title}
-                <small>{hint}</small>
-              </span>
+              <span>{title}</span>
               {value === preference && <Check size={16} />}
             </button>
           ))}
+          {mode !== preference && <p>本次任务指定使用内置浏览器</p>}
+          <hr />
           <button
             onClick={() => {
               set(false);
               profiles.manage();
             }}
             aria-label="浏览器档案"
+            aria-haspopup="dialog"
+            aria-description={profileLabel}
+            data-tooltip={profileLabel}
           >
             <UserRound size={17} />
-            <span>
-              浏览器档案
-              <small>
-                {profiles.selected.id === 'isolated'
-                  ? '隔离 · 仅本会话使用登录状态'
-                  : '共享 · 跨会话使用登录状态'}
-              </small>
-            </span>
+            <span>浏览器档案</span>
+            <small>{profileLabel}</small>
+            <ChevronRight size={14} />
           </button>
           <button
             disabled={profiles.creating}
+            data-tooltip="使用另一个账号，保留当前会话的登录"
             onClick={() => {
               set(false);
               void profiles.newIsolated();
             }}
           >
             <Shield size={17} />
-            <span>
-              新建隔离会话<small>使用另一个账号，保留当前登录</small>
-            </span>
+            <span>新建隔离会话</span>
           </button>
-          <p>
-            {mode !== preference
-              ? '本次任务已指定内置预览，重新选择可恢复默认设置。'
-              : '此设置适用于点击链接和 HTML 文件。轻喵交付的网页始终在右栏展示。'}
-          </p>
+          <details>
+            <summary>网页预览规则</summary>
+            <p>上述设置适用于链接和 HTML 文件。轻喵交付的网页始终在右栏展示。</p>
+          </details>
         </section>
       )}
     </div>

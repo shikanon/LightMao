@@ -37,9 +37,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const windowColors = require('./window-colors.json');
   // Desktop child processes must not inherit server-only credentials.
   for (const key of Object.keys(process.env))
-    if (/^(ARK_|OSS_|DOUBAO_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
+    if (/^(ARK_|OSS_|DOUBAO_|DASHSCOPE_|LIGHTMAO_ADMIN_|WECHAT_PAY_|LIGHTMAO_BILLING_)/.test(key))
       delete process.env[key];
   const root = resolve(__dirname, '../..');
+  const hiddenQA = !app.isPackaged && !!process.env.LIGHTMAO_QA_PROFILE &&
+    process.argv.includes('--lightmao-qa-hidden');
   app.setName('LightMao');
   if (windowsIcon) app.setAppUserModelId(windowsIcon.appId);
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
@@ -72,6 +74,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   let win,
     tray,
     desktopPet,
+    voice,
     disposeTransport,
     shuttingDown = false,
     quitAllowed = false,
@@ -173,7 +176,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     };
   }
   function openWindow() {
-    if (!win || win.isDestroyed()) return;
+    if (hiddenQA || !win || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -199,6 +202,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: '打开轻喵', click: openWindow },
+        { label: '和轻喵聊天', click: () => desktopPet.openVoice('chat') },
+        { label: '语音操作电脑', click: () => desktopPet.openVoice('control') },
         {
           label: '显示桌面宠物',
           type: 'checkbox',
@@ -450,6 +455,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       // Destroying the last window inside drain can synchronously re-enter quit.
       if (shuttingDown) return;
       shuttingDown = true;
+      voice?.dispose();
       desktopPet?.dispose();
       void drain()
         .catch((error) => console.error('Desktop shutdown failed', error.message))
@@ -474,11 +480,12 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         }
         const launchIcon = appIcon();
         if (process.platform === 'darwin') app.dock.setIcon(launchIcon);
-        const setWorkspaceMenuEnabled = installApplicationMenu((action) => {
+        const openWorkspacePage = (action) => {
           if (!win || win.isDestroyed() || shuttingDown) return;
           openWindow();
           win.webContents.send('lightmao:file-menu-action', action);
-        });
+        };
+        const setWorkspaceMenuEnabled = installApplicationMenu(openWorkspacePage);
         const localEnv = {
           ...process.env,
           LIGHTMAO_DATA_DIR: dataDir,
@@ -497,13 +504,13 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         const bounds = initialWindowBounds();
         win = new BrowserWindow({
           ...bounds,
+          show: !hiddenQA && process.platform !== 'win32',
           minWidth: Math.min(900, bounds.width),
           minHeight: Math.min(640, bounds.height),
           title: 'LightMao',
           icon: launchIcon,
           ...(process.platform === 'win32'
             ? {
-                show: false,
                 titleBarStyle: 'hidden',
                 titleBarOverlay: captionStyle(),
               }
@@ -547,7 +554,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           win.setMenuBarVisibility(false);
           // Windows may adjust the frame during creation at fractional display scales.
           win.setBounds(bounds);
-          win.show();
+          if (!hiddenQA) win.show();
           ipcMain.handle('lightmao:show-window-menu', (event, label, left, bottom) => {
             trusted(event);
             const menu = Menu.getApplicationMenu()?.items.find((item) => item.label === label);
@@ -661,7 +668,16 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           desktopPet?.applySkin();
           return appearance;
         });
+        voice = require('./voice-session.cjs').installVoice({
+          win, trusted, apiBase, ipcMain, powerMonitor,
+          globalShortcut: require('electron').globalShortcut,
+          open: mode => desktopPet.openVoice(mode),
+          toggle: mode => desktopPet.toggleVoice(mode),
+          shortcut: desktopSettings.voiceShortcut === true,
+          saveShortcut: voiceShortcut => saveDesktopSettings({ voiceShortcut }),
+        });
         desktopPet = createDesktopPet({
+          voice,
           profile: app.getPath('userData'),
           openWorkbench: openWindow,
           uiSkin,

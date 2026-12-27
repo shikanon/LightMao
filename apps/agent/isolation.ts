@@ -7,6 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
+import { windowsWorkerRoot } from './windows-file-permissions.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SourceMutationEffect } from '../../packages/shared/source-mutation.ts';
 import { fileMutationEffect, directoryMutationEffect, sourceMutationDigest, dispatchedFileMutationTargets,
@@ -27,8 +28,10 @@ export interface IsolationStatus {
 }
 export interface ExecutionPolicy {
   root: string;
-  /** Host-authorized full-access shell only. Keep network and explicit task protections. */
+  /** Host-authorized full-access shell only. */
   fullDisk?: boolean;
+  /** Explicit per-launch choice. File access alone never grants network access. */
+  shellNetwork?: 'system';
   cwd?: string;
   pathEntries?: string[];
   writable: boolean;
@@ -53,6 +56,17 @@ const failed = (message: string, code = 'SANDBOX_UNAVAILABLE'): never => {
   throw Object.assign(new Error(message), { code, statusCode: 503 });
 };
 const quote = (word: string) => "'" + word.replaceAll("'", "'\"'\"'") + "'";
+
+// A full-access terminal needs DNS, certificate validation, outbound IP
+// connections and temporary loopback services. Keep the SDK filesystem and
+// process policies, including explicit task protections, for the entire tree.
+const shellNetworkProfile = `
+(allow network-outbound (remote ip "*:*"))
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote unix-socket (path "/private/var/run/mDNSResponder")))
+(allow mach-lookup (global-name "com.apple.trustd.agent"))
+`;
 
 /** Decode only the pinned SDK's quote(argv) output. Never evaluate shell text. */
 export function decodeSandboxArgv(text: string) {
@@ -163,8 +177,10 @@ async function initialize(domains: string[]) {
 const windowsReads = new Set([
   'read_text_bases', 'list_project_files', 'list_files', 'read_file', 'read_file_page', 'read_file_json', 'hash_file',
   'search_project', 'inspect_project', 'inspect_module_links', 'asset_inventory',
-  'fingerprint_project',
+  'fingerprint_project', 'snapshot_skill',
 ]);
+// An 8 MiB package expands to nearly 11 MiB in the JSON reply.
+const skillSnapshotLimits = { outputBytes: 12 * 1024 * 1024, timeoutMs: 15000 };
 const windowsWrites = new Set(['commit_text_changes', 'write_file', 'edit_file', 'delete_file', 'import_asset']);
 
 export class IsolatedExecutor {
@@ -233,7 +249,7 @@ export class IsolatedExecutor {
           );
           if (!result.ok || result.value !== 'visible') failed(result.error || '文件权限自检失败');
           this.status.projectFiles = true;
-          this.status.error = 'Windows 已启用项目文件读写限制。需要系统隔离的外部程序暂不可用。';
+          this.status.error = 'Windows 文件工具已就绪。需要专用隔离运行器的工具暂不可用。PowerShell 按当前用户权限运行。';
         } finally {
           await rm(probe, { recursive: true, force: true });
         }
@@ -316,6 +332,8 @@ export class IsolatedExecutor {
           ]
         : [];
     const fullDisk = policy.fullDisk === true && policy.writable;
+    const systemNetwork = fullDisk && policy.shellNetwork === 'system' &&
+      !this.broker && !policy.domains && command === '/bin/bash';
     const custom = {
       filesystem: fullDisk ? {
         denyRead: [], allowRead: [], allowWrite: ['/'], denyWrite: [],
@@ -360,7 +378,9 @@ export class IsolatedExecutor {
       const boundary = words.indexOf('/usr/bin/sandbox-exec');
       if (words[0] !== 'env' || boundary < 1 || words[boundary + 1] !== '-p')
         failed('macOS 隔离策略缺失');
-      for (const assignment of words.slice(1, boundary)) {
+      // Never share this exception through SandboxManager's global network
+      // state. Its proxy/CA settings belong only to restricted commands.
+      for (const assignment of systemNetwork ? [] : words.slice(1, boundary)) {
         const equal = assignment.indexOf('=');
         if (equal <= 0) failed('沙箱环境格式不受支持');
         const name = assignment.slice(0, equal);
@@ -395,7 +415,7 @@ export class IsolatedExecutor {
         return rules;
       }).join('');
       const profile =
-        words[boundary + 2] + '\n' + protectedRules +
+        words[boundary + 2] + (systemNetwork ? shellNetworkProfile : '') + '\n' + protectedRules +
         (policy.graphics ? nativeGraphicsSandboxProfile : '') +
         (fullDisk ? '' : `\n(deny file-write* (subpath ${JSON.stringify(join(root, '.git'))}))\n` +
         `(deny file-write* (require-all ${[scratch, ...(policy.writable ? [root] : []), ...(policy.writePaths || [])].map((path) => `(require-not (subpath ${JSON.stringify(path)}))`).join(' ')} (require-not (literal "/dev/null"))))\n`);
@@ -645,11 +665,12 @@ export class IsolatedExecutor {
   private async windowsFile<T>(
     root: string, writable: boolean, operation: string, args: Record<string, unknown>, signal?: AbortSignal,
     scratch?: string, expectedVersion?: string | null | void, reuse?: SearchReuse,
+    scope?: 'external',
   ) {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
-    if (!/^[a-z]:\\.+/i.test(root) || /[*,?]/.test(root))
-      failed('文件工具只支持本机项目子目录', 'PROJECT_PATH_FORBIDDEN');
+    if (!windowsWorkerRoot(root, scope === 'external'))
+      failed('请使用规范的 Windows 盘符或共享目录路径。仅全部权限的外部文件工具可指定盘符或共享根目录。', 'PROJECT_PATH_FORBIDDEN');
     const entry = fileWorkerPath(writable, operation, args);
     const child = spawn(process.execPath, [
       '--permission', '--allow-fs-read=' + root,
@@ -679,7 +700,8 @@ export class IsolatedExecutor {
     };
     this.active.add(proc);
     return this.collectJSON<T>(proc, {
-      root, writable, ...(scratch && (operation === 'snapshot_web'
+      root, writable, ...(operation === 'snapshot_skill' && skillSnapshotLimits),
+      ...(scratch && (operation === 'snapshot_web'
         ? { timeoutMs: 20000, outputBytes: 2 * 1024 * 1024 }
         : { timeoutMs: 30000, outputBytes: 20000 })),
     }, { root, operation, args, writable, expectedVersion, reuse }, signal);
@@ -753,6 +775,7 @@ export class IsolatedExecutor {
     signal?: AbortSignal,
     beforeWrite?: () => Promise<void | string | null>,
     reuse?: SearchReuse,
+    scope?: 'external',
   ): Promise<T> {
     root = realpathSync(root);
     const work = async () => {
@@ -802,7 +825,7 @@ export class IsolatedExecutor {
       };
       try {
         if (windows) {
-          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal, undefined, expectedVersion, reuse);
+          response = await this.windowsFile<typeof response>(root, writable, operation, workerArgs, signal, undefined, expectedVersion, reuse, scope);
         } else {
           const source = await readFile(fileWorkerPath(writable, operation, args));
           await publishRuntimeFile(join(this.dataDir, 'sandbox', 'runtime'), source);
@@ -814,7 +837,7 @@ export class IsolatedExecutor {
               writable,
               sensitive: false,
               ...(operation === 'snapshot_skill'
-                ? { outputBytes: 12 * 1024 * 1024, timeoutMs: 15000 }
+                ? skillSnapshotLimits
                 : operation === 'commit_game_asset_bundle'
                   ? { timeoutMs: 60000 }
                   : {}),

@@ -52,7 +52,7 @@ export function taskPermissionIssue(event: RunEvent): PermissionIssue | undefine
   ) {
     issue = 'files';
   }
-  if (issue !== 'files' && issue !== 'command') return;
+  if (issue !== 'files' && issue !== 'command' && issue !== 'elevation') return;
   prompted.add(event.runId);
   return issue;
 }
@@ -72,7 +72,7 @@ function PermissionList({
     const { main, agent } = result;
     const state =
       main === 'unknown' || agent === 'unknown' ? 'unknown' : main === agent ? main : 'mismatch';
-    const issue = state === 'mismatch' || state === 'unknown';
+    const inconsistent = state === 'mismatch' || state === 'unknown';
     return (
       <>
         <div className="os-list">
@@ -80,14 +80,13 @@ function PermissionList({
             <AppWindow size={18} />
             <div>
               <strong>LightMao 运行权限</strong>
-              <p>本地 Agent 随应用启动，无需单独授权。</p>
             </div>
             <span className="os-state" data-state={state}>
               {labels[state]}
             </span>
           </div>
         </div>
-        {issue ? (
+        {inconsistent ? (
           <div role="alert">
             主进程为「{labels[main]}」，本地 Agent 为「{labels[agent]}」。
             {state === 'unknown'
@@ -97,8 +96,8 @@ function PermissionList({
         ) : state === 'high' ? (
           <p>本次启动已获得管理员权限。完成管理任务后，建议退出并以普通权限重新启动。</p>
         ) : (
-          <div className="os-steps">
-            <strong>安装系统软件或写入受保护目录时，可能需要管理员权限</strong>
+          <details className="os-steps" open={issue === 'elevation'}>
+            <summary>如何以管理员身份运行？</summary>
             <ol>
               <li>保存工作并完全退出轻喵，等待托盘图标消失。</li>
               <li>右键点击 LightMao，选择「以管理员身份运行」，确认 Windows 提示即可。</li>
@@ -108,49 +107,72 @@ function PermissionList({
                 定位应用并退出…
               </button>
             )}
-          </div>
+          </details>
         )}
       </>
     );
   }
-  const rows = [
-    ['accessibility', Accessibility, '辅助功能', '让电脑操作工具读取窗口、点击控件和输入文字。'],
-    ['screen', Monitor, '录屏与系统录音', '截取其他应用的窗口画面，供 Agent 查看。'],
-    ['files', Folder, '文件与文件夹', '访问桌面、文稿或下载时，按提示允许相应目录。'],
-    ['microphone', Mic, '麦克风', '仅在使用语音输入时需要，具体可用性取决于语音服务。'],
-  ] as const;
+  const rows = (
+    [
+      ['accessibility', Accessibility, '辅助功能', '读取窗口、点击控件和输入文字'],
+      ['screen', Monitor, '录屏与系统录音', '让 Agent 查看其他应用的窗口画面'],
+      ['microphone', Mic, '麦克风', '使用语音输入'],
+      ['files', Folder, '文件与文件夹', '首次访问桌面、文稿等目录时按提示允许'],
+    ] as const
+  )
+    .filter(([key]) => !issue || key === 'files')
+    .map(([key, Icon, name, desc]) => ({
+      key,
+      Icon,
+      name,
+      desc,
+      state: key === 'files' ? ('manual' as const) : result[key],
+    }));
+  const granted = rows.filter(({ state }) => state === 'granted');
+  const renderRow = ({ key, Icon, name, desc, state }: (typeof rows)[number]) => {
+    const label = '打开' + name + '设置';
+    return (
+      <div className="os-item" key={key}>
+        <Icon size={18} aria-hidden="true" />
+        <div>
+          <strong>{name}</strong>
+          <span className="os-state" data-state={state}>
+            {labels[state]}
+          </span>
+          {state !== 'granted' && <p>{desc}</p>}
+        </div>
+        <button
+          className="button small-button secondary"
+          aria-label={label}
+          title={label}
+          onClick={() => settings(key)}
+        >
+          {(issue || (state !== 'granted' && key !== 'files')) && '去设置'}
+          <ArrowUpRight size={14} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  };
   return (
     <>
-      <div className="os-list">
-        {rows.map(([key, Icon, name, desc]) => {
-          if (issue && key !== 'files') return null;
-          const state = key === 'files' ? 'manual' : result[key];
-          return (
-            <div className="os-item" key={key}>
-              <Icon size={18} />
-              <div>
-                <strong>{name}</strong>
-                <span className="os-state" data-state={state}>
-                  {labels[state]}
-                </span>
-                <p>{desc}</p>
-              </div>
-              <button
-                className="button small-button secondary"
-                aria-label={'打开' + name + '设置'}
-                onClick={() => settings(key)}
-              >
-                {state === 'granted' || key === 'files' ? '查看设置' : '去设置'}{' '}
-                <ArrowUpRight size={14} />
-              </button>
-            </div>
-          );
-        })}
+      <div className="os-list" aria-live="polite">
+        {rows.filter(({ state }) => state !== 'granted').map(renderRow)}
       </div>
-      <p>
-        在「系统设置 → 隐私与安全性」中找到
-        LightMao。若列表中没有应用，可先使用对应功能。返回后会自动复查，必要时按系统提示重启。
-      </p>
+      {granted.length > 0 && (
+        <details>
+          <summary>
+            已允许 {granted.length} 项 · {granted.map(({ name }) => name).join('、')}
+          </summary>
+          <div className="os-list">{granted.map(renderRow)}</div>
+        </details>
+      )}
+      <details>
+        <summary>系统设置中找不到 LightMao？</summary>
+        <p>
+          先使用对应功能，再到「隐私与安全性」查找
+          LightMao。返回后会自动复查，必要时按系统提示重启。
+        </p>
+      </details>
     </>
   );
 }
@@ -210,15 +232,15 @@ export function PermissionDialog({ close, issue }: { close: () => void; issue?: 
         <ShieldCheck size={23} />
         <h2 id="os-title">系统权限检查</h2>
       </header>
-      {issue ? (
+      {issue === 'elevation' ? (
+        <p>命令报告需要提升权限。请先确认任务确实需要修改系统设置，能用当前用户权限完成时可直接返回对话。</p>
+      ) : issue && (
         <p>
           {issue === 'files'
             ? '任务访问文件或文件夹时被拒绝。'
             : '任务执行本地命令时遇到权限限制。'}
           请先确认目标位置允许访问，或改用有权限的目录。调整后可回到对话重试。
         </p>
-      ) : (
-        <p>聊天和内置浏览器可直接使用。请按任务需要授权。</p>
       )}
       {result && (
         <PermissionList

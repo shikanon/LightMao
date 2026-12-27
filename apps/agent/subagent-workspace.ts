@@ -154,7 +154,7 @@ async function includeRuntimeFiles(main: string, target: string, paths: string[]
   let bytes = 0;
   for (const path of extras) {
     signal.throwIfAborted();
-    if (path.split('/').some(p => ['node_modules', '.venv', '.git'].includes(p))) continue;
+    if (path.split('/').some(p => ['node_modules', '.venv', '.git', '.lightmao'].includes(p))) continue;
     try {
       const { s } = await ordinary(main, path);
       bytes += s.size;

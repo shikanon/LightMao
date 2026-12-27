@@ -56,16 +56,36 @@ function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin
       validate(input, ['token', 'access', 'projectId', 'createPath']);
       if (
         !['read', 'write'].includes(input.access) ||
-        (input.projectId !== undefined && !uuid.test(input.projectId))
+        (input.projectId !== undefined && (typeof input.projectId !== 'string' || !uuid.test(input.projectId) ||
+          input.createPath !== undefined))
       )
         throw new Error('Invalid project authorization');
-      const session = await request('/local/native/session', input.token, {});
+      const session = await request('/local/native/session', input.token, { projectId: input.projectId });
       if (!session.ok) return session;
+      if (input.projectId) {
+        // Existing projects can renew access only to the directory recorded by the Agent.
+        const directory = session.value.directory;
+        if (!directory || !isAbsolute(directory))
+          return { ok: false, status: 409, error: '无法确认项目绑定的目录，请更新本地 Agent 后重试' };
+        const write = input.access === 'write';
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          message: write ? '允许 Agent 读写此项目目录？' : '允许 Agent 只读此项目目录？',
+          detail: directory,
+          buttons: [write ? '允许读写' : '允许只读', '取消'],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        if (response !== 0) return { ok: true, value: null };
+        return await request('/local/project-grants', input.token, {
+          directory, access: input.access, projectId: input.projectId,
+        });
+      }
       // A typed path comes from the renderer, so obtain explicit native consent
       // for the resolved destination before granting access or creating anything.
       if (input.createPath !== undefined) {
         const path = input.createPath;
-        if (input.access !== 'write' || input.projectId !== undefined ||
+        if (input.access !== 'write' ||
             typeof path !== 'string' || path.length > 4096 || /[\p{Cc}\p{Bidi_Control}]/u.test(path) ||
             !(isAbsolute(path) || path.startsWith('~/')))
           return { ok: false, status: 400, error: '请输入项目目录的绝对路径，或选择文件夹' };
@@ -101,7 +121,6 @@ function registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin
       return await request('/local/project-grants', input.token, {
         directory: selection.filePaths[0],
         access: input.access,
-        projectId: input.projectId,
       });
     } catch {
       return { ok: false, status: 400, error: '目录选择未完成，请确认本地 Agent 在线后重试' };

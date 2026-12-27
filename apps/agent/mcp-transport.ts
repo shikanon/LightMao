@@ -21,6 +21,7 @@ export class SandboxedMcpTransport implements Transport {
   private received = 0;
   private stderrBytes = 0;
   private stderr = Buffer.alloc(0);
+  private failure?: string;
   private exit?: { code: number | null; signal: NodeJS.Signals | null };
   constructor(private proc: IsolatedProcess) {}
   async start() {
@@ -62,11 +63,13 @@ export class SandboxedMcpTransport implements Transport {
       stderr: this.stderr.toString('utf8'),
       stderrBytes: this.stderrBytes,
       stderrTruncated: this.stderrBytes > this.stderr.length,
+      ...(this.failure ? { failure: this.failure } : {}),
       ...this.exit,
     };
   }
   private fail(message: string) {
     if (this.closed) return;
+    this.failure = message;
     this.onerror?.(new Error(message));
     void this.close();
   }
@@ -119,7 +122,7 @@ function privateAddress(address: string) {
   );
 }
 /** Bound the endpoint, pin validated DNS, reject redirects, and cap streaming data. */
-export function mcpFetch(endpoint: URL, signal: AbortSignal): typeof fetch {
+export function mcpFetch(endpoint: URL, signal: AbortSignal, onFailure?: (reason: string) => void): typeof fetch {
   let total = 0;
   return async (input, init = {}) => {
     const target = new URL(input instanceof Request ? input.url : String(input));
@@ -145,25 +148,32 @@ export function mcpFetch(endpoint: URL, signal: AbortSignal): typeof fetch {
       !(body instanceof Uint8Array)
     )
       throw new Error('不支持此 MCP 请求体');
-    if (body && Buffer.byteLength(body as string | Uint8Array) > 256000)
+    if (body && Buffer.byteLength(body as string | Uint8Array) > 256000) {
+      onFailure?.('MCP 请求超过 256000 字节上限');
       throw new Error('MCP 请求超过上限');
+    }
     const combined = AbortSignal.any([
       signal,
       ...(init.signal ? [init.signal] : []),
       AbortSignal.timeout(30000),
     ]);
     combined.throwIfAborted();
+    const method = init.method || (input instanceof Request ? input.method : 'GET');
     return new Promise<Response>((resolve, reject) => {
       const request = (target.protocol === 'https:' ? httpsRequest : httpRequest)(
         target,
         {
-          method: init.method || (input instanceof Request ? input.method : 'GET'),
+          method,
           family: address.family,
           headers: Object.fromEntries(headers),
           signal: combined,
           lookup: (_name, _options, callback) => callback(null, address.address, address.family),
         },
         (response) => {
+          // Streamable HTTP can also issue an optional GET or a cleanup DELETE.
+          // Neither is evidence that the tool POST failed.
+          if (method === 'POST' && response.statusCode && response.statusCode >= 300)
+            onFailure?.('MCP HTTP ' + response.statusCode);
           if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) {
             response.destroy();
             request.destroy();
@@ -180,9 +190,11 @@ export function mcpFetch(endpoint: URL, signal: AbortSignal): typeof fetch {
               response.on('data', (chunk: Buffer) => {
                 bytes += chunk.length;
                 total += chunk.length;
-                if (bytes > 1024 * 1024 || total > 8 * 1024 * 1024)
+                if (bytes > 1024 * 1024 || total > 8 * 1024 * 1024) {
+                  if (method === 'POST') onFailure?.(bytes > 1024 * 1024
+                    ? 'MCP 单次响应超过 1 MiB 上限' : 'MCP 连接累计响应超过 8 MiB 上限');
                   response.destroy(new Error('MCP 响应超过上限'));
-                else {
+                } else {
                   controller.enqueue(chunk);
                   if ((controller.desiredSize || 0) <= 0) response.pause();
                 }
@@ -205,7 +217,11 @@ export function mcpFetch(endpoint: URL, signal: AbortSignal): typeof fetch {
           } else resolve(new Response(stream, { status, headers: responseHeaders }));
         },
       );
-      request.on('error', reject);
+      request.on('error', (error: NodeJS.ErrnoException) => {
+        if (method === 'POST' && error.code && /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND)$/.test(error.code))
+          onFailure?.('MCP 网络错误 ' + error.code);
+        reject(error);
+      });
       request.end(body || undefined);
     });
   };

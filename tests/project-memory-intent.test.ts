@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Fastify from 'fastify';
@@ -173,11 +173,15 @@ test('settings are separate human writes, scoped to owner and project, with revi
   });
   const { note } = await declare();
   const url = '/local/projects/' + project + '/memory/settings';
+  const copy = join(root, '.lightmao', 'MEMORY.md');
+  assert.match(await readFile(copy, 'utf8'), /JSON/);
   const update = () =>
     app.inject({ method: 'POST', url, payload: { revision: 0, entries: [entry] } });
   assert.equal((await update()).statusCode, 403);
+  assert.match(await readFile(copy, 'utf8'), /JSON/);
   allowed = true;
   assert.equal((await update()).statusCode, 200);
+  await assert.rejects(readFile(copy), { code: 'ENOENT' });
   assert.equal((await update()).statusCode, 409);
   assert.deepEqual((await app.inject({ url })).json(), { revision: 1, entries: [entry] });
   assert.equal(readProjectIntents(db, 'other', project).revision, 0);

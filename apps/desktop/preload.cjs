@@ -101,7 +101,7 @@ contextBridge.exposeInMainWorld(
     onFileMenuAction: (listener) => {
       if (typeof listener !== 'function') return () => {};
       const handler = (_, action) => {
-        if (action === 'settings' || action === 'logout') listener(action);
+        if (action === 'settings' || action === 'pet' || action === 'logout') listener(action);
       };
       ipcRenderer.on('lightmao:file-menu-action', handler);
       ipcRenderer.send('lightmao:workspace-menu-ready', true);
@@ -112,6 +112,24 @@ contextBridge.exposeInMainWorld(
     },
     appearance: () => ipcRenderer.invoke('lightmao:appearance'),
     setAppearance: (value) => ipcRenderer.invoke('lightmao:set-appearance', value),
+    voiceSettings: (change) => ipcRenderer.invoke('lightmao:voice-settings', { shortcut: change?.shortcut }),
+    onVoiceSession: (handler) => {
+      const listener = async (_, id, mode) => {
+        let result;
+        try { result = await handler(mode); } catch { result = { status: 0 }; }
+        ipcRenderer.send('lightmao:voice-session-result', id, result);
+      };
+      ipcRenderer.on('lightmao:voice-session', listener);
+      return () => ipcRenderer.removeListener('lightmao:voice-session', listener);
+    },
+    endVoiceSession: () => ipcRenderer.send('lightmao:voice-end-session'),
+    openVoice: (mode) => ipcRenderer.invoke('lightmao:voice-open-panel', mode),
+    onVoiceTask: (listener) => {
+      const handler = (_, task) => listener(task);
+      ipcRenderer.on('lightmao:voice-task', handler);
+      return () => ipcRenderer.removeListener('lightmao:voice-task', handler);
+    },
+    voiceTaskUpdate: (value) => ipcRenderer.send('lightmao:voice-task-update', value),
     desktopPetStatus: () => ipcRenderer.invoke('lightmao:desktop-pet-status'),
     updateDesktopPet: (change) => ipcRenderer.invoke('lightmao:update-desktop-pet', change),
     signalDesktopPet: (activity) => ipcRenderer.send('lightmao:desktop-pet-activity', activity),

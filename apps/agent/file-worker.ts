@@ -1,4 +1,4 @@
-import { dirname } from 'node:path';
+import { checkWindowsFilePermissions } from './windows-file-permissions.ts';
 import {
   listFiles,
   readProjectFile,
@@ -78,13 +78,8 @@ async function main() {
         packagedSurfaces?: PackagedModuleSurface[];
       };
     };
-    if (process.platform === 'win32') {
-      const permissions = process.permission;
-      if (!permissions?.has('fs.read', root) || permissions.has('fs.read', dirname(root)) ||
-          permissions.has('fs.write', root) !== (writable === true) || permissions.has('fs.write', dirname(root)) ||
-          permissions.has('child') || permissions.has('worker') || permissions.has('addons'))
-        throw Error('项目文件权限自检失败');
-    }
+    if (process.platform === 'win32')
+      checkWindowsFilePermissions(root, writable === true, process.permission);
     if (expectedVersion !== undefined &&
         ((expectedVersion === null && operation !== 'write_file') ||
          (expectedVersion !== null && !/^[a-f0-9]{64}$/.test(expectedVersion)) ||

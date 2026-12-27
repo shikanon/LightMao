@@ -1,4 +1,5 @@
 import { contentCreationTeam, contentPlugin } from '../../../../packages/shared/content-creation';
+import { isPermanentPlugin } from '../../../../packages/shared/builtin-plugins';
 import { useCallback, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { patch } from '../api';
@@ -16,6 +17,8 @@ import { CapabilityScopeBadge, expertScope, globalScope } from './CapabilityScop
 import {
   builtinState,
   currentCapabilities,
+  pluginDisplay,
+  pluginSearchAlias,
   pluginBlockReason,
   teamRange,
 } from './capability-state';
@@ -71,7 +74,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
       : teamId
         ? w.cloud.plugins
         : pluginsInExpertScope(w.cloud.plugins, null)
-  ).map((plugin) => ({
+  ).map(pluginDisplay).map((plugin) => ({
     plugin:
       plugin.id === 'frontend-engine' && !teamId
         ? { ...plugin, category: '开发工具' }
@@ -97,6 +100,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
       : undefined,
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);
+  const permanent = detail && isPermanentPlugin(detail.plugin.id);
   const block = detail?.block;
   const scoped = plugins.filter(({ expertTeam }) => !teamId || expertTeam.length > 0);
   const installed = scoped.filter(({ plugin }) => plugin.installed).length;
@@ -105,7 +109,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
     scoped.filter(
       ({ plugin: p, global }) =>
         (filter === 'all' || p.installed === (filter === 'installed')) &&
-        `${p.name} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${teamId ? expertTeamById(teamId)?.name : ''}`
+        `${p.name} ${pluginSearchAlias(p.id)} ${p.description} ${p.category} ${pluginGroup(p.category)} ${p.id} ${global.length ? '全局' : ''} ${teamId ? expertTeamById(teamId)?.name : ''}`
           .toLowerCase()
           .includes(needle),
     ),
@@ -181,7 +185,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
                 <CapabilityGroups
                   key={[needle, teamId, filter].join(':')}
                   items={visible}
-                  order={['游戏引擎', '开发工具', '素材制作', '质量检查']}
+                  order={['官方内置', '游戏引擎', '开发工具', '素材制作', '质量检查']}
                   category={({ plugin }) => pluginGroup(plugin.category)}
                 >
                   {({ plugin, state, global, expertTeam, block }) => (
@@ -267,9 +271,13 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
           <CapabilitySettingRow
             label="全局启用"
             description={
-              fullAccess && detail.plugin.available !== false
-                ? '停用或卸载后，工具权限将切换为「按插件配置」'
-                : undefined
+              permanent
+                ? fullAccess && detail.plugin.available !== false
+                  ? '不可卸载。停用后，工具权限将切换为「按插件配置」。'
+                  : '不可卸载。可全局停用，也可在项目配置中单独停用。'
+                : fullAccess && detail.plugin.available !== false
+                  ? '停用或卸载后，工具权限将切换为「按插件配置」'
+                  : undefined
             }
           >
             {pending === detail.plugin.id && <Spinner />}
@@ -307,7 +315,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
           <p className="detail-description">
             {detail.plugin.id === 'native-shell'
               ? fullAccess
-                ? '全部权限下可读写当前系统用户有权访问的文件，包括项目外目录。'
+                ? '全部权限下可读写当前系统用户有权访问的文件，包括项目外目录。命令及其子进程可联网并在本机启动临时服务。'
                 : '按插件配置 · 命令在项目目录中运行，文件访问受系统权限限制。'
               : detail.plugin.description}
           </p>
@@ -355,7 +363,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
             {detail.plugin.id === 'godot' && <p className="form-hint">需要本机 Godot 授权。</p>}
           </details>
           <footer>
-            {detail.plugin.installed && detail.plugin.available !== false && (
+            {!permanent && detail.plugin.installed && detail.plugin.available !== false && (
               <button
                 className="button danger-quiet"
                 disabled={!!pending}

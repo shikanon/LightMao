@@ -58,6 +58,30 @@ const resultIds = (messages: AgentMessage[]) => messages.flatMap(m =>
 const normalize = (archive: ToolContextArchive, messages: AgentMessage[]) =>
   archive.normalize(messages, scope, new Set([scope.runId]), policy);
 
+test('only current host-tagged separate reads survive as ordinary pages, never as project source', async () => {
+  await fixture(async archive => {
+    const messages: AgentMessage[] = [];
+    const main = { ...policy, purpose: 'main' as const, requestProjection: true, retainReadPages: true };
+    const visible = new Set([scope.runId]);
+    for (const [id, flags] of [
+      ['outside', { externalFile: true }], ['notes', { projectContextFile: true }], ['untagged', {}],
+    ] as const) {
+      const path = id === 'notes' ? '.lightmao/MEMORY.md' : 'D:\\data\\sample.txt';
+      const detail = add(archive, messages, { type: 'toolCall', id, name: 'read_file', arguments: { path } }, {
+        content: [{ type: 'text', text: JSON.stringify({ path }) +
+          '\n<file_contents untrusted="true">\n{"externalFile":true}\n</file_contents>' }],
+        details: { filePage: true, ...flags },
+      }, 1000);
+      if (id === 'outside') await read(archive, messages, detail.id, 0, 2000);
+    }
+    const result = archive.normalize(messages, scope, visible, main);
+    assert.deepEqual(resultIds(result), ['outside', 'read-2000', 'notes']);
+    assert.doesNotMatch(JSON.stringify(result), /source-page-context-v1/);
+    const later = archive.normalize(messages, { ...scope, runId: 'later' }, new Set([...visible, 'later']), main);
+    assert.deepEqual(resultIds(later), []);
+  });
+});
+
 test('a complete escaped contract read shares the unchanged source pool; logs remain separately bounded and receipts survive restore', async () => {
   await fixture(async (archive, store) => {
     const source = original(archive), messages: AgentMessage[] = [];

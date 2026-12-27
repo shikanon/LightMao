@@ -1,10 +1,7 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useId, useRef, useLayoutEffect } from 'react';
 import {
   Folder,
   FolderOpen,
-  FolderPlus,
-  ChevronDown,
-  X,
   Plus,
   FolderInput,
   Archive,
@@ -17,48 +14,62 @@ import {
 import { ProjectContextMenu } from '../components/ProjectContextMenu';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
-import { confirmProjectDirectory, hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
+import { authorizeProjectDirectory, confirmProjectDirectory, hasDesktopActions, selectProjectDirectory, revealProjectPath } from '../desktop';
 import { PageHeading, Modal, Spinner, Status, SearchBox, Empty } from '../components/UI';
 import { ProjectIdentityFields, ProjectSettings } from './ProjectSettings';
+import { projectPathError } from './project-form';
 import type { Project, ProjectDirectoryGrant, Session } from '../../../../packages/shared/types';
+
+type ProjectEditorMode =
+  | { mode: 'create' | 'import'; project?: never }
+  | { mode: 'connect'; project: Project };
 
 export function ProjectEditor({
   mode,
   project,
   onClose,
-}: {
-  mode: 'create' | 'import' | 'connect';
-  project?: Project;
-  onClose: () => void;
-}) {
+}: ProjectEditorMode & { onClose: () => void }) {
   const w = useWorkspace();
-  const [busy, setBusy] = useState(false),
-    [access, setAccess] = useState<'read' | 'write'>('read'),
+  const [pending, setPending] = useState<'choose' | 'submit'>(),
+    [access, setAccess] = useState<'read' | 'write'>(project?.access === 'write' ? 'write' : 'read'),
     [selection, setSelection] = useState<ProjectDirectoryGrant>(),
     [directory, setDirectory] = useState(''),
-    [manual, setManual] = useState(false);
+    [directoryError, setDirectoryError] = useState('');
+  const busy = !!pending;
+  const errorId = useId();
+  const pathInput = useRef<HTMLInputElement>(null);
+  const desktop = hasDesktopActions();
+  useLayoutEffect(() => {
+    const input = pathInput.current;
+    if (input && selection) input.scrollLeft = input.scrollWidth;
+  }, [selection]);
+  function changeDirectory(value: string, grant?: ProjectDirectoryGrant) {
+    setSelection(grant);
+    setDirectory(value);
+    setDirectoryError(grant ? '' : projectPathError(value));
+  }
   const directoryMode = mode === 'import' || mode === 'connect';
+  const invalidPath = !directoryMode && !selection && !!projectPathError(directory);
   function chooseDirectory() {
-    setBusy(true);
-    void w.perform(async () => {
-      const result = await selectProjectDirectory(mode === 'create' ? 'write' : access, project?.id);
-      if (result) {
-        setManual(false);
-        setSelection(result);
-        setDirectory(result.root);
-      }
-    }).finally(() => setBusy(false));
+    setPending('choose');
+    void selectProjectDirectory(mode === 'create' ? 'write' : access)
+      .then((grant) => {
+        if (grant) changeDirectory(grant.root, grant);
+      })
+      .catch((error) => setDirectoryError(error.message || '无法选择目录，请重试。'))
+      .finally(() => setPending(undefined));
   }
   const title =
     mode === 'create'
       ? '创建项目'
       : mode === 'import'
         ? '导入已有项目'
-        : '重新连接项目目录';
+        : '项目目录授权';
   return (
     <Modal
       title={title}
-      description={directoryMode ? '直接连接本地工程，文件保留在原目录。' : undefined}
+      description={mode === 'connect' ? '权限只适用于此项目绑定的目录。'
+        : mode === 'import' ? '文件保留在原目录，导入后项目与该目录绑定。' : undefined}
       onClose={onClose}
     >
       <form
@@ -66,32 +77,51 @@ export function ProjectEditor({
         onSubmit={(event) => {
           event.preventDefault();
           if (busy) return;
-          setBusy(true);
+          if (mode === 'create' && !selection) {
+            const error = projectPathError(directory);
+            if (error) {
+              setDirectoryError(error);
+              pathInput.current?.focus();
+              return;
+            }
+          }
+          setDirectoryError('');
+          setPending('submit');
           const values = Object.fromEntries(new FormData(event.currentTarget));
           void w
             .perform(
               async () => {
                 let result: Project;
-                if (mode === 'connect')
-                  result = await post(`/local/projects/${project!.id}/connect`, {
-                    grantId: selection!.grantId,
+                if (mode === 'connect') {
+                  const grant = await authorizeProjectDirectory(project.id, access);
+                  if (!grant) return;
+                  result = await post(`/local/projects/${project.id}/connect`, {
+                    grantId: grant.grantId,
                   });
-                else if (mode === 'import')
+                } else if (mode === 'import')
                   result = await post('/local/projects/import', {
                     name: values.name,
                     description: values.description,
                     grantId: selection!.grantId,
                   });
                 else {
-                  let grant = selection;
-                  if (directory.trim() && (!grant || Date.parse(grant.expiresAt) <= Date.now())) {
-                    const confirmed = await confirmProjectDirectory(grant?.root ?? directory.trim());
-                    if (!confirmed) return;
-                    grant = confirmed;
-                    setSelection(grant);
-                    setDirectory(grant.root);
+                  const root = selection?.root ?? directory.trim();
+                  if (!root) {
+                    result = await post('/local/projects', values);
+                  } else {
+                    try {
+                      const grant = selection && Date.parse(selection.expiresAt) > Date.now()
+                        ? selection
+                        : await confirmProjectDirectory(root);
+                      if (!grant) return;
+                      changeDirectory(grant.root, grant);
+                      result = await post('/local/projects', { ...values, grantId: grant.grantId });
+                    } catch (error) {
+                      setSelection(undefined);
+                      setDirectoryError(error instanceof Error ? error.message : '项目目录不可用，请重新选择。');
+                      return;
+                    }
                   }
-                  result = await post('/local/projects', { ...values, grantId: grant?.grantId });
                 }
                 if (mode === 'create' || mode === 'import') {
                   const session = await post<Session>('/local/sessions', { projectId: result.id });
@@ -103,7 +133,7 @@ export function ProjectEditor({
                   : mode === 'import' ? '项目已连接' : '项目已创建');
               },
             )
-            .finally(() => setBusy(false));
+            .finally(() => setPending(undefined));
         }}
       >
         {mode === 'import' && <ProjectIdentityFields />}
@@ -123,74 +153,50 @@ export function ProjectEditor({
                 />
               </span>
             </label>
-            <div className="project-source" role="group" aria-label="源文件夹">
-              源文件夹
+            <div className="project-source" role="group" aria-label="项目位置">
+              <div className="project-source-heading">
+                项目目录
+                {directory.trim() && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    disabled={busy}
+                    onClick={() => {
+                      changeDirectory('');
+                      pathInput.current?.focus();
+                    }}
+                  >
+                    恢复默认
+                  </button>
+                )}
+              </div>
               <div className="project-source-panel">
-                {!hasDesktopActions() ? (
-                  <span>将使用默认目录，可在桌面端添加文件夹</span>
-                ) : (
+                <FolderOpen size={16} strokeWidth={1.6} aria-hidden="true" />
+                {desktop ? (
                   <>
-                    {manual || directory ? (
-                      <div className="project-source-path">
-                        <input
-                          aria-label="项目目录"
-                          autoFocus={manual}
-                          ref={(input) => {
-                            if (input && selection && input !== document.activeElement)
-                              input.scrollLeft = input.scrollWidth;
-                          }}
-                          placeholder="输入绝对路径，留空使用默认目录"
-                          data-tooltip={directory || undefined}
-                          value={directory}
-                          disabled={busy}
-                          spellCheck={false}
-                          onChange={(event) => {
-                            setManual(true);
-                            setDirectory(event.target.value);
-                            setSelection(undefined);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="icon-button"
-                          aria-label="清空并使用默认目录"
-                          data-tooltip="清空并使用默认目录"
-                          disabled={busy}
-                          onClick={() => {
-                            setDirectory('');
-                            setSelection(undefined);
-                            setManual(false);
-                          }}
-                        >
-                          <X size={15} />
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="project-source-method">
-                        <span>在<strong>此电脑</strong>上添加文件夹</span>
-                        <ChevronDown size={14} />
-                        <select
-                          aria-label="添加文件夹方式"
-                          value="picker"
-                          disabled={busy}
-                          onChange={() => setManual(true)}
-                        >
-                          <option value="picker">在此电脑上添加文件夹</option>
-                          <option value="manual">手动输入路径</option>
-                        </select>
-                      </div>
-                    )}
+                    <input
+                      ref={pathInput}
+                      aria-label="项目目录"
+                      aria-invalid={!!directoryError}
+                      aria-describedby={directoryError ? errorId : undefined}
+                      placeholder="默认目录"
+                      data-tooltip={directory || '可粘贴完整路径'}
+                      value={directory}
+                      disabled={busy}
+                      spellCheck={false}
+                      onChange={(event) => changeDirectory(event.target.value)}
+                    />
                     <button
                       type="button"
                       className="project-source-add"
-                      data-tooltip={selection?.name ?? '不添加文件夹时使用默认目录'}
                       disabled={busy}
                       onClick={chooseDirectory}
                     >
-                      <FolderPlus size={15} />
-                      {directory ? '更换文件夹' : '添加'}
+                      {pending === 'choose' ? '正在选择…' : directory.trim() ? '更换文件夹' : '选择文件夹'}
                     </button>
                   </>
+                ) : (
+                  <span>默认目录</span>
                 )}
               </div>
             </div>
@@ -198,6 +204,12 @@ export function ProjectEditor({
         )}
         {directoryMode && (
           <>
+            {mode === 'connect' && (
+              <div className="project-selected-directory">
+                <strong>{project.name}</strong>
+                <code>{project.root}</code>
+              </div>
+            )}
             <fieldset className="project-access-picker">
               <legend>Agent 的目录权限</legend>
               {(['read', 'write'] as const).map((value) => (
@@ -209,6 +221,7 @@ export function ProjectEditor({
                     value={value}
                     onChange={() => {
                       setAccess(value);
+                      setDirectoryError('');
                       setSelection(undefined);
                     }}
                   />
@@ -223,16 +236,18 @@ export function ProjectEditor({
                 </label>
               ))}
             </fieldset>
-            <button
-              type="button"
-              className="button secondary project-folder-choice"
-              disabled={busy}
-              onClick={chooseDirectory}
-            >
-              <FolderOpen size={17} />
-              {busy ? '正在选择…' : selection ? '重新选择文件夹' : '选择本地文件夹'}
-            </button>
-            {selection && (
+            {mode === 'import' && (
+              <button
+                type="button"
+                className="button secondary project-folder-choice"
+                disabled={busy}
+                onClick={chooseDirectory}
+              >
+                <FolderOpen size={17} />
+                {pending === 'choose' ? '正在选择…' : selection ? '重新选择文件夹' : '选择本地文件夹'}
+              </button>
+            )}
+            {mode === 'import' && selection && (
               <div className="project-selected-directory">
                 <strong>
                   {selection.name}
@@ -243,22 +258,23 @@ export function ProjectEditor({
               </div>
             )}
             <p className="form-hint">
-              {hasDesktopActions()
-                ? '授权仅限所选目录。与 Agent 工作时，相关文件内容可能发送给你选择的模型。'
-                : '本地目录需要通过 LightMao 桌面端的文件夹选择器授权。'}
+              {desktop
+                ? '与 Agent 工作时，相关文件内容可能发送给你选择的模型。'
+                : '请在 LightMao 桌面端授权本地项目目录。'}
             </p>
           </>
         )}
+        {directoryError && <p role="alert" id={errorId} className="project-directory-error">{directoryError}</p>}
         <footer>
           {directoryMode && (
             <button type="button" className="button secondary" onClick={onClose}>
               取消
             </button>
           )}
-          <button className="button primary" disabled={busy || (directoryMode && !selection)}>
-            {busy ? <Spinner /> : null}
+          <button className="button primary" disabled={busy || invalidPath || (mode === 'import' && !selection) || (mode === 'connect' && !desktop)}>
+            {pending === 'submit' && <Spinner />}
             {mode === 'connect'
-              ? '确认连接'
+              ? '确认授权'
               : mode === 'import'
                 ? '连接项目'
                 : '创建项目'}
@@ -329,10 +345,7 @@ export function Projects() {
   const w = useWorkspace();
   const [query, setQuery] = useState(''),
     [tab, setTab] = useState<'all' | 'active' | 'archived'>('all');
-  const [editor, setEditor] = useState<{
-    mode: 'create' | 'import' | 'connect';
-    project?: Project;
-  }>();
+  const [editor, setEditor] = useState<ProjectEditorMode>();
   const [confirm, setConfirm] = useState<{ project: Project; action: 'archive' | 'revoke' }>(),
     [busy, setBusy] = useState(false),
     [configuredProjectId, setConfiguredProjectId] = useState<string>();
@@ -496,7 +509,7 @@ export function Projects() {
           <p className="form-hint">
             {confirm.action === 'archive'
               ? '归档后可在“已归档”中恢复。'
-              : '重新通过桌面端选择目录并授权后，Agent 才能继续访问文件。'}
+              : '项目仍与原目录绑定。在桌面端重新授权后，Agent 才能继续访问文件。'}
           </p>
           <footer>
             <button className="button secondary" onClick={closeConfirm}>

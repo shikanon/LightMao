@@ -8,7 +8,7 @@ import { parseArgs, parseEnv } from 'node:util';
 import { arkTrial, dockerVersion, images } from './adapters.mjs';
 import { cases, edition } from './cases.mjs';
 import { digest, grade, prepare, text } from './grade.mjs';
-import { combine, compare, markdown } from './report.mjs';
+import { checkCompletion, combine, compare, markdown } from './report.mjs';
 import { verificationRoot } from '../../scripts/verification-output.mjs';
 
 const repo = resolve(import.meta.dirname, '../..');
@@ -20,6 +20,7 @@ const help = `Usage:
     [--task TASK (repeatable)] [--repeat 1] [--timeout 120] [--requests 24]
     [--output-tokens 8192] [--effort high] [--config .env] [--model MODEL] [--out DIR]
   node evals/agent/run.mjs compare BASE/receipt.json CANDIDATE/receipt.json [BASE_VARIANT] [CANDIDATE_VARIANT]
+  node evals/agent/run.mjs check-completion BASE/receipt.json CANDIDATE/receipt.json
   node evals/agent/run.mjs combine REPORT.md RUN1/receipt.json RUN2/receipt.json [...]`;
 
 function bounded(raw, min, max, label) {
@@ -27,6 +28,25 @@ function bounded(raw, min, max, label) {
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max)
     throw Error(`${label} must be an integer from ${min} to ${max}.`);
   return parsed;
+}
+
+function checkCompletionFixtures() {
+  const variant = 'lightmao-default';
+  const trial = (task, completed) => ({ task, variant, round: 1, status: 'finished', grade: { completed } });
+  const base = {
+    schema: 1, cohort: 'ark-live', variants: ['lightmao-legacy', variant], versions: { [variant]: 'fixture' },
+    protocol: { edition, suiteSha256: 'fixture', host: 'test', model: 'test', provider: 'test',
+      effort: 'high', timeoutMs: 10000, outputTokens: 1024, requests: 5 },
+    trials: [trial('a', true), trial('b', false)],
+  };
+  const compareTrials = (...trials) => checkCompletion(base, { ...base, trials });
+  assert.deepEqual(compareTrials(trial('b', true), trial('a', true)).losses, []);
+  const swapped = compareTrials({ ...trial('a', false), status: 'timeout' }, trial('b', true));
+  assert.deepEqual(swapped.losses, ['a (1/1 → 0/1)']);
+  assert.throws(() => compareTrials(trial('a', true)), /same nonempty/);
+  assert.throws(() => compareTrials(...base.trials, trial('a', true)), /duplicate/);
+  assert.throws(() => compareTrials({ ...trial('a', true), status: 'infra_error' }, trial('b', true)), /unmeasured/);
+  assert.throws(() => checkCompletion(base, { ...base, protocol: { ...base.protocol, requests: 6 } }), /protocols/);
 }
 
 async function selfCheck() {
@@ -48,7 +68,8 @@ async function selfCheck() {
       await writeFile(join(workspace, Object.keys(task.inputs)[0]), 'overwritten');
       assert.equal((await grade(workspace, task)).completed, false, task.id);
     }
-    console.log(`Grader self-check: ${cases.length} cases; missing, partial, complete and modified-input deliveries verified.`);
+    checkCompletionFixtures();
+    console.log(`Grader self-check passed for ${cases.length} cases and completion comparisons.`);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -58,6 +79,16 @@ async function main() {
   const [op, ...args] = process.argv.slice(2);
   if (op === 'list') return console.log(cases.map(({ id, category }) => `${id}\t${category}`).join('\n'));
   if (op === 'self-check') return selfCheck();
+  if (op === 'check-completion' && args.length === 2) {
+    const [left, right] = await Promise.all(args.map(async path => JSON.parse(await readFile(path, 'utf8'))));
+    const { summary, losses } = checkCompletion(left, right);
+    console.log(summary);
+    if (losses.length) {
+      console.error('以下任务的完成次数下降，请复核', losses.join('、'));
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (op === 'compare' && args.length >= 2 && args.length <= 4) return console.log(await compare(...args));
   if (op === 'combine' && args.length >= 3) return combine(args[0], args.slice(1));
   if (op !== 'run') {

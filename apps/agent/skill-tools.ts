@@ -19,13 +19,14 @@ export function createSkillReader(
   local: LocalSkills,
   owner: string,
   cloud: (id: string) => Promise<Skill>,
+  fullAccessShell = false,
 ): AgentTool {
   return {
     name: 'read_skill_resource',
     prepareArguments: skillPageLimit.prepareArguments,
     label: '读取可用技能资源',
     description:
-      'Read current discovered/user-picked skill IDs/versions for this task, SKILL.md first. Readonly <=4000 chars/page; no scripts/grants.',
+      'Read current discovered/user-picked skill IDs/versions for this task, SKILL.md first. Read only, <=4000 chars/page. A full shell may receive verified scriptPaths. No automatic execution.',
     parameters: Type.Object({
       skillId: Type.String({ maxLength: 128 }),
       path: Type.Optional(Type.String({ maxLength: 240 })),
@@ -66,6 +67,16 @@ export function createSkillReader(
             ...textPage(Buffer.from(current.content), input),
           };
         }
+        const wantsScripts = selectedSkill.origin === 'local' && path === 'SKILL.md' &&
+          !input.offset && result.text.includes('scriptPaths["scripts/');
+        const scriptPaths = wantsScripts && fullAccessShell && selectedSkill.sha256
+          ? await local.scriptPaths(owner, selectedSkill.id, selectedSkill.sha256)
+          : undefined;
+        const scriptIssue = wantsScripts && !scriptPaths
+          ? fullAccessShell
+            ? { code: 'SCRIPT_NOT_FOUND', next: '核对本机技能版本和脚本清单，不要猜测脚本路径。' }
+            : { code: 'SHELL_UNAVAILABLE', next: '本轮没有可用的全部权限终端。检查会话模式、只读状态及终端配置。先用已授权工具完成其他步骤。' }
+          : undefined;
         signal?.throwIfAborted();
         return {
           content: [
@@ -73,6 +84,8 @@ export function createSkillReader(
               type: 'text',
               text: serializeReadPage(result, (data) => ({
                 source: 'selected-skill-resource',
+                scriptPaths,
+                scriptIssue,
                 skillId: selectedSkill.id,
                 version: selectedSkill.sha256,
                 data,

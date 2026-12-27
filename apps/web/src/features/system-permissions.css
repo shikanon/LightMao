@@ -77,3 +77,18 @@
   background: var(--notice-surface);
   padding: 8px;
 }
+
+.os-permissions summary {
+  padding: 6px 0;
+  cursor: pointer;
+  color: var(--muted);
+}
+.os-permissions summary:is(:hover, :focus-visible) {
+  color: var(--heading);
+}
+.os-permissions details .os-list {
+  margin-top: 6px;
+}
+.os-permissions .os-item button {
+  flex-shrink: 0;
+}

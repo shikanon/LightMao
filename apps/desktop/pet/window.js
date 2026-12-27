@@ -156,4 +156,12 @@ setInterval(() => {
 enqueue('wave');
 
 document.querySelector('#open').addEventListener('click', () => window.lightmaoPet.openWorkbench());
+document.querySelector('#voice').addEventListener('click', () => window.lightmaoPet.openVoice());
+window.lightmaoPet.onVoice((visible) => {
+  const button = document.querySelector('#voice');
+  button.setAttribute('aria-expanded', String(visible));
+  button.dataset.tooltip = visible ? '关闭语音' : '语音聊天';
+  button.setAttribute('aria-label', button.dataset.tooltip);
+  if (visible) notice();
+});
 document.querySelector('#hide').addEventListener('click', () => window.lightmaoPet.hide());

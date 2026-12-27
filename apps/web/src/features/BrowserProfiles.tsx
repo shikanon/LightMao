@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Plus, Shield, Users, UserRound, X } from 'lucide-react';
 import type { BrowserProfile } from '../desktop';
@@ -7,6 +7,20 @@ import { useWorkspace } from '../context';
 
 const shared = { id: 'shared', name: '共享', userAgent: '' };
 const isolated = { id: 'isolated', name: '隔离', userAgent: '' };
+const defaultLabel = '默认档案';
+
+function checkName(item: BrowserProfile, profiles: BrowserProfile[]) {
+  const name = item.name.trim();
+  if (item.id === isolated.id || item.id === shared.id) return;
+  if (!name) return { message: '请输入档案名称' };
+  if (profiles.some((p) => p.id === item.id && p.name === name)) return;
+  if (name === isolated.name || name === shared.name)
+    return { message: '这是模式名称，请换个名字' };
+  const duplicate = profiles.find(
+    (p) => p.id !== item.id && (p.name === name || (p.id === shared.id && name === defaultLabel)),
+  );
+  if (duplicate) return { message: '名称已使用', duplicate };
+}
 
 function readProfiles(key: string): BrowserProfile[] {
   try {
@@ -74,72 +88,69 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
     newIsolated: () => w.newSession(project, undefined, 'isolated'),
     creating: w.creatingSession,
     manage,
-    dialog: dialog?.scope === scope && (
-      <ProfileDialog
-        profiles={profiles}
-        privateProfile={privateProfile}
-        sharedProfile={sharedProfile}
-        active={dialog.current?.id ?? selected.id}
-        close={() => setDialog(undefined)}
-        save={async (profile, remove) => {
-          const item = {
-            ...profile,
-            name: profile.name.trim(),
-            userAgent: profile.userAgent.trim(),
-          };
-          const isPrivate = item.id === isolated.id;
-          const others = profiles.filter((p) => p.id !== item.id);
-          if (remove) {
-            await window.lightmaoDesktop!.browserPanel!.command(
-              'profile-clear',
-              crypto.randomUUID(),
-              { owner, project, session, profile },
-            );
-            if (isPrivate) localStorage.removeItem(agentKey);
-            else {
-              const list = item.id === shared.id ? [shared, ...others] : others;
-              localStorage.setItem(key, JSON.stringify(list));
-              if (selected.id === item.id) localStorage.removeItem(selectionKey);
+    dialog: (tabs: { profile?: BrowserProfile; target?: unknown }[]) =>
+      dialog?.scope === scope && (
+        <ProfileDialog
+          manualTabs={tabs.filter((tab) => !tab.target && tab.profile)}
+          profiles={profiles}
+          privateProfile={privateProfile}
+          sharedProfile={sharedProfile}
+          active={dialog.current?.id ?? selected.id}
+          close={() => setDialog(undefined)}
+          save={async (profile, remove) => {
+            const item = {
+              ...profile,
+              name: profile.name.trim(),
+              userAgent: profile.userAgent.trim(),
+            };
+            const isPrivate = item.id === isolated.id;
+            const others = profiles.filter((p) => p.id !== item.id);
+            if (remove) {
+              await window.lightmaoDesktop!.browserPanel!.command(
+                'profile-clear',
+                crypto.randomUUID(),
+                { owner, project, session, profile },
+              );
+              if (isPrivate) localStorage.removeItem(agentKey);
+              else {
+                const list = item.id === shared.id ? [shared, ...others] : others;
+                localStorage.setItem(key, JSON.stringify(list));
+                if (selected.id === item.id) localStorage.removeItem(selectionKey);
+              }
+            } else {
+              const invalid = checkName(item, profiles);
+              if (invalid) throw Error(invalid.message);
+              if (!/^[ -~]{0,512}$/.test(item.userAgent))
+                throw Error('User-Agent 请使用可打印的英文字符，最多 512 个字符。');
+              const browserMode = isPrivate ? 'isolated' : 'shared';
+              const changeMode = session && mode !== browserMode;
+              if (changeMode) await patch('/local/sessions/' + session, { browserMode });
+              if (isPrivate) localStorage.setItem(agentKey, item.userAgent);
+              else {
+                const list = profiles.some((p) => p.id === item.id)
+                  ? profiles.map((p) => (p.id === item.id ? item : p))
+                  : [...profiles, item];
+                localStorage.setItem(key, JSON.stringify(list));
+                localStorage.setItem(selectionKey, item.id);
+              }
+              if (changeMode) await w.refresh();
+              if (
+                dialog.open &&
+                (dialog.current?.id !== item.id || dialog.current?.userAgent !== item.userAgent)
+              )
+                dialog.open(item);
             }
-          } else {
-            if (
-              !item.name ||
-              others.some((p) => p.name === item.name) ||
-              (!isPrivate && item.name === isolated.name) ||
-              (item.name === '默认档案' &&
-                !profiles.some((p) => p.id === item.id && p.name === item.name))
-            )
-              throw Error('请填写不重复的档案名称。');
-            if (!/^[ -~]{0,512}$/.test(item.userAgent))
-              throw Error('User-Agent 请使用可打印的英文字符，最多 512 个字符。');
-            const browserMode = isPrivate ? 'isolated' : 'shared';
-            const changeMode = session && mode !== browserMode;
-            if (changeMode) await patch('/local/sessions/' + session, { browserMode });
-            if (isPrivate) localStorage.setItem(agentKey, item.userAgent);
-            else {
-              const list = profiles.some((p) => p.id === item.id)
-                ? profiles.map((p) => (p.id === item.id ? item : p))
-                : [...profiles, item];
-              localStorage.setItem(key, JSON.stringify(list));
-              localStorage.setItem(selectionKey, item.id);
-            }
-            if (changeMode) await w.refresh();
-            if (
-              dialog.open &&
-              (dialog.current?.id !== item.id || dialog.current?.userAgent !== item.userAgent)
-            )
-              dialog.open(item);
-          }
-          refresh((v) => v + 1);
-          setDialog(undefined);
-        }}
-        hasPage={!!dialog.open}
-      />
-    ),
+            refresh((v) => v + 1);
+            setDialog(undefined);
+          }}
+          hasPage={!!dialog.open}
+        />
+      ),
   };
 }
 
 function ProfileDialog({
+  manualTabs,
   profiles,
   privateProfile,
   sharedProfile,
@@ -148,6 +159,7 @@ function ProfileDialog({
   save,
   hasPage,
 }: {
+  manualTabs: { profile?: BrowserProfile }[];
   profiles: BrowserProfile[];
   privateProfile: BrowserProfile;
   sharedProfile: BrowserProfile;
@@ -171,6 +183,20 @@ function ProfileDialog({
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const nameHint = useId();
+  const [nameEdited, setNameEdited] = useState(false);
+  const invalid = checkName(item, profiles);
+  const nameError = (nameEdited || item.name) && invalid;
+  const duplicate = invalid?.duplicate;
+  const focusSelected = useRef(false);
+  const selectedButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (focusSelected.current) {
+      focusSelected.current = false;
+      selectedButton.current?.focus();
+    }
+  }, [sharedItem, newItem]);
+  const otherTabs = manualTabs.some(({ profile }) => profile && profile.id !== item.id);
   useLayoutEffect(() => {
     const node = ref.current!;
     node.showModal();
@@ -179,7 +205,49 @@ function ProfileDialog({
   function resetFeedback() {
     setConfirm(false);
     setError('');
+    setNameEdited(false);
   }
+  const nameField = (
+    <>
+      <input
+        className="input"
+        aria-label="档案名称"
+        aria-invalid={!!nameError}
+        aria-describedby={nameError ? nameHint : undefined}
+        required
+        autoFocus={!existing}
+        maxLength={32}
+        placeholder="输入档案名称"
+        value={item.name}
+        onChange={(e) => {
+          setNameEdited(true);
+          setError('');
+          setItem({ ...item, name: e.target.value });
+        }}
+      />
+      {nameError && (
+        <div className="profile-name-error">
+          <span role="alert" id={nameHint}>
+            {nameError.message}
+          </span>
+          {duplicate && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setNewItem(undefined);
+                focusSelected.current = true;
+                setSharedItem(duplicate);
+                resetFeedback();
+              }}
+            >
+              选择已有档案
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
   async function submit(remove = false) {
     setBusy(true);
     try {
@@ -207,7 +275,7 @@ function ProfileDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (!busy && !confirm) void submit();
+          if (!busy && !confirm && !invalid) void submit();
         }}
       >
         <div className="profile-modes" role="group" aria-label="登录状态使用范围">
@@ -233,8 +301,8 @@ function ProfileDialog({
         </div>
         <p>
           {isPrivate
-            ? '仅允许 Agent 在当前会话使用登录状态。其他会话互不影响。'
-            : '允许 Agent 在所有选用同一档案的会话中使用登录状态。'}
+            ? '仅允许 Agent 在当前会话使用登录状态。'
+            : 'Agent 可在使用同一档案的会话间共享登录状态。'}
         </p>
         {!isPrivate && (
           <section className="shared-profiles" aria-label="共享档案">
@@ -262,16 +330,7 @@ function ProfileDialog({
               </button>
             </div>
             {newItem ? (
-              <input
-                className="input"
-                aria-label="档案名称"
-                required
-                autoFocus
-                maxLength={32}
-                placeholder="输入档案名称"
-                value={newItem.name}
-                onChange={(e) => setNewItem({ ...newItem, name: e.target.value })}
-              />
+              nameField
             ) : (
               <div className="shared-profile-list">
                 {profiles.map((p) => (
@@ -279,6 +338,7 @@ function ProfileDialog({
                     type="button"
                     key={p.id}
                     disabled={busy}
+                    ref={p.id === sharedItem.id ? selectedButton : undefined}
                     aria-pressed={p.id === sharedItem.id}
                     onClick={() => {
                       if (p.id !== sharedItem.id) setSharedItem(p);
@@ -286,7 +346,7 @@ function ProfileDialog({
                     }}
                   >
                     <UserRound size={15} />
-                    <span>{p.id === shared.id ? '默认档案' : p.name}</span>
+                    <span>{p.id === shared.id ? defaultLabel : p.name}</span>
                     {p.id === sharedItem.id && <Check size={15} />}
                   </button>
                 ))}
@@ -303,20 +363,9 @@ function ProfileDialog({
         >
           <summary>
             <ChevronRight size={14} />
-            高级设置
+            高级设置{existing && nameError ? ' · 请修改档案名称' : ''}
           </summary>
-          {!builtin && existing && (
-            <label>
-              档案名称
-              <input
-                className="input"
-                required
-                maxLength={32}
-                value={item.name}
-                onChange={(e) => setSharedItem({ ...item, name: e.target.value })}
-              />
-            </label>
-          )}
+          {!builtin && existing && <div>档案名称{nameField}</div>}
           <label>
             User-Agent
             <input
@@ -324,7 +373,10 @@ function ProfileDialog({
               maxLength={512}
               placeholder="跟随当前浏览器"
               value={item.userAgent}
-              onChange={(e) => setItem({ ...item, userAgent: e.target.value })}
+              onChange={(e) => {
+                setError('');
+                setItem({ ...item, userAgent: e.target.value });
+              }}
             />
           </label>
           <details>
@@ -355,8 +407,8 @@ function ProfileDialog({
         </details>
         {error && <p role="alert">{error}</p>}
         <footer>
-          <small>已有手动标签保留原档案</small>
-          <button className="primary" type="submit" disabled={busy || confirm}>
+          {otherTabs && <small>已手动打开的标签保留原档案</small>}
+          <button className="primary" type="submit" disabled={busy || confirm || !!invalid}>
             {!isPrivate && newItem
               ? hasPage
                 ? '新建并打开原链接'

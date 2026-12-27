@@ -41,9 +41,13 @@ node --import tsx evals/agent/run.mjs run \
 # 去掉 --task 跑全量；加 --repeat 3 启用三轮配对。
 node --import tsx evals/agent/run.mjs run --repeat 3 --timeout 45
 node evals/agent/run.mjs compare path/to/baseline/receipt.json path/to/candidate/receipt.json
+# 架构迭代后，离线核对两个版本的默认 Agent
+pnpm eval:completion path/to/baseline/receipt.json path/to/candidate/receipt.json
 # 把同一协议下分开跑的 Harness 或互不重叠的题目分片合并到一张表
 node evals/agent/run.mjs combine report.md path/to/run1/receipt.json path/to/run2/receipt.json
 ```
+
+`eval:completion` 只读取已有回执，不发起模型请求。它配对两份 `ark-live` 回执中的 `lightmao-default`，要求题集、运行平台、服务、模型、推理强度、预算及实际题目和轮次一致。超时、预算耗尽和 Agent 错误按实际交付评分。缺少配对、重复记录、环境或判分故障会返回非零退出码。即使总完成率持平，某一题多轮合计的完成次数下降也会列出该题并返回非零退出码。请结合逐次轨迹复核波动，单次结果仅代表本次覆盖的题目。
 
 Codex 需要同一模型服务兼容 Responses 的流式请求和 Codex 工具声明；简单问答能通不代表工具轮次能通。遇到协议不兼容时，保留尝试记录并换成由所有待测 Harness 支持的模型部署重跑。`--effort`、`--timeout`、`--requests`、`--output-tokens` 是本地评测约束，不是产品默认配置。CLI 容器只挂载当前题目的工作目录、DSH 的只读评测配置，凭短期授权访问单一模型路由，不挂载用户目录、项目源代码或真实密钥。
 

@@ -12,17 +12,10 @@ export const catalog: Plugin[] = [
   computerPlugin,
   {
     id: 'native-shell', name: '系统命令', category: '开发工具',
-    description: '默认在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。全部权限模式可读写系统用户有权访问的项目外目录。',
+    description: '默认在项目目录启动 Bash 或 PowerShell，支持后台运行、读取输出、输入和停止。全部权限模式可读写系统用户有权访问的项目外目录、联网并在本机启动临时服务。',
     version: '1.0.0', publisher: 'LightMao', icon: 'FolderCode', color: 'blue',
     capabilities: ['运行本机命令和脚本', '管理当前会话的进程'],
     tools: shellToolNames, installed: true, enabled: true,
-  },
-  {
-    id: 'project-verification', name: '项目技术检查', category: '运行与验证',
-    description: '在隔离副本检查语法。按用户明确指令运行受支持的 Node 测试与构建，不写回工程。',
-    version: '1.0.0', publisher:'LightMao', icon:'FolderCode', color:'blue',
-    capabilities:['检查项目源码语法', '在离线隔离环境核验明确要求的脚本'],
-    tools:['verify_project'], installed:true, enabled:true,
   },
   {
     id: 'independent-consultation', name: '独立会审', category: '开发工具',
@@ -239,7 +232,7 @@ export const catalog: Plugin[] = [
   {
     id: 'workspace',
     name: '项目文件',
-    description: '读取项目目录、定位当前源码与设计文档。所有访问都限定在当前项目内。',
+    description: '默认从项目目录读取和搜索文件。全部权限下也可访问当前系统用户能读取的其他目录。',
     category: '开发工具',
     version: '1.0.0',
     publisher: 'LightMao',
@@ -253,7 +246,7 @@ export const catalog: Plugin[] = [
   {
     id: 'writer',
     name: '文件创作',
-    description: '将文档、代码与配置写入项目。写操作按项目排队执行。',
+    description: '默认在项目目录创建和编辑文件。全部权限下也可按要求写入其他有权限的目录。',
     category: '开发工具',
     version: '1.0.0',
     publisher: 'LightMao',

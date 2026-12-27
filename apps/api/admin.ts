@@ -13,6 +13,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
 import { catalog } from '../../packages/shared/catalog.ts';
+import { isPermanentPlugin } from '../../packages/shared/builtin-plugins.ts';
 import {
   MAX_CONFIGURED_OUTPUT,
   modelDefaults,
@@ -422,6 +423,8 @@ export class AdminService {
     });
   }
   plugins(): AdminPlugin[] {
+    // Older accounts may lack a saved preference for an always-installed plugin.
+    const accounts = this.store.db.prepare("SELECT count(*) AS n FROM records WHERE kind='user'").get() as { n: number };
     return catalog.map((p) => {
       const rows = this.store.db
         .prepare(
@@ -433,7 +436,7 @@ export class AdminService {
         name: p.name,
         version: p.version,
         tools: p.tools,
-        installedUsers: rows.installed,
+        installedUsers: isPermanentPlugin(p.id) ? accounts.n : rows.installed,
         enabledUsers: rows.enabled,
       };
     });

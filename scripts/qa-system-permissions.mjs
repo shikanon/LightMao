@@ -8,6 +8,7 @@ import { createMockApi } from './mock-model.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
+import { desktopEntry, checkHidden } from './qa-desktop-launch.mjs';
 
 const dir = await mkdtemp(join(tmpdir(), 'lightmao-permissions-'));
 const output = await qaArtifactDirectory('system-permissions');
@@ -21,15 +22,17 @@ let desktop;
 async function launch(login = false) {
   desktop = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron'),
-    args: ['apps/desktop/main.cjs'],
+    args: desktopEntry,
     env: {
       ...env,
+      LIGHTMAO_QA_PROFILE: join(dir, login ? 'fresh-profile' : 'profile'),
       LIGHTMAO_API_URL: (login ? signedOut : api).app.listeningOrigin,
       LIGHTMAO_DATA_DIR: login ? join(dir, 'signed-out') : dir,
       LIGHTMAO_USER_DATA_DIR: join(dir, login ? 'fresh-profile' : 'profile'),
     },
   });
   const page = await desktop.firstWindow();
+  await checkHidden(desktop);
   page.setDefaultTimeout(12000);
   if (!login) await page.getByRole('navigation', { name: '主导航' }).waitFor();
   return page;
@@ -67,6 +70,10 @@ try {
         globalThis.pane = url;
       };
     });
+    const approved = dialog()
+      .locator('summary')
+      .filter({ hasText: /已允许/ });
+    if (!(await button('打开辅助功能设置').isVisible())) await approved.click();
     await button('打开辅助功能设置').click();
     assert.match(await desktop.evaluate(() => globalThis.pane), /Privacy_Accessibility$/);
     await desktop.evaluate(({ systemPreferences }) => {
@@ -81,6 +88,10 @@ try {
       systemPreferences.getMediaAccessStatus = () => 'granted';
     });
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await approved.filter({ hasText: '已允许 3 项' }).waitFor();
+    assert.equal(await dialog().locator('.os-state[data-state=manual]').innerText(), '按需授权');
+    assert.equal(await button('打开辅助功能设置').isVisible(), false);
+    await approved.click();
     await dialog().locator('.os-state[data-state=granted]').nth(2).waitFor();
   }
   await button('完成').click();
@@ -115,10 +126,11 @@ try {
         new ReadableStream({
           start(controller) {
             let seq = 0;
-            window.sendPermissionEvent = () => {
-              const data = { name: detail.name, isError: detail.isError, detail };
+            window.sendPermissionEvent = (extra) => {
+              const receipt = extra ?? detail;
+              const data = { name: receipt.name, isError: receipt.isError, detail: receipt };
               const event = {
-                runId,
+                runId: extra ? runId + '-' + extra.id : runId,
                 seq: ++seq,
                 id: runId + ':' + seq,
                 type: 'tool.finished',
@@ -149,6 +161,40 @@ try {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   assert.equal(await dialog().count(), 0);
+  if (process.platform === 'darwin') {
+    await desktop.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('lightmao:system-permissions');
+      ipcMain.handle('lightmao:system-permissions', () => ({
+        platform: 'win32', main: 'medium', agent: 'medium', installed: true,
+      }));
+    });
+    const cases = [
+      ['policy', 'UnauthorizedAccessException PSSecurityException', undefined],
+      ['port', 'EPERM [WinError 10013]', undefined],
+      ['access', '[WinError 5] Access is denied', 'command'],
+      ['elevation', '[WinError 740] The requested operation requires elevation', 'elevation'],
+    ];
+    for (const [id, outputText, expected] of cases) {
+      const receipt = new ToolContextArchive(api.store).save(
+        { ownerId: 'qa', projectId: 'qa', sessionId: 'qa', runId: id },
+        { id, name: 'powershell', arguments: {} },
+        { content: [{ type: 'text', text: JSON.stringify({ output: outputText }) }],
+          details: { failed: true, status: 'failed', shellAccess: 'full' } },
+        true, new Date().toISOString(),
+      );
+      assert.equal(receipt.systemPermission, expected);
+      await page.evaluate((receipt) => window.sendPermissionEvent(receipt), receipt);
+      if (!expected) {
+        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await dialog().count(), 0);
+        continue;
+      }
+      await dialog().locator('.os-steps summary').waitFor();
+      assert.equal(await button('定位应用并退出…').isVisible(), expected === 'elevation');
+      await page.screenshot({ path: join(output, 'windows-' + id + '.png') });
+      await button('返回对话').click();
+    }
+  }
   await settings();
   await button('重新检查').click();
   await dialog().locator('.os-item').first().waitFor();
@@ -165,6 +211,9 @@ try {
       );
     });
     await button('检查系统权限').click();
+    await dialog().locator('.os-steps summary').waitFor();
+    assert.equal(await button('定位应用并退出…').isVisible(), false);
+    await dialog().locator('.os-steps summary').click();
     await button('定位应用并退出…').waitFor();
     assert.equal(await dialog().locator('.os-item').count(), 1);
     assert.equal(await dialog().locator('.os-state').innerText(), '普通权限');

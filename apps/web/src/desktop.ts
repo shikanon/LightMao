@@ -24,6 +24,10 @@ export interface DesktopRuntimeStatus {
   ownsAgent: boolean;
   resumeAt?: string;
 }
+export interface VoiceSettings {
+  shortcut: boolean;
+  mac: boolean;
+}
 export interface DesktopPetPreferences {
   enabled: boolean;
   reactToActivity: boolean;
@@ -111,9 +115,15 @@ declare global {
       };
       openWebUrl?: (url: string) => Promise<void>;
       setBackground?: (enabled: boolean) => Promise<DesktopRuntimeStatus>;
-      onFileMenuAction?: (listener: (action: 'settings' | 'logout') => void) => () => void;
+      onFileMenuAction?: (listener: (action: 'settings' | 'pet' | 'logout') => void) => () => void;
       appearance?: () => Promise<DesktopAppearance>;
       setAppearance?: (value: DesktopAppearance) => Promise<DesktopAppearance>;
+      voiceSettings?: (change?: { shortcut?: boolean }) => Promise<VoiceSettings>;
+      onVoiceSession?: (handler: (mode: 'chat' | 'control') => Promise<{ ticket: string } | { status: number }>) => () => void;
+      endVoiceSession?: () => void;
+      openVoice?: (mode: 'chat' | 'control') => Promise<void>;
+      onVoiceTask?: (listener: (task: import('./features/voice-agent').VoiceTask) => void) => () => void;
+      voiceTaskUpdate?: (value: import('./features/voice-agent').VoiceUpdate) => void;
       desktopPetStatus?: () => Promise<DesktopPetStatus>;
       updateDesktopPet?: (change: Partial<DesktopPetPreferences>) => Promise<DesktopPetStatus>;
       signalDesktopPet?: (activity: DesktopPetActivity) => void;
@@ -215,7 +225,10 @@ async function invoke<T>(work: (token: string) => Promise<Result<T>>) {
   if (!result.ok) throw new ApiError(result.error, result.status, result.code);
   return result.value;
 }
-export function selectProjectDirectory(access: 'read' | 'write', projectId?: string) {
+export function selectProjectDirectory(access: 'read' | 'write') {
+  return invoke((token) => window.lightmaoDesktop!.selectProjectDirectory({ token, access }));
+}
+export function authorizeProjectDirectory(projectId: string, access: 'read' | 'write') {
   return invoke((token) =>
     window.lightmaoDesktop!.selectProjectDirectory({ token, access, projectId }),
   );

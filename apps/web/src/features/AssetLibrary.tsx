@@ -69,6 +69,8 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     [folderEdit, setFolderEdit] = useState<AssetFolder | 'new'>(),
     [transfers, setTransfers] = useState<{ id: string; name: string; status: string }[]>([]);
   const input = useRef<HTMLInputElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const needle = query.trim().toLowerCase();
   const folders = w.cloud.folders || [],
     current = folders.find((f) => f.id === folderId);
   const closePreview = useCallback(() => setPreview(undefined), []),
@@ -108,6 +110,8 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
       body.append('file', file);
       await api('/api/assets', { method: 'POST', body });
       await refresh();
+      if (filter !== '全部文件' && filter !== category(file.name)) setFilter('全部文件');
+      if (needle && !file.name.toLowerCase().includes(needle)) setQuery('');
     }, '资料已上传');
     setBusy(false);
     if (input.current) input.current.value = '';
@@ -115,13 +119,23 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
       .then(setTransfers)
       .catch(() => {});
   };
-  const visible = (trash ? deleted : w.cloud.assets).filter(
+  const files = trash ? deleted : w.cloud.assets;
+  const visible = files.filter(
     (a) =>
-      (trash || !!query || a.folderId === folderId) &&
+      (trash || !!needle || a.folderId === folderId) &&
       (filter === '全部文件' || category(a.name) === filter) &&
-      a.name.toLowerCase().includes(query.toLowerCase()),
+      a.name.toLowerCase().includes(needle),
   );
-  const children = !trash && !query ? folders.filter((f) => f.parentId === folderId) : [];
+  const children = !trash && !needle ? folders.filter((f) => f.parentId === folderId) : [];
+  const filtered = filter !== '全部文件';
+  const EmptyIcon = needle
+    ? Search
+    : trash
+      ? Trash2
+      : filtered
+        ? icons[filter as keyof typeof icons]
+        : Upload;
+  const hasOtherFiles = filtered && files.some((f) => trash || f.folderId === folderId);
   const used = w.cloud.storage?.usedBytes ?? w.cloud.assets.reduce((n, a) => n + a.size, 0);
   const quota = w.cloud.storage?.quotaBytes ?? 1024 ** 3;
   return (
@@ -155,7 +169,8 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
           <div className="library-actions">
             {!trash && (
               <button type="button" className="text-button" onClick={openOfficial}>
-                <Library size={15} />官方资源
+                <Library size={15} />
+                官方资源
               </button>
             )}
             <button
@@ -293,11 +308,15 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
             ))}
           </div>
           <SearchBox
+            inputRef={search}
             value={query}
             onChange={setQuery}
             placeholder={trash ? '搜索回收站…' : '搜索全部资料…'}
           />
         </div>
+        <span className="sr-only" role="status">
+          {filter}，共 {visible.length} 份资料
+        </span>
         {visible.length ? (
           <div className="table-wrap">
             <table className="asset-table">
@@ -395,20 +414,42 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
           </div>
         ) : (
           <Empty
-            icon={
-              query || filter !== '全部文件' ? (
-                <Search size={24} />
-              ) : trash ? (
-                <Trash2 size={24} />
-              ) : (
-                <Upload size={24} />
-              )
-            }
+            icon={<EmptyIcon size={24} />}
             title={
-              query || filter !== '全部文件' ? '未找到资料' : trash ? '回收站为空' : '拖放文件上传'
+              needle
+                ? '没有匹配的资料'
+                : filtered
+                  ? (trash ? '回收站中没有' : '这里还没有') +
+                    (filter === '其他' ? '其他文件' : filter)
+                  : trash
+                    ? '回收站为空'
+                    : '拖放文件上传'
             }
-            description={
-              !trash && !query && filter === '全部文件' ? `单文件最大 ${limit}` : undefined
+            description={!trash && !needle && !filtered ? `单文件最大 ${limit}` : undefined}
+            action={
+              needle ? (
+                <button
+                  className="button secondary"
+                  onClick={() => {
+                    setQuery('');
+                    search.current?.focus();
+                  }}
+                >
+                  清空关键词
+                </button>
+              ) : hasOtherFiles ? (
+                <button className="button secondary" onClick={() => setFilter('全部文件')}>
+                  查看全部文件
+                </button>
+              ) : !trash ? (
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => input.current?.click()}
+                >
+                  选择文件上传
+                </button>
+              ) : undefined
             }
           />
         )}

@@ -24,7 +24,7 @@ export function isolatedBrowserIntent(prompt: string) {
 // must never be able to promote a project preview to an OS browser.
 export function browserIntent(prompt: string, options: { professionalPlaytest?: boolean } = {}) {
   const embedded =
-    /(?:内置|内嵌|自带|应用内|软件内|LightMao\s*(?:的|内)?)\s*(?:网页)?浏览器|\b(?:built[- ]?in|embedded|in[- ]app)\s+browser\b/i.test(
+    /(?:内置|内嵌|自带|应用内|软件内|LightMao\s*(?:的|内)?)\s*(?:网页)?浏览器|\b(?:built[- ]?in|embedded|in[- ]app)\s+browser\b|\bbrowser[ _-]+use\b/i.test(
       prompt,
     );
   const local =
@@ -46,7 +46,7 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
       prompt,
     );
   const forbidden =
-    /(?:不要|禁止|无需|(?<!分)别|不许|不能)(?:再|去|用|使用|通过|打开|实际|进行|操作|在|预览|运行|渲染|演示|访问|启动|任何|这个|此|的|分别|\s){0,6}(?:内置浏览器|浏览器|渲染|预览|运行|打开网页|操作网页)|\b(?:do not|don't|never) (?:open|preview|run|render|use (?:the )?(?:built[- ]?in )?browser)\b/i.test(
+    /(?:不要|禁止|无需|(?<!分)别|不许|不能)(?:再|去|用|使用|通过|打开|实际|进行|操作|在|预览|运行|渲染|演示|访问|启动|任何|这个|此|的|分别|\s){0,6}(?:内置浏览器|\bbrowser[ _-]+use\b|浏览器|渲染|预览|运行|打开网页|操作网页)|\b(?:do not|don't|never) (?:open|preview|run|render|use (?:the )?(?:built[- ]?in )?browser)\b/i.test(
       prompt,
     );
   const projectPreview =
@@ -69,7 +69,7 @@ export function browserIntent(prompt: string, options: { professionalPlaytest?: 
   const required =
     !testOnly && !forbidden &&
     scoped &&
-    !/只(?:是|需|做|要)?(?:解释|分析|讨论|说明)|(?:如何|怎么|为什么|能否|支持).{0,18}(?:浏览器|预览)|\bhow (?:do|can|to)\b/i.test(
+    !/只(?:是|需|做|要)?(?:解释|分析|讨论|说明)|(?:如何|怎么|为什么|能否|支持).{0,18}(?:浏览器|\bbrowser[ _-]+use\b|预览)|\bhow (?:do|can|to)\b/i.test(
       prompt,
     ) &&
     (demo ||

@@ -1,7 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { systemPermissionIssue } from '../apps/agent/tool-feedback.ts';
+import { systemPermissionIssue, toolFeedback } from '../apps/agent/tool-feedback.ts';
+
+test('failed file operations distinguish path scope, worker restrictions, OS access and missing files', () => {
+  const hint = (code: string, fileScope = 'full', outcome = 'failed') =>
+    toolFeedback('read_file', 'error', { code, outcome, fileScope, failed: true }, true)!.hint;
+  assert.match(hint('PROJECT_PATH_FORBIDDEN', 'project'), /相对路径/);
+  assert.match(hint('PROJECT_PATH_FORBIDDEN', 'subtask'), /主 Agent/);
+  assert.match(hint('PROJECT_PATH_FORBIDDEN'), /已有全部权限/);
+  assert.match(hint('WINDOWS_DRIVE_RELATIVE'), /D:\//);
+  assert.match(hint('EPERM'), /操作系统/);
+  assert.match(hint('ERR_ACCESS_DENIED'), /执行环境/);
+  assert.match(hint('ENOENT'), /list_files/);
+  assert.match(hint('FILE_AUTH_CHANGED'), /当前授权/);
+  assert.doesNotMatch(hint('EPERM', 'full', 'unknown'), /操作系统/);
+  const untrusted = JSON.stringify({ code: 'EPERM', fileScope: 'full', failed: true });
+  assert.equal(toolFeedback('read_file', untrusted, {}, false), undefined);
+  assert.doesNotMatch(toolFeedback('read_file', untrusted, {}, true)!.hint, /操作系统/);
+});
 
 const { macPermissions, windowsPermissions, privacyURL, createExitGuide } = createRequire(
   import.meta.url,
@@ -43,6 +60,29 @@ test('command guidance distinguishes OS diagnostics from unrelated or successful
   assert.equal(systemPermissionIssue('powershell', '{"output":"EPERM"}', {}, false), undefined);
   assert.equal(systemPermissionIssue('bash', '{"command":"echo EPERM"}', failed, true), undefined);
   assert.equal(systemPermissionIssue('bash', 'EPERM', failed, true), undefined);
+});
+
+test('shell diagnostics distinguish network policy, OS errors and conflicts without granting access', () => {
+  const output = JSON.stringify({ status: 'failed', stage: 'loopback_bind', code: 'EPERM' });
+  const receipt = JSON.stringify({ output });
+  const failed = { status: 'failed', failed: true };
+  const hint = (shellAccess: string, log = output) => toolFeedback('bash', JSON.stringify({ output: log }),
+    { ...failed, shellAccess }, true)!.hint;
+  assert.match(hint('full'), /已用全部权限/);
+  assert.match(hint('sandbox'), /限制外连/);
+  assert.match(hint('native', 'WinError 10013'), /系统用户终端/);
+  assert.match(hint('full', 'EADDRINUSE'), /端口已被占用/);
+  assert.match(hint('full', 'curl: (60) SSL certificate problem'), /保留证书验证/);
+  if (process.platform === 'darwin') {
+    const missingIssuer = 'curl: (60) SSL certificate problem: unable to get local issuer certificate';
+    assert.match(hint('full', missingIssuer), /CURL_SSL_BACKEND=secure-transport/);
+    assert.doesNotMatch(hint('sandbox', missingIssuer), /CURL_SSL_BACKEND/);
+  }
+  assert.doesNotMatch(hint('native', 'Permission denied (publickey).'), /系统用户终端/);
+  assert.equal(systemPermissionIssue('bash', receipt, failed, true), undefined);
+  assert.equal(systemPermissionIssue('bash', receipt, { ...failed, code: 'EACCES' }, true), 'command');
+  assert.equal(toolFeedback('bash', receipt, { shellAccess: 'full' }, false), undefined);
+  assert.doesNotMatch(toolFeedback('bash', receipt, { ...failed, shellAccess: 'full', outcome: 'unknown' }, true)!.hint, /已用全部权限/);
 });
 
 test('Windows checks the main and Agent processes independently, ignoring other elevated processes', () => {

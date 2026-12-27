@@ -53,11 +53,13 @@ export function officialCredentials(
     config.dataDir,
     store.list<RecordValue>(record, 'system').some((r) => !!r.encrypted),
   );
-  const fallback = { ark: config.arkKey, voice: config.voiceKey };
+  // Only Ark capabilities may inherit the shared Ark credential.
+  const fallback = { ark: config.arkKey, voice: config.voiceKey, bailian: undefined };
+  const independent = (kind: CredentialKind): kind is keyof typeof fallback =>
+    Object.hasOwn(fallback, kind);
   function value(kind: CredentialKind): string | undefined {
     const saved = read(kind);
-    if (!saved?.encrypted)
-      return kind === 'voice' || kind === 'ark' ? fallback[kind] : value('ark');
+    if (!saved?.encrypted) return independent(kind) ? fallback[kind] : value('ark');
     const b = Buffer.from(saved.encrypted, 'base64');
     const cipher = createDecipheriv('aes-256-gcm', key, b.subarray(0, 12));
     cipher.setAAD(Buffer.from(kind));
@@ -75,7 +77,7 @@ export function officialCredentials(
         updatedAt: saved?.updatedAt,
         source: saved?.encrypted
           ? 'website'
-          : kind === 'voice' || kind === 'ark'
+          : independent(kind)
             ? fallback[kind]
               ? 'environment'
               : 'none'
@@ -110,6 +112,8 @@ export function officialCredentials(
       })
       .strict()
       .parse(req.body);
+    if (kind === 'bailian' && secret && !/^sk-[\w.-]{12,1024}$/.test(secret))
+      throw Object.assign(Error('请输入完整的百炼北京地域 API Key'), { statusCode: 400 });
     if ((read(kind)?.revision ?? 0) !== revision)
       throw Object.assign(Error('密钥已经更新，请刷新后再试'), { statusCode: 409 });
     let encrypted: string | undefined;

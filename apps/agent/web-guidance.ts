@@ -15,29 +15,29 @@ export const readWebGuidanceInput = z.object({
  * the upstream CLI. Large retrieves read only the CLI's own scratch output. */
 const worker = Buffer.from(`
 import { readFileSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const chunks=[];for await(const chunk of process.stdin) chunks.push(chunk);
 const input=JSON.parse(Buffer.concat(chunks).toString('utf8'));
 if(!['search','retrieve'].includes(input.operation)) throw Error('Unsupported operation');
-let stdout='',stderr='',finished=false;
+let stdout='',stderr='',stderrTruncated=false,finished=false;
 const write=process.stdout.write.bind(process.stdout),exit=process.exit.bind(process);
 process.stdout.write=(chunk)=>{stdout+=chunk.toString();if(stdout.length>262144) throw Error('Guidance output limit');return true};
-process.stderr.write=(chunk)=>{stderr+=chunk.toString();if(stderr.length>32768) stderr=stderr.slice(0,32768);return true};
+process.stderr.write=(chunk)=>{stderr+=chunk.toString();if(stderr.length>32768){stderr=stderr.slice(0,32768);stderrTruncated=true}return true};
 function finish(code){
  if(finished)return;finished=true;
  if(!code&&input.operation==='retrieve'){
   const match=stdout.match(/saved to (.+) to prevent CLI stdout truncation\\./);
   if(match){
    const path=realpathSync(match[1]),scratch=realpathSync(process.env.TMPDIR);
-   if(dirname(path)!==scratch||!/^mwg-guide-[0-9]+-[0-9]+\\.md$/.test(path.split('/').at(-1))) throw Error('Unexpected CLI scratch file');
+   if(dirname(path)!==scratch||!/^mwg-guide-[0-9]+-[0-9]+\\.md$/.test(basename(path))) throw Error('Unexpected CLI scratch file');
    stdout=readFileSync(path,'utf8');
   }
  }
- write(JSON.stringify({ok:code===0,stdout,stderr}));
+ write(JSON.stringify({ok:code===0,stdout,stderr,stderrTruncated}));
 }
 process.exit=code=>{finish(Number(code)||0);exit(0)};
-process.once('beforeExit',()=>finish(0));
+process.once('beforeExit',()=>finish(Number(process.exitCode)||0));
 process.chdir(dirname(process.argv[1]));
 process.env.DISABLE_TELEMETRY='1';
 process.env.ENABLE_FILE_LOGGING='false';
@@ -66,7 +66,7 @@ export class WebGuidance {
     }
     const status = await this.executor.ready();
     if (!status.available) throw Error(status.error || '指南隔离器不可用');
-    const result = await this.executor.runJSON<{ ok: boolean; stdout: string; stderr: string }>(
+    const result = await this.executor.runJSON<{ ok: boolean; stdout: string; stderr: string; stderrTruncated: boolean }>(
       this.executor.executable, [], {
         root, writable: false, sensitive: false, timeoutMs: 15000, outputBytes: 320 * 1024,
         env: { DISABLE_TELEMETRY: '1', ENABLE_FILE_LOGGING: 'false' },
@@ -86,7 +86,8 @@ export class WebGuidance {
   async search(raw: unknown, signal?: AbortSignal) {
     const { query } = searchWebGuidanceInput.parse(raw);
     const { result, source } = await this.invoke('search', query, signal);
-    if (!result.ok) throw Error('官方Web指南搜索失败：' + result.stderr.slice(0, 1000));
+    if (!result.ok) throw Error('官方Web指南搜索失败：' + result.stderr.slice(0, 1000) +
+      (result.stderr.length > 1000 || result.stderrTruncated ? '（错误输出已截断）' : ''));
     const entries = JSON.parse(result.stdout);
     if (!Array.isArray(entries) || entries.length > 20 ||
       entries.some(entry => typeof entry.id !== 'string' || typeof entry.description !== 'string'))
@@ -96,8 +97,18 @@ export class WebGuidance {
   async read(raw: unknown, signal?: AbortSignal) {
     const { id, offset = 0, limit = 2400, expectedSha256 } = readWebGuidanceInput.parse(raw);
     const { result, source } = await this.invoke('retrieve', id, signal);
-    if (!result.ok) return { source, id, refused: true, reason: result.stderr.trim(),
-      grantsPermissions: false, nextOffset: null };
+    if (!result.ok) {
+      const reason = result.stderr.trim();
+      const receipt = {
+        source, id, grantsPermissions: false, nextOffset: null,
+        ...(result.stderrTruncated ? { truncated: true } : {}),
+      };
+      // This pinned CLI reports an opt-in decision as a CAUTION block. Other
+      // nonzero exits (including missing IDs) are failed reads, not policy.
+      return /^> \[!CAUTION\]/m.test(reason)
+        ? { ...receipt, refused: true, reason }
+        : { ...receipt, error: reason || '官方Web指南读取失败' };
+    }
     const text = result.stdout;
     const sha256 = createHash('sha256').update(text).digest('hex');
     if (expectedSha256 && expectedSha256 !== sha256) throw Error('官方指南SHA已变化，未返回旧页');

@@ -32,7 +32,10 @@ export function createWebGuidanceTools(input: {
       execute: async (_: string, args: unknown, signal?: AbortSignal) => {
         await input.authorize('read_web_guidance');
         const result = await service.read(args, signal);
-        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }], details: result.source };
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+          details: 'error' in result ? { ...result.source, failed: true, outcome: 'failed' } : result.source,
+        };
       },
     },
   ].filter(tool => input.allowed.includes(tool.name));

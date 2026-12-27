@@ -6,7 +6,7 @@ import type { BrowserView } from '../apps/agent/browser-driver.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
-import type { AgentTool } from '@earendil-works/pi-agent-core';
+import type { AgentTool, AgentMessage } from '@earendil-works/pi-agent-core';
 import { browserIntent, continueBrowserIntent, isolatedBrowserIntent } from '../apps/agent/browser-intent.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { catalog } from '../packages/shared/catalog.ts';
@@ -48,6 +48,19 @@ test('a local demonstration stays in the visible renderer through loading and to
     groups: ['browser'],
   });
 });
+test('official plugin names select the requested browser or desktop tools', () => {
+  const selected = (text: string) => names(capabilityLoader(pool, text, false, undefined, {
+    gameTeamActive: false,
+  }).select());
+  const browser = selected('用 browser use 打开网页并点击搜索');
+  assert(browser.includes('browser_open'));
+  assert(!browser.includes('computer_session'));
+  const desktop = selected('用 computer use 操作桌面');
+  assert(desktop.includes('computer_session'));
+  assert(!desktop.includes('browser_open'));
+  assert(!browserIntent('the browser user agent').embedded);
+});
+
 test('login requests prefer a visible browser and a computer handoff loads the observer', () => {
   assert(browserIntent('帮我在浏览器中登录抖音，等我扫码').requested);
   assert(!browserIntent('在已登录的 Chrome 浏览器中查看').requested);
@@ -195,6 +208,70 @@ for (const approved of [true, false])
       assert.deepEqual(calls.slice(-2), ['action', 'clicked']);
     },
   );
+
+test('long browser observations page through current private text and controls without archiving them', async t => {
+  const executor = new IsolatedExecutor(tmpdir());
+  const url = 'https://example.org/private';
+  const page: BrowserView = {
+    visible: true, sandbox: true, contextIsolation: true, nodeIntegration: false,
+    viewport: { width: 1024, height: 768 }, canGoBack: false, canGoForward: false,
+    observation: {
+      id: '1', url,
+      title: 'A'.repeat(160) + 'PRIVATE_TITLE_END',
+      text: 'X'.repeat(3199) + '🐱PRIVATE_TEXT_END',
+      actions: Array.from({ length: 65 }, (_, i) => ({
+        id: 'node-' + (i + 1) + ':click', operation: 'CLICK' as const,
+        label: i === 64 ? 'Z'.repeat(101) + 'PRIVATE_LABEL_END' : 'start',
+      })),
+    },
+  };
+  const browser = new BuiltinBrowser(new BrowserWindows(), {
+    root: tmpdir(), dataDir: tmpdir(), key: 'paging', run: 'paging',
+    prompt: '在内置浏览器查看网页', signal: new AbortController().signal,
+    executor, fullAccess: true, authorize: async () => {}, stop() {}, images: () => false,
+    host: {
+      async ask() { return true; }, end() {},
+      async chooseFile() { throw Error(); }, async preview() { throw Error(); },
+    },
+    panel: () => ({
+      done: new Promise<void>(() => {}), async initBrowser() { return page; },
+      async browserObserve() { return page; }, async browserVisible() { return true; },
+      async browserInput() { throw Error('unexpected input'); },
+      async screenshot() { throw Error('text only'); }, async close() {},
+    }),
+  });
+  t.after(async () => { await browser.release(false); await executor.close(); });
+  const run = async (toolName: string, toolCallId: string, args: object) => {
+    const result = await browser.tools().find(t => t.name === toolName)!.execute(toolCallId, args);
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_|example\.org/);
+    const receipt = result.content[0];
+    assert.equal(receipt.type, 'text');
+    const message = { ...result, role: 'toolResult', toolName, toolCallId, timestamp: 0, isError: false } as AgentMessage;
+    return { message, fields: JSON.parse(receipt.text), live: JSON.stringify(browser.project([message], true)) };
+  };
+  const first = await run('browser_open', 'one', { url, screenshot: true });
+  assert.equal(first.fields.screenshotSkipped, 'text-only');
+  assert.equal(first.fields.truncated, true);
+  assert.equal(first.fields.nextPage, 1);
+  assert.equal(first.fields.controls, 64);
+  assert.match(first.live, /🐱/);
+  assert.doesNotMatch(first.live, /PRIVATE_/);
+  const version = browser.workingMemoryVersion('one');
+  const second = await run('browser_observe', 'two', { page: first.fields.nextPage });
+  assert.equal(second.fields.controls, 1);
+  assert.equal(second.fields.nextPage, null);
+  assert.notEqual(browser.workingMemoryVersion('two'), version);
+  for (const text of ['PRIVATE_TITLE_END', 'PRIVATE_TEXT_END', 'PRIVATE_LABEL_END'])
+    assert(second.live.includes(text));
+  assert.doesNotMatch(JSON.stringify(browser.project([first.message], true)), /private-view/);
+  assert.deepEqual(archivedComputerArgs('browser_observe', { page: 1, text: 'secret' }), { page: 1, text: '[已隐藏]' });
+  const hidden = await run('browser_action', 'three', {
+    action: 'click', ref: 'node-1:click', view: second.fields.view,
+  });
+  assert.match(hidden.fields.error, /最新 ref/);
+  const changed = await run('browser_observe', 'four', { page: 1 });
+  assert.equal(changed.fields.snapshotChanged, true);
+});
 
 test('account delegation is scoped to account requests, not arbitrary new chats', () => {
   assert(isolatedBrowserIntent('发起新会话并配置成隔离，扫码登录'));

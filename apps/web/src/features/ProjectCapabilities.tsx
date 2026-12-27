@@ -4,7 +4,7 @@ import { Lightbulb, Puzzle, Search } from 'lucide-react';
 import { api, patch } from '../api';
 import { ToolTabs } from '../components/ToolTabs';
 import { Empty, SearchBox, Spinner, Status } from '../components/UI';
-import { capabilityContext } from './capability-state';
+import { capabilityContext, pluginDisplay, pluginSearchAlias } from './capability-state';
 import { useWorkspace } from '../context';
 import {
   builtinPluginToolsByScope,
@@ -31,6 +31,7 @@ type Entry = {
   kind: ProjectCapabilityKind;
   id: string;
   name: string;
+  searchAlias?: string;
   source: ReactNode;
   enabled: boolean;
   unavailable?: ReactNode;
@@ -87,10 +88,12 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
       if (!plugin.installed) continue;
       const { global, expertTeam } = builtinPluginToolsByScope(plugin, teamId ?? undefined);
       if (!global.length && (!teamId || !expertTeam.length)) continue;
+      const display = pluginDisplay(teamId === contentCreationTeam.id ? contentPlugin(plugin) : plugin);
       entries.push({
         kind: 'plugins',
         id: plugin.id,
-        name: teamId === contentCreationTeam.id ? contentPlugin(plugin).name : plugin.name,
+        name: display.name,
+        searchAlias: pluginSearchAlias(plugin.id),
         enabled: plugin.enabled && plugin.available !== false,
         unavailable: plugin.available === false ? <Status>已下架</Status> : undefined,
         source: (
@@ -108,6 +111,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
         kind: 'mcp',
         id: plugin.id,
         name: plugin.name,
+        searchAlias: 'MCP',
         enabled: plugin.enabled,
         source: (
           <>
@@ -121,7 +125,7 @@ export function ProjectCapabilityControls({ project }: { project: Project }) {
   }
   const needle = query.trim().toLowerCase();
   const visible = entries.filter((entry) =>
-    (entry.name + (entry.kind === 'mcp' ? ' MCP' : '')).toLowerCase().includes(needle),
+    `${entry.name} ${entry.searchAlias ?? ''}`.toLowerCase().includes(needle),
   );
   const category = categories.find((item) => item.id === kind)!;
   const CategoryIcon = category.icon;

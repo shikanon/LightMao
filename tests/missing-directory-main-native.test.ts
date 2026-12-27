@@ -42,7 +42,7 @@ test('ordinary native Main retires an authenticated missing-directory failure an
       let call: [string, object] | undefined;
       if (count === 0) {
         const loader = body.tools.find((t: any) => t.function.name === 'load_capabilities')?.function;
-        assert(loader?.description.includes('project (write/edit'));
+        assert(loader?.parameters?.properties?.groups?.items?.enum?.includes('project'));
         call = ['load_capabilities', { groups: ['project'] }];
       } else if (count === 1) {
         assert(body.tools.some((t: any) => t.function.name === 'write_file'));

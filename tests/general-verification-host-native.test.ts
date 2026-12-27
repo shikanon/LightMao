@@ -20,7 +20,8 @@ test(
     const dir = await mkdtemp(join(tmpdir(), 'lm-verification-host-'));
     const errors: string[] = [];
     const turns: { system: string; result: string; tools: string[] }[] = [];
-    let scenario: 'syntax' | 'scripts' | 'failure' | 'denied' = 'syntax';
+    let scenario: 'syntax' | 'scripts' | 'failure' | 'denied' | 'revoked' | 'paused' = 'syntax';
+    let pauseWorkspace: () => Promise<void>;
     const upstream = createServer(async (req, res) => {
       try {
         const chunks: Buffer[] = [];
@@ -36,8 +37,10 @@ test(
           .join('\n');
         const turn = turns.push({ system, result, tools: body.tools.map((t) => t.function.name) });
         assert(turn <= 6);
+        if (scenario === 'revoked' && turn === 1) await pauseWorkspace();
         const digest = result.match(/"sourceSha256"\s*:\s*"([a-f0-9]{64})"/)?.[1];
         function action() {
+          if (scenario === 'paused' || (scenario === 'revoked' && turn > 1)) return;
           if (scenario === 'syntax') {
             if (turn === 1)
               return {
@@ -123,6 +126,17 @@ test(
       const project = (await local.app.inject({ url: '/local/bootstrap', headers })).json<{
         projects: Project[];
       }>().projects[0];
+      // A saved pause from an older installation must not control the internal verifier.
+      local.store.put('project-capability-pauses', login.user.id, {
+        id: project.id, pauses: { plugins: ['project-verification'] },
+      });
+      pauseWorkspace = async () => {
+        const response = await local.app.inject({
+          method: 'PATCH', url: '/local/projects/' + project.id + '/capabilities', headers,
+          payload: { kind: 'plugins', capabilityId: 'workspace', paused: true },
+        });
+        assert.equal(response.statusCode, 200, response.body);
+      };
       async function run(name: typeof scenario, prompt: string) {
         scenario = name;
         turns.length = 0;
@@ -198,6 +212,28 @@ test(
       assert.equal(failure.text, '');
       assert.match(failure.error ?? '', /test 未通过/);
       assert.match(turns.at(-1)?.result ?? '', /ERR_ASSERTION/);
+      await run('revoked', '检查项目语法');
+      assert(turns[0].tools.includes('verify_project'));
+      assert.match(turns.at(-1)?.result ?? '', /授权.*不可用/);
+      assert.doesNotMatch(turns.at(-1)?.result ?? '', /sourceSha256/);
+      const paused = await run('paused', '检查项目语法');
+      assert(!turns[0].tools.includes('read_file'));
+      assert(!turns[0].tools.includes('verify_project'));
+      // Continuing a pre-upgrade request neither installs a plugin nor restores workspace access.
+      local.store.put('capability-request', login.user.id, {
+        id: 'old-request', sessionId: paused.sessionId, projectId: project.id,
+        pluginId: 'project-verification', state: 'pending', reason: '检查语法', createdAt: new Date().toISOString(),
+      });
+      const acknowledged = await local.app.inject({
+        method: 'POST', url: '/local/sessions/' + paused.sessionId + '/capabilities/old-request',
+        headers, payload: { approved: true },
+      });
+      assert.equal(acknowledged.statusCode, 200, acknowledged.body);
+      assert.deepEqual(acknowledged.json().requests, []);
+      const stored = local.store.get<{ pauses: { plugins: string[] } }>(
+        'project-capability-pauses', project.id, login.user.id,
+      );
+      assert(stored?.pauses.plugins.includes('workspace'));
     } finally {
       await local.app.close();
       await api.app.close();

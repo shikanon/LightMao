@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, readFile, lstat, rename, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, lstat, rename, rm, realpath, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMockApi } from '../scripts/mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { ProjectService } from '../apps/agent/projects.ts';
+import { Store } from '../packages/shared/store.ts';
 import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import type {
   Project,
@@ -74,6 +76,57 @@ test('native project actions reject another window, subframe, origin and arbitra
       );
       assert.equal(response.status, 400, path);
     }
+  }
+});
+
+test('legacy projects keep their original path during authorization, migration and metadata edits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lightmao-root-binding-'));
+  const dataDir = join(root, 'runtime');
+  const store = new Store(join(dataDir, 'local.sqlite'));
+  const service = new ProjectService(store, dataDir);
+  const owner = 'owner';
+  try {
+    const managed = await service.create(owner, { name: 'Managed', description: '', engine: '通用' });
+    const other = await service.create(owner, { name: 'Other', description: '', engine: '通用' });
+    const legacy = { ...managed, rootIdentity: undefined };
+    store.put('project', owner, legacy);
+    if (process.platform !== 'win32') {
+      await rename(managed.root, managed.root + '-original');
+      await symlink(other.root, managed.root, 'dir');
+      await assert.rejects(service.requireAccess(managed.id, owner), { code: 'PROJECT_DIRECTORY_CHANGED' });
+      assert.equal(service.get(managed.id, owner).root, managed.root);
+      assert.equal(service.get(managed.id, owner).rootIdentity, undefined);
+      await rm(managed.root);
+      await rename(managed.root + '-original', managed.root);
+    }
+    const migrated = await service.requireAccess(managed.id, owner);
+    assert.deepEqual(migrated.rootIdentity, managed.rootIdentity);
+    const tampered = { name: 'New', root: other.root, rootIdentity: other.rootIdentity };
+    assert.throws(() => service.patch(owner, managed.id, tampered), {
+      code: 'PROJECT_DIRECTORY_FIXED',
+    });
+    const checkout = { ...migrated, root: other.root, rootIdentity: other.rootIdentity };
+    service.withWorktree(owner, checkout, () => service.patch(owner, managed.id, { name: 'Edited' }));
+    assert.equal(service.get(managed.id, owner).root, managed.root);
+    assert.deepEqual(service.get(managed.id, owner).rootIdentity, managed.rootIdentity);
+
+    const external = join(root, 'existing');
+    await mkdir(external);
+    const initial = await service.grant(owner, external, 'read');
+    const imported = await service.connect(owner, initial.grantId, {});
+    store.put('project', owner, { ...imported, rootIdentity: undefined });
+    await assert.rejects(service.requireAccess(imported.id, owner), { code: 'PROJECT_AUTH_REQUIRED' });
+    await assert.rejects(service.grant(owner, other.root, 'write', imported.id), {
+      code: 'PROJECT_DIRECTORY_CHANGED',
+    });
+    const authorization = await service.grant(owner, external, 'write', imported.id);
+    const restored = await service.connect(owner, authorization.grantId, {}, imported.id);
+    assert.equal(restored.root, imported.root);
+    assert.deepEqual(restored.rootIdentity, imported.rootIdentity);
+    assert.equal(restored.access, 'write');
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -324,7 +377,7 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
       (await call(`/local/projects/${project.id}/connect`, { grantId: reconnect.grantId }))
         .statusCode,
       409,
-      'directory replacement must wait for active work',
+      'access changes must wait for active work',
     );
     assert.equal(
       (await call(`/local/projects/${project.id}`, { status: 'archived' }, 'PATCH')).statusCode,
@@ -374,16 +427,62 @@ test('native directory grants enforce owner, read-only tools, idempotent import,
         .projects.find((p) => p.id === project.id)!.name,
       'Renamed Forest',
     );
+    const saved = () => local.store.get<Project>('project', project.id, first.user.id)!;
+    const before = saved();
+    const changeDirectory = (directory: string) => call('/local/project-grants',
+      { directory, access: 'write', projectId: project.id }, 'POST', first.token, true);
+    const connect = (grantId: string) => call(`/local/projects/${project.id}/connect`, { grantId });
+    const unrelated = join(root, 'different');
+    await mkdir(unrelated);
+    assert.equal((await changeDirectory(unrelated)).statusCode, 409);
+    assert.equal((await call(`/local/projects/${project.id}`, { root: unrelated }, 'PATCH')).statusCode, 400);
+    // A pre-upgrade grant can name another directory even though new grants cannot.
+    const legacyGrant = async (directory: string) => {
+      const { grantId } = await grant('write', undefined, unrelated);
+      const id = createHash('sha256').update(grantId).digest('hex');
+      const row = local.store.get<{ id: string }>('project-grant', id, first.user.id)!;
+      const identity = await new ProjectService(local.store, dataDir).identity(directory);
+      local.store.put('project-grant', first.user.id, { ...row, ...identity, projectId: project.id });
+      return grantId;
+    };
+    assert.equal((await connect(await legacyGrant(unrelated))).statusCode, 409);
+    const pending = await grant('write', project.id);
     await rename(folder, `${folder}-moved`);
+    assert.equal((await changeDirectory(`${folder}-moved`)).statusCode, 409);
+    assert.equal((await connect(await legacyGrant(`${folder}-moved`))).statusCode, 409);
+    assert.equal((await connect(pending.grantId)).statusCode, 409);
+    const full = await api.app.inject({
+      method: 'PATCH',
+      url: '/api/permissions',
+      headers: { Authorization: 'Bearer ' + first.token },
+      payload: { mode: 'full', revision: 0 },
+    });
+    assert.equal(full.statusCode, 200, full.body);
+    const bootstrap = async () => {
+      const response = await call('/local/bootstrap');
+      assert.equal(response.statusCode, 200, response.body);
+      const list = response.json<{ projects: Project[] }>().projects;
+      assert(list.some(p => p.id === managed.id));
+      return list.find(p => p.id === project.id)!;
+    };
+    assert.equal((await bootstrap()).access, 'read');
     await mkdir(folder);
     await writeFile(join(folder, 'README.md'), 'replacement directory');
     assert.equal(
       (await call(`/local/projects/${project.id}/file?path=README.md`)).statusCode,
       409,
-      'replacing a directory at the same path requires new authorization',
+      'a replacement at the same path must remain inaccessible',
     );
-    const moved = await grant('read', project.id, `${folder}-moved`);
-    await call(`/local/projects/${project.id}/connect`, { grantId: moved.grantId });
+    assert.equal((await changeDirectory(folder)).statusCode, 409);
+    assert.equal((await connect(await legacyGrant(folder))).statusCode, 409);
+    assert.equal((await connect(pending.grantId)).statusCode, 409);
+    assert.equal((await bootstrap()).access, 'read');
+    assert.deepEqual(saved(), before);
+    await rename(folder, `${folder}-replacement`);
+    await rename(`${folder}-moved`, folder);
+    assert.equal((await bootstrap()).access, 'write');
+    assert.equal(saved().root, before.root);
+    assert.deepEqual(saved().rootIdentity, before.rootIdentity);
     assert.equal(
       (await call(`/local/projects/${project.id}/file?path=README.md`)).json<{ text: string }>()
         .text,

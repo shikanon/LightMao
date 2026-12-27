@@ -15,6 +15,7 @@ test('content creation skills are opt-in market publications for ordinary conver
   for (const [id, name] of [
     ['natural-writing', '去AI味'],
     ['short-video-storyboard', '短视频脚本与分镜'],
+    ['music-search', 'Music Search'],
   ]) {
     const entry = skillMarket.find((item) => item.id === id);
     assert.ok(entry);
@@ -56,10 +57,15 @@ test('market bundles match their manifests and all reference paths resolve on de
     const main = files.find(({ path }) => path === 'SKILL.md')!;
     const { description, content } = parseSkill(main.bytes.toString(), entry.id);
     assert.equal(description, entry.description);
-    const routed = new Set(content.match(/references\/[\w.-]+/g));
+    const routed = new Set(content.match(/(?:references|scripts)\/[\w.-]+/g));
     assert.deepEqual(routed, new Set(files.filter((f) => f !== main).map((f) => f.path)));
     if (entry.category === '内容创作') {
       for (const { path, bytes } of files) {
+        if (entry.id === 'music-search' && path === 'scripts/music_search.py') {
+          assert.match(bytes.toString(), /def catalog\(/);
+          assert.doesNotMatch(bytes.toString(), /\/Users\/|\.codex\/|\.doubaowork\//);
+          continue;
+        }
         assert.ok(path.endsWith('.md'));
         assert.ok(bytes.toString().length <= SKILL_LIMITS.pageChars, path);
       }

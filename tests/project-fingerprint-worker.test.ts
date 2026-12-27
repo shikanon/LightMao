@@ -40,6 +40,16 @@ test('fresh sandbox fingerprint matches the general worker, detects byte drift a
   assert.equal(before.value!.files.length, 2);
   assert.equal(before.value!.excludedCount, 2);
   assert(!JSON.stringify(before.value).includes('excluded-fixture-canary'));
+  const notes = join(project, '.lightmao');
+  await mkdir(join(notes, 'skills'), { recursive: true });
+  await writeFile(join(notes, 'MEMORY.md'), 'Agent notes');
+  await writeFile(join(notes, 'DESIGN.md'), 'Project decisions');
+  await writeFile(join(notes, 'skills', 'SKILL.md'), 'Private project skill');
+  for (const worker of [lean, original]) {
+    const result = await execute(worker);
+    assert.equal(result.value?.sha256, before.value!.sha256);
+    assert.deepEqual(result.value?.files, before.value!.files);
+  }
   await writeFile(sourcePath, 'export const version=2;\n');
   await utimes(sourcePath, stamp, stamp);
   const changed = await execute(lean);

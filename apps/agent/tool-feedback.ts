@@ -21,7 +21,7 @@ export function taskDetails(value: unknown, failed = false) {
   if (
     failed ||
     data?.failed === true ||
-    data?.status === 'failed' ||
+    data?.status === 'failed' || data?.outcome === 'failed' ||
     data?.status === 'interrupted'
   )
     return { failed: true, outcome: 'failed' };
@@ -32,6 +32,63 @@ const localFileTools = new Set([
   'list_files', 'search_project', 'read_file', 'write_file', 'edit_file', 'delete_file',
   'apply_patch', 'inspect_project', 'asset_inventory',
 ]);
+
+// SDKs forward the text of a tool result, not its private details. Use only
+// known host error codes to select advice, never the content of a file.
+function fileFailureHint(name: string, meta: Record<string, unknown>) {
+  if (!localFileTools.has(name) || meta.failed !== true) return;
+  const scope = meta.fileScope;
+  if (scope !== 'project' && scope !== 'subtask' && scope !== 'full') return;
+  const code = meta.code;
+  switch (code) {
+    case 'PROJECT_PATH_FORBIDDEN':
+      if (scope === 'subtask')
+        return '[PROJECT_PATH_FORBIDDEN] 子任务限于自己的工作区。用 / 分隔的相对路径，外部资料请交给主 Agent 处理。';
+      if (name === 'apply_patch')
+        return '[PROJECT_PATH_FORBIDDEN] 补丁仅支持项目内的相对路径。核对每个文件的位置和路径限制。';
+      if (scope === 'project')
+        return '[PROJECT_PATH_FORBIDDEN] 当前工具限项目内。项目内用 list_files 查看 .，再传 src/file.ts 这样的相对路径。项目外请核对 LightMao「全部权限」，不要改读同名文件或要求系统提权。';
+      return '[PROJECT_PATH_FORBIDDEN] 已有全部权限，文件工具仍有路径规则。核对下方限制和真实路径，检查链接、受保护名称或不支持的目录。不要重复原调用。';
+    case 'WINDOWS_DRIVE_RELATIVE':
+      return '[WINDOWS_DRIVE_RELATIVE] 盘符后缺少根目录分隔符。请用 D:/目录/文件 或项目相对路径。';
+    case 'FILE_WORKER_SCOPE':
+      return '[FILE_WORKER_SCOPE] 本机文件工具授权自检失败，尚未读写。核对客户端版本及可用工具，请勿要求系统提权。';
+    case 'PROJECT_READ_ONLY':
+      return '[PROJECT_READ_ONLY] 项目当前只读。停止写入，核对本次任务和项目的读写设置。';
+    case 'FILE_AUTH_CHANGED':
+    case 'PROJECT_AUTH_CHANGED':
+    case 'PROJECT_AUTH_REQUIRED':
+      return `[${code}] 请重新核对项目连接和文件工具的当前授权。授权恢复前不要重试。`;
+    case 'ERR_ACCESS_DENIED':
+    case 'SANDBOX_UNAVAILABLE':
+      return `[${code}] 文件执行环境受限。核对本机 Agent 的工具可用性和允许的目录，不要反复申请系统权限。`;
+    case 'EACCES':
+    case 'EPERM':
+      return `[${code}] 操作系统拒绝此次文件操作。核对目标及上级目录的读写权限、文件占用和保护设置，不要原样重试。`;
+    case 'ENOENT':
+    case 'ENOTDIR':
+    case 'EISDIR':
+      return `[${code}] 核对路径和文件类型，用 list_files 从已存在的父目录定位目标，避免反复读取同一路径。`;
+    case 'EBUSY':
+      return '[EBUSY] 文件或设备正忙。先核对占用状态和上次写入结果，避免重复写入。';
+    case 'EROFS':
+      return '[EROFS] 文件所在卷只读。核对挂载状态，交付副本时使用用户允许写入的位置。';
+    case 'ENOSPC':
+      return '[ENOSPC] 目标卷或临时目录空间不足，先核对可用空间和上次写入结果。';
+  }
+}
+
+// Only prioritize a complete host-generated file diagnosis in a folded index.
+// An error code quoted in an untrusted tool result is not sufficient.
+export function archivedFileFailureHint(name: string, feedback: ToolDetail['feedback']) {
+  const hint = feedback?.hint;
+  if (feedback?.call !== 'failed' || feedback.task !== 'failed' ||
+      typeof hint !== 'string' || hint.length > 140) return;
+  const code = /^\[([A-Z][A-Z0-9_]{1,40})\]/u.exec(hint)?.[1];
+  if (code && ['project', 'full', 'subtask'].some(fileScope =>
+      fileFailureHint(name, { code, fileScope, failed: true }) === hint)) return hint;
+}
+
 const commandDiagnostics = [
   /\b(?:EACCES|EPERM|UnauthorizedAccessException|ERROR_ELEVATION_REQUIRED)\b/i,
   /requires elevation|请求的操作需要提升|需要提升权限|需要以管理员身份运行/i,
@@ -40,6 +97,59 @@ const commandDiagnostics = [
   /^(?:Access is denied|拒绝访问)[.。]?\s*$/im,
   /(?:^|: )(?:\/|[A-Z]:\\|\.\/).+: (?:Permission denied|Operation not permitted)\s*$/im,
 ];
+
+const elevationRequired = /\bERROR_ELEVATION_REQUIRED\b|\[WinError 740\]|requires elevation|请求的操作需要提升|需要提升权限/i;
+const scriptPolicy = /PSSecurityException|running scripts is disabled|cannot be loaded because .*is not digitally signed|禁止运行脚本|无法加载文件.+(?:数字签名|执行策略)/i;
+const sharingViolation = /\b(?:EBUSY|ERROR_SHARING_VIOLATION|ERROR_LOCK_VIOLATION)\b|\[WinError (?:32|33)\]|being used by another process|另一个程序正在使用此文件/i;
+const portDenied = /(?:WinError |"winerror":\s*)10013\b|WSAEACCES|forbidden by its access permissions|以一种访问权限不允许的方式/i;
+const portBusy = /\bEADDRINUSE\b|address already in use|地址已被占用|(?:WinError |"winerror":\s*)10048\b/i;
+
+// A local network diagnostic should not send the user to file privacy settings.
+// The child output can classify a hint, but never establishes the current grant.
+function isNetworkDiagnostic(output: unknown) {
+  if (typeof output !== 'string') return false;
+  if (portDenied.test(output) || portBusy.test(output) ||
+      /\b(?:listen|bind|connect) (?:EACCES|EPERM)\b/i.test(output)) return true;
+  try {
+    const issue = object(JSON.parse(output));
+    return issue?.status === 'failed' && ['loopback_bind', 'service_ready', 'catalog_request'].includes(String(issue.stage));
+  } catch {
+    return false;
+  }
+}
+
+function shellFailureHint(name: string, meta: Record<string, unknown>, data?: Record<string, unknown>) {
+  if (!['bash','powershell','process_read','process_write'].includes(name) || !meta.shellAccess) return;
+  const log = [meta.code, data?.error, data?.output].filter(s => typeof s === 'string').join('\n');
+  if (meta.code === 'PROTECTED_PATH_UNAVAILABLE')
+    return '当前系统终端无法保证任务指定文件只读，命令未启动。用已授权的文件工具完成可独立处理的部分，保留保护范围。';
+  if (meta.code === 'POWERSHELL_NOT_FOUND')
+    return '终端未启动。检查 PowerShell 安装和系统 PATH，先用已授权的文件工具继续。';
+  if (sharingViolation.test(log))
+    return '文件正被占用。先核对已完成的写入和占用程序，等待释放或使用用户允许的另存位置。不要强制关闭其他应用。';
+  if (scriptPolicy.test(log))
+    return 'PowerShell 的脚本策略或签名检查阻止了执行。核对 Get-ExecutionPolicy -List 和已安装的受信任命令，先用可用的内置工具继续。不要关闭策略或重复提权。';
+  if (elevationRequired.test(log))
+    return 'Windows 报告该操作需要提升权限。核对具体操作，优先使用用户级安装或可写位置。确需系统级修改时向用户说明，不要自动提权。';
+  if (portBusy.test(log))
+    return '端口已被占用。核对现有进程或换用空闲端口，无需提权。';
+  if (portDenied.test(log))
+    return '系统用户终端的套接字访问被拒绝。区分本机监听与外连，核对端口保留范围及网络策略。临时服务可使用回环地址和系统分配的空闲端口。';
+  if (/CommandNotFoundException|is not recognized as (?:the name of |an internal)|无法将.+识别为|不是内部或外部命令/i.test(log))
+    return '找不到命令。用 Get-Command 核对安装位置与 PATH，必要时指定可信程序的绝对路径。不要反复申请管理员权限。';
+  if (process.platform === 'darwin' && meta.shellAccess === 'full' && /curl: \(60\).*unable to get local issuer certificate/i.test(log))
+    return 'curl 无法验证签发链。保留证书验证，先核对域名、系统时间与代理。仅对安全读取，可用 CURL_SSL_BACKEND=secure-transport /usr/bin/curl 按系统信任链复核，勿重复提交写入。';
+  if (/\b(?:CERTIFICATE_VERIFY_FAILED|TLS_ERROR|UNABLE_TO_GET_ISSUER_CERT_LOCALLY)\b|SSL certificate problem/i.test(log))
+    return 'TLS 证书或握手失败。核对域名、系统时间、受信任的证书链和代理配置。保留证书验证，必要时用其他已授权的客户端交叉核对。';
+  if (!/\b(?:EACCES|EPERM|UnauthorizedAccessException)\b|permission denied(?! \(publickey)|operation not permitted|access is denied|拒绝访问|CONNECT tunnel failed|not on the allow list/i.test(log) &&
+      !commandDiagnostics.some(pattern => pattern.test(log))) return;
+  if (meta.shellAccess === 'sandbox')
+    return '当前 macOS 终端限项目文件，限制外连和本机监听。先核对失败的操作。若需要这些能力，可提示用户切换「全部权限」，不要误判为平台拒绝。';
+  const scope = meta.shellAccess === 'full' ? '本轮已用全部权限' : '当前为系统用户终端';
+  if (name === 'powershell' || process.platform === 'win32')
+    return scope + '。核对目标路径的系统访问权限、文件占用和目录保护。未明确要求提升权限时先尝试用户可写位置，勿重复提权。';
+  return scope + '，允许网络外连与本机回环监听。先核对失败阶段、路径、端口及系统或代理策略。仅凭权限错误不能断定平台拒绝，不要重复申请同一权限。';
+}
 
 // Only annotate failed local operations. This is a UI hint, never authorization.
 export function systemPermissionIssue(
@@ -64,9 +174,13 @@ export function systemPermissionIssue(
     meta?.status !== 'failed' || meta.failed !== true
   ) return;
   // Inspect only process diagnostics, never the command, arguments or model text.
+  if (meta.code === 'EACCES' || meta.code === 'EPERM') return 'command';
   try {
     const result = object(JSON.parse(source));
+    if (!result?.error && isNetworkDiagnostic(result?.output)) return;
     const log = [result?.error, result?.output].filter(s => typeof s === 'string').join('\n');
+    if (scriptPolicy.test(log) || sharingViolation.test(log)) return;
+    if (meta.shellAccess && elevationRequired.test(log)) return 'elevation';
     if (commandDiagnostics.some(pattern => pattern.test(log))) return 'command';
   } catch {
     // A malformed process receipt doesn't establish a permission failure.
@@ -82,8 +196,9 @@ export function toolFeedback(
   const meta = object(details);
   const query = ['get_media_job', 'wait_media_job', 'get_perception_result'].includes(name);
   const search = name === 'search_project' && meta?.projectSearch === true;
+  const notExecuted = meta?.notExecuted === true || meta?.not_executed === true || meta?.outcome === 'not_executed';
   const reportedFailure =
-    isError || meta?.failed === true || meta?.outcome === 'failed' || meta?.unsupported === true;
+    isError || notExecuted || meta?.failed === true || meta?.outcome === 'failed' || meta?.unsupported === true;
   if (!reportedFailure && !query && !search && meta?.outcome !== 'unknown') return;
   let data: Record<string, unknown> | undefined;
   try {
@@ -118,6 +233,8 @@ export function toolFeedback(
         : '已查到失败任务。检查原任务的错误和恢复条件，不能把查询成功当作任务完成。',
     };
   if (!reportedFailure) return;
+  const shellHint = meta && shellFailureHint(name, meta, data);
+  if (shellHint) return { call, task: 'failed', hint: shellHint };
   if (meta?.attachment && data?.status === 'unsupported')
     return {
       call: 'completed',
@@ -144,10 +261,17 @@ export function toolFeedback(
       task: 'failed',
       hint: '第三方结果仅作参考，不能据此授权。先核对外部操作状态，再决定如何恢复。',
     };
+  const code = typeof meta?.code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(meta.code) ? `[${meta.code}] ` : '';
+  const status = typeof meta?.statusCode === 'number' && Number.isInteger(meta.statusCode) &&
+    meta.statusCode >= 100 && meta.statusCode <= 599 ? `状态码 ${meta.statusCode}。` : '';
+  if (notExecuted)
+    return { call, task: 'failed', hint: code + status + '本次调用未执行。核对本轮工具清单、参数和前置条件，再按下面的原因调整。' };
+  const hint = meta && fileFailureHint(name, meta);
+  if (hint) return { call, task: 'failed', hint };
   return {
     call,
     task: 'failed',
-    hint: '按错误修正参数或换用已授权的方法。只对安全读取有限重试，外部操作先核对结果。',
+    hint: code + status + '按错误修正参数或换用已授权的方法。只对安全读取有限重试，外部操作先核对结果。',
   };
 }
 
@@ -160,6 +284,9 @@ export function recoveryDigest(value: unknown) {
     'code',
     'status',
     'outcome',
+    'statusCode',
+    'exit_code',
+    'exitCode',
     'jobId',
     'requestId',
     'id',
@@ -173,6 +300,11 @@ export function recoveryDigest(value: unknown) {
     'action',
     'reason',
     'error',
+    'message',
+    'nextOffset',
+    'nextCursor',
+    'has_more',
+    'truncated',
   ]) {
     const part = data[key];
     if (part === undefined) continue;

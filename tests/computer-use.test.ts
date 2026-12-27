@@ -654,6 +654,49 @@ test('Chrome labels simple clickable groups and keeps offscreen document text re
   await f.session.close();
 });
 
+test('computer observations can recover later rows after a giant row, keeping offscreen refs private and inert', async () => {
+  const f = fixture();
+  f.target.snapshot = async () => ({
+    tree: '@sa:e1 ' + 'a'.repeat(11991) + '🐱PRIVATE_TAIL\n@sa:e2 PRIVATE_CONTROL',
+    offscreenText: '@sa:e3 PRIVATE_OFFSCREEN',
+    refs: new Map([['@sa:e1', 'long'], ['@sa:e2', 'second'], ['@sa:e3', 'hidden']]),
+    identity: 'one',
+  });
+  const first = await f.open();
+  assert.equal(first.fields.truncated, true);
+  assert.equal(first.fields.nextPage, 1);
+  assert.equal(first.fields.controls, 0);
+  assert.match(first.live, /@sa:e1 aaaa/);
+  assert.doesNotMatch(first.live, /PRIVATE_|\\ud83d/);
+  const next = await f.step('observe', { page: first.fields.nextPage });
+  assert.equal(next.fields.nextPage, null);
+  assert.equal(next.fields.controls, 1);
+  assert.match(next.live, /🐱PRIVATE_TAIL.*PRIVATE_CONTROL.*屏外正文.*PRIVATE_OFFSCREEN/);
+  assert.doesNotMatch(JSON.stringify(next.archive), /PRIVATE_|@sa:e/);
+  assert.doesNotMatch(JSON.stringify(f.session.project([first.archive])), /private-view/);
+  const blocked = await f.step('action', { action: 'click', view: next.fields.view, ref: '@sa:e3' });
+  assert(blocked.details.failed);
+  assert.equal(f.actions.length, 0);
+  assert.equal((await f.step('observe', { page: 5 })).details.failed, true);
+  const filtered = await f.step('observe', { query: 'PRIVATE_CONTROL' });
+  assert.equal(filtered.fields.controls, 1);
+  assert.equal(filtered.fields.truncated, false);
+  assert.match(filtered.live, /PRIVATE_CONTROL/);
+  assert.doesNotMatch(JSON.stringify(filtered.archive), /PRIVATE_/);
+  await f.session.close();
+});
+
+test('the native row limit is explicit even when the resulting tree fits on one page', async () => {
+  const f = fixture();
+  const snapshot = nativeTree({ role: 'statictext', name: 'x'.repeat(420) }, 'window');
+  f.target.snapshot = async () => snapshot;
+  const first = await f.open();
+  assert.equal(first.fields.truncated, true);
+  assert.equal(first.fields.sourceLimitReached, true);
+  assert.equal(first.fields.nextPage, null);
+  await f.session.close();
+});
+
 test('a malformed scroll expires the view but allows reinspection on the same connection', async () => {
   const f = fixture();
   const tool = f.session.tools().find((t) => t.name === 'computer_observe')!;

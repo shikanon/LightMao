@@ -58,6 +58,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec install-electron
       - run: pnpm build
+      - run: pnpm test:windows-access
+      - run: node --import tsx scripts/qa-system-permissions.mjs
       - run: node scripts/package-windows.mjs
       - run: node --import tsx scripts/qa-desktop-workbench.mjs --packaged
       - name: Prepare verified Windows archive

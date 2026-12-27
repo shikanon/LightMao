@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,13 +24,14 @@ test('only known game teams select game defaults', () => {
 test('every team extends the same base, preserving plugin grants and skill boundaries', () => {
   const general = pluginsInExpertScope(catalog, null);
   const base = new Set(general.flatMap(p => p.tools));
-  for (const tool of ['plan_subagents', 'read_subagent_memory', 'verify_project', 'consult_specialists',
+  for (const tool of ['plan_subagents', 'read_subagent_memory', 'consult_specialists',
     'browser_open', 'computer_session', 'search_web_guidance', 'read_file'])
     assert(base.has(tool), tool);
   for (const tool of ['run_browser_playtest', 'run_godot', 'evaluate_game_visuals', 'read_game_version'])
     assert(!base.has(tool), tool);
   for (const team of expertTeamIds) {
     const composed = pluginsInExpertScope(catalog, team);
+    assert(!composed.some(p => p.tools.includes('verify_project')));
     for (const plugin of general) {
       const extended = composed.find(p => p.id === plugin.id)!;
       assert(extended);
@@ -214,6 +215,13 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       name: `Skill ${scope.kind}`, description: 'Fixture capability', category: '测试',
       content: `# Scope skill\nSKILL_PRIVATE_BODY_${scope.kind}`, enabled: true, scope,
     })));
+    const refreshed = await local.app.inject({ url: '/local/bootstrap', headers });
+    assert.equal(refreshed.statusCode, 200);
+    const skillFolder = join(project.root, '.lightmao', 'skills');
+    const copies = await readdir(skillFolder);
+    assert.equal(copies.length, 1);
+    assert.equal(await readFile(join(skillFolder, copies[0], 'SKILL.md'), 'utf8'), skills[1].content);
+    await assert.rejects(readdir(join(other.root, '.lightmao', 'skills')), { code: 'ENOENT' });
     const connections: McpPlugin[] = [];
     for (const scope of scopes) {
       const plugin = await post<McpPlugin>('/local/mcp-plugins', {

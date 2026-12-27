@@ -1,8 +1,11 @@
 import { MemoryImpactPanel } from './MemoryImpactPanel';
 import { ProjectMemoryTrialsPanel } from './ProjectMemoryTrialsPanel';
 import { MemoryLearningSettings } from './MemoryLearningSettings';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { NotebookPen, Plus } from 'lucide-react';
 import { api, post } from '../api';
+import { useWorkspace } from '../context';
+import { projectRuleDraft, validRuleTopic } from './project-form';
 import { ProjectMemoryPolicy, memoryLabel } from './ProjectMemoryPolicy';
 import { ProjectMemoryTopics } from './ProjectMemoryTopics';
 import type {
@@ -127,13 +130,91 @@ type GcReport = {
   remainingPayloadCandidates: number;
   batches: number;
 };
-export function ProjectMemory({ projectId, writable }: { projectId: string; writable: boolean }) {
+type MemoryProps = { projectId: string; writable: boolean; onClose: () => void };
+
+function ProjectRuleComposer({ projectId, writable, onClose, empty }: MemoryProps & { empty: boolean }) {
+  const w = useWorkspace();
+  const errorId = useId();
+  const [editing, setEditing] = useState(false);
+  const [topic, setTopic] = useState('');
+  const [content, setContent] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const draft = projectRuleDraft(topic, content);
+  const invalidTopic = !!topic.trim() && !validRuleTopic(topic.trim());
+  if (!editing || !writable) {
+    if (!empty && !writable) return null;
+    return (
+      <div className={empty ? 'memory-start' : 'memory-add'}>
+        {empty && <>
+          <NotebookPen size={24} strokeWidth={1.5} aria-hidden="true" />
+          <strong>还没有项目经验</strong>
+        </>}
+        {writable && (
+          <button type="button" className={`button small-button ${empty ? 'primary' : 'secondary'}`} onClick={() => setEditing(true)}>
+            <Plus size={15} aria-hidden="true" />添加约定
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <form
+      className="memory-draft"
+      aria-label="添加约定"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (!draft || busy) return;
+        setBusy(true);
+        setError('');
+        if (await w.newSession(projectId, undefined, undefined, draft)) {
+          onClose();
+          return;
+        }
+        setError('未能创建新会话，请重试。');
+        setBusy(false);
+      }}
+    >
+      <label>
+        主题
+        <input
+          autoFocus required maxLength={60} placeholder="导出格式" value={topic} disabled={busy}
+          aria-invalid={invalidTopic} aria-describedby={invalidTopic ? errorId : undefined}
+          onChange={event => setTopic(event.target.value)}
+        />
+      </label>
+      {invalidTopic && <p role="alert" id={errorId}>主题需要文字或数字，不能包含冒号或等号。</p>}
+      <label>
+        内容
+        <input
+          required maxLength={480} placeholder="优先使用 JSON" value={content} disabled={busy}
+          onChange={event => setContent(event.target.value.replace(/[\u2028\u2029]/gu, ' '))}
+        />
+      </label>
+      {error && <p role="alert">{error}</p>}
+      <div className="memory-add">
+        <button type="button" className="button secondary small-button" disabled={busy}
+          onClick={() => { setEditing(false); setTopic(''); setContent(''); setError(''); }}>
+          取消
+        </button>
+        <button className="button primary small-button" disabled={!draft || busy}>
+          {busy ? '正在创建…' : '填入新会话草稿'}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function ProjectMemory({ projectId, writable, onClose }: MemoryProps) {
   const base = `/local/projects/${encodeURIComponent(projectId)}/memory`;
   const [query, Q] = useState(''),
     [scope, setScope] = useState<'effective' | 'provisional' | 'review' | 'all'>('all'),
     [offset, O] = useState(0),
     [rev, R] = useState(0),
     [items, L] = useState<Experience[]>([]),
+    [hasNotes, setHasNotes] = useState<boolean>(),
+    [loading, setLoading] = useState(true),
+    [listError, setListError] = useState(''),
     [open, S] = useState(''),
     [entry, E] = useState<Entry>(),
     [reason, T] = useState(''),
@@ -155,6 +236,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   const sourceRequest = useRef<AbortController | null>(null);
   const [sourceError, setSourceError] = useState('');
   const changes = entry ? draftDifferences(entry) : [];
+  const filtered = !!query || !!offset || scope !== 'all';
   const showSource = (version: 'display' | 'working') => {
     if (!entry) return;
     // A file edit can introduce an entirely different citation. A failure
@@ -207,18 +289,25 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
   useEffect(() => {
     const c = new AbortController();
     F('');
+    setLoading(true);
+    setListError('');
     L([]);
     void api<Experience[]>(base + '?query=' + encodeURIComponent(query) + '&offset=' + offset + '&scope=' + scope, {
       signal: c.signal,
     })
       .then((v) => {
-        if (!c.signal.aborted) L(v);
+        if (c.signal.aborted) return;
+        L(v);
+        if (!filtered) setHasNotes(!!v.length);
+        setLoading(false);
       })
       .catch((e) => {
-        if (!c.signal.aborted) F(e.message);
+        if (c.signal.aborted) return;
+        setListError(e.message);
+        setLoading(false);
       });
     return () => c.abort();
-  }, [base, query, offset, rev, scope]);
+  }, [base, query, offset, rev, scope, filtered]);
   useEffect(() => {
     const c = new AbortController();
     E(undefined);
@@ -310,16 +399,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
     );
   return (
     <section aria-label="项目经验">
-      <ProjectMemoryPolicy key={'rules-' + base} base={base} writable={writable} refresh={() => R(n => n + 1)} />
-      <MemoryImpactPanel key={'impact-' + base} base={base} writable={writable} />
-      <ProjectMemoryTopics key={base} base={base} revision={rev} select={S} />
-      <details>
-        <summary>如何添加经验</summary>
-        <p>
-          在可写项目中发送 <code>请记住：名称 = 内容</code> 添加规则，也可以发送 <code>更正：导出格式从 CSV 改为 JSON</code>。
-          明确且没有冲突的规则会用于后续会话。遇到锁定项或适用范围不明确时，需要你确认。带来源的经验可以先试用，你可以在这里查看依据、暂停召回或撤销替换。
-        </p>
-      </details>
+      <p className="form-hint">Agent 只在当前项目中自动调用这些经验。它整理的记忆会保存在项目目录下的 <code>.lightmao/MEMORY.md</code>。</p>
+      {hasNotes !== undefined && (
+        <ProjectRuleComposer projectId={projectId} writable={writable} onClose={onClose} empty={!hasNotes && !listError} />
+      )}
       {writable && (queue.corrections.length > 0 || queue.attention.length > 0) && (
         <div aria-label="待审计与待处理" style={{ border: '1px solid currentColor', padding: 8 }}>
           <h3>修改审计（{queue.corrections.length}）</h3>
@@ -349,7 +432,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           ))}
         </div>
       )}
-      <div className="memory-filters">
+      {(hasNotes || filtered) && <div className="memory-filters">
         <label>
           搜索经验
           <input
@@ -373,8 +456,10 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
             <option value="review">待审和待复核</option>
           </select>
         </label>
-      </div>
+      </div>}
       {error && <p role="alert">{error}</p>}
+      {loading && <p role="status">正在加载经验…</p>}
+      {listError && <p role="alert">{listError} <button className="text-button" onClick={() => R(v => v + 1)}>重试</button></p>}
       {items.map((n) => (
         <div key={n.id}>
           <button className="text-button" onClick={() => S(n.id)}>
@@ -391,7 +476,12 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           {n.auditStatus === 'confirmed' && n.correctedBy === 'agent' && <span> · 模型纠错已确认</span>}
         </div>
       ))}
-      {!items.length && <p>没有匹配的经验。</p>}
+      {!loading && !listError && !items.length && filtered && (
+        <p role="status">
+          没有匹配的经验。{' '}
+          <button className="text-button" onClick={() => { Q(''); O(0); setScope('all'); }}>清除筛选</button>
+        </p>
+      )}
       {(offset > 0 || items.length >= 25) && (
         <div>
           <button disabled={!offset} onClick={() => O(Math.max(0, offset - 25))}>上一页</button>
@@ -686,6 +776,11 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
           )}
         </article>
       )}
+      <ProjectMemoryPolicy key={'rules-' + base} base={base} writable={writable} refresh={() => R(n => n + 1)} />
+      <details className="memory-management">
+      <summary>复盘与管理{writable && cands.some(c => c.status === 'pending') && ' · 纠错待确认'}</summary>
+      <MemoryImpactPanel key={'impact-' + base} base={base} writable={writable} />
+      <ProjectMemoryTopics key={'topics-' + base} base={base} revision={rev} select={S} />
       {writable && (
         <button
           className="button secondary small-button"
@@ -795,6 +890,7 @@ export function ProjectMemory({ projectId, writable }: { projectId: string; writ
       <ProjectMemoryTrialsPanel key={base + "/trials"} base={base} writable={writable} revision={rev} select={S} />
       <MemoryLearningSettings key={base} base={base} writable={writable} onChange={() => R(value => value + 1)} />
       <ArchiveMaintenance defaultProjectId={projectId} writable={writable} />
+      </details>
     </section>
   );
 }

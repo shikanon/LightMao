@@ -1,5 +1,7 @@
 import { taskDetails } from './tool-feedback.ts';
 import {
+  ProtocolError,
+  SdkError,
   StreamableHTTPClientTransport,
   type Client,
   type Transport,
@@ -161,7 +163,10 @@ export class McpManager {
   private redactions(config: Config) {
     const secret = this.secret(config);
     const variants = new Set<string>();
-    for (const value of [...Object.values(secret.env), ...Object.values(secret.headers)].sort(
+    const headers = Object.values(secret.headers);
+    // Servers can echo a bearer token on its own, especially in error data.
+    const tokens = headers.flatMap(value => /^Bearer\s+(\S+)$/i.exec(value)?.[1] ?? []);
+    for (const value of [...Object.values(secret.env), ...headers, ...tokens].sort(
       (a, b) => b.length - a.length,
     )) {
       if (!value) continue;
@@ -176,7 +181,7 @@ export class McpManager {
     const variants = this.redactions(config);
     let nodes = 0;
     const clean = (part: unknown, depth: number): unknown => {
-      if (++nodes > 100000 || depth > 64) fail(400, 'MCP 结果结构超过上限');
+      if (++nodes > 100000 || depth > 64) fail(400, 'MCP 结果结构超过上限', 'MCP_STRUCTURE_LIMIT');
       if (typeof part === 'string') return redactKnown(variants, part);
       if (Array.isArray(part)) return part.map((item) => clean(item, depth + 1));
       if (part && typeof part === 'object')
@@ -189,6 +194,34 @@ export class McpManager {
       return part;
     };
     return clean(value, 0);
+  }
+  // A protocol diagnostic is useful evidence even when the effect of a
+  // dispatched operation is unknown. Do not expose transport headers/stacks
+  // or pass an untrusted error through as a host authorization or retry hint.
+  private dispatchFailure(config: Config, error: unknown, transportFailure?: string) {
+    const warning = 'MCP 调用未正常完成，执行结果未确认；请核对产物后再决定是否重试。';
+    if (error instanceof ProtocolError) {
+      try {
+        const diagnostic = this.scrub(config, {
+          code: error.code, message: error.message, data: error.data,
+        });
+        const text = JSON.stringify({ warning, isError: true, protocol: 'jsonrpc', error: diagnostic });
+        if (Buffer.byteLength(text) <= 1024 * 1024) return text;
+      } catch {
+        // The same size/structure and credential limits apply to error data.
+      }
+      return JSON.stringify({
+        warning, isError: true, protocol: 'jsonrpc', error: { code: error.code, omitted: true },
+      });
+    }
+    const code = (error as { code?: unknown } | null)?.code;
+    const reason = code === 'MCP_STRUCTURE_LIMIT' ? 'MCP 结果结构超限，最多 100000 个节点和 64 层'
+      : code === 'MCP_RESULT_LIMIT' ? 'MCP 处理后的结果超过 1 MiB 上限'
+      : transportFailure;
+    if (error instanceof SdkError || reason)
+      return JSON.stringify({ warning, isError: true, reason,
+        ...(error instanceof SdkError ? { sdkCode: error.code } : {}) });
+    return warning;
   }
   private validate(config: Pick<Config, 'transport' | 'endpoint' | 'domains'>, secret: Secret) {
     if (config.transport === 'stdio') {
@@ -389,6 +422,7 @@ export class McpManager {
     const combined = AbortSignal.any([signal, local.signal, AbortSignal.timeout(15000)]);
     const client = newMcpClient({ capabilities: {}, jsonSchemaValidator: mcpValidator });
     let transport: Transport | undefined;
+    let httpFailure: string | undefined;
     let closing: Promise<void> | undefined;
     const close = () =>
       (closing ||= Promise.resolve().then(async () => {
@@ -427,7 +461,7 @@ export class McpManager {
         const url = mcpEndpoint(config.endpoint!);
         transport = new StreamableHTTPClientTransport(url, {
           requestInit: { headers: secret.headers, redirect: 'error' },
-          fetch: mcpFetch(url, combined),
+          fetch: mcpFetch(url, combined, reason => { httpFailure ??= reason; }),
           reconnectionOptions: {
             maxRetries: 0,
             maxReconnectionDelay: 1000,
@@ -447,6 +481,8 @@ export class McpManager {
         signal: combined,
         diagnostics: () =>
           transport instanceof SandboxedMcpTransport ? transport.diagnostics() : undefined,
+        failure: () =>
+          transport instanceof SandboxedMcpTransport ? transport.diagnostics().failure : httpFailure,
         close: async () => {
           combined.removeEventListener('abort', stop);
           await close();
@@ -714,7 +750,7 @@ export class McpManager {
                   { signal: connection.signal, timeout: 12000, maxTotalTimeout: 12000 },
                 );
                 const text = JSON.stringify(this.scrub(config, output));
-                if (Buffer.byteLength(text) > 1024 * 1024) fail(400, 'MCP 返回结果超过上限');
+                if (Buffer.byteLength(text) > 1024 * 1024) fail(400, 'MCP 返回结果超过上限', 'MCP_RESULT_LIMIT');
                 await connection.close();
                 return {
                   content: [{ type: 'text' as const, text }],
@@ -748,7 +784,7 @@ export class McpManager {
                     {
                       type: 'text' as const,
                       text: dispatched
-                        ? 'MCP 调用中断，执行结果未确认；请核对产物后再决定是否重试。'
+                        ? this.dispatchFailure(config, error, connection?.failure())
                         : this.redact(config, (error as Error).message),
                     },
                   ],

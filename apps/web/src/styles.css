@@ -1379,66 +1379,66 @@ kbd {
 .project-create-name input::placeholder {
   opacity: 0.75;
 }
-.project-source-panel {
-  min-height: 104px;
-  padding: 12px;
-  flex-direction: column;
-  justify-content: center;
-  gap: 12px;
-  color: var(--muted);
-  font-weight: 400;
-}
-.project-source-method,
-.project-source-add,
-.project-source-path {
+.project-source-heading {
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: 5px;
+  min-height: 22px;
 }
-.project-source-method {
-  position: relative;
-  border-radius: 4px;
+.project-source-heading .text-button {
+  font-size: var(--type-caption);
+  padding: 2px 0 2px 8px;
 }
-.project-source-method strong,
-.project-source-method svg {
+.project-source-panel {
+  min-height: 40px;
+  padding: 4px 5px 4px 12px;
+  gap: 10px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+.project-source-panel:focus-within {
+  border-color: #0869db;
+}
+.project-source-panel:has(input[aria-invalid='true']) {
+  border-color: light-dark(#bc3838, #ff9c9c);
+}
+.project-source-panel svg {
+  flex: none;
+}
+.project-source-panel input {
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+  padding: 0;
+  font: inherit;
   color: var(--text);
-  font-weight: 400;
+  border: 0;
+  outline: 0;
+  background: transparent;
 }
-.project-source-method:focus-within {
-  outline: 2px solid #0869db;
-  outline-offset: 3px;
+.project-create .project-source-panel input:focus {
+  box-shadow: none;
+  outline: none;
 }
-.project-source-method select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
+.project-source-panel input::placeholder {
+  color: var(--muted);
 }
 .project-source-add {
-  background: color-mix(in srgb, var(--text) 5%, var(--page-surface));
-  border-radius: 20px;
-  padding: 3px 10px;
+  flex: none;
+  border-radius: 7px;
+  padding: 5px 10px;
+  background: var(--page-subtle);
   color: var(--text);
-  font: inherit;
-  font-weight: 400;
+  font-size: var(--type-caption);
 }
 .project-source-add:hover {
-  background: color-mix(in srgb, var(--text) 10%, var(--page-surface));
+  background: var(--accent-soft);
 }
-.project-source-path {
-  width: 100%;
-}
-.project-source-path input {
-  flex: 1;
-  min-width: 0;
-  border: 1px solid var(--line);
-  background: var(--page-surface);
-  border-radius: 8px;
-  padding: 7px 9px;
-  color: var(--text);
-  font: inherit;
+.modal .project-directory-error {
+  margin: 6px 0 0;
+  color: light-dark(#bc3838, #ff9c9c);
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
 }
 .modal .project-create footer {
   padding: 0;

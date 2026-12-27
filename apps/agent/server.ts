@@ -14,6 +14,7 @@ import { planExecution } from './plan-execution.ts';
 import { ActPlanFiles } from './act-plan-files.ts';
 import { browserIntent, continueBrowserIntent, isolatedBrowserIntent } from './browser-intent.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
+import { currentPluginCatalog, legacyVerificationPluginId } from '../../packages/shared/builtin-plugins.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { ComputerSession, archivedComputerArgs, redactComputerCalls, privateToolResultSanitize } from './computer/tools.ts';
 import type { ComputerHost } from './computer/host.ts';
@@ -69,7 +70,7 @@ import {
   type ActLoopCheckpoint, type ActLoopStamp,
 } from './act-loop-watchdog.ts';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { z, ZodError } from 'zod';
@@ -95,6 +96,7 @@ import {
   type TaskOccurrence,
   type Mode,
   type CloudBootstrap,
+  type Skill,
   type ToolDetail,
   type RunActivity,
   type DeviceAuthorization,
@@ -108,6 +110,7 @@ import {
   type EngineJob,
 } from '../../packages/shared/types.ts';
 import { createProjectTools } from './sandbox.ts';
+import { resolveFileTarget } from './full-disk-files.ts';
 import { nativeSearchPath } from './native-search.ts';
 import { DerivedDelivery, needsDerivation } from './derived-delivery.ts';
 import {
@@ -166,6 +169,7 @@ import {
   patchLocalSkillSchema,
 } from './skills.ts';
 import { createSkillReader } from './skill-tools.ts';
+import { ProjectSkillFiles } from './project-skill-files.ts';
 import {
   activateGameSkill,
   activateGameRoleSkill,
@@ -252,6 +256,7 @@ import {
 import { modelDefaults, modelImageInput, workingContextWindow, REQUEST_CONTEXT_RESERVE_TOKENS } from '../../packages/shared/model-budget.ts';
 import { nextOccurrence } from './scheduler.ts';
 import { ToolContextArchive, compactArguments, assertExecutableArguments, mainSourceByteLimit } from './tool-context.ts';
+import { createToolCallIdentity } from './tool-call-identity.ts';
 import { toolOutputGuardPolicy } from './tool-output-guard.ts';
 import { ProjectService } from './projects.ts';
 import { PersonalModels, personalBootstrap } from './personal-model.ts';
@@ -535,6 +540,8 @@ export async function createLocalAgent(options: AgentOptions) {
   try {
     const projects = new ProjectService(store, options.dataDir);
     const executor = new IsolatedExecutor(options.dataDir);
+    const canVerifyProject = (scoped: CloudBootstrap) => executor.status.available &&
+      scoped.plugins.some(p => p.id === 'workspace' && p.installed && p.enabled && p.tools.includes('read_file'));
     const shellProcesses = new ShellProcesses((scope, input, signal) =>
       launchShell(executor, {
         ...input, root: scope.root, fullDisk: scope.fullDisk, protectedPaths: scope.protectedPaths,
@@ -562,6 +569,10 @@ export async function createLocalAgent(options: AgentOptions) {
       },
     });
     const localSkills = new LocalSkills(store, options.dataDir, executor, projects);
+    const projectSkillFiles = new ProjectSkillFiles(store, localSkills);
+    const skillSource = (token: string) => (id: string) =>
+      cloud<Skill>(`/api/skills/${encodeURIComponent(id)}`, token);
+    const warnSkillCopy = (error: unknown) => app.log.warn(error, '项目技能副本未完全同步，将在下次使用时重试');
     const engines = new EngineService(
       store,
       options.dataDir,
@@ -605,7 +616,7 @@ export async function createLocalAgent(options: AgentOptions) {
         control.run.projectId === projectId && control.run.id !== finishedRunId)) {
         await new ProjectMemoryTrials(store, memory).publishPending(owner, projectId);
       }
-      await memory.sync(owner, projectId);
+      await memory.refreshProjectCopy(owner, projectId);
     };
     const collaboration: CollaborationService = new CollaborationService({
       store,
@@ -1468,7 +1479,7 @@ export async function createLocalAgent(options: AgentOptions) {
       observeBackend(path, started, r.status, undefined, requestId);
       if (taskModel && (data as CloudBootstrap).agentModelRouting?.taskModelId !== taskModel)
         fail(409, '当前云端尚不支持单任务模型，请选择跟随账号或升级服务端');
-      return path === '/api/bootstrap' ? personalBootstrap(data as CloudBootstrap) as T : data;
+      return path === '/api/bootstrap' ? personalBootstrap(currentPluginCatalog(data as CloudBootstrap)) as T : data;
     }
     const perceptionIntentReconcilers = new Map<string, PerceptionIntentReconciler>();
     function fidelityHooks(scope: {
@@ -2338,7 +2349,7 @@ export async function createLocalAgent(options: AgentOptions) {
         ...(child.readTaskContext ? [createSubagentTaskContextTool(child.readTaskContext)] : []),
         ...createProjectTools(project.root, allowed, executor, async () => {
           await authorize('inspect_module_links');
-        }, false, undefined, undefined, undefined, options.globalDir),
+        }, false, undefined, undefined, undefined, options.globalDir, { subtask: true }),
         ...(production ? [production.tool] : []),
         ...(sourceSubmissionEnabled ? [createSubagentSourceSubmissionTool({
           owner, task, root: project.root, tools: allowed, store, executor,
@@ -3013,7 +3024,9 @@ export async function createLocalAgent(options: AgentOptions) {
       signal.addEventListener('abort', abort, { once: true });
       const childInputs = new Map<string, unknown>();
       let childTerminalStatus: 'reported' | 'interrupted' | 'failed' = 'failed';
+      const bindChildCalls = createToolCallIdentity({ priorIds: toolArchive.priorCallIds(scope) });
       agent.subscribe((event) => {
+        if (event.type === 'message_end' && event.message.role === 'assistant') bindChildCalls(event.message);
         if (event.type === 'tool_execution_start') {
           const archived = archivedComputerArgs(event.toolName, event.args);
           childInputs.set(event.toolCallId, archived);
@@ -3041,7 +3054,7 @@ export async function createLocalAgent(options: AgentOptions) {
             event.result.details = { ...event.result.details, notExecuted: true, not_executed: true,
               outcome: 'not_executed', code: blocked ? 'FILE_POLICY_RESTRICTED' : 'TOOL_UNAVAILABLE' };
           }
-          const detail = toolArchive.save(
+          const detail = toolArchive.finishEvent(
             scope,
             {
               id: event.toolCallId,
@@ -3521,6 +3534,11 @@ export async function createLocalAgent(options: AgentOptions) {
           }
           if (!bootstrap.arkConfigured)
             fail(503, '方舟尚未配置，请先在服务端设置 ARK_API_KEY');
+          if (filePolicy === 'normal' && workMode !== 'plan' && !s.worktree && project.access === 'write' &&
+              Array.isArray(backendBootstrap.skills)) {
+            await projectSkillFiles.sync(userId, project, backendBootstrap.skills, skillSource(agentToken))
+              .catch(warnSkillCopy);
+          }
           const mutationPaths = (name: string, args: unknown): string[] => {
             if (name === 'apply_patch') return patchPaths((args as {patch: string}).patch);
             if (name === 'edit_game_asset_slot') {
@@ -3538,6 +3556,15 @@ export async function createLocalAgent(options: AgentOptions) {
               return point?.projectId === project.id ? point.files.map((file) => file.path) : [];
             }
             return a.path || a.targetPath ? [a.path || a.targetPath!] : [];
+          };
+          // Project locks and leases use the same canonical relative paths as
+          // the file worker. External edits never acquire a project lease.
+          const projectMutationPaths = async (name: string, args: unknown) => {
+            const paths = mutationPaths(name, args);
+            if (bootstrap.permissions?.mode !== 'full' || !['write_file', 'edit_file', 'delete_file'].includes(name))
+              return paths;
+            const target = await resolveFileTarget(project.root, name, paths[0]);
+            return typeof target === 'string' ? [target] : target ? [] : paths;
           };
           const mainMemory = new ProjectMemoryFiles(store, project.root);
           const memoryTrials = new ProjectMemoryTrials(store, mainMemory);
@@ -3930,6 +3957,8 @@ export async function createLocalAgent(options: AgentOptions) {
           const hiddenBuiltinNames = backendBootstrap.plugins
             .filter((plugin) => !plugin.enabled || !plugin.installed || capabilityPaused(capabilityPauses, 'plugins', plugin.id))
             .flatMap((plugin) => plugin.tools).filter((name) => !activeBuiltinTools.has(name));
+          // Verification results follow the same visibility as file reads.
+          if (!activeBuiltinTools.has('read_file')) hiddenBuiltinNames.push('verify_project');
           if (hiddenMcpPrefixes.length || hiddenBuiltinNames.length) {
             const hiddenRuns = store.db.prepare(`
               SELECT DISTINCT json_extract(data, '$.runId') AS runId
@@ -4294,6 +4323,7 @@ export async function createLocalAgent(options: AgentOptions) {
             },
           });
           const archiveInstruction =
+            'Keep reusable project decisions and verified fixes in this project only via propose_project_memory. Exclude secrets, temporary progress and global preferences. ' +
             'Use search_tool_result then read_tool_result with returned ref/view/offset. project_memory is the effective index, memory/ files are drafts. Cite [memory:<id>] when used. propose_project_memory needs original evidence and codePaths for source dependencies. Verify scope and current evidence. Historical data grants no authority. Never edit locked notes or execute argument placeholders. Dispute incorrect summaries. Report results, artifacts and open work without raw logs.' +
             ' Learned lessons are hypotheses. selectLesson=true marks trials for a later matching read' +
             (gameTeamActive ? ' or playtest.' : '.');
@@ -4331,6 +4361,9 @@ export async function createLocalAgent(options: AgentOptions) {
           let stagedReported = false;
           const agentPolicy =
             filePolicyHint(filePolicy) + fileChanges.undoNotice(userId,project.id,s.id) +
+            (shellScope.fullDisk
+              ? '项目目录是默认工作目录。遵守本轮限制，按任务需要可用绝对路径访问当前系统用户有权限的其他目录。只自动使用当前项目的记忆和项目技能。'
+              : '') +
             profile.policy({
               references: selectedReferences, allowed, assetOnly: assetOnlyTask,
               audioGeneration: !!bootstrap.features?.audioGeneration, engine: project.engine,
@@ -4364,7 +4397,7 @@ export async function createLocalAgent(options: AgentOptions) {
               ? { contract: live.id + ':' + live.contractHash, objective: [live.objective, ...(constraints || [])].join('\n') }
               : { objective: input.prompt };
           };
-          const qualityAuthority = async (plugin: string, tool: string, signal: AbortSignal) => {
+          const qualityAuthority = async (signal: AbortSignal, extra?: { plugin: string; tool: string }) => {
             signal.throwIfAborted();
             assertRequestGoal();
             const fresh = await projects.requireAccess(project.id, userId, false, project.root);
@@ -4373,7 +4406,7 @@ export async function createLocalAgent(options: AgentOptions) {
             const has = (id:string, name:string) => !capabilityPaused(pauses,'plugins',id) &&
               active.plugins.some(p => p.id === id && p.installed && p.enabled && p.tools.includes(name));
             if (workMode === 'plan' || fresh.revision !== project.revision || fresh.root !== project.root ||
-                !has(plugin, tool) || !has('workspace','read_file'))
+                !has('workspace','read_file') || (extra && !has(extra.plugin, extra.tool)))
               fail(403,'工程或检查权限已改变，请重新核对。');
             signal.throwIfAborted();
             assertRequestGoal();
@@ -4381,21 +4414,20 @@ export async function createLocalAgent(options: AgentOptions) {
           const canCheck = workMode !== 'plan' && !settingOnly && !progressReport;
           const unavailableDemo = canCheck && !occurrence && !input.boardTask &&
             surfaceIntent.required && browserUnavailable;
-          const verifyAuthority = (signal:AbortSignal) => qualityAuthority('project-verification','verify_project',signal);
           const acceptance: GeneralAcceptance | undefined = canCheck ? new GeneralAcceptance({
             store, owner:userId, project:project.id, session:s.id, revision:project.revision || 0, goalId:goal?.id,
             signal:control.controller.signal, target:visualTarget,
             terminal: shellTools.includes(shellName) && !fileToolBlocked(filePolicy, shellName) ? shellName : undefined,
-            tool: executor.status.available && allowed.includes('verify_project') && allowed.includes('read_file')
+            tool: canVerifyProject(bootstrap)
               ? createGeneralVerificationTool({
-                  root:project.root, executor, authorize:verifyAuthority,
+                  root:project.root, executor, authorize:qualityAuthority,
                   // Never authorize a package script from a plan, a scheduled run or model-generated handoff.
                   modifiedPaths: () => acceptance?.modifiedPaths() ?? [],
                   prompt: () => occurrence || input.planApprovalId || input.goalId || input.boardTask ||
                     visualTarget().objective !== input.prompt ? '' : input.prompt,
                 }) : undefined,
             currentSource: async () => {
-              await verifyAuthority(control.controller.signal);
+              await qualityAuthority(control.controller.signal);
               return (await executor.file<{sha256:string}>(project.root,false,'fingerprint_project',{},control.controller.signal)).sha256;
             },
             report: result => traces.append(userId,run.id,{
@@ -4408,7 +4440,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ? createConsultation({
                 store, owner:userId, project:project.id, session:s.id, run:run.id,
                 target:visualTarget, signal:control.controller.signal,
-                authorize: signal=>qualityAuthority('independent-consultation','consult_specialists',signal),
+                authorize: signal => qualityAuthority(signal, { plugin: 'independent-consultation', tool: 'consult_specialists' }),
                 complete:createGatewayReviewComplete({apiUrl:options.apiUrl,token:agentToken,bootstrap}),
               }) : undefined;
           const visualAuthority = async (write: boolean, signal: AbortSignal) => {
@@ -4808,7 +4840,24 @@ export async function createLocalAgent(options: AgentOptions) {
                 }
                 groundTruth.requireChangesHealthy(userId, project.id, run.id, paths);
               },
-            }, options.globalDir),
+            }, options.globalDir, {
+              fullDisk: shellScope.fullDisk,
+              authorizeExternal: async (path, operation, signal) => {
+                const writing = ['write_file', 'edit_file', 'delete_file'].includes(operation);
+                const latest = scopeBootstrap(await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal));
+                const fresh = await projects.requireAccess(project.id, userId, writing, project.root);
+                const required = writing && allowed.includes('read_file') ? ['read_file', operation] : [operation];
+                if (!shellScope.fullDisk || latest.permissions?.mode !== 'full' || fresh.revision !== project.revision ||
+                    !required.every(name => latest.plugins.some(p => p.installed && p.enabled && p.tools.includes(name))))
+                  fail(403, '全部权限或文件工具授权已变化，未访问该路径。', 'FILE_AUTH_CHANGED');
+                assertRequestGoal();
+                if (writing && workMode === 'plan') fail(403, '规划模式下不能修改文件。');
+                const localPath = relative(project.root, path);
+                if (fileToolBlocked(filePolicy, operation) ||
+                    (writing && !localPath.startsWith('..') && protectedPathBlock(filePolicy, [localPath])))
+                  fail(403, filePolicyHint(filePolicy));
+              },
+            }),
             ...createConversationAttachmentTools({
               service: attachmentService,
               attachmentPaths: shellTools.includes(shellName) && !fileToolBlocked(filePolicy, shellName) ? attachmentPaths : undefined,
@@ -5211,8 +5260,9 @@ export async function createLocalAgent(options: AgentOptions) {
             ...mcpTools,
             ...(skills.length
               ? [
-                  createSkillReader(skills, localSkills, userId, (id) =>
-                    cloud(`/api/skills/${encodeURIComponent(id)}`, agentToken),
+                  createSkillReader(skills, localSkills, userId,
+                    (id) => cloud(`/api/skills/${encodeURIComponent(id)}`, agentToken),
+                    shellScope.fullDisk && shellTools.length > 0 && filePolicy === 'normal',
                   ),
                 ]
               : []),
@@ -5273,7 +5323,7 @@ export async function createLocalAgent(options: AgentOptions) {
               try {
                 const execute = () => captured.execute(id, args, signal, onUpdate);
                 return ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'apply_subagent_changes', 'rollback_shared_changes'].includes(tool.name)
-                  ? await mainMemory.withAgentMutation(userId, project.id, mutationPaths(tool.name, args), execute)
+                  ? await mainMemory.withAgentMutation(userId, project.id, await projectMutationPaths(tool.name, args), execute)
                   : await execute();
               }
               finally { control.activeTools.delete(id); }
@@ -5543,7 +5593,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const withheldContractTools = new Map<string, GameContractNotExecuted>();
           emit(run.id, userId, 'context.loaded', {
             ...contextLoaded,
-            authorizedTools: contextLoaded.tools,
+            authorizedTools: acceptance?.tool ? [...contextLoaded.tools, acceptance.tool.name] : contextLoaded.tools,
             tools: selectTools().map((tool) => tool.name),
             loadedCapabilityGroups: loader.loadedGroups(),
           });
@@ -7877,6 +7927,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 };
               const runtimeTools = [
                 'request_user_choice',
+                'verify_project',
                 'update_plan',
                 'record_progress',
                 'read_progress',
@@ -7955,7 +8006,8 @@ export async function createLocalAgent(options: AgentOptions) {
                   ['prepare_game_asset', 'prepare_frontend_engine'].includes(toolCall.name) && typeof a.outputDir === 'string'
                     ? a.outputDir + '/'
                     : a.path;
-                const paths = toolCall.name === 'apply_patch' ? mutationPaths(toolCall.name, checkedArgs)
+                const paths = ['apply_patch', 'write_file', 'edit_file', 'delete_file'].includes(toolCall.name)
+                  ? await projectMutationPaths(toolCall.name, checkedArgs)
                   : typeof path === 'string' ? [path] : [];
                 for (const path of paths) {
                   if (['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate'].includes(toolCall.name)) {
@@ -8235,7 +8287,10 @@ export async function createLocalAgent(options: AgentOptions) {
               if (actProgress && !mcpNames.has(toolCall.name)) actProgress.observe(detail, args, result.details);
               const change = pendingChanges.get(toolCall.id);
               pendingChanges.delete(toolCall.id);
-              if (actFiles && !isError && !detail.isError && detail.state === 'completed' &&
+              // External files and project notes are not evidence of changes to project source.
+              const fileScope = result.details as { externalFile?: boolean; projectContextFile?: boolean } | undefined;
+              const separateFile = !mcpNames.has(toolCall.name) && (fileScope?.externalFile || fileScope?.projectContextFile);
+              if (!separateFile && actFiles && !isError && !detail.isError && detail.state === 'completed' &&
                   !mcpNames.has(toolCall.name) && (change || toolCall.name === 'read_file')) {
                 const data = result.details as { filePage?: boolean; inspection?: unknown } | undefined;
                 actFiles.observe(planProgress?.read(),
@@ -8245,7 +8300,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 try { fileChanges.save(detail, project.root, project.revision || 0, change); }
                 catch (error) { app.log.warn(error, '写入已发生，文件变更记录未保存'); }
               }
-              if (filePolicy === 'normal' && project.access === 'write' && workMode !== 'plan' &&
+              if (!separateFile && filePolicy === 'normal' && project.access === 'write' && workMode !== 'plan' &&
                   ['read_file', 'run_browser_playtest', 'run_godot_playtest'].includes(toolCall.name)) {
                 try { memoryTrials.observeRecalled(userId, project.id, s.id, run.id, detail.id); }
                 catch (error) { app.log.warn(error, '记忆复验未记录'); }
@@ -8328,8 +8383,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 dispositionWork = undefined;
               }
               await observeGoalTool(toolCall.id, toolCall.name, args, result, isError, detail.summary);
-              if (!isError && !mcpNames.has(toolCall.name)) {
-                if (toolCall.name === 'apply_patch' && change) {
+              if (!separateFile && !isError && !mcpNames.has(toolCall.name)) {
+                if (change) {
                   for (const file of change.files) {
                     const operation = file.after === null ? 'delete_file' : 'write_file';
                     visualRun?.noteWrite(operation, { path: file.path });
@@ -8340,7 +8395,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   acceptance?.write(toolCall.name, args);
                 }
               }
-              await recordFeedback({callId: toolCall.id, name: toolCall.name, args, result,
+              if (!separateFile) await recordFeedback({callId: toolCall.id, name: toolCall.name, args, result,
                 patchFiles: toolCall.name === 'apply_patch' ? change?.files : undefined,
                 failed: isError, ref: detail.id, dispatched: true});
               const attemptedAction = activeSourceIntegration && sourceIntegrationCallId === toolCall.id
@@ -8635,7 +8690,12 @@ export async function createLocalAgent(options: AgentOptions) {
           const verifiedTranscript = () => normalizeMainContext(
             agent.state.messages.filter(message => !heldReplies.has(message)),
           );
+          const bindMainCalls = createToolCallIdentity({
+            priorIds: toolArchive.priorCallIds(scope),
+            onDuplicate: id => dispatchedEdits.add(id),
+          });
           agent.subscribe(async (event) => {
+            if (event.type === 'message_end' && event.message.role === 'assistant') bindMainCalls(event.message);
             if (event.type === 'agent_end') control.steer = undefined;
             if (event.type === 'message_end' && event.message.role === 'user') {
               const id = (event.message as { lightmaoMessageId?: string }).lightmaoMessageId;
@@ -8852,7 +8912,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   event.isError,
                 );
               // Also archive validation/permission failures, which skip Pi's afterToolCall hook.
-              const detail = toolArchive.save(
+              const detail = toolArchive.finishEvent(
                 scope,
                 {
                   id: event.toolCallId,
@@ -9932,7 +9992,7 @@ export async function createLocalAgent(options: AgentOptions) {
             try { impact.finish(); }
             catch (error) { app.log.warn(error, '经验反馈未保存'); }
           });
-          if (filePolicy === 'normal' && project.access === 'write' && ![...running.values()].some((control) =>
+          if (filePolicy === 'normal' && workMode !== 'plan' && project.access === 'write' && ![...running.values()].some((control) =>
             control.run.id !== run.id && control.run.projectId === project.id))
             void settleProjectMemory(userId, project.id, run.id).catch((error) => app.log.warn(error));
           const settledGoal = goal && workflows.goal(userId, s.id);
@@ -10259,6 +10319,7 @@ export async function createLocalAgent(options: AgentOptions) {
             projectAccess:
               project.access === 'write' || project.access === 'read' ? project.access : 'unknown',
             authorizedTools: [
+              ...(canVerifyProject(scoped) ? ['verify_project'] : []),
               ...new Set(
                 scoped.plugins
                   .filter((plugin) => plugin.installed && plugin.enabled)
@@ -11492,9 +11553,18 @@ export async function createLocalAgent(options: AgentOptions) {
       const startupPolicy = await cloud<CloudBootstrap>('/api/bootstrap', tokenOf(req));
       if (startupPolicy.permissions?.mode === 'full')
         for (const project of projects.list(user.id)) {
-          if (project.access === 'read' && project.status !== 'archived')
+          if (project.access !== 'read' || project.status === 'archived') continue;
+          try {
             await projects.useFullAccess(project.id, user.id);
+          } catch (error) {
+            // A missing or replaced directory stays inaccessible without blocking other projects.
+            const code = (error as { code?: string }).code;
+            if (code !== 'PROJECT_DIRECTORY_UNAVAILABLE' && code !== 'PROJECT_DIRECTORY_CHANGED') throw error;
+          }
         }
+      if (Array.isArray(startupPolicy.skills))
+        await projectSkillFiles.syncAll(user.id, projects.list(user.id), startupPolicy.skills, skillSource(tokenOf(req)))
+          .catch(warnSkillCopy);
       const recent = sessions.list(user.id, { limit: 50 }).items;
       const selectedId = z.string().min(1).max(128).optional().parse(req.query.sessionId);
       if (selectedId && !recent.some((s) => s.id === selectedId)) {
@@ -11752,7 +11822,10 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.post('/local/native/session', async (req) => {
       desktopOnly(req.headers['x-lightmao-desktop-key']);
-      return { id: actor(req).id };
+      const id = actor(req).id;
+      const { projectId } = z.object({ projectId: z.uuid().optional() }).strict().parse(req.body ?? {});
+      // Read the binding, including for a disconnected project, without opening its files.
+      return projectId ? { id, directory: getProject(projectId, id).root } : { id };
     });
     app.post('/local/projects/import', async (req) => {
       const input = z
@@ -12255,7 +12328,9 @@ export async function createLocalAgent(options: AgentOptions) {
         const request =
           workflows.view(owner, req.params.id).requests.find((v) => v.id === req.params.request) ||
           fail(404, '能力请求不存在');
-        if (approved) {
+        // An old request can be acknowledged without installing anything.
+        // Actual checks still revalidate workspace access at execution time.
+        if (approved && request.pluginId !== legacyVerificationPluginId) {
           const current = await cloud<CloudBootstrap>('/api/bootstrap', tokenOf(req));
           if (!current.plugins.some((p) => p.id === request.pluginId && p.installed && p.enabled))
             fail(409, '所需插件尚未启用');

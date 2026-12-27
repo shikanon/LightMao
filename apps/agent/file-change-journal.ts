@@ -63,6 +63,7 @@ export class FileEdits {
     private root: string,
     private executor: IsolatedExecutor,
     private hooks: FileChangeHooks,
+    private scope?: 'external',
   ) {}
   noteRead(raw: string, digest: string) {
     const path = observedDirectoryPath(raw);
@@ -74,7 +75,7 @@ export class FileEdits {
       false,
       'read_text_bases',
       { paths },
-      signal,
+      signal, undefined, undefined, this.scope,
     );
     if (values.length !== paths.length) throw Error('文件检查未完成');
     return new Map(paths.map((path, index) => [path, values[index]]));
@@ -111,7 +112,7 @@ export class FileEdits {
           false,
           'hash_file',
           { path },
-          signal,
+          signal, undefined, undefined, this.scope,
         );
         this.check(path, sha256, args.expectedSha256);
         await this.hooks.authorize([path], operation, signal);

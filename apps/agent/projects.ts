@@ -29,6 +29,21 @@ type Grant = Omit<ProjectDirectoryGrant, 'grantId'> & {
   rootIdentity: { dev: string; ino: string };
   usedProjectId?: string;
 };
+type Directory = Pick<Grant, 'root' | 'rootIdentity'>;
+
+function assertBinding(project: Project, selected: Directory, expectedRoot?: string) {
+  const expected = project.rootIdentity;
+  if (
+    project.root !== selected.root ||
+    (expectedRoot && expectedRoot !== project.root) ||
+    (expected && (expected.dev !== selected.rootIdentity.dev || expected.ino !== selected.rootIdentity.ino))
+  )
+    fail(409, '项目仅绑定原目录。若目录已被替换或移动，请将原目录恢复到原位置。其他目录请新建或导入项目。', 'PROJECT_DIRECTORY_CHANGED');
+}
+
+function unavailable(): never {
+  return fail(409, '项目目录不可用，请将原目录恢复到原位置并检查访问权限。', 'PROJECT_DIRECTORY_UNAVAILABLE');
+}
 
 export class ProjectService {
   constructor(
@@ -42,16 +57,21 @@ export class ProjectService {
   withWorktree<T>(owner: string, project: Project, work: () => T): T {
     return ProjectService.checkout.run({ owner, project, store: this.store }, work);
   }
-  get(id: string, userId: string): Project {
+  // A session checkout is only a file access scope, never a new project binding.
+  private boundProject(id: string, userId: string): Project {
     const project = this.store.get<Project>('project', id, userId);
     if (!project) return fail(404, '项目不存在', 'PROJECT_NOT_FOUND');
+    return { source: 'created', status: 'active', access: 'write', revision: 0, ...project };
+  }
+  get(id: string, userId: string): Project {
+    const project = this.boundProject(id, userId);
     const scope = ProjectService.checkout.getStore();
     if (scope?.store === this.store && scope.owner === userId && scope.project.id === id) {
       if (scope.project.revision !== (project.revision ?? 0))
         return fail(409, '项目授权已变更，请重新打开工作树', 'PROJECT_AUTH_CHANGED');
       return { ...project, root: scope.project.root, rootIdentity: scope.project.rootIdentity };
     }
-    return { source: 'created', status: 'active', access: 'write', revision: 0, ...project };
+    return project;
   }
   list(userId: string) {
     return this.store
@@ -148,26 +168,22 @@ export class ProjectService {
     try {
       current = await this.identity(project.root);
     } catch {
-      return fail(409, '项目目录不可用，请在项目管理中重新连接', 'PROJECT_DIRECTORY_UNAVAILABLE');
+      return unavailable();
     }
+    assertBinding(project, current, expectedRoot);
     if (!project.rootIdentity) {
       // Legacy prototypes only created managed directories. Do not silently
       // trust a legacy record that points outside its owner's workspace.
-      const owned = resolve(this.dataDir, 'workspaces', userId);
+      const owned = resolve(await realpath(this.dataDir), 'workspaces', userId);
       if (!contains(owned, current.root) || current.root === owned)
         return fail(403, '该目录需要在桌面端重新授权', 'PROJECT_AUTH_REQUIRED');
-      if (this.get(id, userId).revision !== project.revision)
+      const bound = this.boundProject(id, userId);
+      assertBinding(bound, current);
+      if (bound.revision !== project.revision)
         return fail(409, '项目授权刚刚变更，请重试', 'PROJECT_AUTH_CHANGED');
-      project = { ...project, ...current, revision: (project.revision || 0) + 1 };
+      project = { ...bound, rootIdentity: current.rootIdentity, revision: (bound.revision || 0) + 1 };
       this.store.put('project', userId, project);
     }
-    if (
-      current.root !== project.root ||
-      current.rootIdentity.dev !== project.rootIdentity!.dev ||
-      current.rootIdentity.ino !== project.rootIdentity!.ino ||
-      (expectedRoot && project.root !== expectedRoot)
-    )
-      return fail(409, '项目目录已被替换或移动，请在桌面端重新连接', 'PROJECT_DIRECTORY_CHANGED');
     if (this.get(id, userId).revision !== project.revision)
       return fail(409, '项目授权刚刚变更，请重试', 'PROJECT_AUTH_CHANGED');
     return project;
@@ -175,8 +191,12 @@ export class ProjectService {
   async useFullAccess(id: string, userId: string) {
     const project = await this.requireAccess(id, userId);
     if (project.access !== 'read') return project;
+    const bound = this.boundProject(id, userId);
+    if (bound.revision !== project.revision)
+      return fail(409, '项目授权刚刚变更，请重试', 'PROJECT_AUTH_CHANGED');
+    assertBinding(bound, { root: project.root, rootIdentity: project.rootIdentity! });
     return this.store.put('project', userId, {
-      ...project,
+      ...bound,
       access: 'write' as const,
       revision: (project.revision || 0) + 1,
       updatedAt: now(),
@@ -205,7 +225,7 @@ export class ProjectService {
   ): Promise<ProjectDirectoryGrant> {
     if (!isAbsolute(directory) || directory.includes('\0'))
       return fail(400, '请选择有效的项目目录', 'PROJECT_DIRECTORY_INVALID');
-    const existing = projectId ? this.get(projectId, userId) : undefined;
+    const existing = projectId ? this.boundProject(projectId, userId) : undefined;
     if (prepareDirectory && (access !== 'write' || projectId))
       return fail(400, '新项目目录需要读写授权', 'PROJECT_DIRECTORY_INVALID');
     let selected, root: string;
@@ -213,12 +233,14 @@ export class ProjectService {
       selected = await this.identity(directory);
       root = selected.root;
     } catch (error) {
+      if (existing) return unavailable();
       if (!prepareDirectory || (error as NodeJS.ErrnoException).code !== 'ENOENT')
         return fail(400, '所选目录不可用，请重新选择项目文件夹', 'PROJECT_DIRECTORY_INVALID');
       const parent = await realpath(dirname(directory)).catch(() => null);
       if (!parent) return fail(400, '请先创建上级文件夹', 'PROJECT_DIRECTORY_INVALID');
       root = join(parent, basename(directory));
     }
+    if (existing && selected) assertBinding(existing, selected);
     if (prepareDirectory && root !== directory)
       return fail(409, '目录路径已改变，请重新确认', 'PROJECT_DIRECTORY_CHANGED');
     const blockedRoots = [
@@ -256,10 +278,13 @@ export class ProjectService {
       if (selected.root !== root)
         return fail(409, '目录路径已改变，请重新确认', 'PROJECT_DIRECTORY_CHANGED');
     }
-    const entries = await readdir(root, { withFileTypes: true });
-    const files = entries.filter((e) => e.isFile()).map((e) => e.name);
-    const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-    const engine = await detectProjectEngine(root, files, dirs);
+    let engine = existing?.engine;
+    if (engine === undefined) {
+      const entries = await readdir(root, { withFileTypes: true });
+      const files = entries.filter((e) => e.isFile()).map((e) => e.name);
+      const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+      engine = await detectProjectEngine(root, files, dirs);
+    }
     const token = randomBytes(32).toString('base64url'),
       expiresAt = new Date(Date.now() + 5 * 60000).toISOString();
     this.store.put<Grant>('project-grant', userId, {
@@ -289,29 +314,33 @@ export class ProjectService {
       return fail(403, '请通过桌面文件夹选择器授权此目录', 'PROJECT_GRANT_REQUIRED');
     if (input.createEngine !== undefined && grant.access !== 'write')
       return fail(403, '新项目目录需要读写授权', 'PROJECT_READ_ONLY');
-    if (grant.usedProjectId) return this.get(grant.usedProjectId, userId);
-    if (Date.parse(grant.expiresAt) <= Date.now())
+    if (grant.usedProjectId && !projectId) return this.get(grant.usedProjectId, userId);
+    if (!grant.usedProjectId && Date.parse(grant.expiresAt) <= Date.now())
       return fail(409, '目录选择已过期，请重新选择', 'PROJECT_GRANT_EXPIRED');
-    const selected = await this.identity(grant.root);
-    if (
-      selected.root !== grant.root ||
-      selected.rootIdentity.dev !== grant.rootIdentity.dev ||
-      selected.rootIdentity.ino !== grant.rootIdentity.ino
-    )
-      return fail(409, '所选目录已改变，请重新选择', 'PROJECT_DIRECTORY_CHANGED');
+    const selected = await this.identity(grant.root).catch((error) => {
+      if (projectId) return unavailable();
+      throw error;
+    });
     // Recheck after async filesystem work so concurrent submissions consume a
     // grant once and cannot create two projects for the same folder.
-    grant = this.store.get<Grant>('project-grant', grantId, userId)!;
-    if (grant.usedProjectId) return this.get(grant.usedProjectId, userId);
+    grant = this.store.get<Grant>('project-grant', grantId, userId);
+    if (!grant || grant.projectId !== projectId)
+      return fail(403, '请通过桌面文件夹选择器授权此目录', 'PROJECT_GRANT_REQUIRED');
+    const old = projectId ? this.boundProject(projectId, userId) : undefined;
+    if (old) assertBinding(old, selected);
+    if (
+      selected.root !== grant.root ||
+      selected.rootIdentity.dev !== grant.rootIdentity?.dev ||
+      selected.rootIdentity.ino !== grant.rootIdentity?.ino
+    )
+      return fail(409, '所选目录已改变，请重新选择', 'PROJECT_DIRECTORY_CHANGED');
+    if (grant.usedProjectId) return old ?? this.get(grant.usedProjectId, userId);
     if (Date.parse(grant.expiresAt) <= Date.now())
       return fail(409, '目录选择已过期，请重新选择', 'PROJECT_GRANT_EXPIRED');
-    if (busy?.()) return fail(409, '请先停止项目中的运行，再更换目录授权', 'PROJECT_BUSY');
+    if (busy?.()) return fail(409, '请先停止项目中的运行，再修改目录权限', 'PROJECT_BUSY');
     this.assertNoOverlap(grant.root, projectId);
-    const old = projectId ? this.get(projectId, userId) : undefined;
     const expertTeamId = input.expertTeamId === undefined ? old?.expertTeamId : input.expertTeamId;
-    // Explicit imports must match. Re-authorizing an existing project keeps its route
-    // when files in an early scaffold do not yet identify an engine.
-    const engine = input.createEngine ?? (old?.expertTeamId && grant.engine === '通用' ? old.engine : grant.engine);
+    const engine = old?.engine ?? input.createEngine ?? grant.engine;
     assertTeamEngine(expertTeamId, engine);
     const project: Project = {
       ...old,
@@ -320,8 +349,8 @@ export class ProjectService {
       description: input.description ?? old?.description ?? '',
       expertTeamId,
       engine,
-      root: grant.root,
-      rootIdentity: grant.rootIdentity,
+      root: old?.root ?? selected.root,
+      rootIdentity: old?.rootIdentity ?? selected.rootIdentity,
       source: old?.source ?? (input.createEngine === undefined ? 'imported' : 'created'),
       access: grant.access,
       status: old?.status || 'active',
@@ -351,7 +380,9 @@ export class ProjectService {
       access?: 'revoked';
     },
   ) {
-    const project = this.get(id, userId);
+    const project = this.boundProject(id, userId);
+    if ('root' in patch || 'rootIdentity' in patch || 'id' in patch)
+      return fail(400, '项目创建后不能修改目录绑定。', 'PROJECT_DIRECTORY_FIXED');
     assertTeamEngine(patch.expertTeamId, project.engine);
     return this.store.put<Project>('project', userId, {
       ...project,

@@ -375,6 +375,12 @@ export class ProjectMemoryIntake {
           if (!tool || !visibleRunIds.has(tool.runId) ||
               ['project_memory', 'propose_project_memory', 'search_archive', 'read_tool_result', 'search_tool_result', 'read_session_history'].includes(tool.name))
             throw new Error('该工具归档不在当前请求的可见运行范围。');
+          if (tool.name === 'read_file' || tool.name === 'search_project') {
+            const read = memoryToolReceipt(this.store, owner, projectId, sessionId, visibleRunIds, source.ref);
+            if (read?.resultDetails?.projectContextFile ||
+                (typeof read?.args.path === 'string' && /(?:^|[\\/])\.lightmao(?:[\\/]|$)/i.test(read.args.path)))
+              throw new Error('项目副本不能作为新记忆的独立证据，请引用原始消息或工程文件。');
+          }
         }
         if (replacesNoteId) {
           const old = await new ProjectMemoryFiles(this.store, root).recall(owner, projectId, undefined, replacesNoteId);

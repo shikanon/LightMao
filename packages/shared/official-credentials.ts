@@ -5,6 +5,7 @@ export const credentialLabels = {
   video: '视频生成',
   perception: '视觉与音频理解',
   voice: '豆包语音合成',
+  bailian: '桌宠实时语音（阿里云百炼）',
 } as const;
 export type CredentialKind = keyof typeof credentialLabels;
 export type CredentialStatus = {

@@ -5,15 +5,17 @@ import { access, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { IsolatedExecutor, IsolatedProcess } from './isolation.ts';
+import { windowsShellEnvironment } from './windows-shell.ts';
 
 export const shellName = process.platform === 'win32' ? 'powershell' : 'bash';
 
 async function workingDirectory(root: string, cwd = '.', fullDisk = false) {
-  const path = await realpath(resolve(root, cwd));
+  const path = await realpath(fullDisk && (cwd === '~' || cwd.startsWith('~/') || cwd.startsWith('~' + sep))
+    ? resolve(homedir(), '.' + cwd.slice(1)) : resolve(root, cwd));
   const rel = relative(root, path);
-  if (!(await stat(path)).isDirectory()) throw Error('命令工作目录必须是文件夹');
+  if (!(await stat(path)).isDirectory()) throw Object.assign(Error('命令工作目录必须是文件夹'), { code: 'ENOTDIR' });
   if (!fullDisk && (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)))
-    throw Error('命令工作目录必须是当前项目内的目录');
+    throw Object.assign(Error('命令工作目录必须是当前项目内的目录'), { code: 'PROJECT_PATH_FORBIDDEN', statusCode: 403 });
   return path;
 }
 
@@ -32,9 +34,9 @@ function systemPath() {
 }
 
 // GUI apps often lack a login PATH. Include system tools and the standard
-// Homebrew and Xcode toolchains. For personal PATH entries, grant only
-// specific CLI files and their resolved targets, never arbitrary directories.
-async function macTools(root: string) {
+// Homebrew and Xcode toolchains. In restricted mode grant only specific
+// CLI files and their resolved targets from personal PATH entries.
+async function macTools(root: string, fullDisk = false) {
   const pathEntries = [bundledSearch, resolve(import.meta.dirname, '../../dist/tools'),
     '/opt/homebrew/bin', '/usr/local/bin', '/Library/Developer/CommandLineTools/usr/bin',
     '/Applications/Xcode.app/Contents/Developer/usr/bin', '/usr/sbin', '/sbin'];
@@ -62,7 +64,7 @@ async function macTools(root: string) {
     return { dir, paths };
   }));
   for (const { dir, paths } of candidates) {
-    if (paths.length) {
+    if (fullDisk || paths.length) {
       pathEntries.push(dir);
       readPaths.push(...paths);
     }
@@ -75,14 +77,15 @@ async function macTools(root: string) {
   return { pathEntries, readPaths: [...new Set(readPaths)] };
 }
 
-async function windowsPowerShell(system: string) {
+async function windowsPowerShell(system: string, env: NodeJS.ProcessEnv) {
   const candidates = [
-    join(process.env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'),
-    ...systemPath().map(p => join(p, 'pwsh.exe')),
+    join(env.ProgramFiles || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'),
+    ...(env.PATH || '').split(delimiter).filter(isAbsolute).map(p => join(p, 'pwsh.exe')),
     join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
   ];
   for (const path of candidates) if (await executable(path)) return path;
-  throw Error('未找到 PowerShell，请安装 PowerShell 7 或启用 Windows PowerShell。');
+  throw Object.assign(Error('未找到 PowerShell，请安装 PowerShell 7 或启用 Windows PowerShell。'),
+    { code: 'POWERSHELL_NOT_FOUND' });
 }
 
 // PowerShell normally turns a native command's nonzero status into 1. Read
@@ -110,22 +113,19 @@ async function powershellArgs(command: string, scratch: string) {
 
 // Linux and Windows currently have no full OS runner in IsolatedExecutor.
 // Run natively as the desktop user, with a clean environment.
-async function nativeShell(command: string, cwd: string, fullDisk: boolean, signal?: AbortSignal): Promise<IsolatedProcess> {
+async function nativeShell(command: string, root: string, cwd: string, fullDisk: boolean, signal?: AbortSignal): Promise<IsolatedProcess> {
   const windows = process.platform === 'win32';
-  const system = process.env.SystemRoot || 'C:\\Windows';
-  const binary = windows ? await windowsPowerShell(system) : '/bin/bash';
   const scratch = await mkdtemp(join(tmpdir(), 'lm-shell-'));
   try {
+    const home = fullDisk ? homedir() : scratch;
     const env: NodeJS.ProcessEnv = {
-      PATH: [...systemPath(), bundledSearch, ...(windows ? [] : ['/usr/local/bin', '/usr/bin', '/bin'])].join(delimiter),
-      HOME: fullDisk ? homedir() : scratch, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: 'C.UTF-8',
+      LIGHTMAO_PROJECT_ROOT: root,
+      HOME: home, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: 'C.UTF-8',
+      ...(windows ? windowsShellEnvironment(process.env, home, fullDisk, bundledSearch)
+        : { PATH: [...systemPath(), bundledSearch, '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter) }),
     };
-    if (windows) {
-      env.USERPROFILE = env.HOME;
-      env.SystemRoot = system;
-      for (const name of ['COMSPEC', 'WINDIR', 'PATHEXT', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData'])
-        if (process.env[name]) env[name] = process.env[name];
-    }
+    const system = env.SystemRoot || 'C:\\Windows';
+    const binary = windows ? await windowsPowerShell(system, env) : '/bin/bash';
     const args = windows ? await powershellArgs(command, scratch) : bashArgs(command);
     signal?.throwIfAborted();
     const child = spawn(binary, args, { cwd, env, detached: !windows, windowsHide: true, stdio: 'pipe' });
@@ -186,16 +186,17 @@ export async function launchShell(
   const cwd = await workingDirectory(root, request.cwd, request.fullDisk);
   if (process.platform !== 'darwin') {
     if (request.protectedPaths?.length && !await protectedMounts(root, request.protectedPaths))
-      throw Error('无法保证指定文件只读，未启动命令。');
-    return nativeShell(request.command, cwd, !!request.fullDisk, signal);
+      throw Object.assign(Error('无法保证指定文件只读，未启动命令。'), { code: 'PROTECTED_PATH_UNAVAILABLE' });
+    return nativeShell(request.command, root, cwd, !!request.fullDisk, signal);
   }
   const status = await executor.ready();
-  if (!status.available) throw Error(status.error || 'macOS 沙箱不可用');
-  const tools = await macTools(root);
+  if (!status.available) throw Object.assign(Error(status.error || 'macOS 沙箱不可用'), { code: 'SHELL_UNAVAILABLE' });
+  const tools = await macTools(root, request.fullDisk);
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {
     root, cwd, writable: true, fullDisk: request.fullDisk, ...tools, protectedPaths: request.protectedPaths,
+    shellNetwork: request.fullDisk ? 'system' : undefined,
     readPaths: [...tools.readPaths, ...(request.attachmentPaths || [])],
-    env: { GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: { LIGHTMAO_PROJECT_ROOT: root, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
   });
 }

@@ -446,10 +446,10 @@ async function navigate(name) {
   const toggle = page.getByRole('button', { name: '展开导航', exact: true });
   if (await toggle.isVisible()) await toggle.click();
   const tool = ['插件', '技能', '工作台'].includes(name);
-  const container = name === '定时任务' ? page.locator('.projects-caption') : page.getByRole('navigation', { name: '主导航' });
-  await container
-    .getByRole('button', { name: tool ? '工具' : name, exact: true }).click();
-  if (tool) await page.getByRole('tab', { name, exact: true }).click();
+  const label = tool ? '工具' : name === '定时任务' ? '任务' : name;
+  await page.getByRole('navigation', { name: '主导航' })
+    .getByRole('button', { name: label, exact: true }).click();
+  if (tool || name === '定时任务') await page.getByRole('tab', { name, exact: true }).click();
 }
 async function waitRun(runId) {
   const result = await until(
@@ -868,7 +868,7 @@ try {
     'Graceful installed-app restart retains the real conversation and files; UI forks its completed turn and a new model run only reads, without replaying engine/write effects',
   );
   await navigate('定时任务');
-  await page.getByRole('button', { name: '创建任务', exact: true }).click();
+  await page.getByRole('button', { name: '新建定时任务', exact: true }).click();
   modal = page.getByRole('dialog');
   const taskName = '安装版真实只读任务';
   await modal.getByLabel('任务名称', { exact: true }).fill(taskName);
@@ -881,7 +881,7 @@ try {
   assert.equal(await modal.getByLabel('模型模式', { exact: true }).count(), 0);
   await modal.getByLabel('运行频率', { exact: true }).selectOption('interval');
   await modal.getByLabel('间隔（分钟）', { exact: true }).fill('1440');
-  await modal.getByRole('button', { name: '保存任务', exact: true }).click();
+  await modal.getByRole('button', { name: /^(保存任务|保存并启用)$/ }).click();
   const task = await until(
     () => localRows('schedule').find((v) => v.name === taskName),
     'Task was not persisted',
