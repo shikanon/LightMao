@@ -199,7 +199,11 @@ async function main() {
     const e = error as Error & { code?: string; statusCode?: number; directoryObservation?: unknown };
     const observation = requestedOperation === 'list_files' && e.code === PROJECT_DIRECTORY_MISSING
       ? missingDirectoryObservation(e.directoryObservation, requestedPath) : undefined;
-    const result = { ok: false, error: e.message, code: e.code, statusCode: e.statusCode,
+    const denial = e as Error & { permission?: string; resource?: string };
+    const message = e.code === 'ERR_ACCESS_DENIED'
+      ? [e.message, denial.permission, denial.resource, e.stack?.split('\n').slice(1, 5).join('\n')].filter(Boolean).join('\n')
+      : e.message;
+    const result = { ok: false, error: message, code: e.code, statusCode: e.statusCode,
       ...(observation ? { directoryObservation: observation } : {}) };
     const sourceMutation = workerFileMutationEffect(
       requestedOperation ?? '', requestedArguments, mutationPaths?.files() ?? [], result);

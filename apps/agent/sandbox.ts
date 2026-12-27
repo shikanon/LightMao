@@ -147,8 +147,7 @@ async function finishTemporaryFile(file: FileHandle, content: string | Buffer) {
     await file.sync();
   } catch (error) {
     if (process.platform !== 'win32' || !process.permission ||
-        (error as NodeJS.ErrnoException).code !== 'ERR_ACCESS_DENIED' ||
-        !(error instanceof Error && error.message.startsWith('fsync API'))) throw error;
+        (error as NodeJS.ErrnoException).code !== 'ERR_ACCESS_DENIED') throw error;
     const expected = Buffer.isBuffer(content) ? content : Buffer.from(content);
     const actual = Buffer.alloc(expected.length);
     let offset = 0;
