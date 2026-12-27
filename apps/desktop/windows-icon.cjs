@@ -61,31 +61,65 @@ function iconPath(profileDir, assets, logo) {
   return path;
 }
 
-function updateLink(path, icon, launcher) {
+function repositoryInfo(app) {
+  const { LIGHTMAO_REPOSITORY_REVISION: revision, LOCALAPPDATA, SystemRoot } = process.env;
+  if (
+    app.isPackaged ||
+    process.env.LIGHTMAO_QA_PROFILE ||
+    !LOCALAPPDATA ||
+    !SystemRoot ||
+    !/^[0-9a-f]{40}$/.test(revision || '') ||
+    app.getPath('userData').toLowerCase() !== join(app.getPath('appData'), 'LightMao').toLowerCase()
+  ) return;
+  const launcher = join(LOCALAPPDATA, 'LightMao', 'Launcher', 'Repository.vbs');
+  if (!existsSync(launcher)) return;
+  const name = '轻喵（仓库版）';
+  return {
+    appId: appId + '.repository',
+    name,
+    label: `${name} · v${require('../../package.json').version} · ${revision.slice(0, 8)}`,
+    launcher,
+    target: join(SystemRoot, 'System32', 'wscript.exe'),
+  };
+}
+
+function updateLink(path, icon, launcher, repository) {
   if (!existsSync(path)) return;
   const link = shell.readShortcutLink(path);
   const managed =
     basename(link.target).toLowerCase() === 'wscript.exe' &&
     link.args?.toLowerCase() === `//nologo "${launcher.toLowerCase()}"`;
-  if (!managed && link.appUserModelId !== appId) return;
-  if (link.icon !== icon || link.iconIndex !== 0) {
-    if (!shell.writeShortcutLink(path, 'update', { target: link.target, icon, iconIndex: 0 }))
+  if (repository) {
+    if (!managed || link.target.toLowerCase() !== repository.target.toLowerCase()) return;
+  } else if (!managed && link.appUserModelId !== appId) return;
+  const details = repository
+    ? { appUserModelId: repository.appId, description: repository.label + ' · 启动时检查 main 更新' }
+    : {};
+  if (
+    link.icon !== icon ||
+    link.iconIndex !== 0 ||
+    Object.entries(details).some(([key, value]) => link[key] !== value)
+  ) {
+    const options = { target: link.target, icon, iconIndex: 0, ...details };
+    if (!shell.writeShortcutLink(path, 'update', options))
       throw new Error('无法更新轻喵快捷方式图标');
   }
   if (managed) return `"${link.target}" ${link.args}`;
 }
 
-function syncWindowsIcon(app, win, icon) {
+function syncWindowsIcon(app, win, icon, repository) {
   let relaunchCommand = app.isPackaged
     ? `"${process.execPath}"`
     : `"${process.execPath}" "${join(__dirname, 'main.cjs')}"`;
-  // Isolated profiles must never change the user's shortcuts.
+  // A pinned repository window must follow the launcher across build slots.
+  if (repository) relaunchCommand = `"${repository.target}" //NoLogo "${repository.launcher}"`;
   if (
     !process.env.LIGHTMAO_QA_PROFILE &&
-    !process.env.LIGHTMAO_USER_DATA_DIR &&
+    (repository || !process.env.LIGHTMAO_USER_DATA_DIR) &&
     process.env.LOCALAPPDATA
   ) {
-    const launcher = join(process.env.LOCALAPPDATA, 'LightMao', 'Launcher', 'Launch-LightMao.vbs');
+    const launcher = repository?.launcher ||
+      join(process.env.LOCALAPPDATA, 'LightMao', 'Launcher', 'Launch-LightMao.vbs');
     const pinned = join(
       app.getPath('appData'),
       'Microsoft',
@@ -94,13 +128,14 @@ function syncWindowsIcon(app, win, icon) {
       'User Pinned',
       'TaskBar',
     );
+    const name = repository?.name || '轻喵';
     for (const path of [
-      join(app.getPath('desktop'), '轻喵.lnk'),
-      join(pinned, '轻喵.lnk'),
+      join(app.getPath('desktop'), name + '.lnk'),
+      join(pinned, name + '.lnk'),
       join(pinned, 'LightMao.lnk'),
     ]) {
       try {
-        const command = updateLink(path, icon, launcher);
+        const command = updateLink(path, icon, launcher, repository);
         if (command && existsSync(launcher)) relaunchCommand = command;
       } catch (error) {
         console.warn('轻喵快捷方式图标更新失败', error.message);
@@ -108,12 +143,12 @@ function syncWindowsIcon(app, win, icon) {
     }
   }
   win.setAppDetails({
-    appId,
+    appId: repository?.appId || appId,
     appIconPath: icon,
     appIconIndex: 0,
     relaunchCommand,
-    relaunchDisplayName: '轻喵',
+    relaunchDisplayName: repository?.name || '轻喵',
   });
 }
 
-module.exports = { appId, iconPath, syncWindowsIcon, updateLink };
+module.exports = { appId, repositoryInfo, iconPath, syncWindowsIcon, updateLink };

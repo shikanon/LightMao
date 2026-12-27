@@ -42,10 +42,11 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const root = resolve(__dirname, '../..');
   const { androidPreviewArgs, registerPhone } = require('./phone.cjs');
   app.setName('LightMao');
-  if (windowsIcon) app.setAppUserModelId(windowsIcon.appId);
   if (app.isPackaged) app.setPath('userData', join(app.getPath('appData'), 'LightMao Desktop'));
   if (process.env.LIGHTMAO_USER_DATA_DIR)
     app.setPath('userData', resolve(process.env.LIGHTMAO_USER_DATA_DIR));
+  const repository = windowsIcon?.repositoryInfo(app);
+  if (windowsIcon) app.setAppUserModelId(repository?.appId || windowsIcon.appId);
   const backendSettings = new BackendSettings(app.getPath('userData'));
   let storedBackend = { url: '', revision: 0 },
     configurationError = '';
@@ -185,7 +186,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     if (!tray || tray.isDestroyed()) return;
     const info = completionCount ? `${completionCount} 个会话已完成，待查看` :
       keepRunning ? '关闭窗口后继续运行' : '关闭窗口后退出';
-    tray.setToolTip(`轻喵 · ${info}`);
+    tray.setToolTip(`${repository?.label || '轻喵'} · ${info}`);
   }
   function updateMenu() {
     if (!tray) return;
@@ -200,7 +201,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     }
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: '打开轻喵', click: openWindow },
+        { label: '打开' + (repository?.label || '轻喵'), click: openWindow },
         { label: '和轻喵聊天', click: () => desktopPet.openVoice('chat') },
         { label: '语音操作电脑', click: () => desktopPet.openVoice('control') },
         {
@@ -537,7 +538,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           if (params.isEditable || !params.selectionText || !params.editFlags.canCopy) return;
           Menu.buildFromTemplate([{ role: 'copy', label: '复制' }]).popup({ window: win });
         });
-        windowsIcon?.syncWindowsIcon(app, win, launchIcon);
+        windowsIcon?.syncWindowsIcon(app, win, launchIcon, repository);
         const updater = await require('./update.cjs').registerUpdater({
           app, ipcMain, net: require('electron').net, shell, trusted, win, powerMonitor,
           automatic, portable,
@@ -661,8 +662,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           if (icon) {
             if (process.platform === 'darwin') app.dock.setIcon(icon);
             else win.setIcon(icon);
-            windowsIcon?.syncWindowsIcon(app, win, icon);
             tray?.setImage(trayIcon(icon));
+            windowsIcon?.syncWindowsIcon(app, win, icon, repository);
             applyCompletionCount();
           }
           desktopPet?.applySkin();
