@@ -185,7 +185,10 @@ try {
       preAutoEntitlements: false,
       optionsForFile: () => ({ hardenedRuntime: false }),
     },
-    extendInfo: { LSMinimumSystemVersion: '13.0' },
+    extendInfo: {
+      LSMinimumSystemVersion: '13.0',
+      NSMicrophoneUsageDescription: '轻喵语音聊天和语音操作电脑需要麦克风，语音会发送到阿里云百炼。',
+    },
   });
   const app = join(directory, 'LightMao.app');
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);

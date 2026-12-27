@@ -72,6 +72,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   let win,
     tray,
     desktopPet,
+    voice,
     disposeTransport,
     shuttingDown = false,
     quitAllowed = false,
@@ -199,6 +200,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: '打开轻喵', click: openWindow },
+        { label: '和轻喵聊天', click: () => desktopPet.openVoice('chat') },
+        { label: '语音操作电脑', click: () => desktopPet.openVoice('control') },
         {
           label: '显示桌面宠物',
           type: 'checkbox',
@@ -450,6 +453,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       // Destroying the last window inside drain can synchronously re-enter quit.
       if (shuttingDown) return;
       shuttingDown = true;
+      voice?.dispose();
       desktopPet?.dispose();
       void drain()
         .catch((error) => console.error('Desktop shutdown failed', error.message))
@@ -474,11 +478,12 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
         }
         const launchIcon = appIcon();
         if (process.platform === 'darwin') app.dock.setIcon(launchIcon);
-        const setWorkspaceMenuEnabled = installApplicationMenu((action) => {
+        const openWorkspacePage = (action) => {
           if (!win || win.isDestroyed() || shuttingDown) return;
           openWindow();
           win.webContents.send('lightmao:file-menu-action', action);
-        });
+        };
+        const setWorkspaceMenuEnabled = installApplicationMenu(openWorkspacePage);
         const localEnv = {
           ...process.env,
           LIGHTMAO_DATA_DIR: dataDir,
@@ -661,7 +666,18 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           desktopPet?.applySkin();
           return appearance;
         });
+        voice = require('./voice-session.cjs').installVoice({
+          win, trusted, profile: app.getPath('userData'), ipcMain, powerMonitor,
+          safeStorage: require('electron').safeStorage,
+          globalShortcut: require('electron').globalShortcut,
+          settings: () => openWorkspacePage('pet'),
+          open: mode => desktopPet.openVoice(mode),
+          toggle: mode => desktopPet.toggleVoice(mode),
+          shortcut: desktopSettings.voiceShortcut === true,
+          saveShortcut: voiceShortcut => saveDesktopSettings({ voiceShortcut }),
+        });
         desktopPet = createDesktopPet({
+          voice,
           profile: app.getPath('userData'),
           openWorkbench: openWindow,
           uiSkin,

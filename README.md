@@ -53,6 +53,18 @@ pnpm desktop
 
 开发验证可运行 `node --import tsx --test tests/desktop-phone.test.ts`。执行 `pnpm build:desktop` 后，运行 `node --import tsx scripts/qa-phone.mjs`，用隔离账号、模拟模型和真实桌面 Agent 验证配对、项目会话、发送任务和退出登录。
 
+### 桌宠实时语音与语音操作
+
+在 macOS 或 Windows 桌面端打开「设置 → 桌面宠物」，保存阿里云百炼北京地域的 API Key。密钥由系统加密，保存在当前电脑的 LightMao 配置目录。点击轻喵身边的麦克风，或从托盘菜单启动语音。也可以在设置里开启语音操作快捷键，macOS 用 `⌘ ⇧ Space`，Windows 用 `Ctrl + Shift + Space`，再按一次结束。
+
+- **语音聊天**使用 `qwen3.5-omni-flash-realtime`，支持字幕和打断。聊天内容不会触发电脑操作。
+- **操作电脑**使用 `qwen3-asr-flash-realtime`。试试「打开计算器」「读一下当前窗口」「点击继续」「全选」。先将光标放在可编辑的非密码输入框，再说「输入你好」。每次说一条，停顿后执行。多个同名按钮会提示你重新选择。
+- **复杂任务**交给已登录的 LightMao 当前会话，沿用项目、工作台和工具权限。说「停止」或点「打断」可请求中止这次语音任务。静音只暂停收音。结束语音或切换模式会断开当前连接并请求停止语音任务。
+
+首次使用需允许麦克风权限。macOS 操作窗口还需允许「辅助功能」，Windows 需允许桌面应用访问麦克风，目标应用要提供可用的辅助功能控件。语音开启期间，麦克风音频会发往百炼北京节点，可能产生费用。可在[百炼控制台](https://bailian.console.aliyun.com/cn-beijing/costing-balance/free-quota?model=audio)查看额度。不要口述密码或密钥。
+
+开发验证可运行 `node --import tsx --test tests/voice*.test.ts`。构建桌面端后，用 `node scripts/qa-voice-offline.mjs` 验证模拟录音与浮窗，用 `node --import tsx scripts/qa-voice-agent.mjs` 验证隔离项目中的 Agent 任务。在有图形桌面的目标系统运行 `node scripts/qa-voice-control.mjs` 验证真实窗口输入和点击。
+
 ### 首次启动与系统权限
 
 Windows 和 macOS 桌面端启动及登录时不会弹出「系统权限检查」。当前对话中的任务访问文件或执行本地命令时，如果检测到系统拒绝访问，会显示授权指引，同一轮任务只提示一次。可随时在「设置 → 常规 → 检查系统权限」手动检查。此项与账号角色和 Agent 工具权限分开管理。

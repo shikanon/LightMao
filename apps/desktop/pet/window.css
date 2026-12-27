@@ -86,6 +86,20 @@ button {
 .pet-toolbar button:hover {
   background: var(--pet-toolbar-hover, #f5e8e5);
 }
+.pet-toolbar #voice {
+  display: grid;
+  place-items: center;
+}
+.pet-toolbar #voice[aria-expanded='true'] {
+  background: #107e6b;
+  color: white;
+}
+@media (max-width: 130px) {
+  .pet-toolbar button, .grip {
+    padding-inline: 3px;
+    white-space: nowrap;
+  }
+}
 
 .pet-toolbar [data-tooltip]::after {
   content: attr(data-tooltip) / '';

@@ -2,6 +2,7 @@ const { BrowserWindow, ipcMain, screen } = require('electron');
 const { mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createVoiceWindow } = require('./pet/voice-window.cjs');
 
 const pagePath = join(__dirname, 'pet', 'index.html');
 const pageURL = pathToFileURL(pagePath).href;
@@ -28,12 +29,16 @@ const activities = new Set([
 ]);
 const validSize = (size) => typeof size === 'string' && Object.hasOwn(sizes, size);
 
-function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
+function createDesktopPet({ profile, openWorkbench, uiSkin, onChange, voice }) {
   const settingsPath = join(profile, 'desktop-pet.json');
   let settings = { ...defaults };
   let motionStartedAt = Date.now();
   let position;
   let pet;
+  const panel = createVoiceWindow(voice, () => pet?.getBounds(), () => {
+    if (pet && !pet.isDestroyed() && !pet.webContents.isLoadingMainFrame())
+      pet.webContents.send('lightmao:pet-voice', panel.visible());
+  });
   let moveTimer;
   let working = false;
   let layoutPosition;
@@ -88,6 +93,7 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
       layoutPosition = `${next.x}:${next.y}`;
       pet.setBounds(next);
     }
+    panel.fitToScreen();
   }
 
   function applyTopMode(window) {
@@ -174,6 +180,7 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
     const window = new BrowserWindow({
       ...bounds(),
       title: '轻喵桌面宠物',
+      focusable: false,
       frame: false,
       transparent: true,
       resizable: false,
@@ -196,6 +203,7 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     window.webContents.on('did-finish-load', () => {
       sendSkin(window);
+      window.webContents.send('lightmao:pet-voice', panel.visible());
       if (settings.reactToActivity && working)
         window.webContents.send('lightmao:pet-activity', 'working');
     });
@@ -289,6 +297,10 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
     )
       return;
     if (action === 'open') openWorkbench();
+    if (action === 'voice') {
+      if (panel.visible()) panel.close();
+      else panel.openVoice('chat');
+    }
     if (action === 'hide') hidePet();
   }
 
@@ -307,6 +319,8 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
     getPreferences,
     update,
     signal,
+    openVoice: panel.openVoice,
+    toggleVoice: panel.toggleVoice,
     applySkin,
     start: syncWindow,
     dispose() {
@@ -321,6 +335,7 @@ function createDesktopPet({ profile, openWorkbench, uiSkin, onChange }) {
       screen.removeListener('display-removed', fitToScreen);
       screen.removeListener('display-metrics-changed', fitToScreen);
       ipcMain.removeListener('lightmao:pet-action', petAction);
+      panel.close();
       pet?.destroy();
     },
   };
