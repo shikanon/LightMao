@@ -9,11 +9,12 @@ import type { IsolatedExecutor, IsolatedProcess } from './isolation.ts';
 export const shellName = process.platform === 'win32' ? 'powershell' : 'bash';
 
 async function workingDirectory(root: string, cwd = '.', fullDisk = false) {
-  const path = await realpath(resolve(root, cwd));
+  const path = await realpath(fullDisk && (cwd === '~' || cwd.startsWith('~/') || cwd.startsWith('~' + sep))
+    ? resolve(homedir(), '.' + cwd.slice(1)) : resolve(root, cwd));
   const rel = relative(root, path);
-  if (!(await stat(path)).isDirectory()) throw Error('命令工作目录必须是文件夹');
+  if (!(await stat(path)).isDirectory()) throw Object.assign(Error('命令工作目录必须是文件夹'), { code: 'ENOTDIR' });
   if (!fullDisk && (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)))
-    throw Error('命令工作目录必须是当前项目内的目录');
+    throw Object.assign(Error('命令工作目录必须是当前项目内的目录'), { code: 'PROJECT_PATH_FORBIDDEN', statusCode: 403 });
   return path;
 }
 
@@ -82,7 +83,8 @@ async function windowsPowerShell(system: string) {
     join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
   ];
   for (const path of candidates) if (await executable(path)) return path;
-  throw Error('未找到 PowerShell，请安装 PowerShell 7 或启用 Windows PowerShell。');
+  throw Object.assign(Error('未找到 PowerShell，请安装 PowerShell 7 或启用 Windows PowerShell。'),
+    { code: 'POWERSHELL_NOT_FOUND' });
 }
 
 // PowerShell normally turns a native command's nonzero status into 1. Read
@@ -186,11 +188,11 @@ export async function launchShell(
   const cwd = await workingDirectory(root, request.cwd, request.fullDisk);
   if (process.platform !== 'darwin') {
     if (request.protectedPaths?.length && !await protectedMounts(root, request.protectedPaths))
-      throw Error('无法保证指定文件只读，未启动命令。');
+      throw Object.assign(Error('无法保证指定文件只读，未启动命令。'), { code: 'PROTECTED_PATH_UNAVAILABLE' });
     return nativeShell(request.command, cwd, !!request.fullDisk, signal);
   }
   const status = await executor.ready();
-  if (!status.available) throw Error(status.error || 'macOS 沙箱不可用');
+  if (!status.available) throw Object.assign(Error(status.error || 'macOS 沙箱不可用'), { code: 'SHELL_UNAVAILABLE' });
   const tools = await macTools(root);
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {

@@ -649,7 +649,7 @@ export class IsolatedExecutor {
     signal?.throwIfAborted();
     if (this.closed) failed('工具运行器已停止');
     if (!/^[a-z]:\\.+/i.test(root) || /[*,?]/.test(root))
-      failed('文件工具只支持本机项目子目录', 'PROJECT_PATH_FORBIDDEN');
+      failed('Windows 文件工具需要本机盘符下的子目录，不支持盘符根目录、网络路径或含逗号、*、? 的目录。', 'PROJECT_PATH_FORBIDDEN');
     const entry = fileWorkerPath(writable, operation, args);
     const child = spawn(process.execPath, [
       '--permission', '--allow-fs-read=' + root,

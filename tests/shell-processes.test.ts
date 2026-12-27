@@ -6,13 +6,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { IsolatedExecutor, type IsolatedProcess } from '../apps/agent/isolation.ts';
-import { launchShell } from '../apps/agent/shell-launcher.ts';
+import { launchShell, shellName } from '../apps/agent/shell-launcher.ts';
 import { ShellProcesses, type ShellScope } from '../apps/agent/shell-processes.ts';
+import { createShellTools } from '../apps/agent/shell-tools.ts';
+import { shellToolNames } from '../packages/shared/shell-tools.ts';
 
 const scope: ShellScope = {
   owner: 'alice', session: 'one', project: 'one', root: process.cwd(), revision: 1, run: 'first',
 };
 const hold = 'setInterval(() => {}, 1000)';
+function toolCaller(manager: ShellProcesses, acceptance?: Parameters<typeof createShellTools>[4]) {
+  const tools = createShellTools(manager, scope, shellToolNames, new AbortController().signal, acceptance);
+  return async (name: string, args: object) => {
+    const result = await tools.find(tool => tool.name === name)!.execute('call', args);
+    const first = result.content[0];
+    assert.ok(first.type === 'text');
+    return { details: result.details, value: JSON.parse(first.text) };
+  };
+}
+
 function fixture(t: TestContext, waitForLaunch = 0) {
   const children: number[] = [];
   const manager = new ShellProcesses(async (context, { command }) => {
@@ -112,6 +124,90 @@ test('background input waits for process startup and failure before launch settl
   assert.equal(unavailable.list(scope).processes.length, 1);
 });
 
+test('failed launch and rejected interactive input keep the reason, process ID and host code without exposing stdin', async t => {
+  const manager = new ShellProcesses(async () => {
+    throw Object.assign(Error('launch denied'), { code: 'EACCES', statusCode: 403 });
+  });
+  t.after(() => manager.close());
+  const call = toolCaller(manager);
+  const start = await call(shellName, { command: 'command-canary', interactive: true });
+  const { process_id } = start.value;
+  const write = await call('process_write', { process_id, input: 'stdin-canary' });
+  for (const result of [start, write]) {
+    for (const value of [result.value, result.details]) {
+      assert.equal(value.code, 'EACCES');
+      assert.equal(value.statusCode, 403);
+      assert.equal(value.status, 'failed');
+      assert.equal(value.exit_code, null);
+      assert.equal(value.error, 'launch denied');
+      assert.equal(value.process_id, process_id);
+    }
+    assert.equal(result.details.failed, true);
+    assert.doesNotMatch(JSON.stringify(result), /canary/);
+  }
+  assert.equal(write.value.input_sent, false);
+  const missing = await call('process_write', { process_id: 'missing', input: 'stdin-canary' });
+  assert.equal(missing.value.code, 'PROCESS_NOT_FOUND');
+  assert.equal(missing.value.input_sent, false);
+  assert.match(missing.value.error, /process_list/);
+  assert.doesNotMatch(JSON.stringify(missing), /canary|launch denied/);
+});
+
+test('process_read honors optional limits and diagnoses invalid cursors without moving the unread position', async t => {
+  const { manager } = fixture(t);
+  const call = toolCaller(manager);
+  const { value: first } = await call(shellName, { command: "process.stdout.write('ab🍎c')" });
+  const ref = { process_id: first.process_id };
+  assert.equal(first.output_start, 0);
+  assert.equal(first.cursor, 5);
+  assert.equal((await call('process_read', { ...ref, cursor: 6 })).value.total_chars, 5);
+  assert.equal((await call('process_read', { ...ref, cursor: 3 })).value.code, 'PROCESS_CURSOR_INVALID');
+  assert.equal((await call('process_read', { ...ref, cursor: 2, limit: 1 })).value.code, 'PROCESS_LIMIT_INVALID');
+  const page = (await call('process_read', { ...ref, cursor: 0, limit: 3 })).value;
+  assert.equal(page.output, 'ab');
+  assert.equal(page.cursor, 2);
+  assert.equal(page.has_more, true);
+  const next = (await call('process_read', { ...ref, cursor: page.cursor, limit: 3 })).value;
+  assert.equal(next.output_start, 2);
+  assert.equal(next.output, '🍎c');
+  assert.equal(next.has_more, false);
+  assert.equal((await call('process_read', ref)).value.output, '');
+});
+
+test('a closed stdin reports uncertain delivery even when the process exits successfully',
+  { skip: process.platform === 'win32' }, async t => {
+    const { manager } = fixture(t);
+    const call = toolCaller(manager);
+    const { value } = await call(shellName, {
+      command: "require('node:fs').closeSync(0); process.stdout.write('ready'); setTimeout(() => {}, 400)",
+      interactive: true,
+    });
+    assert.equal(value.output, 'ready');
+    const write = await call('process_write', {
+      process_id: value.process_id, input: 'stdin-canary', yield_time_ms: 3000,
+    });
+    assert.equal(write.value.exit_code, 0);
+    assert.equal(write.value.stdin_code, 'EPIPE');
+    assert.equal(write.details.failed, true);
+    assert.equal(write.details.outcome, 'unknown');
+    assert.match(write.value.error, /勿重复发送/);
+    assert.doesNotMatch(JSON.stringify(write), /stdin-canary/);
+  });
+
+test('a failed verification observer cannot erase a dispatched command receipt', async t => {
+  const { manager, children } = fixture(t);
+  const call = toolCaller(manager, {
+    prepareCommand() { return; },
+    async observeProcess() { throw Error('internal-canary'); },
+  } as unknown as Parameters<typeof createShellTools>[4]);
+  const { value } = await call(shellName, { command: "process.stdout.write('saved')" });
+  assert.equal(value.exit_code, 0);
+  assert.equal(value.output, 'saved');
+  assert.match(value.verification_error, /不要重复执行/);
+  assert.doesNotMatch(JSON.stringify(value), /internal-canary/);
+  assert.equal(children.length, 1);
+});
+
 test('aborting a poll drops the waiter while aborting the launching scope stops the process', async t => {
   const { manager } = fixture(t);
   const launch = new AbortController();
@@ -132,6 +228,8 @@ test('large merged output is bounded, paged, Unicode-safe and explicitly signals
   const job = await manager.start(scope, { command: "process.stdout.write('界🍎'.repeat(120000) + 'END')" });
   assert.equal(job.status, 'exited');
   assert.equal(job.truncated, true);
+  assert.ok(job.output_start > 0);
+  assert.equal(job.output_start + job.output.length, job.cursor);
   assert.equal(job.has_more, true);
   const ref = { process_id: job.process_id };
   let page: Awaited<ReturnType<ShellProcesses['read']>> = job;
@@ -154,6 +252,8 @@ test('hard timeout, abort, and closing during spawn leave no active jobs', async
   const { manager, children } = fixture(t, 50);
   const delayed = await manager.start(scope, { command: hold, timeout_ms: 20 });
   assert.equal(delayed.status, 'timed_out');
+  assert.equal(delayed.code, 'PROCESS_TIMEOUT');
+  assert.equal(delayed.timeout_ms, 20);
   const controller = new AbortController();
   const job = await manager.start(scope, { command: hold, background: true }, controller.signal);
   assert.equal(job.status, 'starting');

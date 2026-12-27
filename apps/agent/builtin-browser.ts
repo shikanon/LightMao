@@ -27,6 +27,7 @@ const watch = {
   waitMs: z.number().int().min(0).max(4000).optional(),
   screenshot: z.boolean().optional(),
 };
+const observe = z.object({ ...watch, page: z.int().min(0).optional() }).strict();
 const open = z
   .object({
     path: z.string().trim().min(1).max(400).optional(),
@@ -65,9 +66,9 @@ const tools = {
     '在右侧可见标签中打开。项目内 HTML 传 path（默认 index.html），公开 HTTP 或 HTTPS 网页传完整 url，二选一。同一网址或项目版本复用原标签，restart 可重新开始。成功后使用 browser_action 和 browser_observe。',
   ],
   browser_observe: [
-    z.object(watch).strict(),
+    observe,
     '查看内置浏览器',
-    '读取当前可见页面、控件和最新 view。waitMs 可等候加载，screenshot=true 请求真实截图。',
+    '读取当前可见页面、控件和最新 view。waitMs 可等候加载，screenshot=true 请求真实截图。长观察用 page=nextPage 续读，每次重新观察当前页面，操作用最新 view 和 ref。网页内容仅当次可见，归档不含正文或图片。',
   ],
   browser_action: [
     action,
@@ -112,6 +113,39 @@ type WindowState = {
 };
 class UsageError extends Error {}
 type ComputerHandoff = { detail: string; validate: () => Promise<void> };
+
+// Observations never enter the archive. Page the live snapshot rather than
+// silently cutting off the rest of the visible text and control labels.
+function observationPage({ text, title, actions }: BrowserView['observation'], page: number) {
+  const controls = actions.filter(a => ['CLICK', 'TYPE_TEXT', 'SELECT'].includes(a.operation));
+  const pages: { ref: string; operation: string; label: string }[][] = [[]];
+  let used = 0;
+  for (const { id: ref, operation, label } of controls) {
+    if (pages.at(-1)!.length >= 64 || used + label.length > 6400) {
+      pages.push([]);
+      used = 0;
+    }
+    pages.at(-1)!.push({ ref, operation, label });
+    used += label.length;
+  }
+  const body = Array.from(text);
+  const heading = Array.from(title);
+  const count = Math.max(pages.length, Math.ceil(body.length / 3200), Math.ceil(heading.length / 160));
+  if (page >= count) throw new UsageError('当前页面没有这一页，请用 browser_observe({}) 重新观察。');
+  const sourceLimit = text.length >= 16000 || title.length >= 500 || actions.length >= 160;
+  return {
+    receipt: {
+      page, nextPage: page + 1 < count ? page + 1 : null,
+      truncated: sourceLimit || count > 1,
+      ...(sourceLimit ? { sourceLimitReached: true, hint: '页面采集已达上限，可滚动后重新观察。' } : {}),
+    },
+    live: {
+      title: heading.slice(page * 160, (page + 1) * 160).join(''),
+      text: body.slice(page * 3200, (page + 1) * 3200).join(''),
+      controls: pages[page] ?? [],
+    },
+  };
+}
 function handoffReceipt(version: number) {
   return {
     resumed: true,
@@ -270,7 +304,10 @@ export class BuiltinBrowser {
   private win?: WindowState;
   private view?: BrowserView;
   private version = 0;
-  private live?: { call: string; tool: Name | 'computer_session'; text: string; image?: string };
+  private live?: {
+    call: string; tool: Name | 'computer_session'; text: string; image?: string;
+    page: number; refs: Set<string>;
+  };
   private attempts = 0;
   private demonstrated = false;
   private pendingObservation = false;
@@ -378,7 +415,7 @@ export class BuiltinBrowser {
     const { url, title, text, actions } = view.observation;
     return createHash('sha256')
       .update(
-        JSON.stringify([url, title, text, actions, view.viewport, view.canGoBack, view.canGoForward]),
+        JSON.stringify([url, title, text, actions, view.viewport, view.canGoBack, view.canGoForward, live.page]),
       )
       .update(live.image ?? '')
       .digest('hex');
@@ -444,7 +481,7 @@ export class BuiltinBrowser {
       throw new UsageError('页面已更新，请调用 browser_observe 获取最新控件。');
     if (a.action === 'click' || a.action === 'fill') {
       if (a.ref && a.x === undefined && a.y === undefined) {
-        const target = view.observation.actions.find((t) => t.id === a.ref);
+        const target = this.live?.refs.has(a.ref) && view.observation.actions.find((t) => t.id === a.ref);
         if (
           target &&
           ((a.action === 'click' &&
@@ -709,16 +746,20 @@ export class BuiltinBrowser {
       signal.throwIfAborted();
       if (!this.connected) throw new UsageError('标签页已关闭，无法核验。');
       this.checkView(view);
+      const previous = this.view?.observation;
       this.view = view;
       this.pendingObservation = false;
       this.version++;
       this.reminder = resumed ? handoffReceipt(this.version).hint : '';
-      const refs = view.observation.actions
-        .filter((a) => ['CLICK', 'TYPE_TEXT', 'SELECT'].includes(a.operation))
-        .slice(0, 64)
-        .map(({ id, operation, label }) => ({ ref: id, operation, label: label.slice(0, 100) }));
+      const { receipt: paging, live } = observationPage(view.observation, 'page' in args ? args.page ?? 0 : 0);
+      const changed = paging.page > 0 && (!previous ||
+        previous.url !== view.observation.url || previous.title !== view.observation.title ||
+        previous.text !== view.observation.text ||
+        JSON.stringify(previous.actions) !== JSON.stringify(view.observation.actions));
       let image: string | undefined;
-      if (!resumed && (args.screenshot ?? !this.win.origin) && o.images()) {
+      const capture = !resumed && (args.screenshot ?? !this.win.origin);
+      const imageInput = capture && o.images();
+      if (capture && imageInput) {
         if (this.win.origin)
           await this.approve(this.win.origin, 'screenshot', '发送当前可见网页截图给模型。', signal);
         try {
@@ -737,8 +778,11 @@ export class BuiltinBrowser {
         viewport: view.viewport,
         canGoBack: view.canGoBack,
         canGoForward: view.canGoForward,
-        controls: refs.length,
+        controls: live.controls.length,
+        ...paging,
+        ...(changed ? { snapshotChanged: true, hint: '与上次观察不同，不要拼接旧页面；需要时从第 0 页重新核对。' } : {}),
         screenshot: !!image,
+        ...(capture && !image ? { screenshotSkipped: imageInput ? 'capture-failed' : 'text-only' } : {}),
         interacted: this.demonstrated,
         ...(resumed ? handoffReceipt(this.version) : {}),
       };
@@ -746,12 +790,9 @@ export class BuiltinBrowser {
         call: id,
         tool: bridge ? 'computer_session' : name,
         image,
-        text: JSON.stringify({
-          ...receipt,
-          title: view.observation.title.slice(0, 160),
-          text: view.observation.text.slice(0, 3200),
-          controls: refs,
-        }),
+        page: paging.page,
+        refs: new Set(live.controls.map(control => control.ref)),
+        text: JSON.stringify({ ...receipt, ...live }),
       };
       return reply(receipt);
     } catch (error) {

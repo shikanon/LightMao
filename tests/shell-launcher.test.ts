@@ -74,7 +74,8 @@ test('shell rejects path escapes, non-directories, invalid commands and pre-disp
   await writeFile(join(root, 'file'), 'data');
   await symlink(dir, join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
   for (const cwd of ['..', 'file', 'link', dir])
-    await assert.rejects(run('echo unexpected', cwd), /工作目录/);
+    await assert.rejects(run('echo unexpected', cwd),
+      { message: /工作目录/, code: cwd === 'file' ? 'ENOTDIR' : 'PROJECT_PATH_FORBIDDEN' });
   for (const command of [' ', '\0']) await assert.rejects(run(command), /有效的命令/);
   await assert.rejects(launchShell(executor, { root, command: 'echo unexpected' }, AbortSignal.abort()),
     { name: 'AbortError' });

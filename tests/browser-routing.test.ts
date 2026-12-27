@@ -13,6 +13,10 @@ test('only an explicit user request overrides the selected default for the curre
   assert.equal(previewMode('panel', '参考链接'), 'panel');
   assert.equal(previewMode('system', '预览 index.html'), 'system');
   assert.equal(previewMode('system', '使用内置浏览器预览 index.html'), 'panel');
+  assert.equal(previewMode('system', '使用 browser use 打开 index.html'), 'panel');
+  assert.equal(previewMode('system', '不要用 browser use 打开网页'), 'system');
+  assert.equal(previewMode('system', '如何用 browser use 打开网页？'), 'system');
+  assert.equal(previewMode('system', '使用 computer use 打开网页'), 'system');
   assert.equal(previewMode('system', '不要使用内置浏览器预览'), 'system');
   assert.equal(previewMode('system', '如何使用内置浏览器预览？'), 'system');
   const messages = [
