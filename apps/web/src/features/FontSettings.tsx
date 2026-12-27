@@ -5,9 +5,9 @@ import './font-settings.css';
 
 const fonts = [
   { id: 'system', name: '系统默认', detail: '跟随系统' },
-  { id: 'mao-hand', name: '轻喵手写', detail: '预览版 · 120 字' },
+  { id: 'mao-hand', name: '轻喵手写', detail: '预览版 · 180 字' },
 ] as const;
-const example = '轻喵手写　我的工作区　新建会话\n查看项目文件　搜索消息　检查更新';
+const example = '你好，轻喵！请帮我总结今天的报告。\n选择模型　语音识别　图片预览　复制链接';
 
 export function FontSettings({ children }: { children?: ReactNode }) {
   const [font, setFont] = useState(currentInterfaceFont);
