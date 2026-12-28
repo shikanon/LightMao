@@ -5,10 +5,11 @@ import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import type {} from 'remark-parse';
 import type { Plugin } from 'unified';
 import { Check, Copy } from 'lucide-react';
+import { remarkProjectFiles, type FileContext } from '../features/message-files';
 import { copyText } from '../clipboard';
 
 // Enable just tables so ordinary text and project links keep their existing semantics.
-const remarkTables: Plugin = function () {
+export const remarkTables: Plugin = function () {
   const data = this.data();
   (data.micromarkExtensions ??= []).push(gfmTable());
   (data.fromMarkdownExtensions ??= []).push(gfmTableFromMarkdown());
@@ -22,37 +23,21 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   );
 }
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  url?: string;
-  children?: MarkdownNode[];
-};
-
-// Work on the parsed tree so fenced examples and existing link labels stay literal.
-const remarkFileLinks: Plugin<[(value: string) => boolean]> = (isFile) => {
-  function visit(node: MarkdownNode) {
-    if (!node.children || node.type === 'link' || node.type === 'linkReference') return;
-    node.children.forEach((child, index, siblings) => {
-      if (child.type === 'inlineCode' && child.value && isFile(child.value)) {
-        siblings[index] = { type: 'link', url: child.value, children: [child] };
-      } else {
-        visit(child);
-      }
-    });
-  }
-  return visit;
-};
-
 type MarkdownProps = Omit<Options, 'remarkPlugins'> & {
-  isInlineFile?: (value: string) => boolean;
+  projectFiles?: FileContext;
 };
 
-export const Markdown = memo(function Markdown({ components, isInlineFile, ...props }: MarkdownProps) {
+export const Markdown = memo(function Markdown({
+  components,
+  projectFiles,
+  ...props
+}: MarkdownProps) {
   return (
     <ReactMarkdown
       {...props}
-      remarkPlugins={isInlineFile ? [remarkTables, [remarkFileLinks, isInlineFile]] : [remarkTables]}
+      remarkPlugins={
+        projectFiles ? [remarkTables, [remarkProjectFiles, projectFiles]] : [remarkTables]
+      }
       components={{ table: MarkdownTable, ...components }}
     />
   );
@@ -88,12 +73,7 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     <div className="md-code-block">
       <div className="md-code-header">
         <span>{language}</span>
-        <button
-          type="button"
-          className="md-code-copy"
-          aria-label="复制代码"
-          onClick={handleCopy}
-        >
+        <button type="button" className="md-code-copy" aria-label="复制代码" onClick={handleCopy}>
           {copied ? <Check size={12} /> : <Copy size={12} />}
           <span>{copied ? '已复制' : '复制'}</span>
         </button>

@@ -10,6 +10,7 @@ import type {
 import { api, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
+import { PhoneFiles } from './phone-files';
 import { SettingHelp } from './SettingHelp';
 
 type RunView = Run & { decision?: { id: string; question: string; options: string[] } };
@@ -22,7 +23,7 @@ function id(value: unknown) {
 
 // Only typed operations and projections cross the bridge. The renderer retains
 // desktop authentication and uses the normal local Agent transport.
-async function command(input: unknown, changed: () => void) {
+async function command(input: unknown, changed: () => void, previews: PhoneFiles) {
   const q = input as Record<string, unknown>;
   switch (q?.action) {
     case 'projects': {
@@ -57,8 +58,13 @@ async function command(input: unknown, changed: () => void) {
       changed();
       return { id: session.id };
     }
+    case 'preview': {
+      const session = await api<SessionView>('/local/sessions/' + id(q.session));
+      return previews.preview(session, q);
+    }
     case 'view': {
       const session = await api<SessionView>('/local/sessions/' + id(q.session));
+      const files = q.files === '1' ? await previews.list(session).catch(() => undefined) : undefined;
       const last = session.messages.at(-1);
       const runId = session.activeRunId || (session.status === 'failed' ? last?.runId : undefined);
       const run = runId ? await api<RunView>('/local/runs/' + id(runId)) : undefined;
@@ -76,7 +82,8 @@ async function command(input: unknown, changed: () => void) {
         tools: run?.toolCount || 0,
         failure: run?.error?.slice(0, 500),
         older: session.messages.length > 50,
-        messages: session.messages.slice(-50).map(({ role, text }) => ({
+        messages: session.messages.slice(-50).map(({ id, role, text }) => ({
+          ...(files?.has(id) && { id, files: files.get(id) }),
           role,
           text: text.length > 16000 ? text.slice(0, 16000) + '…（完整内容见电脑）' : text,
         })),
@@ -124,10 +131,11 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
     const desktop = window.lightmaoDesktop;
     if (!owner || !desktop?.onPhoneCommand) return;
     const stop = () => void desktop.phone?.('stop');
+    const previews = new PhoneFiles();
     const off = desktop.onPhoneCommand(async (input) => {
       if (owner !== currentAuthUser()) return { error: '请重新配对' };
       try {
-        return await command(input, () => void refresh().catch(() => {}));
+        return await command(input, () => void refresh().catch(() => {}), previews);
       } catch (e) {
         return { error: e instanceof Error ? e.message : '请求失败' };
       }

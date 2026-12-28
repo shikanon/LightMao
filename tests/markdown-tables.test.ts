@@ -15,7 +15,7 @@ test('assistant inline file references become project links only outside links a
   ].join('\n\n');
   const html = renderToStaticMarkup(createElement(Markdown, {
     children,
-    isInlineFile: (value) => !!linkedProjectFile(value, '/project'),
+    projectFiles: { root: '/project' },
   }));
   assert.match(html, /<strong>.*<a href="qingmei.html"><code>qingmei\.html<\/code><\/a><\/strong>。/);
   assert.match(html, /<a [^>]*><code>作品\/第一 章\.md<\/code><\/a>/);
@@ -45,6 +45,24 @@ test('Finder file URLs keep the relative filename across Unicode forms and rejec
   assert.equal(linkedProjectFile('file:///Users/alice/Café 项目/../图.png', root), undefined);
   assert.equal(linkedProjectFile('file:///Users/Alice/Café 项目/图.png', root), undefined);
   assert.equal(linkedProjectFile('\\\\host\\share\\目录\\示例.pdf', '\\\\host\\share\\目录'), '示例.pdf');
+});
+
+test('a reply scopes short names, segment ranges and explicit results to their project paths', () => {
+  const root = 'D:\\轻喵';
+  const children = [
+    '**成品位置**：`D:\\轻喵\\deliverables\\voiceover_60s\\`',
+    '- `full_voiceover.mp3`\n- `segments\\01_hook.wav` … `05_outro.wav`\n- [脚本](script_vo.md)',
+    '~~~text\n`fake.wav`\n~~~',
+    '## 其他\n`root.wav` 和 `result.md`',
+  ].join('\n\n');
+  const html = renderToStaticMarkup(createElement(Markdown, {
+    children, projectFiles: { root, files: [{ path: 'notes/result.md' }] },
+  }));
+  const base = 'deliverables/voiceover_60s/';
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]), [
+    base + 'full_voiceover.mp3', base + 'segments/01_hook.wav', base + 'segments/05_outro.wav',
+    base + 'script_vo.md', 'root.wav', 'notes/result.md',
+  ]);
 });
 
 const table = [
