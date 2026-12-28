@@ -1328,8 +1328,8 @@ export function Workbench({
                           m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
                             ? m.runId : undefined),
                       } : null}>
-                      <Markdown isInlineFile={project && !unavailable
-                        ? (value) => !!linkedProjectFile(value, project.root)
+                      <Markdown projectFiles={project && !unavailable
+                        ? { root: project.root, files: m.runId ? activities[m.runId]?.results?.files : undefined }
                         : undefined}
                       urlTransform={(target, key) =>
                         project && !unavailable && (key === 'src' ? linkedProjectMedia(target, project.root) :
