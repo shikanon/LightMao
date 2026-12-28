@@ -62,6 +62,7 @@ import { MediaCanvas } from './MediaCanvas';
 import { ArtifactTabs, ArtifactTabStrip, useArtifactTabs } from './ArtifactTabs';
 import { addCanvasItems, itemKey, MAX_CANVAS_ITEMS, projectMedia, type CanvasInput, type CanvasItem, type CanvasState } from './media-canvas-state';
 import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversationMedia } from './ConversationMedia';
+import { conversationPaths, restorePreviewPaths, verifiedAliases } from './conversation-paths';
 import { linkedProjectFile } from './project-preview-paths';
 import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
@@ -449,21 +450,36 @@ export function Workbench({
     composer.current?.focus({ preventScroll: true });
     input.openFiles();
   };
+  const filePaths = useMemo(() => conversationPaths(project?.root || '',
+    !project || unavailable ? [] : (s?.messages ?? [])
+      .filter(m => m.role === 'assistant' && m.origin !== 'goal-supervisor')
+      .map(m => ({ id: m.id, text: visibleAnswer(m.text, m.mode),
+        files: m.runId ? activities[m.runId]?.results?.files : undefined }))),
+    [project?.root, unavailable, s?.messages, activities]);
   const conversationMedia = useConversationMedia({
-    projectId: project?.id || '', projectRoot: project?.root || '', sessionId: s?.id || '',
+    projectId: project?.id || '', projectMediaPaths: filePaths.media, sessionId: s?.id || '',
     active: !unavailable && !!project, runId: s?.activeRunId, messages: s?.messages,
     assets: w.cloud.assets, references: !!w.local.runtime.referenceMedia, generations: !!w.cloud.features?.generations,
     generationHistory: !!w.cloud.features?.generationHistory,
   });
   useEffect(() => {
-    if (artifactTabs.restoring || !conversationMedia.size) return;
+    if (artifactTabs.restoring || !project || !s || unavailable ||
+      (!conversationMedia.size && !filePaths.aliases.size)) return;
+    const controller = new AbortController();
     const inputs = [...conversationMedia.values()].flat();
-    artifactTabs.update((previous) => {
-      const canvas = addCanvasItems(previous.canvas, inputs, false, true);
-      if (canvas === previous.canvas) return previous;
-      return { ...previous, canvas };
-    });
-  }, [artifactTabs.restoring, artifactTabs.update, conversationMedia]);
+    const apply = (aliases: Map<string, string>) => {
+      if (controller.signal.aborted || (!aliases.size && !inputs.length)) return;
+      artifactTabs.update((previous) => {
+        const restored = restorePreviewPaths(previous, aliases);
+        const canvas = addCanvasItems(restored.canvas, inputs, false, true);
+        return canvas === restored.canvas ? restored : { ...restored, canvas };
+      });
+    };
+    void verifiedAliases(artifactTabs.value, filePaths.aliases, path =>
+      api(`/local/projects/${project.id}/files?${new URLSearchParams({ path, sessionId: s.id })}`,
+        { signal: controller.signal })).then(apply, () => apply(new Map()));
+    return () => controller.abort();
+  }, [artifactTabs.restoring, artifactTabs.update, conversationMedia, filePaths, project?.id, s?.id, unavailable]);
   const isSample = s?.messages.some((m) => m.sample);
   const board = artifactTabs.value.canvas;
   const showForest = isSample && !!project && !unavailable && preview && !startOpen &&
@@ -1329,7 +1345,7 @@ export function Workbench({
                             ? m.runId : undefined),
                       } : null}>
                       <Markdown projectFiles={project && !unavailable
-                        ? { root: project.root, files: m.runId ? activities[m.runId]?.results?.files : undefined }
+                        ? filePaths.contexts.get(m.id) ?? { root: project.root }
                         : undefined}
                       urlTransform={(target, key) =>
                         project && !unavailable && (key === 'src' ? linkedProjectMedia(target, project.root) :

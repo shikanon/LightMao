@@ -95,6 +95,7 @@ const unitTests = new Set([
   'tests/tool-working-set.test.ts',
   'tests/memory-execution.test.ts',
   'tests/markdown-tables.test.ts',
+  'tests/conversation-paths.test.ts',
   'tests/trace-file.test.ts',
   'tests/memory-dream.test.ts',
   'tests/memory-impact.test.ts',

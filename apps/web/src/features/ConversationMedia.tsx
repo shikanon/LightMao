@@ -4,7 +4,6 @@ import type { Asset, ChatMessage, GenerationJob } from '../../../../packages/sha
 import type { ReferenceMedia } from '../../../../packages/shared/perception';
 import type { GenerationHistoryPage } from '../../../../packages/shared/generation-history';
 import { api } from '../api';
-import { visibleAnswer } from './ExecutionTrace';
 import { useCanvasMedia } from './media-canvas-io';
 import { itemKey, projectMedia, type CanvasInput } from './media-canvas-state';
 import { linkedProjectFile } from './project-preview-paths';
@@ -19,14 +18,8 @@ export function linkedProjectMedia(target: string, root: string) {
   return path ? projectMedia(path) : undefined;
 }
 
-function messageLinks(text: string, root: string) {
-  const links = text.matchAll(/!?\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^"\n]*["'])?\s*\)|`([^`\n]+)`/g);
-  return Array.from(links, (match) => linkedProjectMedia(match[1] ?? match[2] ?? match[3], root))
-    .filter((item): item is CanvasInput => !!item);
-}
-
 export function useConversationMedia(input: {
-  projectId: string; projectRoot: string; sessionId: string; active: boolean; runId?: string;
+  projectId: string; projectMediaPaths: Map<string, string[]>; sessionId: string; active: boolean; runId?: string;
   messages?: ChatMessage[]; assets: Asset[]; references: boolean; generations: boolean; generationHistory?: boolean;
 }) {
   const { projectId, sessionId, messages, runId } = input;
@@ -137,7 +130,7 @@ export function useConversationMedia(input: {
       }
       if (message.role === 'assistant') {
         if (message.runId) for (const item of generated.get(message.runId) ?? []) add(item);
-        for (const item of messageLinks(visibleAnswer(message.text, message.mode), input.projectRoot)) add(item);
+        for (const path of input.projectMediaPaths.get(message.id) ?? []) add(projectMedia(path));
       }
       if (entries.size) byMessage.set(message.id, [...entries.values()]);
     }
@@ -147,7 +140,7 @@ export function useConversationMedia(input: {
         byMessage.set(`active:${runId}`, live.map((item) => ({ ...item, group: group || runId })));
     }
     return byMessage;
-  }, [messages, input.active, input.assets, localAssets, input.projectRoot, references, projectId, jobs, history, runId, sessionId]);
+  }, [messages, input.active, input.assets, localAssets, input.projectMediaPaths, references, projectId, jobs, history, runId, sessionId]);
 }
 
 export function ConversationMediaPreview({ item, scope, active = true, openImage }: {

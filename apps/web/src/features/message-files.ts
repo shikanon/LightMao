@@ -2,14 +2,19 @@ import { linkedProjectFile, linkedProjectPath } from './project-preview-paths';
 import type { Plugin } from 'unified';
 
 type Node = { type: string; value?: string; url?: string; children?: Node[] };
-export type FileContext = { root: string; files?: { path: string }[] };
+export type FileContext = {
+  root: string;
+  files?: { path: string }[];
+  previous?: ReadonlyMap<string, string>;
+};
 export type FileRange = { first: string; last: string };
 
 // Interpret a directory followed by a list of filenames within this reply only.
 // Explicit absolute paths and paths from a run's file receipts stay authoritative.
-export function messageFiles(tree: Node, { root, files = [] }: FileContext) {
+export function messageFiles(tree: Node, { root, files = [], previous: prior }: FileContext) {
   let base = '';
   const paths = new Set<string>();
+  const links = new Map<string, Set<string>>();
   const ranges: FileRange[] = [];
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
   const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
@@ -25,6 +30,20 @@ export function messageFiles(tree: Node, { root, files = [] }: FileContext) {
   function visit(parent: Node) {
     let previous = '';
     const nodes = parent.children ?? [];
+    const outer = base;
+    // A list may give the first output(s) in full, then name siblings relatively.
+    // Never infer a shared directory from conflicting absolute paths.
+    if (parent.type === 'list' && !base) {
+      const dirs = new Set<string>();
+      for (const item of nodes) {
+        const first = item.children?.[0]?.children?.[0];
+        const target = first?.type === 'inlineCode' ? first.value : first?.url;
+        if (!target || !/^(?:[a-z]:[\\/]|[\\/]|(?:file|computer):\/\/\/)/i.test(target)) continue;
+        const path = linkedProjectFile(target, root);
+        if (path) dirs.add(path.slice(0, path.lastIndexOf('/') + 1));
+      }
+      if (dirs.size === 1) base = [...dirs][0];
+    }
     nodes.forEach((node, i) => {
       if (node.type === 'heading' || node.type === 'thematicBreak') base = '';
       if (node.type === 'linkReference' || node.type === 'code') return;
@@ -64,9 +83,11 @@ export function messageFiles(tree: Node, { root, files = [] }: FileContext) {
         const matches = outputs.filter(
           (p) => same(p, local) || same(p.slice(-local.length - 1), '/' + local),
         );
+        const referenced = /(?:上一版|上次|之前|此前)(?:的)?\s*$/.test(before) ? prior?.get(local) : undefined;
         path =
           matches.find((p) => same(p, scoped)) ??
           matches.find((p) => same(p, local)) ??
+          referenced ??
           (matches.length === 1 && !base ? matches[0] : scoped);
       }
       if (/[\uD800-\uDFFF]/u.test(path)) return;
@@ -75,13 +96,17 @@ export function messageFiles(tree: Node, { root, files = [] }: FileContext) {
       if (range && previous !== path) ranges.push({ first: previous, last: path });
       previous = path;
       paths.add(path);
+      const targets = links.get(local) ?? new Set<string>();
+      targets.add(path);
+      links.set(local, targets);
       if (inline) nodes[i] = { type: 'link', url, children: [node] };
       else node.url = url;
     });
+    if (parent.type === 'list') base = outer;
   }
   visit(tree);
   for (const path of outputs) paths.add(path);
-  return { paths, ranges };
+  return { paths, ranges, links };
 }
 
 export const remarkProjectFiles: Plugin<[FileContext]> = (context) => (tree) => {
