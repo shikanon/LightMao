@@ -4,7 +4,9 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { directImageReadResult } from './direct-image-read.ts';
 import { visualCaptureInputSchema, visualExperimentChangeSchema } from './visual-artifacts.ts';
 import { referenceSelector, type VisualRun } from './visual-review.ts';
-import { noVisualUpload, type VisualToolName } from './visual-quality.ts';
+import { visualChecksSchema, type VisualToolName } from './visual-quality.ts';
+import { noVisualUpload } from './visual-restrictions.ts';
+import { projectFilePolicy } from './file-policy.ts';
 import { UnsettledReview } from './visual-review-transport.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 
@@ -26,10 +28,11 @@ const reply = (value: unknown) => ({
 export function createVisualReviewTools(run: VisualRun, allowed: readonly string[]): AgentTool[] {
   const o = run.options,
     tools: AgentTool[] = [];
-  const readOnly = () =>
-    /只读|仅(?:查看|分析|评审)|(?:不要|禁止|不得|无需)(?:直接)?(?:改动|修改|写入|覆盖)(?:原件|原文件|文件|工程|项目|代码)|read.only|do not (?:write|modify|overwrite)/iu.test(
-      o.target().objective,
-    );
+  const readOnly = () => {
+    const policy = projectFilePolicy(o.target().objective);
+    return policy === 'read-only' || policy === 'create-only';
+  };
+  const { $schema, ...checks } = z.toJSONSchema(visualChecksSchema);
   // Keep canonical IDs in executed arguments so that archived pixels remain
   // bound to their exact host receipt, even when the model used a short form.
   const resolveCapture = (raw: unknown, inspect: boolean) => {
@@ -108,6 +111,9 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
           return reply({
             failed: true,
             outcome: 'unknown',
+            ...(error instanceof UnsettledReview && error.basicChecks
+              ? { basicChecks: error.basicChecks }
+              : {}),
             reason: safeDiagnosticText((error as Error).message, 500),
             grantsAcceptance: false,
           });
@@ -117,11 +123,12 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   }
   add(
     'capture_visual_output',
-    '采集作品画面',
-    '后台隔离采集项目内的 HTML、图片、SVG、PDF 或 PPTX。窗口不可见，不能向用户演示。每次从入口重放完整 actionIds，仅限已观察动作。返回 id、帧、错误和亮度统计。最多三个视口，文档页码从 1 开始。统计不能证明审美质量。',
+    '采集作品画面与网页截图',
+    '后台采集项目 HTML、图片、SVG、PDF 或 PPTX 并返回基础提示 basicCheck，仅供参考。按目标选 checks：responsive 双视口、interaction 输入类型、visibleChange 操作后画面变化、maxLoadMs 本地加载上限、allPages 逐页、solidColor 预期纯色、reference 要求真实参考、review 将独立评审列为验收项。需评审时另调 review_visual_output。actionIds 从入口重放，文档从第 1 页开始。',
     Type.Object(
       {
         path,
+        checks: Type.Optional(Type.Unsafe(checks)),
         page: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
         viewports: Type.Optional(
           Type.Array(Type.Object({ width: side, height: side }, fixed), {
@@ -172,7 +179,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
         await o.artifacts.readFrame(artifactId, frameId, s),
         s,
       );
-      return directImageReadResult(
+      const result = directImageReadResult(
         {
           kind: 'visual-frame',
           artifactId,
@@ -183,12 +190,15 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
         sample.sample,
         sample.bytes,
       );
+      const { basicCheck } = await run.metrics(art, s);
+      result.content.push({ type: 'text', text: JSON.stringify({ basicCheck }) });
+      return { ...result, details: { ...result.details, basicCheck } };
     },
   );
   add(
     'review_visual_output',
     '独立评审作品',
-    '将指定基线实际画面和可选参考提交独立视觉模型，可能计费。artifactId 传采集 id 或 latest（本轮最近基线）。自动包含用户目标，criteria 补充具体可见成功标准。参考须选本会话附件、已选媒体的准确帧或独立采集的项目参考图。只返回观察和建议，不批准交付。',
+    '将指定基线实际画面和可选参考提交独立视觉模型，可能计费。artifactId 传采集 id 或 latest（本轮最近基线）。自动包含用户目标，criteria 补充具体可见成功标准。参考须选本会话附件、已选媒体的准确帧或独立采集的项目参考图。模型结合画面、目标和本地测量判断视觉质量，尤其是审美与风格。返回 verdict、逐项观察和仅供参考的 basicChecks。视觉判断不代替任务验收。',
     Type.Object(
       {
         artifactId: captured,
@@ -261,7 +271,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'compare_visual_candidates',
     '盲评对照版本',
-    '沿用原参考、标准、视口和动作，提交匿名的基线与候选实际画面给独立视觉模型，可能计费。比较相对改善和仍存差距。',
+    '沿用原参考、标准、视口和动作，提交匿名的基线与候选实际画面给独立视觉模型，可能计费。同时返回双版基础检查、相对改善和仍存差距。',
     Type.Object({ candidateId: uuid }, fixed),
     async (raw, s) =>
       run.compare(z.object({ candidateId: z.uuid() }).strict().parse(raw).candidateId, s),

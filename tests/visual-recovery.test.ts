@@ -9,6 +9,47 @@ import { VisualRun, type VisualRunOptions } from '../apps/agent/visual-review.ts
 import { visualHash } from '../apps/agent/visual-review-history.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 
+import { visualCaptureContext } from '../apps/agent/visual-capture-context.ts';
+
+test('long tool responses preserve local failures, the model verdict and every frame id', () => {
+  const id = randomUUID();
+  const basicCheck = { passed: false, problem: '控件文字被裁切' };
+  const frames = Array.from({ length: 3 }, (_, i) => ({
+    id: 'frame-' + (i + 1),
+    width: 900,
+    height: 600,
+    availableActionIds: Array.from({ length: 48 }, (_, n) => 'node-' + n + ':click'),
+    errors: ['untrusted'.repeat(300)],
+  }));
+  const context = visualCaptureContext(
+    'capture_visual_output',
+    { id, kind: 'baseline', input: { path: 'index.html' }, frames, basicCheck },
+    1580,
+  )!;
+  assert(context.length <= 1580);
+  assert.deepEqual(JSON.parse(context).basicCheck, basicCheck);
+  assert.equal(JSON.parse(context).frames[2].frameId, 'frame-3');
+  const review = visualCaptureContext(
+    'compare_visual_candidates',
+    {
+      reviewId: id,
+      decision: 'candidate',
+      meetsVisibleCriteria: false,
+      basicChecks: { baseline: { passed: true }, candidate: basicCheck },
+      findings: [{ status: 'met', observation: 'a'.repeat(6000) }],
+    },
+    1580,
+  )!;
+  assert(review.length <= 1580);
+  assert.partialDeepStrictEqual(JSON.parse(review), {
+    decision: 'candidate',
+    meetsVisibleCriteria: false,
+    statuses: ['met'],
+    basicChecks: { candidate: basicCheck },
+    partial: true,
+  });
+});
+
 function renderDigest(entry: string, paths: string[]) {
   const files = paths.map((path) => ({ path, bytes: 1, sha256: visualHash(path) }));
   const snapshot: EngineSnapshot = {

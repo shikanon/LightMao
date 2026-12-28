@@ -1,3 +1,4 @@
+import { goalReport, type GoalReport } from './goal-report.ts';
 import type { ActStageFile } from './act-stage-file.ts';
 import type { ActPlanFiles } from './act-plan-files.ts';
 import { goalAlignmentPolicy } from './goal-alignment.ts';
@@ -4556,8 +4557,10 @@ export function workflowTools(
   project: string,
   planning: boolean,
   plugins: Plugin[],
-  verify: (evidence: { kind: string; ref: string }[], context?: { purpose: 'plan-step' }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planProgress = service.planProgress(owner, session, project) }: {
+  verify: (evidence: { kind: string; ref: string }[], context?:
+    { purpose: 'plan-step' } | { purpose: 'goal-report'; report: GoalReport }) => Promise<GoalEvidence[]>,
+  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planProgress = service.planProgress(owner, session, project) }: {
+    requireReport?: boolean;
     actFiles?: ActPlanFiles;
     stageFile?: () => ActStageFile | undefined;
     originRunId?: string;
@@ -4699,7 +4702,7 @@ export function workflowTools(
       name: 'discover_capabilities',
       label: '发现可用能力',
       description:
-        'List available/missing plugins. No user tool-name knowledge required. Disabled stays disabled; request_capability asks via UI.',
+        '查看插件状态。用 load_capabilities 的 query 搜索可用工具，request_capability 申请启用插件。',
       parameters: Type.Object({}),
       execute: safely(() => ({
         plugins: plugins.map(({ id, name, description, tools, installed, enabled, available }) => ({
@@ -4840,16 +4843,21 @@ export function workflowTools(
   }
   if (!planning && active) {
     const required = requiredEvidence(active.evidencePolicy);
+    const { $schema, ...reportSchema } = z.toJSONSchema(goalReport);
+    const minimumFiles = requireReport ? 0 : 1;
     tools.push({
       name: 'complete_goal',
       label: '核对目标完成证据',
       executionMode: 'sequential',
       description: !gameTeamActive
-        ? 'Submit a file in the current project as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
+        ? requireReport
+          ? '提交完成候选。report 必填，逐项说明分析、测试或浏览器观察的依据和局限，不含凭据。宿主保存并回读 .lightmao/reports/ 下的审计报告，只读时存轻喵本地。evidence 列出需核对的项目交付文件，无其他文件时传 []。报告不能替代实际验收。'
+          : 'Submit a file in the current project as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
         :
         '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为当前项目内文件路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',
       parameters: Type.Object({
         contractHash: Type.Optional(digestField),
+        ...(requireReport && { report: Type.Unsafe(reportSchema) }),
         evidence: Type.Array(
           Type.Object({
             kind: !gameTeamActive ? Type.Literal('file') : Type.Union([
@@ -4862,7 +4870,7 @@ export function workflowTools(
             ]),
             ref: nonblank(400),
           }, { additionalProperties: false }),
-          { minItems: 1, maxItems: 8, ...(required.length ? {
+          { minItems: minimumFiles, maxItems: 8, ...(required.length ? {
             contains: { type: 'object', properties: { kind: { enum: required } }, required: ['kind'] },
           } : {}) },
         ),
@@ -4874,6 +4882,7 @@ export function workflowTools(
               .string()
               .regex(/^[a-f0-9]{64}$/)
               .optional(),
+            report: requireReport ? goalReport : z.never().optional(),
             evidence: z
               .array(
                 z
@@ -4890,7 +4899,7 @@ export function workflowTools(
                   })
                   .strict(),
               )
-              .min(1)
+              .min(minimumFiles)
               .max(8),
           })
           .strict()
@@ -4905,7 +4914,10 @@ export function workflowTools(
           ((goal.contractVersion || 1) > 1 && args.contractHash !== expectedHash)
         )
           fail(409, '请按当前用户约束重新核对，并提交最新contractHash');
-        const evidence = await verify(args.evidence);
+        const evidence = await verify(args.evidence, args.report
+          ? { purpose: 'goal-report', report: args.report } : undefined);
+        if (requireReport && !evidence.some(item => item.kind === 'file' && item.goalReport))
+          fail(409, '未取得已回读的目标审计报告。');
         assertCurrentGoal();
         return service.complete(owner, session, evidence, expectedHash);
       }),

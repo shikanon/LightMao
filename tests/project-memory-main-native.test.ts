@@ -47,6 +47,8 @@ test(
         tool = { name: 'project_memory', args: { query: nextQuery }, id: 'recall-' + requests.length };
         nextQuery = undefined;
       } else if (last?.content === sourcePrompt) {
+        tool = { name: 'load_capabilities', args: { tools: ['propose_project_memory'] }, id: 'load-memory' };
+      } else if (last?.role === 'tool' && last.tool_call_id === 'load-memory') {
         tool = { name: 'read_file', args: { path: 'ssr-notes.txt' }, id: 'read-ssr-source' };
       } else if (last?.role === 'tool' && last.tool_call_id === 'read-ssr-source') {
         const original = last.content ?? '';
@@ -193,7 +195,9 @@ test(
     await turn(symptom);
     const withoutLesson = latestRun!.id;
     const sourceRun = await turn(sourcePrompt);
-    assert.equal(sourceRun.length, 3, 'one source read, one proposal, then the final response');
+    assert.equal(sourceRun.length, 4, 'one load, one source read, one proposal, then the final response');
+    assert(!toolsOnWire.at(-4)!.includes('propose_project_memory'));
+    assert(toolsOnWire.at(-3)!.includes('propose_project_memory'));
     assert.equal(submitted.length, 1);
     assert.equal(submitted[0].quote, rule);
     const proposedIn = latestRun!.sessionId;

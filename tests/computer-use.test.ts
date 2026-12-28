@@ -970,7 +970,7 @@ test('only typed commands, public domains, and nonsensitive references are admit
   });
 });
 
-test('the shared computer group loads only on demand and respects pauses and the 64 tool ceiling', () => {
+test('the shared computer group loads only on demand and respects pauses and the 64 tool ceiling', async () => {
   const f = fixture();
   const tools = f.session.tools();
   const names = (prompt: string) =>
@@ -978,14 +978,16 @@ test('the shared computer group loads only on demand and respects pauses and the
       .select()
       .map((t) => t.name);
   assert(!names('hello').includes('computer_session'));
-  assert(computerNames.every((n) => names('电脑操作').includes(n)));
-  const list = capabilityLoader(
+  assert(!names('电脑操作').includes('computer_session'));
+  const loader = capabilityLoader(
     [...tools, ...Array.from({ length: 62 }, (_, i) => ({ ...tools[0], name: 'mcp_x_' + i }))],
     'computer use',
     false,
     undefined,
     { gameTeamActive: false },
-  ).select();
+  );
+  await loader.select().find(t=>t.name==='load_capabilities')!.execute('load',{groups:['computer','mcp']});
+  const list = loader.select();
   assert.equal(list.length, 64);
   assert(computerNames.every((n) => list.some((t) => t.name === n)));
   for (const team of [null, 'game-canvas-2d', 'game-development', null] as const) {
@@ -1140,7 +1142,10 @@ test('Windows exposes only installed isolated browsers, never Mac permissions or
 test('computer group survives a full builtin budget and unavailable hosts give a non-retryable reason', async () => {
   const tools = fixture().session.tools();
   const pool = Array.from({length: 70}, (_, i) => ({...tools[0], name: 'builtin_' + i}));
-  const loaded = capabilityLoader([...pool, ...tools], 'Edge', false).select();
+  const controls = capabilityLoader([...pool, ...tools], 'Edge', false);
+  assert(!controls.loadedGroups().includes('computer'));
+  await controls.select().find(t => t.name === 'load_capabilities')!.execute('load', { groups: ['computer'] });
+  const loaded = controls.select();
   assert.equal(loaded.length, 64);
   assert(computerNames.every(n => loaded.some(t => t.name === n)));
   const loader = capabilityLoader([{...tools[0], name:'search_project'}], '浏览器', false, undefined,

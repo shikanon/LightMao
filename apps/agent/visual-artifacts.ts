@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { visualChecksSchema } from './visual-quality.ts';
 import type { BrowserInputCommand } from '../../packages/shared/browser-input-replay.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import { captureEngineSnapshot, verifiedArtifactBytes } from './engine-files.ts';
@@ -28,6 +29,7 @@ export const visualCaptureInputSchema = z
         htmlPath.test(path) || /\.svg$/i.test(path) || visualMime.has(extname(path).toLowerCase()),
       '不支持的作品类型',
     ),
+    checks: visualChecksSchema.optional(),
     page: z.number().int().min(1).max(10000).optional(),
     actionIds: z
       .array(z.string().regex(/^[\w:-]{1,120}$/))
@@ -37,6 +39,17 @@ export const visualCaptureInputSchema = z
     viewports: z.array(viewport).min(1).max(3).optional(),
   })
   .strict()
+  .refine((v) => !v.checks?.allPages || documentPath.test(v.path), '逐页检查仅支持 PDF 和 PPTX')
+  .refine(
+    (v) =>
+      !(
+        v.checks?.responsive ||
+        v.checks?.interaction ||
+        v.checks?.visibleChange ||
+        v.checks?.maxLoadMs
+      ) || htmlPath.test(v.path),
+    '视口、交互和加载时间检查仅支持 HTML',
+  )
   .refine((v) => !v.page || documentPath.test(v.path), '仅 PDF 和 PPTX 支持页码')
   .refine((v) => !v.actionIds?.length || htmlPath.test(v.path), '仅 HTML 支持可观察输入');
 export type VisualCaptureInput = z.infer<typeof visualCaptureInputSchema>;

@@ -31,7 +31,9 @@ test(
       name: 'capture_visual_output',
       args: { path: 'index.html', viewports: [{ width: 400, height: 300 }] },
     };
+    const visual = () => ({ name: 'load_capabilities', args: { groups: ['visual'] } });
     const steps: Array<() => { name: string; args: object } | undefined> = [
+      visual,
       () => ({ name: 'write_file', args: { path: 'index.html', content: html } }),
       () => capture,
       () => ({ name: 'review_visual_output', args: { artifactId: state().artifact?.id } }),
@@ -71,19 +73,33 @@ test(
             .match(/<review_snapshot untrusted="true">\s*([\s\S]*?)\s*<\/review_snapshot>/)?.[1];
           if (encoded) {
             const snapshot = parseGoalReviewInput(JSON.parse(encoded));
-            assert.ok(snapshot.candidate);
-            supervisorCalls++;
-            const content = JSON.stringify({
-              action: 'completion_candidate',
-              candidateId: snapshot.candidate.id,
-              summary: '真实文件待宿主复核',
-              newAttempts: [],
-              completionAssessment: {
-                status: 'candidate',
-                explanation: '关键要求已有直接验证',
-                missingEvidence: [],
-              },
-            });
+            if (snapshot.candidate) supervisorCalls++;
+            // A capability load is a real tool call. The periodic reviewer may
+            // see an intermediate window before the final submission.
+            const content = JSON.stringify(
+              !snapshot.candidate
+                ? {
+                    action: 'continue',
+                    summary: '请提交核验结果。',
+                    newAttempts: [],
+                    completionAssessment: {
+                      status: 'not_ready',
+                      explanation: '尚未提交候选。',
+                      missingEvidence: ['完成候选'],
+                    },
+                  }
+                : {
+                    action: 'completion_candidate',
+                    candidateId: snapshot.candidate.id,
+                    summary: '真实文件待宿主复核',
+                    newAttempts: [],
+                    completionAssessment: {
+                      status: 'candidate',
+                      explanation: '关键要求已有直接验证',
+                      missingEvidence: [],
+                    },
+                  },
+            );
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(
               JSON.stringify({
@@ -98,6 +114,9 @@ test(
           const parts = body.messages.at(-1).content;
           const brief = JSON.parse(parts[0].text);
           assert.doesNotMatch(wire, /游戏制作的证据评审员|浅色文字可提高指标辨识度|#ffe47d/);
+          const measurements = brief.visualReview.localObservations;
+          assert.match(measurements, /a-1.*亮度/);
+          assert.doesNotMatch(measurements, /baseline|candidate|index.html|output.html/);
           const ids: string[] = brief.evidence.map((x: { id: string }) => x.id);
           const contrasts = ids.map(
             (_, i) =>
@@ -106,6 +125,13 @@ test(
           );
           observations.push(contrasts);
           const bright = Math.max(...contrasts) > 10;
+          if (ids.includes('b-1')) {
+            assert.match(measurements, /b-1.*亮度/);
+            for (const [i, id] of ids.entries()) {
+              const row = measurements.split('\n').find((line: string) => line.startsWith(id));
+              assert.ok(row?.includes('亮度标准差 ' + contrasts[i]), row);
+            }
+          }
           const findings = brief.visualReview.criteria.map((_: string, i: number) => ({
             index: i + 1,
             status: bright ? 'met' : 'gap',
@@ -126,7 +152,11 @@ test(
               text: '像素亮度标准差 ' + contrasts[i],
               confidence: 1,
             })),
-            visualReview: { preferred: contrasts[1] > contrasts[0] ? 'b' : 'a', findings },
+            visualReview: {
+              preferred: contrasts[1] > contrasts[0] ? 'b' : 'a',
+              verdict: bright ? 'pass' : 'revise',
+              findings,
+            },
           });
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
@@ -194,7 +224,8 @@ test(
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
     const base = 'http://127.0.0.1:' + (upstream.address() as { port: number }).port;
     const api = await createApi({
-      modelId: 'deepseek-v4-pro-ga-260813', contextWindowTokens: 258000,
+      modelId: 'deepseek-v4-pro-ga-260813',
+      contextWindowTokens: 258000,
       dataDir: dir,
       demo: true,
       arkKey: 'fixture',
@@ -280,10 +311,12 @@ test(
           last: requests.map((req) => JSON.stringify(JSON.parse(req).messages.at(-1)).slice(-330)),
         });
       assert.equal(current.status, 'completed', debug());
-      assert.equal(requests.length, 12, debug());
+      assert.equal(requests.length, 13, debug());
       assert.ok(answered, debug());
-      assert.ok(requests[4].includes('视觉目标尚未核实'));
-      assert.ok(requests[9].includes('视觉目标尚未核实'));
+      assert.ok(requests[5].includes('视觉目标尚未核实'));
+      assert.match(requests[3], /basicCheck/);
+      assert.match(requests[4], /basicChecks/);
+      assert.ok(requests[10].includes('视觉目标尚未核实'));
       assert.equal(
         await readFile(join(project.root, 'index.html'), 'utf8'),
         html.replace('#182031', '#ffe47d'),
@@ -298,6 +331,8 @@ test(
         ['pass', 'candidate', 'revise'],
       );
       assert.ok(list.reviews[1].promoted);
+      assert.equal(list.reviews[0].basicChecks?.baseline.passed, true);
+      assert.equal(list.reviews[1].basicChecks?.candidate?.passed, true);
       assert.equal(list.preferences.length, 1);
       assert.equal(list.directVision, false);
       assert.ok(
@@ -322,6 +357,7 @@ test(
           args: { path: 'card.html', content: html.replace('#182031', '#eaeaea') },
         }),
         () => undefined,
+        visual,
         () => ({
           name: 'inspect_visual_frame',
           args: { artifactId: state().artifact?.id, frameId: state().artifact?.frames[0].id },
@@ -337,7 +373,7 @@ test(
         current = local.store.get<Run>('run', card.id, scope.ownerId)!;
       } while (current.status === 'running' && Date.now() < deadline);
       assert.equal(current.status, 'completed', debug());
-      assert.equal(requests.length, before + 4, debug());
+      assert.equal(requests.length, before + 5, debug());
       assert.ok(requests[before + 2].includes('提交前已在本地采集实际输出'), debug());
       assert.ok(requests.at(-1)?.includes('data:image/jpeg;base64,'), debug());
       assert.equal(observations.length, 3);
@@ -349,9 +385,17 @@ test(
       const goalStart = requests.length;
       const submit = () => ({
         name: 'complete_goal',
-        args: { evidence: [{ kind: 'file', ref: 'output.html' }] },
+        args: {
+          report: {
+            findings: '页面显示统计结果。',
+            verification: '检查实际画面中 48% 的可读性。',
+            limitations: '限当前视口。',
+          },
+          evidence: [{ kind: 'file', ref: 'output.html' }],
+        },
       });
       steps.push(
+        () => ({ name: 'load_capabilities', args: { groups: ['project', 'visual'] } }),
         () => ({
           name: 'write_file',
           args: { path: 'output.html', content: html.replace('#182031', '#f1f1f1') },
@@ -377,7 +421,7 @@ test(
         await delay(60);
       current = local.store.get<Run>('run', task.id, scope.ownerId)!;
       assert.equal(local.workflows.goal(scope.ownerId, session.id)?.status, 'completed', debug());
-      assert.ok(requests[goalStart + 2].includes('提交前已在本地采集实际输出'), debug());
+      assert.ok(requests[goalStart + 3].includes('提交前已在本地采集实际输出'), debug());
       assert.equal(supervisorCalls, 1);
       assert.equal(observations.length, 4);
       await post('/api/plugins/perception', { installed: true, enabled: false }, 'PATCH');

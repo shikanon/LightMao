@@ -6,10 +6,18 @@ import {
   projectFilePolicy,
 } from '../apps/agent/file-policy.ts';
 
+test('分别新建 is not a prohibition on creation, while 别新建 still applies', () => {
+  assert.equal(projectFilePolicy('为两个账号分别新建隔离会话'), 'normal');
+  assert.equal(projectFilePolicy('分别创建两份报告'), 'normal');
+  assert.equal(projectFilePolicy('别新建文件'), 'edit-only');
+  assert.equal(projectFilePolicy('分别新建会话，但别创建文件'), 'edit-only');
+});
+
 test('explicit read-only constraints hold across language and authorized Goal continuation', () => {
   for (const input of [
     '只读，不要写文件。',
     '只读检查工程',
+    '仅评审当前页面。',
     '请检查，不修改文件',
     '别改代码',
     '禁止写入',

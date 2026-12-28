@@ -9,37 +9,6 @@ import {
   type ProjectScript,
 } from './general-verification-policy.ts';
 import { visualHash } from './visual-review-history.ts';
-import { visualWork, visualReferenceGoal } from './visual-quality.ts';
-
-export function acceptanceGuidance(prompt: string) {
-  const items: string[] = [];
-  if (visualWork(prompt)) {
-    items.push(
-      '确认实际入口与引用，核对窄屏、关键控件及真实操作前后状态。报告已检查的视口、页码和仍未覆盖的状态。',
-    );
-    if (visualReferenceGoal(prompt))
-      items.push(
-        '对照参考画面的光影、空间、材质、构图，用可证伪的改法比较结果。先解决最大的差距，连续无改善时换实现方法。',
-      );
-  }
-  if (/报告|文档|演示文稿|幻灯片|\b(?:pdf|pptx?|slides?|document|report)\b/iu.test(prompt))
-    items.push(
-      '核对交付对象、来源和关键数字。可渲染文档按页检查分页、标题、表格与溢出，说明未检页。',
-    );
-  if (/核算|转换|统计|汇总|表格|\b(?:csv|tsv|data set|aggregate)\b/iu.test(prompt))
-    items.push('从原始数据独立复算总量、边界与异常行，回读输出核对字段、记录数和顺序。');
-  if (
-    /编译|构建|代码|单测|\b(?:npm|pnpm|yarn|tests?|build|typescript|javascript)\b|\.[cm]?[jt]sx?\b/iu.test(
-      prompt,
-    )
-  )
-    items.push(
-      '检查受影响的模块与主路径。分别说明语法、编译、用例与功能验证结果，未执行的项目不能写成通过。',
-    );
-  if (/调查|研究|对比分析|调研|文献|\b(?:research|literature)\b/iu.test(prompt))
-    items.push('为关键断言保留可回读出处，交叉检查时间、口径和反例，分开事实与推断。');
-  return items.length ? '按任务适用范围验收。' + items.join('') : '';
-}
 
 type Scope = {
   owner: string;

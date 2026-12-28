@@ -298,10 +298,10 @@ export class ProjectMemoryIntake {
   ): AgentTool {
     return {
       name: 'propose_project_memory',
-      label: '提交项目经验',
+      label: '提交项目记忆与可复用经验',
       executionMode: 'sequential',
       description:
-        '普通提议需要 title、category、claim 和 source。仅本轮、会话或分支的要求不能写成项目规则。提交跨会话可复用的规则或经验，附适用条件和核验方法。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
+        '普通提议需要 title、category、claim 和 source。仅本轮、会话或分支的要求不能写成项目规则。提交跨会话可复用的规则或经验，附适用条件、例外和核验方法。依赖源文件时附 codePaths。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
         (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验，select 用 taskId 和 checkpointId 选择已验收的经验，verify 用 trialId 和当前运行的 receiptRef 核验。' +
           'inspect-repair 查看本次运行内失败后在同等条件下重新通过的检查。仅 retested 可用 select-repair 提交 failedRef、hypothesis、repairLesson（evidenceRef 为 checkedRef）。复验不证明因果关系。' : ''),
       parameters: {

@@ -180,7 +180,6 @@ test('private SDK schema failures and malformed model JSON are scrubbed before a
     key: 'test',
     root: dir,
     dataDir: dir,
-    prompt: 'test',
     executor: {} as IsolatedExecutor,
   });
   const tools = [...computer.tools(), ...browser.tools()];

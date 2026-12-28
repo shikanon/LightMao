@@ -381,6 +381,11 @@ test('working-tree code changes, renames and removals produce selective evidence
     codePaths: ['src/engine.ts', '../outside.ts', 'src/outside.ts'],
   });
   const preference = await f.approve('preference', { body: '默认输出中文。' });
+  const recalled = await f.memory.recall(owner, project, 'src/engine.ts');
+  assert.ok(Array.isArray(recalled));
+  assert.deepEqual(recalled.map(n => n.id), [note.id]);
+  assert.deepEqual(await f.memory.recall(owner, project, 'src/engine.tsx'), []);
+  assert.deepEqual((await f.memory.list(owner, project, 'src/engine.ts')).map(n => n.id), [note.id]);
   await writeFile(join(f.root, 'src', 'unrelated.ts'), 'changed unrelated\n');
   assert.equal((await f.memory.dream(owner, project)).reviewObservations, 0);
   await writeFile(relevant, 'export const version = 41;\n\n');

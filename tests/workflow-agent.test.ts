@@ -342,7 +342,7 @@ test(
           tool = ['write_file', { path: 'goal.txt', content: 'actual-persisted-evidence' }];
         else if (lastToolName === 'write_file') tool = ['read_file', { path: 'goal.txt' }];
         else if (lastToolName === 'read_file')
-          tool = ['complete_goal', { evidence: [{ kind: 'file', ref: 'goal.txt' }] }];
+          tool = ['complete_goal', { report: { findings: '核对当前项目交付文件，结果符合指定目标。', verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。', limitations: '仅核对本次交付。' }, evidence: [{ kind: 'file', ref: 'goal.txt' }] }];
         else if (lastToolName === 'complete_goal')
           tool = ['write_file', { path: 'post-completion.txt', content: 'must not execute' }];
       }
@@ -471,6 +471,16 @@ test(
       assert.equal(goal.supervision?.reviewsCompleted, 2);
       assert.equal(reports, 2, 'each tool-only main round reports before independent review');
       assert.equal(goal.evidence[0].kind, 'file');
+      const audit = goal.evidence.find(item => item.goalReport)!;
+      assert.equal(audit.goalReport, 'project');
+      assert.match(audit.ref, /^\.lightmao\/reports\/goal-/);
+      const report = await readFile(join(project.root, audit.ref), 'utf8');
+      assert.match(report, /goal.txt/);
+      const response = await local.app.inject({
+        method: 'GET', url: '/local/sessions/' + session.id + '/goal/report/' + audit.sha256, headers,
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.json().text, report);
       assert(
         (await readFile(join(project.root, 'progress-1.md'), 'utf8')).length > 6000,
         'actual Pi accepts a complete module beyond the obsolete 6000 character limit',

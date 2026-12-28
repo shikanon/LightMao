@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, globalShortcut, nativeImage, screen } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, nativeImage, screen, shell } = require('electron');
 const { showRequest, permissions } = require('./computer-request.cjs');
 const { join, basename, parse } = require('node:path');
 const { existsSync } = require('node:fs');
@@ -119,6 +119,16 @@ function installComputerUse(child, getWindow) {
   async function request(message) {
     const { run, approval, png, file } = message;
     if (active && active.run !== run) return false;
+    if (typeof message.openWebUrl === 'string') {
+      if (!active || active.busy || active.webTarget === undefined) return false;
+      const expected = active.webTarget;
+      active.webTarget = undefined;
+      const url = new URL(message.openWebUrl);
+      if (!['http:', 'https:'].includes(url.protocol) || url.href.length > 2048 ||
+          url.username || url.password || url.origin !== expected) return false;
+      await shell.openExternal(url.href);
+      return true;
+    }
     if (png) return active?.bar && !active.busy ? preview(png, message.clip) : false;
     if (file) return active ? selectFile(active, file) : false;
     if (
@@ -147,6 +157,7 @@ function installComputerUse(child, getWindow) {
     a.waiting = !automatic;
     if (!automatic) a.bar?.hide();
     a.nextFile = undefined;
+    a.webTarget = undefined;
     try {
       const yes =
         automatic ||
@@ -160,6 +171,8 @@ function installComputerUse(child, getWindow) {
         if (pause && active === a) end(true);
         return false;
       }
+      if (approval.kind === 'open' && approval.externalWeb === true)
+        a.webTarget = approval.target;
       if (approval.kind === 'download')
         a.nextFile = { mode: approval.native ? 'verify' : 'save', automatic };
       if ((!automatic || !a.bar) && (!pause || ['window', 'panel'].includes(approval.resume))) indicator(a);

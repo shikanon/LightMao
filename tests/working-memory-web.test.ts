@@ -180,7 +180,6 @@ test(
       executor,
       key: 'test',
       run: 'test',
-      prompt: '在内置浏览器中打开',
       signal: new AbortController().signal,
       authorize: async () => {},
       stop: () => {},

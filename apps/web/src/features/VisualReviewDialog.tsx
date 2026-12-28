@@ -189,12 +189,35 @@ function Evidence({ base, review }: { base: string; review: VisualReviewView }) 
           <strong>
             <ScanSearch size={16} /> {decisions[review.decision]}
           </strong>
+          {review.verdict && review.blindLabels && (
+            <span>视觉判断 · {decisions[review.verdict]}</span>
+          )}
           {review.promoted && <span>候选已应用</span>}
         </div>
         {review.blindLabels && frames.some((frame) => frame.role === 'candidate') && (
           <p className="vr-note">
             盲评中 A 是{roles[review.blindLabels.a]}，B 是{roles[review.blindLabels.b]}。
           </p>
+        )}
+        {review.basicChecks && (
+          <details>
+            <summary>本地测量与提示（供评审参考）</summary>
+            {Object.entries(review.basicChecks).map(([role, check]) => (
+              <div key={role}>
+                <strong>
+                  {role === 'baseline' ? '原版' : '候选'} ·{' '}
+                  {check.passed ? '未发现明显异常' : check.problem}
+                </strong>
+                {check.frames.map((frame) => (
+                  <p key={frame.id}>
+                    {frame.viewport.width} × {frame.viewport.height} · {frame.errors} 项错误 · 亮度{' '}
+                    {frame.metrics.mean} · 亮度标准差 {frame.metrics.contrast}
+                    {frame.browser && ' · 本地加载 ' + frame.browser.loadMs + ' 毫秒'}
+                  </p>
+                ))}
+              </div>
+            ))}
+          </details>
         )}
         <p>{review.summary}</p>
         {review.findings.map((item, index) => (

@@ -6,7 +6,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { DreamComplete } from './project-dream-candidates.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { visualHash } from './visual-review-history.ts';
-import { visualLocalOnly } from './visual-quality.ts';
+import { visualLocalOnly } from './visual-restrictions.ts';
 
 const roles = {
   planner: '作为规划员，找出依赖、可并行工作和最小可逆步骤。',

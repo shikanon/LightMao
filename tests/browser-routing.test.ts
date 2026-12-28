@@ -2,30 +2,28 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   deliveredPage,
-  previewMode,
+  browserPreference,
+  browserPreferenceKey,
   projectPreviewRequest,
   webTarget,
-  userTask,
 } from '../apps/web/src/features/browser-routing.ts';
-import type { ChatMessage } from '../packages/shared/types.ts';
 
-test('only an explicit user request overrides the selected default for the current task', () => {
-  assert.equal(previewMode('panel', '参考链接'), 'panel');
-  assert.equal(previewMode('system', '预览 index.html'), 'system');
-  assert.equal(previewMode('system', '使用内置浏览器预览 index.html'), 'panel');
-  assert.equal(previewMode('system', '使用 browser use 打开 index.html'), 'panel');
-  assert.equal(previewMode('system', '不要用 browser use 打开网页'), 'system');
-  assert.equal(previewMode('system', '如何用 browser use 打开网页？'), 'system');
-  assert.equal(previewMode('system', '使用 computer use 打开网页'), 'system');
-  assert.equal(previewMode('system', '不要使用内置浏览器预览'), 'system');
-  assert.equal(previewMode('system', '如何使用内置浏览器预览？'), 'system');
-  const messages = [
-    { role: 'user', text: '使用内置浏览器打开网页' },
-    { role: 'assistant', text: '已完成' },
-  ] as ChatMessage[];
-  assert.equal(previewMode('system', userTask(messages)!.text), 'panel');
-  messages.push({ role: 'user', text: '列出参考资料' } as ChatMessage);
-  assert.equal(previewMode('system', userTask(messages)!.text), 'system');
+test('browser configuration defaults to the panel and isolates settings by account and chat', (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const settings = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => settings.get(key) } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const shared = browserPreferenceKey('a');
+  assert.equal(browserPreference(shared), 'panel');
+  settings.set(shared, 'system');
+  assert.equal(browserPreference(shared), 'system');
+  assert.equal(browserPreference(browserPreferenceKey('a', 'isolated')), 'panel');
+  assert.equal(browserPreference(browserPreferenceKey('b')), 'panel');
+  settings.set(shared, 'unknown');
+  assert.equal(browserPreference(shared), 'panel');
 });
 test('only completed HTML output automatically opens, preferring the main entry', () => {
   const results = {

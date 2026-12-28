@@ -720,12 +720,12 @@ test('new preview management declarations respect saved custom/disabled selectio
       });
     for (const name of ['list_game_previews', 'close_game_preview']) {
       assert(
-        capabilityLoader(tools, '复验游戏', false)
+        capabilityLoader(tools, '复验游戏', false, undefined, { gameTeamActive: true })
           .select()
           .some((tool) => tool.name === name),
       );
       assert(
-        !capabilityLoader(tools, '复验游戏', true)
+        !capabilityLoader(tools, '复验游戏', true, undefined, { gameTeamActive: true })
           .select()
           .some((tool) => tool.name === name),
       );

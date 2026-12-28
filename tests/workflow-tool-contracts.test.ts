@@ -139,7 +139,7 @@ test('amended goals require current contract on plan and completion before runni
   const contractHash = service.goal('owner', 'session')!.contractHash;
   const current = tools();
   for (const name of ['update_plan', 'complete_goal']) {
-    const args = name === 'update_plan' ? { steps: [completed] } : { evidence: [file] };
+    const args = name === 'update_plan' ? { steps: [completed] } : { evidence: [file], report: { findings: '核对当前项目交付文件，结果符合指定目标。', verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。', limitations: '仅核对本次交付。' } };
     const tool = current.find((t) => t.name === name)!;
     accepts(tool, args, false);
     accepts(tool, { ...args, contractHash }, true);
@@ -159,6 +159,20 @@ test('amended goals require current contract on plan and completion before runni
   assert(!(await send(note, { summary: 'New work' })).details.failed);
   assert(!(await send(current[0], { steps: [step], contractHash })).details.failed);
   assert.equal(service.view('owner', 'session').plan?.contractHash, contractHash);
+});
+
+test('general completion requires a report even with other file evidence', async (t) => {
+  const { tools, create, verified } = await setup(t);
+  create();
+  const tool = tools().find(t => t.name === 'complete_goal')!;
+  const report = { findings: '逐行核对总数', verification: '数据源与汇总行一致', limitations: '未抽样上月数据' };
+  accepts(tool, { evidence: [file] }, false);
+  accepts(tool, { evidence: [], report }, true);
+  accepts(tool, { evidence: [file], report: { ...report, verification: ' ' } }, false);
+  assert((await send(tool, { evidence: [file] })).details.failed);
+  assert.equal(verified(), 0);
+  assert((await send(tool, { evidence: [], report })).details.failed, 'the verifier did not save a report');
+  assert.equal(verified(), 1);
 });
 
 test('completion evidence matches the Goal policy including mandatory runtime and playtest kinds', async (t) => {

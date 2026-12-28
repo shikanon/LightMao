@@ -323,7 +323,7 @@ export function Workbench({
   const canvasViewKey = showingCanvasFile ? `${artifactTabs.key}:${artifactTabs.value.active}` : artifactTabs.key;
   const embedded = !!window.lightmaoDesktop?.browserPanel;
   const profiles = useBrowserProfiles(w.cloud.user.id,s?.projectId,s?.id);
-  const choice = useBrowserChoice(w.cloud.user.id, s?.messages ?? [],
+  const choice = useBrowserChoice(w.cloud.user.id,
     profiles.selected.id === 'isolated' ? s?.id : undefined);
   const [expandedWeb, expandWeb] = useState('');
   const updateCanvas = useCallback(
@@ -818,6 +818,7 @@ export function Workbench({
     await w.perform(async () => {
       const run = await post<Run>(`/local/sessions/${s.id}/runs`, {
         prompt: text,
+        browserPreference: choice.mode,
         mode,
         ...(explicitMode !== undefined
           ? { workMode: explicitMode }
@@ -877,7 +878,7 @@ export function Workbench({
       ) {
         const result = await post<{ plan: AgentPlan; run: Run }>(
           `/local/sessions/${sessionId}/plan/approve`,
-          { revision: plan.revision, execute: true, mode },
+          { revision: plan.revision, execute: true, mode, browserPreference: choice.mode },
         );
         if (!result.run?.id)
           throw Error('计划确认请求未返回运行回执，请刷新会话核对；未重复提交。');
@@ -887,6 +888,7 @@ export function Workbench({
           prompt:
             '按刚才已确认的实施计划开始实现，自动选择需要的技能和能力，实际运行验证并修复未通过项。',
           mode,
+          browserPreference: choice.mode,
           workMode: 'act',
         });
       }

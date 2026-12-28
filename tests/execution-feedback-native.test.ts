@@ -102,7 +102,10 @@ test(
           if (scenario === 'goal' && (turn === 2 || turn === 4))
             return {
               name: 'complete_goal',
-              args: { evidence: [{ kind: 'file', ref: 'result.json' }] },
+              args: {
+                report: { findings: '交付 result.json。', verification: '按 JSON 语法和 ready 字段检查。', limitations: '仅验证当前文件。' },
+                evidence: [{ kind: 'file', ref: 'result.json' }],
+              },
             };
           if (scenario === 'repeated')
             return {

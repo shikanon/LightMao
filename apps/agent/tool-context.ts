@@ -2430,7 +2430,8 @@ export class ToolContextArchive {
     }
     const exactPage =
       attachmentPage !== undefined ||
-      (!isError && source.length<=TOOL_CONTEXT_LIMITS.page && ['search_tool_result','project_memory','dispute_history_summary'].includes(call.name)) ||
+      (!isError && source.length<=TOOL_CONTEXT_LIMITS.page && ['search_tool_result','project_memory','dispute_history_summary',
+        'review_visual_output','compare_visual_candidates','load_capabilities'].includes(call.name)) ||
       subagentLogPage !== undefined ||
       memoryPage !== undefined ||
       taskContextPage !== undefined ||

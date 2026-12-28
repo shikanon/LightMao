@@ -48,6 +48,7 @@ export function collaborationIntent(
 
 /** Ready for a host system section. This does not create a plan or submit any task. */
 export function collaborationInstructions(input: {
+  selected?: boolean;
   objective: string;
   userConstraints?: readonly string[];
   engine?: 'web' | 'godot';
@@ -55,7 +56,7 @@ export function collaborationInstructions(input: {
   goal?: boolean;
   gameTeamActive?: boolean;
 }) {
-  if (!collaborationIntent([input.objective, ...(input.userConstraints || [])].join('\n'), input))
+  if (!input.selected && !collaborationIntent([input.objective, ...(input.userConstraints || [])].join('\n'), input))
     return '';
   const common =
     '仅按当前目标安排独立子任务。用 plan_subagents 定义角色、依赖、交付标准和不重叠的写入范围，再用 delegate_subagent 分派。只读任务不授予写权限。共享预算，子任务不能递归分派、扩权或完成主目标。每 3–4 轮检查真实文件和工具证据，有进展时继续。同版本重复读取、改计划名、自读刚写的内容不能替代独立观察。reported 和 needs_parent 都需主 Agent 按原始记录和实际文件核验。需要合并时先 read_subagent_changes，查看所需的 diff、before 或 after，核对冲突并 verify_subagent_result，再 apply_subagent_changes，合并后在主工程复验。保留未完子任务，暂停或结束时由宿主协调取消和释放锁。';

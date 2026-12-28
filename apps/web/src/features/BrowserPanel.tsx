@@ -15,8 +15,7 @@ import type { BrowserPanelEvent, BrowserProfile, PanelTarget } from '../desktop'
 import { SettingHelp } from './SettingHelp';
 import { useWorkspace } from '../context';
 import { BrowserSkillRecording } from './BrowserSkillRecording';
-import { previewMode, userTask, type BrowserMode } from './browser-routing';
-import type { ChatMessage } from '../../../../packages/shared/types';
+import { browserPreference, browserPreferenceKey, type BrowserMode } from './browser-routing';
 import './browser-panel.css';
 
 type PageTab = {
@@ -26,25 +25,15 @@ type PageTab = {
   target?: PanelTarget;
   name: string;
 };
-export function useBrowserChoice(owner: string, messages: ChatMessage[], isolatedSession?: string) {
+export function useBrowserChoice(owner: string, isolatedSession?: string) {
   // A new isolated chat starts in the panel even when system links are the
   // user's normal preference. Explicit changes stay local to this chat.
-  const key = 'lightmao.browser.default.' + owner + (isolatedSession ? '.' + isolatedSession : '');
+  const key = browserPreferenceKey(owner, isolatedSession);
   const [stored, store] = useState<{ key: string; mode: BrowserMode }>();
-  const [dismissed, dismiss] = useState('');
-  let preference: BrowserMode = 'panel';
-  try {
-    if (localStorage.getItem(key) === 'system') preference = 'system';
-  } catch {}
-  if (stored?.key === key) preference = stored.mode;
-  const task = userTask(messages);
-  const mode = task && dismissed !== task.id ? previewMode(preference, task.text) : preference;
   return {
-    mode,
-    preference,
+    mode: stored?.key === key ? stored.mode : browserPreference(key),
     choose(value: BrowserMode) {
       store({ key, mode: value });
-      dismiss(task?.id ?? '');
       try {
         localStorage.setItem(key, value);
       } catch {}
@@ -54,7 +43,7 @@ export function useBrowserChoice(owner: string, messages: ChatMessage[], isolate
 
 export function BrowserPreference() {
   const w = useWorkspace();
-  const choice = useBrowserChoice(w.cloud.user.id, []);
+  const choice = useBrowserChoice(w.cloud.user.id);
   return (
     <div className="setting-row">
       <Globe size={18} />
@@ -62,14 +51,14 @@ export function BrowserPreference() {
         <strong>网页默认打开方式</strong>
         <SettingHelp
           label="网页打开方式说明"
-          text="适用于链接和 HTML 文件。轻喵交付的网页始终在右栏预览。隔离会话单独设置，默认使用内置浏览器。"
+          text="适用于链接、HTML 文件和下一次 Agent 任务打开的网页。轻喵交付的网页始终在右栏预览。隔离会话单独设置，默认使用内置浏览器。"
         />
       </div>
       <select
         className="input"
         style={{ width: 'auto', flexShrink: 0 }}
         aria-label="网页默认打开方式"
-        value={choice.preference}
+        value={choice.mode}
         onChange={(event) => choice.choose(event.target.value as BrowserMode)}
       >
         <option value="panel">内置浏览器</option>
@@ -173,20 +162,12 @@ export function useBrowserOptions(
           <select
             className="input"
             aria-label="此隔离会话的网页打开方式"
-            value={choice.preference}
+            value={choice.mode}
             onChange={(event) => choice.choose(event.target.value as BrowserMode)}
           >
             <option value="panel">内置浏览器</option>
             <option value="system">系统浏览器</option>
           </select>
-        )}
-        {choice.mode !== choice.preference && (
-          <button
-            data-tooltip="本次任务指定内置预览，点击恢复默认打开方式"
-            onClick={() => choice.choose(choice.preference)}
-          >
-            本次内置 · 恢复默认
-          </button>
         )}
       </div>
     ),

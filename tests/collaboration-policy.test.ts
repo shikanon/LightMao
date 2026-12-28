@@ -55,14 +55,14 @@ test('complex natural game requests load collaboration without explicit plugin w
   ]) {
     assert.equal(collaborationIntent(objective), 'complex_game');
     assert(
-      capabilityLoader(pool, objective, false)
+      capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true })
         .select()
         .some((t) => t.name === 'delegate_subagent'),
     );
     assert.match(collaborationInstructions({ objective }), /先由主 Agent.*理解参考视频/);
   }
   assert(
-    capabilityLoader(pool, '开发完整可玩的浏览器游戏', false, undefined, { goal: true })
+    capabilityLoader(pool, '开发完整可玩的浏览器游戏', false, undefined, { goal: true, gameTeamActive: true })
       .select()
       .some((t) => t.name === 'delegate_subagent'),
   );
@@ -75,14 +75,14 @@ test('complex natural game requests load collaboration without explicit plugin w
   ]) {
     assert.equal(collaborationIntent(objective), undefined, objective);
     assert(
-      !capabilityLoader(pool, objective, false)
+      !capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true })
         .select()
         .some((t) => t.name === 'delegate_subagent'),
       objective,
     );
   }
   assert(
-    !capabilityLoader(pool, '复刻这个视频游戏', true)
+    !capabilityLoader(pool, '复刻这个视频游戏', true, undefined, { gameTeamActive: true })
       .select()
       .some((t) => t.name === 'delegate_subagent'),
   );
@@ -99,15 +99,15 @@ test('named artist requests expose scoped collaboration without widening asset w
   ]) {
     assert.equal(collaborationIntent(objective, { goal: true }), 'explicit', objective);
     assert.equal(collaborationIntent(objective, { goal: true, autoOnly: true }), undefined);
-    assert(capabilityLoader(pool, objective, false, undefined, { goal: true })
+    assert(capabilityLoader(pool, objective, false, undefined, { goal: true, gameTeamActive: true })
       .select().some((tool) => tool.name === 'delegate_subagent'), objective);
     const instructions = collaborationInstructions({ objective, goal: true });
     assert.match(instructions, /不自动添加玩法/);
     assert(!instructions.includes('默认规划参考'), 'An artist request must not acquire gameplay/framework roles');
-    assert(!capabilityLoader(pool, objective, true).select()
+    assert(!capabilityLoader(pool, objective, true, undefined, { gameTeamActive: true }).select()
       .some((tool) => tool.name === 'delegate_subagent'));
     assert(!capabilityLoader(pool, objective, false,
-      (tools) => tools.filter((tool) => tool.name === 'read_file'))
+      (tools) => tools.filter((tool) => tool.name === 'read_file'), { gameTeamActive: true })
       .select().some((tool) => tool.name === 'delegate_subagent'));
   }
   for (const objective of [
@@ -118,7 +118,7 @@ test('named artist requests expose scoped collaboration without widening asset w
     '只用主Agent生成游戏角色，不需要美术Agent',
   ]) {
     assert.equal(collaborationIntent(objective), undefined, objective);
-    assert(!capabilityLoader(pool, objective, false).select()
+    assert(!capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true }).select()
       .some((tool) => tool.name === 'delegate_subagent'));
   }
 });
