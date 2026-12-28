@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile, readFile, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
@@ -37,6 +37,7 @@ type Body = {
   tools?: unknown[];
   [key: string]: unknown;
 };
+const auditReport = { findings: '核对当前项目交付文件，结果符合指定目标。', verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。', limitations: '仅核对本次交付。' };
 type MainReply = { text: string } | { tool: [string, Record<string, unknown>] };
 type Local = Awaited<ReturnType<typeof createLocalAgent>>;
 type Api = Awaited<ReturnType<typeof createApi>>;
@@ -498,6 +499,7 @@ test(
         payload: {
           prompt: '复刻该参考录音，并检验真实输出。',
           referenceIds: [referenceId], mode: 'ark', workMode: 'goal',
+          expertTeamChoice: 'game-development',
           goalOptions: { evidencePolicy: 'playtest' },
         },
       });
@@ -538,6 +540,7 @@ test(
         method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
         payload: {
           prompt: '复刻参考录音并检验真实输出。', mode: 'ark', workMode: 'goal',
+          expertTeamChoice: 'game-development',
           goalOptions: { evidencePolicy: 'playtest' },
         },
       });
@@ -557,7 +560,8 @@ test(
         local.store.put('playtest', owner, {
           id: playtestId, projectId: project.id, sessionId: session.id, runId,
           ownerId: owner, status: 'passed', sourceSha256: snapshot.sha256,
-          previewId, startedAt: new Date().toISOString(), inputActions: 1, assertions: [],
+          previewId, startedAt: new Date().toISOString(), inputActions: 1,
+          assertions: [{ field: 'phase', op: 'eq', value: 'playing', observed: 'playing', passed: true }],
         });
         mainReady.release();
         await until(() => reviews.length === 1, 'candidate did not reach independent review');
@@ -624,7 +628,7 @@ test(
           }
           if (count === 4)
             return {
-              tool: ['complete_goal', { evidence: [{ kind: 'file', ref: 'evidence.txt' }] }],
+              tool: ['complete_goal', { report: auditReport, evidence: [{ kind: 'file', ref: 'evidence.txt' }] }],
             };
           return { text: '当前完成候选等待独立核验。' };
         },
@@ -1358,7 +1362,7 @@ for (const invalidCandidate of ['null', 'stale'] as const)
             return {
               tool: [
                 'complete_goal',
-                { evidence: [{ kind: 'file', ref: 'strict-candidate.txt' }] },
+                { report: auditReport, evidence: [{ kind: 'file', ref: 'strict-candidate.txt' }] },
               ],
             };
           },
@@ -1557,6 +1561,50 @@ for (const invalidReport of [
       ),
   );
 
+for (const tamper of [true, false]) test(
+  'a report-only read-only Goal ' + (tamper ? 'rejects changes during review' : 'completes with a verified local report'),
+  { skip: process.platform !== 'darwin', timeout: 30000 },
+  async () => {
+    const held = gate();
+    await fixture({
+      main: (_, count) => count === 1 ? { tool: ['list_files', {}] } :
+        count === 2 ? { tool: ['complete_goal', { evidence: [], report: {
+          findings: '已核对当前项目根目录。', verification: '以本轮目录清单为准。', limitations: '未展开子目录。',
+        } }] } : { text: '当前核查结束。' },
+      review: async snapshot => {
+        held.enter();
+        await held.released;
+        return approve(snapshot);
+      },
+      release: held.release,
+    }, async ({ local, owner, headers, project, session, reviews, until }) => {
+      const started = await local.app.inject({
+        method: 'POST', url: '/local/sessions/' + session.id + '/runs', headers,
+        payload: { prompt: '只读检查项目根目录，不要修改文件。', mode: 'ark', workMode: 'goal' },
+      });
+      assert.equal(started.statusCode, 200, started.body);
+      await until(() => reviews.length === 1, 'report was not independently reviewed');
+      assert.match(JSON.stringify(reviews[0].snapshot.conversation), /未展开子目录/);
+      const candidate = local.workflows.completionCandidate(owner, session.id)!;
+      const [report] = candidate.evidence;
+      assert.equal(report.goalReport, 'local');
+      await assert.rejects(access(join(project.root, '.lightmao', 'reports')));
+      if (tamper) {
+        const base = local.store.db.location()!;
+        await writeFile(join(dirname(base), report.ref), 'tampered report');
+      }
+      held.release();
+      await until(() => {
+        const goal = local.workflows.goal(owner, session.id);
+        return !!goal && !goal.supervision?.candidate && goal.status !== 'reviewing';
+      }, 'report did not reach the final host check');
+      const goal = local.workflows.goal(owner, session.id)!;
+      assert.equal(goal.status === 'completed', !tamper);
+      assert.equal(goal.evidence.length, tamper ? 0 : 1);
+    });
+  },
+);
+
 test(
   'a real file changed while the independent reviewer is running cannot pass the final host fingerprint and hash validation',
   { skip: process.platform !== 'darwin', timeout: 30000 },
@@ -1568,7 +1616,7 @@ test(
           count === 1
             ? { tool: ['write_file', { path: 'evidence.txt', content: 'candidate source bytes' }] }
             : count === 2
-              ? { tool: ['complete_goal', { evidence: [{ kind: 'file', ref: 'evidence.txt' }] }] }
+              ? { tool: ['complete_goal', { report: auditReport, evidence: [{ kind: 'file', ref: 'evidence.txt' }] }] }
               : { text: 'The source drift must be investigated before completion.' },
         review: async (snapshot) => {
           held.enter();
@@ -1659,7 +1707,7 @@ test(
                 ],
               }
             : count === 2
-              ? { tool: ['complete_goal', { evidence: [{ kind: 'file', ref: 'evidence.txt' }] }] }
+              ? { tool: ['complete_goal', { report: auditReport, evidence: [{ kind: 'file', ref: 'evidence.txt' }] }] }
               : { text: 'Source drift requires a new execution and fresh evidence.' },
         review: (snapshot) => approve(snapshot),
         release: held.release,
@@ -1883,7 +1931,7 @@ test(
             return { tool: ['write_file', { path: ref, content: '稳定率 = 94 / 100 = 94%' }] };
           }
           if (count === 3)
-            return { tool: ['complete_goal', { evidence: [{ kind: 'file', ref }] }] };
+            return { tool: ['complete_goal', { report: auditReport, evidence: [{ kind: 'file', ref }] }] };
           return { text: '请检查为何未进入核验。' };
         },
         report: () => ({

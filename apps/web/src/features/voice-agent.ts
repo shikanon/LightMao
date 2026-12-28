@@ -6,7 +6,7 @@ export type VoiceUpdate = { id: string; status: 'running' | 'completed' | 'error
 export type VoiceWorkspace = {
   cloud?: Pick<CloudBootstrap, 'user' | 'arkConfigured' | 'skills' | 'plugins'>;
   local?: Pick<LocalBootstrap, 'personalModel' | 'runtime' | 'projects'>;
-  session?: Pick<SessionView, 'id' | 'projectId' | 'archivedAt' | 'activeRunId' | 'expertTeamChoice' | 'boardPending'>;
+  session?: Pick<SessionView, 'id' | 'projectId' | 'archivedAt' | 'activeRunId' | 'expertTeamChoice' | 'boardPending' | 'browserMode'>;
 };
 
 function voiceTurn({ cloud, local, session }: VoiceWorkspace, command: string, owner: string) {

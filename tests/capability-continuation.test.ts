@@ -22,7 +22,7 @@ test('a reviewer suggestion about read-only game state cannot remove capabilitie
   const goal = { objective: '复刻参考视频的可玩游戏，角色动画和图标尽量一致', userConstraints: [] };
   const inferred = capabilityIntent({ prompt, goal });
   assert.equal(inferred, goal.objective);
-  const actual = capabilityLoader(tools, inferred, false, (t) => t, { goal: true })
+  const actual = capabilityLoader(tools, inferred, false, (t) => t, { goal: true, gameTeamActive: true })
     .select()
     .map((t) => t.name);
   for (const name of ['write_file', 'plan_subagents', 'delegate_subagent'])

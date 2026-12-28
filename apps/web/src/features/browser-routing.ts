@@ -1,18 +1,17 @@
 import { isWebDocument } from '../../../../packages/shared/artifacts';
-import type { ChatMessage, RunActivity } from '../../../../packages/shared/types';
-import { browserIntent } from '../../../../packages/shared/browser-intent';
-
+import type { RunActivity } from '../../../../packages/shared/types';
 export type BrowserMode = 'panel' | 'system';
-export function previewMode(preference: BrowserMode, prompt: string): BrowserMode {
-  if (preference === 'panel') return preference;
-  const intent = browserIntent(prompt);
-  return intent.required && intent.embedded ? 'panel' : preference;
+
+export function browserPreferenceKey(owner: string, isolatedSession?: string) {
+  return 'lightmao.browser.default.' + owner + (isolatedSession ? '.' + isolatedSession : '');
 }
-export function userTask(messages: ChatMessage[]) {
-  return messages.findLast(
-    (m) => m.role === 'user' && !m.origin && (!m.steering || m.steering.applied),
-  );
+export function browserPreference(key: string): BrowserMode {
+  try {
+    if (localStorage.getItem(key) === 'system') return 'system';
+  } catch {}
+  return 'panel';
 }
+
 export function webTarget(value: string) {
   if (!/^https?:\/\//i.test(value) || value.length > 2048) return;
   try {

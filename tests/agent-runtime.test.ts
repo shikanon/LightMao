@@ -78,7 +78,8 @@ test('discovery exposes one native command and small contexts can load idle proc
   const small = make('回顾之前的对话');
   assert(!terminal.some(name => names(small).includes(name)));
   await small.select().find(t => t.name === 'load_capabilities')!.execute('load', { groups: ['terminal'] });
-  for (const loader of [small, make('运行脚本'), make('继续', true), capabilityLoader(pool, '继续', false)])
+  assert(!terminal.some(name => names(make('运行脚本')).includes(name)));
+  for (const loader of [small, make('继续', true), capabilityLoader(pool, '继续', false)])
     assert(terminal.every(name => names(loader).includes(name)));
 });
 test('embedded browser and domain playtesting coexist without authorizing external control', async () => {
@@ -96,6 +97,8 @@ test('embedded browser and domain playtesting coexist without authorizing extern
     engine: 'Web',
   });
   const names = () => loader.select().map((t) => t.name);
+  assert(!names().includes('browser_open'));
+  await loader.select().find(t => t.name === 'load_capabilities')!.execute('browser', { groups: ['browser'] });
   assert(browserNames.every((n) => names().includes(n)));
   assert(!names().includes('run_browser_playtest'));
   assert(names().includes('verify_project'));

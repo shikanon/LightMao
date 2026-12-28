@@ -1168,13 +1168,9 @@ export class ProjectMemoryFiles {
       .replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
   }
 
-  rankingFeedback(note: FileRegistry): RankingFeedback | undefined {
-    const correction = this.observationsFor(note).find(o => o.kind === 'user-correction');
+  rankingFeedback(note: FileRegistry, observations = this.observationsFor(note)): RankingFeedback | undefined {
+    const correction = observations.find(o => o.kind === 'user-correction');
     return rankingSignal(this.store, note, correction?.source);
-  }
-
-  private downranked(notes: FileRegistry[]) {
-    return new Set(notes.filter(n => this.rankingFeedback(n)).map(n => n.id));
   }
 
   async setRankingFeedback(owner: string, projectId: string, id: string, revision: number,
@@ -1242,12 +1238,32 @@ export class ProjectMemoryFiles {
     };
   }
 
-  private readMeaning(note: FileRegistry, conflicts: Set<string>): MemoryMeaning & MemoryConditions {
-    const meaning = meaningFor(note, undefined, !!this.rankingFeedback(note) ||
-      this.observationsFor(note).length > 0 || note.auditStatus === 'pending' || this.unverifiedDependency(note));
+  private readMeaning(note: FileRegistry, conflicts: Set<string>, flagged?: boolean): MemoryMeaning & MemoryConditions {
+    if (flagged === undefined) {
+      const observations = this.observationsFor(note);
+      flagged = observations.length > 0 || !!this.rankingFeedback(note, observations);
+    }
+    const meaning = meaningFor(note, undefined, flagged || note.auditStatus === 'pending' || this.unverifiedDependency(note));
     const conditions = memoryConditions(note);
     const use = conflicts.has(memoryRuleKey(note.title)) ? 'resolve' : conditions.incompleteConditions ? 'verify' : meaning.use;
     return { ...meaning, ...conditions, use };
+  }
+
+  private rankingContext(notes: FileRegistry[], conflicts = conflictingRules(notes)) {
+    // Read each revision's feedback once per search, including comparison queries.
+    const demoted = new Set<string>();
+    const flagged = new Set<string>();
+    for (const note of notes) {
+      const observations = this.observationsFor(note);
+      if (this.rankingFeedback(note, observations)) demoted.add(note.id);
+      if (observations.length || demoted.has(note.id)) flagged.add(note.id);
+    }
+    const context = (note: FileRegistry) => ({
+      ...this.readMeaning(note, conflicts, flagged.has(note.id)),
+      codePaths: memoryCodePaths(note.extraFrontmatter?.codePaths),
+      verified: note.evidenceValid ?? (note.auditStatus === 'confirmed' ? true : undefined),
+    });
+    return [demoted, context] as const;
   }
 
   private readVersion(note: FileRegistry, conflicts: Set<string>) {
@@ -1281,6 +1297,12 @@ export class ProjectMemoryFiles {
     }
     const members = all.filter(note => this.topicOf(note) === topic)
       .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    // Topic browsing still includes every source. Rank matches before pagination.
+    if (query.trim()) {
+      const hits = rankProjectMemory(members, query, ...this.rankingContext(members, conflicts));
+      const positions = new Map(hits.map((note, i) => [note.id, i]));
+      members.sort((a, b) => (positions.get(a.id) ?? hits.length) - (positions.get(b.id) ?? hits.length));
+    }
     // Consolidate only identical complete bodies. Similar rules can differ in scope or exceptions.
     const groupKey = (n: FileRegistry) => JSON.stringify([this.unverifiedDependency(n), n.body, this.readMeaning(n, conflicts),
       n.extraFrontmatter, n.counterTo, n.tags.slice().sort()]);
@@ -1329,11 +1351,11 @@ export class ProjectMemoryFiles {
     await this.sync(owner, projectId);
     const active = activeIntents(this.store, owner, projectId, strategy);
     const effective = this.effectiveRegs(owner, projectId).filter(n => meaningFor(n, active).use !== 'shadowed');
-    const demoted = this.downranked(effective);
     const conflicts = conflictingRules(effective);
-    const { ordered: regs, matches } = projectMemoryStartup(effective, intent, demoted);
+    const [demoted, ranking] = this.rankingContext(effective, conflicts);
+    const { ordered: regs, matches } = projectMemoryStartup(effective, intent, demoted, ranking);
     if (strategy?.compare) {
-      const alternative = projectMemoryStartup(effective, strategy.compare.intent, demoted);
+      const alternative = projectMemoryStartup(effective, strategy.compare.intent, demoted, ranking);
       const top = (notes: FileRegistry[], matched: Set<string>) => notes.filter(n => matched.has(n.id)).slice(0, 3)
         .map(({ id, revision }) => ({ id, revision }));
       strategy.compare.record(top(regs, matches), top(alternative.ordered, alternative.matches));
@@ -1711,7 +1733,7 @@ export class ProjectMemoryFiles {
           if (scope === false && (reg.status === 'retired' || reg.status === 'superseded')) return [];
           return [effective ?? (reg.status === 'approved' ? this.approvedVersion(reg) : reg)];
         });
-    return rankProjectMemory(all, query, this.downranked(all))
+    return rankProjectMemory(all, query, ...this.rankingContext(all))
       .slice(skip, skip + Math.min(limit, 100))
       .map((reg) => this.toView(reg, all));
   }
@@ -1767,7 +1789,7 @@ export class ProjectMemoryFiles {
     active ??= activeIntents(this.store, owner, projectId);
     const candidates = this.regs(owner, projectId).filter(n =>
       n.status === 'candidate' && n.provisional?.state === 'active' && n.provisional.sha === n.diskSha);
-    const ranked = id ? candidates.filter(n => n.id === id) : rankProjectMemory(candidates, query ?? '', this.downranked(candidates));
+    const ranked = id ? candidates.filter(n => n.id === id) : rankProjectMemory(candidates, query ?? '', ...this.rankingContext(candidates));
     const approved = this.effectiveRegs(owner, projectId);
     const output = [];
     for (const note of ranked) {
@@ -1843,7 +1865,7 @@ export class ProjectMemoryFiles {
       const reg = eligible.find((r) => r.id === id || r.legacyIds?.includes(id));
       return reg ? { ...this.toView(reg, eligible), ...this.readMeaning(reg, conflicts) } : [];
     }
-    return rankProjectMemory(eligible, query ?? '', this.downranked(eligible))
+    return rankProjectMemory(eligible, query ?? '', ...this.rankingContext(eligible, conflicts))
       .slice(0, PROJECT_MEMORY_RECALL_LIMIT)
       .map((r) => {
         const view = { ...this.toView(r, eligible), ...this.readMeaning(r, conflicts) };
@@ -3324,7 +3346,7 @@ export class ProjectMemoryFiles {
       const intents = [...active.values()].filter(rule => key && (memoryRuleKey(rule.title) === key ||
         [rule.title, rule.text].some(field => field.toLowerCase().includes(key) || key.includes(field.toLowerCase())))).slice(0, 2);
       const additions = { ...(intents.length && { intents }), ...(hints.length && { hints }) };
-      const ranked = rankProjectMemory(all, query, this.downranked(all));
+      const ranked = rankProjectMemory(all, query, ...this.rankingContext(all, conflicts));
       const total = ranked.length + extra.length;
       if (total) {
         // Keep verified rules first and reserve space for tentative matches on the first page.
@@ -3356,9 +3378,9 @@ export class ProjectMemoryFiles {
     const previews = new Set<string>();
     const search: AgentTool = {
       name: 'project_memory',
-      label: '检索项目记忆',
+      label: '检索项目记忆与读取项目经验',
       description:
-        '项目记忆：query 查关键词，directory 查目录，topic 可配 query，id 查原文与证据。工作稿待确认，pending 返回上次批准版。核对适用和失效条件。intent 意图，fact 依赖当前版本，history 历史，hypothesis 假设。verify 需核验，resolve 先解冲突，hints 仅供排查。续页保留条件与 version，offset=nextOffset 至 null。',
+        '项目记忆有效索引。memory/ 文件是工作稿。query 查关键词，directory 查目录，topic 可配 query，id 查原文与证据。工作稿待确认，pending 返回上次批准版。核对适用和失效条件。intent 意图，fact 依赖当前版本，history 历史，hypothesis 假设。verify 需核验，resolve 先解冲突，hints 仅供排查。续页保留条件与 version，offset=nextOffset 至 null。',
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 200 })),
         id: Type.Optional(Type.String({ minLength: 1, pattern: '\\S' })),

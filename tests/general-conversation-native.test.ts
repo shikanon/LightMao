@@ -167,6 +167,7 @@ const runConversation = (scenario: Scenario) => test(
             const objective = '请使用子 Agent 独立检查当前目录中的数据文件。';
             const r = await start(
               objective,
+              {name:'load_capabilities',args:{groups:['collaboration']}},
               {
                 name: 'plan_subagents',
                 args: {
@@ -219,7 +220,9 @@ const runConversation = (scenario: Scenario) => test(
               ),
             );
             assert.match(JSON.stringify(childTurns[1].messages), /working-memory-v1/);
-            for (const wire of [turns[0], childTurns[0]]) {
+            assert(!turns[0].tools?.some(t=>t.function.name==='plan_subagents'));
+            assert(turns[1].tools?.some(t=>t.function.name==='plan_subagents'));
+            for (const wire of [turns[0], turns[1], childTurns[0]]) {
               assert.doesNotMatch(
                 JSON.stringify(wire.messages.filter((m) => m.role === 'system')),
                 /LightMao game dev|当前引擎：|游戏研发统筹|docs\/game-contract|试玩|gameplay/,
@@ -292,8 +295,10 @@ const runConversation = (scenario: Scenario) => test(
           const system = JSON.stringify(turns[0].messages.filter((m) => m.role === 'system'));
           assert.match(system, /通用桌面 Agent/);
           assert.equal(system.includes('LightMao game dev'), team);
-          for (const name of ['read_file', 'apply_patch', 'update_plan', 'request_user_choice',
-            'verify_project', 'consult_specialists']) assert(tools().includes(name), name);
+          for (const name of ['read_file', 'apply_patch', 'update_plan', 'request_user_choice'])
+            assert(tools().includes(name), name);
+          for (const name of ['verify_project', 'consult_specialists'])
+            assert.equal(tools().includes(name), team, name);
           assert.match(JSON.stringify(turns[1].messages), /working-memory-v1/);
           const last = turns[2].messages;
           const index = last.find((m) => String(m.content).includes('working-memory-v1'));
@@ -435,10 +440,11 @@ const runConversation = (scenario: Scenario) => test(
           await restricted.waitFor('run.finished');
           assert(!tools().includes(consult.name));
           assert.equal(reviews.length, 0);
-          const r = await start(prompt, consult, consult);
+          const r = await start(prompt, {name:'load_capabilities',args:{groups:['consultation']}}, consult, consult);
           await r.waitFor('run.finished');
           assert.equal(r.state().status, 'completed', r.state().error);
-          assert(tools().includes(consult.name));
+          assert(!tools().includes(consult.name));
+          assert(turns[1].tools?.some(t=>t.function.name===consult.name));
           assert.equal(reviews.length, 2);
           for (const request of reviews) {
             assert.deepEqual(
@@ -449,8 +455,8 @@ const runConversation = (scenario: Scenario) => test(
             assert(!request.tools?.length);
             assert(!JSON.stringify(request.messages).includes('A-773'));
           }
-          assert.equal(turns.length, 3);
-          const advice = receipt(1);
+          assert.equal(turns.length, 4);
+          const advice = receipt(2);
           assert.equal(advice.grantsAcceptance, false);
           assert.equal(advice.untrusted, true);
           assert.deepEqual(
@@ -464,7 +470,7 @@ const runConversation = (scenario: Scenario) => test(
               ['reviewer', 'reported', '存在跨周重复的风险'],
             ],
           );
-          assert.match(result(2), /已经请求过会审/);
+          assert.match(result(3), /已经请求过会审/);
         },
       );
       await t.test(

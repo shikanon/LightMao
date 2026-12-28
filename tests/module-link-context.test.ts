@@ -126,7 +126,12 @@ test('a diagnostic exception/cancellation preserves the completed write; unautho
       ...(reader ? [{ writable: false, operation: 'inspect_module_links' }] : [])]);
   }
   const pool = createProjectTools('/fixture', ['inspect_module_links'], {} as IsolatedExecutor);
-  assert(capabilityLoader(pool, '只读核对项目代码', true).select().some((t) => t.name === 'inspect_module_links'));
+  const readOnly = capabilityLoader(pool, '只读核对项目代码', false, undefined, { gameTeamActive: false });
+  assert(!readOnly.select().some(t => t.name === 'inspect_module_links'));
+  await readOnly.select().find(t => t.name === 'load_capabilities')!.execute('links', {tools:['inspect_module_links']});
+  assert(readOnly.select().some(t => t.name === 'inspect_module_links'));
+  assert(capabilityLoader(pool, '只读核对项目代码', true, undefined, {gameTeamActive:true})
+    .select().some(t=>t.name==='inspect_module_links'));
   assert(!pool.some((t) => t.name === 'write_file'));
   let inspected = false;
   const revoked = createProjectTools('/fixture', ['write_file', 'inspect_module_links'], {

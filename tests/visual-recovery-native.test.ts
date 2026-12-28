@@ -59,7 +59,7 @@ test(
       'review_visual_output',
     ]);
     const captured = await run.capture(
-      { path: 'index.html', viewports: [{ width: 480, height: 360 }] },
+      { path: 'index.html', checks: { review: true }, viewports: [{ width: 480, height: 360 }] },
       signal,
     );
     const candidate = await artifacts.experiment(captured.id, {
@@ -80,6 +80,7 @@ test(
     await assert.rejects(artifacts.verifyCurrent(candidate.id, signal, 'inspect'), /工程已变化/);
     await assert.rejects(artifacts.promote(candidate.id), /工程已变化/);
     const result = await inspect.execute(call.id, prepared, signal);
+    assert.match(JSON.stringify(result.details), /basicCheck/);
     const archive = new ToolContextArchive(store);
     const detail = archive.save(
       scope,
@@ -98,6 +99,7 @@ test(
       ...archive.result(detail),
     };
     assert.ok(reply.content.some((x) => x.type === 'image'));
+    assert.ok(reply.content.some((x) => x.type === 'text' && x.text.includes('basicCheck')));
     const message = {
       role: 'assistant',
       content: [call],
@@ -173,6 +175,9 @@ test(
     for (let i = 0; i < 2; i++) {
       const answer = await review.execute('review' + i, latest, signal);
       assert.equal((answer.details as { outcome: string }).outcome, 'unknown');
+      assert.partialDeepStrictEqual(answer.details, {
+        basicChecks: { baseline: { passed: true, artifactId: refreshed.id } },
+      });
     }
     assert.equal(posts, 1);
     assert.equal((completed as { sourceVersion: string }).sourceVersion, refreshed.sourceSha256);

@@ -12,6 +12,7 @@ import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
 import { PhoneFiles } from './phone-files';
 import { SettingHelp } from './SettingHelp';
+import { browserPreference, browserPreferenceKey } from './browser-routing';
 
 type RunView = Run & { decision?: { id: string; question: string; options: string[] } };
 
@@ -92,9 +93,16 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
     case 'send': {
       if (typeof q.prompt !== 'string' || !q.prompt.trim() || q.prompt.length > 16000)
         throw Error('请输入 1 至 16000 字');
-      const run = await post<Run>('/local/sessions/' + id(q.session) + '/runs', {
+      const owner = currentAuthUser();
+      const path = '/local/sessions/' + id(q.session);
+      const session = await api<SessionView>(path);
+      if (!owner || owner !== currentAuthUser()) throw Error('请重新配对');
+      const run = await post<Run>(path + '/runs', {
         mode: 'ark',
         prompt: q.prompt,
+        browserPreference: browserPreference(browserPreferenceKey(
+          owner, session.browserMode === 'isolated' ? session.id : undefined,
+        )),
       });
       changed();
       return { run: run.id };

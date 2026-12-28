@@ -5,7 +5,7 @@ import {
   verifyVisualVerdict,
   visualVerdictSchema,
 } from '../../packages/shared/visual-review-protocol.ts';
-import type { VisualFrameView } from '../../packages/shared/visual-review.ts';
+import type { VisualFrameView, VisualReviewView } from '../../packages/shared/visual-review.ts';
 import { visualHash, type ReviewScope, type ReviewHistory } from './visual-review-history.ts';
 
 export type Sample = VisualFrameView & { bytes: Buffer; mime: 'image/png' | 'image/jpeg' };
@@ -18,16 +18,59 @@ export interface ReviewRequest extends ReviewScope {
   criteria: string[];
   objective: string;
   frames: Sample[];
+  basicChecks?: VisualReviewView['basicChecks'];
 }
 interface Dispatch {
   id: string;
   flipped: boolean;
+  localObservations?: string;
   runId: string;
   inputSha256: string;
   jobId?: string;
   sentAt: string;
 }
-export class UnsettledReview extends Error {}
+export class UnsettledReview extends Error {
+  basicChecks?: VisualReviewView['basicChecks'];
+}
+
+// Construct a blind, bounded text brief from host measurements only. Do not
+// disclose file names, artifact ids, raw page errors or experiment identity.
+function describeChecks(checks: ReviewRequest['basicChecks'], flipped: boolean) {
+  if (!checks) return;
+  const sides = flipped ? [checks.candidate, checks.baseline] : [checks.baseline, checks.candidate];
+  return sides
+    .flatMap((check, side) => {
+      if (!check) return [];
+      const label = side === 0 ? 'a' : 'b';
+      return [
+        label + ' 本地提示 ' + (check.problem ?? '未发现明显异常'),
+        ...check.frames.map((f, i) =>
+          [
+            label + '-' + (i + 1),
+            f.viewport.width + '×' + f.viewport.height,
+            '错误记录 ' + f.errors,
+            '平均亮度 ' + f.metrics.mean,
+            '亮度标准差 ' + f.metrics.contrast,
+            '近黑 ' + f.metrics.nearBlackPercent + '%',
+            '近白 ' + f.metrics.nearWhitePercent + '%',
+            ...(f.browser
+              ? [
+                  '本地加载 ' + f.browser.loadMs + ' ms',
+                  '操作数 ' + f.browser.actions,
+                  '末次操作后画面变化 ' +
+                    (f.browser.lastActionChanged === undefined
+                      ? '未测'
+                      : f.browser.lastActionChanged
+                        ? '有'
+                        : '无'),
+                ]
+              : []),
+          ].join('，'),
+        ),
+      ];
+    })
+    .join('\n');
+}
 
 // Durable intent precedes network dispatch. Uncertain POSTs are resolved only
 // through the exact owner/request route. Never resubmit because a wait expired.
@@ -47,6 +90,10 @@ export async function independentReview(
     .map((f) => ({ f, id: role(f) + '-' + f.id.split('-').at(-1) }))
     .sort((a, b) => a.id.localeCompare(b.id));
   const runId = prior?.runId ?? r.runId;
+  // Resume the exact payload of a pending transaction, including pre-upgrade jobs.
+  const localObservations = prior
+    ? prior.localObservations
+    : describeChecks(r.basicChecks, flipped);
   const input = perceptionInput.parse({
     requestId,
     sessionId,
@@ -64,6 +111,7 @@ export async function independentReview(
       version: 'visual-review-v1',
       mode: pair ? 'pair' : 'single',
       criteria: r.criteria,
+      ...(localObservations && { localObservations }),
     },
     sourceVersion: sourceSha256,
   });
@@ -71,6 +119,7 @@ export async function independentReview(
   const intent: Dispatch = prior ?? {
     id,
     flipped,
+    localObservations,
     runId,
     inputSha256,
     sentAt: new Date().toISOString(),
@@ -175,6 +224,16 @@ export async function independentReview(
     summary: job.result.summary,
     unknowns: job.result.unknowns,
     winner,
+    // Older jobs contain only the reviewer's per-criterion decisions.
+    verdict:
+      winner === 'uncertain'
+        ? ('uncertain' as const)
+        : (verdict.verdict ??
+          (findings.every((f) => f.status === 'met')
+            ? ('pass' as const)
+            : findings.some((f) => f.status === 'unknown')
+              ? ('uncertain' as const)
+              : ('revise' as const))),
     findings,
     blindLabels: !pair
       ? undefined

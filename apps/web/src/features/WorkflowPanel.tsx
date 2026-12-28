@@ -19,6 +19,30 @@ const goalLabels = {
   credit_limited: '积分已用尽',
   interrupted: '待核对后恢复',
 };
+function AuditReport({ session, hash }: { session: string; hash: string }) {
+  const [text, setText] = useState('');
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setText('正在核对报告…');
+    void api<{ text: string }>(`/local/sessions/${session}/goal/report/${hash}`, {
+      signal: controller.signal,
+    }).then(result => {
+      if (!controller.signal.aborted) setText(result.text);
+    }).catch(() => {
+      if (!controller.signal.aborted) setText('报告已变化或不可用，请核对项目和文件。');
+    });
+    return () => controller.abort();
+  }, [session, hash, open]);
+  return (
+    <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>查看审计报告</summary>
+      {open && <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</pre>}
+    </details>
+  );
+}
+
 export function WorkflowPanel({
   sessionId,
   activities,
@@ -238,6 +262,8 @@ export function WorkflowPanel({
                 </strong>{' '}
                 · <code>{evidence.ref}</code>
                 <p>{evidence.summary}</p>
+                {evidence.goalReport && evidence.sha256 &&
+                  <AuditReport key={sessionId + evidence.sha256} session={sessionId} hash={evidence.sha256} />}
               </li>
             ))}
           </ul>

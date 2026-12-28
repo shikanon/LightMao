@@ -1,3 +1,4 @@
+import { browserPreference, browserPreferenceKey } from './browser-routing';
 import { useEffect, useRef } from 'react';
 import type { Run } from '../../../../packages/shared/types';
 import { api, ApiError, currentAuthUser, watchRun } from '../api';
@@ -39,7 +40,9 @@ export function useVoiceAgent(workspace: VoiceWorkspace, refresh: () => Promise<
       owner: currentAuthUser,
       update,
       start: (session, body) => api<Run>('/local/sessions/' + encodeURIComponent(session) + '/runs', {
-        method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(45000),
+        method: 'POST', body: JSON.stringify({ ...body, browserPreference: browserPreference(browserPreferenceKey(
+          currentAuthUser()!, latest.current.session?.browserMode === 'isolated' ? session : undefined,
+        )) }), signal: AbortSignal.timeout(45000),
       }),
       watch: watchRun,
       read: (id, signal) => api<Run>(path(id), { signal }),

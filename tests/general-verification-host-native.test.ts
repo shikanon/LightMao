@@ -35,7 +35,8 @@ test(
           .filter((m) => m.role === 'tool')
           .map((m) => m.content)
           .join('\n');
-        const turn = turns.push({ system, result, tools: body.tools.map((t) => t.function.name) });
+        const request = turns.push({ system, result, tools: body.tools.map((t) => t.function.name) });
+        const turn = request - Number(scenario !== 'syntax' && scenario !== 'paused');
         assert(turn <= 6);
         if (scenario === 'revoked' && turn === 1) await pauseWorkspace();
         const digest = result.match(/"sourceSha256"\s*:\s*"([a-f0-9]{64})"/)?.[1];
@@ -54,6 +55,7 @@ test(
               };
             return;
           }
+          if (!turn) return { name:'load_capabilities', args:{groups:['verification']} };
           if (turn === 1) return { name: 'verify_project', args: { check: 'static' } };
           if (turn === 2 || (scenario === 'scripts' && turn === 4)) {
             assert(digest, 'static source digest missing in tool output: ' + result.slice(-650));
@@ -195,11 +197,12 @@ test(
       assert.deepEqual(errors, []);
       assert.equal(scripts.status, 'completed', scripts.error);
       assert.equal(scripts.text, 'Checked delivery.');
-      assert.equal(turns.length, 5);
-      assert(turns[0].tools.includes('verify_project'));
-      assert.match(turns[3].system, /build 未通过/);
-      assert.match(turns[4].result, /"runner":"node-test"/);
-      assert.match(turns[4].result, /"runner":"node"/);
+      assert.equal(turns.length, 6);
+      assert(!turns[0].tools.includes('verify_project'));
+      assert(turns[1].tools.includes('verify_project'));
+      assert.match(turns[4].system, /build 未通过/);
+      assert.match(turns[5].result, /"runner":"node-test"/);
+      assert.match(turns[5].result, /"runner":"node"/);
       assert.equal(await readFile(join(project.root, 'sum.cjs'), 'utf8'), 'module.exports = 42;');
       await run('denied', '检查项目语法，不要运行 npm test');
       assert.deepEqual(errors, []);
@@ -213,7 +216,8 @@ test(
       assert.match(failure.error ?? '', /test 未通过/);
       assert.match(turns.at(-1)?.result ?? '', /ERR_ASSERTION/);
       await run('revoked', '检查项目语法');
-      assert(turns[0].tools.includes('verify_project'));
+      assert(!turns[0].tools.includes('verify_project'));
+      assert(turns[1].tools.includes('verify_project'));
       assert.match(turns.at(-1)?.result ?? '', /授权.*不可用/);
       assert.doesNotMatch(turns.at(-1)?.result ?? '', /sourceSha256/);
       const paused = await run('paused', '检查项目语法');

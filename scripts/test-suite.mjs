@@ -17,6 +17,7 @@ const unitTests = new Set([
   // Agent execution, tools, cancellation and memory.
   'tests/act-loop-watchdog.test.ts',
   'tests/agent-runtime.test.ts',
+  'tests/general-agent-guidance.test.ts',
   'tests/content-creation.test.ts',
   'tests/video-material-search.test.ts',
   'tests/video-material-peertube.test.ts',

@@ -233,6 +233,11 @@ test('distinct scopes survive identical summaries, topic windows, evidence looku
   await note('内部资料', body, '适用范围：会议室\n' + body);
   const long = await note('长说明', '月报'.repeat(500) + '严格保留 account_ref 列。');
   const page = await query({ topic: 'workflows', query: 'account_ref' });
+  assert.equal(page.entries[0].title, '长说明');
+  const scoped = await query({ query: '会刊 保留全部原始字段' });
+  assert.equal(scoped.memories[0].id, a.id);
+  const withdrawn = await query({ query: '活动结束 保留全部原始字段' });
+  assert.notEqual(withdrawn.memories[0].id, a.id);
   assert.equal(page.entries.length, 3);
   assert.equal(
     page.entries.find((n: { title: string }) => n.title === '长说明').text.includes('account_ref'),

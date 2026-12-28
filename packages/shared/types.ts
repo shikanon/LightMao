@@ -74,6 +74,8 @@ export interface AgentPlan {
   acceptanceAnchors?: GoalAcceptanceAnchor[];
 }
 export interface GoalEvidence {
+  /** Host-created, content-addressed audit report. Never accepted from model evidence. */
+  goalReport?: 'project' | 'local';
   kind: 'file' | 'engine-job' | 'playtest' | 'media-job' | 'visual-assessment' | 'audio-assessment' | 'motion-assessment' | 'event-observation';
   ref: string;
   summary: string;
@@ -336,6 +338,8 @@ export interface Session {
   /** Local browser storage scope. A delegated chat never inherits its parent's login. */
   browserMode?: 'shared' | 'isolated';
   browserParentId?: string;
+  /** Current opening preference, also used by host-initiated Goal continuations. */
+  browserPreference?: 'panel' | 'system';
   worktree?: { branch: string; path: string };
   id: string;
   projectId: string;

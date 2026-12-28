@@ -34,7 +34,6 @@ test(
       images: () => true,
       key: 'p:s',
       run: 'r',
-      prompt: '在内置浏览器中实际操作给我看',
     };
     let browser = new BuiltinBrowser(windows, opts);
     t.after(async () => {
@@ -60,7 +59,6 @@ test(
         content: [],
       }) as unknown as AgentMessage;
     assert(!browser.ready('browser_action'));
-    assert.equal(await browser.finish(), 'retry');
     assert.match((await execute('browser_open', { url: 'http://localhost:3000' })).error, /path/);
     assert.match((await execute('browser_open', { path: '../index.html' })).error, /相对路径/);
     const opened = await execute('browser_open');
@@ -75,7 +73,6 @@ test(
       JSON.stringify(browser.project([message('browser_open')], false)),
       /image\/jpeg/,
     );
-    assert.equal(await browser.finish(), 'retry');
     const clicked = await execute('browser_action', {
       action: 'click',
       ref: 'node-1:click',
@@ -83,9 +80,8 @@ test(
     });
     assert(clicked.interacted, JSON.stringify(clicked));
     assert.match(JSON.stringify(browser.project([message('browser_action')], true)), /Paused/);
-    assert.equal(await browser.finish(), undefined);
-    // A later acceptance check can resume the same turn. Checking visibility
-    // must leave the model's current observation usable for the next input.
+    assert.equal(clicked.visible, true);
+    // The latest real observation remains usable for the next input.
     const resumed = await execute('browser_action', {
       action: 'click',
       ref: 'node-1:click',

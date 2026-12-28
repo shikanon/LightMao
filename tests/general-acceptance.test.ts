@@ -7,13 +7,9 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { Store } from '../packages/shared/store.ts';
 import { generalRequestWorkMode } from '../packages/shared/general-request-mode.ts';
 import { consultationAllowed, createConsultation } from '../apps/agent/general-consultation.ts';
-import { GeneralAcceptance, acceptanceGuidance } from '../apps/agent/general-acceptance.ts';
+import { GeneralAcceptance } from '../apps/agent/general-acceptance.ts';
 import { UserDecisions } from '../apps/agent/user-decision.ts';
-import {
-  visualWork,
-  visualPreviewForbidden,
-  wantsVisualVerification,
-} from '../apps/agent/visual-quality.ts';
+import { visualPreviewForbidden, reviewRestricted } from '../apps/agent/visual-restrictions.ts';
 
 async function setup(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-general-'));
@@ -55,21 +51,11 @@ test('only clear persistent requests with a writable deliverable default to Goal
   assert.equal(generalRequestWorkMode({ access: 'write', prompt, workMode: 'plan' }), 'plan');
 });
 
-test('visual requests distinguish local captures, reference obligations and prohibitions', () => {
-  for (const prompt of ['把首页按钮改得更好看', '美化官网', '做一份演示文稿', '把页面配色调亮'])
-    assert.ok(visualWork(prompt), prompt);
-  for (const prompt of [
-    '参考截图复刻官网',
-    '按附件还原网页',
-    '创建精致感更强的页面',
-    '制作幻灯片，逐页检查',
-  ])
-    assert.ok(wantsVisualVerification(prompt), prompt);
-  for (const prompt of ['创建精致感更强的页面，仅本地', '创建网页，不要视觉评审', '只分析网页截图'])
-    assert.equal(wantsVisualVerification(prompt), false, prompt);
+test('visual prohibitions remain effective regardless of the tool selected', () => {
+  for (const prompt of ['创建精致感更强的页面，仅本地', '创建网页，不要视觉评审', '不要上传截图'])
+    assert.ok(reviewRestricted(prompt));
   assert.equal(visualPreviewForbidden('制作网页，不要上传截图做评审'), false);
   assert.equal(visualPreviewForbidden('制作网页，不要截图'), true);
-  assert.match(acceptanceGuidance('制作演示文稿，根据 CSV 汇总并输出研究报告'), /分页.*复算.*出处/);
 });
 
 test('one-shot choices require a live matching owner and cannot grant privileges', async () => {

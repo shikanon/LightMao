@@ -14,14 +14,7 @@ import {
   visualReviewPrompt,
   type VisualVerdict,
 } from '../packages/shared/visual-review-protocol.ts';
-import {
-  visualCriteriaFor,
-  visualOutputPaths,
-  visualTask,
-  visualToolNames,
-  wantsVisualVerification,
-  frameMetrics,
-} from '../apps/agent/visual-quality.ts';
+import { visualCriteriaFor, visualToolNames, frameMetrics } from '../apps/agent/visual-quality.ts';
 import {
   ReviewHistory,
   visualHash,
@@ -85,24 +78,10 @@ async function fixture(t: TestContext) {
   return { history, make };
 }
 
-test('general visual work routes from the request, without domain-specific acceptance or scoring', () => {
-  assert.equal(visualTask('分析数据并输出 CSV'), false);
-  assert.ok(wantsVisualVerification('创建网页，提交前做视觉验收'));
-  for (const prompt of [
-    '只分析页面布局，给建议',
-    '仅分析，检查视觉效果',
-    '做一个网页，不要上传截图做视觉评审',
-    '做一个网页并完成测试',
-    'create a website, local only, visual review',
-  ])
-    assert.equal(wantsVisualVerification(prompt), false, prompt);
-  assert.deepEqual(
-    [...visualOutputPaths('以 demo.png 为参考，输出 report.pdf，修改 index.html。')],
-    ['report.pdf', 'index.html'],
-  );
-  const items = visualCriteriaFor('report.pptx', '制作文件', ['比较核心数值是否醒目'], true);
+test('visual criteria follow the chosen checks, reference and artifact type', () => {
+  const items = visualCriteriaFor('report.pptx', {}, ['比较核心数值是否醒目'], true);
   assert.match(items.join(''), /幻灯片.*光影.*空间.*材质.*构图/);
-  assert.match(visualCriteriaFor('index.html', '').join(''), /视口/);
+  assert.match(visualCriteriaFor('index.html', {}).join(''), /视口/);
   const prompt = perceptionSystemPrompt(
     'vision',
     [],
@@ -233,6 +212,8 @@ async function server(t: TestContext) {
     drop = false,
     forge = false;
   const jobs = new Map<string, object>();
+  let observations: string | undefined;
+  let verdict: 'pass' | 'revise' | 'uncertain' | undefined;
   const listener = createServer(async (req, res) => {
     let key = '';
     if (req.method === 'POST') {
@@ -242,6 +223,7 @@ async function server(t: TestContext) {
       const input = perceptionInput.parse(JSON.parse(Buffer.concat(chunks).toString()));
       const { requestId, projectId, sessionId, runId, purpose, sourceVersion } = input;
       key = requestId;
+      observations = input.visualReview?.localObservations;
       const ids = input.frames.map((f) => f.id);
       const visualReview = {
         version: 'visual-review-v1',
@@ -272,6 +254,7 @@ async function server(t: TestContext) {
           observations: [],
           visualReview: {
             preferred: 'a',
+            verdict,
             findings: input.visualReview!.criteria.map((_, i) => ({
               index: i + 1,
               status: 'met',
@@ -301,6 +284,10 @@ async function server(t: TestContext) {
   return {
     apiUrl: 'http://127.0.0.1:' + (listener.address() as { port: number }).port,
     count: () => ({ posts, lookups }),
+    observed: () => observations,
+    decide: (decision: typeof verdict) => {
+      verdict = decision;
+    },
     drop: () => {
       drop = true;
     },
@@ -397,6 +384,7 @@ async function harness(t: TestContext) {
         if (!current) throw Error('版本过期');
       },
       readFrame: async () => bytes,
+      capture: async (input: VisualArtifact['input']) => ({ ...base, input }),
     },
   } as unknown as VisualRunOptions;
   return {
@@ -417,8 +405,54 @@ async function harness(t: TestContext) {
   };
 }
 
+test('the reviewer sees local warnings and can accept a deliberate design, including on reuse', async (t) => {
+  const { run, base, s, remote, options } = await harness(t);
+  remote.decide('pass');
+  base.frames[0].errors = ['[control-clipped] page-controlled text'];
+  const capture = await run.capture({ path: 'index.html', checks: { review: true } }, s);
+  assert.equal(capture.basicCheck.passed, false);
+  assert.match(capture.basicCheck.problem!, /裁切/);
+  assert.doesNotMatch(JSON.stringify(capture.basicCheck), /page-controlled/);
+  for (let i = 0; i < 2; i++) {
+    const reply = await run.assess(base.id, [], undefined, s);
+    assert.deepEqual(reply.basicChecks?.baseline, capture.basicCheck);
+    assert(reply.findings.every((f) => f.status === 'met'));
+    assert.equal(reply.meetsVisibleCriteria, true);
+    assert.equal(reply.verdict, 'pass');
+    assert.match(remote.observed()!, /裁切/);
+    assert.match(remote.observed()!, /a-1/);
+    assert.doesNotMatch(remote.observed()!, /index.html|page-controlled|baseline|candidate/);
+    const proof = (await run.check(['index.html']))!.get('index.html')!;
+    options.history.verifyProof(scope, proof, base.sourceSha256);
+  }
+  assert.equal(remote.count().posts, 1);
+});
+
+test('clean measurements cannot override the visual reviewer’s holistic decision', async (t) => {
+  const { run, base, s, remote, set } = await harness(t);
+  set('改善高级感和呼吸感');
+  remote.decide('revise');
+  const result = await run.assess(base.id, [], undefined, s);
+  assert.equal(result.basicChecks?.baseline.passed, true);
+  assert.equal(result.meetsVisibleCriteria, false);
+  assert.equal(result.decision, 'revise');
+  await assert.rejects(run.check(), /尚未核实/);
+});
+
+test('explicitly local checks never schedule a model or create an impossible review gate', async (t) => {
+  const { run, base, s, set, remote, options } = await harness(t);
+  set('仅本地检查，不上传');
+  const capture = await run.capture({ path: 'index.html', checks: { review: true } }, s);
+  assert.equal(capture.basicCheck.passed, true);
+  assert.equal(new VisualRun(options).requiresCheck(), false);
+  await assert.rejects(run.assess(base.id, [], undefined, s), /限制上传/);
+  assert.equal(remote.count().posts, 0);
+});
+
 test('unchanged renders reuse receipts, while scope, rejection, path, goal and version invalidate acceptance', async (t) => {
   const { s, options, run, base, remote, invalidate, amend } = await harness(t);
+  assert.equal(await run.finish(), undefined);
+  await run.capture({ path: 'index.html', checks: { review: true } }, s);
   assert.equal(await run.finish(), 'retry');
   const reply = await run.assess(base.id, [], undefined, s);
   assert.equal(reply.grantsAcceptance, false);
@@ -473,7 +507,7 @@ test('read, write, plan, direct image input and independent upload use distinct 
     capabilityLoader(pool, text, plan).loadedGroups().includes('visual');
   assert.equal(selected('制作演示幻灯片', true), false);
   assert.equal(selected('普通文档', false), false);
-  assert.equal(selected('制作网页', false), true);
+  assert.equal(selected('制作网页', false), false);
   const direct = pool.find((t) => t.name === 'inspect_visual_frame')!;
   const raw = { tools: [{ type: 'function', function: direct }] };
   assert.ok(modelImageInput(DEFAULT_AGENT_MODEL) && modelImageInput(DEFAULT_VISION_MODEL));
@@ -551,6 +585,7 @@ test('a new contract can reconcile an older pending job but cannot inherit its a
   assert.equal(remote.count().posts, 2);
   assert.equal((await resumed.reconcile(s)).status?.status, 'completed');
   assert.ok(!resumed.list().pending);
+  await resumed.capture({ path: 'index.html', checks: { review: true } }, s);
   await assert.rejects(resumed.check(), /采集/);
 });
 
@@ -572,6 +607,7 @@ test('a request for every slide binds all page receipts to the final proof', asy
   base.frames[0].pageCount = 2;
   const second = { ...base, id: randomUUID(), input: { path: 'deck.pdf', page: 2 } };
   options.artifacts.get = (id) => (id === second.id ? second : base);
+  await run.capture({ path: 'deck.pdf', page: 1, checks: { allPages: true, review: true } }, s);
   const first = await run.assess(base.id, [], undefined, s);
   await assert.rejects(run.check(), /第 2 页/);
   await run.assess(second.id, [], undefined, s);
@@ -588,6 +624,7 @@ test('required source references cannot be omitted or substitute a project image
   const { options, run, base, s, set, remote } = await harness(t);
   set('按附件还原网页，写入 index.html。');
   options.selectedAssetIds = new Set([randomUUID()]);
+  await run.capture({ path: 'index.html', checks: { reference: true } }, s);
   await assert.rejects(run.assess(base.id, [], undefined, s), /实际参考/);
   await assert.rejects(run.assess(base.id, [], { artifactId: randomUUID() }, s), /实际参考/);
   set('按附件还原网页，不要评审');
@@ -625,33 +662,35 @@ test('local-only multi-page check requires each actual page without uploading', 
   set('创建 PDF，写入 memo.pdf，逐页检查，仅本地');
   base.frames[0].pageCount = 2;
   options.artifacts.capture = async (input) => ({ ...base, input });
-  await run.capture({ path: 'memo.pdf', page: 1 }, s);
+  await run.capture({ path: 'memo.pdf', page: 1, checks: { allPages: true } }, s);
   await assert.rejects(run.check(), /第 2 页/);
   await run.capture({ path: 'memo.pdf', page: 2 }, s);
   await run.check();
   assert.equal(remote.count().posts, 0);
 });
 
-test('a corrected local page gets a final recheck even after two premature stops', async (t) => {
+test('local warnings go to Main once per version and do not veto its judgment', async (t) => {
   const { options, run, base, set } = await harness(t);
   set('字再大一点，仅本地');
   options.artifacts.capture = async () => base;
   base.frames[0].errors = ['[control-contrast] unreadable'];
   run.noteWrite('edit_file', { path: 'index.html' });
   assert.equal(await run.finish(), 'retry');
-  assert.equal(await run.finish(), 'retry');
+  assert.match(run.hint(), /对比度/);
+  assert.equal(await run.finish(), undefined);
   base.frames[0].errors = [];
   run.noteWrite('edit_file', { path: 'index.html' });
   assert.equal(await run.finish(), 'retry');
   assert.equal(await run.finish(), undefined);
 });
 
-test('specialized Act keeps explicit visual gates without inheriting general aesthetic triggers', async (t) => {
-  const { options, run, set } = await harness(t);
-  options.explicitReviewOnly = true;
+test('visual language alone never creates a gate, the model can select one explicitly', async (t) => {
+  const { run, set, s } = await harness(t);
   set('修改首页使画面更精致');
   assert.equal(run.requiresCheck(), false);
   set('创建网页并做视觉验收');
+  assert.equal(run.requiresCheck(), false);
+  await run.capture({ path: 'index.html', checks: { review: true } }, s);
   assert.equal(run.requiresCheck(), true);
   await assert.rejects(run.check(), /需要视觉核验/);
 });

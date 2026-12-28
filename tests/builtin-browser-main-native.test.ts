@@ -10,7 +10,7 @@ import { createLocalAgent } from '../apps/agent/server.ts';
 import type { Project, Run, Session } from '../packages/shared/types.ts';
 
 test(
-  'ordinary Act requires a visible local interaction, projects the private view and archives only receipts',
+  'ordinary Act loads browser controls on demand, shows a visible local interaction, projects the private view and archives only receipts',
   { skip: !['darwin', 'win32'].includes(process.platform), timeout: 60_000 },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-browser-main-'));
@@ -36,13 +36,11 @@ test(
         image: JSON.stringify(body.messages).includes('data:image/jpeg;base64,'),
       });
       const step = observations.length;
-      // Premature claims before opening and before any input must both be withheld.
-      const call =
-        step === 2
-          ? { name: 'browser_open', args: { path: 'index.html' } }
-          : step === 4
-            ? { name: 'browser_action', args: { action: 'click', ref: 'node-1:click', view: 'v1' } }
-            : undefined;
+      const call = [
+        { name: 'load_capabilities', args: { groups: ['browser'] } },
+        { name: 'browser_open', args: { path: 'index.html' } },
+        { name: 'browser_action', args: { action: 'click', ref: 'node-1:click', view: 'v1' } },
+      ][step - 1];
       const delta = call
         ? {
             role: 'assistant',
@@ -57,7 +55,7 @@ test(
           }
         : {
             role: 'assistant',
-            content: step < 5 ? 'premature-browser-claim' : '已在内置浏览器点击按钮。',
+            content: '已在内置浏览器点击按钮。',
           };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const final of [false, true])
@@ -150,15 +148,16 @@ test(
           })),
         });
       assert.equal(current.status, 'completed', debug());
-      assert.equal(observations.length, 5, debug());
+      assert.equal(observations.length, 4, debug());
       assert.equal(unexpected, 0);
       assert.equal(current.toolErrorCount, 0, debug());
-      assert.equal(current.toolCount, 2);
+      assert.equal(current.toolCount, 3);
       assert.match(current.text, /已在内置浏览器点击按钮/);
-      assert.doesNotMatch(current.text, /premature-browser-claim/);
-      const [initial, retry, opened, action, finished] = observations;
-      assert.ok(initial.tools.includes('browser_open'));
-      assert.ok(!initial.tools.includes('browser_action'));
+      const [initial, loaded, opened, finished] = observations;
+      assert.ok(initial.tools.includes('load_capabilities'));
+      assert.ok(!initial.tools.includes('browser_open'));
+      assert.ok(loaded.tools.includes('browser_open'));
+      assert.ok(!loaded.tools.includes('browser_action'));
       for (const { tools } of observations) {
         for (const forbidden of [
           'computer_session',
@@ -169,15 +168,13 @@ test(
         ])
           assert.ok(!tools.includes(forbidden), forbidden);
       }
-      assert.match(retry.text, /至少一次真实交互/);
-      assert.match(action.text, /至少一次真实交互/);
-      for (const view of [opened, action, finished]) {
+      for (const view of [opened, finished]) {
         assert.ok(view.tools.includes('browser_action'));
         assert.match(view.text, /lightmao-private-view/);
         assert.ok(view.image, debug());
       }
       assert.match(opened.text, /private-ready/);
-      assert.match(action.text, /node-1:click/);
+      assert.match(opened.text, /node-1:click/);
       assert.match(finished.text, /private-clicked/);
       assert.doesNotMatch(finished.text, /private-ready/);
       const archive = local.store
@@ -185,7 +182,7 @@ test(
         .map((x) => JSON.parse(x.text));
       const receipts = archive.map((x) => JSON.parse(x.result.content[0].text));
       assert.deepEqual(
-        receipts.map((x) => [x.mode, x.visible, x.interacted]),
+        receipts.filter(x => x.mode).map((x) => [x.mode, x.visible, x.interacted]),
         [
           ['project', true, false],
           ['project', true, true],

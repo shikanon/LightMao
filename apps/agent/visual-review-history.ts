@@ -73,7 +73,9 @@ export class ReviewHistory {
       !row.visualPass ||
       row.view.promoted ||
       row.rolledBack ||
-      row.view.findings.some((f) => f.status !== 'met') ||
+      (row.view.verdict
+        ? row.view.verdict !== 'pass'
+        : row.view.findings.some((f) => f.status !== 'met')) ||
       (choice && choice.choice !== 'baseline') ||
       row.view.decision !== (row.candidateId ? 'baseline' : 'pass')
     )

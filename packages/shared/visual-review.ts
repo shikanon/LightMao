@@ -27,7 +27,23 @@ export interface VisualFinding {
   experiment?: string;
   evidenceIds: string[];
 }
+export interface VisualBasicCheck {
+  artifactId: string;
+  path: string;
+  page?: number;
+  passed: boolean;
+  problem?: string;
+  frames: {
+    id: string;
+    viewport: { width: number; height: number };
+    errors: number;
+    metrics: { mean: number; contrast: number; nearBlackPercent: number; nearWhitePercent: number };
+    browser?: { actions: number; lastActionChanged?: boolean; loadMs: number };
+  }[];
+}
 export interface VisualReviewView {
+  verdict?: 'pass' | 'revise' | 'uncertain';
+  basicChecks?: { baseline: VisualBasicCheck; candidate?: VisualBasicCheck };
   id: string;
   projectId: string;
   sessionId: string;

@@ -58,25 +58,28 @@ test('visible interaction goals require a matching input, full receipts and a ch
       },
     ],
   });
-  assert.match(visualProblem(input([]), '本地页面加载时间不超过 10 毫秒') ?? '', /20 毫秒/);
-  assert.equal(visualProblem(input([]), '本地页面加载时间不超过 0.02 秒'), undefined);
-  assert.equal(visualProblem(input([]), '线上加载时间不超过 10 毫秒'), undefined);
-  assert.match(visualProblem(input(['node-1:click'], true), '验证点击和按键') ?? '', /两种输入/);
-  const prompt = 'Build a website and verify the click opens a menu.';
+  assert.match(visualProblem(input([]), { maxLoadMs: 10 }) ?? '', /20 毫秒/);
+  assert.equal(visualProblem(input([]), { maxLoadMs: 20 }), undefined);
+  assert.equal(visualProblem(input([]), {}), undefined);
+  assert.match(
+    visualProblem(input(['node-1:click'], true), { interaction: 'both' }) ?? '',
+    /两种输入/,
+  );
+  const prompt = { interaction: 'click', visibleChange: true } as const;
   const click = 'node-1:click';
   assert.match(visualProblem(input(['game:start'], true), prompt) ?? '', /点击/);
-  assert.match(visualProblem(input([click], true), '验证按键后显示菜单') ?? '', /按键/);
+  assert.match(
+    visualProblem(input([click], true), { interaction: 'key', visibleChange: true }) ?? '',
+    /按键/,
+  );
   assert.match(visualProblem(input([click, 'wait'], true), prompt) ?? '', /settleMs/);
   assert.match(visualProblem(input([click], true, 0), prompt) ?? '', /实际操作回执/);
   assert.match(visualProblem(input([click]), prompt) ?? '', /画面核对回执/);
   assert.match(visualProblem(input([click], false), prompt) ?? '', /未检测到画面变化/);
   assert.equal(visualProblem(input([click], true), prompt), undefined);
-  assert.equal(
-    visualProblem(input([click], false), '显示一段提示。测试点击只播放声音。'),
-    undefined,
-  );
-  assert.equal(visualProblem(input([click], false), '测试点击后画面不变'), undefined);
-  assert.equal(visualProblem(input([], false), '不要点击按钮，只核对首页截图'), undefined);
+  assert.equal(visualProblem(input([click], false), { interaction: 'click' }), undefined);
+  assert.equal(visualProblem(input([click], false), { interaction: 'click' }), undefined);
+  assert.equal(visualProblem(input([], false), {}), undefined);
 });
 
 test(
@@ -108,14 +111,19 @@ test(
         'unused.css': 'body{color:red}',
       };
       for (const [name, text] of Object.entries(files)) await writeFile(join(root, name), text);
-      const prompt = '创建响应式网页，确保点击后显示确认信息';
+      const prompt = { responsive: true, interaction: 'click', visibleChange: true } as const;
       const path = 'index.html';
       const viewports = automaticViewports(prompt, path);
-      const base = await work.capture({ path, viewports, actionIds: ['node-1:click'] });
+      const base = await work.capture({
+        path,
+        checks: prompt,
+        viewports,
+        actionIds: ['node-1:click'],
+      });
       assert.equal(base.frames.length, 2);
       assert(base.frames.every((f) => f.browser?.actions === 1 && !f.browser.lastActionChanged));
-      assert.match(visualProblem(base, prompt) ?? '', /未检测到画面变化/);
-      assert.equal(visualProblem(base, '创建网页，测试点击是否只播放声音'), undefined);
+      assert.match(visualProblem(base) ?? '', /未检测到画面变化/);
+      assert.equal(visualProblem(base, { interaction: 'click' }), undefined);
 
       const css = edit('app.css', 'lavender', 'lightgreen');
       const js = edit('app.js', '/* inert */', 'document.querySelector("div").hidden = false;');

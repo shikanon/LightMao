@@ -1,24 +1,16 @@
 import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
 import { shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
-import { browserIntent } from './browser-intent.ts';
 import { filePolicyHint, fileToolBlocked, projectFilePolicy, type FilePolicy } from './file-policy.ts';
-import { visualTask, visualToolNames } from './visual-quality.ts';
+import { textPageLimit } from './read-page-limit.ts';
+import { searchTools } from './tool-search.ts';
+import { visualToolNames } from './visual-quality.ts';
 import { computerNames } from '../../packages/shared/computer-use.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { collaborationToolNames } from './collaboration-tools.ts';
-import { collaborationIntent } from './collaboration-policy.ts';
-import { isBrowserGameEngine } from '../../packages/shared/game-engines.ts';
-
-// This is a declaration hint only. A disabled plugin or unavailable provider
-// must never turn a request for music into an open-ended project inspection.
-export function audioCreationIntent(text: string) {
-  if (/(?:不(?:要|用|必|需(?:要)?)?|禁止|别|无需).{0,6}(?:编|写|作曲|创作|制作|生成)|\b(?:do not|don't|never)\s+(?:compose|write|generate|create)\b/i.test(text))
-    return false;
-  return /(?:编(?:写|一|个|段|首|曲)?|创作|写|制作|生成|做|来一)[^。！？\n]{0,24}(?:旋律|音乐|乐曲|配乐|音效|背景乐|BGM)|(?:帮我|请|给我)作曲|(?:音乐|音频|旋律)生成|\b(?:compose|create|write|generate|make)\b[^.!?\n]{0,48}\b(?:melody|music|soundtrack|sound effects?)\b/i.test(text);
-}
+import { workbenchCapabilities, workbenchTerminal } from './workbench-capabilities.ts';
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
 const reserved = new Set([...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
@@ -60,19 +52,21 @@ export function capabilityLoader(
     filePolicy?: () => FilePolicy;
     engine?: string;
     loadedGroups?: readonly string[];
+    loadedTools?: readonly string[];
+    selectedGroups?: readonly string[];
     computerUnavailable?: string;
     browserUnavailable?: string;
+    browserPreference?: 'panel' | 'system';
     browserConnected?: () => boolean;
     ready?: (name: string) => boolean;
     gameTeamActive?: boolean;
     contentCreation?: boolean;
-    onLoaded?: (groups: string[]) => void;
+    onLoaded?: (groups: string[], tools: string[]) => void;
   } = {},
 ) {
-  const intentScope = browserIntent(intent, { professionalPlaytest: options.gameTeamActive });
-  const builtin = pool.some(t => t.name === 'browser_open');
-  const suppressComputer = intentScope.scoped || intentScope.forbidden;
-  if (suppressComputer) pool = pool.filter(t => !computerNames.includes(t.name));
+  const specialized = !!(options.gameTeamActive || options.contentCreation);
+  const hasBrowser = pool.some(t => t.name === 'browser_open');
+  const builtin = hasBrowser && options.browserPreference !== 'system';
   const materials = options.contentCreation ? videoMaterialNames.filter(name => pool.some(t => t.name === name)) : [];
   const groups: Record<string, string[]> = {
     ...(materials.length ? { materials } : {}),
@@ -132,8 +126,8 @@ export function capabilityLoader(
   groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
   // Browser controls and professional playtests have independent permissions,
   // state and evidence. Older standalone callers didn't declare a runtime scope.
-  const webPlaytest = options.gameTeamActive === undefined && !builtin ? 'browser' : 'browser_playtest';
-  if (builtin) groups.browser = browserNames;
+  const webPlaytest = options.gameTeamActive === undefined && !hasBrowser ? 'browser' : 'browser_playtest';
+  if (hasBrowser) groups.browser = browserNames.filter(name => pool.some(t => t.name === name));
   groups[webPlaytest] = groups.game.filter(name =>
     !['run_godot', 'read_engine_log', 'run_godot_playtest'].includes(name));
   const mcpNames = pool.filter(t => t.name.startsWith('mcp_')).map(t => t.name);
@@ -142,7 +136,7 @@ export function capabilityLoader(
   // On small models keep idle terminal declarations loadable, leaving room
   // for recall and summaries. Ordinary windows always include them directly.
   if (options.compactTerminal && !options.goal &&
-      !/命令|脚本|进程|终端|运行|执行|构建|编译|测试|安装|\b(?:bash|powershell|shell|cli|terminal|command|script|process|run|build|test|install|git|npm|pnpm|yarn|python)\b/i.test(intent)) {
+      (!specialized || !workbenchTerminal(intent))) {
     const terminal = shellToolNames.filter(name => availableNames.has(name));
     if (terminal.length) groups.terminal = terminal;
   }
@@ -170,111 +164,50 @@ export function capabilityLoader(
   }
   const groupNames = Object.keys(groups);
   // An unavailable group may be queried for a reason, never made executable.
-  const blockedComputer = !groups.computer &&
-    (suppressComputer ? '当前任务限制了浏览器范围，不可连接系统应用。' : options.computerUnavailable);
+  const blockedComputer = !groups.computer && options.computerUnavailable;
   const blockedBrowser = !groups.browser && options.browserUnavailable;
   const acceptedGroups = [...groupNames, ...(blockedComputer ? ['computer'] : []),
     ...(blockedBrowser ? ['browser'] : [])];
-  const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' ? [] : names));
+  const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' && mcpNames.length <= 8 ? [] : names));
   let priority: string[] = [];
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
-  const initialPolicy = projectFilePolicy(intent);
+  const initialPolicy = options.filePolicy ? 'normal' : projectFilePolicy(intent);
   const filePolicy = options.filePolicy ?? (() => initialPolicy);
-  const base = !planning && !options.goal;
-  // A preservation constraint such as "不写文件" is not a source-search request.
-  // Keep positive coding/read intent in the rest of the same instruction.
-  const sourceIntent = intent.replace(
-    /(?:不(?:要|再|用|需要|必)?|无需|禁止|别)(?:改写|修改|编辑|写入|写|改)(?:任何|原始|本地|项目的|这个|这些|现有|所有)?(?:文件|工程|项目|代码|源码)/g,
-    '',
-  );
-  const codeIntent =
-    /代码|源码|函数|模块|公开接口|类定义|游戏|工程|项目|文件|debug|\bcode\b|\bproject\b|\bsource\b|\bfunction\b|\bmodule\b|\bexports?\b|\bimports?\b/i.test(
-      sourceIntent,
-    );
+  const base = !planning && (!options.goal || !specialized);
+  // General sessions select extensions through model calls, never by scanning
+  // the user message. Restore only previous model selections in the same Goal.
+  const pinned = new Set(planning ? [] : options.loadedTools?.filter(n => availableNames.has(n)));
+  const save = () => options.onLoaded?.([...loaded], [...pinned]);
   if (!planning) {
-    if (/记忆|笔记|经验|避坑|更正|复盘|memory|note|retrospect/i.test(intent)) load('memory');
-    for (const group of options.loadedGroups || [])
-      load(group);
-    if (options.contentCreation) {
-      if (/讲解|知识|文字|排版|代码|动画|3D|UI|渲染|剪辑|导出/i.test(intent)) {
-        load('project');
-        load('terminal');
-      }
-      if (/搜索|搜集|查找|上网|找.{0,10}素材|网络素材|search/i.test(intent)) load('browser');
-      const finding = /素材|实拍|实景|资料片|片段|搜片|取片|选段|影视资料|原片|空镜|口播|解说|访谈|知识|混剪|配画|[搜找].{0,12}视频|视频.{0,8}[搜找]|footage|b[ -]?roll|video search|search.{0,20}videos?|videos? (?:clips?|sources?)/i.test(intent);
-      if (finding && groups.materials) {
-        load('materials');
-        priority = groups.materials;
-      }
-      if ((!finding && /镜头|真人|电影|光影|运镜|玄幻|战斗|视频|video/i.test(intent)) ||
-          /文生视频|图生视频|生成.{0,10}镜头|seedance/i.test(intent)) load('video');
-      if (/插图|封面|配图|分镜图|首帧|尾帧|生图|image/i.test(intent)) load('image');
-      if (/旁白|配音|对白|语音|口播|解说|朗读|narrat|voice.?over|speech/i.test(intent)) load('audio');
-    }
-    if (codeIntent) load('code');
-    if (codeIntent || /编译|构建|单测|测试|语法|npm|yarn|\b(?:test|build|check|typescript)\b|\.[cm]?[jt]sx?\b/i.test(intent)) load('verification');
-    if (options.goal || /取舍|并行|会审|协作|独立评审|排障|反复|换方案|second opinion|independent review/i.test(intent)) load('consultation');
-    if (visualTask(intent)) load('visual');
-    if (builtin && intentScope.requested) load('browser');
-    if (/电脑操作|操作电脑|操作桌面|浏览器|打开.{0,24}(网页|网站|应用|窗口)|点击|控件|computer[ _-]?use|https:\/\/|\b(?:Chrome|Safari|Finder|TextEdit|Edge|msedge|browser)\b/i.test(intent))
-      load('computer');
-    if (options.goal || (!options.stagedAct &&
-        /开发|复刻|还原|实现|修复|制作|构建|研发|进度|差距|验收|build|develop|implement|fix|recreat|replicat|progress|review/i.test(intent)))
-      load('progress');
-    if (
-      filePolicy() !== 'read-only' &&
-      /(?:导出|更新|转换|\b(?:export|update|convert)\b).{0,100}\.(?:csv|tsv|json)\b|创建|实现|修复|修改|改得|改进|优化|美化|生成|开发|复刻|还原|写入|写文件|保存|添加|补齐|做一个|制作|准备.{0,24}(?:引擎|运行库|依赖)|build|create|implement|fix|edit|write|save|prepare.{0,24}(?:engine|runtime|dependenc)/i.test(
-        intent,
-      )
-    )
-      load('project');
-    if (collaborationIntent(intent, { ...options, planning })) load('collaboration');
-    if (
-      /图片|立绘|角色图|贴图|序列帧|图标|透明|角色.{0,8}(走|跑|待机|动画)|sprite|seedream/i.test(
-        intent,
-      ) ||
-      (/参考|复刻|还原|reference/i.test(intent) && /游戏|godot|game/i.test(intent))
-    )
-      load('image');
-    if (/生成.{0,24}视频|制作.{0,24}视频|视频生成|大招动画|过场|seedance|\bCG\b/i.test(intent))
-      load('video');
-    const createAudio = filePolicy() !== 'read-only' && audioCreationIntent(intent);
-    if (
-      pool.some((tool) => tool.name === 'generate_audio') &&
-      (createAudio || /配乐|音效|BGM|soundtrack|sound effects?|seed-audio/i.test(intent) ||
-        (/复刻|还原|reference|replicat/i.test(intent) && /游戏|godot|game/i.test(intent)))
-    ) {
-      load('audio');
-      if (createAudio) priority = groups.audio || [];
-    }
-    if (/游戏|godot|试玩|素材槽位|候选素材|切换.{0,12}素材|playtest|game/i.test(intent)) {
-      const nativeIntent = /\bgodot\b/i.test(intent);
-      const browserIntent = /浏览器|\bbrowser\b|\bhtml\b|\bcanvas\b|\bthree\.?js\b|\bweb\b/i.test(intent);
-      const nativeProject = options.engine?.toLowerCase() === 'godot';
-      const browserProject = isBrowserGameEngine(options.engine || '');
-      load(nativeIntent && browserIntent ? 'game'
-        : nativeIntent ? 'godot' : browserIntent ? webPlaytest
-        : nativeProject ? 'godot' : browserProject ? webPlaytest : 'game');
-    }
-    if (/参考|视觉|音频|录屏|评分|感知|序列帧|图标|透明|reference|perception/i.test(intent))
-      load('perception');
-    options.onLoaded?.([...loaded]);
+    for (const group of [...(options.loadedGroups ?? []), ...(options.selectedGroups ?? [])]) load(group);
+    if (options.goal) load('progress');
   }
+  if (specialized) {
+    const defaults = workbenchCapabilities(intent, planning, options, groups, webPlaytest, filePolicy() === 'read-only');
+    for (const group of defaults.selected) load(group);
+    if (defaults.priority) priority = groups[defaults.priority] ?? [];
+  }
+  if (!planning) save();
+  const permitted = (tool: AgentTool) => (!options.ready || options.ready(tool.name)) &&
+    !fileToolBlocked(planning ? 'read-only' : filePolicy(), tool.name, tool.executionMode);
   const projectNames = (groups.project || []).filter(name => availableNames.has(name) &&
     !(base && baseTools.has(name)) && !fileToolBlocked(filePolicy(), name));
   const loader: AgentTool = {
     name: 'load_capabilities',
-    label: '按需加载能力',
+    label: '检索或加载能力',
     // The parameter enum already lists all available groups. Repeating them on
     // small windows can crowd the requested history page out of the next turn.
-    description: (options.compactTerminal
-      ? 'Load authorized groups next turn. No execution or grants.'
-      : `Load authorized tools next turn from ${groupNames.join(', ')}. No execution or grants.`) +
+    description: options.compactTerminal
+      ? 'query 搜索，offset 翻页。tools 按名或 groups 按组加载，下轮可用。'
+      : 'query 只搜索工具，offset 翻页。用 tools 精确加载工具名，或 groups 加载整组，下轮可用。不执行或授权。' +
+      (groups.visual ? ' visual 查看实际画面、对照参考或比较方案。审美和风格需结合画面由视觉模型判断。' : '') +
+      (groups.memory?.includes('propose_project_memory') && filePolicy() === 'normal' ? ' memory 提交带原始证据的项目经验、管理试用或纠正摘要。' : '') +
       (groups.materials ? ' materials 搜索原片、按时间码预览和选段，独立于模型生成。' : '') +
-      (builtin ? ' browser 为可见内置浏览器，打开项目网页调用 browser_open，后续用 browser_action。' : '') +
+      (builtin ? ' browser 浏览器可用于访问网页、操作页面和验证实际效果。根据用户目标决定是否使用。' :
+        hasBrowser ? ' browser 在系统默认浏览器打开网页。' : '') +
       (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
-      (groups.mcp ? ' Load mcp to prioritize authorized external tools when declarations are full.' : '') +
+      (groups.mcp ? ' 外部工具较多时先搜索，再加载所需工具。' : '') +
       (blockedComputer ? ' computer 不可用。' + blockedComputer + ' 不要重复加载。' :
         groups.computer ? ' computer 仅用于用户指定的外部浏览器或电脑操作。' : '') +
       (projectNames.length
@@ -286,28 +219,52 @@ export function capabilityLoader(
       if (!Array.isArray(groups)) return raw;
       const aliases = ['web', 'builtin_browser', 'built_in_browser', 'web_browser', 'browser_open'];
       return { ...raw, groups: groups.map(g => typeof g === 'string' &&
-        (aliases.includes(g) || (g === 'game' && intentScope.scoped && !groupNames.includes(g))) ? 'browser' : g) };
+        aliases.includes(g) ? 'browser' : g) };
     },
     parameters: Type.Object({
-      groups: Type.Array(Type.Enum(acceptedGroups), {
-        minItems: 1,
-        maxItems: 4,
-      }),
-    }),
+      groups: Type.Optional(Type.Array(Type.Enum(acceptedGroups), { minItems: 1, maxItems: 4 })),
+      tools: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 8 })),
+      query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+      offset: Type.Optional(Type.Integer({ minimum: 0 })),
+    }, { additionalProperties: false }),
     execute: async (_, args) => {
-      const input = z
-        .object({
-          groups: z
-            .array(z.enum(acceptedGroups))
-            .min(1)
-            .max(4),
-        })
-        .strict()
-        .parse(args);
       if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
+      const input = z.object({
+        groups: z.array(z.enum(acceptedGroups)).min(1).max(4).optional().default([]),
+        tools: z.array(z.string().min(1).max(200)).min(1).max(8).optional().default([]),
+        query: z.string().trim().min(1).max(200).optional(),
+        offset: z.number().int().nonnegative().optional(),
+      }).strict().parse(args);
+      // Search is read-only. Re-evaluate permission, stage and connection BEFORE
+      // ranking, including MCPs not present in the current declaration budget.
+      if (input.query) {
+        if (input.groups.length || input.tools.length) throw Error('请单独搜索，再按名称或组加载。');
+        const matches = searchTools(project(pool.filter(permitted)), groups, input.query);
+        const offset = input.offset ?? 0;
+        const page = matches.slice(offset, offset + 8);
+        const serialize = () => JSON.stringify({
+          total: matches.length, metadataOnly: true, untrusted: true,
+          nextOffset: offset + page.length < matches.length ? offset + page.length : null,
+          matches: page,
+        });
+        // Bound the escaped JSON, keeping the next cursor aligned with names
+        // actually sent to the model even for unusually verbose MCP catalogs.
+        while (page.length > 1 && serialize().length > textPageLimit.maximum) page.pop();
+        return { content: [{ type: 'text', text: serialize() }], details: {} };
+      }
+      if (input.offset !== undefined || !(input.groups.length || input.tools.length))
+        throw Error('提供 query 搜索，或用 groups 或 tools 加载。');
+      if (input.tools.length) {
+        const allowed = new Set(project(pool.filter(permitted)).map(t => t.name));
+        if (input.tools.some(n => !allowed.has(n))) throw Error('工具当前不可用。请用 query 核对可用工具。');
+        // Persist the most recent explicit selection first for Goal resumption.
+        const previous = [...pinned];
+        pinned.clear();
+        for (const name of [...input.tools, ...previous]) pinned.add(name);
+      }
       for (const group of input.groups) load(group);
-      priority = input.groups.flatMap(group => groups[group] ?? []);
-      options.onLoaded?.([...loaded]);
+      priority = [...input.tools, ...input.groups.flatMap(group => groups[group] ?? [])];
+      save();
       const unavailable = {
         ...(blockedComputer && input.groups.includes('computer') ? { computer: blockedComputer } : {}),
         ...(blockedBrowser && input.groups.includes('browser') ? { browser: blockedBrowser } : {}),
@@ -316,7 +273,7 @@ export function capabilityLoader(
         withheld = pool
           .filter(
             (t) =>
-              [...loaded].some((g) => groups[g].includes(t.name)) && !available.includes(t.name),
+              (pinned.has(t.name) || [...loaded].some((g) => groups[g].includes(t.name))) && !available.includes(t.name),
           )
           .map((t) => t.name);
       return {
@@ -326,12 +283,11 @@ export function capabilityLoader(
             text: JSON.stringify({
               loaded: [...loaded],
               ...(Object.keys(unavailable).length ? { unavailable, retryable: false } : {}),
-              ...(builtin && loaded.has('browser') && !available.includes('browser_action')
-                ? { next: '先调用 browser_open 打开页面，成功后自动提供观察与操作工具。' } : {}),
               available,
               ...(withheld.length
                 ? {
-                    temporarilyWithheld: withheld,
+                    temporarilyWithheld: withheld.slice(0, 64),
+                    ...(withheld.length > 64 && { withheldCount: withheld.length }),
                     note: filePolicyHint(filePolicy()) || (options.gameTeamActive === false
                       ? '能力已加载；当前阶段暂缓部分工具，请按当前可用工具推进。'
                       : '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。'),
@@ -347,18 +303,18 @@ export function capabilityLoader(
   function select() {
     // computer_session can bring a background task into the visible panel.
     if (!planning && options.browserConnected?.()) load('browser');
-    const names = new Set([...loaded].flatMap((g) => groups[g]));
+    const names = new Set([...pinned, ...[...loaded].flatMap((g) => groups[g])]);
     if (options.selectedAttachments) names.add('analyze_attachment');
     if (!planning && options.stagedAct?.())
       for (const name of groups.progress || []) names.add(name);
-    if (planning && codeIntent) for (const name of groups.code || []) names.add(name);
-    const policy = planning ? 'read-only' : filePolicy();
+    // Plan has no loader. Keep project text search independent of source tooling.
+    if (planning || options.goal) names.add('search_project');
     const selected = project([
-      ...pool.filter(t => (!options.ready || options.ready(t.name)) && !fileToolBlocked(policy, t.name, t.executionMode) &&
+      ...pool.filter(t => permitted(t) &&
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
-      ...(!planning && groupNames.length ? [loader] : []),
+      ...(!planning && (groupNames.length || pool.length > 64) ? [loader] : []),
     ]);
-    return budgetTools(selected, options.selectedAttachments ? ['analyze_attachment', ...priority] : priority);
+    return budgetTools(selected, [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned]);
   }
   // An undeclared call can request a declaration, never execute or replay arguments.
   function recoverMissingTool(name: string, requestGroups?: ReadonlySet<string>) {
@@ -378,7 +334,7 @@ export function capabilityLoader(
       if (!already) loaded.delete(group);
       return;
     }
-    options.onLoaded?.([...loaded]);
+    save();
     return group;
   }
   return { select, recoverMissingTool, loadedGroups: () => [...loaded] };

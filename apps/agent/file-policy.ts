@@ -22,7 +22,7 @@ const noWrites =
 const preserve =
   /(?:不(?:要|再|用|需要|必)?|禁止|不得|不许|不能|别|无需)\s*(?:直接)?(?:修改|改写|改动|编辑|覆盖|更改|改(?:原|文件|项目|代码|工程|任何))|\b(?:do not|don't|never)\s+(?:edit|modify|change|overwrite|touch)\b|\bwithout\s+(?:editing|modifying|changing|overwriting)\b/iu;
 const noCreation =
-  /(?:不(?:要|再|用|需要|必)?|禁止|不得|不许|不能|别|无需)\s*(?:创建|新建|新增文件)|\b(?:do not|don't|never) create\b|\bwithout creating\b/iu;
+  /(?:不(?:要|再|用|需要|必)?|禁止|不得|不许|不能|(?<!分)别|无需)\s*(?:创建|新建|新增文件)|\b(?:do not|don't|never) create\b|\bwithout creating\b/iu;
 const noDeletion =
   /(?:不(?:要|再|用|需要|必)?|禁止|不得|不许|不能|别|无需)\s*(?:删除|移除|删文件)|\b(?:do not|don't|never) (?:delete|remove)\b|\bwithout (?:deleting|removing)\b/iu;
 const newFile =
@@ -39,7 +39,7 @@ function instructionPolicy(text: string): FilePolicy {
     );
   if (
     noWrites.test(intent) ||
-    /(?:^|[\s,。;:!?、]|请|本轮|这轮|这次|此次|本次|保持|仅限|务必|项目|工程|先|暂时)(?:只读(?:取)?|仅阅读|仅分析|只分析|仅查看|仅审查|只看不改|只看不写)|\bread[ -]?only\b/iu.test(
+    /(?:^|[\s,。;:!?、]|请|本轮|这轮|这次|此次|本次|保持|仅限|务必|项目|工程|先|暂时)(?:只读(?:取)?|仅阅读|仅分析|只分析|仅查看|仅审查|仅评审|只看不改|只看不写)|\bread[ -]?only\b/iu.test(
       intent,
     )
   )

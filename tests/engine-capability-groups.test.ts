@@ -21,7 +21,7 @@ test('Godot requests retain complete native tools without automatically loading 
     ['请在 Godot 中运行 tests/smoke.gd，读取实际日志', undefined],
     ['继续复刻参考录屏里的游戏', 'Godot'],
   ]) {
-    const loader = capabilityLoader(pool, intent!, false, undefined, { engine });
+    const loader = capabilityLoader(pool, intent!, false, undefined, { gameTeamActive:true, engine });
     const actual = names(loader);
     assert(!actual.includes('run_browser_playtest'));
     for (const name of native) assert(actual.includes(name), name);
@@ -33,15 +33,15 @@ test('Godot requests retain complete native tools without automatically loading 
 
 test('browser projects use browser declarations while unknown and explicitly mixed engines retain the broad group', () => {
   for (const engine of ['Web', 'Three.js']) {
-    const loader = capabilityLoader(pool, '复刻这个游戏', false, undefined, { engine });
+    const loader = capabilityLoader(pool, '复刻这个游戏', false, undefined, { gameTeamActive:true, engine });
     assert(names(loader).includes('run_browser_playtest'));
     assert(!names(loader).includes('run_godot'));
     assert(!names(loader).includes('run_godot_playtest'));
     assert(names(loader).includes('read_playtest_log'));
-    assert(loader.loadedGroups().includes('browser'));
+    assert(loader.loadedGroups().includes('browser_playtest'));
   }
   for (const intent of ['制作一个游戏', '用Godot和浏览器游戏分别验证']) {
-    const loader = capabilityLoader(pool, intent, false);
+    const loader = capabilityLoader(pool, intent, false, undefined, {gameTeamActive:true});
     assert(names(loader).includes('run_browser_playtest'));
     for (const name of native) assert(names(loader).includes(name), name);
     assert(loader.loadedGroups().includes('game'));
@@ -49,35 +49,35 @@ test('browser projects use browser declarations while unknown and explicitly mix
 });
 
 test('explicit engine intent overrides project default and legacy game state remains discoverable without granting permission', async () => {
-  const explicit = capabilityLoader(pool, '用浏览器游戏试玩', false, undefined, { engine: 'Godot' });
+  const explicit = capabilityLoader(pool, '用浏览器游戏试玩', false, undefined, { gameTeamActive:true, engine: 'Godot' });
   assert(names(explicit).includes('run_browser_playtest'));
   assert(!names(explicit).includes('run_godot'));
   const persisted: string[][] = [];
   const loader = capabilityLoader(pool, '运行Godot游戏', false, undefined, {
-    engine: 'Godot', onLoaded: groups => persisted.push(groups),
+    gameTeamActive:true, engine: 'Godot', onLoaded: groups => persisted.push(groups),
   });
   const discovery = loader.select().find(t => t.name === 'load_capabilities')!;
-  assert(JSON.stringify(discovery.parameters).includes('"browser"'));
-  await discovery.execute('load-browser', { groups: ['browser'] }, new AbortController().signal);
+  assert(JSON.stringify(discovery.parameters).includes('"browser_playtest"'));
+  await discovery.execute('load-browser', { groups: ['browser_playtest'] }, new AbortController().signal);
   assert(names(loader).includes('run_browser_playtest'));
   for (const name of native) assert(names(loader).includes(name));
-  assert(persisted.at(-1)?.includes('browser'));
+  assert(persisted.at(-1)?.includes('browser_playtest'));
   for (const loadedGroups of [loader.loadedGroups(), ['game']]) {
     const restored = capabilityLoader(pool, '继续游戏', false, undefined, {
-      engine: 'Godot', loadedGroups,
+      gameTeamActive:true, engine: 'Godot', loadedGroups,
     });
     assert(names(restored).includes('run_browser_playtest'));
     for (const name of native) assert(names(restored).includes(name));
   }
   const disabled = capabilityLoader(pool.filter(t => t.name !== 'run_browser_playtest'),
-    '继续游戏', false, undefined, { engine: 'Godot', loadedGroups: ['game', 'browser'] });
+    '继续游戏', false, undefined, { gameTeamActive:true, engine: 'Godot', loadedGroups: ['game', 'browser_playtest'] });
   assert(!names(disabled).includes('run_browser_playtest'));
   const projected = capabilityLoader(pool, '继续游戏', false,
     tools => tools.filter(t => t.name !== 'run_godot_playtest'),
-    { engine: 'Godot', loadedGroups: ['game'] });
+    { gameTeamActive:true, engine: 'Godot', loadedGroups: ['game'] });
   assert(!names(projected).includes('run_godot_playtest'));
   const plan = capabilityLoader(pool, 'Godot游戏', true, undefined, {
-    engine: 'Godot', loadedGroups: ['game', 'godot', 'browser'],
+    gameTeamActive:true, engine: 'Godot', loadedGroups: ['game', 'godot', 'browser_playtest'],
   });
   assert(!names(plan).includes('run_godot'));
   assert(!names(plan).includes('run_browser_playtest'));

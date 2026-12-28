@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { catalog } from '../packages/shared/catalog.ts';
 import { pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
-import { audioCreationIntent, capabilityLoader } from '../apps/agent/capability-loader.ts';
+import { capabilityLoader } from '../apps/agent/capability-loader.ts';
+import { audioCreationIntent } from '../apps/agent/workbench-capabilities.ts';
 const pool = [
   'read_file',
   'search_project',
@@ -36,13 +37,95 @@ test('ordinary Act keeps authorized file operations ready without any trigger or
   assert.equal(loader.recoverMissingTool('delete_file', new Set(loader.loadedGroups())), undefined);
 });
 
+test('project documents keep text search without preloading source-specific tools', () => {
+  const tools = [...pool, { name: 'inspect_module_links' } as AgentTool];
+  for (const mode of ['act', 'plan', 'goal']) {
+    const names = (prompt: string) => capabilityLoader(tools, prompt, mode === 'plan', undefined,
+      { gameTeamActive: false, goal: mode === 'goal' }).select().map(t => t.name);
+    const document = names('核对项目中的说明文件');
+    assert(document.includes('search_project'), mode);
+    assert(!document.includes('inspect_module_links'), mode);
+    assert(!names('核对文件 main.ts 的模块导出').includes('inspect_module_links'), mode);
+  }
+});
+
 test('starter declarations fit the gateway budget even with many approved MCP tools', () => {
   const names = ['read_file', 'write_file', 'edit_file', 'apply_patch', 'search_project'];
   const pool = [...Array.from({ length: 70 }, (_, i) => 'mcp_test_' + i), ...names].map(name => ({ name })) as AgentTool[];
   const tools = capabilityLoader(pool, '继续', false).select().map(t => t.name);
-  assert.equal(tools.length, 64);
+  assert.equal(tools.length, names.length + 1);
   assert(names.every(name => tools.includes(name)));
   assert(tools.includes('load_capabilities'));
+});
+
+test('model search ranks the whole authorized catalog, paginates and never executes or implicitly loads', async () => {
+  let calls = 0;
+  let ready = true;
+  let policy: 'normal' | 'read-only' = 'normal';
+  const target = 'mcp_catalog_119';
+  const tools = Array.from({ length: 120 }, (_, i) => ({
+    name: 'mcp_catalog_' + i,
+    label: i >= 117 ? '鲸鱼声纹' : '普通记录',
+    description: '检索研究目录',
+    executionMode: i === 116 ? 'sequential' : 'parallel',
+    execute: async () => { calls++; },
+  })) as unknown as AgentTool[];
+  let saved: string[] = [];
+  const loader = capabilityLoader(tools, '鲸鱼声纹', false,
+    list => list.filter(t => t.name !== 'mcp_catalog_117'), {
+      gameTeamActive: false, goal:true, filePolicy: () => policy,
+      ready: n => n !== 'mcp_catalog_118' && (ready || n !== target),
+      onLoaded: (_, ids) => {saved=ids;},
+    });
+  const load = loader.select().find(t=>t.name==='load_capabilities')!;
+  const search = async (query:string,offset=0) => {
+    const [part] = (await load.execute('find',{query,offset})).content;
+    assert(part.type==='text');
+    const {matches,total,nextOffset} = JSON.parse(part.text);
+    return {ids:matches.map((m:{name:string})=>m.name),total,nextOffset};
+  };
+  assert.deepEqual((await search('鲸鱼声纹')).ids,[target]);
+  const page = await search('研究目录');
+  assert.equal(page.total,118);
+  assert.equal(page.nextOffset,8);
+  const next = await search('研究目录',page.nextOffset);
+  assert.equal(new Set([...page.ids,...next.ids]).size,16);
+  assert.equal((await search('MCP_CATALOG_119')).ids[0],target);
+  assert.equal((await search('普通记录 MCP_CATALOG_119')).ids[0],target);
+  assert.deepEqual(loader.select(),[load]);
+  assert.deepEqual(saved,[]);
+  await assert.rejects(load.execute('mixed',{query:'鲸鱼',tools:[target]}));
+  await assert.rejects(load.execute('missing',{tools:[target,'mcp_catalog_117']}));
+  assert.deepEqual(saved,[]);
+  await load.execute('single',{tools:[target]});
+  assert.deepEqual(saved,[target]);
+  assert.deepEqual(loader.select().map(t=>t.name),[target,'load_capabilities']);
+  await load.execute('bulk',{groups:['mcp']});
+  assert.equal(loader.select().length,64);
+  await load.execute('pin',{tools:[target]});
+  assert(loader.select().some(t=>t.name===target));
+  ready = false;
+  policy = 'read-only';
+  assert.equal((await search('鲸鱼声纹')).total,0);
+  assert.equal((await search('研究目录')).total,116);
+  assert(!loader.select().some(t=>t.name===target));
+  await assert.rejects(load.execute('write',{tools:['mcp_catalog_116']}));
+  await assert.rejects(load.execute('stale',{tools:[target]}));
+  assert.equal(calls,0);
+});
+
+test('general extensions are invariant to task wording and follow only explicit tool selections', async () => {
+  const ids=['review_visual_output','capture_visual_output','browser_open','computer_session',
+    'generate_audio','generate_video','inspect_module_links','verify_project','consult_specialists',
+    'propose_project_memory','plan_subagents','record_progress'];
+  const tools=ids.map(name=>({name})) as AgentTool[];
+  for (const text of ['你好','制作网页，参考图片做独立视觉验收','实现 main.ts、运行测试，电脑操作、协作、会审、总结项目经验、生成音乐和视频']) {
+    const loader=capabilityLoader(tools,text,false,undefined,{gameTeamActive:false});
+    assert.deepEqual(loader.loadedGroups(),[]);
+    assert.deepEqual(loader.select().map(t=>t.name),['load_capabilities']);
+    await loader.select()[0].execute('select',{tools:['capture_visual_output']});
+    assert.deepEqual(loader.select().map(t=>t.name),['capture_visual_output','load_capabilities']);
+  }
 });
 
 test('teams keep baseline file tools and can recover deferred project extensions', async () => {
@@ -74,15 +157,15 @@ test('undeclared calls cannot recover denied, withheld, planning or read-only wr
     assert(!loader.select().some(tool => tool.name === 'write_file'));
   }
 });
-test('ordinary reference-game instructions expose authorized creation, vision, playtest and image skills without mistaking reference video for a video-generation request', () => {
-  const names = capabilityLoader(pool, '复刻参考录屏里的游戏，保留角色与战斗风格', false)
+test('explicit game team instructions expose authorized creation, vision, playtest and image skills without mistaking reference video for a video-generation request', () => {
+  const names = capabilityLoader(pool, '复刻参考录屏里的游戏，保留角色与战斗风格', false,undefined,{gameTeamActive:true})
     .select()
     .map((t) => t.name);
   for (const name of ['write_file', 'generate_image', 'analyze_reference', 'run_browser_playtest'])
     assert(names.includes(name));
   assert(!names.includes('generate_video'));
   assert(
-    capabilityLoader(pool, '为角色生成大招动画和过场CG视频', false)
+    capabilityLoader(pool, '为角色生成大招动画和过场CG视频', false,undefined,{gameTeamActive:true})
       .select()
       .some((t) => t.name === 'generate_video'),
   );
@@ -100,7 +183,7 @@ test('ordinary reference-game instructions expose authorized creation, vision, p
       .some((t) => t.name === 'write_file'),
   );
   for (const intent of ['制作角色走路序列帧', '生成一组游戏图标', '将大招动画抠成透明背景']) {
-    const tools = capabilityLoader(pool, intent, false)
+    const tools = capabilityLoader(pool, intent, false,undefined,{gameTeamActive:true})
       .select()
       .map((t) => t.name);
     assert(tools.includes('prepare_game_asset'), intent);
@@ -180,7 +263,7 @@ test('private progress notes stay deferred in plain chat, load naturally for dev
     ['继续当前目标', true],
   ] as const)
     assert(
-      capabilityLoader(withNotes, intent, false, undefined, { goal })
+      capabilityLoader(withNotes, intent, false, undefined, { goal,gameTeamActive:!goal })
         .select()
         .some((tool) => tool.name === 'record_progress'),
     );
@@ -225,7 +308,7 @@ test('read-only restrictions survive manual, previous and amended groups and can
   for (const name of denied) assert.equal(loader.recoverMissingTool(name), undefined);
 });
 
-test('melody requests load authorized audio with or without a game team, without enabling plugins', () => {
+test('general audio is model-selected, leaving workbench defaults and plugin permissions intact', async () => {
   const prompt = '帮我编一段恐怖的旋律';
   assert(audioCreationIntent(prompt));
   assert(audioCreationIntent('compose a short melody'));
@@ -245,7 +328,14 @@ test('melody requests load authorized audio with or without a game team, without
     assert(!select(false).includes('generate_audio'));
     assert(!select(true, true).includes('generate_audio'));
     assert(!select(true, false, '分析已有的旋律').includes('generate_audio'));
-    for (const name of audio.tools) assert(select(true).includes(name), name);
+    if (team) for (const name of audio.tools) assert(select(true).includes(name), name);
+    else {
+      assert(!select(true).includes('generate_audio'));
+      const available = audio.tools.map(name => ({name})) as AgentTool[];
+      const loader = capabilityLoader(available, prompt, false,undefined,{gameTeamActive:false});
+      await loader.select().find(t => t.name==='load_capabilities')!.execute('audio',{groups:['audio']});
+      assert(loader.select().some(t=>t.name==='generate_audio'));
+    }
   }
 });
 

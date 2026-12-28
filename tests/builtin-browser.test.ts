@@ -7,7 +7,7 @@ import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import type { AgentTool, AgentMessage } from '@earendil-works/pi-agent-core';
-import { browserIntent, continueBrowserIntent, isolatedBrowserIntent } from '../apps/agent/browser-intent.ts';
+import { systemBrowserTool } from '../apps/agent/system-browser.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { catalog } from '../packages/shared/catalog.ts';
 import { pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
@@ -26,49 +26,37 @@ const pool = [
   ...Array.from({ length: 90 }, (_, i) => 'mcp_x_' + i),
 ].map((name) => ({ name })) as AgentTool[];
 
-test('a local demonstration stays in the visible renderer through loading and tool budget changes', async () => {
-  let open = false;
-  const loader = capabilityLoader(pool, prompt, false, undefined, {
-    gameTeamActive: false,
-    ready: (n) => open || !browserNames.slice(1).includes(n),
-  });
-  assert(browserIntent(prompt).interact);
-  assert.equal(loader.select().length, 64);
-  assert(names(loader.select()).includes('browser_open'));
-  assert(!names(loader.select()).includes('browser_action'));
-  const load = loader.select().find((t) => t.name === 'load_capabilities')!;
-  const blocked = await load.execute('load', { groups: ['computer'] });
-  assert(JSON.parse((blocked.content[0] as { text: string }).text).unavailable.computer);
-  assert(!loader.recoverMissingTool('computer_session'));
-  open = true;
-  assert(browserNames.every((n) => names(loader.select()).includes(n)));
-  assert(!names(loader.select()).some((n) => computerNames.includes(n)));
-  assert(!names(loader.select()).some((n) => n === 'run_browser_playtest'));
-  assert.deepEqual(load.prepareArguments?.({ groups: ['builtin_browser'] }), {
-    groups: ['browser'],
-  });
-});
-test('official plugin names select the requested browser or desktop tools', () => {
-  const selected = (text: string) => names(capabilityLoader(pool, text, false, undefined, {
-    gameTeamActive: false,
-  }).select());
-  const browser = selected('用 browser use 打开网页并点击搜索');
-  assert(browser.includes('browser_open'));
-  assert(!browser.includes('computer_session'));
-  const desktop = selected('用 computer use 操作桌面');
-  assert(desktop.includes('computer_session'));
-  assert(!desktop.includes('browser_open'));
-  assert(!browserIntent('the browser user agent').embedded);
+test('the model loads browser tools independently of wording, without opening a window', async () => {
+  for (const text of [prompt, '解释浏览器缓存，不需要打开网页。', '不要打开网页', '在已登录的 Chrome 中查看',
+    '用内置浏览器打开项目页面', '浏览器里如何打开网页？', '继续', '使用两个账号登录', '你好']) {
+    let open = false;
+    const loader = capabilityLoader(pool, text, false, undefined, {
+      gameTeamActive: false, ready: n => open || !browserNames.slice(1).includes(n),
+    });
+    assert(!names(loader.select()).some(n => n.startsWith('mcp_')));
+    assert(!names(loader.select()).some(n => browserNames.includes(n) || computerNames.includes(n)));
+    const load = loader.select().find(t => t.name === 'load_capabilities')!;
+    assert.match(load.description, /根据用户目标决定是否使用/);
+    assert.doesNotMatch(load.description, /browser_open|browser_action/);
+    assert.deepEqual(load.prepareArguments?.({ groups: ['builtin_browser'] }), { groups: ['browser'] });
+    await load.execute('load', { groups: ['browser'] });
+    assert(names(loader.select()).includes('browser_open'));
+    assert(!names(loader.select()).includes('browser_action'));
+    open = true;
+    assert(browserNames.every(n => names(loader.select()).includes(n)));
+    assert(!names(loader.select()).some(n => computerNames.includes(n)));
+    assert(!names(loader.select()).some(n => n.startsWith('mcp_')));
+  }
 });
 
-test('login requests prefer a visible browser and a computer handoff loads the observer', () => {
-  assert(browserIntent('帮我在浏览器中登录抖音，等我扫码').requested);
-  assert(!browserIntent('在已登录的 Chrome 浏览器中查看').requested);
+test('a live handoff surfaces the observer and leaves application controls independent', async () => {
   let connected = false;
   const loader = capabilityLoader(pool, '电脑操作', false, undefined, {
-    browserConnected: () => connected,
-    ready: (name) => name !== 'browser_action',
+    browserConnected: () => connected, ready: name => name !== 'browser_action',
   });
+  assert(!names(loader.select()).includes('computer_session'));
+  await loader.select().find(t=>t.name==='load_capabilities')!.execute('computer',{groups:['computer']});
+  assert(names(loader.select()).includes('computer_session'));
   assert(!names(loader.select()).includes('browser_observe'));
   connected = true;
   assert(names(loader.select()).includes('browser_observe'));
@@ -106,7 +94,6 @@ for (const approved of [true, false])
         dataDir: tmpdir(),
         key: 'test',
         run: 'test',
-        prompt: '在内置浏览器扫码登录',
         signal: new AbortController().signal,
         executor,
         fullAccess: true,
@@ -227,7 +214,7 @@ test('long browser observations page through current private text and controls w
   };
   const browser = new BuiltinBrowser(new BrowserWindows(), {
     root: tmpdir(), dataDir: tmpdir(), key: 'paging', run: 'paging',
-    prompt: '在内置浏览器查看网页', signal: new AbortController().signal,
+    signal: new AbortController().signal,
     executor, fullAccess: true, authorize: async () => {}, stop() {}, images: () => false,
     host: {
       async ask() { return true; }, end() {},
@@ -273,50 +260,38 @@ test('long browser observations page through current private text and controls w
   assert.equal(changed.fields.snapshotChanged, true);
 });
 
-test('account delegation is scoped to account requests, not arbitrary new chats', () => {
-  assert(isolatedBrowserIntent('发起新会话并配置成隔离，扫码登录'));
-  assert(isolatedBrowserIntent('两个账号分别操作'));
-  assert(isolatedBrowserIntent('用内置浏览器为两个账号分别新建隔离会话，按顺序核对账号。'));
-  assert(!isolatedBrowserIntent('两个账号，别新建隔离会话'));
-  assert(!isolatedBrowserIntent('两个账号不要分别新建隔离会话'));
-  assert(browserIntent('两个账号分别用内置浏览器登录').requested);
-  assert(browserIntent('别用内置浏览器登录').forbidden);
-  assert(browserIntent('不要分别用内置浏览器登录').forbidden);
-  assert(isolatedBrowserIntent('请另开一个对话，用浏览器登录'));
-  assert(!isolatedBrowserIntent('新建会话整理项目说明'));
-  assert(!isolatedBrowserIntent('用原网页继续，不要新建隔离会话'));
-  assert(!isolatedBrowserIntent('就用刚才已登录的页面'));
-  assert(browserIntent('分别用两个账号登录').requested);
-  assert(!browserIntent('不要用浏览器，列出多个账号名称').requested);
-});
-
-test('explicit system browser, informational request, prohibition and local execution are distinct', () => {
-  assert.equal(browserIntent('打开默认浏览器，在系统浏览器上操作给我看').scoped, false);
-  assert(browserIntent(continueBrowserIntent('继续', prompt)).scoped);
-  assert(!browserIntent(continueBrowserIntent('继续，请改用系统浏览器', prompt)).scoped);
-  assert.equal(browserIntent('怎么打开内置浏览器？').required, false);
-  assert.equal(browserIntent('不要打开内置浏览器，仅生成 HTML').required, false);
-  assert.equal(browserIntent('用内置浏览器打开项目页面').interact, false);
-  assert.equal(browserIntent('本地网页实际操作一遍给我看').interact, true);
-  assert.equal(
-    browserIntent('Open index.html in the built-in browser and click start').interact,
-    true,
-  );
-  const external = capabilityLoader(pool, '用系统 Chrome 浏览器打开网页', false, undefined, {
-    gameTeamActive: false,
+test('system configuration launches only through the host, with a fresh grant and no synthetic observation', async () => {
+  const launched: string[] = [], closed: string[] = [];
+  let allowed = true, authorized = 0;
+  const tool = systemBrowserTool({
+    run: 'test', signal: new AbortController().signal, fullAccess: false, stop() {},
+    authorize: async () => { authorized++; },
+    host: {
+      async ask(_, approval) { assert.equal(approval.kind, 'open'); return allowed; },
+      async openWebUrl(_, url) { launched.push(url); return true; },
+      async chooseFile() { return undefined; }, async preview() { throw Error(); }, end() {},
+    },
+    preview: async path => ({ id: 'preview', url: 'http://127.0.0.1:9012/' + path }),
+    closePreview: async id => { closed.push(id); },
   });
-  assert(names(external.select()).includes('computer_session'));
-  assert(!names(external.select()).includes('browser_open'));
-});
-test('a professional playtest requires a visible demo only when requested', () => {
-  const route = { professionalPlaytest: true };
-  const testOnly = browserIntent('制作可玩的游戏，再实际试玩。', route);
-  assert(testOnly.scoped);
-  assert(!testOnly.requested && !testOnly.required);
-  for (const text of ['制作游戏，在内置浏览器里试玩。', '制作游戏，实际试玩给我看。']) {
-    const demo = browserIntent(text, route);
-    assert(demo.required && demo.interact);
-  }
+  const loader = capabilityLoader([tool], '内置浏览器', false, undefined, {
+    gameTeamActive: false, browserPreference: 'system',
+  });
+  await loader.select().find(t => t.name === 'load_capabilities')!.execute('load', { groups: ['browser'] });
+  assert.deepEqual(names(loader.select()).filter(n => browserNames.includes(n)), ['browser_open']);
+  assert.match(tool.description, /系统默认浏览器/);
+  assert.doesNotMatch(JSON.stringify(tool.parameters), /newSession|screenshot|restart/);
+  const result = await tool.execute('first', { url: 'https://example.org/path' });
+  assert.equal(authorized, 2);
+  assert.doesNotMatch(JSON.stringify(result), /example.org|visible|screenshot/);
+  await tool.execute('second', { path: 'site.html' });
+  for (const url of ['file:///tmp/test', 'http://127.0.0.1', 'https://user:password@example.org/'])
+    await tool.execute('bad', { url });
+  allowed = false;
+  await tool.execute('deny', {});
+  assert.deepEqual(closed, ['preview']);
+  await tool.execute('later', { url: 'https://example.org/' });
+  assert.deepEqual(launched, ['https://example.org/path', 'http://127.0.0.1:9012/site.html']);
 });
 test('general browser remains available as professional playtests enter, exit and restore', () => {
   for (const team of [
@@ -373,8 +348,6 @@ test('built-in links accept HTTP and wrapped web URLs with no local or credentia
     '请打开 ' + tap,
   ])
     assert.throws(() => browserAddress(url));
-  assert.equal(browserIntent('用内置浏览器打开 TapTap 官网').projectPreview, false);
-  assert.equal(browserIntent('用内置浏览器打开项目页面').projectPreview, true);
 });
 
 test('public tabs allow pinned CDN reads and same-host upgrades without authorizing new documents', async () => {

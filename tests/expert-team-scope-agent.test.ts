@@ -103,7 +103,16 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
   const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
   const api = await createApi({ dataDir: dir, demo: true, arkKey: 'unpaid-scope-fixture', arkBase: `${base}/api/v3` });
   await api.app.listen({ host: '127.0.0.1', port: 0 });
-  const local = await createLocalAgent({ dataDir: dir, apiUrl: api.app.listeningOrigin, tickMs: 3_600_000 });
+  const local = await createLocalAgent({
+    dataDir: dir, apiUrl: api.app.listeningOrigin, tickMs: 3_600_000,
+    computerHost: turnOnly ? {
+      async openWebUrl() { return assert.fail('no launch expected'); },
+      async ask() { return assert.fail('no actions expected'); },
+      async chooseFile() { return undefined; },
+      async preview() { return assert.fail('no screenshot expected'); },
+      end() {},
+    } : undefined,
+  });
   try {
     const login = (await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })).json();
     const owner = login.user.id;
@@ -114,10 +123,11 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       assert.equal(response.statusCode, 200, `${url}: ${response.body}`);
       return response.json<T>();
     }
-    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode) {
+    async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode,
+      browserPreference?: Session['browserPreference']) {
       const index = requests.length;
       const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
-        prompt, mode: 'ark', ...(turnOnly && { expertTeamScope: 'turn' }), ...(choice ? { expertTeamChoice: choice } : {}),
+        prompt, browserPreference, mode: 'ark', ...(turnOnly && { expertTeamScope: 'turn' }), ...(choice ? { expertTeamChoice: choice } : {}),
         ...(workMode || choice ? { workMode: workMode ?? 'act' } : {}),
       });
       const deadline = Date.now() + 8000;
@@ -134,6 +144,42 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       await post('/api/plugins/playtest', { installed: true, enabled: true }, 'PATCH');
       const generalProject = await post<Project>('/local/projects', { name: 'Flexible' });
       const flexible = await post<Session>('/local/sessions', { projectId: generalProject.id });
+      const chat = await post<Session>('/local/sessions', { projectId: generalProject.id });
+      const system = (i: number) =>
+        JSON.stringify(requests[i].messages.filter(m => (m as { role: string }).role === 'system'));
+      const advice = await turn(chat.id, 'none', '如何提升网页的高级感？', 'act');
+      assert.equal(requests.length, advice.index + 1);
+      assert.doesNotMatch(system(advice.index), /采集实际输出|review_visual_output|capture_visual_output/);
+      calls.push({ name:'load_capabilities', args:{query:'独立视觉评审'} },
+        {name:'load_capabilities', args:{tools:['review_visual_output']}});
+      const chosen = await turn(chat.id, 'none', '检查一下。', 'act');
+      const toolNamesAt = (n:number) => requests[chosen.index+n].tools!.map(t => t.function.name);
+      assert(!toolNamesAt(0).includes('review_visual_output'));
+      assert(!toolNamesAt(1).includes('review_visual_output'));
+      assert.match(JSON.stringify(requests[chosen.index+1].messages), /review_visual_output/);
+      assert(toolNamesAt(2).includes('review_visual_output'));
+      assert(!toolNamesAt(2).includes('capture_visual_output'));
+      for (const preference of [undefined, 'system', 'panel'] as const) {
+        calls.push({ name: 'load_capabilities', args: { groups: ['browser'] } });
+        const { index } = await turn(chat.id, 'none', '解释浏览器缓存，不需要打开网页。', 'act', preference);
+        assert.doesNotMatch(system(index), /browser_open|现场演示|避免工具名|selectLesson|codePaths/);
+        assert(!requests[index].tools?.some(t => t.function.name === 'browser_open'));
+        const next = requests[index + 1].tools!;
+        const open = next.find(t => t.function.name === 'browser_open');
+        assert(open);
+        if (preference === 'system') {
+          assert.match(JSON.stringify(open), /系统默认浏览器/);
+          assert.doesNotMatch(JSON.stringify(open), /screenshot|newSession/);
+        } else assert.match(JSON.stringify(open), /screenshot/);
+        assert(!next.some(t => t.function.name === 'browser_action'));
+      }
+      const capacity = await turn(chat.id, 'none',
+        '交付 report.json，按当前容量计算 0、3、7、18 各占多少箱。顶层 units 为每箱可用件数，boxes 为按输入顺序的数量数组。', 'act');
+      assert.match(system(capacity.index), /遵守指定输出格式.*主动用 project_memory.*read_tool_result/);
+      assert.doesNotMatch(system(capacity.index), /derive|left、op、right|inspect_module_links|JS\/TS|用ast模式/);
+      assert.match(JSON.stringify(requests[capacity.index].tools?.find(t => t.function.name === 'read_file')), /derived.expected/);
+      const document = await turn(chat.id, 'none', '整理项目说明文件。', 'act');
+      assert(!requests[document.index].tools?.some(t => t.function.name === 'inspect_module_links'));
       for (const [team, label, tool] of [
         ['game-canvas-2d', '纯前端HTML', 'run_browser_playtest'],
         ['game-threejs-3d', 'Three.js 3D', 'prepare_frontend_engine'],
@@ -269,7 +315,7 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
     assertGeneral(generalGoal.index);
     const visualOnly = await turn(session.id, undefined, '只读检查网页视觉层次与参考图。');
     assertGeneral(visualOnly.index);
-    assert(capture(visualOnly.index).includes('review_visual_output'));
+    assert(!capture(visualOnly.index).includes('review_visual_output'));
     const ordinary = await turn(session.id, undefined, '创建一个可玩的 Three.js 游戏。');
     assertGeneral(ordinary.index);
     assert.equal(ordinary.run.workMode, 'act');
@@ -371,7 +417,7 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       post(policyPath, { kind, capabilityId, paused }, 'PATCH');
     const hasNamedTool = (index: number, name: string) =>
       requests[index].tools?.some((tool) => tool.function.name === name);
-    assert(hasNamedTool(ordinary.index, 'search_web_guidance'));
+    assert(!hasNamedTool(ordinary.index, 'search_web_guidance'));
     const settings = [
       ['skills', skills[0].id], ['skills', skills[2].id], ['skills', visual.id],
       ['plugins', 'frontend-engine'], ['mcp', connections[0].id], ['mcp', connections[2].id],
@@ -411,10 +457,12 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
 
     await post(`/api/skills/${skills[0].id}`, { enabled: false }, 'PATCH');
     for (const [kind, id] of settings) await setPause(kind, id, false);
-    const restored = await turn(session.id, 'none');
+    calls.push({name:'load_capabilities',args:{groups:['code']}});
+    const restored = await turn(session.id, 'none', '检查项目代码并准备实现。');
     assert(!restored.run.discoveredSkillIds?.includes(skills[0].id), 'global disable takes precedence');
     assert(!restored.run.discoveredSkillIds?.includes(skills[2].id), 'restoring does not select the team');
-    assert(hasNamedTool(restored.index, 'search_web_guidance'));
+    assert(!hasNamedTool(restored.index, 'search_web_guidance'));
+    assert(hasNamedTool(restored.index+1, 'search_web_guidance'));
     assert(hasTool(restored.index, connections[0]));
     assert(!hasTool(restored.index, connections[2]));
 

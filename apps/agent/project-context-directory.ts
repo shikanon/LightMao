@@ -15,5 +15,5 @@ export function createProjectContextDirectory(root: string) {
   if (!lstatSync(directory).isDirectory() || realpathSync.native(directory) !== directory)
     throw Error('项目资料目录已变化');
   writeFileSync(join(directory, '.gitignore'),
-    '/.gitignore\n/MEMORY.md\n/DESIGN.md\n/skills/\n/.*.tmp\n', { flag: 'wx', mode: 0o600 });
+    '/.gitignore\n/MEMORY.md\n/DESIGN.md\n/reports/\n/skills/\n/.*.tmp\n', { flag: 'wx', mode: 0o600 });
 }

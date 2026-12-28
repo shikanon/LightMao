@@ -259,6 +259,13 @@ export function searchProjectMemoryTrials(
           trial: t,
         })),
         query!,
+        undefined,
+        ({ trial }) => ({
+          appliesWhen: trial.lesson.appliesWhen,
+          withdrawWhen: trial.lesson.withdrawWhen,
+          verified: trial.status === 'validated',
+          use: 'verify',
+        }),
       ).map((row) => row.trial);
   const available: Trial[] = [];
   for (const t of ranked) {

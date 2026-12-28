@@ -62,7 +62,16 @@ const upstream = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
   if (!body.stream) return res.writeHead(400).end('{}');
+  // This fixture makes the model request tools it has not loaded yet.
+  const requested = answers[0]?.name;
+  const group = requested?.startsWith('browser_') ? 'browser' :
+    requested === 'computer_session' ? 'computer' : undefined;
+  const hasTool = name => body.tools?.some(tool => tool.function.name === name);
   let answer = answers.shift();
+  if (group && !hasTool(requested) && hasTool('load_capabilities') && !answer.loadAttempted) {
+    answers.unshift({ ...answer, loadAttempted: true });
+    answer = { name: 'load_capabilities', args: { groups: [group] } };
+  }
   if (answer === 'continue-after-scan' || answer === '已进入工作区。') {
     const last = body.messages.findLast(m => m.role === 'tool')?.content;
     const text = typeof last === 'string' ? last : last?.map(part => part.text).join('\n') ?? '';
@@ -343,6 +352,16 @@ try {
   assert.match(await (await fetch((await opened())[2])).text(), /月下漫游/);
   assert.equal((await views()).length, 0);
   await send(
+    '打开项目里的 index.html。',
+    { name: 'browser_open', args: { path: 'index.html' } },
+    '已发送打开请求。',
+  );
+  await page.getByText('已发送打开请求。', { exact: true }).first().waitFor();
+  await until(async () => (await opened()).length === 4);
+  assert.match(await (await fetch((await opened())[3])).text(), /沿江散步/);
+  assert.equal((await views()).length, 0);
+  await browserPreference('system', 'panel');
+  await send(
     '打开项目里的 index.html，在内置浏览器中操作给我看。',
     { name: 'browser_open', args: { path: 'index.html' } },
     { name: 'browser_action', args: { action: 'click', ref: 'node-1:click', view: 'v1' } },
@@ -353,11 +372,12 @@ try {
   await shot('agent');
   await clickInPage();
   await visible('月下漫游');
-  assert.equal((await opened()).length, 3);
+  assert.equal((await opened()).length, 4);
   await browserOptions();
-  await button('本次内置 · 恢复默认').waitFor();
+  assert.equal(await button('本次内置 · 恢复默认').count(), 0);
   await button('浏览器选项').click();
   await button('关闭预览面板').click();
+  await browserPreference('panel', 'system');
   await send(
     '制作一份新的周末路线网页，保存为 trip.html。',
     {
@@ -368,7 +388,7 @@ try {
   );
   await visible('周末漫游', 30000);
   assert.equal(await page.locator('.conversation-header .browser-selected-profile').count(), 0);
-  assert.equal((await opened()).length, 3);
+  assert.equal((await opened()).length, 4);
   assert.equal(
     await desktop.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).length,
@@ -442,7 +462,7 @@ try {
     assert.equal(runtime.persistent, true);
     assert.equal(runtime.host, customPermissions ? new URL(url).hostname : 'accounts.taptap.cn');
     console.log('Public tab', runtime);
-    assert.equal((await opened()).length, 3);
+    assert.equal((await opened()).length, 4);
   }
   if (profileQA) {
     const testSite = 'http://profile.test:' + upstream.address().port + '/';

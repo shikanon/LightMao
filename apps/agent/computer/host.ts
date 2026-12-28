@@ -4,13 +4,14 @@ import type { ParentPort } from '../desktop-rpc.ts';
 import { ComputerError, type Rect } from './target.ts';
 
 export type Approval = { target: string; detail: string } & (
-  | { kind: 'open' | 'action' | 'screenshot'; permission?: 'accessibility' | 'screen' }
+  | { kind: 'open' | 'action' | 'screenshot'; externalWeb?: boolean; permission?: 'accessibility' | 'screen' }
   | { kind: 'download'; native: boolean }
   | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' | 'panel' }
 );
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
 export interface ComputerHost {
   readonly platform?: ComputerPlatform;
+  openWebUrl?(run: string, url: string, signal: AbortSignal): Promise<boolean>;
   chooseFile(run: string, file: FileRequest, signal: AbortSignal): Promise<string | undefined>;
   ask(
     run: string,
@@ -43,7 +44,8 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
     body:
       | { approval: Approval; fullAccess: boolean }
       | { png: Buffer; clip?: Rect }
-      | { file: FileRequest },
+      | { file: FileRequest }
+      | { openWebUrl: string },
     signal: AbortSignal,
   ) {
     signal.throwIfAborted();
@@ -76,6 +78,9 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
   }
   return {
     get platform() { return computerPlatform(); },
+    async openWebUrl(run, url, signal) {
+      return (await send(run, { openWebUrl: url }, signal)) === true;
+    },
     async chooseFile(run, file, signal) {
       const path = await send(run, { file }, signal);
       return typeof path === 'string' && path ? path : undefined;
