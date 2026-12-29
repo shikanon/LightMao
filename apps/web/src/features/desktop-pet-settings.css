@@ -37,12 +37,11 @@
 .pet-voice-actions svg { grid-row: span 2; color: var(--accent); }
 .pet-voice-actions button:enabled:hover { background: var(--page-subtle); border-color: var(--accent); }
 .pet-voice-actions button:disabled { opacity: .6; }
-.pet-voice-note, .pet-voice-actions span, .pet-preview-card div span {
+.pet-voice-actions span, .pet-preview-card div span {
   color: var(--muted);
   font-size: var(--type-caption);
   line-height: 1.6;
 }
-.pet-voice-note { margin: 12px 0 20px; }
 .pet-voice-row {
   display: flex;
   align-items: center;
