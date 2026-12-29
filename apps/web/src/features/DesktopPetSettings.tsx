@@ -55,7 +55,6 @@ export function DesktopPetSettings() {
             );
           })}
         </div>
-        <p className="pet-voice-note">开启时，麦克风音频会经 LightMao 后台发送至阿里云百炼（北京）。操作电脑时，复杂指令由当前会话的 Agent 执行。</p>
         <div className="pet-voice-row">
           <Keyboard size={17} />
           <span>语音操作快捷键</span>
