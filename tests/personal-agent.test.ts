@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fixture, board } from './helpers/task-board.ts';
+import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type {
   PersonalSnapshot as Snapshot,
   PersonalSettings,
@@ -33,6 +35,44 @@ const request = (text: string): PersonalInput => ({
 const reply = { kind: 'reply', text: '先从你最关心的事情开始。' };
 const file = { name: 'write_file', args: { path: '说明.md', content: '# 委托交付' } };
 
+// Linux lacks the native launcher. Run the built worker only for this fixed
+// fixture so authorization, file writes and mutation receipts stay real.
+function useFixtureWriter(t: TestContext, dir: string) {
+  const worker = join(import.meta.dirname, '../dist/runtime/file-worker.cjs');
+  t.mock.method(IsolatedExecutor.prototype, 'ready', async function (this: IsolatedExecutor) {
+    assert.equal(this.dataDir, dir);
+    return { ...this.status, available: true };
+  });
+  t.mock.method(IsolatedExecutor.prototype, 'runJSON', async function (
+    ...params: Parameters<IsolatedExecutor['runJSON']>
+  ) {
+    const [, , { root, writable }, input, signal] = params;
+    signal?.throwIfAborted();
+    assert.ok(root.startsWith(dir + sep));
+    const { operation } = input as { operation: string };
+    if (writable) assert.equal(operation, 'write_file');
+    else assert.ok(operation === 'read_text_bases' || operation === 'hash_file');
+    const path = file.args.path;
+    const readArgs = operation === 'hash_file' ? { path } : { paths: [path] };
+    assert.deepEqual(input, {
+      root,
+      operation,
+      args: writable ? file.args : readArgs,
+      expectedVersion: writable ? null : undefined,
+      reuse: undefined,
+    });
+    return JSON.parse(
+      execFileSync(process.execPath, [worker], {
+        cwd: root,
+        env: {},
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+        timeout: 8000,
+      }),
+    );
+  });
+}
+
 async function setup(t: TestContext, tool?: { name: string; args: object }) {
   let answer: unknown = reply;
   const prompts: string[] = [];
@@ -40,6 +80,7 @@ async function setup(t: TestContext, tool?: { name: string; args: object }) {
     prompts.push(JSON.stringify(body.messages));
     return Array.isArray(answer) ? answer.shift() : answer;
   });
+  if (process.platform === 'linux' && tool === file) useFixtureWriter(t, f.dir);
   const state = () => f.good<Snapshot>(base);
   const bootstrap = () => f.good<LocalBootstrap>('/local/bootstrap');
   const control = (work: PersonalWorkView, action: WorkAction) =>
