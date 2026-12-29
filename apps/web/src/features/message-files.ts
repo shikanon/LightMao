@@ -12,25 +12,37 @@ export type FileRange = { first: string; last: string };
 // Interpret a directory followed by a list of filenames within this reply only.
 // Explicit absolute paths and paths from a run's file receipts stay authoritative.
 export function messageFiles(tree: Node, { root, files = [], previous: prior }: FileContext) {
-  let base = '';
+  let base = '', section = '', legacyDirectory = '';
   const paths = new Set<string>();
   const links = new Map<string, Set<string>>();
+  const legacyLinks = new Map<string, Set<string>>();
   const ranges: FileRange[] = [];
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
   const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
   const outputs = files
     .map((f) => f.path)
     .filter((p) => linkedProjectFile(encodeURI(p), root) === p);
-  function directory(value: string) {
+  function directory(value: string, relativeSection = false) {
     const dir = value.trim().replace(/[\\/]+$/, '');
     const path = linkedProjectPath(dir, root);
-    return path ? path + '/' : '';
+    const prefix = path ? path + '/' : '';
+    if (relativeSection && base && prefix && !/^(?:[a-z][\w+.-]*:|[\\/]|\.\/)/i.test(dir) &&
+        !same(prefix.slice(0, base.length), base)) {
+      // A subfolder labels the following file list, not later sibling lists.
+      section = prefix;
+      // Old desktop tabs used that subfolder as the root for the rest of the reply.
+      legacyDirectory = prefix;
+    } else {
+      base = prefix;
+      section = legacyDirectory = '';
+    }
   }
 
   function visit(parent: Node) {
     let previous = '';
     const nodes = parent.children ?? [];
     const outer = base;
+    const outerSection = section;
     // A list may give the first output(s) in full, then name siblings relatively.
     // Never infer a shared directory from conflicting absolute paths.
     if (parent.type === 'list' && !base) {
@@ -45,7 +57,7 @@ export function messageFiles(tree: Node, { root, files = [], previous: prior }: 
       if (dirs.size === 1) base = [...dirs][0];
     }
     nodes.forEach((node, i) => {
-      if (node.type === 'heading' || node.type === 'thematicBreak') base = '';
+      if (node.type === 'heading' || node.type === 'thematicBreak') base = section = legacyDirectory = '';
       if (node.type === 'linkReference' || node.type === 'code') return;
       const inline = node.type === 'inlineCode';
       const target = inline
@@ -59,9 +71,10 @@ export function messageFiles(tree: Node, { root, files = [], previous: prior }: 
           const match = node.value?.match(
             /(?:成品位置|输出目录|保存目录|文件夹|目录|保存位置)\s*[：:]\s*(.+?)\s*$/,
           );
-          if (match) base = directory(match[1]);
+          if (match) directory(match[1]);
         }
         visit(node);
+        if (node.type === 'list' && parent.type === 'root') section = '';
         return;
       }
       const local = linkedProjectFile(target, root);
@@ -70,16 +83,18 @@ export function messageFiles(tree: Node, { root, files = [], previous: prior }: 
           inline &&
           (/[\\/]$/.test(target) || /(?:位置|目录|文件夹|路径)\s*[：:]\s*$/.test(before))
         )
-          base = directory(target);
+          directory(target, /[\\/]$/.test(target) && !/(?:位置|目录|文件夹|路径)\s*[：:]\s*$/.test(before));
         return;
       }
       const range = previous && /^\s*(?:\.{2,}|…+|至|到|~|～)\s*$/.test(before);
       let path = local;
       if (!/^(?:[a-z][\w+.-]*:|[\\/]|\.\/)/i.test(target.trim())) {
-        const prefix =
-          range && !local.includes('/') ? previous.slice(0, previous.lastIndexOf('/') + 1) : base;
+        const prefix = range && !local.includes('/')
+          ? previous.slice(0, previous.lastIndexOf('/') + 1)
+          : base + (section && !same(local.slice(0, section.length), section) ? section : '');
         const scoped =
-          prefix && !same(local.slice(0, prefix.length), prefix) ? prefix + local : local;
+          prefix && !same(local.slice(0, prefix.length), prefix) &&
+          !(section && same(local.slice(0, base.length), base)) ? prefix + local : local;
         const matches = outputs.filter(
           (p) => same(p, local) || same(p.slice(-local.length - 1), '/' + local),
         );
@@ -99,14 +114,23 @@ export function messageFiles(tree: Node, { root, files = [], previous: prior }: 
       const targets = links.get(local) ?? new Set<string>();
       targets.add(path);
       links.set(local, targets);
+      if (legacyDirectory && !local.includes('/') && !/^(?:[a-z][\w+.-]*:|[\\/]|\.\/)/i.test(target.trim())) {
+        const old = legacyDirectory + local;
+        const alternatives = legacyLinks.get(old) ?? new Set<string>();
+        alternatives.add(path);
+        legacyLinks.set(old, alternatives);
+      }
       if (inline) nodes[i] = { type: 'link', url, children: [node] };
       else node.url = url;
     });
-    if (parent.type === 'list') base = outer;
+    if (parent.type === 'list') {
+      base = outer;
+      section = outerSection;
+    }
   }
   visit(tree);
   for (const path of outputs) paths.add(path);
-  return { paths, ranges, links };
+  return { paths, ranges, links, legacyLinks };
 }
 
 export const remarkProjectFiles: Plugin<[FileContext]> = (context) => (tree) => {

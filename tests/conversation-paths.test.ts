@@ -66,3 +66,60 @@ test('do not relink real root files, unknown targets, ambiguous names or truncat
   const ambiguous = conversationPaths(root, [...replies, { id: 'another', text: '目录：`other/`\n- `cover.png`' }]);
   assert.equal(ambiguous.aliases.has('cover.png'), false);
 });
+
+const gallery = {
+  id: 'gallery',
+  text: [
+    '产物在 `D:\\轻喵\\deliverables\\intro_pictext\\`：',
+    '',
+    '**图文** `images\\`',
+    '1. `01_cover.png` 封面',
+    '2. `02_story.png` 正文',
+    '',
+    '**BGM 与预览**',
+    '- `preview_slideshow.mp4`',
+    '- `bgm.wav` / `bgm.mp3`',
+    '',
+    '`README.md` 里有说明。',
+  ].join('\n'),
+};
+const output = 'deliverables/intro_pictext/';
+
+test('a relative picture directory scopes its list, then links and the gallery return to the output directory', () => {
+  const { contexts, media } = conversationPaths(root, [gallery]);
+  const expected = ['images/01_cover.png', 'images/02_story.png', 'preview_slideshow.mp4',
+    'bgm.wav', 'bgm.mp3', 'README.md'].map(name => output + name);
+  const html = renderToStaticMarkup(createElement(Markdown, {
+    children: gallery.text, projectFiles: contexts.get(gallery.id),
+  }));
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m => m[1]), expected);
+  assert.deepEqual(media.get(gallery.id), expected.slice(0, 3));
+});
+
+test('migrate stale nested previews only when the original is provably missing', async () => {
+  const { aliases } = conversationPaths(root, [gallery]);
+  const old = 'images/preview_slideshow.mp4';
+  const state = openArtifact(emptyArtifactTabs(), old);
+  state.canvas = addCanvasItems(state.canvas, [projectMedia('images/01_cover.png')!]);
+  const list = async (dir: string) => {
+    if (dir === '.') return [{ name: 'deliverables', type: 'directory' }];
+    if (dir === output.slice(0, -1)) return [{ name: 'preview_slideshow.mp4', type: 'file' }];
+    if (dir === output + 'images') return [{ name: '01_cover.png', type: 'file' }];
+    throw Error('unknown directory');
+  };
+  const verified = await verifiedAliases(state, aliases, list);
+  const restored = restorePreviewPaths(state, verified);
+  assert.equal(restored.active, output + 'preview_slideshow.mp4');
+  assert.equal(restored.canvas.selected, 'project:' + output + 'images/01_cover.png');
+  for (const files of [undefined, [{ name: 'PREVIEW_SLIDESHOW.MP4', type: 'file' }],
+    Array(150).fill({ name: 'other', type: 'file' })]) {
+    const checked = await verifiedAliases(state, aliases, async dir => {
+      if (dir === '.') return [{ name: 'images', type: 'directory' }];
+      if (dir === 'images' && files) return files;
+      return list(dir);
+    });
+    assert.equal(checked.has(old), false);
+  }
+  const other = { id: 'other', text: gallery.text.replace('intro_pictext', 'another') };
+  assert.equal(conversationPaths(root, [gallery, other]).aliases.has(old), false);
+});

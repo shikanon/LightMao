@@ -14,22 +14,26 @@ export function conversationPaths(
   const contexts = new Map<string, FileContext>();
   const media = new Map<string, string[]>();
   const aliases = new Map<string, string>();
+  const remember = (original: string, path: string) => {
+    // An empty mapping records ambiguity, including explicit project links.
+    aliases.set(original, aliases.has(original) && aliases.get(original) !== path ? '' : path);
+  };
   const prior = new Map<string, string>();
   for (const { id, text, files } of replies) {
     const context = { root, files, previous: /上一版|上次|之前|此前/.test(text) ? new Map(prior) : undefined };
     contexts.set(id, context);
-    const { links } = messageFiles(parser.parse(text), context);
+    const { links, legacyLinks } = messageFiles(parser.parse(text), context);
     const paths = new Set<string>();
     for (const [original, targets] of links) {
       for (const path of targets) {
         const name = path.split('/').at(-1)!;
         prior.set(name, path);
         if (projectMedia(path)) paths.add(path);
-        // An empty mapping records an ambiguous name, including explicit root links.
-        if (!original.includes('/'))
-          aliases.set(original, aliases.has(original) && aliases.get(original) !== path ? '' : path);
+        remember(original, path);
       }
     }
+    for (const [old, targets] of legacyLinks)
+      for (const path of targets) remember(old, path);
     if (paths.size) media.set(id, [...paths]);
   }
   for (const [name, path] of aliases) if (!path || name === path) aliases.delete(name);
@@ -51,16 +55,29 @@ export async function verifiedAliases(
   const candidates = [...aliases].filter(([name]) => saved.has(name));
   const verified = new Map<string, string>();
   if (!candidates.length) return verified;
-  const root = await list('.');
-  // list_project_files truncates after 150 entries.
-  if (root.length >= 150) return verified;
-  const dirs = new Map<string, Promise<Entry[]>>();
+  const dirs = new Map<string, Promise<Entry[] | undefined>>();
+  function entries(dir: string) {
+    if (!dirs.has(dir)) dirs.set(dir, list(dir).catch(() => undefined));
+    return dirs.get(dir)!;
+  }
+  async function missing(original: string) {
+    let dir = '.';
+    for (const part of original.split('/')) {
+      const files = await entries(dir);
+      // Inaccessible and truncated listings cannot establish absence.
+      if (!files || files.length >= 150) return false;
+      const entry = files.find(e => e.name.toLowerCase() === part.toLowerCase());
+      if (!entry) return true;
+      if (entry.type !== 'directory') return false;
+      dir = dir === '.' ? entry.name : dir + '/' + entry.name;
+    }
+    return false;
+  }
   await Promise.all(candidates.map(async ([name, path]) => {
-    if (root.some(e => e.name.toLowerCase() === name.toLowerCase())) return;
-    const dir = path.slice(0, path.lastIndexOf('/'));
-    if (!dirs.has(dir)) dirs.set(dir, list(dir).catch(() => []));
-    const entries = await dirs.get(dir)!;
-    if (entries.some(e => e.type === 'file' && dir + '/' + e.name === path)) verified.set(name, path);
+    if (!await missing(name)) return;
+    const slash = path.lastIndexOf('/');
+    const files = await entries(slash < 0 ? '.' : path.slice(0, slash));
+    if (files?.some(e => e.type === 'file' && e.name === path.slice(slash + 1))) verified.set(name, path);
   }));
   return verified;
 }
