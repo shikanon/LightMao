@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useWorkspace, type Page } from '../context';
 import type { SessionPage, SessionSummary } from '../../../../packages/shared/types';
+import type { PersonalMatch } from '../../../../packages/shared/personal-agent';
 import { api } from '../api';
 import { ManageSessionDialog } from '../features/SessionActions';
 import type { HistoryFilter } from '../features/Sessions';
@@ -41,7 +42,7 @@ interface PaletteItem {
   action?: { label: string; icon: ReactNode; run: () => void };
 }
 
-const scopes = ['全部', '会话', '项目', '命令', '已归档'] as const;
+const scopes = ['全部', '会话', '个人助手', '项目', '命令', '已归档'] as const;
 type Scope = (typeof scopes)[number];
 
 function matchedPreview(text: string, needle: string) {
@@ -89,6 +90,41 @@ function useSessionResults(params: string, revision: number) {
   return result?.params === params && result.revision === revision ? result : undefined;
 }
 
+function usePersonalResults(owner: string, query: string | undefined, revision: number) {
+  const [result, set] = useState<{
+    key: string;
+    matches?: PersonalMatch[];
+    error?: string;
+  }>();
+  const key = JSON.stringify([owner, query, revision]);
+  useEffect(() => {
+    if (query === undefined) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(
+      () => {
+        void api<PersonalMatch[]>('/local/personal/search', {
+          method: 'POST',
+          body: JSON.stringify({ query }),
+          signal,
+        })
+          .then((matches) => {
+            if (!signal.aborted) set({ key, matches });
+          })
+          .catch(() => {
+            if (!signal.aborted) set({ key, error: '个人助手对话加载失败' });
+          });
+      },
+      query ? 160 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [key, query]);
+  return query !== undefined && result?.key === key ? result : undefined;
+}
+
 export function CommandPalette({
   onHistory,
   onSessionsChanged,
@@ -126,7 +162,13 @@ export function CommandPalette({
       }).toString()
     : '';
   const results = useSessionResults(params, revision);
-  const loading = showSessions && !results;
+  const personal = usePersonalResults(
+    w.cloud.user.id,
+    scope === '个人助手' ? term : undefined,
+    revision,
+  );
+  const loading = (showSessions && !results) || (scope === '个人助手' && !personal);
+  const searchError = results?.error || personal?.error;
 
   useEffect(() => {
     const previous = document.activeElement;
@@ -179,7 +221,7 @@ export function CommandPalette({
       keywords: 'focus composer input 输入 消息',
       icon: <Terminal size={15} />,
       run: () => {
-        w.setPage('workspace');
+        if (w.page !== 'personal') w.setPage('workspace');
         requestAnimationFrame(() =>
           document
             .querySelector<HTMLTextAreaElement>('textarea[aria-label="发送消息"]')
@@ -195,6 +237,13 @@ export function CommandPalette({
         hint: '对话与预览',
         icon: <House size={15} />,
         keywords: 'workspace home 工作台',
+      },
+      {
+        id: 'personal',
+        label: '个人助手',
+        hint: '与轻喵对话',
+        icon: <MessageSquare size={15} />,
+        keywords: 'personal agent 轻喵 个人助手',
       },
       {
         id: 'task-board',
@@ -276,6 +325,19 @@ export function CommandPalette({
   }, [w, onHistory, onToggleSidebar, onTogglePreview]);
 
   const items: PaletteItem[] = [];
+  for (const match of personal?.matches ?? []) {
+    const preview = matchedPreview(match.preview, needle);
+    items.push({
+      id: 'personal:' + match.id,
+      group: term ? '个人助手对话' : '最近对话',
+      label: match.role === 'user' ? '我' : '轻喵',
+      hint: formatTime(match.at),
+      keywords: '',
+      preview: preview ?? match.preview,
+      icon: <MessageSquare size={15} />,
+      run: () => w.openPersonalMessage?.({ id: match.id }),
+    });
+  }
   const projects = new Map(w.local.projects.map((p) => [p.id, p]));
   for (const session of results?.page?.items ?? []) {
     const project = projects.get(session.projectId);
@@ -348,7 +410,7 @@ export function CommandPalette({
     listRef.current
       ?.querySelector<HTMLElement>('[data-active="true"]')
       ?.scrollIntoView({ block: 'nearest' });
-  }, [safeIndex, scope, term, results, managed]);
+  }, [safeIndex, scope, term, results, personal, managed]);
 
   if (managed)
     return (
@@ -373,6 +435,7 @@ export function CommandPalette({
   const placeholders = {
     全部: '搜索会话、消息、项目或命令…',
     会话: '搜索会话名称或消息…',
+    个人助手: '搜索对话、项目、文件名或日期（年-月-日）…',
     已归档: '搜索已归档会话或消息…',
     项目: '搜索项目名称或描述…',
     命令: '搜索操作或页面…',
@@ -474,15 +537,15 @@ export function CommandPalette({
               搜索会话中…
             </div>
           )}
-          {results?.error && (
+          {searchError && (
             <div role="alert" className="command-palette-empty">
-              {results.error}{' '}
+              {searchError}{' '}
               <button className="text-button" onClick={() => setRevision((v) => v + 1)}>
                 重试
               </button>
             </div>
           )}
-          {!items.length && !loading && !results?.error && (
+          {!items.length && !loading && !searchError && (
             <div className="command-palette-empty">
               {term ? '没有匹配的结果' : scope === '已归档' ? '暂无归档会话' : '暂无记录'}
             </div>

@@ -10,19 +10,31 @@ import {
   CloudUpload,
   AlertCircle,
 } from 'lucide-react';
-import { assetMediaUrl } from '../api';
+import { assetMediaUrl, authenticatedFetch } from '../api';
 import { desktopShortcutLabels } from './useDesktopShortcuts';
 import type { useDesktopComposer } from './useDesktopComposer';
 import type { ConversationAttachment } from './desktop-session-state';
 import './conversation-attachments.css';
-type Composer = ReturnType<typeof useDesktopComposer>;
-function Thumbnail({ item, projectId }: { item: ConversationAttachment; projectId: string }) {
+type Composer = Pick<ReturnType<typeof useDesktopComposer>, 'fileInputRef' | 'dragging' | 'removeAttachment'> & {
+  attachments: ConversationAttachment[];
+  addFiles: (files: FileList) => unknown;
+  retryAttachment: (id: string) => unknown;
+  projectId?: string;
+};
+function Thumbnail({ item, projectId }: { item: ConversationAttachment; projectId?: string }) {
   const [url, setUrl] = useState<string>();
   useEffect(() => {
     if (item.previewUrl || !item.assetId || !item.mime.startsWith('image/')) return;
     const abort = new AbortController();
     let value: string | undefined;
-    void assetMediaUrl(item.assetId, abort.signal, item.local ? projectId : undefined)
+    const load = item.local && !projectId
+      ? authenticatedFetch(`/local/personal/attachments/${item.assetId}/content`, { signal: abort.signal })
+        .then(async response => {
+          if (!response.ok) throw Error('附件预览失败');
+          return URL.createObjectURL(await response.blob());
+        })
+      : assetMediaUrl(item.assetId, abort.signal, item.local ? projectId : undefined);
+    void load
       .then((next) => {
         value = next;
         if (abort.signal.aborted) URL.revokeObjectURL(next);

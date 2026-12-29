@@ -101,6 +101,7 @@ try {
     !existsSync(join(source, 'dist/runtime/computer-use/agent-desktop-macos-helper')) ||
     !existsSync(join(source, 'apps/desktop/notices/agent-desktop-LICENSE.txt')) ||
     !existsSync(join(source, 'dist/agent/index.js')) ||
+    !existsSync(join(source, 'dist/runtime/personal-activity')) ||
     !existsSync(join(source, 'dist/runtime/search/lightmao-search')) ||
     !existsSync(join(source, 'dist/runtime/search/fd')) ||
     !existsSync(join(source, 'dist/runtime/search/NOTICES.txt')) ||

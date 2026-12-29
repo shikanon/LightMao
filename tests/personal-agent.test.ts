@@ -1,0 +1,851 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
+import { join } from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { fixture, board } from './helpers/task-board.ts';
+import type {
+  PersonalSnapshot as Snapshot,
+  PersonalSettings,
+  PersonalInput,
+  PersonalMessage,
+  WorkAction,
+  PersonalWorkView,
+} from '../packages/shared/personal-agent.ts';
+import type { SessionView, LocalBootstrap, Project } from '../packages/shared/types.ts';
+
+const base = '/local/personal';
+const assignment = (projectName: string, extra: object = {}) => ({
+  title: '生成一份说明',
+  objective: '完成说明文件',
+  constraints: ['保持已有内容'],
+  acceptance: ['可打开说明文件'],
+  projectName,
+  ...extra,
+});
+const plan = (...items: object[]) => ({ kind: 'plan', items });
+const request = (text: string): PersonalInput => ({
+  requestId: randomUUID(),
+  text,
+  attachmentIds: [],
+});
+const reply = { kind: 'reply', text: '先从你最关心的事情开始。' };
+const file = { name: 'write_file', args: { path: '说明.md', content: '# 委托交付' } };
+
+async function setup(t: TestContext, tool?: { name: string; args: object }) {
+  let answer: unknown = reply;
+  const prompts: string[] = [];
+  const f = await fixture(t, tool, true, (body) => {
+    prompts.push(JSON.stringify(body.messages));
+    return Array.isArray(answer) ? answer.shift() : answer;
+  });
+  const state = () => f.good<Snapshot>(base);
+  const bootstrap = () => f.good<LocalBootstrap>('/local/bootstrap');
+  const control = (work: PersonalWorkView, action: WorkAction) =>
+    f.good<Snapshot>(base + '/control', { id: work.id, version: work.version, action });
+  const ack = (m: PersonalMessage) => ({ id: m.id, digest: m.planDigest, windowId: randomUUID() });
+  const show = (m: PersonalMessage) => f.good<Snapshot>(base + '/presented', ack(m));
+  const until = async (check: (s: Snapshot) => boolean) => {
+    const deadline = Date.now() + 14000;
+    for (;;) {
+      const s = await state();
+      if (check(s)) return s;
+      if (Date.now() > deadline)
+        assert.fail('Timeout ' + JSON.stringify([s.messages.slice(-2), s.works]));
+      await wait(35);
+    }
+  };
+  const submit = async (input: ReturnType<typeof request> | string, output?: unknown) => {
+    answer = output ?? reply;
+    await f.good(base + '/messages', typeof input === 'string' ? request(input) : input);
+    return until((s) => !s.turn);
+  };
+  return { ...f, prompts, state, untilPersonal: until, submit, ack, show, control, bootstrap };
+}
+
+test('single global conversation does not create a project for a discussion, proposal waits for presentation, idempotent receipt dispatches a real session', async (t) => {
+  const f = await setup(t, file);
+  assert.equal((await f.state()).messages.length, 0);
+  const projects = (await f.bootstrap()).projects;
+  const chat = await f.submit('你好');
+  assert.equal(chat.messages.at(-1)?.text, reply.text, JSON.stringify(chat.messages.at(-1)));
+  const bad = await f.submit('先给我一个方案，不要执行。', plan(assignment('空白文稿')));
+  assert.equal(bad.works.length, 0);
+  const input = request('帮我新建空白文稿项目，写一份说明.md。BOARD_CREATE');
+  const proposal = await f.submit(input, plan(assignment('空白文稿')));
+  assert.equal(proposal.works[0]?.state, 'planned', JSON.stringify(proposal.messages.slice(-2)));
+  assert.equal((await f.bootstrap()).projects.length, projects.length);
+  const message = proposal.messages.at(-1)!;
+  assert.equal(message.kind, 'plan');
+  const duplicate = await f.good<Snapshot>(base + '/messages', input);
+  assert.equal(duplicate.next, proposal.next);
+  assert.equal((await f.call(base + '/messages', { ...input, text: '其他请求' })).statusCode, 409);
+  assert.equal(
+    (await f.call(base + '/presented', { ...f.ack(message), digest: '0'.repeat(64) })).statusCode,
+    409,
+  );
+  await f.restart();
+  await f.bootstrap();
+  assert.equal((await f.state()).works[0].state, 'planned');
+  await Promise.all([f.show(message), f.show(message)]);
+  const outcome = await f.untilPersonal((s) =>
+    ['review', 'reported', 'completed', 'blocked'].includes(s.works[0].state),
+  );
+  const work = outcome.works[0];
+  assert.notEqual(work.state, 'blocked', JSON.stringify(outcome.messages.slice(-3)));
+  const created = (await f.bootstrap()).projects.filter((p) => p.name === '空白文稿');
+  assert.equal(created.length, 1);
+  assert.equal(await readFile(join(created[0].root, '说明.md'), 'utf8'), '# 委托交付');
+  const lane = await f.good(board(created[0].id));
+  assert.equal(lane.lanes.length, 1);
+  assert.equal(lane.lanes[0].tasks.length, 1);
+  const session = await f.good<SessionView>('/local/sessions/' + work.sessionId);
+  assert.equal(session.messages[0].origin, 'personal-delegation');
+  assert.equal(session.messages[0].text, input.text);
+  assert.ok(f.requests.some((r) => r.history.includes('个人助手交接')));
+  assert.ok(!f.requests.some((r) => r.history.includes('明确确认了本版开工计划')));
+  assert.equal(outcome.messages.filter((m) => m.kind === 'result').length, 1);
+  await f.restart();
+  await f.bootstrap();
+  const after = await f.show(message);
+  assert.equal(after.messages.filter((m) => m.kind === 'result').length, 1);
+  assert.equal(after.works[0].sessionId, work.sessionId);
+});
+
+test('explicit approval must be newer than the displayed plan and cannot be repeated', async (t) => {
+  const f = await setup(t);
+  const prompt = '请给「' + f.project.name + '」增加导出功能，等我确认后再开始。';
+  const state = await f.submit(prompt, plan(assignment(f.project.name)));
+  const work = state.works[0];
+  assert.equal(work?.state, 'planned', JSON.stringify(state.messages.at(-1)));
+  assert.equal(
+    (await f.call(base + '/control', { id: work.id, version: work.version, action: 'confirm' }))
+      .statusCode,
+    409,
+  );
+  const shown = await f.show(state.messages.at(-1)!);
+  assert.equal(shown.works[0].state, 'confirm');
+  assert.equal(shown.works[0].sessionId, undefined);
+  const confirm = shown.works[0];
+  await f.control(confirm, 'confirm');
+  assert.equal(
+    (
+      await f.call(base + '/control', {
+        id: confirm.id,
+        version: confirm.version,
+        action: 'confirm',
+      })
+    ).statusCode,
+    409,
+  );
+  const end = await f.untilPersonal((s) =>
+    ['review', 'completed', 'blocked'].includes(s.works[0].state),
+  );
+  assert.equal(end.works[0].projectId, f.projectId);
+  assert.notEqual(end.works[0].sessionId, f.sessionId);
+  assert.equal(end.works[0].state, 'review', end.works[0].detail);
+  const session = await f.good<SessionView>('/local/sessions/' + end.works[0].sessionId);
+  assert.equal(session.messages[0].text, prompt);
+  const dispatch = f.requests.find((r) => r.history.includes('个人助手交接'));
+  assert.ok(dispatch);
+  assert.match(dispatch.history, /明确确认了本版开工计划/);
+  assert.match(dispatch.history, /不能替代对具体内容/);
+  const accepted = await f.control(end.works[0], 'accept');
+  assert.equal(accepted.works[0].state, 'completed');
+});
+
+test('global soul survives restart and rejects stale editor changes, project soul never overrides it', async (t) => {
+  const f = await setup(t);
+  const read = () => f.good<PersonalSettings>(base + '/settings');
+  const initial = await read();
+  assert.equal(initial.preferences.history, false);
+  assert.equal(initial.preferences.snapshots, false);
+  assert.equal(initial.preferences.shareSummaries, false);
+  assert.equal(initial.soul.path.startsWith(f.project.root + '/'), false);
+  const { revision, fingerprint } = initial.soul;
+  const update = { action: 'write', revision, fingerprint, content: '我喜欢短句。PERSONAL_VOICE' };
+  await f.good(base + '/settings/soul', update);
+  assert.equal((await f.call(base + '/settings/soul', update)).statusCode, 409);
+  await writeFile(join(f.project.root, 'soul.md'), 'PROJECT_VOICE');
+  await f.restart();
+  await f.bootstrap();
+  await f.submit('在吗');
+  assert.match(f.prompts.at(-1)!, /PERSONAL_VOICE/);
+  assert.doesNotMatch(f.prompts.at(-1)!, /PROJECT_VOICE/);
+  await writeFile(initial.soul.path, 'EXTERNAL_VOICE');
+  const changed = await read();
+  assert.match(changed.soul.external!, /EXTERNAL_VOICE/);
+  await f.submit('打个招呼');
+  assert.doesNotMatch(f.prompts.at(-1)!, /EXTERNAL_VOICE/);
+  await f.good(base + '/settings/soul', {
+    action: 'adopt',
+    revision: changed.soul.revision,
+    fingerprint: changed.soul.fingerprint,
+  });
+  const adopted = await read();
+  assert.match(adopted.soul.content, /EXTERNAL_VOICE/);
+  await f.good(base + '/settings/soul', {
+    action: 'undo',
+    revision: adopted.soul.revision,
+    fingerprint: adopted.soul.fingerprint,
+  });
+  assert.match((await read()).soul.content, /PERSONAL_VOICE/);
+});
+
+test('host rejects authority expansion and unsupported shared cost limits, control phrases are not feature names', async (t) => {
+  const f = await setup(t);
+  const noCharge = await f.submit('三个项目总共最多花 10 元，请安排测试。');
+  assert.match(noCharge.messages.at(-1)!.text, /硬上限/);
+  assert.equal(f.prompts.length, 0);
+  const wrong = await f.submit(
+    '为我新建月报项目，整理报告，禁止发布。',
+    plan(assignment('月报', { objective: '整理后自动发布' })),
+  );
+  assert.match(wrong.messages.at(-1)!.text, /没有要求/);
+  const no = await f.submit('我想练习开场，别替我写', plan(assignment('开场')));
+  assert.equal(no.works.length, 0);
+  const works = await f.submit(
+    '帮我在「' + f.project.name + '」开发暂停按钮。',
+    plan(assignment(f.project.name)),
+  );
+  assert.equal(works.works[0]?.state, 'planned');
+  await f.control(works.works[0], 'cancel');
+  const after = await f.show(works.messages.at(-1)!);
+  assert.equal(after.works[0].state, 'stopped');
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+});
+
+test('pause during an active run, resume only with a fresh plan and transfer the original session', async (t) => {
+  const f = await setup(t);
+  const original = await f.submit(
+    '请在「' + f.project.name + '」整理分析报告 BOARD_HOLD_REPORT',
+    plan(assignment(f.project.name)),
+  );
+  const queued = await f.show(original.messages.at(-1)!);
+  const work = queued.works[0];
+  const live = (await f.untilPersonal((s) => s.works[0].state === 'running')).works[0];
+  const originalLane = (await f.good(board(f.projectId))).lanes[0];
+  assert.equal(originalLane.personalWorkId, live.id);
+  assert.equal(
+    (await f.call('/local/board/lanes/' + originalLane.id, { paused: true }, 'PATCH')).statusCode,
+    409,
+  );
+  const wrong = await f.submit('暂停隔壁项目');
+  assert.equal(wrong.works[0].state, 'running');
+  const paused = await f.control(live, 'pause');
+  assert.equal(paused.works[0].state, 'paused');
+  const resuming = await f.control(paused.works[0], 'resume');
+  assert.equal(resuming.works[0].state, 'planned');
+  assert.equal(resuming.works[0].revision, 2);
+  const stale = await f.show(original.messages.at(-1)!);
+  assert.equal(stale.works[0].state, 'planned');
+  await f.show(resuming.messages.at(-1)!);
+  const resumed = (await f.untilPersonal((s) => s.works[0].state === 'running')).works[0];
+  assert.equal(resumed.sessionId, work.sessionId);
+  const taken = await f.control(resumed, 'takeover');
+  assert.equal(taken.works[0].state, 'taken');
+  assert.deepEqual((await f.bootstrap()).assistant?.sessions, []);
+  assert.equal((await f.good(board(f.projectId))).lanes[0].personalWorkId, undefined);
+  assert.equal(
+    (await f.call(base + '/control', { id: live.id, version: live.version, action: 'cancel' }))
+      .statusCode,
+    409,
+  );
+  f.release();
+});
+
+test('a held choice is answered once in the global conversation and the actual run continues', async (t) => {
+  const f = await setup(t, {
+    name: 'request_user_choice',
+    args: { question: '用哪一个版本？', options: ['初稿', '修订稿'] },
+  });
+  const initial = await f.submit(
+    '在「' + f.project.name + '」帮我确定采用哪一版，需要选择就问我。',
+    plan(assignment(f.project.name)),
+  );
+  await f.show(initial.messages.at(-1)!);
+  const waiting = await f.untilPersonal((s) =>
+    ['review', 'blocked', 'decision'].includes(s.works[0].state),
+  );
+  const task = waiting.works[0];
+  assert.equal(task.state, 'decision', JSON.stringify(waiting.messages.at(-1)));
+  const body = { id: task.id, version: task.version, answer: { id: task.decision!.id, index: 1 } };
+  assert.equal(
+    (await f.call(base + '/answer', { ...body, answer: { id: randomUUID(), index: 1 } }))
+      .statusCode,
+    409,
+  );
+  await f.good(base + '/answer', body);
+  assert.equal((await f.call(base + '/answer', body)).statusCode, 409);
+  const result = await f.untilPersonal((s) => s.messages.some((m) => m.kind === 'result'));
+  assert.equal(result.messages.filter((m) => m.kind === 'question').length, 1);
+});
+
+test('model cannot turn a read-only research delegation into a write', async (t) => {
+  const f = await setup(t, file);
+  const s = await f.submit(
+    '请在「' + f.project.name + '」只调研，不要修改文件。BOARD_READ',
+    plan(assignment(f.project.name, { intent: 'execute' })),
+  );
+  assert.match(s.messages.at(-1)!.text, /只读调研/);
+  const status = await f.show(s.messages.at(-1)!);
+  assert.notEqual(status.works[0].state, 'confirm');
+  const end = await f.untilPersonal((state) =>
+    ['completed', 'review', 'blocked'].includes(state.works[0].state),
+  );
+  assert.ok(end.works[0].sessionId);
+  await assert.rejects(readFile(join(f.project.root, '说明.md')), { code: 'ENOENT' });
+  assert.ok(f.requests.some((r) => r.history.includes('本次仅限只读调研')));
+});
+
+test('two independent branches have separate user prompts and explicit stop names override the most recent status', async (t) => {
+  const f = await setup(t);
+  const a = '请在「' + f.project.name + '」整理甲的报告 BOARD_HOLD_ALPHA',
+    b = '新建深海项目并整理乙的提纲 BOARD_HOLD_BETA';
+  const s = await f.submit(
+    a + '\n' + b,
+    plan(
+      assignment(f.project.name, { source: a }),
+      assignment('深海', { source: b, title: '整理乙的提纲' }),
+    ),
+  );
+  assert.equal(s.works.length, 2, JSON.stringify(s.messages.at(-1)));
+  await f.show(s.messages.at(-1)!);
+  const active = await f.untilPersonal((s) => s.works.every((w) => w.state === 'running'));
+  for (const work of active.works) {
+    const session = await f.good<SessionView>('/local/sessions/' + work.sessionId);
+    assert.equal(session.messages[0].text, work.projectName === '深海' ? b : a);
+  }
+  const status = await f.submit('进度');
+  assert.equal(status.messages.at(-1)?.workIds?.length, 2);
+  const stopped = await f.submit('停掉深海项目');
+  assert.equal(stopped.works.find((w) => w.projectName === '深海')?.state, 'stopped');
+  assert.equal(stopped.works.find((w) => w.projectId === f.projectId)?.state, 'running');
+  await f.control(
+    stopped.works.find((w) => w.projectId === f.projectId)!,
+    'cancel',
+  );
+});
+
+test('account exit invalidates presentations and activity requests, a later bootstrap restores only the pending plan', async (t) => {
+  const f = await setup(t);
+  const proposal = await f.submit(
+    '请在「' + f.project.name + '」写一份说明。',
+    plan(assignment(f.project.name)),
+  );
+  const msg = proposal.messages.at(-1)!;
+  const overview = await f.good<{ pending: number }>(base + '/overview');
+  assert.equal(overview.pending, 1);
+  await f.good(base + '/leave', {});
+  for (const [path, payload] of [
+    ['/presented', f.ack(msg)],
+    ['/activity/observe', {}],
+    ['/return', {}],
+  ] as const)
+    assert.equal((await f.call(base + path, payload)).statusCode, 409);
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+  await f.bootstrap();
+  const state = await f.state();
+  assert.equal(state.works[0].state, 'planned');
+  await f.control(state.works[0], 'cancel');
+});
+
+test('same-project work is admitted in order. Cancelling paused and queued work releases managed lanes', async (t) => {
+  const f = await setup(t);
+  const a = '请在「' + f.project.name + '」写报告 BOARD_HOLD_ONE',
+    b = '请在「' + f.project.name + '」做说明 BOARD_HOLD_TWO';
+  const proposal = await f.submit(
+    a + '\n' + b,
+    plan(
+      assignment(f.project.name, { source: a, title: '写报告' }),
+      assignment(f.project.name, { source: b }),
+    ),
+  );
+  const start = await f.show(proposal.messages.at(-1)!);
+  assert.equal(start.works.length, 2);
+  const state = await f.untilPersonal(
+    (s) => s.works.some((w) => w.state === 'running') && s.works.some((w) => w.state === 'queued'),
+  );
+  const waiting = state.works.find((w) => w.state === 'queued')!;
+  const live = state.works.find((w) => w.state === 'running')!;
+  await wait(160);
+  assert.equal((await f.state()).works.filter((w) => w.state === 'running').length, 1);
+  const paused = await f.control(waiting, 'pause');
+  await f.control(
+    paused.works.find((w) => w.id === waiting.id)!,
+    'cancel',
+  );
+  await f.control(live, 'cancel');
+  const boardState = await f.good(board(f.projectId));
+  assert.ok(!boardState.lanes.some((l) => l.personalWorkId));
+  assert.deepEqual((await f.bootstrap()).assistant?.sessions, []);
+  assert.equal(boardState.stats.running, 0);
+  assert.equal(boardState.stats.pending, 0);
+});
+
+test('draft, sent attachment and delivered copy have independent lifetimes. Clear checks current versions and prevents replay', async (t) => {
+  const f = await setup(t);
+  const attachment = randomUUID();
+  const upload = await f.inject().inject({
+    method: 'POST',
+    url: base + '/attachments',
+    headers: {
+      ...f.headers,
+      'x-lightmao-upload-intent': attachment,
+      'content-type': 'multipart/form-data; boundary=boundary42',
+    },
+    payload:
+      '--boundary42\r\nContent-Disposition: form-data; name="file"; filename="input.md"\r\nContent-Type: text/markdown\r\n\r\n# Only in the test\r\n--boundary42--\r\n',
+  });
+  assert.equal(upload.statusCode, 200, upload.body);
+  const input = {
+    ...request('请在「' + f.project.name + '」按附件整理文稿'),
+    attachmentIds: [attachment],
+    draftRevision: 1,
+  };
+  const save = { revision: 0, text: input.text, attachmentIds: input.attachmentIds };
+  await f.good(base + '/draft', save, 'PUT');
+  assert.equal((await f.call(base + '/draft', save, 'PUT')).statusCode, 409);
+  assert.equal((await f.call(base + '/messages', { ...input, text: '替换要求' })).statusCode, 409);
+  const asset = base + '/attachments/' + attachment;
+  await f.good(asset, undefined, 'DELETE');
+  assert.equal((await f.call(asset)).statusCode, 200);
+  const proposal = await f.submit(input, plan(assignment(f.project.name)));
+  await f.good(asset, undefined, 'DELETE');
+  assert.equal((await f.call(asset)).statusCode, 200);
+  await f.show(proposal.messages.at(-1)!);
+  const done = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const session = await f.good<SessionView>('/local/sessions/' + done.works[0].sessionId);
+  const copy = session.messages[0].assetIds?.[0];
+  assert.ok(copy && copy !== attachment);
+  assert.equal(
+    (await f.call(base + '/clear', { seq: done.next, draftRevision: 2 })).statusCode,
+    409,
+  );
+  const accepted = await f.control(done.works[0], 'accept');
+  assert.equal(
+    (await f.call(base + '/clear', { seq: accepted.next, draftRevision: 1 })).statusCode,
+    409,
+  );
+  await f.good(base + '/clear', { seq: accepted.next, draftRevision: 2 });
+  assert.equal((await f.call(asset)).statusCode, 404);
+  assert.equal(
+    (await f.call('/local/projects/' + f.projectId + '/attachments/' + copy)).statusCode,
+    200,
+  );
+  assert.equal((await f.good(board(f.projectId))).lanes[0].personalWorkId, undefined);
+  assert.equal((await f.state()).messages.length, 0);
+  assert.equal((await f.good<Snapshot>(base + '/messages', input)).works.length, 0);
+});
+
+test('amendments preserve constraints and approval boundaries. A stale approval cannot start the newer plan', async (t) => {
+  const f = await setup(t);
+  const first = await f.submit(
+    '请在「' + f.project.name + '」写说明，禁止发布。等我确认。',
+    plan(assignment(f.project.name, { constraints: ['禁止发布'] })),
+  );
+  const shown = await f.show(first.messages.at(-1)!);
+  const old = shown.works[0];
+  assert.equal(old.state, 'confirm');
+  const next = await f.submit(
+    { ...request('补充一下，改成三页。'), replyTo: old.planId },
+    plan(assignment(f.project.name, { workId: old.id, objective: '写三页说明' })),
+  );
+  const latest = next.messages.at(-1)!;
+  assert.equal(latest.kind, 'plan', latest.text);
+  assert.match(latest.text, /禁止发布/);
+  assert.equal(next.works[0].revision, 2);
+  assert.equal(
+    (await f.call(base + '/control', { id: old.id, version: old.version, action: 'confirm' }))
+      .statusCode,
+    409,
+  );
+  const shownNext = await f.show(latest);
+  assert.equal(shownNext.works[0].state, 'confirm');
+  const stale = await f.submit({ ...request('好'), replyTo: old.planId });
+  assert.equal(stale.works[0].state, 'confirm');
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+  await f.control(stale.works[0], 'confirm');
+  const end = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const session = await f.good<SessionView>('/local/sessions/' + end.works[0].sessionId);
+  assert.equal(session.messages.filter((m) => m.role === 'user').length, 1);
+  assert.match(session.messages[0].text, /禁止发布/);
+  assert.match(session.messages[0].text, /三页/);
+});
+
+test('feature names and project mixups cannot transfer a delegation or grant permission', async (t) => {
+  const f = await setup(t);
+  const name = f.project.name;
+  const wrong = await f.submit(
+    '帮我在「' + name + '」整理项目材料。',
+    plan(assignment('捏造的项目')),
+  );
+  assert.equal(wrong.works.length, 0);
+  assert.match(wrong.messages.at(-1)!.text, /项目不一致/);
+  const proposal = await f.submit(
+    '请在「' + name + '」开发文件上传按钮和 payload 预览，等我确认。',
+    plan(assignment(name, { objective: '开发上传按钮和 payload 预览', constraints: ['禁止部署'] })),
+  );
+  assert.equal(proposal.messages.at(-1)!.kind, 'plan', proposal.messages.at(-1)?.text);
+  const first = (await f.show(proposal.messages.at(-1)!)).works[0];
+  const second = await f.submit(
+    '帮我新建蓝鲸项目，写一份说明，等我确认。',
+    plan(assignment('蓝鲸')),
+  );
+  const other = second.works.find((w) => w.id !== first.id)!;
+  const mismatch = await f.submit(
+    { ...request('补充一下，改成红色。'), replyTo: other.planId },
+    plan(assignment(name, { workId: first.id })),
+  );
+  assert.match(mismatch.messages.at(-1)!.text, /引用的工作/);
+  assert.equal(mismatch.works.find((w) => w.id === first.id)?.version, first.version);
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+});
+
+test('returning to a relevant completed project produces one grounded suggestion, never a new run. Suppression and access are separate', async (t) => {
+  const f = await setup(t);
+  const settings = () => f.good<PersonalSettings>(base + '/settings');
+  const update = async (patch: object) =>
+    f.good<PersonalSettings>(
+      base + '/settings',
+      { ...(await settings()).preferences, ...patch },
+      'PUT',
+    );
+  await update({ quietStart: 0, quietEnd: 0 });
+  await f.submit('我现在最关注的是' + f.project.name + '的演示文稿。');
+  assert.equal(f.prompts.length, 0);
+  const prompt = '演示提纲调整方案 BOARD_OUTLINE';
+  await f.good('/local/board/lanes', {
+    projectId: f.projectId,
+    name: '演示提纲',
+    sessionId: f.sessionId,
+    tasks: [{ prompt }],
+  });
+  await f.until((b) => b.stats.completed === 1);
+  const count = f.requests.length;
+  const returns = await Promise.all([1, 2, 3].map(() => f.good<Snapshot>(base + '/return', {})));
+  const tips = returns.at(-1)!.messages.filter((m) => m.kind === 'suggestion');
+  assert.equal(tips.length, 1, JSON.stringify(returns.at(-1)?.messages.slice(-2)));
+  assert.equal(tips[0].suggestionProjectId, f.projectId);
+  assert.equal(tips[0].projectSessionId, f.sessionId);
+  assert.match(tips[0].text, /BOARD_OUTLINE/);
+  assert.equal(f.requests.length, count);
+  const state = await f.good<Snapshot>(base + '/dismiss', { id: tips[0].id, mute: true });
+  assert.equal(state.messages.at(-1)?.dismissed, true);
+  assert.deepEqual((await settings()).preferences.mutedProjects, [f.projectId]);
+  const ask = { kind: 'lookup', query: '演示提纲调整方案', projectId: f.projectId };
+  await f.submit('我上次改了什么？', ask);
+  assert.match(f.prompts.at(-1)!, /BOARD_OUTLINE/);
+  await update({ excludedProjects: [f.projectId] });
+  await f.submit('还有什么材料？', ask);
+  assert.doesNotMatch(f.prompts.at(-1)!, /BOARD_OUTLINE/);
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 1);
+});
+
+test('private preferences are corrected atomically. Forgotten or sensitive instructions are never replayed as memory', async (t) => {
+  const f = await setup(t);
+  const settings = () => f.good<PersonalSettings>(base + '/settings');
+  await f.submit('记住我做介绍习惯用铅笔画');
+  const first = (await settings()).memories[0];
+  assert.ok(first);
+  const path = base + '/settings/memory';
+  const result = await f.call(path, { action: 'save', id: first.id, text: '这是我的登录密码' });
+  assert.equal(result.statusCode, 400);
+  assert.deepEqual((await settings()).memories, [first]);
+  await f.submit('之后聊什么？');
+  assert.match(f.prompts.at(-1)!, /铅笔画/);
+  await f.submit('忘掉铅笔画');
+  await f.submit('记住我的验证码是测试值');
+  await f.submit('下次再聊');
+  assert.doesNotMatch(f.prompts.at(-1)!, /铅笔画|验证码是测试值/);
+  assert.equal((await settings()).memories.length, 0);
+});
+
+test('retrieve a session beyond the bootstrap page and earlier user wording, with a real source for each answer', async (t) => {
+  const f = await setup(t);
+  await f.good('/local/board/lanes', {
+    projectId: f.projectId,
+    name: '北极星',
+    sessionId: f.sessionId,
+    tasks: [{ prompt: '星球研讨课的结论 BOARD_TRAINING' }],
+  });
+  await f.until((b) => b.stats.completed === 1);
+  for (let i = 0; i < 52; i++)
+    await f.good('/local/sessions', { projectId: f.projectId, title: '普通会话' + i });
+  assert.equal(
+    (await f.bootstrap()).sessions.some((s) => s.id === f.sessionId),
+    false,
+  );
+  const history = await f.submit('原来星球研讨课怎么定的？', [
+    { kind: 'lookup', query: '星球研讨课', projectId: f.projectId },
+    reply,
+  ]);
+  assert.equal(history.messages.at(-1)?.projectSessionId, f.sessionId);
+  assert.match(f.prompts.at(-1)!, /BOARD_TRAINING/);
+  const where = await f.submit('青枝计划的演示时间是周四');
+  const seq = where.messages.find((m) => m.text.includes('青枝计划'))!.seq;
+  for (let i = 0; i < 32; i++) await f.submit('进度');
+  const earlier = await f.submit('青枝计划是什么时候演示？', [
+    { kind: 'lookup', query: '青枝计划' },
+    reply,
+  ]);
+  assert.doesNotMatch(f.prompts.at(-2)!, /周四/);
+  assert.match(f.prompts.at(-1)!, /青枝计划的演示时间是周四/);
+  assert.equal(earlier.messages.at(-1)?.personalSource, seq);
+  assert.equal(earlier.hasEarlier, true);
+  const page = await f.good<Snapshot>(base + '?before=' + earlier.messages[0].seq);
+  assert.equal(page.messages.find((m) => m.seq === seq)?.text, '青枝计划的演示时间是周四');
+  assert.equal(earlier.works.length, 0);
+});
+
+test('explicit downstream work stays unstarted until the exact upstream revision was accepted', async (t) => {
+  const f = await setup(t, file);
+  const a = '请在「' + f.project.name + '」写说明文档 BOARD_FIRST',
+    b = '新建临港项目并整理更详细的补充说明 BOARD_DEPENDENT';
+  const request = await f.submit(
+    a + '\n' + b,
+    plan(
+      assignment(f.project.name, { source: a }),
+      assignment('临港', { source: b, title: '补充说明', dependsOn: [1] }),
+    ),
+  );
+  await f.show(request.messages.at(-1)!);
+  const partial = await f.untilPersonal((s) => s.works.some((w) => w.state === 'review'));
+  const first = partial.works.find((w) => w.projectId === f.projectId)!;
+  const later = partial.works.find((w) => w.projectName === '临港')!;
+  assert.equal(later.sessionId, undefined);
+  assert.ok(!(await f.bootstrap()).projects.some((p) => p.name === '临港'));
+  assert.match(first.detail!, /等你验收/);
+  await f.control(first, 'accept');
+  const final = await f.untilPersonal(
+    (s) => s.works.find((w) => w.id === later.id)?.state === 'reported',
+  );
+  const delivered = final.works.find((w) => w.id === later.id)!;
+  assert.ok(delivered.sessionId);
+  assert.notEqual(first.sessionId, delivered.sessionId);
+  const next = await f.good<SessionView>('/local/sessions/' + delivered.sessionId);
+  assert.equal(next.messages[0].text, b);
+  assert.equal(next.messages[0].assetIds?.length ?? 0, 0);
+  assert.doesNotMatch(next.messages[0].text, /BOARD_FIRST/);
+});
+
+test('plan-only discussion can be adopted explicitly. Only the referenced design is attached after the new approval', async (t) => {
+  const f = await setup(t);
+  const name = f.project.name;
+  const noWork = await f.submit('先给我一个设计方案，不要直接开发。', plan(assignment(name)));
+  assert.equal(noWork.works.length, 0);
+  assert.match(noWork.messages.at(-1)!.text, /先看方案/);
+  assert.equal((await f.submit('好')).works.length, 0);
+  await f.submit('另一个客户的私人材料不要交出去。');
+  const topic = '设计稿第七版。导出页面分组，键盘可操作，导出后保留标注。';
+  const discussion = await f.submit('我想听听分组导出和标注的设计方案。', {
+    kind: 'reply',
+    text: topic,
+  });
+  const prompt = '按这个设计方案去开发和完善「' + name + '」的导出界面。';
+  const draft = await f.submit(prompt, plan(assignment(name)));
+  assert.equal(draft.messages.at(-1)?.personalSource, discussion.next, draft.messages.at(-1)?.text);
+  assert.match(draft.messages.at(-1)!.text, /参考附件/);
+  const shown = await f.show(draft.messages.at(-1)!);
+  assert.equal(shown.works[0].state, 'confirm');
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+  await f.control(shown.works[0], 'confirm');
+  const result = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const session = await f.good<SessionView>('/local/sessions/' + result.works[0].sessionId);
+  const user = session.messages[0];
+  assert.equal(user.text, prompt);
+  assert.equal(user.assetIds?.length, 1);
+  const material = await readFile(
+    join(f.dir, 'conversation-files', user.assetIds![0], 'snapshot'),
+    'utf8',
+  );
+  assert.match(material, /设计稿第七版/);
+  assert.doesNotMatch(material, /私人材料|先给我一个设计/);
+});
+
+test('conflicting, archived, and renamed projects require an unambiguous current destination before dispatch', async (t) => {
+  const f = await setup(t);
+  const name = '重名资料';
+  const create = () => f.good<Project>('/local/projects', { name });
+  const a = await create(),
+    b = await create();
+  const ambiguous = await f.submit(
+    '请给「' + name + '」整理资料。',
+    plan(assignment(name, { projectId: a.id })),
+  );
+  assert.equal(ambiguous.works.length, 0);
+  assert.match(ambiguous.messages.at(-1)!.text, /同名项目/);
+  assert.ok(ambiguous.messages.at(-1)!.text.includes(a.root));
+  assert.ok(ambiguous.messages.at(-1)!.text.includes(b.root));
+  const patch = (project: Project, body: object) =>
+    f.good<Project>('/local/projects/' + project.id, body, 'PATCH');
+  await patch(a, { status: 'archived' });
+  const archived = await f.submit(
+    '请在「' + name + '」的 ' + a.root + ' 整理材料。',
+    plan(assignment(name)),
+  );
+  assert.equal(archived.works.length, 0);
+  assert.match(archived.messages.at(-1)!.text, /已经归档/);
+  const pinned = await f.submit(
+    '请在「' + name + '」的 ' + b.root + ' 整理材料。',
+    plan(assignment(name)),
+  );
+  assert.equal(pinned.works[0].projectId, b.id);
+  const newName = '改名后的资料';
+  await patch(b, { name: newName });
+  const blocked = await f.show(pinned.messages.at(-1)!);
+  assert.equal(blocked.works[0].state, 'blocked');
+  assert.equal((await f.good(board(b.id))).lanes.length, 0);
+  const retry = await f.control(blocked.works[0], 'retry');
+  const newPlan = retry.messages.at(-1)!;
+  assert.equal(newPlan.kind, 'plan', newPlan.text);
+  assert.ok(newPlan.text.includes(newName));
+  const confirm = await f.show(newPlan);
+  assert.equal(confirm.works[0].state, 'confirm');
+  await f.control(confirm.works[0], 'confirm');
+  const end = await f.untilPersonal((s) => s.works[0].state === 'review');
+  assert.equal(end.works[0].projectId, b.id);
+  assert.equal((await f.bootstrap()).projects.length, 3);
+});
+
+test('missing user source following a restart cannot start a managed task', async (t) => {
+  const f = await setup(t);
+  const sent = await f.submit('帮我新建长河项目整理资料。', plan(assignment('长河')));
+  const planMessage = sent.messages.at(-1)!;
+  const id = sent.messages.at(-2)!.id;
+  const { Store } = await import('../packages/shared/store.ts');
+  const store = new Store(join(f.dir, 'local.sqlite'));
+  try {
+    store.db.prepare("DELETE FROM records WHERE kind='personal-message' AND id=?").run(id);
+  } finally {
+    store.close();
+  }
+  await f.restart();
+  await f.bootstrap();
+  const attempt = await f.show(planMessage);
+  assert.equal(attempt.works[0].state, 'blocked');
+  assert.match(attempt.works[0].detail!, /原要求/);
+  assert.equal((await f.bootstrap()).projects.length, 1);
+});
+
+test('a temporary focus only sorts the relevant decisions. Ambiguous assent cannot approve another window’s plan', async (t) => {
+  const f = await setup(t);
+  for (const name of ['海湾演示', '松林周报']) {
+    const queued = await f.submit(
+      '请新建「' + name + '」项目，写一份说明。等我确认。',
+      plan(assignment(name)),
+    );
+    await f.show(queued.messages.at(-1)!);
+  }
+  const latest = await f.state();
+  const first = latest.works.find((w) => w.projectName === '海湾演示')!;
+  const second = latest.works.find((w) => w.projectName === '松林周报')!;
+  const initial = f.prompts.length;
+  const guarded = await f.submit({ ...request('好'), visibleSeq: latest.next });
+  assert.ok(guarded.works.every((w) => w.state === 'confirm'));
+  assert.match(guarded.messages.at(-1)!.text, /多份计划/);
+  await f.submit('我今天最关注海湾演示。');
+  const prefs = (await f.good<PersonalSettings>(base + '/settings')).preferences;
+  assert.equal(prefs.focus, '海湾演示');
+  const midnight = new Date();
+  midnight.setHours(24, 0, 0, 0);
+  assert.equal(prefs.focusUntil, midnight.toISOString());
+  const priority = await f.submit('都到哪了？');
+  assert.deepEqual(priority.messages.at(-1)!.workIds, [first.id, second.id]);
+  const targeted = await f.submit('松林周报的进度怎么样？');
+  assert.deepEqual(targeted.messages.at(-1)!.workIds, [second.id]);
+  const pause = await f.submit({
+    ...request('第二个停一下'),
+    replyTo: priority.messages.at(-1)!.id,
+  });
+  assert.equal(pause.works.find((w) => w.id === second.id)?.state, 'paused');
+  const pending = await f.submit('帮我看看哪些事卡住了？');
+  assert.deepEqual(pending.messages.at(-1)!.workIds, [first.id]);
+  const gone = await f.submit('取消当前关注');
+  assert.equal(gone.works.find((w) => w.id === first.id)?.state, 'confirm');
+  assert.equal(
+    (await f.good<PersonalSettings>(base + '/settings')).preferences.focusUntil,
+    undefined,
+  );
+  assert.equal(f.prompts.length, initial);
+  const only = await f.submit({ ...request('好'), replyTo: first.planId });
+  assert.ok(only.works.find((w) => w.id === first.id)?.sessionId);
+  assert.equal(only.works.find((w) => w.id === second.id)?.state, 'paused');
+  assert.equal(
+    (await f.bootstrap()).projects.some((p) => p.name === '松林周报'),
+    false,
+  );
+});
+
+test('a typed choice only resolves the visible question, without another planning model call', async (t) => {
+  const f = await setup(t, {
+    name: 'request_user_choice',
+    args: { question: '这次演示采用哪一版？', options: ['简洁版', '完整版'] },
+  });
+  const planMessage = await f.submit(
+    '请在「' + f.project.name + '」整理演示。',
+    plan(assignment(f.project.name)),
+  );
+  await f.show(planMessage.messages.at(-1)!);
+  const state = await f.untilPersonal((s) => s.works[0].state === 'decision');
+  const question = state.messages.at(-1)!;
+  const before = f.prompts.length;
+  const answer = await f.submit({ ...request('我选第二个'), visibleSeq: question.seq });
+  assert.equal(f.prompts.length, before);
+  assert.notEqual(answer.works[0].state, 'decision');
+  assert.ok(answer.messages.some((m) => m.kind === 'note' && /把你的选择/.test(m.text)));
+  await f.untilPersonal((s) => s.messages.some((m) => m.kind === 'result'));
+  assert.ok(
+    f.toolResults.some((value) => value.includes('完整版') && value.includes('selection')),
+    JSON.stringify(f.toolResults).slice(0, 350),
+  );
+});
+
+test('local search locates old messages and dates but cannot read personal notes. Draft citations survive restart and cannot be swapped at send time', async (t) => {
+  const f = await setup(t);
+  const original = await f.submit('青藤样例的名称改成林间小路。');
+  const source = original.messages[0];
+  await f.submit('记住我喜欢显眼的蓝色图标');
+  for (let i = 0; i < 35; i++) await f.submit('进度');
+  assert.equal(
+    (await f.state()).messages.some((m) => m.id === source.id),
+    false,
+  );
+  const search = (query: string) =>
+    f.good<{ id: string; preview: string }[]>(base + '/search', { query });
+  assert.deepEqual(await search('蓝色图标'), []);
+  const hits = await search('林间小路');
+  assert.equal(hits[0]?.id, source.id);
+  const today = new Date(source.at);
+  const date = [
+    today.getFullYear(),
+    String(today.getMonth() + 1).padStart(2, '0'),
+    String(today.getDate()).padStart(2, '0'),
+  ].join('-');
+  assert.ok((await search(date)).length);
+  const result = await f.good<{ id: string; page: Snapshot }>(base + '/locate', { id: source.id });
+  assert.equal(result.page.messages[0].id, source.id);
+  assert.equal(result.page.messages.at(-1)!.seq, source.seq + 20);
+  assert.equal((await f.call(base + '/locate', { id: randomUUID() })).statusCode, 404);
+  const input = { ...request('再多说一点'), replyTo: source.id, draftRevision: 1 };
+  await f.good(
+    base + '/draft',
+    { revision: 0, text: input.text, attachmentIds: [], replyTo: source.id },
+    'PUT',
+  );
+  await f.restart();
+  await f.bootstrap();
+  const draft = (await f.state()).draft!;
+  assert.equal(draft.replyPreview, source.text);
+  assert.equal(
+    (await f.call(base + '/messages', { ...input, replyTo: original.messages[1].id })).statusCode,
+    409,
+  );
+  const sent = await f.submit(input);
+  assert.equal(sent.draft?.replyTo, undefined);
+  assert.match(f.prompts.at(-1)!, /林间小路/);
+  await f.good(base + '/clear', { seq: sent.next, draftRevision: sent.draft?.revision });
+  assert.deepEqual(await search('林间小路'), []);
+  assert.equal((await f.call(base + '/locate', { id: source.id })).statusCode, 404);
+});

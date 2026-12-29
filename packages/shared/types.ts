@@ -323,7 +323,7 @@ export interface ChatMessage {
   /** A user instruction submitted to a live run. Applied when Pi adds it to the context. */
   steering?: { requestId: string; applied: boolean };
   /** Host-created continuation guidance; never user-supplied authority. */
-  origin?: 'goal-supervisor' | 'host-diagnostic' | 'browser-delegation';
+  origin?: 'goal-supervisor' | 'host-diagnostic' | 'browser-delegation' | 'personal-delegation';
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -1249,6 +1249,7 @@ export interface PersonalModel {
   maxOutputTokens: number;
 }
 export interface LocalBootstrap {
+  assistant?: import('./personal-agent.ts').PersonalOverview;
   archivedSessionHours?: number;
   personalModel?: PersonalModel;
   projects: Project[];

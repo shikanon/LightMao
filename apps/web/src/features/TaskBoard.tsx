@@ -174,7 +174,10 @@ function LaneRow({
   update: (path: string, body: unknown) => void;
 }) {
   const w = useWorkspace();
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(
+    () => !!lane.personalWorkId && lane.tasks.every((task) => task.status === 'completed'),
+  );
+  const openAssignment = () => w.openPersonalMessage?.({ sessionId: lane.sessionId });
   const session = w.local.sessions.find((session) => session.id === lane.sessionId);
   const pending = lane.tasks.filter((t) => t.status === 'pending' || t.status === 'blocked');
   const running = lane.tasks.filter((t) => t.status === 'running');
@@ -213,6 +216,9 @@ function LaneRow({
           >
             <MessageSquare size={14} /> 会话
           </button>
+          {lane.personalWorkId ? (
+            <button type="button" className="tb-quiet" onClick={openAssignment}>个人助手委托</button>
+          ) : <>
           <IconAction
             icon={lane.paused ? Play : Pause}
             label={lane.paused ? '继续分发' : '暂停分发'}
@@ -228,6 +234,7 @@ function LaneRow({
             <Plus size={15} />
             添加任务
           </button>
+          </>}
         </div>
       </header>
       {lane.waitingReason && (
@@ -247,14 +254,14 @@ function LaneRow({
                   {title} · {items.length}
                 </div>
                 {!items.length &&
-                  (status === 'pending' ? (
+                  (status === 'pending' && !lane.personalWorkId ? (
                     <button className="tb-blank tb-quiet" onClick={append}>
                       <Plus size={14} />
                       添加任务
                     </button>
                   ) : (
                     <div className="tb-blank">
-                      {status === 'running' ? '暂无执行中的任务' : '暂无已完成的任务'}
+                      {status === 'running' ? '暂无执行中的任务' : status === 'pending' ? '暂无排队中的任务' : '暂无已完成的任务'}
                     </div>
                   ))}
                 {visible.map((task, i) => {
@@ -312,7 +319,7 @@ function LaneRow({
                       <div className="tb-card-footer">
                         {status === 'completed' ? (
                           <BoardResultButton task={task} open={() => show({ kind: 'result', ...target })} />
-                        ) : blocked ? (
+                        ) : blocked && !lane.personalWorkId ? (
                           <button
                             className="tb-quiet"
                             disabled={busy}
@@ -322,7 +329,7 @@ function LaneRow({
                             重试
                           </button>
                         ) : status === 'pending' ? (
-                          <span>{lane.paused ? '等待恢复' : '排队中'}</span>
+                          <span>{blocked ? '需要处理' : lane.paused ? '等待恢复' : '排队中'}</span>
                         ) : (
                           <span
                             data-tooltip={
@@ -335,7 +342,9 @@ function LaneRow({
                             {elapsed(task)}
                           </span>
                         )}
-                        {status === 'pending' ? (
+                        {lane.personalWorkId && status !== 'completed' ? (
+                          <button type="button" className="tb-quiet" onClick={openAssignment}>管理委托</button>
+                        ) : status === 'pending' ? (
                           <div className="tb-actions">
                             {!blocked && (
                               <>
@@ -567,7 +576,8 @@ function ProjectBoard({
   const missing =
     dialog && ((dialog.laneId && !lane) || ('taskId' in dialog && dialog.taskId && !task));
   const hasUnfinished = lane?.tasks.some((t) => t.status !== 'completed');
-  const newTask = () => show({ kind: 'compose', laneId: board?.lanes[0]?.id });
+  const newTask = () =>
+    show({ kind: 'compose', laneId: board?.lanes.find((l) => !l.personalWorkId)?.id });
   const issue = error && (
     <p className="tb-failure" role="alert">
       {error}

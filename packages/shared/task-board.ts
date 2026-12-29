@@ -18,6 +18,8 @@ export interface BoardTaskInput {
 }
 
 export interface BoardTask extends BoardTaskInput {
+  /** Only assigned by the authenticated local coordinator, never accepted in a board POST. */
+  personalWork?: { id: string; revision: number; readOnly: boolean };
   id: string;
   laneId: string;
   projectId: string;
@@ -38,6 +40,7 @@ export interface BoardTask extends BoardTaskInput {
 }
 
 export interface BoardLane {
+  personalWorkId?: string;
   id: string;
   projectId: string;
   sessionId: string;

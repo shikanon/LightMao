@@ -26,8 +26,8 @@ export function BoardResultButton({ task, open }: { task: BoardTask; open: () =>
 }
 
 export function BoardResultPanel({ task, lane, close }: {
-  task: BoardTask;
-  lane: BoardLane;
+  task: Pick<BoardTask,'id'|'prompt'>;
+  lane: Pick<BoardLane,'projectId'|'sessionId'|'worktree'>;
   close: () => void;
 }) {
   const w = useWorkspace();

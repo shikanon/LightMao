@@ -155,6 +155,26 @@ test('scope a quoted protected path to ordinary Act and check every mutation tar
 });
 
 
+test('an explicit script request with a single source protects the original without blocking the script', async t => {
+  const { mkdtemp, writeFile, realpath, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { projectRunFilePolicy } = await import('../apps/agent/file-policy.ts');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'protected-script-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const task = '在已有的「海湾演示」项目另开一个会话，读取演示提纲.md，写一个可直接用 node check.cjs 运行的校验脚本 check.cjs。运行验证，不要修改原文。';
+  const policy = (s: string) => projectRunFilePolicy(s, root);
+  assert.equal(await policy(task), 'read-only');
+  await writeFile(join(root, '演示提纲.md'), '反馈');
+  const result = await policy(task);
+  assert.equal(typeof result, 'object');
+  assert(fileExecutionBlock(result, 'write_file', { path: '演示提纲.md' }));
+  assert(fileExecutionBlock(result, 'delete_file', { path: '演示提纲.md' }));
+  assert.equal(fileExecutionBlock(result, 'write_file', { path: 'check.cjs', createOnly: true }), undefined);
+  for (const other of ['只读检查。', '不要写文件。', '不要修改其他文件。', '还要读第二份文稿.txt。', '还要读取另一个版本。'])
+    assert.equal(await policy(task + other), 'read-only', other);
+});
+
 test('material export creates a new file only when the output path and policy permit it', () => {
   const args = { path: 'cuts/one.mp4' };
   assert(fileExecutionBlock('read-only', 'export_video_clip', args));

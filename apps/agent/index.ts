@@ -2,6 +2,7 @@ import { panelBrowsers } from './panel-browser.ts';
 import { desktopComputerHost } from './computer/host.ts';
 import { serveDesktopRpc, type ParentPort } from './desktop-rpc.ts';
 import { startInventory } from './system-inventory.ts';
+import { desktopActivitySensor } from './personal/sensor.ts';
 import { resolve } from 'node:path';
 import { createLocalAgent } from './server.ts';
 import { installServiceShutdown } from '../../packages/shared/service-lifecycle.ts';
@@ -12,6 +13,7 @@ const globalDir = process.env.LIGHTMAO_GLOBAL_DIR || resolve(dataDir, 'global');
 const { app } = await createLocalAgent({
   panelBrowser: port ? panelBrowsers(port) : undefined,
   computerHost: port ? desktopComputerHost(port) : undefined,
+  activitySensor: port ? desktopActivitySensor() : undefined,
   dataDir,
   globalDir,
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',

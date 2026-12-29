@@ -181,6 +181,12 @@ async function load(dir: string): Promise<Snapshot> {
   return value;
 }
 
+// Keep device details and unrelated software out of the personal timeline.
+export async function installedApplications(dir: string) {
+  const { collectedAt, software } = await load(dir);
+  return { collectedAt, names: software.map((s) => s.name).filter((n) => typeof n === 'string') };
+}
+
 // Only this exact virtual path is exposed to read_file. Never resolve user input under the global directory.
 export async function inventoryPage(dir: string, args: Record<string, unknown>) {
   if (Object.keys(args).some((k) => !['path', 'offset', 'limit', 'query'].includes(k)))
