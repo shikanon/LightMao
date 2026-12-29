@@ -40,7 +40,9 @@ export function useSessionNotifications(owner?: string, local?: LocalBootstrap, 
     }
     const previous = state.current?.key === key ? state.current.value : restore(key);
     const projects = new Set(local.projects.filter(p => p.status !== 'archived').map(p => p.id));
-    const next = updateCompletions(previous, local.sessions.filter(s => projects.has(s.projectId)), viewed);
+    const delegated = new Set(local.assistant?.sessions ?? []);
+    const next = updateCompletions(previous, local.sessions.filter(s => projects.has(s.projectId) && !delegated.has(s.id)), viewed);
+    for (const id of delegated) next.unread.delete(id);
     state.current = { key, value: next };
     setUnread(new Set(next.unread.keys()));
     try {

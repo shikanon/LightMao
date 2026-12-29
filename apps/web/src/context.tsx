@@ -8,6 +8,7 @@ import type {
 } from '../../../packages/shared/types';
 export type Page =
   | 'workspace'
+  | 'personal'
   | 'task-board'
   | 'projects'
   | 'sessions'
@@ -31,6 +32,8 @@ export interface WorkspaceContext {
   page: Page;
   setPage: (p: Page, resourceSource?: 'official' | 'user') => void;
   openBilling: () => void;
+  openPersonalSettings?: () => void;
+  openPersonalMessage?: (location: import('../../../packages/shared/personal-agent').PersonalLocation) => void;
   openSession: (id: string, messageId?: string, draft?: string) => void;
   pendingDraft?: string;
   pendingSkillId?: string;

@@ -82,6 +82,28 @@ export class LocalAttachments {
   async discard(scope: Scope, id: string) {
     const row = this.lookup(scope, id);
     if (!row || row.retained || row.transfer) return;
+    return this.remove(scope, id);
+  }
+  // Only the personal namespace is erasable together with its transcript.
+  // Copies retained by project sessions have a separate scope and identity.
+  async erasePersonal(key: string, ids: readonly string[]) {
+    const scope = { ownerId: key, projectId: key };
+    await Promise.all(
+      [...new Set(ids)].map(async (id) => {
+        const row = this.lookup(scope, id);
+        if (row && !row.transfer) await this.remove(scope, id);
+      }),
+    );
+  }
+  async expirePersonal(key: string, cutoff: number) {
+    const rows = this.options.store.list<Snapshot>(kind, key);
+    const scope = { ownerId: key, projectId: key };
+    for (const row of rows) {
+      if (row.asset.projectId === key && !row.retained && Date.parse(row.asset.createdAt) < cutoff)
+        await this.discard(scope, row.id);
+    }
+  }
+  private async remove(scope: Scope, id: string) {
     this.options.store.remove(kind, id, scope.ownerId);
     await rm(this.path(id), { recursive: true, force: true });
   }
@@ -184,8 +206,8 @@ export function registerLocalAttachmentRoutes(
   app: FastifyInstance,
   files: LocalAttachments,
   authorize: (req: FastifyRequest, projectId: string) => Promise<Scope>,
+  route = '/local/projects/:id/attachments',
 ) {
-  const route = '/local/projects/:id/attachments';
   type Project = { Params: { id: string } };
   type File = { Params: { id: string; assetId: string } };
   app.post<Project>(route, async (req, reply) => {

@@ -1,0 +1,313 @@
+.personal-count {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 9px;
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--page-on-accent);
+  background: var(--accent);
+}
+.personal-agent .conversation {
+  min-width: 0;
+  position: relative;
+}
+.personal-agent .messages {
+  position: relative;
+  padding-inline: max(24px, calc((100% - 780px) / 2));
+  scroll-behavior: auto;
+  overflow-anchor: none;
+}
+.personal-agent .composer-region {
+  width: min(100%, 840px);
+  margin-inline: auto;
+  align-self: center;
+}
+.personal-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 100%;
+  padding-block: 42px 16px;
+  text-align: center;
+}
+.personal-welcome h1 {
+  margin: 0;
+  font-size: clamp(20px, 2.4vw, 26px);
+  font-weight: 550;
+  color: var(--text);
+}
+.personal-agent .personal-older {
+  margin: 0 auto 22px;
+  display: flex;
+}
+.personal-agent .message.assistant {
+  margin-bottom: 24px;
+}
+.personal-prose {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.personal-receipt {
+  display: block;
+  position: relative;
+  width: 24px;
+  height: 2px;
+}
+.personal-work {
+  margin: 8px 0 2px;
+  font-size: var(--type-ui);
+}
+.personal-inline,
+.personal-reply,
+.personal-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px 12px;
+}
+.personal-reply,
+.personal-files {
+  font-size: var(--type-caption);
+  color: var(--muted);
+  flex-wrap: nowrap;
+  padding-block: 4px;
+}
+.personal-reply span {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  flex: 1;
+}
+.personal-files svg {
+  flex: none;
+}
+.personal-agent .personal-inline .text-button {
+  font-size: var(--type-caption);
+  padding: 3px 0;
+}
+.personal-agent .personal-inline .personal-project {
+  display: inline-flex;
+  color: var(--accent);
+  gap: 2px;
+  font-size: var(--type-ui);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.personal-status {
+  font-size: var(--type-caption);
+  color: var(--muted);
+}
+.personal-work:is([data-state='blocked'], [data-state='decision']) .personal-status {
+  color: var(--text);
+  font-weight: 600;
+}
+.personal-agent .personal-action:is(.accept, .confirm) {
+  font-weight: 600;
+  color: var(--accent);
+}
+.personal-agent :is(.personal-choice, .personal-choice form) {
+  margin-top: 8px;
+}
+.personal-agent .personal-choice button {
+  white-space: normal;
+  height: auto;
+  text-align: left;
+}
+.personal-choice input {
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 5px;
+}
+.personal-agent .composer textarea {
+  max-height: 200px;
+}
+.personal-error {
+  padding: 6px 0;
+  color: var(--danger, #bb4536);
+  font-size: var(--type-ui);
+  overflow-wrap: anywhere;
+}
+.personal-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.personal-settings .general-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.personal-settings .general-heading h1 {
+  margin: 0;
+}
+.personal-settings .personal-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.personal-settings .personal-row > div:first-of-type {
+  flex: 1;
+  min-width: 100px;
+}
+.personal-settings .personal-row > .toggle {
+  flex-shrink: 0;
+}
+.personal-settings .personal-padded {
+  padding: 12px 0;
+}
+.personal-settings .personal-inline .input,
+.personal-settings .personal-row select {
+  width: auto;
+  max-width: 100%;
+}
+.personal-settings .personal-inline input.input {
+  flex: 1;
+  min-width: min(210px, 100%);
+}
+.personal-settings .personal-inline .text-button {
+  font-size: var(--type-ui);
+}
+.personal-settings .personal-stack,
+.personal-qr {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--type-ui);
+  color: var(--text);
+}
+.personal-settings .personal-stack textarea {
+  width: 100%;
+  min-height: 240px;
+  height: auto;
+  resize: vertical;
+  line-height: 1.65;
+  padding: 12px;
+}
+.personal-settings .personal-stack label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.personal-settings .personal-stack pre {
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+.personal-settings .personal-stack p,
+.personal-settings small {
+  font-size: var(--type-caption);
+  color: var(--muted);
+  line-height: 1.6;
+  margin: 0;
+}
+.personal-sub {
+  border-top: var(--divider);
+}
+.personal-sub > summary {
+  padding: 12px 0;
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+  font-size: var(--type-ui);
+}
+.personal-sub > summary small {
+  margin-left: 8px;
+  font-weight: 400;
+}
+.personal-qr {
+  align-items: flex-start;
+}
+@media (max-width: 640px) {
+  .personal-agent .messages {
+    padding-inline: 16px;
+  }
+  .personal-agent .composer-region {
+    padding-inline: 12px;
+  }
+  .personal-settings .personal-row {
+    flex-wrap: wrap;
+  }
+  .personal-settings .personal-row > svg {
+    display: none;
+  }
+  .personal-agent .message.user {
+    padding-left: 32px;
+  }
+}
+
+.personal-settings .personal-row > .personal-inline {
+  flex: 0 0 auto;
+  justify-content: flex-end;
+}
+.personal-settings :is(input.input, textarea.input),
+.personal-choice input {
+  padding: 8px 10px;
+  border: 1px solid var(--page-border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--page-surface);
+  line-height: 1.6;
+  font-size: var(--type-ui);
+  min-width: 0;
+}
+.personal-settings input.input:focus,
+.personal-settings textarea.input:focus,
+.personal-choice input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  border-color: var(--accent);
+}
+.personal-agent .personal-action:is(.confirm, .accept) {
+  padding: 3px 9px;
+  border: 1px solid var(--page-border);
+  border-radius: 6px;
+  text-decoration: none;
+}
+.personal-agent .personal-action.confirm {
+  color: var(--page-on-accent);
+  background: var(--accent);
+}
+.personal-agent button.personal-files {
+  display: inline-flex;
+  gap: 5px;
+  color: var(--accent);
+  padding: 4px 9px;
+  border: 1px solid var(--page-border);
+  border-radius: 6px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: var(--type-ui);
+}
+
+.personal-settings .personal-scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 0;
+}
+.personal-settings .personal-scope > div:first-child {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.personal-settings .personal-scope small {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.personal-agent .personal-jump {
+  margin-left: auto;
+  font-size: var(--type-caption);
+  color: var(--muted);
+}

@@ -6,8 +6,6 @@ import {
   PanelRight,
   ChevronRight,
   Plus,
-  ArrowUp,
-  Square,
   FileText,
   Files,
   Lightbulb,
@@ -34,6 +32,7 @@ import {
 } from 'lucide-react';
 import { defaultUrlTransform } from 'react-markdown';
 import { Markdown } from '../components/MarkdownContent';
+import { UserBubble, AgentHeading, ComposerFrame, SendButton } from './ConversationParts';
 import { useWorkspace } from '../context';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
@@ -1254,19 +1253,12 @@ export function Workbench({
                   </details>
                 ) : m.role === 'user' ? (
                   <>
-                    {m.text && <div
-                      className="user-bubble"
-                      onMouseDown={(event) => {
-                        // A fresh drag inside an old selection should select again, not drag a text ghost.
-                        if (event.button !== 0 || event.detail !== 1 || event.shiftKey ||
-                            event.ctrlKey || event.metaKey || event.altKey) return;
-                        const selection = window.getSelection();
-                        if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true))
-                          selection.removeAllRanges();
-                      }}
-                    >
-                      {m.text}
-                    </div>}
+                    {m.text && <UserBubble>{m.text}</UserBubble>}
+                    {m.origin === 'personal-delegation' && (
+                      <button className="message-meta text-button" onClick={() => w.openPersonalMessage?.({ sessionId: s.id })}>
+                        个人助手委托 · 返回对话
+                      </button>
+                    )}
                     {m.origin === 'browser-delegation' && s.browserParentId && (
                       <button className="message-meta text-button" onClick={() => w.openSession(s.browserParentId!)}>
                         主 Agent 分配 · 返回主会话
@@ -1301,11 +1293,7 @@ export function Workbench({
                   </>
                 ) : (
                   <>
-                    <div className="agent-heading">
-                      <span className="agent-avatar">
-                        <LogoMark size={28} />
-                      </span>
-                      <strong>LightMao</strong>
+                    <AgentHeading>
                       <span className="mode-label">
                         {m.sample ? '示例会话' : m.mode === 'demo' ? '静态示例' : 'Agent'}
                       </span>
@@ -1316,7 +1304,7 @@ export function Workbench({
                             {activities[m.runId].workMode === 'plan' ? 'Plan' : 'Goal'}
                           </span>
                         )}
-                    </div>
+                    </AgentHeading>
                     <div className="assistant-body">
                       {m.sample ? (
                         <SampleExecution
@@ -1574,16 +1562,7 @@ export function Workbench({
             </div>
           )}
           {taskSuggestions}
-          <div
-            className="composer"
-            onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'u' &&
-                  !event.altKey && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                if (!event.repeat) openFiles();
-              }
-            }}
-          >
+          <ComposerFrame openFiles={openFiles}>
             <ConversationAttachments composer={input} />
             <div className="slash-composer-input">
               <SlashCommandMenu composer={slash} />
@@ -1647,38 +1626,17 @@ export function Workbench({
               <ComposerAddMenu key={s.id} slash={slash} />
               <SlashModePill composer={slash} />
               <AgentModelSelect running={!!s.activeRunId} visionHint={visual.visionHint} />
-              {s.activeRunId && !prompt.trim() ? (
-                <button
-                  key="stop"
-                  className="send-button stop"
-                  aria-label="停止运行"
-                  onClick={() =>
-                    void w.perform(() => post(`/local/runs/${s.activeRunId}/stop`), '正在停止运行')
-                  }
-                >
-                  <Square size={15} fill="currentColor" />
-                </button>
-              ) : (
-                <button
-                  key="send"
-                  className="send-button"
-                  aria-label="发送消息"
-                  data-tooltip={s.activeRunId ? '补充指令到当前运行' : imageOnly ? '发送并描述图片' : '发送消息'}
-                  disabled={
-                    (!prompt.trim() && !imageOnly) ||
-                    busy ||
-                    unavailable ||
-                    w.creatingSession ||
-                    !input.canSend ||
-                    input.restoring
-                  }
-                  onClick={() => void send()}
-                >
-                  {busy ? <Spinner /> : <ArrowUp size={20} />}
-                </button>
-              )}
+              <SendButton
+                busy={busy}
+                disabled={!!((!prompt.trim() && !imageOnly) || unavailable || w.creatingSession || !input.canSend || input.restoring)}
+                hint={s.activeRunId ? '补充指令到当前运行' : imageOnly ? '发送并描述图片' : '发送消息'}
+                stop={s.activeRunId && !prompt.trim()
+                  ? () => void w.perform(() => post(`/local/runs/${s.activeRunId}/stop`), '正在停止运行')
+                  : undefined}
+                send={() => void send()}
+              />
             </div>
-          </div>
+          </ComposerFrame>
           {(!compact || workMode === 'plan') && (
             <div className="composer-caption">
               <span>

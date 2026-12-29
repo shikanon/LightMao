@@ -1,4 +1,5 @@
 import { buildNativeSearch } from './build-native-search.mjs';
+import { execFileSync } from 'node:child_process';
 import { buildFfmpeg } from './build-ffmpeg.mjs';
 import { buildComputerDriver } from './build-computer-driver.mjs';
 import { createRequire } from 'node:module';
@@ -8,6 +9,12 @@ import { cp, mkdir, rm, readFile } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
 import './build-web-guidance.mjs';
 await buildFfmpeg();
+if (process.platform === 'darwin') {
+  await mkdir('dist/runtime', { recursive: true });
+  execFileSync('/usr/bin/xcrun', ['swiftc', '-parse-as-library', '-O', '-target',
+    (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macos12.0',
+    'native/personal-activity/main.swift', '-o', 'dist/runtime/personal-activity'], { stdio: 'inherit' });
+}
 // Keep the single-threaded audio runtime separate from native tools. Copy
 // one WASM build only, without adding the decoder to the API or macOS bundle.
 if (process.platform === 'win32') {
