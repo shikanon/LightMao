@@ -7,6 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import { DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
 import { fixture } from './helpers/task-board.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
 
 async function personalService(t: TestContext) {
   const apiKey = 'personal-fixture-' + crypto.randomUUID();
@@ -77,7 +78,8 @@ async function personalService(t: TestContext) {
 }
 
 test('a direct conversation and its tool loop work without any official gateway key', async (t) => {
-  const { good, requests, sessionId } = await fixture(t, undefined, false);
+  const { dir, good, requests, sessionId } = await fixture(t, undefined, false);
+  await useProjectFiles(t, dir);
   const { settings, received, apiKey } = await personalService(t);
   await good('/local/personal-model', { revision: 0, settings }, 'PATCH');
   const run = await good<Run>('/local/sessions/' + sessionId + '/runs', {
@@ -99,7 +101,8 @@ test('a direct conversation and its tool loop work without any official gateway 
 });
 
 test('personal Responses model persists locally and keeps the official gateway and task overrides isolated', async (t) => {
-  const { api, call, good, projectId, sessionId, requests, until, restart } = await fixture(t);
+  const { dir, api, call, good, projectId, sessionId, requests, until, restart } = await fixture(t);
+  await useProjectFiles(t, dir);
   const route = '/local/personal-model';
   const { settings, received, baseUrl, apiKey } = await personalService(t);
   const save = (revision: number, settings: unknown) =>
@@ -175,7 +178,8 @@ test('personal Responses model persists locally and keeps the official gateway a
 });
 
 test('custom Responses image input sends a selected preview with text only when enabled', async (t) => {
-  const { api, headers, good, sessionId } = await fixture(t, undefined, false);
+  const { dir, api, headers, good, sessionId } = await fixture(t, undefined, false);
+  await useProjectFiles(t, dir);
   const { settings, received } = await personalService(t);
   const assetIds: string[] = [];
   for (let i = 0; i < 8; i++) {

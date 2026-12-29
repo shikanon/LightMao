@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import { encodePng } from '../packages/shared/rgba-png.ts';
 import type { LocalBootstrap, Run, Session, SessionView } from '../packages/shared/types.ts';
 
@@ -16,6 +17,7 @@ test(
   { timeout: 50000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-live-steer-'));
+    await useProjectFiles(t, dir);
     const requests: { users: string; release: (write?: boolean | 'plan' | 'batch') => void }[] = [];
     const upstream = createServer(async (req, res: ServerResponse) => {
       let raw = '';
