@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { goalReport, type GoalReport } from './goal-report.ts';
 import type { ActStageFile } from './act-stage-file.ts';
 import type { ActPlanFiles } from './act-plan-files.ts';
@@ -1768,7 +1769,7 @@ export class WorkflowService {
         fail(409, '监护已启用，不能隐式重置或扩大评审预算');
       return g;
     }
-    this.store.db.exec('BEGIN IMMEDIATE');
+    this.store.db.exec('SAVEPOINT enable_supervision');
     try {
       this.store.put(
         'goal-supervision-contract',
@@ -1786,10 +1787,29 @@ export class WorkflowService {
           totalTokens: 0,
         },
       });
-      this.store.db.exec('COMMIT');
+      this.store.db.exec('RELEASE enable_supervision');
       return updated;
     } catch (error) {
-      this.store.db.exec('ROLLBACK');
+      this.store.db.exec('ROLLBACK TO enable_supervision; RELEASE enable_supervision');
+      throw error;
+    }
+  }
+  // First-turn model interpretation may refine an automatic Act admission.
+  // Committed with the originating session, before any external operation.
+  queueInterpretedGoal(owner:string, run:Run, prompt:string) {
+    if(run.workMode!=='act' || run.goalId || run.taskId || run.status!=='completed')
+      fail(409,'当前运行不适合切换到持续目标。');
+    const prior=this.goal(owner,run.sessionId);
+    if(prior && prior.status!=='completed') fail(409,'会话已有未完成目标。');
+    this.store.db.exec('SAVEPOINT interpreted_goal');
+    try {
+      this.create(owner,run.sessionId,run.projectId,prompt,run.mode,{evidencePolicy:'artifact'});
+      const goal=this.enableSupervision(owner,run.sessionId,{maxOutputTokens:2048});
+      const queued=this.save(owner,{...goal,lastRunId:run.id,nextRunAt:this.at()});
+      this.store.db.exec('RELEASE interpreted_goal');
+      return queued;
+    } catch(error) {
+      this.store.db.exec('ROLLBACK TO interpreted_goal; RELEASE interpreted_goal');
       throw error;
     }
   }
@@ -2835,7 +2855,7 @@ export class WorkflowService {
         goalDigest(original) !== hostCommit.expectedGoalSha256))
       fail(409, '用户修订的完整Goal或当前规范身份已变化');
     if (g.status === 'completed') fail(409, '已完成目标不能追加约束，请明确创建新目标');
-    const constraint = z.string().trim().min(1).max(6000).parse(text);
+    const constraint = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(text);
     if (/^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/i.test(constraint)) return g;
     if ((g.userConstraints?.length || 0) >= 32)
       fail(409, '追加约束较多，请明确整理并创建新目标；原文未被截断');
@@ -3891,7 +3911,7 @@ export class WorkflowService {
         /^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/i.test(objective.trim()))
     )
       fail(409, '当前目标尚未完成；请明确恢复或增加已有预算，不能创建新目标重置已消耗预算');
-    const parsedObjective = z.string().trim().min(1).max(4000).parse(objective);
+    const parsedObjective = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(objective);
     const plan = this.store.get<AgentPlan>('agent-plan', session, owner);
     assertGoalReviewFixedCapacity({
       objective: parsedObjective,
@@ -4592,7 +4612,7 @@ export function workflowTools(
         (current && current.projectId !== project))
       fail(409, '目标契约已变化，须从下一次请求读取当前目标和工具后再提交');
   };
-  const objectiveField = active && !planning ? Type.Optional(nonblank(4000)) : nonblank(4000);
+  const objectiveField = active && !planning ? Type.Optional(nonblank(MAX_REQUEST_CHARS)) : nonblank(MAX_REQUEST_CHARS);
   const planStatus = planning ? Type.Enum(['pending', 'in_progress'])
     : Type.Enum(['pending', 'in_progress', 'reported', 'completed']);
   const progressRule = planning ? 'Planning only. Use pending or in_progress.' :

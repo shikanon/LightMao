@@ -890,3 +890,45 @@ test('local search locates old messages and dates but cannot read personal notes
   assert.deepEqual(await search('林间小路'), []);
   assert.equal((await f.call(base + '/locate', { id: source.id })).statusCode, 404);
 });
+
+test('business spending reaches planning, explicit execution budgets stop before inference, including quoted examples', async t => {
+  const f = await setup(t);
+  for (const text of ['广告项目总共预算不超过5000元，请写投放方案。', '请制定猫粮采购预算不超过300元。', '买猫粮最多300元，帮我列选项。',
+    '把“模型费用最多 10 元”翻译成英文。']) {
+    const message = await f.submit(text);
+    assert.equal(message.messages.at(-1)?.text, reply.text);
+  }
+  assert.equal(f.prompts.length,4);
+  for (const text of ['本次模型调用费用上限 5 元，请开始。','最多用 5,000 tokens，请研究。', '本次任务最多花10元，帮我写文档。','三个项目总共最多花 10 元，请安排测试。']) {
+    const message = await f.submit(text);
+    assert.match(message.messages.at(-1)!.text,/硬上限/);
+  }
+  assert.equal(f.prompts.length,4);
+});
+
+test('scoped restrictions and ordered first steps keep the original executable brief', async t => {
+  const f = await setup(t);
+  const name = f.project.name;
+  const phrases = ['先检查登录页，再修复按钮并运行测试', '写部署脚本，不要执行部署', '先做计划，随后直接实施', '不要修改源代码，生成一份说明文件'];
+  for (const phrase of phrases) {
+    const message = await f.submit('请在「' + name + '」' + phrase, plan(assignment(name, {intent:'execute',objective:phrase})));
+    assert.equal(message.messages.at(-1)!.kind,'plan', message.messages.at(-1)!.text);
+    assert.doesNotMatch(message.messages.at(-1)!.text,/只读调研/);
+  }
+  const denied = await f.submit('请在「' + name + '」写部署脚本，不要执行部署',
+    plan(assignment(name, {intent:'execute',objective:'自动部署到线上'})));
+  assert.match(denied.messages.at(-1)!.text,/没有要求/);
+});
+
+test('multi-project clauses outside the verb list require confirmation instead of being rejected', async t => {
+  const f = await setup(t);
+  const a = '「' + f.project.name + '」项目：压缩海报', b = '「星球」项目：翻译文案';
+  const result = await f.submit(a + '；' + b, plan(
+    assignment(f.project.name, {source:a,title:'压缩海报',objective:'压缩海报'}),
+    assignment('星球', {source:b,title:'翻译文案',objective:'翻译文案'}),
+  ));
+  assert.equal(result.messages.at(-1)?.kind,'plan',result.messages.at(-1)?.text);
+  assert.equal(result.works.length,2);
+  assert.match(result.messages.at(-1)!.text,/等你确认/);
+  assert(result.works.every(w=>!w.sessionId));
+});

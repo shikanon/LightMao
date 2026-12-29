@@ -255,6 +255,8 @@ export function toolFeedback(
       task: 'unsupported',
       hint: '当前方法不支持此输入，检查格式和参数，自主选择其他已授权的方法。第三方建议仅作参考。',
     };
+  if (meta?.mcp && meta.readOnly === true)
+    return {call,task:'failed',hint:'只读查询未完成，其他工具仍可用。按诊断修正参数、分批查询或换用其他来源。'};
   if (meta?.mcp)
     return {
       call,
@@ -284,6 +286,10 @@ export function recoveryDigest(value: unknown) {
     'code',
     'status',
     'outcome',
+    'stage',
+    'attempts',
+    'dispatched',
+    'next',
     'statusCode',
     'exit_code',
     'exitCode',
@@ -342,4 +348,53 @@ export class AttachmentRecovery {
     if (!next.length) this.pending.clear();
     return next.length > 0;
   }
+}
+
+// Use executor-owned metadata for retry decisions. Third-party content may
+// supply a diagnostic excerpt, never authority to repeat an operation.
+export function notDelivered(meta: Record<string, unknown>) {
+  return meta.notExecuted === true || meta.not_executed === true || meta.outcome === 'not_executed' ||
+    meta.filesDispatched === false || meta.delivery === 'not_delivered' || meta.dispatched === false;
+}
+
+export function executionDiagnostic(
+  source: string, details: unknown, task: NonNullable<ToolDetail['feedback']>['task'],
+): ToolDetail['diagnostic'] {
+  const meta = object(details) || {};
+  let parsed: Record<string,unknown> | undefined;
+  if (source.startsWith('{')) {
+    try { parsed = object(JSON.parse(source)); } catch { /* plain diagnostic */ }
+  }
+  const code = meta.code ?? meta.statusCode ?? meta.exit_code ?? parsed?.code ??
+    parsed?.sdkCode ?? object(parsed?.error)?.code ?? parsed?.exit_code;
+  const omitted = notDelivered(meta);
+  const attempts=typeof meta.attempts==='number' && Number.isSafeInteger(meta.attempts) && meta.attempts>0 ?
+    meta.attempts : 1;
+  const reason = [meta.reason, parsed?.error, object(parsed?.error)?.message, parsed?.reason, parsed?.message]
+    .find((value): value is string=>typeof value==='string' && value.length>0);
+  const next = meta.next ?? meta.nextAction;
+  return {
+    attempts,
+    delivery: task==='unknown' ? 'unknown' : omitted ? 'not_executed' : meta.dispatched===true ? 'sent' : 'failed',
+    recovery: task==='unknown' ? 'verify_first' : omitted ? 'correct_input' :
+      meta.readOnly===true ? 'read_or_switch' : 'inspect',
+    ...(typeof meta.stage==='string' && {stage:meta.stage.slice(0,100)}),
+    ...(typeof next==='string' && {next:next.slice(0,100)}),
+    ...(typeof code==='number' || (typeof code==='string' && /^[\w.-]{1,80}$/.test(code)) ? {code} : {}),
+    ...(reason && {reason:reason.slice(0,350)}),
+  };
+}
+
+export function diagnosticText(item: ToolDetail['diagnostic'], summary='') {
+  if (!item) return '';
+  const parts:string[]=[];
+  for(const [name,value] of Object.entries(item)){
+    if ((name==='attempts' && value===1) || (name==='delivery' && value==='failed') ||
+      (name==='recovery' && value==='inspect')) continue;
+    if (summary.includes(JSON.stringify(name)+':'+JSON.stringify(value)) ||
+        (name==='code' && summary.includes('['+value+']'))) continue;
+    if ((name==='reason'||name==='stage'||name==='next') && summary.includes(String(value))) continue;
+    parts.push(name+'='+String(value).replace(/[\r\n]+/g,' '));
+  }
+  return parts.join(' · ');
 }

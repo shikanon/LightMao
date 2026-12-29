@@ -62,7 +62,10 @@ test('Main discovers global, project and team capabilities only in the configure
 test('general projects use the selected workbench for one run without changing the next run',
   { timeout: 45_000 }, t => checkScope(t, true));
 
-async function checkScope(t: import('node:test').TestContext, turnOnly: boolean) {
+test('branch settings and rejected plans do not leak into the next run',
+  { timeout: 45_000 }, t => checkScope(t, false, true));
+
+async function checkScope(t: import('node:test').TestContext, turnOnly: boolean, branchOnly = false) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-expert-team-'));
   // Goal fingerprints its project before sending the first request.
   await useProjectFiles(t, dir);
@@ -124,7 +127,7 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       return response.json<T>();
     }
     async function turn(sessionId: string, choice?: ExpertTeamChoice, prompt = '检查项目并准备实现。', workMode?: WorkMode,
-      browserPreference?: Session['browserPreference']) {
+      browserPreference?: Session['browserPreference'], expected: Run['status']='completed') {
       const index = requests.length;
       const run = await post<Run>(`/local/sessions/${sessionId}/runs`, {
         prompt, browserPreference, mode: 'ark', ...(turnOnly && { expertTeamScope: 'turn' }), ...(choice ? { expertTeamChoice: choice } : {}),
@@ -136,7 +139,7 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
         await delay(25);
         current = local.store.get<Run>('run', run.id, owner)!;
       } while (current.status === 'running' && Date.now() < deadline);
-      assert.equal(current.status, 'completed', current.error);
+      assert.equal(current.status, expected, current.error);
       assert(requests.length > index, 'the Main model saw a request');
       return { run: current, index };
     }
@@ -238,6 +241,26 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
     assert.equal(workspace?.engine, '通用');
     assert(!workspace.expertTeamId);
     const project = await post<Project>('/local/projects', { name: 'A', engine: 'Three.js' });
+    if (branchOnly) {
+      const scoped = await post<Session>('/local/sessions', { projectId: project.id });
+      for (const value of ['HX74', '恢复默认']) {
+        const changed = await turn(scoped.id, 'none', '本分支：发布通道 = ' + value);
+        assert.equal(requests[changed.index].tools?.length ?? 0, 0);
+      }
+      const normal = await turn(scoped.id, 'none', '请修改发布清单文件。');
+      assert(requests[normal.index].tools?.some(tool => tool.function.name === 'write_file'));
+      calls.push({ name: 'update_plan', args: { steps: [] } }, { name: 'update_plan', args: { steps: [] } });
+      const invalid = await turn(scoped.id, 'none', '核对项目中的文件。','act',undefined,'failed');
+      assert.equal(invalid.run.delivery?.status,'failed');
+      assert.equal(invalid.run.text,'');
+      const plans = requests.slice(invalid.index).map(r => !!r.tools?.some(tool => tool.function.name === 'update_plan'));
+      // The correction turn retains both errors without re-enabling the invalid plan.
+      assert.deepEqual(plans, [true,true,false,false]);
+      assert.match(JSON.stringify(requests.at(-1)?.messages),/resolve_operation/);
+      const reset = await turn(scoped.id, 'none', '核对另一个文件。');
+      assert(requests[reset.index].tools?.some(tool => tool.function.name === 'update_plan'));
+      return;
+    }
     const other = await post<Project>('/local/projects', { name: 'B', engine: 'Web' });
     const session = await post<Session>('/local/sessions', { projectId: project.id });
     const following = await post<Session>('/local/sessions', { projectId: other.id });
@@ -332,20 +355,6 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
     assert(hasTool(ordinary.index, connections[1]));
     assert(!hasTool(ordinary.index, connections[2]));
 
-    const scoped = await post<Session>('/local/sessions', { projectId: project.id });
-    for (const value of ['HX74', '恢复默认']) {
-      const changed = await turn(scoped.id, 'none', '本分支：发布通道 = ' + value);
-      assert.equal(requests[changed.index].tools?.length ?? 0, 0);
-    }
-    const normal = await turn(scoped.id, 'none', '请修改发布清单文件。');
-    assert(requests[normal.index].tools?.some(tool => tool.function.name === 'write_file'));
-    calls.push({ name: 'update_plan', args: { steps: [] } }, { name: 'update_plan', args: { steps: [] } });
-    const invalid = await turn(scoped.id, 'none', '核对项目中的文件。');
-    const plans = requests.slice(invalid.index).map(r => !!r.tools?.some(tool => tool.function.name === 'update_plan'));
-    assert.deepEqual(plans, [true,true,false]);
-    const reset = await turn(scoped.id, 'none', '核对另一个文件。');
-    assert(requests[reset.index].tools?.some(tool => tool.function.name === 'update_plan'));
-
     // Names are generated after approval; discover the exact declaration in a real run.
     const selected = await turn(session.id, gameExpertTeam.id);
     for (const skill of skills) assert(selected.run.discoveredSkillIds?.includes(skill.id));
@@ -377,7 +386,8 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean)
       { name: 'read_session_history', args: { runId: used.run.id, limit: 4000 } },
       { name: 'read_tool_result', args: { ref: skillResult.id } },
     );
-    const off = await turn(session.id, 'none');
+    const off = await turn(session.id, 'none', '读取此前团队的私有执行结果。', 'act', undefined, 'failed');
+    assert.match(off.run.error!, /read_tool_result/);
     assert.equal(off.run.expertTeamId, null);
     assert(off.run.discoveredSkillIds?.includes(skills[0].id));
     assert(hasTool(off.index, connections[0]));

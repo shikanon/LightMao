@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { z } from 'zod';
 import type { AgentGoal, AgentPlan, GoalEvidence, PlanStep } from '../../packages/shared/types.ts';
 import { goalDigest } from './long-horizon.ts';
@@ -119,7 +120,7 @@ export const planStepInput = z.object({
 });
 
 export const structuredPlanInput = z.object({
-  objective: z.string().trim().min(1).max(4000),
+  objective: z.string().trim().min(1).max(MAX_REQUEST_CHARS),
   contractHash: sha.optional(),
   steps: z.array(planStepInput).min(1).max(12),
 }).strict().superRefine((plan, ctx) => {

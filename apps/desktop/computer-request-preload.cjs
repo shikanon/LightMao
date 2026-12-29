@@ -54,6 +54,7 @@ ipcRenderer.once('computer:show', (_, data) => {
   el('target').hidden = !target;
   el('target').textContent = target || '';
   const next = {
+    interactive: '请直接在下方原网页操作，核对账号后收起敏感信息，再点击继续。',
     panel: '请先收起敏感信息。点击继续后，LightMao 会接回当前标签页，核对结果并继续任务。',
     window: '请先收起敏感信息。点击继续后，LightMao 会接回原窗口，核对结果并继续任务。',
     unbound: '继续后会按当前权限连接目标窗口，请先收起敏感信息。',
@@ -105,8 +106,11 @@ ipcRenderer.once('computer:show', (_, data) => {
       }, 1500);
     };
   }
-  const submit = () => {
-    if (selected !== undefined) send(selected ? 'allow' : 'cancel');
+  const flush = resume === 'interactive' ? showLivePage() : undefined;
+  const submit = async () => {
+    if (selected === undefined) return;
+    if (selected && flush) await flush();
+    send(selected ? 'allow' : 'cancel');
   };
   el('allow').onclick = () => select(true);
   el('stop').onclick = () => select(false);
@@ -127,3 +131,60 @@ ipcRenderer.once('computer:show', (_, data) => {
   const main = document.querySelector('main');
   new ResizeObserver(() => send('size', main.getBoundingClientRect().height)).observe(main);
 });
+
+// This is the only keyboard/mouse bridge. It is scoped to the sandboxed
+// approval window, bound to one paused run, and destroyed on resume.
+function showLivePage() {
+  const surface = el('live');
+  surface.hidden = false;
+  el('hint').textContent = '画面和输入仅供本机接管使用，Agent 已暂停';
+  let queue = Promise.resolve();
+  const forward = input => {
+    queue = queue.then(() => ipcRenderer.invoke('computer:interactive', input)).catch(() => undefined);
+    return queue;
+  };
+  let moving = false;
+  for (const event of ['down', 'move', 'up']) {
+    surface.addEventListener('pointer' + event, async e => {
+      if (event === 'move' && (!e.buttons || moving)) return;
+      if (event === 'down') {
+        surface.focus();
+        surface.setPointerCapture(e.pointerId);
+      }
+      const bounds = surface.getBoundingClientRect();
+      if (event === 'move') moving = true;
+      await forward({ type: 'pointer', event, x: (e.clientX - bounds.left) / bounds.width,
+        y: (e.clientY - bounds.top) / bounds.height });
+      if (event === 'move') moving = false;
+    });
+  }
+  surface.onwheel = e => {
+    e.preventDefault();
+    void forward({ type: 'scroll', x: e.deltaX, y: e.deltaY });
+  };
+  surface.onpaste = e => {
+    e.preventDefault();
+    void forward({ type: 'text', value: e.clipboardData.getData('text/plain') });
+  };
+  surface.onkeydown = e => {
+    e.stopPropagation();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return;
+    e.preventDefault();
+    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey)
+      void forward({ type: 'text', value: e.key });
+    else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a')
+      void forward({ type: 'key', value: 'ControlOrMeta+a' });
+    else if (/^(?:Tab|Enter|Escape|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|Home|End)$/.test(e.key))
+      void forward({ type: 'key', value: e.key });
+  };
+  async function refreshPage() {
+    const frame = await forward({ type: 'frame' });
+    if (frame?.data) {
+      surface.src = 'data:image/jpeg;base64,' + frame.data;
+      el('target').textContent = frame.origin;
+    } else el('target').textContent = '正在重新连接原网页…';
+    setTimeout(refreshPage, 400);
+  }
+  void refreshPage();
+  return () => queue;
+}

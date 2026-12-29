@@ -106,3 +106,41 @@ test(
     assert(!browser.ready('browser_action'));
   },
 );
+
+test('hidden stand-alone project preview observes a real click without a visible window', {
+  skip: !['darwin', 'win32'].includes(process.platform),
+  timeout: 40000,
+}, async t => {
+  const dataDir = await realpath(await mkdtemp(join(tmpdir(), 'lm-hidden-preview-')));
+  const root = join(dataDir, 'site');
+  await mkdir(root);
+  await writeFile(join(root, 'index.html'),
+    '<button onclick="this.textContent=\'Confirmed\'">Start</button>');
+  const executor = new IsolatedExecutor(dataDir);
+  const browser = new BuiltinBrowser(new BrowserWindows(), {
+    root, dataDir, executor, background: true, run: 'background', key: 'test',
+    signal: new AbortController().signal, authorize: async () => {}, stop() {}, images: () => false,
+  });
+  t.after(async () => {
+    await browser.release(false);
+    await executor.close();
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4 });
+  });
+  const run = async (name: string, args: object) => {
+    const toolCallId = name;
+    const result = await browser.tools().find(tool => tool.name === name)!.execute(toolCallId, args);
+    const part = result.content[0];
+    assert.equal(part.type, 'text');
+    const fields = JSON.parse(part.text);
+    assert.equal(fields.visible, false, part.text);
+    assert.equal(fields.background, true);
+    assert.equal((result.details as { localPreview: boolean }).localPreview, true);
+    assert.equal((result.details as { observed: boolean }).observed, true);
+    const message = { ...result, role: 'toolResult', toolName: name, toolCallId, isError: false, timestamp: 0 } as AgentMessage;
+    return { fields, live: JSON.stringify(browser.project([message], false)) };
+  };
+  const opened = await run('browser_open', {});
+  assert.match(opened.live, /Start/);
+  const clicked = await run('browser_action', { action: 'click', view: opened.fields.view, ref: 'node-1:click' });
+  assert.match(clicked.live, /Confirmed/);
+});

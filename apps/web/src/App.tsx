@@ -47,6 +47,8 @@ import { PersonalAgent } from './features/personal/PersonalAgent';
 import type { PersonalLocation } from '../../../packages/shared/personal-agent';
 import { seedConversationDraft } from './features/useDesktopComposer';
 import { seedBrowserProfile } from './features/BrowserProfiles';
+import { browserPreference, browserPreferenceKey } from './features/browser-routing';
+import { ComputerPreview } from './features/ComputerPreview';
 import { Assets } from './features/Assets';
 import { ToolCenter } from './features/ToolCenter';
 import { isToolPage } from './features/toolNavigation';
@@ -706,6 +708,11 @@ function WorkspaceApp() {
       ? sessionData.value
       : undefined;
   useVoiceAgent({ cloud, local, session: sessionError ? undefined : session }, refresh);
+  useEffect(() => {
+    const owner = cloud?.user.id;
+    if (owner && local?.runtime.online)
+      void post('/local/browser-preference', { mode: browserPreference(browserPreferenceKey(owner)) }).catch(() => {});
+  }, [cloud?.user.id, local?.runtime.online]);
   const completedSessions = useSessionNotifications(
     cloud?.user.id, local, page === 'workspace' && !loading && !sessionError ? session?.id : undefined,
   );
@@ -925,6 +932,14 @@ function WorkspaceApp() {
         />
       )}
       {window.lightmaoDesktop?.onUpdateProgress && <UpdateNotice />}
+      {window.lightmaoDesktop?.computerPreview && (
+        <div className="background-computer-previews">
+          {local.sessions.map(item => item.activeRunId &&
+            (page !== 'workspace' || session?.id !== item.id) && (
+              <ComputerPreview key={item.activeRunId} run={item.activeRunId} />
+            ))}
+        </div>
+      )}
       {toast && <Toast text={toast} />}
     </Workspace.Provider>
   );

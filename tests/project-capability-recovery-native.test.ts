@@ -9,7 +9,11 @@ import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import type { Run, ToolDetail } from '../packages/shared/types.ts';
 
-test('project preview, stable file capabilities and write restrictions through the local agent and gateway', {
+// Each scenario has its own demo account. A combined run with recovery
+// requests exceeds the gateway's real 30 requests/minute allowance.
+for (const restrictions of [true, false]) test(restrictions
+  ? 'file restrictions are narrowed before writes through the local agent and gateway'
+  : 'project preview, stable file capabilities and write restrictions through the local agent and gateway', {
   skip: !['win32', 'darwin'].includes(process.platform), timeout: 60000,
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'lm-project-recovery-'));
@@ -94,30 +98,46 @@ test('project preview, stable file capabilities and write restrictions through t
     assert(created.turns.at(-1)!.messages.includes('提交前已在本地采集实际输出'));
     assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
 
-    const denied = await act('只读，不要写文件。',
-      [[load('project')], [load('memory')],
-      [write('blocked.txt', 'blocked'), write('index.html', 'must not replace', false),
-        { name: 'apply_patch', args: { patch: '*** Begin Patch\n*** Delete File: index.html\n*** End Patch' } }]]);
-    assert.equal(denied.errors, 3);
-    assert(denied.turns.every(r => !['write_file', 'edit_file', 'apply_patch', 'delete_file'].some(n => r.names.includes(n))));
-    assert(denied.turns.every(r => r.names.includes('search_project')));
-    assert.match(denied.turns.at(-1)!.messages, /用户要求只读/);
-    assert.doesNotMatch(denied.turns.at(-1)!.messages, /Tool (?:write_file|apply_patch) not found/);
-    assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
-    await assert.rejects(readFile(join(project.root, 'blocked.txt')), { code: 'ENOENT' });
+    if (restrictions) {
+      const denied = await act('/file-policy {"mode":"read-only"}\n只读，不要写文件。',
+        [[load('project')], [load('memory')],
+        [write('blocked.txt', 'blocked'), write('index.html', 'must not replace', false),
+          { name: 'apply_patch', args: { patch: '*** Begin Patch\n*** Delete File: index.html\n*** End Patch' } }]], 'failed');
+      assert.equal(denied.errors, 3);
+      assert(denied.turns.every(r => !['write_file', 'edit_file', 'apply_patch', 'delete_file'].some(n => r.names.includes(n))));
+      assert(denied.turns.every(r => r.names.includes('search_project')));
+      assert.match(denied.turns.at(-1)!.messages, /用户要求只读/);
+      assert.doesNotMatch(denied.turns.at(-1)!.messages, /Tool (?:write_file|apply_patch) not found/);
+      assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+      await assert.rejects(readFile(join(project.root, 'blocked.txt')), { code: 'ENOENT' });
 
-    await act('检查目录，不需要其他操作。', [
-      [{ id: 'repeat-id', name: 'list_files', args: {} }],
-      [{ id: 'repeat-id', ...write('duplicate.txt', 'must not run') }],
-    ]);
-    await assert.rejects(readFile(join(project.root, 'duplicate.txt')), { code: 'ENOENT' });
+      await act('检查目录，不需要其他操作。', [
+        [{ id: 'repeat-id', name: 'list_files', args: {} }],
+        [{ id: 'repeat-id', ...write('duplicate.txt', 'must not run') }],
+      ], 'failed');
+      await assert.rejects(readFile(join(project.root, 'duplicate.txt')), { code: 'ENOENT' });
 
-    const protectedOriginal = await act('不要修改原文件，另建副本 copy.txt。',
-      [[write('index.html', 'must not replace', false)], [write('copy.txt', 'copy')]]);
-    assert.equal(protectedOriginal.errors, 1);
-    assert(protectedOriginal.turns.every(r => r.names.includes('write_file') && !r.names.includes('edit_file')));
-    assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
-    assert.equal(await readFile(join(project.root, 'copy.txt'), 'utf8'), 'copy');
+      const protectedOriginal = await act('/file-policy {"mode":"create-only"}\n不要修改原文件，另建副本 copy.txt。',
+        [[write('index.html', 'must not replace', false)], [write('copy.txt', 'copy')]]);
+      assert.equal(protectedOriginal.errors, 1);
+      assert(protectedOriginal.turns.every(r => r.names.includes('write_file') && !r.names.includes('edit_file')));
+      assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+      assert.equal(await readFile(join(project.root, 'copy.txt'), 'utf8'), 'copy');
+
+      // A restriction and a write can arrive in one SDK response. The loader
+      // runs sequentially and beforeToolCall must recheck the live policy.
+      const quote = '保护 src-private 目录和 index.html';
+      const scoped = await act(quote + '，另建记录。',
+        [[{name:'load_capabilities',args:{filePolicy:{mode:'read-only',paths:['src-private','index.html'],quote}}},
+          write('src-private/blocked.txt','blocked'), write('index.html','blocked',false)],
+         [write('src-private-other/allowed.txt','allowed')]]);
+      assert.equal(scoped.errors, 2);
+      await assert.rejects(readFile(join(project.root, 'src-private/blocked.txt')), { code: 'ENOENT' });
+      assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
+      assert.equal(await readFile(join(project.root, 'src-private-other/allowed.txt'), 'utf8'), 'allowed');
+      return;
+    }
+    await writeFile(join(project.root, 'copy.txt'), 'copy');
 
     const journal = (id: string, name: string) => {
       const detail = local.store.list<ToolDetail>('tool-detail', login.user.id).find(d => d.runId === id && d.name === name)!;
@@ -203,7 +223,7 @@ test('project preview, stable file capabilities and write restrictions through t
 
     const partial = await act('按计划核对账本和回执。', [
       [planCall(false)], [{ name: 'read_file', args: { path: 'ledger.ts' } }], [planCall(true)],
-    ]);
+    ], 'failed');
     assert.equal(partial.errors, 1);
     assert.match(partial.turns.at(-1)!.messages, /下一处未读 offset=4000/);
     const incomplete = (await local.app.inject({ url: '/local/sessions/' + session.id + '/workflow', headers })).json();

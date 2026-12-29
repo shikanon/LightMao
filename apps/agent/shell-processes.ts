@@ -1,3 +1,6 @@
+import { TerminalHandoff, type TerminalHost, type TerminalAction } from './terminal-handoff.ts';
+import { serviceAddress, ensureServicePortFree, serviceHealth } from './shell-service.ts';
+import { ShellLog, ShellRequestError } from './shell-log.ts';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { IsolatedProcess } from './isolation.ts';
@@ -7,6 +10,7 @@ export interface ShellScope {
   project: string;
   session: string;
   run: string;
+  goal?: string;
   root: string;
   revision?: number;
   fullDisk?: boolean;
@@ -20,6 +24,10 @@ export interface ShellCommand {
   yield_time_ms?: number;
   background?: boolean;
   interactive?: boolean;
+  tty?: boolean;
+  rows?: number;
+  cols?: number;
+  service_url?: string;
 }
 type Launcher = (scope: ShellScope, input: ShellCommand, signal: AbortSignal) => Promise<IsolatedProcess>;
 type ReadRequest = { process_id: string; cursor?: number; limit?: number; yield_time_ms?: number };
@@ -27,75 +35,13 @@ type WriteRequest = { process_id: string; input: string; eof?: boolean; yield_ti
 type StopReason = 'stopped' | 'timed_out';
 type State = 'starting' | 'running' | 'exited' | 'failed' | StopReason;
 
-export const shellOutputPageSize = 16 * 1024;
-const pageSize = shellOutputPageSize;
-const maxPages = 16;
+export { shellOutputPageSize, ShellRequestError } from './shell-log.ts';
 const maxCompleted = 32;
 const hour = 60 * 60 * 1000;
-
-export class ShellRequestError extends Error {
-  constructor(readonly code: string, message: string, readonly fields: Record<string, unknown> = {}) {
-    super(message);
-  }
-}
 
 function errorCode(error: unknown) {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return typeof code === 'string' && /^[A-Z][A-Z_0-9]{1,63}$/.test(code) ? code : undefined;
-}
-
-// Offsets count UTF-16 code units in the merged output, starting at zero.
-// The stream decoders handle split UTF-8 input; page edges must not split pairs.
-class Output {
-  private chunks: string[] = [];
-  private base = 0;
-  position = 0;
-  end = 0;
-
-  append(text: string) {
-    this.end += text.length;
-    for (let offset = 0; offset < text.length;) {
-      if (!this.chunks.length || this.chunks.at(-1)!.length === pageSize) this.chunks.push('');
-      const index = this.chunks.length - 1;
-      const part = text.slice(offset, offset + pageSize - this.chunks[index].length);
-      this.chunks[index] += part;
-      offset += part.length;
-    }
-    while (this.chunks.length > maxPages) this.base += this.chunks.shift()!.length;
-  }
-
-  preview() {
-    return this.chunks.slice(-2).join('').slice(-2048).replace(/^[\udc00-\udfff]/, '');
-  }
-
-  validate(from = this.position, limit = pageSize) {
-    if (!Number.isSafeInteger(from) || from < 0 || from > this.end)
-      throw new ShellRequestError('PROCESS_CURSOR_INVALID', '进程输出游标无效，请使用上页返回的 cursor 或省略游标读取未读内容。',
-        { cursor: this.position, total_chars: this.end });
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > pageSize)
-      throw new ShellRequestError('PROCESS_LIMIT_INVALID', '每页输出长度须为 1 至 16384 个 UTF-16 单元。');
-  }
-
-  read(from = this.position, limit = pageSize) {
-    this.validate(from, limit);
-    const offset = Math.max(0, from - this.base);
-    const i = Math.floor(offset / pageSize);
-    const text = this.chunks.slice(i, i + 2).join('');
-    let start = offset % pageSize;
-    if (/[\udc00-\udfff]/.test(text.charAt(start))) {
-      if (offset) throw new ShellRequestError('PROCESS_CURSOR_INVALID', '游标位于字符中间，请使用上一页返回的 cursor。');
-      start++; // The start of the oldest retained chunk lost its high surrogate.
-    }
-    let end = Math.min(start + limit, text.length);
-    if (/[\ud800-\udbff]/.test(text.charAt(end - 1))) end--;
-    if (end === start && start < text.length)
-      throw new ShellRequestError('PROCESS_LIMIT_INVALID', '首个字符占两个 UTF-16 单元，请传 limit 至少为 2。');
-    const output = text.slice(start, end);
-    const cursor = this.base + i * pageSize + end;
-    this.position = Math.max(this.position, cursor);
-    const output_start = cursor - output.length;
-    return { output, cursor, output_start, truncated: from < output_start, has_more: cursor < this.end };
-  }
 }
 
 function milliseconds(value: number | undefined, fallback: number, min: number, max: number) {
@@ -107,11 +53,15 @@ function milliseconds(value: number | undefined, fallback: number, min: number, 
 
 class Job {
   readonly id = randomUUID();
-  readonly output = new Output();
+  readonly output = new ShellLog();
   private readonly listeners = new Set<() => void>();
   private readonly controller = new AbortController();
   private proc?: IsolatedProcess;
   private reason?: StopReason;
+  private handoff?: TerminalHandoff;
+  private health?: Awaited<ReturnType<typeof serviceHealth>>;
+  private retired = false;
+  private readonly attached = new Set<string>();
   private status: State = 'starting';
   private error?: string;
   private code?: string;
@@ -121,6 +71,7 @@ class Job {
   private readonly started = Date.now();
   readonly done: Promise<void>;
   finished?: number;
+  expiry?: NodeJS.Timeout;
 
   constructor(
     readonly scope: ShellScope,
@@ -129,6 +80,7 @@ class Job {
     private readonly timeout: number,
     signal?: AbortSignal,
   ) {
+    this.attach(scope);
     const cancel = () => this.stop('stopped');
     const timer = setTimeout(() => this.stop('timed_out'), timeout);
     signal?.addEventListener('abort', cancel, { once: true });
@@ -136,11 +88,16 @@ class Job {
     this.done = Promise.resolve().then(async () => {
       try {
         this.controller.signal.throwIfAborted();
+        if (request.service_url) {
+          await ensureServicePortFree(request.service_url);
+          this.controller.signal.throwIfAborted();
+        }
         const proc = this.proc = await launch(scope, request, this.controller.signal);
         this.status = 'running';
         for (const pipe of [proc.child.stdout, proc.child.stderr]) {
           pipe.setEncoding('utf8');
           pipe.on('data', (text: string) => {
+            if (this.handoff) { this.handoff.append(text); return; }
             this.output.append(text);
             this.notify();
           });
@@ -157,6 +114,7 @@ class Job {
       } catch (error) {
         if (!this.reason) {
           this.error = error instanceof Error ? error.message : '进程启动失败';
+          if (!this.proc) this.retired = true;
           this.code = errorCode(error) ?? (this.proc ? 'PROCESS_EXECUTION_FAILED' : 'PROCESS_LAUNCH_FAILED');
           const status = (error as { statusCode?: number } | null)?.statusCode;
           if (Number.isInteger(status)) this.statusCode = status;
@@ -166,6 +124,7 @@ class Job {
         signal?.removeEventListener('abort', cancel);
         this.status = this.reason ?? (this.exit.code === 0 ? 'exited' : 'failed');
         this.finished = Date.now();
+        this.handoff?.close();
         this.notify();
         await this.proc?.close().catch(() => {});
         this.proc = undefined;
@@ -179,7 +138,24 @@ class Job {
       key.root === scope.root && key.revision === scope.revision && !!key.fullDisk === !!scope.fullDisk;
   }
 
+  attach(scope: ShellScope) {
+    this.attached.add(scope.goal ? 'goal:' + scope.goal : 'run:' + scope.run);
+  }
+  related(scope: ShellScope) {
+    return this.matches(scope) && this.attached.has(scope.goal ? 'goal:' + scope.goal : 'run:' + scope.run);
+  }
+  async probe() {
+    if (this.request.service_url && this.status === 'running' && !this.reason)
+      this.health = await serviceHealth(this.request.service_url);
+  }
+  get ready() {
+    return this.status === 'running' && !this.reason && !!this.health?.ready;
+  }
+  get blocks() {
+    return this.request.service_url ? !this.retired && !this.ready : !this.finished;
+  }
   stop(reason: StopReason) {
+    if (reason === 'stopped') this.retired = true;
     if (this.finished || this.reason) return;
     this.reason = reason;
     this.controller.abort();
@@ -221,7 +197,29 @@ class Job {
     });
   }
 
-  write(input: string, eof?: boolean) {
+  async takeover(channel: TerminalHandoff, notify: TerminalHost['emit'], signal: AbortSignal) {
+    if (!this.request.tty || this.status !== 'running' || this.handoff)
+      throw new ShellRequestError('PTY_NOT_AVAILABLE', '只能接管正在运行且未被接管的 tty 进程。');
+    signal.throwIfAborted();
+    this.handoff = channel;
+    channel.append(this.output.preview());
+    const abort = () => channel.close();
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      notify('terminal.requested', { id: channel.id, process_id: this.id,
+        cols: this.request.cols ?? 100, rows: this.request.rows ?? 28,
+        command: this.request.command.slice(0, 512) });
+      await channel.done;
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener('abort', abort);
+      channel.close();
+      this.handoff = undefined;
+      notify('terminal.resumed', { id: channel.id });
+    }
+  }
+  write(input: string, eof?: boolean, human = false) {
+    if (this.handoff && !human) throw new ShellRequestError('PTY_HANDOFF_ACTIVE', '用户正在接管，不能同时输入。');
     const stdin = this.proc?.child.stdin;
     if (!this.request.interactive || !stdin?.writable || this.reason || this.finished) {
       const { command: _, command_truncated: _preview, ...state } = this.summary();
@@ -232,6 +230,7 @@ class Job {
     }
     if (stdin.writableNeedDrain || Buffer.byteLength(input) > 65536)
       throw new ShellRequestError('PROCESS_INPUT_LIMIT', '进程输入缓冲区已满或输入超过 64 KiB，本次未写入');
+    if (this.request.tty && process.platform === 'win32') input = input.replace(/\r?\n/g, '\r');
     if (eof) stdin.end(input);
     else stdin.write(input);
   }
@@ -241,6 +240,10 @@ class Job {
       process_id: this.id, command: this.request.command.slice(0, 240).replace(/[\ud800-\udbff]$/, ''),
       cwd: this.request.cwd ?? '.',
       ...(this.request.command.length > 240 && { command_truncated: true }),
+      run_id: this.scope.run, goal_id: this.scope.goal, purpose: this.request.service_url ? 'service' : 'command',
+      tty: !!this.request.tty,
+      ...(this.request.service_url && { service: { url: this.request.service_url,
+        ...this.health, ready: this.ready, stop: 'process_stop', timeout_ms: this.timeout } }),
       status: this.status, exit_code: this.exit.code, signal: this.exit.signal,
       interactive: !!this.request.interactive, elapsed_ms: (this.finished ?? Date.now()) - this.started,
       ...(this.code && { code: this.code }),
@@ -257,6 +260,7 @@ class Job {
 }
 
 export class ShellProcesses {
+  private readonly handoffs = new Map<string, TerminalHandoff>();
   private readonly jobs = new Map<string, Job>();
   private closed = false;
   constructor(private readonly launch: Launcher) {}
@@ -268,10 +272,15 @@ export class ShellProcesses {
     return job;
   }
 
+  private forget(job: Job) {
+    this.jobs.delete(job.id);
+    clearTimeout(job.expiry);
+    job.output.close();
+  }
   private prune() {
     const recent = [...this.jobs.values()].filter(j => j.finished).sort((a, b) => b.finished! - a.finished!);
     for (const [index, job] of recent.entries())
-      if (index >= maxCompleted || Date.now() - job.finished! > hour) this.jobs.delete(job.id);
+      if (index >= maxCompleted || Date.now() - job.finished! >= hour) this.forget(job);
   }
 
   async start(scope: ShellScope, input: ShellCommand, signal?: AbortSignal, onOutput?: (text: string) => void) {
@@ -279,6 +288,17 @@ export class ShellProcesses {
     if (this.closed) throw new ShellRequestError('SHELL_CLOSED', '命令执行器已关闭');
     if (!input.command.trim() || input.command.includes('\0') || input.command.length > 32768)
       throw new ShellRequestError('SHELL_COMMAND_INVALID', '命令不能为空、包含空字符或超过 32768 字符');
+    if (input.tty) {
+      input = { ...input, interactive: true };
+      if (!Number.isInteger(input.cols ?? 100) || !Number.isInteger(input.rows ?? 28) ||
+          (input.cols ?? 100) < 20 || (input.cols ?? 100) > 300 || (input.rows ?? 28) < 5 || (input.rows ?? 28) > 120)
+        throw new ShellRequestError('PTY_DIMENSIONS', '终端尺寸应为 20–300 列，5–120 行。');
+    }
+    if (input.service_url !== undefined) {
+      if (!scope.fullDisk && process.platform === 'darwin')
+        throw new ShellRequestError('SERVICE_NETWORK_DISABLED', '当前项目沙箱不支持本地网络服务。');
+      input = { ...input, service_url: serviceAddress(input.service_url, input.command) };
+    }
     const timeout = milliseconds(input.timeout_ms, hour, 1, 24 * hour);
     const wait = milliseconds(input.yield_time_ms, 10000, 0, 30000);
     this.prune();
@@ -287,18 +307,40 @@ export class ShellProcesses {
     const cwd = resolve(scope.root, input.cwd ?? '.');
     const duplicate = local.find(j =>
       j.request.command === input.command && resolve(scope.root, j.request.cwd ?? '.') === cwd &&
-      !!j.request.interactive === !!input.interactive);
-    if (duplicate) return { ...duplicate.result(), reused: true };
+      !!j.request.interactive === !!input.interactive && !!j.request.tty === !!input.tty);
+    if (duplicate) {
+      if (duplicate.request.service_url !== input.service_url)
+        throw new ShellRequestError('PROCESS_PURPOSE_CONFLICT', '相同命令已在执行，不能更改其用途。先核对 process_list。');
+      duplicate.attach(scope);
+      await duplicate.probe();
+      return { ...duplicate.result(), reused: true };
+    }
     if (live.length >= 32 || local.length >= 8)
       throw new ShellRequestError('PROCESS_CAPACITY', '并发进程已达上限，请用 process_list 检查运行任务');
     const job = new Job({ ...scope }, { ...input }, this.launch, timeout, signal);
     this.jobs.set(job.id, job);
-    void job.done.then(() => this.prune());
+    void job.done.then(() => {
+      this.prune();
+      if (this.jobs.has(job.id)) job.expiry = setTimeout(() => this.forget(job), hour).unref();
+    });
     if (!input.background) await job.wait(wait, input.interactive ? 0 : undefined, signal, onOutput);
     signal?.throwIfAborted();
+    if (!input.background) await job.probe();
     return { ...job.result(), reused: false };
   }
 
+  async acceptance(scope: ShellScope) {
+    const tasks = [...this.jobs.values()].filter(job => job.related(scope));
+    await Promise.all(tasks.map(job => job.probe()));
+    const current = [...this.jobs.values()].filter(job => job.related(scope));
+    return {
+      blocked: current.filter(job => job.blocks).map(job => job.id),
+      services: current.filter(job => job.ready).map(job => {
+        const { process_id, service, goal_id, run_id } = job.summary();
+        return { process_id, service, goal_id, run_id };
+      }),
+    };
+  }
   list(scope: ShellScope) {
     this.prune();
     return { processes: [...this.jobs.values()].filter(j => j.matches(scope)).reverse().map(j => j.summary()) };
@@ -309,6 +351,7 @@ export class ShellProcesses {
     const job = this.get(scope, input.process_id);
     job.output.validate(input.cursor, input.limit);
     await job.wait(milliseconds(input.yield_time_ms, 1000, 0, 30000), input.cursor ?? job.output.position, signal);
+    await job.probe();
     return job.result(input.cursor, input.limit);
   }
 
@@ -322,6 +365,25 @@ export class ShellProcesses {
     job.write(input.input, input.eof);
     await job.wait(wait, job.output.position, signal);
     return job.result();
+  }
+
+  async takeover(scope: ShellScope, id: string, signal: AbortSignal, host: TerminalHost) {
+    const job = this.get(scope, id);
+    await job.wait(10000, 'startup', signal);
+    await host.authorize();
+    const handoff = new TerminalHandoff(scope.owner, scope.run, host, data => job.write(data, false, true));
+    this.handoffs.set(handoff.id, handoff);
+    try {
+      await job.takeover(handoff, host.emit, signal);
+      return { ...job.result(), handoff: 'finished' };
+    } finally {
+      this.handoffs.delete(handoff.id);
+    }
+  }
+  terminal(owner: string, run: string, action: TerminalAction) {
+    const handoff = this.handoffs.get(action.id);
+    if (!handoff) throw Object.assign(Error('终端接管已结束'), { statusCode: 409 });
+    return handoff.exchange(owner, run, action);
   }
 
   async stop(scope: ShellScope, input: { process_id: string }) {
@@ -338,6 +400,7 @@ export class ShellProcesses {
       job.stop('stopped');
     }
     await Promise.all(jobs.map(job => job.done));
+    if (forget) for (const job of jobs) this.forget(job);
   }
 
   stopRun(scope: Pick<ShellScope, 'owner' | 'run'>) {

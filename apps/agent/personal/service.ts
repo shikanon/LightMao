@@ -21,6 +21,7 @@ import { Activity, type ActivitySensor } from './activity.ts';
 import { type ModelInput, type Proposal } from './model.ts';
 import { PersonalSoulStore } from './soul.ts';
 import {
+  agentSpendLimit,
   chooseWorks,
   controlIntent,
   displayedContext,
@@ -360,19 +361,6 @@ export class PersonalAgent {
       (await this.im.direct(a, msg, ref, signal))
     )
       return true;
-    // A bounded price request cannot be silently converted to an unbounded
-    // provider call or a separate allowance for each branch.
-    if (
-      /(?:预算|上限|最多(?:花|用)|不(?:要|得)?超(?:过)?|至多).{0,12}(?:[¥￥$]\s*\d+|\d+(?:\.\d+)?\s*(?:元|块钱|美元|猫粮|tokens?))/i.test(
-        text,
-      )
-    ) {
-      a.say('目前还不能为多次模型调用和工具费用设置合并硬上限。我没有调用模型或派发工作。', {
-        kind: 'note',
-        localOnly: true,
-      });
-      return true;
-    }
     if (
       /^(?:请|帮我|请你|记住)?(?:在|到|当|等|明天|下周|每[天周月])?.{0,36}提醒我/.test(text) &&
       !/(?:怎么|如何|功能|设置|界面|开发|加入|别再|不需要|不要)/.test(text)
@@ -562,6 +550,13 @@ export class PersonalAgent {
     visibleSeq?: number,
   ) {
     const signal = turn.controller.signal;
+    if (agentSpendLimit(message.text)) {
+      a.say('目前还不能为多次模型调用和工具费用设置合并硬上限。我没有调用模型或派发工作。', {
+        kind: 'note',
+        localOnly: true,
+      });
+      return;
+    }
     if (
       !message.attachments?.length &&
       (await this.direct(a, token, message, reference, signal, visibleSeq))

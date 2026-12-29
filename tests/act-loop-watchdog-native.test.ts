@@ -37,7 +37,7 @@ for (const continuationOnly of [true, false]) test(
           .filter(({ role }) => role === 'user')
           .map(
             ({ content }) =>
-              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|mixed|resume|truncated|recoverLength|emptyLength|handoff|observationRetry)/u)?.[1],
+              JSON.stringify(content).match(/ACT-FIXTURE:(unique|repeated|mixed|resume|truncated|recoverLength|emptyLength|longReply|handoff|observationRetry)/u)?.[1],
           )
           .findLast(Boolean);
         assert(tag, 'expected a known user instruction');
@@ -45,7 +45,8 @@ for (const continuationOnly of [true, false]) test(
         requests.set(tag, turn);
         const handoff = tag === 'handoff';
         const retry = tag === 'observationRetry';
-        const finished = (retry && turn === 4) || tag === 'resume' || (tag === 'recoverLength' && turn === 2) || (tag === 'unique' && turn === checkpoint + 1) || (handoff && turn === 10);
+        const longReply = tag === 'longReply';
+        const finished = (retry && turn === 4) || tag === 'resume' || (tag === 'recoverLength' && turn === 3) || (longReply && turn === 6) || (tag === 'unique' && turn === checkpoint + 1) || (handoff && turn === 10);
         if (handoff && turn === 8) {
           assert(body.tools?.some(t => t.function.name === 'read_file'));
           assert(body.tools?.some(t => t.function.name === 'record_progress'));
@@ -79,8 +80,12 @@ for (const continuationOnly of [true, false]) test(
         } else {
           assert(!JSON.stringify(body.messages).includes('LightMao 自动续接'));
         }
-        const emptyLimit = (retry && turn === 2) || tag === 'emptyLength' || (tag === 'recoverLength' && turn === 1);
-        const truncated = tag === 'truncated' || emptyLimit;
+        const emptyLimit = (retry && turn === 2) || tag === 'emptyLength' || (tag === 'recoverLength' && turn < 3);
+        const truncated = tag === 'truncated' || emptyLimit || (longReply && !finished);
+        if (tag === 'recoverLength' && turn === 3)
+          assert.match(JSON.stringify(body.messages), /连续达到输出上限/);
+        if (longReply && turn > 1)
+          assert.match(JSON.stringify(body.messages), /直接续写剩余内容/);
         if ((tag === 'recoverLength' || tag === 'emptyLength') && turn === 2)
           {
             assert.match(JSON.stringify(body.messages), /上次生成达到单次输出上限/);
@@ -91,7 +96,7 @@ for (const continuationOnly of [true, false]) test(
           : tag === 'mixed' ? ['read_file', 'project_memory', 'search_archive'][(turn - 1) % 3]
           : truncated ? 'write_file' : turn === 1 ? 'read_file' : 'read_tool_result';
         assert(
-          turn <= (retry ? 4 : handoff ? 10 : tag === 'unique' ? checkpoint + 1 : tag === 'repeated' || tag === 'mixed' ? checkpoint : 2),
+          turn <= (longReply ? 6 : retry ? 4 : handoff ? 10 : tag === 'unique' ? checkpoint + 1 : tag === 'repeated' || tag === 'mixed' ? checkpoint : 4),
           `native run did not stop: ${tag} turn ${turn}`,
         );
         if (tag === 'resume')
@@ -106,7 +111,7 @@ for (const continuationOnly of [true, false]) test(
             body.messages.some(({ role }) => role === 'tool'),
             'missing prior observation',
           );
-        if (!finished && !emptyLimit)
+        if (!finished && !emptyLimit && !longReply)
           assert(
             body.tools?.some(({ function: fn }) => fn.name === name),
             `${name} undeclared`,
@@ -119,7 +124,8 @@ for (const continuationOnly of [true, false]) test(
           assert(ref, 'missing the original read receipt');
           sourceRefs.set(tag, ref);
         }
-        const delta = emptyLimit ? { role: 'assistant', reasoning_content: 'fixture'.repeat(42000) } : finished
+        const delta = longReply ? { role: 'assistant', content: 'Part-' + turn + '.' }
+          : emptyLimit ? { role: 'assistant', reasoning_content: 'fixture'.repeat(42000) } : finished
           ? { role: 'assistant', content: 'Finished with the observed project context.' }
           : {
               role: 'assistant',
@@ -272,6 +278,25 @@ for (const continuationOnly of [true, false]) test(
           .list<TraceEvent>('trace-event', owner)
           .filter((e) => e.traceId === id && e.kind === 'tool.finished');
       if (continuationOnly) {
+        const truncated = await run(await session(), 'truncated');
+        assert.equal(truncated.status, 'failed', truncated.error);
+        assert.match(truncated.error || '', /自动分段续接仍未完成/u);
+        assert.equal(requests.get('truncated'), 4);
+        await assert.rejects(readFile(join(project.root, 'must-not-exist.gd')), { code: 'ENOENT' });
+        const recovered = await run(await session(), 'recoverLength');
+        assert.equal(recovered.status, 'completed', recovered.error);
+        assert.match(recovered.text, /Finished with the observed/);
+        assert.equal(requests.get('recoverLength'), 3);
+        assert.equal(recovered.toolCount, 0);
+        const exhausted = await run(await session(), 'emptyLength');
+        assert.equal(exhausted.status, 'failed', exhausted.error);
+        assert.match(exhausted.error || '', /自动分段续接仍未完成/u);
+        assert.equal(requests.get('emptyLength'), 4);
+        assert.equal(exhausted.text, '');
+        const long = await run(await session(), 'longReply');
+        assert.equal(long.status, 'completed', JSON.stringify({ error: long.error, failures }));
+        assert.equal(long.text, 'Part-1.Part-2.Part-3.Part-4.Part-5.Part-6.');
+        assert.equal(long.toolCount, 0);
         const retry = await run(await session(), 'observationRetry');
         assert.equal(retry.status, 'completed', retry.error);
         assert.equal(requests.get('observationRetry'), 4);
@@ -317,21 +342,6 @@ for (const continuationOnly of [true, false]) test(
       const resumed = await run(repeatedSession, 'resume');
       assert.equal(resumed.status, 'completed', resumed.error);
       assert.equal(requests.get('resume'), 1);
-      const truncated = await run(await session(), 'truncated');
-      assert.equal(truncated.status, 'failed', truncated.error);
-      assert.match(truncated.error || '', /连续两次模型输出被截断/u);
-      assert.equal(requests.get('truncated'), 2);
-      await assert.rejects(readFile(join(project.root, 'must-not-exist.gd')), { code: 'ENOENT' });
-      const recovered = await run(await session(), 'recoverLength');
-      assert.equal(recovered.status, 'completed', recovered.error);
-      assert.match(recovered.text, /Finished with the observed/);
-      assert.equal(requests.get('recoverLength'), 2);
-      assert.equal(recovered.toolCount, 0);
-      const exhausted = await run(await session(), 'emptyLength');
-      assert.equal(exhausted.status, 'failed', exhausted.error);
-      assert.match(exhausted.error || '', /连续两次模型输出被截断/u);
-      assert.equal(requests.get('emptyLength'), 2);
-      assert.equal(exhausted.text, '');
       const journals = async () => (await readdir(join(dir,'agent'))).filter(x => x.startsWith('act-'));
       assert.deepEqual(await journals(), []);
       const handoff = await run(await session(), 'handoff');

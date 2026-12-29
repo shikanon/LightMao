@@ -372,3 +372,33 @@ test('a lost upload response is reconciled by ID without repeating the POST', as
   await service.local.ensureCloud(scope, id);
   assert.deepEqual(requests, ['POST /api/assets', 'GET /api/assets/' + id + '/preview']);
 });
+
+test('large streamed attachments retain exact bytes, page past 20 MiB and clean up interrupted writes', async t => {
+  const { service, scope, assetIds, invoke, dataDir } = await setup(t);
+  const chunk = Buffer.alloc(1024 * 1024, 'a');
+  const id = randomUUID();
+  const expected = createHash('sha256');
+  async function* input() {
+    for (let i = 0; i < 21; i++) {
+      expected.update(chunk);
+      yield chunk;
+    }
+    yield Buffer.from('end');
+  }
+  const asset = await service.local.stage(scope, id, 'large.txt', 'text/plain', input());
+  assert.equal(asset.sha256, expected.update('end').digest('hex'));
+  assetIds.add(id);
+  const page = await invoke({ assetId: id, offset: 21 * 1024 * 1024 });
+  assert.equal(page.value.text, 'end');
+  const copy = await invoke({ assetId: id, view: 'file' });
+  assert.equal(createHash('sha256').update(await readFile(copy.value.path)).digest('hex'), asset.sha256);
+  const project = { ...scope, projectId: randomUUID() };
+  const bound = await service.local.copyToProject(scope, id, project);
+  assert.equal(bound.sha256, asset.sha256);
+  const interrupted = randomUUID();
+  async function* broken() { yield chunk; throw new Error('interrupted transfer'); }
+  await assert.rejects(service.local.stage(scope, interrupted, 'incomplete', 'text/plain', broken()), /interrupted/);
+  assert.equal(service.local.asset(scope, interrupted), undefined);
+  const { readdir } = await import('node:fs/promises');
+  assert.deepEqual((await readdir(join(dataDir, 'conversation-files'))).sort(), [id, bound.id].sort());
+});

@@ -1,3 +1,4 @@
+import { unquotedInstructions } from '../../packages/shared/general-request-mode.ts';
 import { patchPaths } from './project-patch.ts';
 import type { TextChange } from '../../packages/shared/file-changes.ts';
 import { createHash } from 'node:crypto';
@@ -114,6 +115,7 @@ type Scope = {
   runId: string;
   revision: number;
   prompt: string;
+  retryPolicy?: () => 'require' | 'forbid' | undefined;
   goalId?: string;
   goal: () => AgentGoal | undefined;
 };
@@ -168,15 +170,12 @@ function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolea
 // acquire new write authority or a new acceptance condition from this journal.
 function requested(text: string, path: string) {
   const explicit = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return (
-    new RegExp('(?<![\\w./-])(?:\\./)?' + explicit + '(?![\\w/-]|\\.[\\w-])', 'u').test(text) &&
-    /写入|创建|修改|修复|更新|新建|改为|保存|生成|导出|转换|交付|删除|替换|\b(?:create|write|fix|modify|save|generate|deliver|update|delete|replace|edit|export|convert)\b/iu.test(
-      text,
-    ) &&
-    !/只读|不要(?:再|直接)?(?:写|修改|创建|删除|覆盖|替换)|禁止写|不得写|故意|预期失败|模拟失败|\b(?:read.only|do not (?:write|modify|delete|overwrite|change)|intentionally|invalid fixture|negative test)\b/iu.test(
-      text,
-    )
-  );
+  // Scope exceptions to the named deliverable. A restriction on another
+  // file must not veto validation or trigger extra writes to a read-only file.
+  const target = new RegExp('(?<![\\w./-])(?:\\./)?' + explicit + '(?![\\w/-]|\\.[\\w-])', 'u');
+  return text.split(/[，,；;。\n]/u).some(part=>target.test(part) &&
+    !/只读|不要(?:再|直接)?(?:写|修改|创建|删除|覆盖|替换)|禁止写|不得写|故意|预期失败|模拟失败|\b(?:read.only|do not (?:write|modify|delete|overwrite|change)|intentionally|invalid fixture|negative test)\b/iu.test(part) &&
+    /写入|创建|修改|修复|更新|新建|改为|保存|生成|导出|转换|交付|删除|替换|\b(?:create|write|fix|modify|save|generate|deliver|update|delete|replace|edit|export|convert)\b/iu.test(part));
 }
 function jsonRequired(text: string, path: string) {
   return (
@@ -191,7 +190,7 @@ export function tableProblem(text: string, path: string, shape: unknown): Cause 
   if (
     !/\.(?:csv|tsv)$/i.test(path) ||
     text.match(/\.(?:csv|tsv)\b/gi)?.length !== 1 ||
-    /无需|不必|不要求|不限|不限定|允许|至少|至多|最多|不少于|约\s*\d|示例|样例|举例|非标准|无表头|不含表头的文件|\b(?:at least|up to|optional|example|headerless|without a header|approx(?:imately)?|not required)\b/iu.test(
+    /故意构造反例|预期失败|模拟失败|negative test|无需|不必|不要求|不限|不限定|允许|至少|至多|最多|不少于|约\s*\d|示例|样例|举例|非标准|无表头|不含表头的文件|\b(?:at least|up to|optional|example|headerless|without a header|approx(?:imately)?|not required)\b/iu.test(
       text,
     )
   )
@@ -239,7 +238,12 @@ export class ExecutionFeedback {
   private externalEffect = false;
   private readonly writes = new Map<string, string>();
   private readonly binding?: z.infer<typeof recordSchema>;
-  private readonly instruction: string;
+  private instruction: string;
+  updateInstruction(text: string) {
+    if(this.binding || this.instruction===text)return;
+    this.instruction = text;
+    this.corrections = 0;
+  }
   constructor(private readonly scope: Scope) {
     const goal = scope.goal();
     this.instruction = goal
@@ -637,9 +641,10 @@ export class ExecutionFeedback {
       );
       const reason =
         '请求的文件操作或校验尚未通过。' + guidance[(stop ?? unresolved.at(-1)!).cause];
-      const noRetry = /不要重试|不重试|失败.{0,4}停止|仅尝试一次|do not retry|only try once/iu.test(
-        this.instruction,
-      );
+      const policy = this.scope.retryPolicy?.();
+      const noRetry = policy ? policy === 'forbid' : unquotedInstructions(this.instruction)
+        .split(/[。.,，；;！!\n]/u).some(clause => ['不要重试','不重试','若失败不要重试','失败后停止','失败就停止',
+          '仅尝试一次','do not retry','only try once'].includes(clause.trim().toLowerCase()));
       if (!stop && !noRetry && !this.externalEffect && this.corrections++ < 2)
         return { action: 'continue', reason };
       return { action: 'end', reason };

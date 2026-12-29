@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -13,9 +14,31 @@ type Snapshot = {
   retained?: boolean;
   transfer?: 'pending' | 'confirmed';
 };
+// This budget applies to whole-buffer decoders only. Staging, forwarding
+// to a project, and making a read-only working copy all stream from disk.
+export const attachmentDecodeBytes = 256 * 1024 * 1024;
 const kind = 'conversation-local-attachment';
 const hash = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const missing = () => Object.assign(Error('本机附件不存在或不属于当前项目'), { statusCode: 404 });
+
+async function writeSnapshot(
+  path: string,
+  data: Buffer | AsyncIterable<Uint8Array>,
+  mode: number,
+  signal?: AbortSignal,
+) {
+  const digest = createHash('sha256');
+  let size = 0;
+  async function* chunks() {
+    for await (const chunk of Buffer.isBuffer(data) ? [data] : data) {
+      size += chunk.byteLength;
+      digest.update(chunk);
+      yield chunk;
+    }
+  }
+  await writeFile(path, chunks(), { signal, flag: 'wx', mode });
+  return { size, sha256: digest.digest('hex') };
+}
 
 export class LocalAttachments {
   private transfers = new Map<string, Promise<void>>();
@@ -45,39 +68,66 @@ export class LocalAttachments {
   private path(id: string) {
     return join(this.options.dataDir, 'conversation-files', z.uuid().parse(id));
   }
-  async stage(scope: Scope, id: string, name: string, mime: string, data: Buffer) {
-    if (!data.length || data.length > 20 * 1024 * 1024)
-      throw Object.assign(Error('本机附件不能为空或超过20MiB'), { statusCode: 413 });
-    const asset: Asset = {
-      id,
-      projectId: scope.projectId,
-      name: name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
-      mime,
-      size: data.length,
-      sha256: hash(data),
-      createdAt: new Date().toISOString(),
-    };
-    const previous = this.asset(scope, id);
-    if (
-      previous &&
-      previous.sha256 === asset.sha256 &&
-      previous.name === asset.name &&
-      previous.mime === mime
-    )
-      return previous;
-    if (this.options.store.get(kind, id))
-      throw Object.assign(Error('已选附件版本不同，请重新添加'), { statusCode: 409 });
-    const dir = this.path(id);
-    await mkdir(join(this.options.dataDir, 'conversation-files'), { recursive: true, mode: 0o700 });
-    await mkdir(dir, { mode: 0o700 });
+  async stage(
+    scope: Scope,
+    id: string,
+    name: string,
+    mime: string,
+    data: Buffer | AsyncIterable<Uint8Array>,
+    expected?: Asset,
+  ) {
+    const destination = this.path(id);
+    const parent = join(this.options.dataDir, 'conversation-files');
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(parent, '.staging-'));
     try {
-      await writeFile(join(dir, 'snapshot'), data, { flag: 'wx', mode: 0o600 });
-      this.options.store.put(kind, scope.ownerId, { id, asset });
+      const { size, sha256 } = await writeSnapshot(join(dir, 'snapshot'), data, 0o600);
+      if (!size || ('truncated' in data && data.truncated))
+        throw Object.assign(Error('附件为空或传输不完整，请重新选择'), { statusCode: 413 });
+      const asset: Asset = {
+        id,
+        projectId: scope.projectId,
+        name: name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180),
+        mime,
+        size,
+        sha256,
+        createdAt: new Date().toISOString(),
+      };
+      if (expected && (expected.size !== size || expected.sha256 !== asset.sha256))
+        throw Error('本机附件与选中版本不符，未复制');
+      const previous = this.asset(scope, id);
+      if (
+        previous &&
+        previous.sha256 === asset.sha256 &&
+        previous.name === asset.name &&
+        previous.mime === mime
+      )
+        return previous;
+      if (this.options.store.get(kind, id))
+        throw Object.assign(Error('已选附件版本不同，请重新添加'), { statusCode: 409 });
+      await rename(dir, destination);
+      try {
+        this.options.store.put(kind, scope.ownerId, { id, asset });
+      } catch (error) {
+        await rm(destination, { recursive: true, force: true });
+        throw error;
+      }
       return asset;
-    } catch (error) {
+    } finally {
       await rm(dir, { recursive: true, force: true });
-      throw error;
     }
+  }
+  async copyToProject(source: Scope, id: string, target: Scope) {
+    const asset = this.asset(source, id);
+    if (!asset) throw missing();
+    return this.stage(
+      target,
+      randomUUID(),
+      asset.name,
+      asset.mime,
+      createReadStream(join(this.path(id), 'snapshot')),
+      asset,
+    );
   }
   async discard(scope: Scope, id: string) {
     const row = this.lookup(scope, id);
@@ -113,6 +163,10 @@ export class LocalAttachments {
   async read(scope: Scope, id: string, signal?: AbortSignal) {
     const asset = this.asset(scope, id);
     if (!asset) throw missing();
+    if (asset.size > attachmentDecodeBytes)
+      throw Error(
+        '大附件已保留在本机。请用 analyze_attachment 的 view:file 取得只读副本，按需分段读取。',
+      );
     const data = await readFile(join(this.path(id), 'snapshot'), { signal }).catch(() => {
       signal?.throwIfAborted();
       throw Error('本机附件已丢失或不可读，请重新选择原件');
@@ -122,14 +176,36 @@ export class LocalAttachments {
     return { asset, data };
   }
   // Expose only a disposable copy, never the managed snapshot or the user's source path.
-  async materialize(asset: Asset, data: Buffer, paths: Set<string>) {
+  async materialize(
+    asset: Asset,
+    data: Buffer | AsyncIterable<Uint8Array>,
+    paths: Set<string>,
+    signal?: AbortSignal,
+  ) {
     const suffix = asset.name.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? '.bin';
     const root = join(this.options.dataDir, 'attachment-inputs');
     await mkdir(root, { recursive: true, mode: 0o700 });
     const path = join(await realpath(root), randomUUID() + suffix);
-    await writeFile(path, data, { flag: 'wx', mode: 0o400 });
-    paths.add(path);
-    return path;
+    try {
+      const { size, sha256 } = await writeSnapshot(path, data, 0o400, signal);
+      if (size !== asset.size || sha256 !== asset.sha256)
+        throw Error('本机附件与选中版本不符，未继续读取，请重新选择原件');
+      paths.add(path);
+      return path;
+    } catch (error) {
+      await rm(path, { force: true });
+      throw error;
+    }
+  }
+  async workingCopy(scope: Scope, id: string, paths: Set<string>, signal?: AbortSignal) {
+    const asset = this.asset(scope, id);
+    if (!asset) throw missing();
+    return this.materialize(
+      asset,
+      createReadStream(join(this.path(id), 'snapshot'), { signal }),
+      paths,
+      signal,
+    );
   }
   async release(paths: Set<string>) {
     await Promise.allSettled([...paths].map((path) => rm(path, { force: true })));
@@ -213,15 +289,14 @@ export function registerLocalAttachmentRoutes(
   app.post<Project>(route, async (req, reply) => {
     const scope = await authorize(req, req.params.id);
     const id = z.uuid().parse(req.headers['x-lightmao-upload-intent']);
-    const file = await req.file({ limits: { fileSize: 20 * 1024 * 1024 } });
+    const file = await req.file({ limits: { fileSize: Number.MAX_SAFE_INTEGER } });
     if (!file) return reply.code(400).send({ error: '请选择附件' });
-    const data = await file.toBuffer();
-    if (file.file.truncated) return reply.code(413).send({ error: '单个附件最大20MiB' });
-    return files.stage(scope, id, file.filename, file.mimetype, data);
+    return files.stage(scope, id, file.filename, file.mimetype, file.file);
   });
   app.get<Project>(route, async (req) => files.list(await authorize(req, req.params.id)));
   app.get<File>(route + '/:assetId', async (req) => {
-    const { asset } = await files.read(await authorize(req, req.params.id), req.params.assetId);
+    const asset = files.asset(await authorize(req, req.params.id), req.params.assetId);
+    if (!asset) throw missing();
     return { asset };
   });
   app.get<File>(route + '/:assetId/content', async (req, reply) => {

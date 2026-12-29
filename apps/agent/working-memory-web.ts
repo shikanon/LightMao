@@ -57,7 +57,7 @@ export function webObservation(input: ObservationInput): Observation | undefined
     const builtin = name === 'browser_observe';
     if (
       builtin
-        ? page.visible !== true
+        ? page.visible !== true && page.background !== true
         : page.source !== 'isolated-browser' && page.source !== 'native-window'
     )
       return;

@@ -1,10 +1,13 @@
 import type { BrowserChannel } from './platform.ts';
 import { request } from 'node:https';
+import { randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import type { Download, Page, Route } from 'playwright-core';
+import type { Download, Page, Route, Frame, Locator } from 'playwright-core';
 import {
   type Target,
+  type Dispatch,
+  driverFailure,
   type Action,
   type Snapshot,
   ComputerError,
@@ -13,8 +16,13 @@ import {
   safeLine,
 } from './target.ts';
 
-export function webAddress(raw: string) {
+export function webAddress(raw: string, fullAccess = false) {
   const url = URL.parse(raw);
+  if (fullAccess) {
+    if (url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password)
+      return url;
+    throw new ComputerError('请传完整 HTTP(S) 地址，登录凭据请通过网站登录。');
+  }
   if (
     !url ||
     url.protocol !== 'https:' ||
@@ -122,11 +130,15 @@ export async function browserTarget(
   url: URL,
   signal: AbortSignal,
   channel: BrowserChannel = 'chrome',
+  fullAccess = false,
 ) {
-  const addresses = await lookup(url.hostname, { family: 4, all: true }).catch(() => {
-    throw new ComputerError('独立浏览器无法解析站点域名，请核对网址和网络。');
-  });
-  if (!addresses.length || !addresses.every((a) => publicAddress(a.address)))
+  webAddress(url.href, fullAccess);
+  const addresses = fullAccess
+    ? undefined
+    : await lookup(url.hostname, { family: 4, all: true }).catch(() => {
+        throw new ComputerError('独立浏览器无法解析站点域名，请核对网址和网络。');
+      });
+  if (addresses && (!addresses.length || !addresses.every((a) => publicAddress(a.address))))
     throw new ComputerError('禁止访问本机或专用网络。');
   const { chromium } = await import('playwright-core');
   signal.throwIfAborted();
@@ -137,16 +149,18 @@ export async function browserTarget(
       chromiumSandbox: true,
       timeout: 15000,
       env: browserEnvironment(),
-      args: [
-        '--no-proxy-server',
-        '--disable-quic',
-        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-        '--host-resolver-rules=MAP ' +
-          url.hostname +
-          ' ' +
-          addresses[0].address +
-          ', MAP * ~NOTFOUND',
-      ],
+      args: addresses
+        ? [
+            '--no-proxy-server',
+            '--disable-quic',
+            '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+            '--host-resolver-rules=MAP ' +
+              url.hostname +
+              ' ' +
+              addresses[0].address +
+              ', MAP * ~NOTFOUND',
+          ]
+        : [],
     })
     .catch(() => {
       throw new ComputerError(
@@ -162,26 +176,34 @@ export async function browserTarget(
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
       acceptDownloads: true,
-      serviceWorkers: 'block',
+      serviceWorkers: fullAccess ? 'allow' : 'block',
       permissions: [],
     });
     context.setDefaultTimeout(5000);
-    await context.routeWebSocket(/.*/, (socket) => socket.close());
     const page = await context.newPage();
-    const target = new BrowserPage(page, url.origin, () => browser.close());
-    await context.route('**/*', (route) =>
-      serveRoute(route, url.origin, addresses[0].address, signal, target.downloading).catch(() =>
-        route.abort().catch(() => {}),
-      ),
-    );
-    context.on('page', (p) => {
-      if (p !== page) void p.close().catch(() => {});
-    });
-    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 18000 }).catch(() => {
+    const target = new BrowserPage(page, url.origin, () => browser.close(), fullAccess);
+    if (addresses) {
+      await context.routeWebSocket(/.*/, (socket) => socket.close());
+      await context.route('**/*', (route) =>
+        serveRoute(route, url.origin, addresses[0].address, signal, target.downloading).catch(() =>
+          route.abort().catch(() => {}),
+        ),
+      );
+      context.on('page', (p) => {
+        if (p !== page) void p.close().catch(() => {});
+      });
+    } else {
+      // Native Chromium streams uploads and downloads, uses the OS proxy,
+      // and handles SSO, redirects, cross-site assets and sockets itself.
+      context.on('page', (p) => target.follow(p));
+    }
+    await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 18000 }).catch((error) => {
       signal.throwIfAborted();
       // Playwright exceptions may contain the full URL, including sign-in parameters.
-      throw new ComputerError(
-        '独立网页加载失败。只允许同源访问，不共享登录态。用 status 查看可用模式，必要时请求用户协助，不要重复打开同一网址。',
+      throw driverFailure(error,
+        fullAccess
+          ? '独立网页加载失败，请检查地址、网络或代理。需要本人登录时可接管内置浏览器。'
+          : '独立网页加载失败。只允许同源访问，不共享登录态。用 status 查看可用模式，必要时请求用户协助，不要重复打开同一网址。',
       );
     });
     signal.throwIfAborted();
@@ -195,79 +217,237 @@ export async function browserTarget(
 }
 
 export class BrowserPage implements Target {
-  private pending?: (download: Download) => void;
+  readonly tracksDispatch = true;
+  handoffUrl() {
+    const url = URL.parse(this.page.url());
+    if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+        (!this.fullAccess && url.origin !== this.origin)) return;
+    return url.href;
+  }
+  async handoffPage(url: URL, signal: AbortSignal) {
+    this.check(signal);
+    if (!this.fullAccess)
+      throw new ComputerError('请在当前独立网页中完成接管，省略额外网址。', 'HANDOFF_TARGET');
+    const original = this.page;
+    const login = await original.context().newPage();
+    const restore = async () => {
+      if (!original.isClosed()) this.page = original;
+      if (!login.isClosed()) await login.close().catch(() => {});
+    };
+    try {
+      signal.throwIfAborted();
+      await login.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 18000 });
+      signal.throwIfAborted();
+      return restore;
+    } catch {
+      await restore();
+      signal.throwIfAborted();
+      throw new ComputerError('无法显示另外的登录网址，保留原页。省略 url 后重试接管。', 'HANDOFF_TARGET');
+    }
+  }
+  async handoffInput(input: import('./target.ts').HandoffInput, signal: AbortSignal) {
+    this.check(signal);
+    const page = this.page;
+    if (input.type === 'frame') {
+      const origin = this.label;
+      const data = await page.screenshot({ type: 'jpeg', quality: 78, timeout: 3000 });
+      if (!signal.aborted && page === this.page && origin === this.label)
+        return { data: data.toString('base64'), origin };
+      return;
+    }
+    if (input.type === 'pointer') {
+      const size = page.viewportSize()!;
+      await page.mouse.move(size.width * input.x, size.height * input.y);
+      if (page !== this.page || signal.aborted) return;
+      if (input.event === 'down') await page.mouse.down();
+      if (input.event === 'up') await page.mouse.up();
+    } else if (input.type === 'scroll') await page.mouse.wheel(input.x, input.y);
+    else if (input.type === 'key') await page.keyboard.press(input.value);
+    else if (input.type === 'text') await page.keyboard.insertText(input.value);
+  }
+  private uploadFields: Locator[] = [];
+  private readonly frameIds = new WeakMap<Frame | Page, number>();
+  private frameSerial = 0;
+  private job?: { batch: string; expected: number; received: number; until: number };
+  private transfers: Download[] = [];
+  private wake?: () => void;
   get downloading() {
-    return !!this.pending;
+    return !!this.job && this.job.until > Date.now();
+  }
+  downloadStatus() {
+    const job = this.job;
+    if (!job || !(job.expected || this.transfers.length)) return;
+    return { batch: job.batch, expected: job.expected, missing: Math.max(0, job.expected - job.received),
+      queued: this.transfers.length };
+  }
+  private startDownloads(expected = 0) {
+    this.job = { batch: randomUUID(), expected, received: 0, until: Date.now() + 120000 };
   }
   constructor(
     private page: Page,
-    readonly label: string,
+    private readonly origin: string,
     readonly close: () => Promise<void>,
+    private readonly fullAccess = false,
   ) {
-    page.on('download', (download) => {
-      const receive = this.pending;
-      if (!receive) {
-        void download
-          .cancel()
-          .then(() => download.delete())
-          .catch(() => {});
-        return;
-      }
-      this.pending = undefined;
-      receive(download);
+    this.listen(page);
+  }
+  get label() {
+    return this.fullAccess ? (URL.parse(this.page.url())?.origin ?? this.origin) : this.origin;
+  }
+  follow(page: Page) {
+    if (!this.fullAccess || page === this.page) return;
+    const previous = this.page;
+    let parent = previous;
+    void page.opener?.().then(opener => { if (opener) parent = opener; }).catch(() => {});
+    this.listen(page);
+    this.page = page;
+    page.once('close', () => {
+      if (page === this.page) this.page = !parent.isClosed() ? parent : page.context().pages().at(-1) ?? page;
     });
   }
-  async download(ref: string, signal: AbortSignal) {
-    this.check(signal);
-    if (this.pending) throw new ComputerError('已在等待浏览器下载。');
-    let resolve!: (download: Download | undefined) => void;
-    const event = new Promise<Download | undefined>((done) => {
-      resolve = done;
-    });
-    const stop = () => {
-      this.pending = undefined;
-      resolve(undefined);
+  private failures = new Map<string, string>();
+  private listen(page: Page) {
+    const report = (url: string, resource: string, raw = '') => {
+      const origin = URL.parse(url)?.origin;
+      if (!origin || origin === 'null' || raw === 'net::ERR_ABORTED') return;
+      const code = /^(?:net::)?[A-Z_0-9]+$/.test(raw) ? raw : 'REQUEST_FAILED';
+      this.failures.set(origin, resource + ' ' + origin + ' ' + code);
+      if (this.failures.size > 24) this.failures.delete(this.failures.keys().next().value!);
     };
-    const timer = setTimeout(stop, 15000);
-    signal.addEventListener('abort', stop, { once: true });
-    this.pending = resolve;
-    try {
-      await this.act({ action: 'click', ref }, signal);
-      const file = await event;
-      signal.throwIfAborted();
-      if (!file) throw new ComputerError('未收到浏览器下载事件。请检查页面，不要重复提交。');
-      this.check(signal);
-      const source = new URL(file.url());
-      if (
-        source.origin !== this.label ||
-        !['https:', 'blob:'].includes(source.protocol) ||
-        source.username ||
-        source.password
-      ) {
-        await file.cancel().catch(() => {});
-        throw new ComputerError('下载来源不在已授权站点内。');
+    page.on('requestfailed', request => report(request.url(), request.resourceType(), request.failure()?.errorText));
+    page.on('response', response => {
+      const kind = response.request().resourceType();
+      if (response.status() >= 400 && ['document', 'fetch', 'xhr'].includes(kind))
+        report(response.url(), kind, 'HTTP_' + response.status());
+    });
+    page.on('websocket', socket => socket.on('socketerror', () => report(socket.url(), 'websocket')));
+    page.on('download', (download) => {
+      if (!this.downloading || !this.job) {
+        void download.cancel().then(() => download.delete()).catch(() => {});
+        return;
       }
-      return file;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-      this.pending = undefined;
+      this.job.received++;
+      this.transfers.push(download);
+      this.wake?.();
+    });
+  }
+  async download(ref: string, signal: AbortSignal, dispatch?: Dispatch,
+      options: { expectedDownloads?: number; downloadWaitMs?: number } = {}) {
+    this.check(signal);
+    const prior = this.downloadStatus();
+    if (prior && (prior.queued || (prior.missing && this.downloading)))
+      throw new ComputerError('上次下载仍在等待。先用 computer_observe 的 downloads=true 收取，不要重复触发。', 'DOWNLOAD_PENDING');
+    this.startDownloads(options.expectedDownloads ?? 1);
+    try {
+      await this.act({ action: 'click', ref }, signal, dispatch);
+    } catch (error) {
+      // If a file has already arrived, allow recovery without replay.
+      if (!this.transfers.length && error instanceof ComputerError) this.job = undefined;
+      throw error;
     }
+    const file = await this.takeDownload(signal, options.downloadWaitMs ?? 30000);
+    if (!file) throw new ComputerError('仍在等待文件生成。用 computer_observe 传 downloads=true 和 downloadWaitMs 等待，不要重复提交。', 'DOWNLOAD_PENDING');
+    return file;
+  }
+  async takeDownload(signal: AbortSignal, waitMs: number) {
+    this.check(signal);
+    if (!this.transfers.length && this.downloading && waitMs > 0) {
+      await new Promise<void>(resolve => {
+        const stop = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+          this.wake = undefined;
+          resolve();
+        };
+        const timer = setTimeout(stop, waitMs);
+        this.wake = stop;
+        signal.addEventListener('abort', stop, { once: true });
+      });
+    }
+    this.check(signal);
+    const file = this.transfers.shift();
+    if (!file) return;
+    const source = new URL(file.url());
+    if ((!this.fullAccess && source.origin !== this.label) ||
+        !['https:', 'blob:', ...(this.fullAccess ? ['http:', 'data:'] : [])].includes(source.protocol) ||
+        source.username || source.password) {
+      await file.cancel().catch(() => {});
+      throw new ComputerError('下载来源不在已授权站点内。');
+    }
+    return file;
   }
   private check(signal: AbortSignal) {
     signal.throwIfAborted();
-    if (new URL(this.page.url()).origin !== this.label) throw stale();
+    const url = URL.parse(this.page.url());
+    if (
+      !url ||
+      this.page.isClosed() ||
+      (!this.fullAccess && url.origin !== this.origin) ||
+      (!['http:', 'https:', 'blob:'].includes(url.protocol) && url.href !== 'about:blank')
+    )
+      throw stale();
   }
   async snapshot(signal: AbortSignal): Promise<Snapshot> {
+    // A click may open its popup while the previous document is being read.
+    // Repeat only the observation, never the click.
+    for (let attempt = 0; ; attempt++) {
+      const page = this.page;
+      const url = page.url();
+      try {
+        return await this.readPage(signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (attempt >= 2 || (page === this.page && url === page.url())) throw error;
+      }
+    }
+  }
+  private async readPage(signal: AbortSignal): Promise<Snapshot> {
     this.check(signal);
-    const tree = await this.page.locator('body').ariaSnapshot({ mode: 'ai', timeout: 5000 });
+    const page = this.page;
+    const url = page.url();
+    let tree = await page.locator('body').ariaSnapshot({ mode: 'ai', timeout: 5000 });
+    const fields: string[] = [];
+    const controls: Locator[] = [];
+    const identities: string[] = [];
+    let partial = false;
+    // Playwright locators pierce open shadow roots. Frame-local locators must
+    // never be resolved as an index into a different document after navigation.
+    for (const frame of page.frames?.() ?? [page]) {
+      if (!this.frameIds.has(frame)) this.frameIds.set(frame, ++this.frameSerial);
+      const id = this.frameIds.get(frame)!;
+      const source = frame.url();
+      const matches = frame.locator('input[type=file]:not(:disabled)');
+      const labels = await matches.evaluateAll(nodes => nodes.map(node => {
+        const field = node as HTMLInputElement;
+        return [field.getAttribute('aria-label') || field.name || '选择文件',
+          field.accept, field.webkitdirectory ? '目录（传 directory）' : field.multiple ? '多选' : '单选']
+          .filter(Boolean).join(' ');
+      })).catch(() => undefined);
+      if (!labels || source !== frame.url()) { partial = true; continue; }
+      for (const [index, label] of labels.entries()) {
+        controls.push(matches.nth(index));
+        fields.push((id === 1 ? '' : '框架 ' + id + ' ') + label);
+        identities.push(id + ':' + index + ':' + source);
+      }
+    }
+    if (page !== this.page || url !== page.url()) throw stale();
     this.check(signal);
+    if (fields.length)
+      tree =
+        fields.map((text, i) => '- UPLOAD [ref=u' + (i + 1) + '] ' + safeLine(text, text.length)).join('\n') +
+        '\n' +
+        tree;
     const refs = new Map<string, string>();
     for (const line of tree.split('\n')) {
-      const ref = line.match(/\[ref=(e\d+)\]/)?.[1];
+      const ref = line.match(/\[ref=([eu]\d+)\]/)?.[1];
       if (ref && !/password|passcode|密码|验证码/i.test(line)) refs.set(ref, safeLine(line.trim()));
     }
-    return { tree, refs, identity: digest(this.page.url() + '\n' + tree) };
+    if (this.failures.size)
+      tree += '\n近期失败的网络依赖（请核对重试结果）\n' + [...this.failures.values()].join('\n');
+    this.uploadFields = controls;
+    return { tree, refs, identity: digest(JSON.stringify([this.page.url(), tree, identities])),
+      ...(partial && { truncated: true, sourceTruncationReasons: ['unavailable-frame'] }) };
+
   }
   async capture(signal: AbortSignal) {
     this.check(signal);
@@ -275,9 +455,68 @@ export class BrowserPage implements Target {
     this.check(signal);
     return { png, ...this.page.viewportSize()! };
   }
-  async act(a: Action, signal: AbortSignal) {
+  async upload(ref: string, files: string[], signal: AbortSignal, dispatch?: Dispatch,
+      options: { directory?: boolean; chooserWaitMs?: number } = {}) {
     this.check(signal);
-    if (a.action === 'click' && !a.ref) return this.page.mouse.click(a.x!, a.y!);
+    const page = this.page,
+      url = page.url();
+    const field = ref.startsWith('u')
+      ? this.uploadFields[Number(ref.slice(1)) - 1]
+      : page.locator('aria-ref=' + ref);
+    if (!field) throw stale();
+    const direct = await field.evaluate((node) =>
+      node.matches('input[type=file]') ? {
+        multiple: (node as HTMLInputElement).multiple, directory: (node as HTMLInputElement).webkitdirectory,
+      } : null,
+    ).catch(error => {
+      signal.throwIfAborted();
+      throw driverFailure(error, '未找到文件控件，未发送文件。请重新观察并选择上传控件。');
+    });
+    this.check(signal);
+    if (page !== this.page || page.url() !== url) throw stale();
+    const requireMatchingType = (directory?: boolean) => {
+      if (!!options.directory !== !!directory)
+        throw new ComputerError('目录控件需要 directory，普通文件控件需要 path 或 paths。未发送。', 'UPLOAD_DIRECTORY');
+    };
+    if (direct) {
+      requireMatchingType(direct.directory);
+      if (files.length > 1 && !direct.multiple) throw new ComputerError('该控件仅支持单选，未发送文件。请重新观察后选择一个文件。', 'UPLOAD_SINGLE_ONLY');
+      dispatch?.('files');
+      await field.setInputFiles(files, { timeout: 120000 });
+    } else {
+      dispatch?.('chooser');
+      // A delayed chooser still needs transient user activation in Chromium.
+      // Use a read-only evaluation on the same page while waiting, never a second click.
+      const activation = setInterval(() => {
+        if (!signal.aborted && page === this.page && page.url() === url)
+          void page.evaluate(() => document.visibilityState).catch(() => {});
+      }, 2500);
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: options.chooserWaitMs ?? 30000 }).catch(() => undefined),
+        field.click(),
+      ]).finally(() => clearInterval(activation));
+      if (!chooser) throw new ComputerError('按钮未打开文件选择框，未发送文件。请观察页面上的 UPLOAD 控件。', 'UPLOAD_NO_CHOOSER');
+      this.check(signal);
+      if (page !== this.page || page.url() !== url) throw stale();
+      if (chooser.element)
+        requireMatchingType(await chooser.element().evaluate(node => (node as HTMLInputElement).webkitdirectory));
+      this.check(signal);
+      if (page !== this.page || page.url() !== url) throw stale();
+      if (files.length > 1 && !chooser.isMultiple()) throw new ComputerError('该控件仅支持单选，未发送文件。请重新观察后选择一个文件。', 'UPLOAD_SINGLE_ONLY');
+      dispatch?.('files');
+      await chooser.setFiles(files, { timeout: 120000 });
+    }
+    signal.throwIfAborted();
+  }
+  async act(a: Action, signal: AbortSignal, dispatch?: Dispatch) {
+    if (a.ref?.startsWith('u')) throw new ComputerError('选择文件请使用 upload。');
+    this.check(signal);
+    if (this.fullAccess && ['click', 'press'].includes(a.action) && !this.downloading && !this.transfers.length)
+      this.startDownloads();
+    if (a.action === 'click' && !a.ref) {
+      dispatch?.('input');
+      return this.page.mouse.click(a.x!, a.y!);
+    }
     const element = this.page.locator('aria-ref=' + a.ref);
     if ((await element.count()) !== 1) throw stale();
     if (
@@ -286,6 +525,8 @@ export class BrowserPage implements Target {
       )
     )
       throw new ComputerError('请由用户处理敏感字段。');
+    this.check(signal);
+    dispatch?.('input');
     switch (a.action) {
       case 'click':
         return element.click();

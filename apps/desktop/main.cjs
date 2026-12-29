@@ -594,9 +594,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           });
         }
         browserPanels.register();
-        ipcMain.handle('lightmao:computer-preview', (event, op, run, token) => {
+        ipcMain.handle('lightmao:computer-preview', async (event, op, run, token) => {
           trusted(event);
-          return computerPreview?.(op, run, token);
+          return await computerPreview?.(op, run, token) || browserPanels.preview(op, run, token);
         });
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
         registerPhone({ ipcMain, win, trusted });

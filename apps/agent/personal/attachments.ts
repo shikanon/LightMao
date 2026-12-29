@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ImageContent } from '@earendil-works/pi-ai';
 import type { Asset } from '../../../packages/shared/types.ts';
-import type { LocalAttachments } from '../local-attachments.ts';
+import { attachmentDecodeBytes, type LocalAttachments } from '../local-attachments.ts';
 import { attachmentText } from '../attachment-document.ts';
 import { stillPreview } from '../still-image.ts';
 import { type Account, reject } from './account.ts';
@@ -29,8 +29,12 @@ export class PersonalFiles {
     }[] = [];
     let remaining = 8000;
     for (const asset of assets) {
-      const { data } = await this.local.read(this.scope(a), asset.id, signal);
       const file = { name: asset.name, size: asset.size };
+      if (asset.size > attachmentDecodeBytes) {
+        files.push({ ...file, unavailable: true });
+        continue;
+      }
+      const { data } = await this.local.read(this.scope(a), asset.id, signal);
       try {
         if (/^image\/(png|jpeg|webp|gif)$/.test(asset.mime)) {
           const preview = await stillPreview(data, 256000, signal);
@@ -59,10 +63,9 @@ export class PersonalFiles {
     try {
       for (const id of ids) {
         check();
-        const { asset, data } = await this.local.read(this.scope(a), id);
-        check();
-        const copy = await this.local.stage(scope, randomUUID(), asset.name, asset.mime, data);
+        const copy = await this.local.copyToProject(this.scope(a), id, scope);
         staged.push(copy.id);
+        check();
       }
       if (discussion) {
         check();

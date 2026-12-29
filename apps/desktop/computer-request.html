@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; style-src 'unsafe-inline'"
+      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"
     />
     <title>LightMao · 电脑操作</title>
     <style>
@@ -314,6 +314,8 @@
           ></span>
         </button>
       </section>
+      <img id="live" hidden draggable="false" alt="正在连接原网页" tabindex="0"
+        style="margin-top:8px;width:100%;aspect-ratio:1.6;cursor:pointer;border-radius:6px" />
       <div id="choices" role="radiogroup" aria-labelledby="title">
         <button id="allow" class="choice" role="radio" aria-checked="false">
           <span class="index">1.</span><span id="allow-text"></span

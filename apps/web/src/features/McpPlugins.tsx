@@ -9,7 +9,7 @@ import {
   Pencil,
   FolderOpen,
 } from 'lucide-react';
-import type { McpPlugin, McpFileGrant } from '../../../../packages/shared/types';
+import { mcpResponseMiB, type McpPlugin, type McpFileGrant } from '../../../../packages/shared/types';
 import { mcpScope, type ExpertTeamId } from '../../../../packages/shared/expert-teams';
 import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
 import {
@@ -77,6 +77,7 @@ function McpEditor({
           const common = {
             name: String(form.get('name') || '').trim(),
             access: String(form.get('access')),
+            responseLimitMiB: Number(form.get('responseLimitMiB')),
             domains:
               transport === 'stdio'
                 ? String(form.get('domains') || '')
@@ -189,7 +190,7 @@ function McpEditor({
               required
               placeholder="https://example.com/mcp"
             />
-            <small>HTTPS 服务，或本机回环 HTTP；不接受重定向和地址中的凭据。</small>
+            <small>支持 HTTPS、本机和内网 HTTP，最多跟随 8 次跳转。跨站需 HTTPS，不转发凭据。</small>
           </label>
         )}
         <CapabilityScopeFields
@@ -228,6 +229,18 @@ function McpEditor({
             <small>域名放行涵盖该域名的端口及路径，请仅添加插件所需的服务。</small>
           </label>
         )}
+        <label>
+          单次响应上限（MiB）
+          <input
+            name="responseLimitMiB"
+            type="number"
+            min={mcpResponseMiB.min}
+            max={mcpResponseMiB.max}
+            defaultValue={plugin?.responseLimitMiB ?? mcpResponseMiB.default}
+            required
+          />
+          <small>可设为 {mcpResponseMiB.min}–{mcpResponseMiB.max}。各次响应独立计算，大响应会占用更多内存。</small>
+        </label>
         <label>
           {transport === 'stdio' ? '插件专用环境变量（JSON，可选）' : '请求头（JSON，可选）'}
           <textarea
@@ -275,8 +288,11 @@ function McpReview({
 }) {
   const w = useWorkspace(),
     [selected, setSelected] = useState(plugin.approvedTools),
+    [filter, setFilter] = useState(''),
+    [shown, setShown] = useState(40),
     [busy, setBusy] = useState(false);
   const scope = mcpScope(plugin);
+  const filtered = plugin.tools.filter(t => (t.name + ' ' + t.description).toLowerCase().includes(filter.toLowerCase()));
   async function approve() {
     setBusy(true);
     try {
@@ -312,6 +328,12 @@ function McpReview({
             : '以下名称、描述和只读属性由远程服务提供。所选工具可能向服务方发送调用参数，请核对服务及用途。'}
         </p>
       </div>
+      {!!plugin.skippedTools?.length && <details>
+        <summary>{plugin.skippedTools.length} 项不兼容，已单独跳过</summary>
+        {plugin.skippedTools.map(t => <p key={t.name}>{t.name} · {t.reason}</p>)}
+      </details>}
+      {plugin.tools.length > 8 && <input type="search" aria-label="搜索 MCP 工具" placeholder="按名称或说明查找工具"
+        value={filter} onChange={e => { setFilter(e.target.value); setShown(40); }} />}
       <div className="mcp-review-toolbar">
         <button
           className="text-button"
@@ -322,7 +344,7 @@ function McpReview({
         <span>{selected.length} 项已选</span>
       </div>
       <div className="mcp-tool-list">
-        {plugin.tools.map((tool) => {
+        {filtered.slice(0, shown).map((tool) => {
           const blocked = plugin.access === 'read' && !tool.readOnly;
           return (
             <article key={tool.name}>
@@ -359,6 +381,9 @@ function McpReview({
           );
         })}
       </div>
+      {filtered.length > shown && <button className="text-button" onClick={() => setShown(n => n + 40)}>
+        继续显示（已显示 {shown} / {filtered.length}）
+      </button>}
       {!plugin.tools.length && <p className="form-hint">服务未提供工具，无法启用。</p>}
       <footer>
         <button className="button secondary" onClick={onClose} disabled={busy}>

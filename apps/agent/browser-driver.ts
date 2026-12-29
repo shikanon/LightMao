@@ -16,22 +16,38 @@ import {
   type BrowserRenderingCapture,
 } from '../../packages/shared/system-one.ts';
 
-export type BrowserInput =
+export type BrowserInput = { expectedDownloads?: number } & (
   | { action: 'activate'; actionId: string; text?: string }
+  | { action: 'upload'; actionId: string; files: string[]; origin: string; directory?: boolean; chooserWaitMs?: number }
   | { action: 'click'; x: number; y: number }
   | { action: 'press'; key: string; durationMs?: number }
   | { action: 'scroll'; deltaY: number }
-  | { action: 'back' | 'forward' | 'reload' };
+  | { action: 'back' | 'forward' | 'reload' });
+export type BrowserTransfer = {
+  batch: string; id: string; state: string; path: string; bytes: number; sha256?: string; verified?: boolean;
+};
 
 export interface BrowserView {
   visible: boolean;
+  background?: boolean;
+  permissionNotice?: string;
+  permissionPending?: boolean;
+  networkFailures?: { origin: string; code: string; resource: string }[];
+  popup?: { depth: number; returned?: boolean };
   sandbox: boolean;
   contextIsolation: boolean;
   nodeIntegration: boolean;
   viewport: { width: number; height: number };
   canGoBack: boolean;
   canGoForward: boolean;
-  observation: DecisionObservation;
+  observation: DecisionObservation & {
+    sourceTruncationReasons?: string[];
+    uploads?: { id: string; label: string; multiple: boolean; accept: string; directory?: boolean; scope?: string }[];
+  };
+  fileSelection?: { count: number; verified: boolean; mode?: 'directory-list' };
+  download?: { state: string; path: string; bytes: number };
+  downloads?: BrowserTransfer[];
+  downloadBatches?: { batch: string; expected: number; missing: number; expired: boolean }[];
 }
 
 interface BrowserAudioSource {
@@ -149,6 +165,7 @@ export class BrowserDriver {
         p.reject(
           Object.assign(Error(data.error || '浏览器动作未执行'), {
             outcome: data.outcome,
+            ...(typeof data.filesDispatched === 'boolean' && { filesDispatched: data.filesDispatched }),
             ...(viewport.success ? { viewportReceipt: viewport.data } : {}),
             ...(failure.success && failure.data.boundary === 'worker' &&
               failure.data.commandId === data.id &&
@@ -187,12 +204,12 @@ export class BrowserDriver {
     reason: 'worker-ended' | 'rpc-timeout' | 'driver-closed',
   ) {
     return Object.assign(Error(message), {
-      ...(this.builtIn ? { outcome: 'unknown' } : {}),
+      ...(this.builtIn ? { outcome: reason === 'driver-closed' ? 'not_executed' : 'unknown' } : {}),
       browserFailure: browserFailureDiagnosticSchema.parse({
         protocol: 'browser-rpc-failure-v1', provenance: 'host-browser-rpc', boundary: 'driver',
         commandId: id, operation: this.operation(op),
         stage: reason === 'driver-closed' ? 'rpc-dispatch' : 'rpc-response',
-        reason, outcome: 'unknown', observedAt: new Date().toISOString(), acceptance: false,
+        reason, outcome: this.builtIn && reason === 'driver-closed' ? 'not_executed' : 'unknown', observedAt: new Date().toISOString(), acceptance: false,
       }),
     });
   }
@@ -204,7 +221,8 @@ export class BrowserDriver {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(this.transportFailure('浏览器观察/动作超过时限', id, op, 'rpc-timeout'));
-      }, 20000);
+      }, op === 'browser_input' && (args.input as BrowserInput | undefined)?.action === 'upload'
+        ? ((args.input as { chooserWaitMs?: number }).chooserWaitMs ?? 30000) + 20000 : 20000);
       this.pending.set(id, { resolve, reject, timer, operation: op });
       const request = JSON.stringify({ id, op, ...args });
       if (this.ipc) this.child.send(request);
@@ -213,14 +231,16 @@ export class BrowserDriver {
   }
   initBrowser(url: string, options: {
     fullAccess?: boolean;
+    allowedOrigins?: string[];
     reveal?: boolean;
+    background?: boolean;
     resourceScope?: string;
     viewport?: { width: number; height: number };
   } = {}) {
     if (!this.builtIn) throw Error('请使用独立的内置浏览器实例。');
     return this.request<BrowserView>('init', {
-      url, fullAccess: options.fullAccess === true, resourceScope: options.resourceScope,
-      viewport: options.viewport, visible: true,
+      url, allowedOrigins: options.allowedOrigins, fullAccess: options.fullAccess === true, resourceScope: options.resourceScope,
+      viewport: options.viewport, visible: !options.background, background: options.background,
     });
   }
   browserObserve() {

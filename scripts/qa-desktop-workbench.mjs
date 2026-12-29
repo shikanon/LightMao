@@ -2,7 +2,7 @@ import { checkHidden, desktopEntry, hidden } from './qa-desktop-launch.mjs';
 import { silentWav } from './qa-audio-sample.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron } from 'playwright';
@@ -90,6 +90,22 @@ try {
     await page.getByRole('button', { name: '移除附件 sample.wav' }).click();
     await attachment.waitFor({ state: 'detached' });
     console.log('Verified Windows composer upload and audio processing without external FFmpeg');
+  }
+  if (process.argv.includes('--large-attachment')) {
+    const file = join(dataDir, 'oversized-fixture.mp4');
+    const size = 257 * 1024 * 1024;
+    await writeFile(file, 'LightMao local attachment fixture');
+    await truncate(file, size);
+    const uploaded = page.waitForResponse(r =>
+      r.request().method() === 'POST' && r.url().endsWith('/attachments'));
+    await page.getByLabel('添加对话附件', { exact: true }).setInputFiles(file);
+    const response = await uploaded;
+    assert.equal(response.status(), 200);
+    const asset = await response.json();
+    assert.equal(asset.size, size);
+    assert.equal(asset.name, 'oversized-fixture.mp4');
+    await page.locator('.attachment-ready').getByText('本机引用', { exact: true }).waitFor();
+    console.log('PASS desktop composer staged 257 MiB video without reference decoding');
   }
   await composer.fill('请检查项目目录并概括当前进度。');
   await composer.press('Enter');

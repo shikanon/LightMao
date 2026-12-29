@@ -813,7 +813,7 @@ for (const phase of ['main', 'review'] as const)
           objective: '仅验证私有子任务生命周期',
           milestones: ['保持实际子请求待处理'],
           roles: [{ id: 'observer', name: '独立只读观察', kind: 'reviewer', writePaths: [] }],
-        });
+        }, parentId);
         const task = await local.collaboration.delegate(
           owner,
           login.token,

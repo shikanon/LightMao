@@ -10,16 +10,19 @@ import { join } from 'node:path';
 import { _electron } from 'playwright';
 import qrcode from 'qrcode-generator';
 import { qaArtifactDirectory } from './verification-output.mjs';
+import { uploadFixture } from './qa-browser-upload.mjs';
 
 const output = await qaArtifactDirectory('browser-panel');
 console.log(output);
 const dataDir = await mkdtemp(join(tmpdir(), 'lightmao-panel-'));
 const answers = [];
 let step = 0;
-const profileQA = process.argv.includes('--profiles');
+const uploads = process.argv.includes('--upload') ? uploadFixture() : undefined;
+const profileQA = !!uploads || process.argv.includes('--profiles');
 let handoffResult, continuedResult;
 const upstream = createServer(async (req, res) => {
   if (profileQA && req.headers.host === 'profile.test:' + upstream.address().port) {
+    if (uploads) return uploads.serve(req, res);
     if (req.url === '/scan' && !req.headers.cookie?.includes('scan=ready')) {
       return res.writeHead(302, {
         'Set-Cookie': 'scan=ready; HttpOnly; Path=/scan',
@@ -61,6 +64,7 @@ const upstream = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
+  uploads?.checkModelInput(body);
   if (!body.stream) return res.writeHead(400).end('{}');
   // This fixture makes the model request tools it has not loaded yet.
   const requested = answers[0]?.name;
@@ -138,7 +142,8 @@ const api = await createApi({
   contextWindowTokens: 258000,
 });
 let desktop, page;
-try {
+const errors = [];
+async function checkPanel() {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const profile = join(dataDir, 'profile');
   const env = { ...process.env };
@@ -161,7 +166,6 @@ try {
   });
   page = await desktop.firstWindow();
   page.setDefaultTimeout(12000);
-  const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const button = (name) => page.getByRole('button', { name, exact: true });
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
@@ -257,6 +261,7 @@ try {
     await page.getByRole('textbox', { name: '发送消息', exact: true }).fill(prompt);
     await button('发送消息').click();
   };
+  if (uploads) return uploads.run({ desktop, page, root, send, visible, port: upstream.address().port });
   await send(
     '列出项目里的日游与夜游路线，再给一个参考链接。',
     '可以对比这两条路线。\n\n[日游路线](index.html) · [夜游路线](moon.html) · [参考站点](https://example.com/)',
@@ -794,6 +799,9 @@ try {
     await visible('未登录');
     assert.equal((await read())[1], null);
   }
+}
+try {
+  await checkPanel();
   assert.deepEqual(errors, []);
   console.log('Browser panel QA passed');
 } catch (e) {

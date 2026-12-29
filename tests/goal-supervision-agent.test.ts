@@ -1580,7 +1580,7 @@ for (const tamper of [true, false]) test(
     }, async ({ local, owner, headers, project, session, reviews, until }) => {
       const started = await local.app.inject({
         method: 'POST', url: '/local/sessions/' + session.id + '/runs', headers,
-        payload: { prompt: '只读检查项目根目录，不要修改文件。', mode: 'ark', workMode: 'goal' },
+        payload: { prompt: '只读检查项目根目录，不要修改文件。', filePolicy: {mode:'read-only'}, mode: 'ark', workMode: 'goal' },
       });
       assert.equal(started.statusCode, 200, started.body);
       await until(() => reviews.length === 1, 'report was not independently reviewed');

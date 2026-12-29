@@ -6,7 +6,7 @@ import { ComputerError, type Rect } from './target.ts';
 export type Approval = { target: string; detail: string } & (
   | { kind: 'open' | 'action' | 'screenshot'; externalWeb?: boolean; permission?: 'accessibility' | 'screen' }
   | { kind: 'download'; native: boolean }
-  | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' | 'panel' }
+  | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' | 'panel' | 'interactive' }
 );
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
 // Workbench-only capabilities. No window identifiers, URLs or input commands
@@ -15,12 +15,14 @@ export interface WindowPreview {
   token: string;
   name: string;
   focus?: () => Promise<void>;
+  // Private to the local approval window, never exposed through the workbench preview.
+  handoff?: (input: import('./target.ts').HandoffInput) => Promise<{ data: string; origin: string } | undefined>;
   frame: () => Promise<{ png: Buffer } | { data: string } | undefined>;
 }
 export interface ComputerHost {
   readonly platform?: ComputerPlatform;
   present?(run: string, preview?: WindowPreview): void;
-  openWebUrl?(run: string, url: string, signal: AbortSignal): Promise<boolean>;
+  openWebUrl?(run: string, url: string, signal: AbortSignal): Promise<boolean | {app:string}>;
   chooseFile(run: string, file: FileRequest, signal: AbortSignal): Promise<string | undefined>;
   ask(
     run: string,
@@ -45,10 +47,10 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
   const stops = new Map<string, () => void>();
   const previews = new Map<string, WindowPreview>();
   port.on('message', ({ data }) => {
-    const message = data as { computer?: string; run: string; id: string; token: string; result: unknown };
+    const message = data as { computer?: string; run: string; id: string; token: string; input: import("./target.ts").HandoffInput; result: unknown };
     if (message?.computer === 'reply') pending.get(message.id)?.(message.result);
     if (message?.computer === 'stop') stops.get(message.run)?.();
-    if (message?.computer === 'frame' || message?.computer === 'focus') {
+    if (message?.computer === 'frame' || message?.computer === 'focus' || message?.computer === 'handoff-input') {
       const { run, id, token } = message;
       const source = previews.get(run);
       const respond = async () => {
@@ -58,7 +60,8 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
           await source.focus();
           return { focused: true };
         }
-        const frame = await source.frame();
+        const frame = message.computer === 'handoff-input'
+          ? await source.handoff?.(message.input) : await source.frame();
         if (source === previews.get(run)) return frame;
       };
       void respond()
@@ -115,7 +118,10 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
       });
     },
     async openWebUrl(run, url, signal) {
-      return (await send(run, { openWebUrl: url }, signal)) === true;
+      const reply = await send(run, { openWebUrl: url }, signal);
+      if (reply && typeof reply === 'object' && 'app' in reply && typeof reply.app==='string' &&
+          /^[\p{L}\p{N}][\p{L}\p{N} ._()\-+]{0,79}$/u.test(reply.app)) return {app:reply.app};
+      return reply === true;
     },
     async chooseFile(run, file, signal) {
       const path = await send(run, { file }, signal);

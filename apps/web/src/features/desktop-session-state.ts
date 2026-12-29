@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS as MAX_DRAFT_LENGTH } from '../../../../packages/shared/task-requirements';
 export interface ConversationScope {
   backendId?: string;
   ownerId: string;
@@ -33,7 +34,7 @@ export interface ConversationPosition {
 }
 const PREFIX = 'lightmao.desktop-conversation.v1:';
 export const MAX_ATTACHMENTS = 8;
-export const MAX_DRAFT_LENGTH = 12000;
+export { MAX_DRAFT_LENGTH };
 export const EMPTY_DRAFT: ConversationDraft = Object.freeze({
   text: '',
   attachments: [],
@@ -81,7 +82,7 @@ function attachment(value: unknown): ConversationAttachment | undefined {
 export function readConversationDraft(storage: StorageLike, key: string): ConversationDraft {
   try {
     const raw = storage.getItem(key);
-    if (!raw || raw.length > 32000) return EMPTY_DRAFT;
+    if (!raw || raw.length > 6 * MAX_DRAFT_LENGTH + 16_384) return EMPTY_DRAFT;
     const value = JSON.parse(raw);
     if (typeof value.text !== 'string' || !Array.isArray(value.attachments)) return EMPTY_DRAFT;
     return {

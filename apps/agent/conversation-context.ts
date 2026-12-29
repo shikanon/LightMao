@@ -749,6 +749,9 @@ export class ConversationContext {
       mode: Mode;
       /** Trusted host policy. A continuous Goal has no cumulative summary-batch limit. */
       continuous?: boolean;
+      /** A live main run can keep advancing the verified cursor while its controller is active.
+       * This does not enable the larger Goal memory budget or replay uncertain requests. */
+      autoContinueSummaries?: boolean;
       signal: AbortSignal;
       wrapStream?: (fn: StreamFunction, operation?: 'summary' | 'recomposition') => StreamFunction;
       onDispute?: (input: {
@@ -3122,7 +3125,8 @@ export class ConversationContext {
       while (cursor < units.length) {
         signal.throwIfAborted();
         maxChars = summaryVisibleBudget(this.window, items, expanded);
-        if (!this.options.continuous && this.calls >= CONTEXT_POLICY.batches)
+        if (!this.options.continuous && !this.options.autoContinueSummaries &&
+            this.calls >= CONTEXT_POLICY.batches)
           fail(
             'CONTEXT_SUMMARY_PENDING',
             '历史较长，本轮已保存四批整理进度。原对话保留；明确重试会复用已完成进度，不重跑工具。',

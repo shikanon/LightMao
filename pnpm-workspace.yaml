@@ -5,6 +5,7 @@ allowBuilds:
   agent-desktop: false
   '@google/genai': false
   esbuild: true
+  node-pty: true
   protobufjs: false
   electron: true
 minimumReleaseAgeExclude:
@@ -13,3 +14,4 @@ patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.81': patches/@anthropic-ai__sandbox-runtime@0.0.81.patch
   '@earendil-works/pi-ai@1.4.0': patches/@earendil-works__pi-ai@1.4.0.patch
   '@electron/osx-sign@2.7.2': patches/@electron__osx-sign@2.7.2.patch
+  'node-pty@1.1.0': patches/node-pty@1.1.0.patch

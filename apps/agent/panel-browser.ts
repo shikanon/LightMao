@@ -11,7 +11,7 @@ export type BrowserSurface = Pick<
   | 'screenshot'
   | 'done'
   | 'close'
-> & { detach?: () => void; idle?: () => void; reveal?: () => Promise<void> };
+> & { allowOrigins?: (origins: string[]) => Promise<void>; detach?: () => void; idle?: () => void; reveal?: (handoff?: boolean, run?: string, background?: boolean) => Promise<void> };
 export type PanelTarget = {
   owner: string;
   project: string;
@@ -20,6 +20,8 @@ export type PanelTarget = {
   entry?: string;
   browserMode?: 'shared' | 'isolated';
   delegated?: boolean;
+  background?: boolean;
+  profile?: import('./desktop-runtime.ts').BrowserProfile;
 };
 
 // Private utility-process channel. Neither tool input nor the UI chooses a
@@ -33,6 +35,9 @@ export function panelBrowsers(port: ParentPort) {
     result: unknown;
     error?: string;
     outcome?: string;
+    reason?: string;
+    stage?: string;
+    filesDispatched?: boolean;
   };
   const views = new Map<string, (value: Response) => void>();
   port.on('message', ({ data }) => {
@@ -58,10 +63,18 @@ export function panelBrowsers(port: ParentPort) {
       else pending.get(message.id)?.(message);
     });
     function request<T>(op: string, args: object = {}): Promise<T> {
-      if (!views.has(token)) return Promise.reject(Error('网页标签已关闭'));
+      if (!views.has(token))
+        return Promise.reject(
+          Object.assign(Error('网页标签已关闭'), {
+            browserFailure: { reason: 'window-closed', stage: 'rpc-dispatch' },
+            outcome: 'not_executed',
+          }),
+        );
       const id = ++sequence;
       return new Promise<T>((resolve, reject) => {
-        const timer = setTimeout(() => pending.get(id)?.(), 20_000);
+        const input = (args as { input?: BrowserInput }).input;
+        const timer = setTimeout(() => pending.get(id)?.(), input?.action === 'upload'
+          ? (input.chooserWaitMs ?? 30000) + 20000 : 20_000);
         pending.set(id, (message) => {
           clearTimeout(timer);
           pending.delete(id);
@@ -69,7 +82,8 @@ export function panelBrowsers(port: ParentPort) {
           else
             reject(
               Object.assign(Error(message?.error ?? '网页标签已关闭或响应超时，请重新观察。'), {
-                browserFailure: true,
+                browserFailure: { reason: message?.reason ?? 'panel-timeout', stage: message?.stage ?? op },
+                filesDispatched: message?.filesDispatched,
                 outcome: message?.outcome ?? 'unknown',
               }),
             );
@@ -87,7 +101,8 @@ export function panelBrowsers(port: ParentPort) {
     return {
       done,
       initBrowser: (url, options) => request<BrowserView>('init', { url, ...options }),
-      reveal: () => request<void>('reveal'),
+      reveal: (handoff = false, run, background) => request<void>('reveal', { handoff, run, background }),
+      allowOrigins: origins => request<void>('browser_dependencies', { origins }),
       browserObserve: () => request<BrowserView>('browser_observe'),
       browserVisible: () => request<boolean>('browser_observe', { visibilityOnly: true }),
       browserInput: (observationId: string, input: BrowserInput) =>

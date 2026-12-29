@@ -81,9 +81,14 @@ test('desktop replies are scoped to one tab and a closed tab cancels pending wor
   receive({ data: { ...sent[1], browser: 'reply', ok: true, result: true } });
   assert.equal(await b, true);
   receive({ data: { browser: 'closed', token: sent[0].token } });
-  await assert.rejects(a, /已关闭/);
+  await assert.rejects(a, { message: /已关闭/, outcome: 'unknown' });
   await first.done;
   second.detach!();
   assert.equal(sent.at(-1)?.browser, 'detach');
-  await assert.rejects(second.browserVisible(), /已关闭/);
+  await assert.rejects(second.browserVisible(), {
+    message: /已关闭/,
+    browserFailure: { reason: 'window-closed', stage: 'rpc-dispatch' },
+    outcome: 'not_executed',
+  });
+  assert.equal(sent.length, 3);
 });

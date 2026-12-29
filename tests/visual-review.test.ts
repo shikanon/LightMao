@@ -496,7 +496,8 @@ test('restarting after a lost response blocks new experiments until the original
 
 test('read, write, plan, direct image input and independent upload use distinct permissions', async (t) => {
   const { options, run, base, s, set, remote } = await harness(t);
-  const pool = createVisualReviewTools(run, visualToolNames);
+  let policy: 'normal' | 'read-only' = 'normal';
+  const pool = createVisualReviewTools(run, visualToolNames, () => policy);
   const readOnly = createVisualReviewTools(
     new VisualRun({ ...options, writable: false }),
     visualToolNames,
@@ -525,8 +526,9 @@ test('read, write, plan, direct image input and independent upload use distinct 
     /不能读取/,
   );
   set('只读评审，不要修改项目文件');
+  policy = 'read-only';
   assert.ok(
-    !createVisualReviewTools(run, visualToolNames).some(
+    !createVisualReviewTools(run, visualToolNames, () => policy).some(
       (t) => t.name === 'promote_visual_candidate',
     ),
   );

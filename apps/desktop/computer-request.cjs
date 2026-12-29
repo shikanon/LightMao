@@ -3,20 +3,24 @@ const { join } = require('node:path');
 
 const { privacyURL, macPermissions } = require('./system-permissions.cjs');
 function permissions() {
+  // UIA and AT-SPI enforce access when connecting. There is no macOS settings pane.
+  if (process.platform !== 'darwin') return { accessibility: true, screen: true };
   const { accessibility, screen } = macPermissions(systemPreferences);
   return { accessibility: accessibility === 'granted', screen: screen === 'granted' };
 }
 
 // The only source of answers is this local, sandboxed window. Neither the
 // workbench renderer nor an inspected web page has a channel to approve.
-function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWindow } = {}) {
+function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWindow, interactive } = {}) {
   if (signal?.aborted) return Promise.resolve(false);
   const sidebar = approval.kind === 'handoff' && approval.resume === 'panel';
   const area = sidebar && mainWindow && !mainWindow.isDestroyed()
     ? screen.getDisplayMatching(mainWindow.getBounds()).workArea
     : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const maxWidth = sidebar ? Math.max(320, Math.floor(area.width * 0.4)) : 464;
-  const width = Math.min(464, maxWidth, area.width - 32);
+  const width = interactive
+    ? Math.min(1140, area.width - 32, Math.max(400, Math.floor((area.height - 385) * 1.6)))
+    : Math.min(464, maxWidth, area.width - 32);
   const panel = new BrowserWindow({
     title: 'LightMao · 电脑操作',
     width,
@@ -46,9 +50,11 @@ function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWin
   return new Promise((resolve) => {
     let settled = false;
     let shown = false;
+    let monitor;
     function finish(yes) {
       if (settled) return;
       settled = true;
+      clearInterval(monitor);
       signal?.removeEventListener('abort', cancel);
       if (!panel.isDestroyed()) panel.destroy();
       resolve(yes && !signal?.aborted);
@@ -59,9 +65,18 @@ function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWin
     contents.once('render-process-gone', cancel);
     contents.once('preload-error', cancel);
     const refresh = (failed = false) => {
-      if (!settled && guide) contents.send('computer:permissions', permissions(), failed);
+      if (settled || !guide) return;
+      const status = permissions();
+      contents.send('computer:permissions', status, failed);
+      // Only an existing full-access grant can be resumed automatically.
+      // Hand-offs and per-action confirmations still need the user's decision.
+      if (shown && fullAccess && approval.permission && status[approval.permission] && approval.kind !== 'handoff')
+        finish(true);
     };
     panel.on('focus', () => refresh());
+    if (interactive) contents.ipc.handle('computer:interactive', (event, input) => {
+      if (!settled && shown && event.senderFrame === contents.mainFrame) return interactive(input);
+    });
     contents.ipc.on('computer:request', (event, action, value) => {
       if (settled || event.senderFrame !== contents.mainFrame) return;
       if (action === 'size' && Number.isFinite(value)) {
@@ -69,6 +84,8 @@ function showRequest(approval, { signal, shortcut, onCreate, fullAccess, mainWin
         if (!shown) {
           shown = true;
           panel.showInactive();
+          if (fullAccess && approval.permission && approval.kind !== 'handoff')
+            monitor = setInterval(refresh, 750);
         }
         return;
       }

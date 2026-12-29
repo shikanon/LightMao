@@ -39,7 +39,7 @@ function installComputerUse(child, getWindow) {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
       win.webContents.send('lightmao:computer-preview-changed', a.run, target?.token);
   }
-  function query(a, op) {
+  function query(a, op, input) {
     const id = randomUUID();
     return new Promise((resolve) => {
       function finish(result) {
@@ -50,7 +50,7 @@ function installComputerUse(child, getWindow) {
       const timer = setTimeout(finish, 8000);
       pending.set(id, finish);
       try {
-        child.postMessage({ computer: op, id, run: a.run, token: a.target.token });
+        child.postMessage({ computer: op, id, run: a.run, token: a.target.token, ...(input && { input }) });
       } catch {
         finish();
       }
@@ -156,6 +156,14 @@ function installComputerUse(child, getWindow) {
           url.username || url.password || url.origin !== expected) return false;
       // Agent dispatch only. Links the user clicks use the normal desktop handler.
       await shell.openExternal(url.href, { activate: false });
+      // Resolve the OS handler without sending a private URL over a second channel.
+      try {
+        const name = app.getApplicationNameForProtocol(url.protocol);
+        const known = { 'Google Chrome': 'chrome', 'Microsoft Edge': 'msedge', Firefox: 'firefox',
+          'Mozilla Firefox': 'firefox', 'Brave Browser': 'brave', Chromium: 'chromium' };
+        const handler = process.platform === 'darwin' ? name : known[name] || name;
+        if (handler) return { app: handler };
+      } catch {}
       return true;
     }
     if (png) return active?.bar && !active.busy ? preview(png, message.clip) : false;
@@ -183,6 +191,7 @@ function installComputerUse(child, getWindow) {
       !pause &&
       (!approval.permission || permissions()[approval.permission] === true);
     a.busy = true;
+    const source = a.target;
     a.waiting = !automatic;
     if (!automatic) a.bar?.hide();
     a.nextFile = undefined;
@@ -192,6 +201,9 @@ function installComputerUse(child, getWindow) {
         automatic ||
         (await showRequest(approval, {
           mainWindow: getWindow?.(),
+          interactive: approval.resume === 'interactive' && source
+            ? input => active === a && a.waiting && a.target === source && query(a, 'handoff-input', input)
+            : undefined,
           signal: a.controller.signal,
           shortcut: a.registered,
           fullAccess: message.fullAccess === true,
@@ -204,7 +216,7 @@ function installComputerUse(child, getWindow) {
         a.webTarget = approval.target;
       if (approval.kind === 'download')
         a.nextFile = { mode: approval.native ? 'verify' : 'save', automatic };
-      if ((!automatic || !a.bar) && (!pause || ['window', 'panel'].includes(approval.resume))) indicator(a);
+      if ((!automatic || !a.bar) && (!pause || ['window', 'panel', 'interactive'].includes(approval.resume))) indicator(a);
       return true;
     } finally {
       a.busy = a.waiting = false;

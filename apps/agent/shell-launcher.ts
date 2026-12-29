@@ -1,3 +1,4 @@
+import { launchTerminal, type TerminalSize } from './shell-terminal.ts';
 import { protectedMounts } from './file-policy.ts';
 import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
@@ -114,7 +115,7 @@ async function powershellArgs(command: string, scratch: string) {
 
 // Linux and Windows currently have no full OS runner in IsolatedExecutor.
 // Run natively as the desktop user, with a clean environment.
-async function nativeShell(command: string, root: string, cwd: string, fullDisk: boolean, signal?: AbortSignal): Promise<IsolatedProcess> {
+async function nativeShell(command: string, root: string, cwd: string, fullDisk: boolean, signal?: AbortSignal, terminal?: TerminalSize): Promise<IsolatedProcess> {
   const windows = process.platform === 'win32';
   const scratch = await mkdtemp(join(tmpdir(), 'lm-shell-'));
   try {
@@ -130,6 +131,8 @@ async function nativeShell(command: string, root: string, cwd: string, fullDisk:
     env.PATH = bundledMediaDirectory() + delimiter + env.PATH;
     const args = windows ? await powershellArgs(command, scratch) : bashArgs(command);
     signal?.throwIfAborted();
+    if (terminal) return await launchTerminal(binary, windows ? args.filter(arg => arg !== '-NonInteractive') : args,
+      cwd, env, scratch, terminal);
     const child = spawn(binary, args, { cwd, env, detached: !windows, windowsHide: true, stdio: 'pipe' });
     const endPipes = () => {
       child.stdin.destroy();
@@ -179,26 +182,27 @@ async function nativeShell(command: string, root: string, cwd: string, fullDisk:
 
 export async function launchShell(
   executor: IsolatedExecutor,
-  request: { root: string; command: string; cwd?: string; fullDisk?: boolean; protectedPaths?: readonly string[]; attachmentPaths?: ReadonlySet<string> },
+  request: { root: string; command: string; cwd?: string; tty?: boolean; cols?: number; rows?: number; fullDisk?: boolean; protectedPaths?: readonly string[]; attachmentPaths?: ReadonlySet<string> },
   signal?: AbortSignal,
 ): Promise<IsolatedProcess> {
   signal?.throwIfAborted();
   if (!request.command.trim() || request.command.includes('\0')) throw Error('请提供有效的命令');
+  const terminal = request.tty ? { cols: request.cols ?? 100, rows: request.rows ?? 28 } : undefined;
   const root = await realpath(request.root);
   const cwd = await workingDirectory(root, request.cwd, request.fullDisk);
   if (process.platform !== 'darwin') {
     if (request.protectedPaths?.length && !await protectedMounts(root, request.protectedPaths))
       throw Object.assign(Error('无法保证指定文件只读，未启动命令。'), { code: 'PROTECTED_PATH_UNAVAILABLE' });
-    return nativeShell(request.command, root, cwd, !!request.fullDisk, signal);
+    return nativeShell(request.command, root, cwd, !!request.fullDisk, signal, terminal);
   }
   const status = await executor.ready();
   if (!status.available) throw Object.assign(Error(status.error || 'macOS 沙箱不可用'), { code: 'SHELL_UNAVAILABLE' });
   const tools = await macTools(root, request.fullDisk);
   signal?.throwIfAborted();
   return executor.spawn('/bin/bash', bashArgs(request.command), {
-    root, cwd, writable: true, fullDisk: request.fullDisk, ...tools, protectedPaths: request.protectedPaths,
+    root, cwd, terminal, writable: true, fullDisk: request.fullDisk, ...tools, protectedPaths: request.protectedPaths,
     shellNetwork: request.fullDisk ? 'system' : undefined,
     readPaths: [...tools.readPaths, ...(request.attachmentPaths || [])],
-    env: { LIGHTMAO_PROJECT_ROOT: root, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: { LIGHTMAO_PROJECT_ROOT: root, GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: terminal ? '1' : '0' },
   });
 }

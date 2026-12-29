@@ -149,7 +149,7 @@ test('undeclared calls cannot recover denied, withheld, planning or read-only wr
     capabilityLoader(pool.filter(t => t.name !== 'write_file'), '查看', false),
     capabilityLoader(pool, '查看', false, tools => tools.filter(t => t.name !== 'write_file')),
     capabilityLoader(pool, '创建项目', true),
-    capabilityLoader(pool, '只读，不要写入文件', false),
+    capabilityLoader(pool, '只读，不要写入文件', false, undefined, {filePolicy: () => 'read-only'}),
   ]) {
     const before = loader.loadedGroups();
     assert.equal(loader.recoverMissingTool('write_file'), undefined);

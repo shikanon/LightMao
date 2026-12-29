@@ -9,7 +9,7 @@ import type { BrowserInputCommand } from '../../packages/shared/browser-input-re
 import { decodePng } from '../../packages/shared/rgba-png.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { BrowserDriver } from './browser-driver.ts';
-import { browserGameMediaType } from './browser-media-type.ts';
+import { projectResourceType } from './browser-media-type.ts';
 import { fileDigest, verifiedArtifactBytes } from './engine-files.ts';
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import type { IsolatedExecutor } from './isolation.ts';
@@ -66,21 +66,7 @@ function controlErrors(
     .map(({ id, reason }) => '[' + reason + '] ' + id + ' ' + controlMessages[reason]);
 }
 
-// Files used by static 3D engines in addition to common browser assets.
-const modelAssets = new Map([
-  ['.gltf', 'model/gltf+json'],
-  ['.glb', 'model/gltf-binary'],
-  ['.ktx2', 'image/ktx2'],
-  ...['.bin', '.hdr', '.exr', '.drc', '.fbx', '.obj', '.mtl', '.basis'].map(
-    (extension) => [extension, 'application/octet-stream'] as const,
-  ),
-]);
-
-export function projectResourceType(path: string) {
-  return path.toLowerCase().endsWith('.htm')
-    ? 'text/html; charset=utf-8'
-    : browserGameMediaType(path) || modelAssets.get(extname(path).toLowerCase());
-}
+export { projectResourceType };
 
 // Hash everything the renderer can request, including newly added files that
 // previously returned 404. A list of successful requests alone misses lazy

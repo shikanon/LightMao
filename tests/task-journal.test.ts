@@ -194,6 +194,40 @@ test('manual request retry is idempotent; transient failures retain queued work,
   }
 });
 
+test('a capacity race keeps the same occurrence and future schedule, only lost access pauses it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-capacity-'));
+  const store = new Store(join(dir, 'db.sqlite'));
+  let time = Date.now();
+  const journal = new TaskJournal(store, () => time);
+  try {
+    const current = task();
+    store.put('schedule', owner, current);
+    const trigger = journal.enqueue(owner, current.id, 'scheduled')!;
+    const schedule = () => store.get<Schedule>('schedule', current.id, owner)!;
+    const next = schedule().nextRunAt;
+    for (const [i, error] of [
+      { statusCode: 429, code: 'PROJECT_CAPACITY_WAIT' },
+      { statusCode: 429, code: 'PROJECT_RATE_LIMIT' },
+      { statusCode: 409, code: 'PROJECT_AUTH_CHANGED' },
+    ].entries()) {
+      journal.failed(owner, trigger.id, error);
+      assert.equal(schedule().enabled, true);
+      assert.equal(schedule().nextRunAt, next);
+      assert.equal(schedule().lastStatus, 'queued');
+      assert.equal(journal.pending().length, 0);
+      time += 5000 * 2 ** i;
+      assert.deepEqual(journal.pending().map(t => t.id), [trigger.id]);
+    }
+    journal.failed(owner, trigger.id, { statusCode: 403, code: 'PROJECT_AUTH_REQUIRED' });
+    assert.equal(schedule().enabled, false);
+    assert.equal(schedule().lastStatus, 'project_unavailable');
+    assert.equal(journal.get(owner, trigger.id)?.nextAttemptAt, undefined);
+  } finally {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('daily triggers use a local calendar-day key across a repeated DST hour; a nonexistent local time moves to the next day', async () => {
   const { nextOccurrence } = await import('../apps/agent/scheduler.ts');
   const daily = {

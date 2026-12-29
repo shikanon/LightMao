@@ -56,7 +56,7 @@ export interface VisualRunOptions extends ReviewScope {
   apiUrl: string;
   token: string;
   signal: AbortSignal;
-  target: () => { objective: string; contract?: string };
+  target: () => { objective: string; contract?: string; constraints?: import('../../packages/shared/task-requirements.ts').TaskConstraint[] };
   writable: boolean;
   authorize: (write: boolean, signal: AbortSignal) => Promise<void>;
   canReadPixels: () => Promise<boolean>;
@@ -345,7 +345,7 @@ export class VisualRun {
   ) {
     const o = this.options,
       key = this.key;
-    if (reviewRestricted(o.target().objective))
+    if (reviewRestricted(o.target()))
       throw Error('当前要求限制上传或付费，不能提交独立视觉评审。');
     if (
       base.kind !== 'baseline' ||
@@ -560,7 +560,7 @@ export class VisualRun {
     const art = this.options.artifacts.get(artifactId);
     const selected = this.checks.get(art.input.path) ?? art.input.checks ?? {};
     const criteria = visualCriteriaFor(art.input.path, selected, extra, !!ref);
-    if (!reviewRestricted(this.options.target().objective) && this.options.target().contract)
+    if (!reviewRestricted(this.options.target()) && this.options.target().contract)
       this.selectChecks(art.input.path, { ...selected, review: true });
     return this.review(art, criteria, ref, signal);
   }
@@ -740,9 +740,9 @@ export class VisualRun {
   }
   hint(loaded = false) {
     if (!loaded && !this.reminder && !this.pending) return '';
-    if (visualPreviewForbidden(this.options.target().objective))
+    if (visualPreviewForbidden(this.options.target()))
       return '遵守用户限制，不预览、不渲染。';
-    if (reviewRestricted(this.options.target().objective))
+    if (reviewRestricted(this.options.target()))
       return '只做本地核对，不提交独立视觉评审。' + this.reminder;
     const recent = this.currentReviews()
       .slice(0, 3)
@@ -817,7 +817,7 @@ export class VisualRun {
   private get hasLocalWork() {
     this.syncWriteScope();
     return (
-      !visualPreviewForbidden(this.options.target().objective) &&
+      !visualPreviewForbidden(this.options.target()) &&
       (this.entries.size > 0 || this.dependencies.size > 0)
     );
   }
@@ -835,7 +835,7 @@ export class VisualRun {
     if (name === 'delete_file') {
       this.entries.delete(path);
       this.dependencies.delete(path);
-    } else if (visualPreviewForbidden(prompt)) return;
+    } else if (visualPreviewForbidden(this.options.target())) return;
     else if (
       /\.html?$/i.test(path) ||
       (/\.svg$/i.test(path) && (!this.entries.size || this.checks.has(path)))
@@ -859,7 +859,7 @@ export class VisualRun {
   }
   async capture(input: VisualArtifact['input'], signal: AbortSignal) {
     this.syncWriteScope();
-    if (visualPreviewForbidden(this.options.target().objective))
+    if (visualPreviewForbidden(this.options.target()))
       throw Error('当前用户要求禁止渲染或预览。');
     const key = this.key;
     // If loading a different entry fails, latest must not upload the previous
@@ -875,7 +875,7 @@ export class VisualRun {
     );
     if (key !== this.key) throw Error('用户目标已变更，请核对当前交付要求。');
     const reviewBlocked =
-      !!input.checks?.review && reviewRestricted(this.options.target().objective);
+      !!input.checks?.review && reviewRestricted(this.options.target());
     if (input.checks)
       this.selectChecks(
         input.path,
@@ -967,7 +967,7 @@ export class VisualRun {
     if (!this.requiresCheck()) return;
     if (this.uncertain || this.pending?.objectiveKey === this.key)
       throw Error('评审请求未确认，核对原回执。禁止重发或声称已完成。');
-    if (reviewRestricted(o.target().objective) || (!this.reviewPaths.length && !this.used)) {
+    if (reviewRestricted(o.target()) || (!this.reviewPaths.length && !this.used)) {
       await this.localDocumentCheck();
       return this.localCheck();
     }

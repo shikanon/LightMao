@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, Plus, Shield, Users, UserRound, X } from 'lucide-react';
 import type { BrowserProfile } from '../desktop';
-import { patch } from '../api';
+import { patch, post } from '../api';
 import { useWorkspace } from '../context';
 
 const shared = { id: 'shared', name: '共享', userAgent: '' };
@@ -81,6 +81,8 @@ export function useBrowserProfiles(owner: string, project?: string, session?: st
     const api = window.lightmaoDesktop?.browserPanel;
     if (!project || !session || !api) return;
     const token = crypto.randomUUID();
+    void post('/local/browser-preference', { project, session, profile: selected })
+      .catch(() => w.notify('未能同步浏览器档案，后台任务可能无法接回该档案。'));
     void api
       .command('profile-select', token, { owner, project, session, profile: selected })
       .catch(() => w.notify('无法连接浏览器档案，请重新选择档案。'));

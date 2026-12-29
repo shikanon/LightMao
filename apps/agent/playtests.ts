@@ -1680,7 +1680,7 @@ export class PlaytestService {
       project.root,
       false,
       'fingerprint_project',
-      {},
+      browser ? { browserPreview: true } : {},
       signal,
     );
     if (!current.files.some((file) => file.path === entry)) fail(404, '预览入口文件不存在');
@@ -1756,8 +1756,8 @@ export class PlaytestService {
           // Stage preview files with the read-only Windows worker.
           const { available, projectFiles } = this.executor.status;
           if (process.platform === 'win32' && projectFiles && !available)
-            return this.executor.captureWindowsWeb(project.root, stage, signal);
-          return captureEngineSnapshot(this.executor, project.root, stage, 20000, signal, 'web');
+            return this.executor.captureWindowsWeb(project.root, stage, signal, !!browser);
+          return captureEngineSnapshot(this.executor, project.root, stage, 20000, signal, browser ? 'browser' : 'web');
         });
       }
       if (!snapshot.files.some((f) => f.path === entry)) fail(404, '预览入口文件不存在');

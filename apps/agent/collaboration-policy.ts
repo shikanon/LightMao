@@ -89,6 +89,8 @@ export function subagentSystemPrompt(input: {
 }
 
 const commonTools: Record<CollaborationCapability, string[]> = {
+  browser: ['browser_open', 'browser_observe', 'browser_close'],
+  computer: ['computer_session', 'computer_observe', 'computer_wait'],
   project: ['write_file', 'edit_file', 'delete_file', 'check_private_workspace'],
   perception: [
     'list_references',
@@ -104,6 +106,8 @@ const commonTools: Record<CollaborationCapability, string[]> = {
   game: [],
 };
 const gameTools: Record<CollaborationCapability, string[]> = {
+  browser: [],
+  computer: [],
   project: ['prepare_frontend_engine'],
   // Binary import/prepare remains with the main project: collaboration merge is text-only.
   image: [
@@ -151,6 +155,8 @@ export function subagentToolNames(
     'search_web_guidance',
     'read_web_guidance',
     ...permitted.flatMap((c) => commonTools[c] || []),
+    ...(role.kind === 'implementer' && permitted.includes('browser') ? ['browser_action'] : []),
+    ...(role.kind === 'implementer' && permitted.includes('computer') ? ['computer_action'] : []),
     ...(game ? permitted.flatMap((c) => gameTools[c] || []) : []),
   ];
   if (role.kind === 'tester' && permitted.includes('game') && permitted.includes('perception'))

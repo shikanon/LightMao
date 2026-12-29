@@ -10,12 +10,12 @@ import { Store } from '../packages/shared/store.ts';
 import { ProjectService } from '../apps/agent/projects.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { McpManager, mcpCreateSchema, mcpPatchSchema } from '../apps/agent/mcp.ts';
-import { safeMcpSchema } from '../apps/agent/mcp-schema.ts';
-import { mcpEndpoint, mcpFetch } from '../apps/agent/mcp-transport.ts';
+import { mcpValidator, safeMcpSchema } from '../apps/agent/mcp-schema.ts';
+import { mcpEndpoint, mcpFetch, mcpRedirectHeaders } from '../apps/agent/mcp-transport.ts';
 import { ToolContextArchive, TOOL_CONTEXT_LIMITS } from '../apps/agent/tool-context.ts';
 import type { CapabilityScope } from '../packages/shared/expert-teams.ts';
 
-test('untrusted MCP schemas and endpoints cannot introduce code, regular expressions, references or redirects', async () => {
+test('untrusted MCP schemas and endpoints cannot introduce code, regular expressions, references or arbitrary HTTP redirects', async () => {
   for (const schema of [
     { type: 'object', properties: { x: { type: 'string', pattern: '(a+)+$' } } },
     { type: 'object', properties: { x: { $ref: 'file:///private/secret' } } },
@@ -95,7 +95,7 @@ test(
       if(m.method==='tools/list')return send(m,{tools:tools()});
       if(m.method==='tools/call'){
         if(m.params.name==='slow_write'){fs.writeFileSync('effect-marker.txt',String(process.pid));setInterval(()=>{},1000);return}
-        if(m.params.name==='long_log')return send(m,{content:[{type:'text',text:'asset evidence\n'.repeat(10000)+'ERROR MCP204: missing collider\nMIDDLE_EXACT_EVIDENCE'}]});
+        if(m.params.name==='long_log')return send(m,{content:[{type:'text',text:'asset evidence\n'.repeat(80000)+'ERROR MCP204: missing collider\nMIDDLE_EXACT_EVIDENCE'}]});
         process.stderr.write('fixture-log '+process.env.PLUGIN_TEST_KEY+'\n');
         const r={visible:fs.readFileSync('visible.txt','utf8'),env:process.env.PLUGIN_TEST_KEY};
         for(const [key,path] of [['hidden','.env'],['outside',OUTSIDE_PATH]])try{fs.readFileSync(path);r[key]=true}catch{r[key]=false}
@@ -204,7 +204,7 @@ test(
         false,
         new Date().toISOString(),
       );
-      assert(detail.originalChars > 100000);
+      assert(detail.originalChars > 1024 * 1024);
       assert.match(
         detail.summary,
         /ERROR MCP204/,
@@ -229,10 +229,11 @@ test(
       assert.equal(manager.list(owner)[0].enabled, true);
       await writeFile(join(project.root, 'catalog-changed.txt'), 'changed');
       const changed = await manager
-        .tools(owner, project, new AbortController().signal)[0]
+        .tools(owner, project, new AbortController().signal).find(t => t.label.endsWith('scope'))!
         .execute('changed', {});
       assert.equal((changed.details as { failed: boolean }).failed, true);
-      assert.equal(manager.list(owner)[0].enabled, false);
+      assert.equal(manager.list(owner)[0].enabled, true);
+      assert.deepEqual(manager.list(owner)[0].approvedTools, ['long_log']);
       await rm(join(project.root, 'catalog-changed.txt'));
       await manager.patch(owner, plugin.id, mcpPatchSchema.parse({ access: 'write' }));
       plugin = await manager.probe(owner, plugin.id);
@@ -321,7 +322,7 @@ test(
 test('remote MCP authenticates only with configured headers and rechecks the tool catalog before dispatch', async () => {
   let called = 0,
     changed = false,
-    dropResponse = false;
+    dropResponse = false, dropOnce = false, probeDown = false;
   let reply: { result?: unknown; error?: unknown } | undefined;
   const headers: string[] = [];
   const tool = {
@@ -344,6 +345,7 @@ test('remote MCP authenticates only with configured headers and rechecks the too
       return;
     }
     let result: unknown;
+    if (m.method === 'initialize' && probeDown) return res.destroy();
     if (m.method === 'initialize')
       result = {
         protocolVersion: m.params.protocolVersion,
@@ -354,7 +356,8 @@ test('remote MCP authenticates only with configured headers and rechecks the too
       result = { tools: [{ ...tool, name: changed ? 'changed' : tool.name }] };
     else {
       called++;
-      if (dropResponse) {
+      if (dropResponse || dropOnce) {
+        dropOnce = false;
         res.destroy();
         return;
       }
@@ -394,6 +397,7 @@ test('remote MCP authenticates only with configured headers and rechecks the too
       mcpCreateSchema.parse({
         projectId: project.id,
         name: 'Remote',
+        responseLimitMiB: 1,
         transport: 'http',
         endpoint: `http://127.0.0.1:${(http.address() as { port: number }).port}/mcp`,
         headers: { Authorization: 'Bearer configured-mcp-only' },
@@ -423,18 +427,22 @@ test('remote MCP authenticates only with configured headers and rechecks the too
     const freshTools = manager.tools('alice', project, new AbortController().signal);
     dropResponse = true;
     const interrupted = await freshTools[0].execute('disconnected', {});
-    assert.equal((interrupted.details as { outcome: string }).outcome, 'unknown');
+    assert.equal((interrupted.details as { outcome: string }).outcome, 'failed');
     assert.match(JSON.stringify(interrupted.content), /ECONNRESET/);
-    assert.equal(called, 2);
-    assert.equal(manager.list('alice')[0].enabled, false, 'unknown outcome suspends the plugin');
-    await freshTools[0].execute('no-automatic-retry', {});
-    assert.equal(called, 2, 'a captured tool cannot replay an uncertain side effect');
-
+    assert.equal(called, 4);
+    assert.equal((interrupted.details as { attempts: number }).attempts, 3);
+    assert.equal(manager.list('alice')[0].enabled, true);
     dropResponse = false;
-    plugin = await manager.probe('alice', plugin.id);
-    await manager.approve('alice', plugin.id, {
-      catalogHash: plugin.catalogHash!, tools: [tool.name],
-    });
+    dropOnce = true;
+    const recovered = await freshTools[0].execute('recover', {});
+    assert.equal((recovered.details as {attempts: number}).attempts, 2);
+    assert.equal((recovered.details as {failed: boolean}).failed, false);
+    assert.equal(called, 6);
+    probeDown = true;
+    await assert.rejects(manager.probe('alice',plugin.id));
+    assert.equal(manager.list('alice')[0].enabled,true);
+    probeDown = false;
+
     let [remote] = manager.tools('alice', project, new AbortController().signal);
     const archive = new ToolContextArchive(store);
     const scope = { ownerId: 'alice', projectId: project.id, sessionId: 'mcp', runId: 'http' };
@@ -472,14 +480,14 @@ test('remote MCP authenticates only with configured headers and rechecks the too
     reply = { error: { code: -32603, message: 'Service failed: Bearer configured-mcp-only',
       data: { job: 'JOB-UNRESOLVED', reason: 'configured-mcp-only' } } };
     const rejected = await record('protocol-error');
-    assert.equal(rejected.detail.state, 'unknown');
+    assert.equal(rejected.detail.state, 'failed');
     assert.equal(rejected.data.protocol, 'jsonrpc');
     assert.deepEqual(rejected.data.error, {
       code: -32603, message: 'Service failed: [credential removed]',
       data: { job: 'JOB-UNRESOLVED', reason: '[credential removed]' },
     });
-    assert.equal(manager.list('alice')[0].enabled, false);
-    assert.equal(called, 4);
+    assert.equal(manager.list('alice')[0].enabled, true);
+    assert.equal(called, 8);
     for (const [id, content, reason] of [
       ['size', { content: [{ type: 'text', text: 'X'.repeat(1024 * 1024) }] }, /单次响应超过 1 MiB/],
       ['depth', { content: [], structuredContent: { deep:
@@ -492,12 +500,26 @@ test('remote MCP authenticates only with configured headers and rechecks the too
       [remote] = manager.tools('alice', project, new AbortController().signal);
       reply = { result: content };
       const limited = await record(id);
-      assert.equal(limited.detail.state, 'unknown');
+      assert.equal(limited.detail.state, 'failed');
       assert.match(limited.data.reason, reason);
       assert.match(archive.modelText(limited.detail), reason);
-      assert.equal(manager.list('alice')[0].enabled, false);
+      assert.equal(manager.list('alice')[0].enabled, true);
     }
-    assert.equal(called, 6);
+    assert.equal(called, 10);
+    const extended = await manager.patch('alice', plugin.id, mcpPatchSchema.parse({ responseLimitMiB: 120 }));
+    assert.equal(extended.responseLimitMiB, 120);
+    tool.annotations.readOnlyHint = false;
+    await manager.patch('alice', plugin.id, mcpPatchSchema.parse({access:'write'}));
+    plugin = await manager.probe('alice', plugin.id);
+    await manager.approve('alice', plugin.id, {catalogHash:plugin.catalogHash!,tools:[tool.name]});
+    dropResponse = true;
+    const [write] = manager.tools('alice', project, new AbortController().signal);
+    const lost = await write.execute('uncertain-write', {});
+    assert.equal((lost.details as {outcome:string}).outcome,'unknown');
+    assert.equal(called, 11, 'write is never retried');
+    assert(manager.list('alice')[0].enabled);
+    assert.throws(() => mcpPatchSchema.parse({ responseLimitMiB: 0 }));
+    assert.throws(() => mcpPatchSchema.parse({ responseLimitMiB: 257 }));
   } finally {
     await manager.close();
     await executor.close();
@@ -508,7 +530,7 @@ test('remote MCP authenticates only with configured headers and rechecks the too
   }
 });
 
-test('MCP approval budgets one active team plus common tools and honors a pause before dispatch', async (t) => {
+test('MCP approval scopes one active team plus common tools and honors a pause before dispatch', async (t) => {
   let calls = 0;
   let beforeDispatch: (() => void) | undefined;
   const http = createServer(async (req, res) => {
@@ -530,7 +552,7 @@ test('MCP approval budgets one active team plus common tools and honors a pause 
       })) };
     } else {
       calls++;
-      result = { content: [{ type: 'text', text: 'ok' }] };
+      result = { content: [{ type: 'text', text: 'L'.repeat(2 * 1024 * 1024) + 'end' }] };
     }
     res.writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
@@ -572,11 +594,12 @@ test('MCP approval budgets one active team plus common tools and honors a pause 
   assert.equal(manager.tools('alice', project, signal).length, 2);
   const tools = manager.tools('alice', project, signal, 'game-canvas-2d');
   assert.equal(tools.length, 24);
-  await assert.rejects(approve({ kind: 'global' }, 1), /最多 24/);
+  await approve({ kind: 'global' }, 1);
+  assert.equal(manager.tools('alice', project, signal, 'game-canvas-2d').length, 25);
   const shared = tools.find(tool => tool.label.startsWith('global'))!;
   const setPaused = (paused: boolean) => projects.setCapabilityPause('alice', project.id, 'mcp', global.id, paused);
   setPaused(true);
-  assert.equal(manager.tools('alice', project, signal, 'game-canvas-2d', {}).length, 23);
+  assert.equal(manager.tools('alice', project, signal, 'game-canvas-2d', {}).length, 24);
   const paused = await shared.execute('paused', {});
   assert.equal((paused.details as { outcome: string }).outcome, 'failed');
   assert.equal(calls, 0);
@@ -589,5 +612,170 @@ test('MCP approval budgets one active team plus common tools and honors a pause 
   setPaused(false);
   const resumed = await shared.execute('resumed', {});
   assert.equal((resumed.details as { outcome: string }).outcome, 'completed');
+  const output = JSON.parse((resumed.content[0] as { text: string }).text);
+  assert.equal(output.content[0].text.length, 2 * 1024 * 1024 + 3);
+  assert.ok(output.content[0].text.endsWith('end'));
+  const archive = new ToolContextArchive(store);
+  const detail = archive.save(
+    { ownerId: 'alice', projectId: project.id, sessionId: 'session', runId: 'run' },
+    { id: 'resumed', name: shared.name, arguments: {} }, resumed, false,
+    new Date().toISOString(), {}, { maxOutputBytes: 8000 },
+  );
+  assert.equal(detail.state, 'completed');
+  assert.equal(detail.outputGuard, undefined);
+  assert.match(detail.summary, /read_tool_result/);
+  assert.ok(detail.summary.length < TOOL_CONTEXT_LIMITS.result);
+  assert.ok(archive.read('alice', project.id, detail.id, { query: 'LLLend' }).found);
   assert.equal(calls, 1);
+});
+
+test('configured MCP follows canonical URLs with POST and accepts large independent responses', async t => {
+  for (const url of ['http://192.168.1.4/mcp', 'http://[fd00::1]/mcp', 'http://service.internal/mcp', 'https://plugins.corp/mcp'])
+    assert.equal(mcpEndpoint(url).href, url);
+  let calls = 0;
+  const data = 'A'.repeat(5 * 1024 * 1024) + 'tail';
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    if (req.url === '/mcp') return res.writeHead(307, { location: '/mcp/' }).end();
+    if (req.url === '/mcp/') return res.writeHead(301, { location: '/rpc' }).end();
+    if (req.url === '/loop') return res.writeHead(307, { location: '/loop' }).end();
+    assert.equal(req.url, '/rpc');
+    assert.equal(req.method, 'POST');
+    assert.equal(req.headers.authorization, 'Bearer local-fixture');
+    assert.equal(Buffer.concat(chunks).toString(), 'request');
+    calls++;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = mcpEndpoint('http://127.0.0.1:' + (server.address() as { port: number }).port + '/mcp');
+  const failures: string[] = [];
+  const signal = new AbortController().signal;
+  const request = mcpFetch(url, signal, reason => failures.push(reason));
+  for (let i = 0; i < 2; i++) {
+    const response = await request(url, {
+      method: 'POST', headers: { authorization: 'Bearer local-fixture' }, body: 'request',
+    });
+    assert.equal((await response.json()).data, data);
+  }
+  assert.equal(calls, 2);
+  assert.deepEqual(failures, []);
+  const loop = new URL('/loop', url);
+  await assert.rejects(mcpFetch(loop, signal)(loop), /重定向超过/);
+  await assert.rejects(mcpFetch(url, AbortSignal.abort())(url), { name: 'AbortError' });
+});
+
+test('cross-site MCP redirects only carry protocol headers', () => {
+  const headers = new Headers({
+    authorization: 'Bearer fixture', cookie: 'test=1', 'x-custom-token': 'fixture',
+    'mcp-session-id': 'fixture', accept: 'application/json', 'content-type': 'application/json',
+    'mcp-protocol-version': 'fixture',
+  });
+  assert.deepEqual([...mcpRedirectHeaders(headers, true, false).keys()],
+    ['accept', 'content-type', 'mcp-protocol-version']);
+  assert.deepEqual([...mcpRedirectHeaders(headers, true, true).keys()],
+    ['accept', 'mcp-protocol-version']);
+  assert.equal(mcpRedirectHeaders(headers, false, false).get('authorization'), 'Bearer fixture');
+});
+
+test('MCP output honors the actual server schema without injecting a 1000 row limit', () => {
+  const schema = {type:'object', properties:{rows:{type:'array', items:{type:'integer'}}}};
+  const rows = Array(1001).fill(0);
+  assert(mcpValidator.getValidator(schema)({rows}).valid);
+  assert(!mcpValidator.getValidator({...schema, properties:{rows:{...schema.properties.rows,maxItems:10}}})({rows}).valid);
+});
+
+test('paginated MCP catalogs isolate unsafe and conflicting tools, load by bilingual intent and enforce wire bytes', async t => {
+  const { capabilityLoader } = await import('../apps/agent/capability-loader.ts');
+  const { checkMcpRequest, mcpRequestBytes } = await import('../apps/agent/mcp-request.ts');
+  const { searchTools } = await import('../apps/agent/tool-search.ts');
+  const hits: number[] = [];
+  let listing = 0;
+  let cyclic = false;
+  const http = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end();
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const raw = Buffer.concat(chunks);
+    const message = JSON.parse(raw.toString());
+    if (message.id === undefined) return res.writeHead(202).end();
+    let result: unknown;
+    if (message.method === 'initialize') {
+      result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'many', version: '1' } };
+    } else if (message.method === 'tools/list') {
+      listing++;
+      const page = Number(message.params?.cursor || 0);
+      const tool = (name: string) => ({
+        name,
+        description: name === 'publish_video' ? 'Publish a short video' : 'Read an item',
+        inputSchema: { type: 'object', properties: { text: {type:'string'} } },
+        annotations: {readOnlyHint:true},
+      });
+      result = {
+        tools: [
+          ...Array.from({length: 15},(_,i)=>tool('item_'+ (page*15+i))),
+          ...(page === 0 ? [tool('conflict'), { ...tool('broken'), inputSchema: {
+            type:'object',properties:{ url:{type:'string',pattern:'^https:'} } } }] : []),
+          ...(page === 5 ? [tool('conflict'),tool('publish_video')] : []),
+        ],
+        ...(page < 5 && {nextCursor: cyclic ? '1' : String(page+1)}),
+      };
+    } else {
+      hits.push(raw.length);
+      result = {content:[{type:'text',text:'ok'}]};
+    }
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:message.id,result}));
+  });
+  await new Promise<void>(resolve=>http.listen(0,'127.0.0.1',resolve));
+  const dir = await mkdtemp(join(tmpdir(),'lm-mcp-catalog-'));
+  const store = new Store(join(dir,'db.sqlite'));
+  const projects = new ProjectService(store,dir);
+  const executor = new IsolatedExecutor(dir);
+  const manager = new McpManager({store,dataDir:dir,projects,executor,encrypt:s=>s,decrypt:s=>s});
+  t.after(async()=>{
+    await manager.close(); await executor.close(); store.close(); http.closeAllConnections();
+    await new Promise<void>(resolve=>http.close(()=>resolve()));
+    await rm(dir,{recursive:true,force:true});
+  });
+  const project = await projects.create('alice',{name:'Catalog',description:'',engine:'Web'});
+  const plugin = await manager.create('alice',mcpCreateSchema.parse({
+    projectId:project.id,name:'fixture',transport:'http',
+    endpoint:'http://127.0.0.1:'+(http.address() as {port:number}).port+'/mcp',
+  }));
+  const probe = await manager.probe('alice',plugin.id);
+  assert.equal(listing,6);
+  assert.equal(probe.tools.length,91);
+  assert.deepEqual(probe.skippedTools?.map(t=>t.name).sort(),['broken','conflict']);
+  await manager.approve('alice',plugin.id,{ catalogHash:probe.catalogHash!,tools:probe.tools.map(t=>t.name) });
+  const pool = manager.tools('alice',project,new AbortController().signal);
+  const loader = capabilityLoader(pool,'',false,undefined,{gameTeamActive:false});
+  const [load] = loader.select();
+  assert.equal(load.name,'load_capabilities');
+  const target = pool.find(t=>t.label.endsWith('publish_video'))!;
+  assert.equal(searchTools(pool,{},'发布视频')[0]?.name,target.name);
+  assert.equal(searchTools([{...target,label:'发布视频',description:'发布短视频'}],{},'publish video')[0]?.name,target.name);
+  const search = await load.execute('q',{query:'发布视频'});
+  assert.equal(JSON.parse((search.content[0] as {text:string}).text).matches[0].name,target.name);
+  await load.execute('pick',{tools:[target.name]});
+  assert.equal(loader.select().find(t=>t.name===target.name)?.name,target.name);
+  assert.equal(listing,6,'search and declaration use the persisted catalogue');
+  const over = await target.execute('oversized',{text:'字'.repeat(90000)});
+  assert.equal((over.details as {code:string}).code,'MCP_INPUT_LIMIT');
+  assert.equal((over.details as {dispatched:boolean}).dispatched,false);
+  assert.equal(listing,6);
+  assert.deepEqual(hits,[]);
+  const good = await target.execute('long',{text:'a'.repeat(200000)});
+  assert.equal((good.details as {outcome:string}).outcome,'completed',JSON.stringify(good.details));
+  const overhead = hits[0] - 200000;
+  assert.ok(overhead > 0 && overhead < 1024);
+  await target.execute('fits',{text:'a'.repeat(mcpRequestBytes-overhead)});
+  assert.equal(hits.at(-1),mcpRequestBytes);
+  const oneExtra = await target.execute('extra',{text:'a'.repeat(mcpRequestBytes-overhead+1)});
+  assert.equal((oneExtra.details as {notExecuted:boolean}).notExecuted,true);
+  assert.equal(hits.length,2);
+  assert.throws(()=>checkMcpRequest('界'.repeat(90000)),/UTF-8/);
+  cyclic = true;
+  await assert.rejects(manager.probe('alice',plugin.id),/分页游标重复/);
+  assert.equal(manager.list('alice')[0].tools.length,91);
 });

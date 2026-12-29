@@ -112,7 +112,7 @@ export function createCollaborationTools(o: {
     tool(
       'plan_subagents',
       '规划协作角色',
-      '主 Agent 先明确目标、共享约定和验收条件，再保存大纲和独立角色。implementer 仅写其 writePaths（不同角色不可重叠），reviewer 和 tester 只读。capabilities 仅为申请，须符合当前角色、项目和插件授权。每窗口最多 4 个任务，每 3–4 轮保存检查点，有进展可继续执行。报告待主 Agent 核验，修改旧规划需 revision。',
+      '主 Agent 先明确目标、共享约定和验收条件，再保存大纲和独立角色。implementer 仅写其 writePaths（不同角色不可重叠），reviewer 和 tester 只读。capabilities 仅为申请，须符合当前角色、项目和插件授权。用户任务需要界面时，可明确分派 browser 或 computer，说明目标站点、窗口和操作范围，禁止多个角色重复提交。每窗口最多 4 个任务，每 3–4 轮保存检查点，有进展可继续执行。报告待主 Agent 核验，修改旧规划需 revision。',
       Type.Object({
         objective: Type.String({ maxLength: 3000 }),
         milestones: Type.Array(Type.String({ maxLength: 300 }), { minItems: 1, maxItems: 12 }),

@@ -23,6 +23,8 @@ const messages = {
 function browserMessage(error, acted) {
   if (error instanceof BlockedNavigation)
     return '操作已发出，内置浏览器阻止了跨站导航或弹窗。请观察当前页面，不要重复执行。';
+  if (acted && error instanceof BrowserError)
+    return '操作已发出，请先观察页面核对结果。' + error.message;
   if (acted) return '操作已经发出，未能确认结果。请先观察当前页面，不要重复操作。';
   if (error instanceof BrowserError) return error.message;
   return messages[error.browserReason] || '当前操作无法完成，请重新观察并核对可用的操作。';
@@ -182,25 +184,15 @@ async function loadPublicPage(contents, href, options, allowed) {
   }
 }
 
-async function configureWindow(win, url, canBrowse = () => false, manual = false) {
+async function configureWindow(win, url, canBrowse = () => false, manual = false, popup, nested = false) {
   const contents = win.webContents;
   // Local root-relative paths are rewritten under the scoped directory by
   // onBeforeRequest. Every readback still requires the scoped URL prefix.
   const allowed = navigationFor(url, canBrowse);
   contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
-  // A site can invoke a hidden file input from an ordinary button. A DOM
-  // filter alone does not prevent a native chooser. Keep this host-only
-  // interception active across navigations; no debugging port is exposed.
-  await contents.loadURL('about:blank');
-  if (!manual || !canBrowse()) {
-    contents.debugger.attach('1.3');
-    await contents.debugger.sendCommand('Page.setInterceptFileChooserDialog', {
-      enabled: true, cancel: true,
-    });
-    contents.debugger.on('detach', () => {
-      if (!win.isDestroyed() && !contents.isDestroyed()) win.destroy();
-    });
-  }
+  // Leave native file dialogs available, including while waiting for a person.
+  // Only an explicit upload supplies files instead of showing a chooser.
+  if (!nested) await contents.loadURL('about:blank');
   // Keep the site identity in trusted native chrome, not in the page's title.
   const title = 'LightMao · 内置浏览器 · ' + (url.hostname === '127.0.0.1' ? '项目预览' : url.host);
   if (win.setTitle) {
@@ -208,11 +200,21 @@ async function configureWindow(win, url, canBrowse = () => false, manual = false
     win.on('page-title-updated', (event) => event.preventDefault());
   }
   let rejected = 0;
-  contents.setWindowOpenHandler(() => {
+  contents.setWindowOpenHandler(({ url: target, postBody }) => {
+    // Electron creates the original browsing context (including POST data
+    // and window.opener). Mount it in the same tab, above its saved parent.
+    if (popup && canBrowse() && (target === 'about:blank' || allowed(target)))
+      return { action: 'allow', createWindow: options => popup(win, options) };
+    // Legacy non-embedded drivers can still follow ordinary GET links.
+    if (canBrowse() && !postBody && allowed(target) && /^https?:\/\//i.test(target)) {
+      void contents.loadURL(target).catch(() => { rejected++; });
+      return { action: 'deny' };
+    }
     rejected++;
     return { action: 'deny' };
   });
   contents.on('will-frame-navigate', (event) => {
+    if (canBrowse() && /^(about:blank|about:srcdoc)$/.test(event.url)) return;
     if ((!event.isMainFrame && !canBrowse()) || !allowed(event.url)) {
       if (event.isMainFrame) rejected++;
       event.preventDefault();
@@ -296,9 +298,12 @@ async function settle(contents, navigationBlocks, before) {
   // Give input dispatch a chance to start navigation before probing the page.
   await wait(120);
   const deadline = Date.now() + 12000;
-  while (contents.isLoadingMainFrame() && Date.now() < deadline) await wait(50);
+  while (!contents.isDestroyed?.() && contents.isLoadingMainFrame() && Date.now() < deadline) await wait(50);
+  // An OAuth popup can close itself after notifying its opener. The worker
+  // will observe the restored parent or report that the tab itself closed.
+  if (contents.isDestroyed?.()) return;
   if (navigationBlocks() !== before) throw new BlockedNavigation();
   if (contents.isLoadingMainFrame()) throw new BrowserError('页面仍在加载，请稍后重新观察。');
 }
 
-module.exports = { publicAddress, redirectGuard, navigationFor, publicAsset, loadPublicPage, browserMessage, secureBrowser, configureWindow, directCommand, settle };
+module.exports = { BrowserError, publicAddress, redirectGuard, navigationFor, publicAsset, loadPublicPage, browserMessage, secureBrowser, configureWindow, directCommand, settle };

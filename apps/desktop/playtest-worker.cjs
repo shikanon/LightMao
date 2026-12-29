@@ -8,6 +8,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { browserInputCommand } = require('./browser-input-command.cjs');
 const { PlaytestAudioRecorder } = require('./playtest-audio-recorder.cjs');
 const { PlaytestVideoRecorder } = require('./playtest-video-recorder.cjs');
+const activeDownloads = new Set();
 // Each embedded tab has its own observation ids, navigation guard and queue.
 // Only the standalone worker may change process state, bind stdio or quit the app.
 function createRuntime(panel) {
@@ -37,12 +38,36 @@ let win,
   canBrowse,
   redirectFailure,
   monitor = false,
+  standaloneBackground = false,
   requestedViewport,
   lastObservationId,
   motionDocumentId,
   ready,
   queue = Promise.resolve();
 const errors = [];
+const dependencies = new Set(), failures = new Map();
+let directNetwork = false;
+let returnedFromPopup = false;
+const popupParents = new Map();
+function setDependencies(origins = []) {
+  if (!directNetwork) return;
+  dependencies.clear();
+  for (const raw of origins) {
+    const endpoint = URL.parse(raw);
+    if (endpoint && !endpoint.username && !endpoint.password && ['http:', 'https:'].includes(endpoint.protocol))
+      dependencies.add(endpoint.origin);
+  }
+  failures.clear();
+}
+function dependencyError(details, reason) {
+  if (!directNetwork) return;
+  const origin = URL.parse(details.url)?.origin;
+  if (!origin || origin === 'null') return;
+  const code = /^(?:net::)?[A-Z_0-9]+$/.test(reason) ? reason : 'REQUEST_FAILED';
+  if (failures.get(origin)?.code === 'ORIGIN_BLOCKED' && code !== 'ORIGIN_BLOCKED') return;
+  failures.set(origin, { origin, code, resource: details.resourceType });
+  if (failures.size > 24) failures.delete(failures.keys().next().value);
+}
 const actionHistory = [];
 let commandIndex = 0;
 const world = 991;
@@ -172,8 +197,61 @@ function installObserver(generic = false, crossSite = false) {
     nodes.set(ids.get(e), e);
     return ids.get(e);
   };
+  // Work in the isolated world. Keep references to nodes, never accept a
+  // selector from the caller. Cross-origin frames are reported explicitly.
+  const scopes = new WeakMap();
+  function accessibleRoots() {
+    const roots = [];
+    const visit = (root, path, shadow = false) => {
+      roots.push(root);
+      scopes.set(root, { path, shadow });
+      if (!generic) return;
+      for (const e of root.querySelectorAll('*')) {
+        if (e.shadowRoot) visit(e.shadowRoot, path, true);
+        if (e.tagName !== 'IFRAME' && e.tagName !== 'FRAME') continue;
+        try {
+          const child = e.contentDocument, parent = e.ownerDocument.defaultView;
+          if (!child || !e.contentWindow) { limits.add('unavailable-frame'); continue; }
+          const index = Array.prototype.indexOf.call(parent.frames, e.contentWindow);
+          if (index < 0) { limits.add('unavailable-frame'); continue; }
+          visit(child, [...path, index]);
+        } catch { limits.add('unavailable-frame'); }
+      }
+    };
+    visit(document, []);
+    return roots;
+  }
+  function bounds(e) {
+    const r = e.getBoundingClientRect();
+    if (!generic || e.ownerDocument === document) return r;
+    let left = r.left, top = r.top;
+    for (let view = e.ownerDocument.defaultView; view && view !== window; view = view.parent) {
+      const frame = view.frameElement;
+      if (!frame) return r;
+      const box = frame.getBoundingClientRect();
+      left += box.left + frame.clientLeft;
+      top += box.top + frame.clientTop;
+    }
+    return { left, top, width: r.width, height: r.height, right: left + r.width, bottom: top + r.height };
+  }
+  function hitTest(x, y) {
+    let root = document, el;
+    while (root) {
+      const found = root.elementFromPoint(x, y);
+      if (!found || found === el) break;
+      el = found;
+      if (el.shadowRoot) root = el.shadowRoot;
+      else if (el.tagName === 'IFRAME' && el.contentDocument) {
+        const box = el.getBoundingClientRect();
+        x -= box.left + el.clientLeft;
+        y -= box.top + el.clientTop;
+        root = el.contentDocument;
+      } else break;
+    }
+    return el;
+  }
   const visible = (e) => {
-    const r = e.getBoundingClientRect(),
+    const r = bounds(e),
       s = getComputedStyle(e);
     return (
       (!e.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) &&
@@ -202,35 +280,49 @@ function installObserver(generic = false, crossSite = false) {
       )
     );
   };
-  const visibleText = () => {
-    if (!document.body) return '';
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    let text = '', visited = 0;
-    for (let node; (node = walker.nextNode()) && visited++ < 5000 && text.length < 16000;) {
-      const e = node.parentElement;
-      if (!e || e.closest('style,script,noscript,template,textarea,select') || restricted(e)) continue;
-      const value = node.textContent.trim();
-      if (!value || !visible(e)) continue;
-      range.selectNodeContents(node);
-      const box = range.getBoundingClientRect();
-      if (box.top < innerHeight && box.left < innerWidth && box.right > 0 && box.bottom > 0)
-        text += (text ? '\n' : '') + value.slice(0, 16000 - text.length);
+  const limits = new Set();
+  const excerpt = (text, limit, reason) => {
+    if (text.length <= limit) return text;
+    if (generic) limits.add(reason);
+    if (limit > 0 && /[\uD800-\uDBFF]/.test(text[limit - 1])) limit--;
+    return text.slice(0, limit);
+  };
+  const visibleText = roots => {
+    let text = '';
+    for (const root of roots) {
+      const doc = root.ownerDocument ?? root;
+      if (!doc.body) continue;
+      const frame = doc.defaultView?.frameElement;
+      if (frame && !visible(frame)) continue;
+      const walker = doc.createTreeWalker(root.body ?? root, NodeFilter.SHOW_TEXT);
+      const range = doc.createRange();
+      // Hidden/offscreen text must never exhaust the visible-content budget.
+      for (let node; (node = walker.nextNode());) {
+        const e = node.parentElement ?? root.host;
+        if (!e || e.closest('style,script,noscript,template,textarea,select') || restricted(e)) continue;
+        const value = node.textContent.trim();
+        if (!value || !visible(e)) continue;
+        range.selectNodeContents(node);
+        const box = range.getBoundingClientRect();
+        if (box.top < doc.defaultView.innerHeight && box.left < doc.defaultView.innerWidth &&
+            box.right > 0 && box.bottom > 0) {
+          text += excerpt((text ? '\n' : '') + value, 256 * 1024 - text.length, 'visible-text');
+          if (limits.has('visible-text')) return text;
+        }
+      }
     }
     return text;
   };
   const label = (e) =>
-    (
+    excerpt((
       e.getAttribute('aria-label') ||
       e.getAttribute('title') ||
       e.labels?.[0]?.textContent ||
       e.placeholder ||
-      (!generic || !e.matches('textarea,[contenteditable],[role=textbox]') ? e.textContent : '') ||
+      (!generic || !e.matches('textarea,select,[contenteditable],[role=textbox]') ? e.textContent : '') ||
       (!generic || e.matches('input[type=button],input[type=submit]') ? e.value : '') ||
       e.tagName
-    )
-      .trim()
-      .slice(0, 300);
+    ).trim(), generic ? 1024 : 300, 'control-label');
   const formSignature = () =>
     JSON.stringify(
       [...document.querySelectorAll('input,textarea,select')]
@@ -508,17 +600,44 @@ function installObserver(generic = false, crossSite = false) {
   }
   function observe(canvasContexts) {
     const actions = [];
+    limits.clear();
     if (generic) nodes.clear();
-    for (const e of document.querySelectorAll(
+    // Avoid a long select starving all subsequent buttons. Keep the original
+    // playtest limits and action numbering unchanged outside browser mode.
+    let controlChars = 0;
+    const reserve = (label) => {
+      if (!generic || controlChars + label.length <= 512 * 1024) {
+        controlChars += label.length;
+        return true;
+      }
+      limits.add('control-text');
+      return false;
+    };
+    // Upload widgets commonly hide their file input behind a button. Expose
+    // these separately from text inputs, including when the button is a div.
+    const roots = accessibleRoots();
+    const uploads = [];
+    if (generic) for (const root of roots) for (const e of root.querySelectorAll('input[type=file]')) {
+      if (e.matches(':disabled')) continue;
+      if (uploads.length >= 1024) { limits.add('uploads'); break; }
+      const name = excerpt(e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.name || '选择文件', 1024, 'upload-label');
+      const accept = excerpt(e.accept, 1024, 'upload-accept');
+      if (!reserve(name + accept)) break;
+      const { path, shadow } = scopes.get(root);
+      const scope = [path.length ? '框架 ' + path.map(i => i + 1).join('.') : '', shadow ? 'Shadow DOM' : ''].filter(Boolean).join(' ');
+      uploads.push({ id: nodeId(e) + ':upload', label: name, accept, multiple: e.multiple,
+        ...(scope && { scope }), ...(e.webkitdirectory && { directory: true }) });
+    }
+    for (const root of roots) for (const e of root.querySelectorAll(
       'button,a[href],input,textarea,select,[role="button"],[role="tab"],[role="textbox"]' +
         (generic ? ',[contenteditable="true"],[role="link"],[role="menuitem"],summary' : ''),
     )) {
-      if (actions.length >= 160) break;
+      if (actions.length >= (generic ? 4096 : 160)) { limits.add('controls'); break; }
       if (!visible(e) || e.disabled || e.getAttribute('aria-disabled') === 'true') continue;
       if (generic) {
         if (restricted(e)) continue;
-        const rect = e.getBoundingClientRect();
-        const hit = document.elementFromPoint(
+        const rect = bounds(e);
+        const hit = hitTest(
           Math.max(1, Math.min(innerWidth - 1, rect.left + rect.width / 2)),
           Math.max(1, Math.min(innerHeight - 1, rect.top + rect.height / 2)),
         );
@@ -528,18 +647,22 @@ function installObserver(generic = false, crossSite = false) {
       const node = nodeId(e),
         name = label(e);
       if (e.tagName === 'SELECT') {
+        let options = 0;
         for (const option of e.options) {
-          if (actions.length >= 160) break;
-          if (!option.disabled && (!generic || option.value.length <= 1000))
-            actions.push({
-              id: node + ':select:' + actions.length,
-              operation: 'SELECT',
-              node,
-              label: name + ' → ' + (generic ? option.label.slice(0, 300) : option.label),
-              value: option.value,
-            });
+          if (!generic && actions.length >= 160) break;
+          if (option.disabled) continue;
+          if (generic && (options >= 2048 || actions.length >= 4096)) { limits.add('options'); break; }
+          if (generic && option.value.length > 1000) { limits.add('option-value'); continue; }
+          const optionLabel = name + ' → ' + (generic ? excerpt(option.label, 1024, 'option-label') : option.label);
+          if (!reserve(optionLabel)) break;
+          actions.push({
+            id: node + ':select:' + actions.length,
+            operation: 'SELECT', node, label: optionLabel, value: option.value,
+          });
+          options++;
         }
-      } else if (
+      } else if (!reserve(name)) continue;
+      else if (
         e.tagName === 'TEXTAREA' ||
         (e.tagName === 'INPUT' &&
           !['submit', 'button', 'checkbox', 'radio', 'range', 'color'].includes(e.type)) ||
@@ -599,7 +722,8 @@ function installObserver(generic = false, crossSite = false) {
       layout: [innerWidth, innerHeight, scrollX, scrollY],
       url: location.href,
       title: document.title,
-      text: generic ? visibleText() : (document.body?.innerText || '').slice(0, 16000),
+      text: generic ? visibleText(roots) : (document.body?.innerText || '').slice(0, 16000),
+      uploads,
       actions,
       gameState,
       playtestPublisher: contract?.publisher,
@@ -607,8 +731,10 @@ function installObserver(generic = false, crossSite = false) {
     if (generic) return {
       id: last.id,
       url: last.url.slice(0, 4096),
-      title: last.title.slice(0, 500),
+      title: excerpt(last.title, 4096, 'title'),
+      sourceTruncationReasons: [...limits],
       text: last.text,
+      uploads,
       actions: last.actions.map(({ value, ...action }) => action),
     };
     return {
@@ -628,10 +754,11 @@ function installObserver(generic = false, crossSite = false) {
     if (!link) return;
     const url = URL.parse(link.getAttribute('href'), document.baseURI);
     if (!url || !['http:', 'https:'].includes(url.protocol) ||
-        (!crossSite && url.origin !== location.origin) || url.username || url.password || link.getAttribute('target')?.toLowerCase() === '_blank')
+        (!crossSite && (url.origin !== location.origin || link.getAttribute('target')?.toLowerCase() === '_blank')) ||
+        url.username || url.password)
       rejectGuard('navigation-outside-preview');
   }
-  function validate(id, point) {
+  function validate(id, point, upload = false) {
     if (
       !last ||
       last.id !== id ||
@@ -641,11 +768,54 @@ function installObserver(generic = false, crossSite = false) {
       (generic && [innerWidth, innerHeight, scrollX, scrollY].some((v, i) => v !== last.layout[i]))
     )
       rejectGuard('stale-observation');
-    if (generic) {
-      const target = point ? document.elementFromPoint(point.x, point.y) : document.activeElement;
-      if (restricted(target)) rejectGuard('occluded-target');
+    if (generic && !upload) {
+      const target = point ? hitTest(point.x, point.y) : document.activeElement;
+      if (restricted(target) && (point || !target?.matches('input[type=file]'))) rejectGuard('occluded-target');
       if (point) checkLink(target);
     }
+  }
+  let selected, selectionTarget, selectionWindow;
+  function uploadFrame(id, ref) {
+    validate(id, null, true);
+    const node = nodes.get(ref.split(':')[0]);
+    if (!node?.isConnected) rejectGuard('stale-target');
+    return scopes.get(node.getRootNode())?.path ?? [];
+  }
+  function recordSelection(event) {
+    const input = event.composedPath()[0];
+    if (event.isTrusted && input?.matches?.('input[type=file]') && (!selectionTarget || input === selectionTarget))
+      selected = Array.from(input.files, f => ({ name: f.name, size: f.size, relative: f.webkitRelativePath }));
+  }
+  function startSelection(id, ref) {
+    validate(id, null, true);
+    const control = last.uploads.find(u => u.id === ref);
+    const e = control && nodes.get(ref.split(':')[0]);
+    if (control && (!e?.isConnected || e.type !== 'file' || e.matches(':disabled') ||
+        !!e.webkitdirectory !== !!control.directory || excerpt(e.accept, 1024, 'upload-accept') !== control.accept || e.multiple !== control.multiple))
+      rejectGuard('stale-target');
+    if (!control && !last.actions.some(a => a.id === ref && a.operation === 'CLICK'))
+      rejectGuard('unobserved-action');
+    selected = undefined;
+    selectionWindow = nodes.get(ref.split(':')[0]).ownerDocument.defaultView;
+    selectionWindow.addEventListener('input', recordSelection, true);
+    selectionWindow.addEventListener('change', recordSelection, true);
+    selectionTarget = e;
+    if (e) {
+      e.addEventListener('change', recordSelection, true);
+      e.addEventListener('input', recordSelection, true);
+      e.click();
+    }
+  }
+  function endSelection() {
+    selectionTarget?.removeEventListener('change', recordSelection, true);
+    selectionTarget?.removeEventListener('input', recordSelection, true);
+    selectionTarget = undefined;
+    selectionWindow?.removeEventListener('input', recordSelection, true);
+    selectionWindow?.removeEventListener('change', recordSelection, true);
+    selectionWindow = undefined;
+    const result = selected;
+    selected = undefined;
+    return result;
   }
   function prepare(id, actionId) {
     validate(id);
@@ -669,10 +839,10 @@ function installObserver(generic = false, crossSite = false) {
     if (!e?.isConnected || !visible(e) || e.disabled) rejectGuard('stale-target');
     if (generic && restricted(e)) rejectGuard('occluded-target');
     if (generic && action.operation === 'CLICK') checkLink(e);
-    const r = e.getBoundingClientRect(),
+    const r = bounds(e),
       x = Math.max(1, Math.min(innerWidth - 1, r.left + r.width / 2)),
       y = Math.max(1, Math.min(innerHeight - 1, r.top + r.height / 2));
-    const top = document.elementFromPoint(x, y);
+    const top = generic ? hitTest(x, y) : document.elementFromPoint(x, y);
     if (top !== e && !e.contains(top)) rejectGuard('occluded-target');
     if (action.operation === 'CLICK' && label(e) !== action.label)
       rejectGuard('stale-target-label');
@@ -683,11 +853,24 @@ function installObserver(generic = false, crossSite = false) {
       rejectGuard('stale-option');
     return { ...action, x, y };
   }
+  function scrollViewport({ x, y, deltaY }) {
+    // A native view can acknowledge a wheel event without moving. Scroll
+    // the innermost scrollable surface at the same point, once, in CSS pixels.
+    for (let e = hitTest(x, y); e; e = e.parentElement ?? e.getRootNode().host) {
+      if (!/^(auto|scroll|overlay)$/.test(getComputedStyle(e).overflowY)) continue;
+      const room = deltaY > 0 ? e.scrollHeight - e.clientHeight - e.scrollTop : e.scrollTop;
+      if (room > 0) {
+        e.scrollBy({ top: deltaY, behavior: 'instant' });
+        return;
+      }
+    }
+    window.scrollBy({ top: deltaY, behavior: 'instant' });
+  }
   function focus(node) {
     const e = nodes.get(node);
     if (!e?.isConnected) rejectGuard('stale-target');
     e.focus();
-    if (generic && (document.activeElement !== e || restricted(e) || !visible(e)))
+    if (generic && (e.getRootNode().activeElement !== e || restricted(e) || !visible(e)))
       rejectGuard('stale-target');
   }
   function select(node, value) {
@@ -711,21 +894,21 @@ function installObserver(generic = false, crossSite = false) {
   }
   globalThis.__lightmaoObserved = {
     inspectControls,
-    observe, prepare, validate, focus, select, readGameState,
+    observe, prepare, validate, focus, select, scrollViewport, readGameState, uploadFrame, startSelection, endSelection,
     failureReason: (error) => guardFailures.get(error) || 'observer-exception',
   };
 }
-async function evaluate(expression, stage) {
+async function evaluate(expression, stage, userGesture = false) {
   atStage(stage);
   if (!win || win.isDestroyed()) throw rpcFailure('window-closed');
-  if (!allowedPage(win.webContents.getURL()))
+  if (!allowedPage(win.webContents.getURL()) && !(popupParents.size && win.webContents.getURL() === "about:blank"))
     throw rpcFailure('navigation-outside-preview');
   let result;
   try {
     result = await win.webContents.executeJavaScriptInIsolatedWorld(world, [{
       code: '(async()=>{try{return {ok:true,value:await (' + expression +
         ')}}catch(error){return {ok:false,reason:globalThis.__lightmaoObserved?.failureReason(error)||"observer-exception"}}})()',
-    }]);
+    }], userGesture);
   } catch {
     throw redirectFailure ?? rpcFailure('renderer-evaluation-failed');
   }
@@ -856,7 +1039,19 @@ async function observe() {
     recentActions: actionHistory.slice(-10),
   };
 }
-async function dispatch(action, command) {
+async function dispatch(action, command, background = false) {
+  if (background && action.operation === 'CLICK') {
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+        type, x: command.x, y: command.y, button: 'left', clickCount: 1,
+      });
+    return;
+  }
+  if (builtIn && (action.operation === 'SCROLL_UP' || action.operation === 'SCROLL_DOWN')) {
+    const scroll = { x: command.x, y: command.y, deltaY: -command.deltaY };
+    await evaluate('globalThis.__lightmaoObserved.scrollViewport(' + JSON.stringify(scroll) + ')', 'action-dispatch');
+    return;
+  }
   if (action.operation === 'CLICK') {
     win.webContents.sendInputEvent({
       type: 'mouseDown',
@@ -888,7 +1083,7 @@ async function dispatch(action, command) {
     );
   else if (action.operation === 'PRESS_KEY') {
     const key = command.key;
-    win.webContents.focus();
+    if (!background && (!panel || win.canFocus?.())) win.webContents.focus();
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: key });
     await new Promise((done) => setTimeout(done, command.holdMs));
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: key });
@@ -911,6 +1106,9 @@ async function dispatch(action, command) {
 function browserVisible() {
   return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
 }
+function browserReady() {
+  return win?.canOperate?.() ?? (standaloneBackground ? !!win && !win.isDestroyed() : browserVisible());
+}
 
 async function browserView() {
   if (!win || win.isDestroyed()) throw rpcFailure('window-closed');
@@ -919,19 +1117,156 @@ async function browserView() {
   const history = win.webContents.navigationHistory;
   return {
     observation,
+    ...((popupParents.size || returnedFromPopup) && { popup: { depth: popupParents.size, returned: returnedFromPopup } }),
+    ...(downloads.length && {
+      download: { ...downloads.at(-1) },
+      downloads: downloads.map(item => ({ ...item })),
+    }),
+    ...(batches.some(item => item.expected) && {
+      downloadBatches: batches.filter(item => item.expected).map(({ batch, expected, received, until }) =>
+        ({ batch, expected, missing: Math.max(0, expected - received), expired: Date.now() > until })),
+    }),
+    permissionNotice: win.permissionNotice?.(),
+    ...(win.permissionNotice?.pending?.() && { permissionPending: true }),
+    ...(failures.size && { networkFailures: [...failures.values()] }),
     viewport: { width, height },
     visible: browserVisible(),
-    canGoBack: history.canGoBack(),
+    ...(!browserVisible() && browserReady() && { background: true }),
+    canGoBack: !!popupParents.size || history.canGoBack(),
     canGoForward: history.canGoForward(),
     contextIsolation: true, sandbox: true, nodeIntegration: false,
   };
 }
 
+const downloads = [], batches = [];
+function startDownloads(expected) {
+  const until = Date.now() + 120000;
+  // Keep active or explicitly awaited exports across later unrelated inputs.
+  for (let i = batches.length - 1; i >= 0; i--)
+    if (!batches[i].expected && !batches[i].received) batches.splice(i, 1);
+  batches.push({ batch: randomUUID(), expected, received: 0, until });
+}
+async function verifyDownload(status) {
+  const { open, lstat } = require('node:fs/promises');
+  const file = await open(status.path, 'r');
+  try {
+    const before = await file.stat();
+    if (!before.isFile() || before.size !== status.bytes || before.size === 0) throw Error();
+    const digest = createHash('sha256');
+    for await (const chunk of file.createReadStream({ autoClose: false })) digest.update(chunk);
+    const after = await lstat(status.path);
+    if (after.dev !== before.dev || after.ino !== before.ino || after.mtimeMs !== before.mtimeMs ||
+        after.size !== before.size || !after.isFile()) throw Error();
+    Object.assign(status, { state: 'completed', verified: true, sha256: digest.digest('hex') });
+  } finally { await file.close(); }
+}
+function acceptDownload(item) {
+  const active = batches.filter(batch => Date.now() <= batch.until);
+  const job = active.find(batch => batch.expected > batch.received) ?? active.at(-1);
+  if (!job || !browserReady() || !panel?.agentActive()) return;
+  const { basename, parse } = require('node:path');
+  const { lstatSync } = require('node:fs');
+  const filename = basename(item.getFilename());
+  if (!filename || filename === '.' || filename === '..') return;
+  const { name, ext } = parse(filename);
+  let path;
+  try {
+    const folder = app.getPath('downloads');
+    for (let i = 0; ; i++) {
+      const suffix = !i ? '' : ' (' + (i < 100 ? i : randomUUID()) + ')';
+      path = join(folder, name + suffix + ext);
+      if (!activeDownloads.has(path) && !lstatSync(path, { throwIfNoEntry: false })) break;
+    }
+    item.setSavePath(path);
+  } catch {
+    // Leave the normal Chromium destination picker available.
+    return;
+  }
+  activeDownloads.add(path);
+  job.received++;
+  const status = { state: 'progressing', path, bytes: 0, batch: job.batch, id: randomUUID() };
+  downloads.push(status);
+  item.on('updated', (_event, state) => {
+    status.state = state;
+    status.bytes = item.getReceivedBytes();
+  });
+  item.once('done', (_event, state) => {
+    activeDownloads.delete(path);
+    status.state = state;
+    status.bytes = item.getReceivedBytes();
+    if (state === 'completed') {
+      status.state = 'verifying';
+      void verifyDownload(status).catch(() => { status.state = 'verification-failed'; status.verified = false; });
+    }
+  });
+}
 async function browserInput(request) {
   const { observationId, input } = request;
   if (!observationId || observationId !== lastObservationId)
     throw rpcFailure('stale-observation');
-  if (!win.isVisible() || win.isMinimized()) throw rpcFailure('window-closed');
+  if (!browserReady()) throw rpcFailure('window-closed');
+  const background = standaloneBackground || (panel ? !(win.canFocus?.() ?? browserVisible()) : !win.isFocused());
+  const needsSession = input.action === 'upload' ||
+    (background && ['activate', 'click', 'press'].includes(input.action));
+  atStage('action-prepare');
+  const result = needsSession
+    ? await require('./browser-upload.cjs').withInputSession(win.webContents, background,
+        () => applyBrowserInput(request, background))
+    : await applyBrowserInput(request, background);
+  return { ...await browserView(), ...result };
+}
+async function applyBrowserInput(request, background) {
+  const { observationId, input } = request;
+  if (background && ['activate', 'click', 'upload'].includes(input.action)) {
+    // A newly mounted view may have measured DOM before its first compositor
+    // frame. Wait before validating, never retry an input to compensate.
+    await evaluate('new Promise(resolve => { setTimeout(() => resolve(true), 120);' +
+      'requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))) })', 'action-prepare');
+  }
+  if (!browserReady() || observationId !== lastObservationId) throw rpcFailure('stale-observation');
+  if (input.action === 'upload') {
+    request._filesDispatched = false;
+    atStage('action-prepare');
+    const { selectFiles } = require('./browser-upload.cjs');
+    const args = JSON.stringify(observationId) + ',' + JSON.stringify(input.actionId);
+    const wc = win.webContents;
+    const url = wc.getURL();
+    const current = () => browserReady() && observationId === lastObservationId && wc.getURL() === url;
+    let selected, folder;
+    try {
+      const framePath = await evaluate('globalThis.__lightmaoObserved.uploadFrame(' + args + ')', 'action-prepare');
+      folder = await selectFiles(wc, request, async () => {
+        const button = input.actionId.endsWith(':click')
+          ? await evaluate('globalThis.__lightmaoObserved.prepare(' + args + ')', 'action-prepare')
+          : undefined;
+        await evaluate('globalThis.__lightmaoObserved.startSelection(' + args + ')', 'action-prepare', true);
+        if (button && current()) {
+          request._acted = true;
+          await dispatch(button, browserInputCommand(button), background);
+        }
+      }, current, framePath);
+    } finally {
+      lastObservationId = undefined;
+      selected = await evaluate('globalThis.__lightmaoObserved.endSelection()', 'action-settle').catch(() => {});
+    }
+    const { basename } = require('node:path');
+    if (folder) return { fileSelection: folder };
+    const verified = selected?.length === input.files.length &&
+        selected.every((file, index) => file.name === basename(input.files[index]));
+    return { fileSelection: { count: input.files.length, verified } };
+  }
+  if (input.action === 'back' && popupParents.size && !win.webContents.navigationHistory.canGoBack()) {
+    const child = win;
+    await evaluate('globalThis.__lightmaoObserved.validate(' + JSON.stringify(observationId) + ',null,true)',
+      'action-prepare');
+    if (child !== win || observationId !== lastObservationId) throw rpcFailure('stale-observation');
+    request._acted = true;
+    lastObservationId = undefined;
+    child.close();
+    for (let i = 0; i < 50 && win === child; i++) await new Promise(done => setTimeout(done, 40));
+    if (win === child) throw rpcFailure('window-closed');
+    return;
+  }
   let action, command;
   if (input.action === 'activate') {
     action = await evaluate(
@@ -948,18 +1283,20 @@ async function browserInput(request) {
     );
     action = command;
   }
-  if (panel && (!browserVisible() || observationId !== lastObservationId))
+  if (panel && (!browserReady() || observationId !== lastObservationId))
     throw rpcFailure('stale-observation');
   // Consume one observation even when navigation races the post-input read.
   lastObservationId = undefined;
   request._acted = true;
   atStage('action-dispatch');
   const rejected = navigationBlocks();
-  win.webContents.focus();
-  await dispatch(action, command);
+  if (!background && (!panel || win.canFocus?.())) win.webContents.focus();
+  if (['CLICK', 'PRESS_KEY'].includes(command.operation)) {
+    if (panel?.agentActive()) startDownloads(input.expectedDownloads);
+  }
+  await dispatch(action, command, background);
   atStage('action-settle');
   await browser.settle(win.webContents, navigationBlocks, rejected);
-  return browserView();
 }
 async function handle(input) {
   if (input.op === 'init') {
@@ -967,8 +1304,13 @@ async function handle(input) {
     if (win) throw Error('Already initialized');
     const url = new URL(input.url);
     monitor = !builtIn && input.monitor === true;
+    standaloneBackground = !panel && builtIn && input.background === true;
+    if (standaloneBackground) app.dock?.hide();
+    const direct = !!panel && input.fullAccess === true && !input.resourceScope;
+    directNetwork = direct;
+    setDependencies(input.allowedOrigins);
     const publicSite = builtIn && (url.protocol === 'https:' ||
-      (url.protocol === 'http:' && url.hostname !== '127.0.0.1'));
+      (url.protocol === 'http:' && (direct || url.hostname !== '127.0.0.1')));
     if (
       !builtIn && (monitor
         ? !['http:', 'https:'].includes(url.protocol) || url.username || url.password
@@ -1030,9 +1372,11 @@ async function handle(input) {
         return callback({ redirectURL: new URL('.', url).href + path });
       }
       const asset = publicSite && browser.publicAsset(details);
+      const socket = publicSite && /^wss?:/.test(details.url) &&
+        allowedPage(details.url.replace(/^ws/, 'http'));
       callback({
         cancel:
-          !asset && !allowedPage(details.url) &&
+          !asset && !socket && !allowedPage(details.url) &&
           !details.url.startsWith('data:') &&
           !details.url.startsWith('blob:') &&
           details.url !== 'about:blank',
@@ -1073,7 +1417,7 @@ async function handle(input) {
       ...(!monitor ? { useContentSize: true, enableLargerThanScreen: !builtIn } : {}),
       // Windows frame and menu rounding can add pixels to hidden captures at high DPI.
       ...(!monitor && !input.visible && process.platform === 'win32' ? { frame: false } : {}),
-      show: builtIn || !!input.visible,
+      show: builtIn ? !standaloneBackground : !!input.visible,
       title: builtIn ? 'LightMao · 内置浏览器' : 'LightMao · 游戏试玩',
       webPreferences: {
         session: partition,
@@ -1087,10 +1431,49 @@ async function handle(input) {
         backgroundThrottling: false,
       },
     });
-    registerView?.(win.webContents, checkRequest);
+    registerView?.(win.webContents, checkRequest, {
+      directOrigin: direct ? url.origin : undefined, sameHost: direct, origins: dependencies, rejected: dependencyError,
+      download: direct && !panel.manual ? acceptDownload : undefined,
+    });
     if (!panel) win.setMenu(null);
     if (builtIn) {
-      navigationBlocks = await browser.configureWindow(win, url, canBrowse, panel?.manual);
+      const openPopup = panel?.popup && publicSite ? (opener, options) => {
+        const parent = { win: opener, blocks: navigationBlocks };
+        popupParents.set(opener.webContents, parent);
+        const nested = panel.popup({
+          ...options, show: false,
+          webPreferences: { ...options.webPreferences, session: partition,
+            sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+            devTools: false, disableDialogs: true, navigateOnDragDrop: false, backgroundThrottling: false },
+        }, restored => {
+          const previous = popupParents.get(restored);
+          if (!previous) return;
+          win = previous.win;
+          navigationBlocks = previous.blocks;
+          for (const wc of popupParents.keys())
+            if (wc === restored || wc.isDestroyed()) popupParents.delete(wc);
+          returnedFromPopup = true;
+          lastObservationId = undefined;
+        });
+        const wc = nested.webContents;
+        registerView?.(wc, checkRequest, {
+          directOrigin: direct ? url.origin : undefined, sameHost: direct, origins: dependencies,
+          rejected: dependencyError, download: direct && !panel.manual ? acceptDownload : undefined,
+        });
+        win = nested;
+        lastObservationId = undefined;
+        returnedFromPopup = false;
+        wc.setAudioMuted(!panel.manual || !nested.isVisible());
+        wc.on('will-prevent-unload', event => event.preventDefault());
+        wc.on('did-start-navigation', event => {
+          if (event.isMainFrame && win === nested) lastObservationId = undefined;
+        });
+        void browser.configureWindow(nested, url, canBrowse, panel.manual, openPopup, true)
+          .then(blocks => { if (win === nested) navigationBlocks = blocks; })
+          .catch(() => nested.close());
+        return wc;
+      } : undefined;
+      navigationBlocks = await browser.configureWindow(win, url, canBrowse, panel?.manual, openPopup);
       if (redirects) win.webContents.on('dom-ready', redirects.reset);
       win.webContents.on('did-start-navigation', (event) => {
         if (event.isMainFrame) lastObservationId = undefined;
@@ -1131,7 +1514,9 @@ async function handle(input) {
         await browser.loadPublicPage(win.webContents, input.url, options, allowedPage);
       else await win.loadURL(input.url, options);
       if (builtIn) win.webContents.navigationHistory.clear();
-    } catch {
+    } catch (error) {
+      if (builtIn && !redirectFailure && /^ERR_[A-Z0-9_]{1,60}$/.test(error?.code))
+        throw new browser.BrowserError('页面加载失败（' + error.code + '）。请核对网址、网络或代理配置。');
       throw redirectFailure ?? rpcFailure('preview-load-failed');
     }
     const loadMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
@@ -1164,8 +1549,9 @@ async function handle(input) {
   if (!ready) throw Error('Playtest not initialized');
   if (builtIn) {
     if (input.op === 'browser_observe')
-      return input.visibilityOnly === true ? browserVisible() : browserView();
+      return input.visibilityOnly === true ? browserReady() : browserView();
     if (input.op === 'browser_input') return browserInput(input);
+    if (input.op === 'browser_dependencies' && directNetwork) return setDependencies(input.origins);
     if (input.op !== 'screenshot' && input.op !== 'close') throw rpcFailure('unsupported-command');
   }
   if (input.op === 'audio_start') {
@@ -1405,11 +1791,15 @@ if (panel) return {
   invalidate() { lastObservationId = undefined; },
   request(input) {
     const run = async () => {
-      if (input.op !== 'init' && !input.visibilityOnly && !browserVisible())
+      atStage('command-validation');
+      if (input.op !== 'init' && !input.visibilityOnly && !browserReady())
         throw rpcFailure('window-closed');
       return handle(input);
     };
-    const response = queue.then(run);
+    const response = queue.then(run).catch(error => {
+      if (error instanceof Error) error.browserStage = requestStage;
+      throw error;
+    });
     queue = response.catch(() => {});
     return response;
   },
@@ -1430,6 +1820,7 @@ const receive = (line) => {
   queue = queue.then(async () => {
     // RPC arguments cannot declare that an input was dispatched.
     delete input._acted;
+    delete input._filesDispatched;
     atStage('command-validation');
     try {
       const result = await handle(input);
@@ -1454,6 +1845,7 @@ const receive = (line) => {
           id: input.id,
           ok: false,
           outcome,
+          filesDispatched: input._filesDispatched,
           browserFailure: {
             protocol: 'browser-rpc-failure-v1', provenance: 'host-browser-rpc',
             boundary: 'worker', commandId: input.id, operation, stage: requestStage,

@@ -1,3 +1,4 @@
+import { portableTarget } from './portable.ts';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -7,6 +8,7 @@ import { z } from 'zod';
 import {
   type Target,
   type Action,
+  type Dispatch,
   type Snapshot,
   type Rect,
   ChromePageUnavailable,
@@ -56,13 +58,15 @@ function run(file: string, args: string[], home: string, signal: AbortSignal, st
           AGENT_DESKTOP_HOME: home,
         },
         timeout: 12000,
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: 12 * 1024 * 1024,
         signal,
         killSignal: 'SIGKILL',
       },
       (error, out) => {
-        if (error && (!out || error.killed || signal.aborted))
-          reject(new ComputerError('本机驱动中断或超时，请检查系统授权。'));
+        if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+          reject(new ComputerError('窗口控件树超出驱动传输容量，请先缩小页面范围或改用浏览器工具。', 'NATIVE_SNAPSHOT_TOO_LARGE'));
+        else if (error && (!out || error.killed || signal.aborted))
+          reject(new ComputerError('本机驱动中断或超时，请检查系统授权和驱动安装。', String(error.code || 'DRIVER_INTERRUPTED')));
         else done(out);
       },
     );
@@ -94,8 +98,8 @@ export function driverError(
     error?.disposition?.delivery === 'not_delivered' &&
     error.disposition.retry === 'safe'
   )
-    return new NativeInputRejected('动作未发送。' + code + ' ' + hint);
-  return new ComputerError(code + ' ' + hint);
+    return new NativeInputRejected('动作未发送。' + code + ' ' + hint, code);
+  return new ComputerError(code + ' ' + hint, code);
 }
 
 async function call(home: string, args: string[], signal: AbortSignal, input?: string) {
@@ -120,6 +124,12 @@ export function permissionStatus(accessibility: string, screenRecording: string)
   };
 }
 export async function nativePermissions(signal: AbortSignal) {
+  if (process.platform !== 'darwin') return {
+    accessibility:'check-on-connect',screenRecording:'check-on-capture',
+    guidance: process.platform === 'win32'
+      ? 'Windows UI Automation 按进程名定位。支持后台调用、填写及滚动。'
+      : '使用 AT-SPI 辅助功能树，按应用或进程名连接。后台操作依赖控件支持。'
+  };
   const home = await mkdtemp(join(tmpdir(), 'lightmao-status-'));
   try {
     const result = await call(home, ['permissions'], signal);
@@ -152,6 +162,7 @@ export function windowTitle(app: string, title: string) {
     : safeLine(title);
 }
 export async function nativeTarget(app: string, id: string | undefined, signal: AbortSignal) {
+  if (process.platform === 'linux' || process.platform === 'win32') return portableTarget(app,id,signal);
   const status = await nativePermissions(signal);
   if (status.accessibility !== 'granted') throw new ComputerError(status.guidance!);
   const home = await mkdtemp(join(tmpdir(), 'lightmao-desktop-'));
@@ -186,6 +197,8 @@ interface Node {
   ref_id?: string;
   states?: string[];
   children?: Node[];
+  children_count?: number;
+  truncated?: boolean;
   available_actions?: string[];
   bounds?: { width: number; height: number; x?: number; y?: number };
 }
@@ -271,12 +284,13 @@ function groupLabel(node: Node) {
   return parts.join(' ');
 }
 
+const treeDepth = 64;
+
 export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
-  let truncated = false;
-  const rowText = (text: string) => {
-    if (text.length > 400) truncated = true;
-    return safeLine(text, 400);
-  };
+  const limits = new Set<string>();
+  // The host bounds the overall response. Preserve entire rows for paging,
+  // while approval cards and actionable refs continue to use short labels.
+  const rowText = (text: string) => safeLine(text, text.length);
   const lines: string[] = [],
     outside: string[] = [],
     fingerprint: string[] = [],
@@ -284,10 +298,11 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
     focused = new Set<string>();
   const timers = new Set<Node>();
   function visit(n: Node, depth: number, labelled = false) {
-    if (depth > 32) {
-      truncated = true;
+    if (depth > treeDepth) {
+      limits.add('tree-depth');
       return;
     }
+    if (n.truncated || (n.children_count ?? 0) > (n.children?.length ?? 0)) limits.add('driver-tree');
     const secure = privateNode(n);
     const fields = [
       n.role,
@@ -295,10 +310,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
       secure ? '[私密字段]' : typeof n.value === 'string' && n.value !== n.name ? n.value : '',
       n.states?.join(' '),
     ];
-    const line = safeLine(
-      [...fields, n.available_actions?.join('/')].filter(Boolean).join(' '),
-      400,
-    );
+    const line = rowText([...fields, n.available_actions?.join('/')].filter(Boolean).join(' '));
     const ref = !secure && n.ref_id && /^@s[a-z0-9]+:e\d+$/.test(n.ref_id) ? n.ref_id : '';
     // Only the digits of a labelled, non-interactive countdown may tick between
     // observations. Keep bounds, state, controls and all other page content pinned.
@@ -370,7 +382,7 @@ export function nativeTree(tree: Node, scope: string, page = false): Snapshot {
   const text = lines.join('\n');
   return {
     tree: text,
-    ...(truncated ? { truncated } : {}),
+    ...(limits.size > 0 && { truncated: true, sourceTruncationReasons: [...limits] }),
     ...(outside.length ? { offscreenText: outside.join('\n') } : {}),
     refs,
     focused,
@@ -387,6 +399,8 @@ class MacWindow implements Target {
     const w = this.window;
     return w.app_name + ' · ' + windowTitle(w.app_name, w.title) + ' (' + w.id + ')';
   }
+  readonly tracksDispatch = true;
+  get windowId() { return this.window.id; }
   private flags: string[];
   constructor(
     private home: string,
@@ -416,7 +430,7 @@ class MacWindow implements Target {
   private readTree(chrome: boolean, signal: AbortSignal) {
     return call(
       this.home,
-      ['snapshot', ...this.flags, '--compact', ...(chrome ? ['--max-depth', '32', '--include-bounds'] : [])],
+      ['snapshot', ...this.flags, '--compact', '--max-depth', String(treeDepth), ...(chrome ? ['--include-bounds'] : [])],
       signal,
     );
   }
@@ -462,7 +476,7 @@ class MacWindow implements Target {
       await rm(file, { force: true });
     }
   }
-  async act(a: Action, signal: AbortSignal) {
+  async act(a: Action, signal: AbortSignal, dispatch?: Dispatch) {
     // Only focus(), invoked by the workbench preview, may use --headed.
     if (a.action === 'drag') throw new NativeInputRejected('动作未发送。原生窗口不支持后台拖拽。');
     await this.check(signal);
@@ -476,6 +490,8 @@ class MacWindow implements Target {
             : a.ref
               ? ['click', a.ref]
               : ['mouse-click', '--window-id', this.window.id, '--window-xy', a.x + ',' + a.y];
+    signal.throwIfAborted();
+    dispatch?.('input');
     await call(this.home, args, signal, a.text);
   }
   async close() {

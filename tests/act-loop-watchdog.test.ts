@@ -10,6 +10,7 @@ import { ensureArchiveFts, searchArchiveFts } from '../apps/agent/archive-fts.ts
 import {
   actLoopCheckInterval,
   actLoopObservation,
+  mixedReadStamp,
   invalidArgumentStamp,
   ActLoopWatchdog,
 } from '../apps/agent/act-loop-watchdog.ts';
@@ -120,6 +121,31 @@ test('a write and rollback cannot turn the first new verification into a repeate
   assert.equal(result.consecutiveRepeatedTurns, 2);
 });
 
+test('mixed reads detect identical MCP / desktop receipts, while changing views, polls and writes stay live', () => {
+  const result = { content: [{ type: 'text', text: 'same' }] };
+  const probes = [
+    (i: number) => mixedReadStamp('mcp_lookup', { id: 2 }, {content:[String(i)]}, false, {readOnlyMcp:true}),
+    (i: number) => mixedReadStamp('browser_observe', {},result,false,{viewDigest:String(i)}),
+    (i: number) => mixedReadStamp('computer_observe', {},result,false,{viewDigest:String(i)}),
+    (i: number) => mixedReadStamp('edit_file', {i},{...result,details:{notExecuted:true}},true),
+  ];
+  for (const probe of probes) {
+    const repeated = new ActLoopWatchdog(6), active = new ActLoopWatchdog(6), poll = new ActLoopWatchdog(6);
+    for (let i=0;i<6;i++) {
+      const check = repeated.finishTurn([filePage(),probe(0)]);
+      if (i === 5) assert.equal(check?.decision,'stop');
+      assert.notEqual(active.finishTurn([filePage(),probe(i)])?.decision,'stop');
+      if (probe(0)?.live) assert.notEqual(poll.finishTurn([probe(0)])?.decision,'stop');
+    }
+  }
+  const unknown = new ActLoopWatchdog(6);
+  for (let i=0;i<12;i++)
+    assert.notEqual(unknown.finishTurn([filePage(),mixedReadStamp('mcp_write',{},result,false)])?.decision,'stop');
+  assert.match(unknown.advice,/混合工具/);
+  unknown.resetEvidence();
+  assert.equal(unknown.advice,'');
+});
+
 test('the configurable interval measures completed turns, not calls within a batch', () => {
   const interval = actLoopCheckInterval('6');
   assert.equal(interval, 6);
@@ -172,7 +198,8 @@ test('read failures repeat on identical evidence while arbitrary tool failures a
 });
 
 test('memory and archive reads cannot hide a repeated read cycle and real page changes break it', () => {
-  for (const name of ['project_memory', 'search_archive', 'search_tool_result']) {
+  for (const name of ['project_memory', 'search_archive', 'search_tool_result',
+    'read_progress', 'read_game_version', 'read_subagent_memory', 'discover_capabilities']) {
     const read = (offset = 0, revision = 1) => actLoopObservation(
       name,
       { query: 'cache', offset },

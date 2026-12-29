@@ -7,12 +7,14 @@ export const collaborationCapabilities = [
   'audio',
   'perception',
   'game',
+  'browser',
+  'computer',
 ] as const;
 export type CollaborationCapability = (typeof collaborationCapabilities)[number];
 /** Capability requests never grant access. The worker intersects each request
  * with the current project policy, role and enabled plugin tools. */
 export function collaborationCapabilitiesForTeam(team: ExpertTeamId | null): readonly CollaborationCapability[] {
-  return isGameExpertTeam(team) ? collaborationCapabilities : ['project', 'perception'];
+  return isGameExpertTeam(team) ? collaborationCapabilities : ['project', 'perception', 'browser', 'computer'];
 }
 export interface SubagentExternalWait {
   toolName: 'get_media_job' | 'wait_media_job' | 'get_perception_result';

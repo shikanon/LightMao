@@ -21,7 +21,7 @@ interface Options {
   executor: IsolatedExecutor;
   root: string;
   authorize: (signal: AbortSignal) => Promise<void>;
-  prompt: string | (() => string);
+  prompt: string | (() => string | string[]);
   modifiedPaths?: () => readonly string[];
 }
 type Outcome = {
@@ -220,7 +220,11 @@ const credential =
 
 export function createGeneralVerificationTool(options: Options): AgentTool {
   const { root, executor } = options;
-  const objective = () => (typeof options.prompt === 'string' ? options.prompt : options.prompt());
+  const instructions = () => {
+    const value = typeof options.prompt === 'string' ? options.prompt : options.prompt();
+    return Array.isArray(value) ? value : [value];
+  };
+  const objective = () => JSON.stringify(instructions());
   let previous: { sha256: string; prompt: string; succeeded?: ProjectScript } | undefined;
   async function verify(
     input: z.infer<typeof form>,
@@ -228,8 +232,9 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
     automatic: boolean,
   ): Promise<ProjectVerification> {
     const { check, expectedSourceSha256 } = input;
-    const prompt = objective();
-    const requested = requestedProjectChecks(prompt);
+    const originals = instructions();
+    const prompt = JSON.stringify(originals);
+    const requested = [...new Set(originals.flatMap(requestedProjectChecks))];
     const authorize = async () => {
       signal.throwIfAborted();
       await options.authorize(signal);
