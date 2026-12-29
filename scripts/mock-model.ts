@@ -28,7 +28,10 @@ function selectedSkill(messages: Completion['messages']) {
   }
 }
 
-type ToolFixture = { path: string; content: string } | { question: string; options: string[] };
+type ToolFixture = ({ path: string; content: string } | { question: string; options: string[] }) & {
+  personalReply?: (message: string) => object;
+  personalDelivery?: () => string;
+};
 export function mockCompletion(body: Completion, res: ServerResponse, output?: ToolFixture) {
   const id = randomUUID();
   const available = new Set(body.tools?.map((tool) => tool.function.name));
@@ -72,7 +75,16 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: T
     };
     res.write('data: ' + JSON.stringify(chunk) + '\n\n');
   }
+  const lastText = JSON.stringify(body.messages[last]?.content ?? '');
+  if (output?.personalReply && lastText.includes('currentUser')) {
+    frame({ role:'assistant', content: JSON.stringify(output.personalReply(lastText)) });
+    frame({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (calls.length) frame({ role: 'assistant', tool_calls: calls });
+  else if (output?.personalDelivery && results.length && 'path' in output && lastText.includes(output.path))
+    frame({ role: 'assistant', content: output.personalDelivery() });
   else {
     frame({
       role: 'assistant',

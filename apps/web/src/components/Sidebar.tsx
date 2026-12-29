@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Archive,
   Kanban,
+  Cat,
   LoaderCircle,
   Wrench,
   Plus,
@@ -35,6 +36,7 @@ import { sessionRunning } from '../features/session-notifications';
 import './sidebar.css';
 
 const nav: { id: Page; label: string; icon: LucideIcon }[] = [
+  { id: 'personal', label: '个人助手', icon: Cat },
   { id: 'task-board', label: '任务', icon: Kanban },
   { id: 'plugins', label: '工具', icon: Wrench },
   { id: 'assets', label: '资源', icon: Archive },
@@ -254,6 +256,11 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
             >
               <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
               {label}
+              {id === 'personal' && !!w.local.assistant?.pending && (
+                <span className="personal-count" aria-label={w.local.assistant.pending+' 项待处理'}>
+                  {w.local.assistant.pending}
+                </span>
+              )}
             </button>
           );
         })}

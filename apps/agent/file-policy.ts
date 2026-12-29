@@ -72,10 +72,25 @@ export async function projectRunFilePolicy(prompt: string, root: string): Promis
   const conservative = projectFilePolicy(prompt);
   if (conservative === 'normal') return conservative;
   const paths: string[] = [];
-  const rest = prompt.replace(
+  let rest = prompt.replace(
     /(?:\b(?:do not|don't|never)\s+(?:edit|modify|change|overwrite|touch)\s+|(?:不要|禁止|不得|别)(?:修改|编辑|覆盖|改动)\s*)`([^`\r\n]+)`(?=\s*(?:[。；;!?！？]|\.(?=\s|$)|$))/giu,
     (_, path: string) => { paths.push(path); return ''; },
   );
+  // "读取 提纲.md，写一个 ... 脚本 ... 不要修改原文" names one input
+  // without quoting it again. Only resolve this exact reference when the
+  // request also names a distinct script. Never infer from a model's plan.
+  if (!paths.length && conservative === 'read-only') {
+    const source = /读取\s*([\p{L}\p{N}_-]+\.(?:md|txt|csv|json))\s*[，,。]\s*(?:请|帮我)?(?:编写|创建|新建|写)(?:一个|一份)?[^，,。；;\n]{0,100}脚本/iu.exec(rest);
+    const files = [...new Set(rest.replace('读取', ' ').match(/[\p{L}\p{N}_-]+\.[a-z0-9]{1,10}\b/giu))];
+    const keep = /(?:不要|禁止|不得|别)(?:修改|编辑|覆盖|改动)原文(?=\s*(?:[。；;!?！？]|$))/u;
+    if (source && keep.test(rest) && (rest.match(/读取|原文档/gu) || []).length === 1 &&
+        files.length === 2 && files.includes(source[1]) &&
+        files.some(f => /\.(?:cjs|mjs|js|py|sh|ts)$/i.test(f)) &&
+        !/[\/\\`]/u.test(rest)) {
+      paths.push(source[1]);
+      rest = rest.replace(keep, '');
+    }
+  }
   if (!paths.length || paths.length > 16) return conservative;
   // A behavioral requirement for data produced by the requested program.
   // Do not erase directives about writing files, or unqualified "without writing".

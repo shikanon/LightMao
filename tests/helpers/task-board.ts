@@ -12,15 +12,17 @@ import type { TaskBoardData } from '../../packages/shared/task-board.ts';
 import type { LocalBootstrap } from '../../packages/shared/types.ts';
 
 export const board = (projectId: string) => '/local/board?projectId=' + projectId;
-type Method = 'POST' | 'PATCH' | 'DELETE';
+type Method = 'POST' | 'PATCH' | 'DELETE' | 'PUT';
 
 export async function fixture(
   t: TestContext,
   tool?: { name: string; args: object },
   official = true,
+  assistant?: (body: { messages: {role:string;content:unknown}[]; tools?: unknown[]; model:string }) => unknown,
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'lightmao-board-'));
   const requests: { prompt: string; model: string; history: string }[] = [];
+  const toolResults: string[] = [];
   const held: (() => void)[] = [];
   const release = () => held.splice(0).forEach((done) => done());
   // Only the final provider is simulated. Auth, capacity, run lifecycle, history
@@ -31,6 +33,12 @@ export async function fixture(
     const body = JSON.parse(Buffer.concat(chunks).toString());
     const messages = body.messages as { role: string; content: unknown }[];
     const last = messages.findLastIndex((m) => m.role === 'user');
+    if (assistant) {
+      for (const m of messages.slice(last+1))
+        if (m.role === 'tool') toolResults.push(typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
+    }
+    const personal = assistant && JSON.stringify(messages[last]?.content).includes('currentUser')
+      ? assistant(body) : undefined;
     const prompt =
       JSON.stringify(messages[last]?.content ?? '')
         .match(/BOARD_[A-Z_]+/g)
@@ -40,7 +48,7 @@ export async function fixture(
     const goalRound =
       prompt === 'BOARD_GOAL' || (!prompt && JSON.stringify(messages).includes('BOARD_GOAL'));
     requests.push({ prompt, model: body.model, history: JSON.stringify(messages.slice(0, last)) });
-    if (prompt.startsWith('BOARD_HOLD') || (goalRound && requests.length > 1)) {
+    if (!personal && (prompt.startsWith('BOARD_HOLD') || (goalRound && requests.length > 1))) {
       await new Promise<void>((resolve) => {
         held.push(resolve);
         res.once('close', resolve);
@@ -81,8 +89,8 @@ export async function fixture(
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const callTool = tool && !messages.slice(last + 1).some((m) => m.role === 'tool');
-    const reply = callTool
+    const callTool = !personal && tool && !messages.slice(last + 1).some((m) => m.role === 'tool');
+    const reply = personal ? { role:'assistant',content:JSON.stringify(personal) } : callTool
       ? {
           role: 'assistant',
           tool_calls: [
@@ -164,10 +172,12 @@ export async function fixture(
     dir,
     capacity,
     headers,
+    inject: () => local.app,
     project: projects[0],
     projectId,
     sessionId,
     requests,
+    toolResults,
     release,
     call,
     good,

@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Palette,
   PawPrint,
+  Cat,
   SlidersHorizontal,
   Settings2,
   Type,
@@ -36,6 +37,7 @@ import { FontSettings } from './FontSettings';
 import { UpdateSettings } from './UpdateSettings';
 import { BrowserPreference } from './BrowserPanel';
 import { ApiError, patch } from '../api';
+import { PersonalSettings } from './personal/PersonalSettings';
 
 function AgentPermissions() {
   const w = useWorkspace();
@@ -153,6 +155,7 @@ function DesktopBackground() {
 }
 const settingsSections = [
   { id: 'general', label: '常规', icon: SlidersHorizontal },
+  { id: 'personal', label: '个人助手', icon: Cat },
   ...accountSections,
   { id: 'pet', label: '桌面宠物', icon: PawPrint, available: hasDesktopPet },
   { id: 'skin', label: '界面皮肤', icon: Palette, available: hasDesktopSkin },
@@ -214,6 +217,7 @@ export function Settings({
           {accountPage && <AccountSettings key={w.cloud.user.id} page={accountPage} />}
           {section === 'pet' && <DesktopPetSettings />}
           {section === 'skin' && <DesktopSkinSettings />}
+          {section === 'personal' && <PersonalSettings key={w.cloud.user.id} />}
         </div>
       </div>
     );
@@ -245,6 +249,7 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
           </>
         )}
         {!withSidebar && window.lightmaoDesktop?.updateInfo && <UpdateSettings />}
+        {!withSidebar && <button className="button" onClick={w.openPersonalSettings}>个人助手设置</button>}
         <AccountSecurity security={security} />
         <section className="settings-group">
           <h2>模型与权限</h2>

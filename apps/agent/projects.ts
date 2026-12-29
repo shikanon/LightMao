@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdir, realpath, lstat, readdir, writeFile, rm } from 'node:fs/promises';
+import { mkdir, realpath, lstat, readdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { isAbsolute, resolve, relative, sep, join, basename, dirname, parse } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -121,6 +121,7 @@ export class ProjectService {
       expertTeamId?: Project['expertTeamId'];
       grantId?: string;
     },
+    reservation?: { id: string; workId: string; check: () => void },
   ) {
     assertTeamEngine(input.expertTeamId, input.engine);
     // External directories belong to the user. Never scaffold or recursively clean them up.
@@ -128,22 +129,60 @@ export class ProjectService {
       const { grantId, engine, ...metadata } = input;
       return this.connect(userId, grantId, { ...metadata, createEngine: engine });
     }
-    const id = randomUUID(),
+    const id = reservation?.id ?? randomUUID(),
       root = resolve(this.dataDir, 'workspaces', userId, id);
+    if (reservation && !/^[a-f0-9-]{36}$/.test(id))
+      fail(400, '无效的项目预留标识', 'PROJECT_RESERVATION_INVALID');
     await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-    await mkdir(root, { mode: 0o700 });
+    reservation?.check();
+    const kind = 'personal-project-reservation';
+    const prior = reservation && this.store.get<Directory & { workId: string }>(kind, id, userId);
+    const readme =
+      input.engine === '通用'
+        ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
+        : `# ${input.name}\n\n${input.description || (input.expertTeamId ? '一个新的游戏项目。' : '一个新项目。')}\n\n引擎：${input.engine}\n`;
+    // A retry may only resume our own recorded directory. An unexpected folder
+    // with the same path must not be scaffolded, adopted, or recursively removed.
+    if (!prior) await mkdir(root, { mode: 0o700 });
     try {
-      await writeFile(
-        join(root, 'README.md'),
-        input.engine === '通用'
-          ? `# ${input.name}\n\n${input.description || '一个新项目。'}\n`
-          : `# ${input.name}\n\n${input.description || (input.expertTeamId ? '一个新的游戏项目。' : '一个新项目。')}\n\n引擎：${input.engine}\n`,
-        { mode: 0o600 },
-      );
+      const directory = await this.identity(root);
+      if (reservation) {
+        if (
+          prior &&
+          (prior.workId !== reservation.workId ||
+            prior.root !== directory.root ||
+            prior.rootIdentity.dev !== directory.rootIdentity.dev ||
+            prior.rootIdentity.ino !== directory.rootIdentity.ino)
+        )
+          fail(409, '预留的项目目录已变更，请检查原目录。', 'PROJECT_DIRECTORY_CHANGED');
+        if (!prior) this.store.put(kind, userId, { id, ...directory, workId: reservation.workId });
+        reservation.check();
+        if (this.store.get<Project>('project', id, userId)) {
+          return this.requireAccess(id, userId, true, directory.root);
+        }
+      }
+      const path = join(root, 'README.md');
+      const files = prior ? await readdir(root) : [];
+      if (!files.length) await writeFile(path, readme, { flag: 'wx', mode: 0o600 });
+      else if (
+        files.length !== 1 ||
+        files[0] !== 'README.md' ||
+        !(await lstat(path)).isFile() ||
+        (await readFile(path, 'utf8')) !== readme
+      )
+        fail(409, '预留的项目目录已有其他文件，请检查后再继续。', 'PROJECT_DIRECTORY_CHANGED');
+      const checked = await this.identity(root);
+      if (
+        checked.root !== directory.root ||
+        checked.rootIdentity.dev !== directory.rootIdentity.dev ||
+        checked.rootIdentity.ino !== directory.rootIdentity.ino
+      )
+        fail(409, '项目目录发生变化。', 'PROJECT_DIRECTORY_CHANGED');
+      reservation?.check();
       return this.store.put<Project>('project', userId, {
         id,
         ...input,
-        ...(await this.identity(root)),
+        ...checked,
         source: 'created',
         status: 'active',
         access: 'write',
@@ -152,7 +191,7 @@ export class ProjectService {
         updatedAt: now(),
       });
     } catch (error) {
-      await rm(root, { recursive: true, force: true });
+      if (!reservation) await rm(root, { recursive: true, force: true });
       throw error;
     }
   }

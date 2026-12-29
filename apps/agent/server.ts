@@ -262,6 +262,11 @@ import { toolOutputGuardPolicy } from './tool-output-guard.ts';
 import { ProjectService } from './projects.ts';
 import { PersonalModels, personalBootstrap } from './personal-model.ts';
 import { TaskBoard } from './task-board.ts';
+import { PersonalAgent } from './personal/service.ts';
+import { PersonalFiles } from './personal/attachments.ts';
+import { askModel } from './personal/model.ts';
+import { researchTool } from './personal/work.ts';
+import type { ActivitySensor } from './personal/activity.ts';
 import type { BoardTask } from '../../packages/shared/task-board.ts';
 import { projectEngineNames, isBrowserGameEngine, gameEngineContext } from '../../packages/shared/game-engines.ts';
 import { createFrontendEngineTools } from './frontend-engine-tools.ts';
@@ -513,6 +518,7 @@ const scheduleSchema = z.object({
 });
 export interface AgentOptions {
   globalDir?: string;
+  activitySensor?: ActivitySensor;
   panelBrowser?: ReturnType<typeof import('./panel-browser.ts').panelBrowsers>;
   computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
@@ -3221,6 +3227,9 @@ export async function createLocalAgent(options: AgentOptions) {
     ) {
       if (closing) fail(503, '本地服务正在退出，请稍后重试', 'AGENT_SHUTTING_DOWN');
       if (input.mode !== 'ark') fail(409, '旧版静态任务已停用');
+      const research = !!input.boardTask?.personalWork?.readOnly;
+      const personalGuidance = input.boardTask?.personalWork
+        ? assistant.work.policy(assistant.account(userId), input.boardTask) : '';
       let s = taskSession || getSession(sessionId, userId);
       const storedProject = await projects.requireAccess(s.projectId, userId, false, s.worktree?.path);
       const capabilityPauses = projects.capabilityPauses(userId, storedProject.id);
@@ -3409,8 +3418,14 @@ export async function createLocalAgent(options: AgentOptions) {
       // A supervisor continuation may suggest reviewing a read-only source. Only actual
       // user instructions, including authenticated amendments, can change this policy.
       const userFileIntent = input.goalId ? '' : input.prompt;
-      let filePolicy = goal ? projectFilePolicy(userFileIntent, goal)
+      let filePolicy = research ? 'read-only' as const : goal ? projectFilePolicy(userFileIntent, goal)
         : await projectRunFilePolicy(userFileIntent, project.root);
+      if (!input.boardTask && !input.goalId && !occurrence && !input.planApprovalId)
+        await assistant.work.takeSession(assistant.account(userId), sessionId);
+      // Re-check after the async startup path. Two managed lanes can become
+      // eligible in the same pump tick with no Run visible yet.
+      if (input.boardTask?.personalWork && projectLoad(project.id) > 0)
+        fail(429, '等待项目空闲，避免并行改写', 'PROJECT_CAPACITY_WAIT');
       const run: Owned<Run> = {
         id: randomUUID(),
         ownerId: userId,
@@ -3445,7 +3460,8 @@ export async function createLocalAgent(options: AgentOptions) {
       const incomingMessage: Session['messages'][number] = {
         id: userMessageId,
         role: 'user',
-        ...(input.goalId ? { origin: 'goal-supervisor' } :
+        ...(input.boardTask?.personalWork ? { origin: 'personal-delegation' } :
+          input.goalId ? { origin: 'goal-supervisor' } :
           input.browserDelegation ? { origin: 'browser-delegation' } : {}),
         text: input.prompt,
         at: now(),
@@ -3473,7 +3489,7 @@ export async function createLocalAgent(options: AgentOptions) {
           attachmentService.local.retain({ ownerId: userId, projectId: project.id }, input.assetIds || []);
           if (input.boardTask) board.started(userId, input.boardTask, run);
           if (occurrence) journal.started(userId, occurrence.id, run);
-          if (filePolicy === 'normal' && project.access === 'write' && !occurrence && !input.planApprovalId && workMode !== 'plan')
+          if (filePolicy === 'normal' && project.access === 'write' && !occurrence && !input.planApprovalId && !input.boardTask?.personalWork && workMode !== 'plan')
             declarationId = memoryIntake.captureUserMessage(userId, project.id, s.id, incomingMessage)?.id;
           if (goal) workflows.begin(userId, goal.id, run.id);
           if (input.planApprovalId) {
@@ -4393,7 +4409,7 @@ export async function createLocalAgent(options: AgentOptions) {
             (shellScope.fullDisk
               ? '项目目录是默认工作目录。遵守本轮限制，按任务需要可用绝对路径访问当前系统用户有权限的其他目录。只自动使用当前项目的记忆和项目技能。'
               : '') +
-            profile.policy({
+            personalGuidance + profile.policy({
               references: selectedReferences, allowed, assetOnly: assetOnlyTask,
               audioGeneration: !!bootstrap.features?.audioGeneration, engine: project.engine,
             }) +
@@ -4847,7 +4863,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const dispatchedEdits = new Set<string>();
           const pool: AgentTool[] = [
             ...createShellTools(shellProcesses, shellScope, shellTools, control.controller.signal, acceptance),
-            ...(canCheck && !goal && !input.boardTask && !occurrence && !input.planApprovalId
+            ...(canCheck && !goal && (!input.boardTask || input.boardTask.personalWork) && !occurrence && !input.planApprovalId
               ? [decisions.tool(userId,run.id,control.controller.signal,(type,data)=>emit(run.id,userId,type,data))] : []),
             ...(acceptance?.tool ? [acceptance.tool] : []),
             ...(consultation ? [consultation] : []),
@@ -5389,7 +5405,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     'list_monitor_sources',
                   ].includes(tool.name)),
             ),
-          ].map(tool => {
+          ].filter(tool => !research || researchTool(tool.name)).map(tool => {
             const captured = captureSourceMutationTool(tool, executor, project.root, scope);
             return { ...captured, execute: async (id: string, args: unknown,
               signal?: AbortSignal, onUpdate?: Parameters<AgentTool['execute']>[3]) => {
@@ -7627,6 +7643,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { block: true, reason: error instanceof Error ? error.message : '原请求约束已变化' };
               }
               if (settingOnly) return { block: true, reason: '本轮仅调整约定，不执行工具。' };
+              if (research && !researchTool(toolCall.name))
+                return { block: true, reason: '本次委托只允许查询与调研。' };
               const fileBlock = fileExecutionBlock(filePolicy, toolCall.name, args,
                 mcpTools.find(tool => tool.name === toolCall.name)?.executionMode);
               if (fileBlock) return { block: true, reason: fileBlock };
@@ -11430,12 +11448,21 @@ export async function createLocalAgent(options: AgentOptions) {
     }
     const board: TaskBoard = new TaskBoard({
       runWithModel: (owner, fixed, work) => personal.run(owner, fixed, work),
+      personal: {
+        check: (owner, task) => {
+          if (assistant.activeOwner !== owner) fail(409, '等待原账号登录。');
+          assistant.work.check(assistant.account(owner), task);
+        },
+        started: (owner, task, run) => assistant.work.started(assistant.account(owner), task, run),
+      },
       store, projects, session: getSession, authorize: deviceCredential, stop: stopRun,
       resultFiles: (owner, run) => readResults(owner, run)?.files.map(file => file.path) ?? [],
       createSession: (owner, projectId, title, tree) => createSession(owner, projectId, title, true, tree),
       goal: (owner, sessionId) => workflows.goal(owner, sessionId),
       busy: lane => {
         const sessionId = lane.sessionId;
+        if (lane.personalWorkId && assistant.activeOwner !== lane.ownerId) return '等待原账号登录';
+        if (lane.personalWorkId && projectLoad(lane.projectId)) return '等待项目空闲，避免并行改写';
         if (incomingRuns.has(sessionId) || reviewJobs.has(sessionId)) return '等待会话空闲';
         if (projectLoad(lane.projectId) >= 3) return '等待本项目的空闲席位';
         if ([...running.values()].some(c => c.run.sessionId === sessionId)) return '等待会话空闲';
@@ -11461,6 +11488,14 @@ export async function createLocalAgent(options: AgentOptions) {
         }
       },
     });
+    const assistant: PersonalAgent = new PersonalAgent({
+      board, store, projects, sessions, decisions, files: new PersonalFiles(attachmentService.local),
+      dataDir: options.dataDir, globalDir: options.globalDir, apiUrl: options.apiUrl,
+      authorize: deviceCredential, stop: stopRun, sensor: options.activitySensor,
+      ask: (owner, token, input) => personal.run(owner, undefined, async () =>
+        askModel(options.apiUrl, token, await cloud<CloudBootstrap>('/api/bootstrap', token, input.signal), input)),
+    });
+    assistant.routes(app, req => actor(req).id, tokenOf);
     board.routes(app, req => actor(req).id, tokenOf);
     function sessionFiles<T>(
       owner: string, projectId: string, sessionId: string | undefined, work: () => Promise<T>,
@@ -11507,6 +11542,7 @@ export async function createLocalAgent(options: AgentOptions) {
       closing = true;
       clearInterval(timer);
       clearInterval(memoryTimer);
+      await assistant.close();
       await board.close();
       await memoryReview;
       await archiveMaintenance.stop();
@@ -11646,6 +11682,7 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.get<{ Querystring: { sessionId?: string } }>('/local/bootstrap', async (req) => {
       const user = actor(req);
+      const personalOverview = assistant.beginBootstrap(user.id);
       await seed(user);
       const startupPolicy = await cloud<CloudBootstrap>('/api/bootstrap', tokenOf(req));
       if (startupPolicy.permissions?.mode === 'full')
@@ -11684,6 +11721,7 @@ export async function createLocalAgent(options: AgentOptions) {
           ...project, capabilityPauses: projects.capabilityPauses(user.id, project.id),
         })),
         personalModel: personal.view(user.id),
+        assistant: personalOverview(tokenOf(req)),
         sessions: recent,
         sessionCounts: sessions.counts(user.id),
         archivedSessionHours: getRetentionConfig(store.db, user.id).archivedSessionHours,
@@ -12594,6 +12632,7 @@ export async function createLocalAgent(options: AgentOptions) {
         payload: { messageId: message.id, text: prompt, assetIds: message.assetIds },
       });
       emit(runId, owner, 'instruction.queued', { messageId: message.id });
+      await assistant.work.takeSession(assistant.account(owner), session.id);
       return { runId, messageId: message.id };
     });
     type ChangeRequest = {

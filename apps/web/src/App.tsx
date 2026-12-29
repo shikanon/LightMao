@@ -43,6 +43,8 @@ import { WorkspaceToolbar } from './components/WindowsCaption';
 import { useIdleDream } from './features/useIdleDream';
 import { useSessionNotifications } from './features/useSessionNotifications';
 import { Workbench } from './features/Workbench';
+import { PersonalAgent } from './features/personal/PersonalAgent';
+import type { PersonalLocation } from '../../../packages/shared/personal-agent';
 import { seedConversationDraft } from './features/useDesktopComposer';
 import { seedBrowserProfile } from './features/BrowserProfiles';
 import { Assets } from './features/Assets';
@@ -243,6 +245,10 @@ function WorkspaceApp() {
   }, [page]);
   const [creatingSession, setCreatingSession] = useState(false);
   const [focus, setFocus] = useState<{ sessionId: string; messageId?: string; owner: string; draft?: string; skillId?: string }>();
+  const [personalFocus, setPersonalFocus] = useState<{ owner: string; location: PersonalLocation }>();
+  useEffect(() => {
+    if (page !== 'personal' || !cloud) setPersonalFocus(undefined);
+  }, [page, cloud?.user.id]);
   const consumeDraft = useCallback(() => {
     setFocus(value => value?.draft || value?.skillId ? { ...value, draft: undefined, skillId: undefined } : value);
   }, []);
@@ -401,6 +407,46 @@ function WorkspaceApp() {
   }, [select, acceptSession, clearMissingSession]);
 
   usePhoneRemote(cloud?.user.id, refresh);
+  // Background decisions can arrive after the user has left the conversation.
+  // Poll just the local counters, without invoking a model or changing focus.
+  useEffect(() => {
+    const owner = cloud?.user.id;
+    if (!owner || page === 'personal') return;
+    const controller = new AbortController();
+    let busy = false;
+    const update = async () => {
+      if (busy || controller.signal.aborted || currentAuthUser() !== owner) return;
+      busy = true;
+      try {
+        const overview = await api<NonNullable<LocalBootstrap['assistant']>>(
+          '/local/personal/overview', { signal: controller.signal },
+        );
+        if (controller.signal.aborted || currentAuthUser() !== owner) return;
+        setLocal(prev => !prev || JSON.stringify(prev.assistant) === JSON.stringify(overview)
+          ? prev : { ...prev, assistant: overview });
+      } catch { /* The next tick or bootstrap will reconcile the counters. */ }
+      finally { busy = false; }
+    };
+    const timer = window.setInterval(update, local?.assistant?.active ? 4000 : 15000);
+    window.addEventListener('focus', update);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+      window.removeEventListener('focus', update);
+    };
+  }, [cloud?.user.id, page, !!local?.assistant?.active]);
+  useEffect(() => {
+    if (!cloud?.user.id || !local?.assistant?.observe || !window.lightmaoDesktop) return;
+    const controller = new AbortController();
+    const tick = () => {
+      void api('/local/personal/activity/observe', {
+        method: 'POST', body: '{}', signal: controller.signal,
+      }).catch(() => {});
+    };
+    tick();
+    const timer = window.setInterval(tick, 10000);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [cloud?.user.id, local?.assistant?.observe]);
   useIdleDream(
     cloud?.user.id,
     local?.sessions.find(s => s.id === activeSessionId && !s.archivedAt)?.projectId,
@@ -413,6 +459,7 @@ function WorkspaceApp() {
     const sessions = local?.sessions ?? [];
     const oldSessions = new Map(previous?.sessions.map((session) => [session.id, session]));
     for (const session of sessions) {
+      if (local?.assistant?.sessions.includes(session.id)) continue;
       const old = oldSessions.get(session.id);
       if (
         old?.activeRunId &&
@@ -612,6 +659,9 @@ function WorkspaceApp() {
     [local, cloud, activeSessionId, perform, refresh, openSession, creatingSession, notify],
   );
   const logout = useCallback(async () => {
+    await api('/local/personal/leave', {
+      method: 'POST', body: '{}', signal: AbortSignal.timeout(1800),
+    }).catch(() => {});
     try {
       await api('/api/logout', { method: 'POST', body: '{}', signal: AbortSignal.timeout(5000) });
     } catch {
@@ -724,6 +774,15 @@ function WorkspaceApp() {
         activeSessionId,
         page,
         setPage: setPageRoute,
+        openPersonalMessage: (location) => {
+          setPersonalFocus({ owner: cloud.user.id, location });
+          setPageRoute('personal');
+        },
+        openPersonalSettings: () => {
+          setSettingsSection('personal');
+          setSettingsCollapsed(false);
+          setPageRoute('settings');
+        },
         openBilling: () => {
           setSettingsSection('plan');
           setPageRoute('settings');
@@ -818,6 +877,8 @@ function WorkspaceApp() {
                 onPreviewChange={togglePreview}
               />
             )}
+            {page === 'personal' && <PersonalAgent key={cloud.user.id}
+              location={personalFocus?.owner === cloud.user.id ? personalFocus.location : undefined} />}
             {(page === 'task-board' || page === 'schedules') && <TaskBoard />}
             {page === 'projects' && <Projects />}
             {isToolPage(page) && <ToolCenter />}

@@ -56,6 +56,7 @@
     "test:skills-desktop": "pnpm build && node --import tsx scripts/qa-skills-ui.mjs --electron",
     "test:skill-recording": "pnpm build:desktop && node --import tsx --test tests/skill-recording*.test.ts tests/skill-rehearsal.test.ts tests/skill-narration.test.ts && node --import tsx scripts/qa-browser-skill-recording.mjs && node --import tsx scripts/qa-skill-recording.mjs && node --import tsx scripts/qa-skill-recording.mjs --electron",
     "verify:schedules-live": "node --import tsx scripts/verify-scheduled-live.mjs",
+    "test:personal-agent": "pnpm build:desktop && node --import tsx --test tests/personal-agent.test.ts tests/personal-context.test.ts tests/personal-im.test.ts && node --import tsx scripts/qa-personal-agent.mjs",
     "test:task-board": "pnpm build:desktop && node --import tsx scripts/qa-task-board.mjs",
     "test:appearance": "pnpm build:desktop && node --import tsx scripts/qa-background-runtime.mjs --appearance",
     "test:background": "pnpm build:desktop && node --import tsx scripts/qa-background-runtime.mjs",

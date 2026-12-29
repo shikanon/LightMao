@@ -34,6 +34,10 @@ type Host = {
   busy: (lane: Lane) => string | undefined;
   dispatch: (owner: string, task: BoardTask) => Promise<void>;
   stop: (owner: string, runId: string) => Promise<unknown>;
+  personal?: {
+    check: (owner: string, task: BoardTask) => void;
+    started: (owner: string, task: BoardTask, run: Run) => void;
+  };
 };
 const input = z
   .object({
@@ -133,6 +137,105 @@ export class TaskBoard {
     }
     return fail(404, '任务不存在');
   }
+  private manual(lane: Lane) {
+    if (lane.personalWorkId) fail(409, '由个人助手安排，请在个人助手里调整委托或接管会话。');
+  }
+  /** Authorization and file preparation happen before this synchronous commit.
+   * Publish the lane, session and coordinator binding as a single DB change. */
+  enqueuePersonal(
+    owner: string,
+    args: {
+      projectId: string;
+      sessionId?: string;
+      name: string;
+      prompt: string;
+      assetIds: string[];
+      work: NonNullable<BoardTask['personalWork']>;
+    },
+    bind: (task: BoardTask) => void,
+  ) {
+    if (!this.host.personal) return fail(409, '个人助手暂不可用');
+    const { projectId, sessionId } = args;
+    const item = input.parse({ prompt: args.prompt, assetIds: args.assetIds });
+    const db = this.host.store.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const session = sessionId
+        ? this.host.session(sessionId, owner)
+        : this.host.createSession(owner, projectId, name.parse(args.name));
+      if (session.projectId !== projectId || session.archivedAt || session.activeRunId)
+        return fail(409, '原会话正在执行或已归档，请先核对会话。');
+      const previous = this.lanes(owner, projectId).find((l) => l.sessionId === session.id);
+      if (
+        previous &&
+        (previous.personalWorkId !== args.work.id ||
+          head(previous) ||
+          this.starting.has(previous.id))
+      )
+        return fail(409, '原会话还有其他任务或已接管。');
+      const lane: Lane = previous ?? {
+        id: randomUUID(),
+        ownerId: owner,
+        projectId,
+        sessionId: session.id,
+        name: args.name,
+        personalWorkId: args.work.id,
+        paused: false,
+        tasks: [],
+      };
+      lane.paused = false;
+      this.append(lane, [item]);
+      const task = lane.tasks.at(-1)!;
+      task.personalWork = args.work;
+      this.host.store.put('board-lane', owner, lane);
+      bind(task);
+      db.exec('COMMIT');
+      this.track(lane);
+      return task;
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  personalTask(
+    owner: string,
+    workId: string,
+    binding: { laneId: string; taskId: string; sessionId: string },
+  ) {
+    const lane = this.host.store.get<Lane>('board-lane', binding.laneId, owner);
+    if (!lane || lane.sessionId !== binding.sessionId || lane.personalWorkId !== workId) return;
+    this.reconcile(lane);
+    const task = lane.tasks.find((t) => t.id === binding.taskId && t.personalWork?.id === workId);
+    if (task) return { task, lane };
+  }
+  retirePersonal(
+    owner: string,
+    workId: string,
+    binding: { laneId: string; taskId: string; sessionId: string },
+    release = false,
+  ) {
+    const lane = this.host.store.get<Lane>('board-lane', binding.laneId, owner);
+    if (!lane || lane.sessionId !== binding.sessionId || lane.personalWorkId !== workId) return;
+    this.reconcile(lane);
+    const task = lane.tasks.find((t) => t.id === binding.taskId && t.personalWork?.id === workId);
+    if (task?.status === 'running' && !release) fail(409, '请等待当前执行停止。');
+    if (task?.status === 'pending' || task?.status === 'blocked')
+      lane.tasks = lane.tasks.filter((t) => t.id !== task.id);
+    if (release) {
+      delete lane.personalWorkId;
+      for (const t of lane.tasks) delete t.personalWork;
+      if (!lane.tasks.length) {
+        this.active.delete(lane.sessionId);
+        this.host.store.remove('board-lane', lane.id, owner);
+        return task;
+      }
+    }
+    this.save(lane);
+    return task;
+  }
+  personalResult(owner: string, taskId: string) {
+    return this.result(owner, taskId);
+  }
   // Session bindings survive removing a lane so subsequent chat never silently
   // switches from a linked checkout to the project's primary working directory.
   async withSession<T>(
@@ -168,6 +271,11 @@ export class TaskBoard {
     first.attempts++;
     first.runId = run.id;
     first.startedAt = run.startedAt;
+    if (first.personalWork) {
+      if (!this.host.personal) return fail(409, '个人助手未就绪。');
+      this.host.personal.check(owner, first);
+      this.host.personal.started(owner, first, run);
+    }
     this.host.store.put('board-lane', owner, lane);
   }
   goalChanged(owner: string, sessionId: string) {
@@ -263,10 +371,15 @@ export class TaskBoard {
   }
   private async launch(lane: Lane, task: BoardTask) {
     try {
+      if (task.personalWork) {
+        if (!this.host.personal) return fail(409, '个人助手未就绪。');
+        this.host.personal.check(lane.ownerId, task);
+      }
       await this.host.dispatch(lane.ownerId, task);
     } catch (error) {
       if (this.closed || (error as { code?: string }).code === 'PROJECT_CAPACITY_WAIT') return;
-      const latest = this.lane(lane.ownerId, lane.id);
+      const latest = this.host.store.get<Lane>('board-lane', lane.id, lane.ownerId);
+      if (!latest) return;
       const first = head(latest);
       if (first?.id !== task.id || first.status !== 'pending') return;
       first.status = 'blocked';
@@ -386,9 +499,10 @@ export class TaskBoard {
         .object({ tasks: batch.min(1) })
         .strict()
         .parse(req.body);
-      this.lane(owner, req.params.id);
+      this.manual(this.lane(owner, req.params.id));
       await this.host.authorize(owner, token(req));
       const lane = this.lane(owner, req.params.id);
+      this.manual(lane);
       this.append(lane, tasks);
       this.save(lane);
       return this.snapshot(owner, lane.projectId);
@@ -402,6 +516,7 @@ export class TaskBoard {
       if (patch.paused === false && head(this.lane(owner, req.params.id)))
         await this.host.authorize(owner, token(req));
       const lane = this.lane(owner, req.params.id);
+      this.manual(lane);
       if (patch.paused && this.starting.has(lane.id)) fail(409, '任务正在启动，请稍后再暂停');
       this.save({ ...lane, ...patch });
       return this.snapshot(owner, lane.projectId);
@@ -410,6 +525,7 @@ export class TaskBoard {
       const owner = user(req);
       const lane = this.lane(owner, req.params.id);
       this.reconcile(lane);
+      this.manual(lane);
       if (head(lane)) fail(409, '请先完成或移除未完成的任务');
       this.host.store.remove('board-lane', lane.id, owner);
       this.active.delete(lane.sessionId);
@@ -418,6 +534,7 @@ export class TaskBoard {
     app.delete<WithId>('/local/board/tasks/:id', (req) => {
       const owner = user(req);
       const { lane, task } = this.find(owner, req.params.id);
+      this.manual(lane);
       this.reconcile(lane);
       this.mutable(lane, task);
       lane.tasks.splice(lane.tasks.indexOf(task), 1);
@@ -435,6 +552,7 @@ export class TaskBoard {
         await this.host.authorize(owner, token(req));
       }
       const { lane, task } = this.find(owner, req.params.id);
+      this.manual(lane);
       this.reconcile(lane);
       if (patch.action === 'stop') {
         if (task.status !== 'running') fail(409, '任务未在执行');
