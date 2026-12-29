@@ -104,6 +104,15 @@ contextBridge.exposeInMainWorld(
         return () => ipcRenderer.removeListener('preview-export:progress', listener);
       },
     },
+    computerPreview: Object.freeze({
+      read: (run, dismissed) => ipcRenderer.invoke('lightmao:computer-preview', 'read', run, dismissed),
+      focus: (run, token) => ipcRenderer.invoke('lightmao:computer-preview', 'focus', run, token),
+      subscribe: (callback) => {
+        const handler = (_, run, token) => callback(run, token);
+        ipcRenderer.on('lightmao:computer-preview-changed', handler);
+        return () => ipcRenderer.removeListener('lightmao:computer-preview-changed', handler);
+      },
+    }),
     browserPanel: Object.freeze({
       skillRecording: true,
       command: (op, token, value) => ipcRenderer.invoke('lightmao:browser-panel', op, token, value),

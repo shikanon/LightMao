@@ -130,6 +130,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     }
   }
   const browserPanels = require('./browser-panel.cjs').browserPanels(() => win, trusted, namespace(apiBase));
+  let computerPreview;
   async function startAgent(env) {
     const child = utilityProcess.fork(resolve(root, 'dist/agent/index.js'), [], {
       cwd: root,
@@ -141,7 +142,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     browserPanels.connect(child);
     child.stdout.on('data', (data) => process.stdout.write(data));
     child.stderr.on('data', (data) => process.stderr.write(data));
-    require('./computer-use.cjs').installComputerUse(child, () => win);
+    computerPreview = require('./computer-use.cjs').installComputerUse(child, () => win);
     const rpc = connectAgent(child);
     child.once('exit', () => {
       agentChild = undefined;
@@ -593,6 +594,10 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           });
         }
         browserPanels.register();
+        ipcMain.handle('lightmao:computer-preview', (event, op, run, token) => {
+          trusted(event);
+          return computerPreview?.(op, run, token);
+        });
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
         registerPhone({ ipcMain, win, trusted });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);

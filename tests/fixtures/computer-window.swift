@@ -1,6 +1,12 @@
 import Cocoa
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+if let marker = ProcessInfo.processInfo.environment["LIGHTMAO_QA_ACTIVATED"] {
+  _ = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                             object: app, queue: .main) { _ in
+    FileManager.default.createFile(atPath: marker, contents: nil)
+  }
+}
 let window = NSWindow(contentRect: NSRect(x:180,y:220,width:330,height:145), styleMask:[.titled, .closable], backing:.buffered, defer:false)
 window.title="LightMao QA 电脑操作"
 let field = NSTextField(frame:NSRect(x:20,y:95,width:285,height:28))

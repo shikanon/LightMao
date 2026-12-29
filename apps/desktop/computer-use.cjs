@@ -2,9 +2,10 @@ const { app, BrowserWindow, dialog, globalShortcut, nativeImage, screen, shell }
 const { showRequest, permissions } = require('./computer-request.cjs');
 const { join, basename, parse } = require('node:path');
 const { existsSync } = require('node:fs');
+const { randomUUID } = require('node:crypto');
 
 const shortcut = 'CommandOrControl+Shift+Escape';
-function preview(bytes, clip) {
+function preview(bytes, clip, maxEdge = 1280) {
   let image = nativeImage.createFromBuffer(Buffer.from(bytes));
   if (image.isEmpty()) return;
   // The private driver reports the page in fractions of the window so Retina
@@ -19,7 +20,7 @@ function preview(bytes, clip) {
     image = image.crop({ x, y, width: w, height: h });
     if (image.isEmpty()) return;
   }
-  for (let edge = 1280; edge >= 400; edge -= 160) {
+  for (let edge = maxEdge; edge >= 400; edge -= 160) {
     const { width, height } = image.getSize();
     if (Math.max(width, height) > edge)
       image = image.resize(width >= height ? { width: edge } : { height: edge });
@@ -30,10 +31,37 @@ function preview(bytes, clip) {
 
 function installComputerUse(child, getWindow) {
   let active;
+  const pending = new Map();
+  function changed(a, target) {
+    if (!a.target && !target) return;
+    a.target = target;
+    const win = getWindow?.();
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
+      win.webContents.send('lightmao:computer-preview-changed', a.run, target?.token);
+  }
+  function query(a, op) {
+    const id = randomUUID();
+    return new Promise((resolve) => {
+      function finish(result) {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve(result);
+      }
+      const timer = setTimeout(finish, 8000);
+      pending.set(id, finish);
+      try {
+        child.postMessage({ computer: op, id, run: a.run, token: a.target.token });
+      } catch {
+        finish();
+      }
+    });
+  }
   function end(cancel) {
     const a = active;
     if (!a) return;
     active = undefined;
+    changed(a, undefined);
+    for (const finish of pending.values()) finish();
     a.controller.abort();
     if (a.registered) globalShortcut.unregister(shortcut);
     if (a.bar && !a.bar.isDestroyed()) a.bar.destroy();
@@ -126,7 +154,8 @@ function installComputerUse(child, getWindow) {
       const url = new URL(message.openWebUrl);
       if (!['http:', 'https:'].includes(url.protocol) || url.href.length > 2048 ||
           url.username || url.password || url.origin !== expected) return false;
-      await shell.openExternal(url.href);
+      // Agent dispatch only. Links the user clicks use the normal desktop handler.
+      await shell.openExternal(url.href, { activate: false });
       return true;
     }
     if (png) return active?.bar && !active.busy ? preview(png, message.clip) : false;
@@ -182,6 +211,10 @@ function installComputerUse(child, getWindow) {
     }
   }
   child.on('message', (message) => {
+    if (active && message?.run === active.run) {
+      if (message.computer === 'preview') changed(active, message.target);
+      if (message.computer === 'preview-result') pending.get(message.id)?.(message.result);
+    }
     if (message?.computer === 'end' && message.run === active?.run) end(false);
     if (message?.computer !== 'request') return;
     void request(message)
@@ -195,5 +228,37 @@ function installComputerUse(child, getWindow) {
       });
   });
   child.once('exit', () => end(false));
+  // Workbench requests cannot answer an approval or choose a different OS
+  // window. A new open rotates the token even within the same run.
+  return async (op, run, token) => {
+    const a = active;
+    const target = a?.target;
+    if (!target || a.run !== run) return;
+    if (op === 'focus') {
+      if (!target.native || target.token !== token || a.focusing) return false;
+      a.focusing = true;
+      try {
+        const result = await query(a, 'focus');
+        return active === a && a.target?.token === token && result?.focused === true;
+      } finally {
+        a.focusing = false;
+      }
+    }
+    if (op !== 'read' || target.token === token) return;
+    // Coalesce a mount and a simultaneous refresh into one scoped capture.
+    if (a.reading?.target !== target) {
+      const frame = query(a, 'frame').then((result) => {
+        if (active !== a || a.target !== target) return;
+        const data = result?.png
+          ? preview(result.png, undefined, target.native ? 720 : 1280)?.data
+          : result?.data;
+        return { ...target, data };
+      }).finally(() => {
+        if (a.reading?.target === target) a.reading = undefined;
+      });
+      a.reading = { target, frame };
+    }
+    return a.reading.frame;
+  };
 }
 module.exports = { installComputerUse, preview };

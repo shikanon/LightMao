@@ -167,8 +167,10 @@ try {
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   await desktop.evaluate(({ shell, BrowserWindow }) => {
     globalThis.opened = [];
-    shell.openExternal = async (url) => {
+    globalThis.activation = [];
+    shell.openExternal = async (url, options) => {
       globalThis.opened.push(url);
+      globalThis.activation.push(options?.activate ?? true);
     };
     globalThis.host = BrowserWindow.getAllWindows().find((w) =>
       w.webContents.getURL().startsWith('https://desktop.'),
@@ -358,6 +360,7 @@ try {
   );
   await page.getByText('已发送打开请求。', { exact: true }).first().waitFor();
   await until(async () => (await opened()).length === 4);
+  assert.deepEqual(await desktop.evaluate(() => globalThis.activation), [true, true, true, false]);
   assert.match(await (await fetch((await opened())[3])).text(), /沿江散步/);
   assert.equal((await views()).length, 0);
   await browserPreference('system', 'panel');

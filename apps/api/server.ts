@@ -853,6 +853,9 @@ export async function createApi(options: ApiOptions) {
     seedStockSkills(user, 'computer-auto-v1', {
       'computer-use': 'c09ef5d0caa97c32a762aecaaeaf455766e6b86807e33e10b0622f32aa6191a3',
     }, [computerSkill]);
+    seedStockSkills(user, 'computer-background-v1', {
+      'computer-use': 'e924920561ad5e17f64bb16a9767914ef8117d40f282543ade4fbf87a47348f8',
+    }, [computerSkill]);
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);
