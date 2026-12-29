@@ -112,7 +112,7 @@ export async function captureEngineSnapshot(
   workspace: string,
   timeoutMs: number,
   signal: AbortSignal,
-  kind: 'godot' | 'web' = 'godot',
+  kind: 'godot' | 'web' | 'browser' = 'godot',
 ): Promise<EngineSnapshot> {
   signal.throwIfAborted();
   const sourcePaths = await gitSourcePaths(root, signal);
@@ -149,8 +149,8 @@ export async function captureEngineSnapshot(
   proc.child.stdin.end(
     JSON.stringify({
       root,
-      operation: kind === 'web' ? 'snapshot_web' : 'snapshot_project',
-      args: { sourcePaths },
+      operation: kind === 'godot' ? 'snapshot_project' : 'snapshot_web',
+      args: { sourcePaths, browserPreview: kind === 'browser' },
     }),
   );
   try {

@@ -45,5 +45,10 @@ export function computerPlatform(
     )
       browsers.push('msedge');
   }
-  return { nativeWindows: platform === 'darwin' && arch === 'arm64', browsers };
+  const winRoot = env.SystemRoot ?? env.SYSTEMROOT;
+  const nativeWindows = platform === 'darwin' ? arch === 'arm64'
+    : platform === 'win32' ? !!winRoot && exists(win32.join(winRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'))
+    : platform === 'linux' && !!env.DBUS_SESSION_BUS_ADDRESS && exists('/usr/bin/python3') &&
+      exists('/usr/lib/python3/dist-packages/pyatspi');
+  return { nativeWindows, browsers };
 }

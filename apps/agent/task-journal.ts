@@ -185,11 +185,19 @@ export class TaskJournal {
       const required =
         error.code === 'DEVICE_AUTH_REQUIRED' ||
         ([401, 403].includes(error.statusCode || 0) && !error.code?.startsWith('PROJECT_'));
-      const unavailable = error.code?.startsWith('PROJECT_');
+      // A dispatch can lose the last free slot between tick() and startRun().
+      // Keep that same trigger queued; only a broken binding disables its schedule.
+      const retryProject = error.code === 'PROJECT_CAPACITY_WAIT' || error.code === 'PROJECT_BUSY' ||
+        error.code === 'PROJECT_AUTH_CHANGED' || error.statusCode === 429;
+      const unavailable = !retryProject && [
+        'PROJECT_ARCHIVED', 'PROJECT_NOT_FOUND', 'PROJECT_UNAVAILABLE', 'PROJECT_AUTH_REQUIRED',
+        'PROJECT_DIRECTORY_UNAVAILABLE', 'PROJECT_DIRECTORY_CHANGED', 'PROJECT_DIRECTORY_INVALID',
+        'PROJECT_READ_ONLY',
+      ].includes(error.code ?? '');
       const transient =
         !required &&
         !unavailable &&
-        (!error.statusCode || error.statusCode === 429 || error.statusCode >= 500);
+        (retryProject || !error.statusCode || error.statusCode >= 500);
       const attempts = (occurrence.attempts || 0) + 1;
       const status = required
         ? 'authorization_required'
@@ -200,7 +208,9 @@ export class TaskJournal {
             : 'failed';
       const message = required
         ? '本机授权已失效，请重新登录后授权'
-        : error.message || '任务执行失败';
+        : error.code === 'PROJECT_CAPACITY_WAIT'
+          ? '等待项目的空闲席位，将自动重试。'
+          : error.message || '任务执行失败';
       this.store.put('task-occurrence', owner, {
         ...occurrence,
         status,
@@ -212,7 +222,7 @@ export class TaskJournal {
                 this.clock() + Math.min(300000, 5000 * 2 ** Math.min(attempts - 1, 6)),
               ).toISOString(),
             }
-          : { endedAt: this.stamp() }),
+          : { endedAt: this.stamp(), nextAttemptAt: undefined }),
       });
       const task = this.store.get<Owned<Schedule>>('schedule', occurrence.taskId, owner);
       if (!task) return;

@@ -4,6 +4,26 @@
   height: 0;
   z-index: 2;
 }
+.background-computer-previews {
+  position: fixed;
+  right: 16px;
+  bottom: min(19vh, 148px);
+  z-index: 8;
+  display: grid;
+  gap: 10px;
+  justify-items: end;
+  pointer-events: none;
+}
+.background-computer-previews .computer-preview-anchor {
+  height: auto;
+  pointer-events: auto;
+}
+.background-computer-previews .computer-preview {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  max-width: min(344px, 48vw);
+}
 /* Keep the running step beside the thumbnail, or above it in split view. */
 .messages:has(+ .computer-preview-anchor) {
   container: preview-chat / inline-size;

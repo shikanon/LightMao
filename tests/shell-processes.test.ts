@@ -232,12 +232,12 @@ test('aborting a poll drops the waiter while aborting the launching scope stops 
   await assert.rejects(manager.start(scope, { command: hold }, launch.signal), { name: 'AbortError' });
 });
 
-test('large merged output is bounded, paged, Unicode-safe and explicitly signals lost history', async t => {
+test('large merged output spills to disk and replays in full across Unicode page boundaries', async t => {
   const { manager } = fixture(t);
   const job = await manager.start(scope, { command: "process.stdout.write('界🍎'.repeat(120000) + 'END')" });
   assert.equal(job.status, 'exited');
-  assert.equal(job.truncated, true);
-  assert.ok(job.output_start > 0);
+  assert.equal(job.truncated, false);
+  assert.equal(job.output_start, 0);
   assert.equal(job.output_start + job.output.length, job.cursor);
   assert.equal(job.has_more, true);
   const ref = { process_id: job.process_id };
@@ -252,8 +252,7 @@ test('large merged output is bounded, paged, Unicode-safe and explicitly signals
     page = next;
   }
   assert.doesNotMatch(job.output, /[\ud800-\udfff]/u);
-  assert.ok(output.length <= 262144 && output.length >= 220000);
-  assert.ok(('界🍎'.repeat(120000) + 'END').endsWith(output));
+  assert.equal(output, '界🍎'.repeat(120000) + 'END');
   assert.equal((await manager.read(scope, { ...ref, cursor: 0 })).output, job.output);
 });
 

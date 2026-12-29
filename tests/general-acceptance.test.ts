@@ -274,3 +274,34 @@ test('amending the Goal preserves touched paths but never reuses a prior pass', 
   contract = 'c';
   assert.equal(new GeneralAcceptance({ ...opts, goalId: 'other' }).required(), false);
 });
+
+test('Act amendments preserve exact test receipts and separately track structured commands', async t => {
+  const instructions = ['请运行 pnpm lint'];
+  const constraints: import('../packages/shared/task-requirements.ts').TaskConstraint[] = [];
+  let version = 'v1';
+  const tool = {
+    execute: async () => ({
+      content: [], details: { verification: { check: 'static', sourceSha256: version, status: 'passed' } },
+    }),
+  } as unknown as AgentTool;
+  const run = new GeneralAcceptance({
+    ...await setup(t), terminal: 'bash', tool,
+    target: () => ({ objective: instructions.join('\n'), instructions, constraints }),
+    currentSource: async () => version, report: () => {},
+  });
+  run.prepareCommand({command:'pnpm lint'})!({process_id:'lint', reused:false});
+  await run.observeProcess({process_id:'lint', status:'exited', exit_code:0});
+  instructions.push('在结尾补充一句说明');
+  assert.match(run.hint(),/pnpm lint/);
+  assert.equal(await run.check(),undefined);
+  const quote = '用 pytest -q 核对修改';
+  instructions.push(quote);
+  constraints.push({messageId:'3',quote,action:'test',value:'require',command:'pytest -q'});
+  assert.match((await run.check())!,/pytest -q/);
+  run.prepareCommand({command:'pytest -q'})!({process_id:'pytest', reused:false});
+  await run.observeProcess({process_id:'pytest', status:'exited', exit_code:0});
+  assert.equal(await run.check(),undefined);
+  version = 'v2';
+  assert.match((await run.check())!,/版本已变化/);
+  assert.match((await run.check())!,/pnpm lint/);
+});

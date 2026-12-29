@@ -46,7 +46,7 @@ function publicEndpoint(address) {
 async function publicRequest(session, href) {
   if (href === 'about:blank' || /^(?:blob|data):/.test(href)) return true;
   const url = new URL(href);
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return false;
+  if (!['https:', 'http:', 'wss:', 'ws:'].includes(url.protocol) || url.username || url.password) return false;
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (isIP(host)) return publicEndpoint(host);
   if (!host.includes('.') || /(?:^|\.)(?:internal|local|localhost)\.?$/i.test(host)) return false;
@@ -60,29 +60,49 @@ const sessions = new WeakMap();
 async function prepareProfile(session) {
   if (!sessions.has(session)) {
     const views = new Map();
-    session.on('will-download', (event) => event.preventDefault());
-    session.setPermissionRequestHandler((_w, _p, callback) => callback(false));
-    session.setPermissionCheckHandler(() => false);
+    // Chromium handles ordinary user downloads. An Agent click can supply a
+    // destination without opening a blocking Save dialog in another window.
+    session.on('will-download', (_event, item, contents) => {
+      views.get(contents?.id)?.download?.(item);
+    });
+    require('./browser-permissions.cjs').installPermissions(session);
     session.setDevicePermissionHandler(() => false);
-    session.setDisplayMediaRequestHandler((_request, callback) => callback(null));
     session.webRequest.onBeforeRequest((details, callback) => {
-      const check = views.get(details.webContentsId);
-      if (!check) return callback({ cancel: true });
-      check(details, (decision) => {
+      const view = views.get(details.webContentsId);
+      if (!view) return callback({ cancel: true });
+      view.check(details, (decision) => {
         if (decision.cancel) return callback(decision);
-        publicRequest(session, details.url).then(
-          (ok) => callback({ cancel: !ok || views.get(details.webContentsId) !== check }),
-          () => callback({ cancel: true }),
-        );
+        // Keep additional dependencies local to this tab. A page cannot
+        // expand this set by issuing redirects or opening new frames.
+        if (view.directOrigin) {
+          const target = URL.parse(details.url.replace(/^ws(s?):/, 'http$1:'));
+          if (target && ['http:', 'https:'].includes(target.protocol) && !target.username && !target.password &&
+              (target.origin === view.directOrigin ||
+                (view.sameHost && target.hostname === new URL(view.directOrigin).hostname) ||
+                view.origins?.has(target.origin))) return callback({ cancel: false });
+        }
+        const finish = ok => {
+          if (!ok) view.rejected?.(details, 'ORIGIN_BLOCKED');
+          callback({ cancel: !ok || views.get(details.webContentsId) !== view });
+        };
+        publicRequest(session, details.url).then(finish, () => finish(false));
       });
     });
-    sessions.set(session, { views, ready: session.setProxy({ mode: 'direct' }) });
+    session.webRequest.onCompleted?.(details => {
+      if (details.statusCode >= 400 && ['mainFrame', 'subFrame', 'xhr', 'webSocket'].includes(details.resourceType))
+        views.get(details.webContentsId)?.rejected?.(details, 'HTTP_' + details.statusCode);
+    });
+    session.webRequest.onErrorOccurred?.(details => {
+      if (details.error !== 'net::ERR_ABORTED')
+        views.get(details.webContentsId)?.rejected?.(details, details.error);
+    });
+    // Inherit the system proxy/PAC configuration, including corporate networks.
+    sessions.set(session, views);
   }
-  const { views, ready } = sessions.get(session);
-  await ready;
-  return (contents, check) => {
+  const views = sessions.get(session);
+  return (contents, check, { download, directOrigin, sameHost, origins, rejected } = {}) => {
     const id = contents.id;
-    views.set(id, check);
+    views.set(id, { check, download, directOrigin, sameHost, origins, rejected });
     contents.once('destroyed', () => {
       views.delete(id);
       if (!views.size) {

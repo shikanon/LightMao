@@ -3,6 +3,7 @@ const privacyPanes = Object.freeze({
   accessibility: 'Privacy_Accessibility',
   screen: 'Privacy_ScreenCapture',
   microphone: 'Privacy_Microphone',
+  camera: 'Privacy_Camera',
   files: 'Privacy_FilesAndFolders',
 });
 

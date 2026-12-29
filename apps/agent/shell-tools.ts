@@ -1,3 +1,4 @@
+import type { TerminalHost } from './terminal-handoff.ts';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
 import { shellName } from './shell-launcher.ts';
@@ -15,7 +16,11 @@ const commandSchema = Type.Object({
   command: Type.String({ minLength: 1, maxLength: 32768 }),
   cwd: Type.Optional(Type.String({ maxLength: 2048, description: 'Defaults to project root. LIGHTMAO_PROJECT_ROOT stays fixed even when cwd changes. Full access also accepts external absolute directories.' })),
   background: Type.Optional(Type.Boolean({ description: 'Return immediately with a process_id.' })),
-  interactive: Type.Optional(Type.Boolean({ description: 'Keep stdin open for process_write. Uses pipes, not a TTY.' })),
+  interactive: Type.Optional(Type.Boolean({ description: 'Keep pipe stdin open for process_write. For a real terminal use tty.' })),
+  tty: Type.Optional(Type.Boolean({ description: 'Allocate a PTY with stdin for menus, TTY-only commands and user handoff. Send Enter as \r.' })),
+  cols: Type.Optional(Type.Integer({ minimum: 20, maximum: 300 })),
+  rows: Type.Optional(Type.Integer({ minimum: 5, maximum: 120 })),
+  service_url: Type.Optional(Type.String({ maxLength: 2000, description: 'Only for a requested persistent HTTP service. Give its loopback health URL with port. Use background and process_read until service.ready. Never mark tests/builds as services. Stop with process_stop.' })),
   yield_time_ms: wait,
   timeout_ms: Type.Optional(Type.Integer({ minimum: 1, maximum: 86400000, description: 'Execution deadline, default 1 hour.' })),
 }, strict);
@@ -30,7 +35,7 @@ export function availableShellTools(bootstrap: CloudBootstrap, writable: boolean
 }
 
 export function createShellTools(manager: ShellProcesses, scope: ShellScope,
-  names: readonly string[], runSignal: AbortSignal, acceptance?: GeneralAcceptance): AgentTool[] {
+  names: readonly string[], runSignal: AbortSignal, acceptance?: GeneralAcceptance, terminal?: TerminalHost): AgentTool[] {
   const observed = async (result: Awaited<ReturnType<ShellProcesses['read']>>,
     record?: () => void, writing = false) => {
     try {
@@ -69,7 +74,7 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
     },
     {
       name: 'process_read', label: '读取进程输出',
-      description: 'Read merged output and status. Default wait 1s. Omit cursor for unread output, or pass a previous cursor. Offsets and limit count UTF-16 units (default 16384). Check has_more. truncated means the start is no longer buffered.',
+      description: 'Read merged output and status. Default wait 1s. Omit cursor for unread output, or pass a previous cursor. Offsets and limit count UTF-16 units (default 16384). Check has_more. Check missing_range for any gap. Long logs include first_error and tail. A service readiness check requires a live process and a fresh 2xx on its local URL.',
       parameters: Type.Object({ process_id: pid, cursor: Type.Optional(Type.Integer({ minimum: 0 })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: shellOutputPageSize })), yield_time_ms: wait }, strict),
       executionMode: 'sequential',
@@ -77,11 +82,21 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
     },
     {
       name: 'process_write', label: '发送进程输入',
-      description: 'Send exact input to an interactive process. Include a newline to submit a line. Set eof to close stdin. Never send secrets.',
-      parameters: Type.Object({ process_id: pid, input: Type.String({ maxLength: 65536 }), eof: Type.Optional(Type.Boolean()), yield_time_ms: wait }, strict),
+      description: 'Send exact input. Newline submits a line, eof closes pipe input. For login or private input, call separately with handoff:true and no input to let the user take over a tty. Never send secrets.',
+      parameters: Type.Object({ process_id: pid, input: Type.Optional(Type.String({ maxLength: 65536 })),
+        handoff: Type.Optional(Type.Boolean()), eof: Type.Optional(Type.Boolean()), yield_time_ms: wait }, strict),
       executionMode: 'sequential',
-      execute: async (_, args, signal) => observed(await manager.write(scope,
-        args as Parameters<ShellProcesses['write']>[1], signal), undefined, true),
+      execute: async (_, args, signal) => {
+        const input = args as Parameters<ShellProcesses['write']>[1] & { handoff?: boolean };
+        if (input.handoff) {
+          if (!terminal || input.input !== undefined || input.eof !== undefined)
+            throw new ShellRequestError('PTY_HANDOFF_INVALID', '接管需单独调用，不携带 input 或 eof。');
+          return observed(await manager.takeover(scope, input.process_id,
+            signal ? AbortSignal.any([signal, runSignal]) : runSignal, terminal));
+        }
+        if (typeof input.input !== 'string') throw new ShellRequestError('PROCESS_INPUT_REQUIRED', '请输入 input 或指定 handoff。');
+        return observed(await manager.write(scope, input, signal), undefined, true);
+      },
     },
     {
       name: 'process_stop', label: '停止进程',

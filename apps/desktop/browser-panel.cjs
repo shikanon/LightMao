@@ -1,7 +1,7 @@
 const { profileKey } = require('./browser-profiles.cjs');
 const { WebContentsView, ipcMain, session } = require('electron');
 const { join } = require('node:path');
-const { browserMessage } = require('./builtin-browser.cjs');
+const { BrowserError, browserMessage } = require('./builtin-browser.cjs');
 
 const channels = new WeakMap();
 const projectUrl = /^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{48}\//;
@@ -36,14 +36,14 @@ function browserPanels(getWindow, trusted, environment) {
         waiting.delete(token);
       }
     }
-    if (
-      !selected ||
-      scope(selected) !== scope(target) ||
-      (target.browserMode &&
-        (target.browserMode === 'isolated') !== (selected.profile.id === 'isolated'))
-    )
-      throw Error('请切回当前会话并检查浏览器档案');
-    return selected;
+    const current = selected && scope(selected) === scope(target) ? selected : undefined;
+    const profile = current?.profile ?? target.profile ?? (target.browserMode === 'isolated'
+      ? { id: 'isolated', name: '隔离', userAgent: '' }
+      : { id: 'shared', name: '共享', userAgent: '' });
+    if ((target.delegated && !current) ||
+        (target.browserMode && (target.browserMode === 'isolated') !== (profile.id === 'isolated')))
+      throw new BrowserError('请切回当前会话并检查浏览器档案。');
+    return { ...target, profile };
   }
   let current;
   function send(message) {
@@ -51,30 +51,68 @@ function browserPanels(getWindow, trusted, environment) {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed())
       win.webContents.send('lightmao:browser-event', message);
   }
-  function visible(record) {
+  // A hidden application can keep its active agent tab laid out. Switching
+  // conversations, collapsing the panel or covering it with a modal still
+  // invalidates that layout and its controls.
+  function mounted(record) {
     const win = getWindow();
     return (
       !!record.view &&
       current === record &&
       !!record.rect &&
-      !win.isDestroyed() &&
-      win.isVisible() &&
-      !win.isMinimized() &&
+      !!win && !win.isDestroyed() &&
       !record.view.webContents.isDestroyed()
     );
   }
+  function visible(record) {
+    return mounted(record) && getWindow().isVisible() && !getWindow().isMinimized();
+  }
+  function usable(record) {
+    return visible(record) || (!!record.child && !record.detached && (mounted(record) ||
+      (record.background && !!record.view && !record.view.webContents.isDestroyed())));
+  }
   async function waitForLayout(record) {
     const { promise, resolve } = record.mounted;
+    // Re-send a lost mount event once while preserving the original page.
+    const retry = setTimeout(() => {
+      if (record.tab && !mounted(record) && records.has(record.token) &&
+          selected && scope(selected) === scope(record.tab.target)) send(record.tab);
+    }, 1500);
     const timer = setTimeout(resolve, 8000);
     await promise;
+    clearTimeout(retry);
     clearTimeout(timer);
-    if (!visible(record)) throw Error('未显示网页标签');
+    if (!usable(record))
+      throw new BrowserError('网页面板未挂载。请核对当前会话及选中的网页标签是否已关闭或被弹窗遮挡。');
   }
   function showWindow() {
     const win = getWindow();
     if (!win || win.isDestroyed()) throw Error('窗口已关闭');
     if (win.isMinimized()) win.restore();
     win.show();
+  }
+  function previewChanged(record) {
+    const win = getWindow();
+    if (record.tab && win && !win.isDestroyed() && !win.webContents.isDestroyed())
+      win.webContents.send('lightmao:computer-preview-changed', record.tab.target.run,
+        record.background && !record.detached && !record.routing && records.has(record.token) ? record.token : undefined);
+  }
+  // A human double-click or login handoff is the only way a hidden task may
+  // select another chat. Reattach the existing WebContents, never navigate.
+  async function reveal(record) {
+    if (!record.view || record.detached || !records.has(record.token)) throw Error('标签已关闭');
+    const { target } = record.tab;
+    if (!selected || scope(selected) !== scope(target))
+      await activeProfile({ ...target, delegated: true }, record.token);
+    if (!records.has(record.token) || (record.key && selected?.key !== record.key))
+      throw new BrowserError('浏览器档案已变化，请重新核对。');
+    showWindow();
+    if (!mounted(record)) {
+      record.mounted = Promise.withResolvers();
+      send(record.tab);
+      await waitForLayout(record);
+    }
+    if (!mounted(record)) throw new BrowserError('未能显示原网页，请检查会话。');
   }
   function layout(record, rect) {
     const win = getWindow();
@@ -101,7 +139,10 @@ function browserPanels(getWindow, trusted, environment) {
         };
     }
     if (current && current !== record && rect) layout(current, null);
-    if (!rect) recorder.stop(record, '网页已隐藏。');
+    if (!rect) {
+      recorder.stop(record, '网页已隐藏。');
+      if (record.child && !record.detached) record.background = true;
+    } else record.background = false;
     if (rect) current = record;
     else if (current === record) current = undefined;
     if (JSON.stringify(record.rect) !== JSON.stringify(rect)) record.runtime.invalidate();
@@ -111,15 +152,21 @@ function browserPanels(getWindow, trusted, environment) {
       if (!record.child || record.detached || record.routing) record.view.webContents.setAudioMuted(!rect);
       record.view.setVisible(!!rect);
       if (rect) record.mounted.resolve();
+      previewChanged(record);
     }
   }
   function dispose(record) {
     if (records.get(record.token) !== record) return;
     recorder.stop(record, '标签已关闭。');
     records.delete(record.token);
+    previewChanged(record);
     if (current === record) current = undefined;
     record.mounted.resolve();
     const win = getWindow();
+    for (const view of record.parents || []) {
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+      if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+    }
     if (record.view) {
       if (win && !win.isDestroyed()) win.contentView.removeChildView(record.view);
       const wc = record.view.webContents;
@@ -133,9 +180,15 @@ function browserPanels(getWindow, trusted, environment) {
     }
   }
   function create(token, url, child, account) {
-    if (records.has(token) || records.size >= 16) throw Error('请先关闭其他网页标签。');
+    // Idle background tabs have no user interface to close. Under pressure
+    // reclaim an idle one, never a running, visible or manually opened tab.
+    if (records.size >= 16) {
+      const idle = [...records.values()].find(r => r.background && r.routing && !r.rect);
+      if (idle) dispose(idle);
+    }
+    if (records.has(token) || records.size >= 16) throw new BrowserError('请先关闭其他网页标签。');
     const key = account && profileKey(environment, account.owner, account.profile, account);
-    if (key && (projectUrl.test(url) || clearing.has(key))) throw Error('当前档案不可用');
+    if (key && (projectUrl.test(url) || clearing.has(key))) throw new BrowserError('当前档案不可用。请检查所选浏览器档案。');
     const partition = key && session.fromPartition(key);
     const record = { token, url, child, key, mounted: Promise.withResolvers() };
     records.set(token, record);
@@ -144,9 +197,64 @@ function browserPanels(getWindow, trusted, environment) {
       manual: !child,
       partition,
       detached: () => record.detached === true,
+      agentActive: () => !!child && !record.detached && !record.routing,
       reportError(error) {
         record.error = error;
         if (records.get(token) === record) send({ type: 'error', token, error });
+      },
+      popup(options, restore) {
+        const win = getWindow();
+        const parent = record.view;
+        const view = new WebContentsView(options);
+        const wc = view.webContents;
+        const parents = record.parents ??= new Set();
+        parents.add(parent);
+        parent.setVisible(false);
+        record.view = view;
+        view.setBounds(parent.getBounds());
+        view.setVisible(!!record.rect);
+        win.contentView.addChildView(view);
+        if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
+        const permissionNotice = require('./browser-permissions.cjs').bindPermissions(
+          wc, win, () => record.view === view && visible(record), undefined, undefined,
+          child ? async () => {
+            if (!record.detached && !record.routing && record.view === view) await reveal(record);
+          } : undefined,
+        );
+        const report = () => {
+          if (records.get(token) !== record || record.view !== view || wc.isDestroyed()) return;
+          const address = wc.getURL();
+          send({ type: 'state', token, address: /^https?:/.test(address) ? address : undefined,
+            loading: wc.isLoadingMainFrame(), back: wc.navigationHistory.canGoBack(),
+            forward: wc.navigationHistory.canGoForward() });
+        };
+        for (const name of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page'])
+          wc.on(name, report);
+        const dismiss = () => { if (!wc.isDestroyed()) wc.close({ waitForBeforeUnload: false }); };
+        wc.once('close', dismiss);
+        wc.once('render-process-gone', dismiss);
+        wc.once('destroyed', () => {
+          parents.delete(view);
+          if (records.get(token) !== record) return;
+          if (!win.isDestroyed()) win.contentView.removeChildView(view);
+          if (record.view !== view) return;
+          const previous = [...parents].reverse().find(item => !item.webContents.isDestroyed());
+          if (!previous) return close();
+          parents.delete(previous);
+          record.view = previous;
+          if (record.rect) previous.setBounds(record.rect);
+          previous.setVisible(!!record.rect);
+          restore(previous.webContents);
+          previous.webContents.emit('did-stop-loading');
+        });
+        return {
+          webContents: wc, permissionNotice, close: dismiss, destroy: dismiss,
+          getContentBounds: () => view.getBounds(), getBounds: () => view.getBounds(),
+          isDestroyed: () => wc.isDestroyed(), isVisible: () => record.view === view && visible(record),
+          canOperate: () => record.view === view && usable(record),
+          canFocus: () => record.view === view && visible(record) && win.isFocused(),
+          isMinimized: () => win.isMinimized(),
+        };
       },
       async attach(partition) {
         const win = getWindow();
@@ -168,14 +276,22 @@ function browserPanels(getWindow, trusted, environment) {
         });
         record.view = view;
         const wc = view.webContents;
+        const permissionNotice = require('./browser-permissions.cjs').bindPermissions(
+          wc, win, () => record.view === view && visible(record), undefined, undefined,
+          child ? async () => {
+            if (record.detached || record.routing || records.get(token) !== record) return;
+            await reveal(record);
+          } : undefined,
+        );
         recorder.attach(record);
         if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
         view.setVisible(false);
+        if (record.background) view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
         win.contentView.addChildView(view);
         wc.once('destroyed', close);
         wc.once('render-process-gone', close);
         const report = () => {
-          if (wc.isDestroyed() || !records.has(token)) return;
+          if (wc.isDestroyed() || record.view !== view || !records.has(token)) return;
           const address = wc.getURL();
           const remote = /^https?:/.test(address) && !projectUrl.test(address);
           const history = wc.navigationHistory;
@@ -225,12 +341,15 @@ function browserPanels(getWindow, trusted, environment) {
           record.mounted.resolve();
         }
         // Wait for the real layout before measuring controls or claiming visibility.
-        if (child) await waitForLayout(record);
+        if (child && !record.background) await waitForLayout(record);
         return {
           webContents: wc,
+          permissionNotice,
           loadURL: (...args) => wc.loadURL(...args),
           isDestroyed: () => wc.isDestroyed(),
           isVisible: () => visible(record),
+          canOperate: () => usable(record),
+          canFocus: () => visible(record) && win.isFocused(),
           isMinimized: () => win.isMinimized(),
           getContentBounds: () => view.getBounds(),
           getBounds: () => view.getBounds(),
@@ -270,11 +389,14 @@ function browserPanels(getWindow, trusted, environment) {
         if (selected && (!value || selected.key !== key || scope(selected) !== scope(value))) {
           recorder.stop(undefined, '会话或浏览器档案已切换。');
           for (const r of records.values())
-            if (r.child && !r.detached && r.key === selected.key &&
-                scope(r.tab.target) === scope(selected)) dispose(r);
+            if (r.child && !r.detached && scope(r.tab.target) === scope(selected))
+              layout(r, null);
         }
         selected = value ? { ...value, key, token } : undefined;
         if (selected) {
+          for (const r of records.values())
+            if (r.child && !r.detached && r.key && scope(r.tab.target) === scope(selected) &&
+                r.key !== selected.key) dispose(r);
           for (const pending of waiting.values())
             if (pending.scope === scope(selected)) pending.resolve();
         }
@@ -309,6 +431,7 @@ function browserPanels(getWindow, trusted, environment) {
       if (typeof op === 'string' && op.startsWith('record-')) return recorder.command(r, op);
       if (!r) return;
       if (op === 'layout') return layout(r, value);
+      if (op === 'leave' && r.child) return r.detached ? dispose(r) : layout(r, null);
       if (op === 'close') return dispose(r);
       const wc = r.view?.webContents;
       if (!wc || wc.isDestroyed() || !visible(r)) return;
@@ -334,10 +457,10 @@ function browserPanels(getWindow, trusted, environment) {
           if (record.view && !projectUrl.test(record.url)) {
             const wc = record.view.webContents;
             wc.setAudioMuted(!visible(record));
-            if (wc.debugger.isAttached())
-              void wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
           }
           record.routeLinks?.(true);
+          previewChanged(record);
+          if (record.detached && !record.rect) dispose(record);
         }
         return;
       }
@@ -359,48 +482,61 @@ function browserPanels(getWindow, trusted, environment) {
       try {
         if (op === 'init') {
           if (record) throw Error('重复打开');
-          if (args.reveal) showWindow();
           const account = target.entry ? undefined : await activeProfile(target, token);
           record = create(token, args.url, child, account);
+          record.background = !!target.background || !selected || scope(selected) !== scope(target);
           record.tab = { type: 'agent', token, target, profile: account?.profile, address: target.entry ? undefined : args.url };
-          send(record.tab);
+          if (!record.background) send(record.tab);
         }
         if (!record) throw Error('标签已关闭');
         if (op === 'reveal') {
           // Re-select this run's live WebContentsView, even if the sidebar was
           // collapsed or another tab was selected. Never reload a login page.
           if (!record.view) throw Error('标签已关闭');
-          showWindow();
-          record.runtime.invalidate();
-          if (!visible(record)) {
-            record.mounted = Promise.withResolvers();
-            send(record.tab);
-            await waitForLayout(record);
+          if (args.run && args.run !== record.tab.target.run) {
+            record.tab.target = { ...record.tab.target, run: args.run, background: args.background };
           }
+          record.runtime.invalidate();
+          if (args.handoff || !usable(record)) await reveal(record);
+          previewChanged(record);
           return reply({ ok: true });
         }
         if (record.routing) {
           const wc = record.view.webContents;
-          if (!projectUrl.test(record.url)) {
-            wc.setAudioMuted(true);
-            await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', {
-              enabled: true, cancel: true,
-            });
-          }
+          if (!projectUrl.test(record.url)) wc.setAudioMuted(true);
           record.routeLinks(false);
         }
         const result = await record.runtime.request(input);
+        if (record.background && !input.visibilityOnly) previewChanged(record);
         reply({ ok: true, result });
       } catch (error) {
         reply({
           ok: false,
           error: browserMessage(error, input._acted),
+          reason: error.browserReason ?? 'panel-operation-failed',
+          stage: error.browserStage ?? op,
+          filesDispatched: input._filesDispatched,
           outcome: input._acted ? 'unknown' : 'not_executed',
         });
         if (op === 'init' && record) dispose(record);
       }
     });
   }
-  return { register, connect };
+  async function preview(op, run, token) {
+    const record = [...records.values()].find(r => r.background && !r.routing && !r.detached &&
+      r.tab?.target.run === run && r.view && !r.view.webContents.isDestroyed());
+    if (!record) return;
+    if (op === 'focus') {
+      if (token !== record.token || waiting.has(token)) return false;
+      return reveal(record).then(() => true, () => false);
+    }
+    if (op !== 'read' || token === record.token) return;
+    const frame = await record.view.webContents.capturePage().catch(() => undefined);
+    if (!records.has(record.token) || record.tab.target.run !== run || record.routing || !record.background) return;
+    const data = frame && !frame.isEmpty()
+      ? frame.resize({ width: 680 }).toJPEG(68).toString('base64') : undefined;
+    return { name: '内置浏览器', token: record.token, native: true, data };
+  }
+  return { register, connect, preview };
 }
 module.exports = { browserPanels, frameForPreview };

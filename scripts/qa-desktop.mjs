@@ -349,9 +349,13 @@ try {
   await window.getByRole('dialog').getByText('game-assets.cjs', { exact: true }).waitFor();
   // The sample plugin defaults to a game workbench. Exercise project-scoped MCP here.
   await window.getByRole('dialog').getByRole('combobox', { name: /安装范围/ }).selectOption('project');
+  const responseLimit = window.getByRole('dialog').getByRole('spinbutton', { name: /单次响应上限/ });
+  assert.equal(await responseLimit.inputValue(), '64');
+  await responseLimit.fill('96');
   await window.getByRole('dialog').getByRole('button', { name: '添加连接', exact: true }).click();
   await window.getByText('插件已添加，探测工具后可选择授权', { exact: true }).waitFor();
   assert.equal(local.store.list('mcp-plugin', user.id)[0].enabled, false);
+  assert.equal(local.store.list('mcp-plugin', user.id)[0].responseLimitMiB, 96);
   await window.getByRole('button', { name: '配置：游戏素材 MCP', exact: true }).click();
   await window.getByRole('button', { name: '探测并授权', exact: true }).click();
   await window

@@ -10,6 +10,7 @@ import { BuiltinBrowser, BrowserWindows } from '../apps/agent/builtin-browser.ts
 import {
   archivedComputerArgs,
   ComputerSession,
+  LiveBrowserInputs,
   privateToolResultSanitize,
   redactComputerCalls,
 } from '../apps/agent/computer/tools.ts';
@@ -39,6 +40,44 @@ function assistant(call: ToolCall): AssistantMessage {
     },
   };
 }
+
+test('browser addresses and upload paths survive the active run without reusing archive placeholders', () => {
+  const live = new LiveBrowserInputs();
+  for (const [name, args] of [
+    ['browser_open', { url: 'https://creator.example/upload?from=' + marker }],
+    ['browser_open', { path: marker + '/index.html' }],
+    ['browser_observe', { snapshotId: randomUUID(), query: marker, page: 2 }],
+    ['computer_observe', { snapshotId: randomUUID(), query: marker, page: 3 }],
+    ['browser_action', { action: 'upload', view: 'v1', ref: 'node-4:upload', paths: [marker + '.mp4'] }],
+    ['computer_session', { action: 'open', url: 'https://www.example.org/' + marker }],
+  ] as const) {
+    const id = randomUUID();
+    const message = assistant({ type: 'toolCall', name, id, arguments: args });
+    live.remember(id, name, args);
+    const archived = redactComputerCalls([message]);
+    assert(!JSON.stringify(archived).includes(marker));
+    assert.deepEqual(live.project(archived), [message]);
+    const other = new LiveBrowserInputs();
+    assert.doesNotMatch(JSON.stringify(other.project(archived)), /已隐藏|synthetic-private-marker/);
+    assert.equal(JSON.stringify(archived).includes(marker), false);
+  }
+});
+
+test('reused provider IDs only restore the latest browser call and never replay masked paths', () => {
+  const live = new LiveBrowserInputs();
+  const args = { url: 'https://example.org/new' };
+  const call = { type: 'toolCall', name: 'browser_open', id: 'call1', arguments: args } as const;
+  const history = redactComputerCalls([assistant(call), assistant(call)]);
+  live.remember(call.id, call.name, args);
+  const [older, current] = live.project(history);
+  assert.doesNotMatch(JSON.stringify(older), /example.org|已隐藏/);
+  assert.match(JSON.stringify(current), /example.org/);
+  live.remember(call.id, call.name, {});
+  assert.doesNotMatch(JSON.stringify(live.project(history)), /example.org|已隐藏/);
+  const upload = { ...call, name: 'browser_action', arguments: { action: 'upload', paths: ['[已隐藏]'] } };
+  live.remember(upload.id, upload.name, upload.arguments);
+  assert.doesNotMatch(JSON.stringify(live.project(redactComputerCalls([assistant(upload)]))), /已隐藏/);
+});
 
 test('rejected private tool calls retain no arbitrary strings or nested values through valid-looking keys', () => {
   for (const name of [

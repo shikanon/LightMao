@@ -239,3 +239,13 @@ test('pending Goal reviews use request update order rather than Goal creation or
     assert.equal(store.list('goal-review-intent', 'alice').length, 0);
     assert.equal(store.list('goal-review-usage', 'alice').length, 0);
   }));
+
+test('long original requests and amendments remain intact through supervised Goal creation', async()=>fixture(s=>{
+  const objective='目标'.repeat(7999)+'完成';
+  const goal=s.create('owner','s','p',objective,'ark',{evidencePolicy:'artifact'});
+  assert.equal(goal.objective,objective);
+  s.enableSupervision('owner','s');
+  const amended=s.amend('owner','s','增加'.repeat(4200)+'验收','m2');
+  assert.equal(amended.userConstraints?.[0].text.length,8402);
+  assert.equal(amended.objective,objective);
+}));

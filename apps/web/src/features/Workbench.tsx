@@ -50,6 +50,7 @@ import type {
   RunActivity,
   AgentPlan,
 } from '../../../../packages/shared/types';
+import { terminalRequest, TerminalHandoff } from './TerminalHandoff';
 import { pendingDecision, UserDecision } from './UserDecision';
 import { useVisualReviews } from './useVisualReviews';
 import { PermissionDialog, taskPermissionIssue, type PermissionIssue } from './SystemPermissions';
@@ -379,6 +380,7 @@ export function Workbench({
   }, [togglePreview]);
   const visual = useVisualReviews(runEvents, unavailable);
   const decision = pendingDecision(runEvents,s?.activeRunId);
+  const terminal = terminalRequest(runEvents, s?.activeRunId);
   const [fork, setFork] = useState<{ messageId?: string }>(),
     [manage, setManage] = useState(false),
     [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -581,7 +583,7 @@ export function Workbench({
   const chooseWorkMode = (options: {prompt: string; workMode?: WorkMode; access: 'read' | 'write'}) =>
     agentRequestMode({
       ...options, team: activeTeam,
-      generalAutomatic: !!w.local.runtime.automaticGeneralGoals && !availableSkillIds.length,
+      generalAutomatic: !!w.local.runtime.automaticGeneralGoals,
     });
   const {mode: predictedMode} = chooseWorkMode({
     prompt: draftMode.text,
@@ -878,7 +880,7 @@ export function Workbench({
       ) {
         const result = await post<{ plan: AgentPlan; run: Run }>(
           `/local/sessions/${sessionId}/plan/approve`,
-          { revision: plan.revision, execute: true, mode, browserPreference: choice.mode },
+          { revision: plan.revision, execute: true, mode },
         );
         if (!result.run?.id)
           throw Error('计划确认请求未返回运行回执，请刷新会话核对；未重复提交。');
@@ -1265,10 +1267,15 @@ export function Workbench({
                       </button>
                     )}
                     {m.steering && !m.steering.applied && (
-                      s.activeRunId !== m.runId
-                        ? <span className="message-meta">运行已结束，这条指令未送达</span>
+                      s.activeRunId !== (m.steering.resumedBy ?? m.runId)
+                        ? <span className="message-meta">未确认送达
+                            <button className="text-button" disabled={!!s.activeRunId || !!prompt || input.restoring || input.attachments.length > 0 || assetIds.length > 0}
+                              onClick={() => {
+                                input.restoreInstruction(m.text,m.assetIds ?? [],w.cloud.assets.map(a=>a.id));
+                              }}>恢复到输入框</button>
+                          </span>
                         : !runEvents.some((event) => event.type === 'instruction.applied' && event.data.messageId === m.id)
-                          && <span className="message-meta">等待加入上下文</span>
+                          && <span className="message-meta">{m.steering.includedAt ? '已加入上下文，等待模型响应' : '等待加入上下文'}</span>
                     )}
                     {m.assetIds?.length ? (
                       <span className="message-meta">
@@ -1424,7 +1431,7 @@ export function Workbench({
                   <LogoMark size={28} />
                 </span>
                 <strong>LightMao</strong>
-                <span className="mode-label">{visual.request || decision ? '等待确认' : '执行中'}</span>
+                <span className="mode-label">{visual.request || decision || terminal ? '等待确认' : '执行中'}</span>
               </div>
               <div className="assistant-body">
                 <ExecutionTrace
@@ -1459,6 +1466,7 @@ export function Workbench({
         )}
         <div className="composer-region">
           {visual.request}
+          {terminal && <TerminalHandoff key={terminal.id} item={terminal} />}
           {decision && <UserDecision key={decision.id} item={decision} />}
           {w.local.runtime.subAgents && !(preview && tab === 'collaboration') && (
             <SubagentsPanel

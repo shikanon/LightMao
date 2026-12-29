@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { reviewAlignmentPolicy } from './goal-alignment.ts';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -65,18 +66,18 @@ export const goalReviewInputSchema = z
     contract: z
       .object({
         goalId: text(128),
-        objective: text(6000),
+        objective: text(MAX_REQUEST_CHARS),
         contractHash: z.string().regex(/^[a-f0-9]{64}$/),
         contractVersion: z.number().int().min(1),
-        // Workflow.amend admits32 exact user statements of up to6000 chars.
+        // Workflow.amend retains the original user statements.
         // Their aggregate still passes the final encoded request budget below.
-        userConstraints: z.array(text(6000)).max(32),
+        userConstraints: z.array(text(MAX_REQUEST_CHARS)).max(32),
         acceptanceAnchors: z.array(text(1200)).max(24),
         acceptanceAnchorProvenance: z.enum(['approved-plan', 'initial-model-plan', 'unknown']).optional(),
       })
       .strict(),
     plan: z
-      .object({ objective: text(6000), steps: z.array(step).max(12) })
+      .object({ objective: text(MAX_REQUEST_CHARS), steps: z.array(step).max(12) })
       .strict()
       .optional(),
     candidate: z

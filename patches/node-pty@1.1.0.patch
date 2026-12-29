@@ -1,0 +1,14 @@
+diff --git a/scripts/post-install.js b/scripts/post-install.js
+--- a/scripts/post-install.js
++++ b/scripts/post-install.js
+@@ -7,3 +7,10 @@
+ const RELEASE_DIR = path.join(__dirname, '../build/Release');
++// npm ships the macOS helper with mode 0644. Repair it during install,
++// before the desktop tree is signed, never when loading a signed app.
++if (os.platform() === 'darwin') {
++  const helper = path.join(__dirname, '..', 'prebuilds', 'darwin-' + os.arch(), 'spawn-helper');
++  if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
++}
++
+ const BUILD_FILES = [
+   path.join(RELEASE_DIR, 'conpty.node'),

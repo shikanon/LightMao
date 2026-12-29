@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { Store } from '../../packages/shared/store.ts';
@@ -6,7 +7,7 @@ import type { AgentGoal } from '../../packages/shared/types.ts';
 const sha = z.string().regex(/^[a-f0-9]{64}$/u);
 const identifier = z.string().min(1).max(256);
 const constraint = z.object({
-  text: z.string().min(1).max(6000),
+  text: z.string().min(1).max(MAX_REQUEST_CHARS),
   at: z.iso.datetime({ offset: true }),
   sourceMessageId: identifier.optional(),
 }).strict();

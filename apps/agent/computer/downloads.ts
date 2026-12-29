@@ -34,8 +34,7 @@ export async function verifyFile(path: string, since: number, signal: AbortSigna
       !initial.isFile() ||
       !initial.size ||
       initial.nlink !== 1 ||
-      initial.birthtimeMs < since - 1500 ||
-      initial.size > 2 ** 31
+      initial.birthtimeMs < since - 1500
     )
       throw new ComputerError('无法确认这是本次新下载的完整文件，请手动检查。');
     const hash = createHash('sha256');
@@ -67,8 +66,8 @@ export async function saveDownload(
   choose: (name: string) => Promise<string | undefined>,
   signal: AbortSignal,
 ) {
-  const timeout = AbortSignal.timeout(60000);
-  const abort = AbortSignal.any([timeout, signal]);
+  // Large downloads follow the lifetime of the user's task.
+  const abort = signal;
   const cancel = () => {
     void download.cancel().catch(() => {});
   };
@@ -82,8 +81,8 @@ export async function saveDownload(
     abort.throwIfAborted();
     abort.removeEventListener('abort', cancel);
     const info = await lstat(source);
-    if (!info.isFile() || !info.size || info.size > 64 * 1024 * 1024)
-      throw new ComputerError('独立网页下载仅接受非空且不超过 64 MiB 的文件。');
+    if (!info.isFile() || !info.size)
+      throw new ComputerError('下载文件为空或不是普通文件。');
     const path = await choose(name);
     signal.throwIfAborted();
     if (!path) throw new ComputerError('已取消保存，未写入所选目录。');

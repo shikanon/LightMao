@@ -6,7 +6,7 @@ import { visualCaptureInputSchema, visualExperimentChangeSchema } from './visual
 import { referenceSelector, type VisualRun } from './visual-review.ts';
 import { visualChecksSchema, type VisualToolName } from './visual-quality.ts';
 import { noVisualUpload } from './visual-restrictions.ts';
-import { projectFilePolicy } from './file-policy.ts';
+import { fileToolBlocked, type FilePolicy } from './file-policy.ts';
 import { UnsettledReview } from './visual-review-transport.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 
@@ -25,13 +25,11 @@ const reply = (value: unknown) => ({
   details: value,
 });
 
-export function createVisualReviewTools(run: VisualRun, allowed: readonly string[]): AgentTool[] {
+export function createVisualReviewTools(run: VisualRun, allowed: readonly string[],
+  policy: () => FilePolicy = () => 'normal'): AgentTool[] {
   const o = run.options,
     tools: AgentTool[] = [];
-  const readOnly = () => {
-    const policy = projectFilePolicy(o.target().objective);
-    return policy === 'read-only' || policy === 'create-only';
-  };
+  const readOnly = () => fileToolBlocked(policy(), 'promote_visual_candidate');
   const { $schema, ...checks } = z.toJSONSchema(visualChecksSchema);
   // Keep canonical IDs in executed arguments so that archived pixels remain
   // bound to their exact host receipt, even when the model used a short form.
@@ -159,7 +157,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
         .object({ artifactId: captureRef, frameId: line(120).optional() })
         .strict()
         .parse(resolveCapture(raw, true));
-      if (noVisualUpload(o.target().objective))
+      if (noVisualUpload(o.target()))
         throw Error('本次要求限制传图，无法将实际像素发送给主模型。');
       if (!(await o.canReadPixels())) throw Error('当前模型不能读取图像，可使用独立评审。');
       const artifactId = validatedCapture(input.artifactId);

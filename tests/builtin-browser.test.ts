@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { browserAddress, BrowserWindows, BuiltinBrowser } from '../apps/agent/builtin-browser.ts';
 import type { BrowserView } from '../apps/agent/browser-driver.ts';
@@ -149,7 +150,7 @@ for (const approved of [true, false])
             assert.equal(input.action, 'activate');
             assert.equal(input.actionId, 'node-2:click');
             calls.push('clicked');
-            return view;
+            return { ...view, permissionPending: true };
           },
           async screenshot() {
             throw Error();
@@ -192,13 +193,17 @@ for (const approved of [true, false])
       assert(browser.ready('browser_action'));
       assert.deepEqual(calls, ['open', 'init', 'reveal', 'handoff', 'reveal', 'read']);
       await run('browser_action', { action: 'click', ref: 'node-2:click', view: fresh.view });
-      assert.deepEqual(calls.slice(-2), ['action', 'clicked']);
+      // The device dialog resolves asynchronously. Resume on a fresh view,
+      // with no second action, approval or explicit user continuation.
+      assert.deepEqual(calls.slice(-3), ['action', 'clicked', 'read']);
+      assert.equal(calls.filter(c => c === 'clicked').length, 1);
     },
   );
 
 test('long browser observations page through current private text and controls without archiving them', async t => {
   const executor = new IsolatedExecutor(tmpdir());
   const url = 'https://example.org/private';
+  let reads = 0;
   const page: BrowserView = {
     visible: true, sandbox: true, contextIsolation: true, nodeIntegration: false,
     viewport: { width: 1024, height: 768 }, canGoBack: false, canGoForward: false,
@@ -222,8 +227,10 @@ test('long browser observations page through current private text and controls w
     },
     panel: () => ({
       done: new Promise<void>(() => {}), async initBrowser() { return page; },
-      async browserObserve() { return page; }, async browserVisible() { return true; },
-      async browserInput() { throw Error('unexpected input'); },
+      async browserObserve() { reads++; return page; }, async browserVisible() { return true; },
+      async browserInput() { throw Object.assign(Error('控件被遮挡，请先观察当前窗口。'), {
+        browserFailure: { reason: 'occluded-target', stage: 'action-prepare' }, outcome: 'not_executed',
+      }); },
       async screenshot() { throw Error('text only'); }, async close() {},
     }),
   });
@@ -234,7 +241,7 @@ test('long browser observations page through current private text and controls w
     const receipt = result.content[0];
     assert.equal(receipt.type, 'text');
     const message = { ...result, role: 'toolResult', toolName, toolCallId, timestamp: 0, isError: false } as AgentMessage;
-    return { message, fields: JSON.parse(receipt.text), live: JSON.stringify(browser.project([message], true)) };
+    return { message, details: result.details as Record<string, unknown>, fields: JSON.parse(receipt.text), live: JSON.stringify(browser.project([message], true)) };
   };
   const first = await run('browser_open', 'one', { url, screenshot: true });
   assert.equal(first.fields.screenshotSkipped, 'text-only');
@@ -242,6 +249,7 @@ test('long browser observations page through current private text and controls w
   assert.equal(first.fields.nextPage, 1);
   assert.equal(first.fields.controls, 64);
   assert.match(first.live, /🐱/);
+  assert(first.live.includes(url));
   assert.doesNotMatch(first.live, /PRIVATE_/);
   const version = browser.workingMemoryVersion('one');
   const second = await run('browser_observe', 'two', { page: first.fields.nextPage });
@@ -258,6 +266,47 @@ test('long browser observations page through current private text and controls w
   assert.match(hidden.fields.error, /最新 ref/);
   const changed = await run('browser_observe', 'four', { page: 1 });
   assert.equal(changed.fields.snapshotChanged, true);
+  assert.equal(first.details.observed, true);
+  assert.equal(first.details.localPreview, undefined);
+  const { snapshotId } = first.fields;
+  page.observation.text = 'PRIVATE_CHANGED';
+  page.observation.actions[64].label = 'PRIVATE_CHANGED_LABEL';
+  const before = reads;
+  const frozen = await run('browser_observe', 'five', { page: 1, snapshotId });
+  assert.equal(reads, before);
+  assert.equal(frozen.fields.readOnly, true);
+  assert.equal(frozen.fields.view, undefined);
+  assert.equal(frozen.details.observed, undefined);
+  assert.match(frozen.live, /PRIVATE_TEXT_END/);
+  assert.match(frozen.live, /PRIVATE_LABEL_END/);
+  assert.doesNotMatch(frozen.live, /PRIVATE_CHANGED/);
+  assert(!browser.ready('browser_action'));
+  const filtered = await run('browser_observe', 'six', { snapshotId, query: 'private_label' });
+  assert.match(filtered.live, /PRIVATE_LABEL_END/);
+  assert.doesNotMatch(filtered.live, /PRIVATE_TEXT_END|PRIVATE_TITLE_END/);
+  assert.equal(filtered.fields.match, true);
+  const tail = await run('browser_observe', 'tail', { snapshotId, query: 'private_text' });
+  assert.match(tail.live, /🐱PRIVATE_TEXT_END/);
+  assert.doesNotMatch(tail.live, /PRIVATE_TITLE_END|PRIVATE_LABEL_END/);
+  assert.equal(reads, before);
+  const live = await run('browser_observe', 'seven', { query: 'private_changed' });
+  assert.match(live.live, /PRIVATE_CHANGED/);
+  assert.equal(live.fields.controls, 1);
+  assert.equal(live.details.observed, true);
+  assert.notEqual(live.fields.snapshotId, snapshotId);
+  assert.equal(reads, before + 1);
+  const occluded = await run('browser_action', 'eight', { action: 'click', view: live.fields.view, ref: 'node-65:click' });
+  assert.equal(occluded.details.notExecuted, true);
+  assert.equal(occluded.details.dispatched, false);
+  assert.equal(occluded.details.stage, 'action-prepare');
+  assert.equal(occluded.details.code, 'occluded-target');
+  assert.equal(occluded.fields.next, 'browser_observe');
+  page.observation.sourceTruncationReasons = ['visible-text'];
+  const clipped = await run('browser_observe', 'nine', {});
+  assert.equal(clipped.fields.sourceTruncated, true);
+  assert.deepEqual(clipped.fields.sourceTruncationReasons, ['visible-text']);
+  const expired = await run('browser_observe', 'ten', { snapshotId });
+  assert.equal(expired.details.code, 'SNAPSHOT_EXPIRED');
 });
 
 test('system configuration launches only through the host, with a fresh grant and no synthetic observation', async () => {
@@ -293,6 +342,27 @@ test('system configuration launches only through the host, with a fresh grant an
   await tool.execute('later', { url: 'https://example.org/' });
   assert.deepEqual(launched, ['https://example.org/path', 'http://127.0.0.1:9012/site.html']);
 });
+test('system browser supports explicit local addresses in full access and rejects masked placeholders', async () => {
+  const launched: string[] = [];
+  const tool = systemBrowserTool({
+    run: 'local', signal: new AbortController().signal, fullAccess: true, stop() {},
+    authorize: async () => {},
+    host: {
+      async ask(_run, _request, _signal, _stop, automatic) { return !!automatic; },
+      async openWebUrl(_, url) { launched.push(url); return true; },
+      async chooseFile() { return undefined; }, async preview() { throw Error(); }, end() {},
+    },
+    preview: async () => { throw Object.assign(Error('/private/example.html'),{code:'ENOENT'}); }, closePreview: async () => {},
+  });
+  const failed = await tool.execute('preview', {path:'example.html'});
+  assert.match(JSON.stringify(failed.details), /准备项目预览.*ENOENT.*文件不存在/);
+  assert.doesNotMatch(JSON.stringify(failed), /private/);
+  for (const url of ['http://127.0.0.1:8000/', 'https://office.local/', 'file:///test', '[已隐藏]'])
+    await tool.execute(url, { url });
+  assert.deepEqual(launched, ['http://127.0.0.1:8000/', 'https://office.local/']);
+  assert.match(JSON.stringify(await tool.execute('path', { path: '[已隐藏]' })), /历史占位符/);
+});
+
 test('general browser remains available as professional playtests enter, exit and restore', () => {
   for (const team of [
     null,
@@ -478,6 +548,9 @@ test('saved tabs check the destination, including mixed DNS and local addresses'
     resolveHost: async () => ({ endpoints: ips.map((address) => ({ address })) }),
   });
   const site = 'https://test.example/';
+  assert(await publicRequest(resolver('1.1.1.1'), 'wss://test.example/progress'));
+  assert.equal(browserAddress('http://localhost:3000', true).hostname, 'localhost');
+  assert.throws(() => browserAddress('[已隐藏]'), /browser_observe/);
   assert(await publicRequest(resolver('1.1.1.1', '2606:4700:4700::1111'), site));
   for (const ip of [
     '10.0.0.1',
@@ -529,8 +602,92 @@ test('a shared Electron session preserves per-tab policy and removes a closed vi
     );
   assert.equal(await cancelled(10), false);
   assert.equal(await cancelled(11), true);
+  const local = Object.assign(new EventEmitter(), { id: 12 });
+  register(local, (_: unknown, cb: Function) => cb({ cancel: false }),
+    { directOrigin: 'http://127.0.0.1:7790' });
+  const allowed = (webContentsId: number, url: string) => new Promise(resolve =>
+    handler!({ webContentsId, url }, ({ cancel }: { cancel: boolean }) => resolve(!cancel)));
+  assert(await allowed(12, 'http://127.0.0.1:7790/upload'));
+  assert(!(await allowed(12, 'http://127.0.0.1:7791/upload')));
+  assert(!(await allowed(10, 'http://127.0.0.1:7790/upload')));
+  local.emit('destroyed');
   second.emit('destroyed');
   assert.equal(await cancelled(10), false);
   first.emit('destroyed');
   assert.equal(await cancelled(10), true);
+});
+
+test('uploads respect file scope, view freshness and revocation and distinguish selection from publication', async t => {
+  const dir = await mkdtemp(resolve(tmpdir(), 'lm-upload-'));
+  const root = await mkdtemp(resolve(dir, 'project-'));
+  const file = resolve(dir, 'external.mp4');
+  await writeFile(file, 'fixture');
+  await writeFile(resolve(root, 'video.mp4'), 'fixture');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const fullAccess of [false, true]) {
+    const page: BrowserView = {
+      visible: true, contextIsolation: true, sandbox: true, nodeIntegration: false,
+      viewport: { width: 1024, height: 768 }, canGoBack: false, canGoForward: false,
+      observation: {
+        id: 'original', url: 'https://test.example/first', title: '', text: '', actions: [],
+        uploads: [{ id: 'node-1:upload', label: 'choose', multiple: true, accept: 'video/*' }],
+      },
+    };
+    let grant = true;
+    const commands: unknown[] = [];
+    const browser = new BuiltinBrowser(new BrowserWindows(), {
+      root, dataDir: dir, key: 'upload', run: 'upload', signal: new AbortController().signal,
+      executor: {} as IsolatedExecutor, fullAccess, authorize: async () => {}, stop() {}, images: () => false,
+      host: {
+        async ask(_run, approval, _signal, _stop, automatic) {
+          assert.equal(automatic, fullAccess);
+          if (approval.kind === 'action') assert.match(approval.detail, /文件/);
+          return grant;
+        },
+        end() {}, async chooseFile() { throw Error(); }, async preview() { throw Error(); },
+      },
+      panel: () => ({
+        done: new Promise<void>(() => {}), async initBrowser() { return page; },
+        async browserObserve() { return page; }, async browserVisible() { return true; },
+        async browserInput(id, input) {
+          assert.equal(id, 'original');
+          commands.push(input);
+          assert.equal(input.action, 'upload');
+          assert.equal(input.origin, 'https://test.example');
+          assert.equal(input.files.length, 2);
+          return { ...page, fileSelection: { count: 2, verified: true } };
+        },
+        async screenshot() { throw Error(); }, async close() {},
+      }),
+    });
+    const run = async (name: string, args: object = {}) => {
+      const reply = await browser.tools().find(t => t.name === name)!.execute(String(Math.random()), args);
+      const part = reply.content[0];
+      assert.equal(part.type, 'text');
+      assert.doesNotMatch(JSON.stringify(reply), /external.mp4|video.mp4|test\.example/);
+      return { ...JSON.parse(part.text), ...(reply.details as object) };
+    };
+    const choose = (view: string, paths: string[]) =>
+      run('browser_action', { action: 'upload', view, ref: 'node-1:upload', paths });
+    await run('browser_open', { url: page.observation.url });
+    assert.match((await choose('v2', ['video.mp4'])).error, /页面已更新/);
+    const missing = await choose((await run('browser_observe')).view, ['missing.mp4']);
+    assert.match(missing.error, /ENOENT/);
+    assert.equal(missing.code, 'ENOENT');
+    assert.equal(missing.notExecuted, true);
+    assert.equal(missing.dispatched, false);
+    assert.equal(missing.filesDispatched, false);
+    if (!fullAccess) assert.match((await choose((await run('browser_observe')).view, [file])).error, /权限/);
+    assert.equal(commands.length, 0);
+    const result = await choose((await run('browser_observe')).view, ['video.mp4', fullAccess ? file : 'video.mp4']);
+    assert.deepEqual(result.fileSelection, { count: 2, verified: true });
+    assert.equal(result.dispatched, true);
+    assert.equal(result.filesDispatched, true);
+    assert.equal(result.observed, true);
+    assert.match(result.uploadHint, /不能据此认定已发布/);
+    grant = false;
+    assert.match((await choose(result.view, ['video.mp4'])).error, /未获授权/);
+    assert.equal(commands.length, 1);
+    await browser.release(false);
+  }
 });

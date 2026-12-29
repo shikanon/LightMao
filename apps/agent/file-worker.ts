@@ -48,6 +48,7 @@ async function main() {
       args: {
         path?: string;
         sourcePaths?: string[];
+        browserPreview?: boolean;
         sourceObservationFocus?: {line:number;column:number};
         content?: string;
         base64?: string;
@@ -108,10 +109,10 @@ async function main() {
     else if (operation === 'snapshot_skill') value = await snapshotSkillDirectory(root);
     else if (operation === 'snapshot_project') value = await snapshotEngineProject(root, true, true, args.sourcePaths);
     else if (operation === 'fingerprint_project')
-      value = await snapshotEngineProject(root, false, false, args.sourcePaths);
+      value = await snapshotEngineProject(root, false, false, args.sourcePaths, args.browserPreview);
     else if (operation === 'read_contract_source_packet')
       value = await readContractSourcePacket(root, args.expectedSourceSha256, args.sourcePaths);
-    else if (operation === 'snapshot_web') value = await snapshotEngineProject(root, false, true, args.sourcePaths);
+    else if (operation === 'snapshot_web') value = await snapshotEngineProject(root, false, true, args.sourcePaths, args.browserPreview);
     else if (operation === 'list_files') value = await listDirectoryPage(root, args);
     else if (operation === 'search_project') value = await searchProject(root, args);
     else if (operation === 'inspect_module_links')

@@ -856,6 +856,12 @@ export async function createApi(options: ApiOptions) {
     seedStockSkills(user, 'computer-background-v1', {
       'computer-use': 'e924920561ad5e17f64bb16a9767914ef8117d40f282543ade4fbf87a47348f8',
     }, [computerSkill]);
+    seedStockSkills(user, 'computer-task-scope-v1', {
+      'computer-use': [
+        '59f2ed78261aa1c3aedf9cc88643e224236247e7c491ca02c36142f2fca4bafc',
+        '8d022501f7b350155c049c86c05c2f8e346b967f50db8222fffd62cb12a3a82d',
+      ],
+    }, [computerSkill]);
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);

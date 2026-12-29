@@ -2,7 +2,7 @@ import test from 'node:test';
 import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Download } from 'playwright-core';
+import type { Download, Page } from 'playwright-core';
 import { downloadName, saveDownload, verifyFile } from '../apps/agent/computer/downloads.ts';
 import assert from 'node:assert/strict';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -19,7 +19,7 @@ import {
   windowTitle,
 } from '../apps/agent/computer/native.ts';
 import { computerPlatform, type ComputerPlatform } from '../apps/agent/computer/platform.ts';
-import { browserEnvironment, publicAddress, webAddress } from '../apps/agent/computer/browser.ts';
+import { BrowserPage, browserEnvironment, publicAddress, webAddress } from '../apps/agent/computer/browser.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
 import { computerNames, computerPlugin, computerSkill } from '../packages/shared/computer-use.ts';
 import { skillAvailable, pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
@@ -144,7 +144,10 @@ function fixture(
       live: JSON.stringify(session.project([archive])),
       text: data.text,
       fields: data.text.startsWith('{') ? JSON.parse(data.text) : {},
-      details: result.details as { outcome: string; failed?: boolean; delivery?: string },
+      details: result.details as {
+        outcome: string; failed?: boolean; delivery?: string; observed?: boolean;
+        dispatched?: boolean; filesDispatched?: boolean; notExecuted?: boolean; code?: string;
+      },
     };
   }
   return {
@@ -805,18 +808,29 @@ test('computer observations can recover later rows after a giant row, keeping of
   assert.equal(filtered.fields.controls, 1);
   assert.equal(filtered.fields.truncated, false);
   assert.match(filtered.live, /PRIVATE_CONTROL/);
+  const tail = await f.step('observe', { snapshotId: first.fields.snapshotId, query: 'private_tail' });
+  assert.equal(tail.fields.match, true);
+  assert.match(tail.live, /🐱PRIVATE_TAIL/);
+  assert.doesNotMatch(tail.live, /PRIVATE_CONTROL/);
+  assert.equal(tail.fields.controls, 0);
   assert.doesNotMatch(JSON.stringify(filtered.archive), /PRIVATE_/);
   await f.session.close();
 });
 
-test('the native row limit is explicit even when the resulting tree fits on one page', async () => {
+test('native rows survive the former 400-character cut and driver truncation is explicit', async () => {
   const f = fixture();
-  const snapshot = nativeTree({ role: 'statictext', name: 'x'.repeat(420) }, 'window');
+  const snapshot = nativeTree({ role: 'statictext', name: 'x'.repeat(420) + 'PRIVATE_TAIL' }, 'window');
   f.target.snapshot = async () => snapshot;
   const first = await f.open();
-  assert.equal(first.fields.truncated, true);
-  assert.equal(first.fields.sourceLimitReached, true);
-  assert.equal(first.fields.nextPage, null);
+  assert.equal(first.fields.sourceTruncated, false);
+  assert.match(first.live, /PRIVATE_TAIL/);
+  assert.doesNotMatch(JSON.stringify(first.archive), /PRIVATE_TAIL/);
+  f.target.snapshot = async () => nativeTree({ role: 'group', children_count: 2 }, 'window');
+  const clipped = await f.step('observe');
+  assert.equal(clipped.fields.truncated, true);
+  assert.equal(clipped.fields.sourceLimitReached, true);
+  assert.deepEqual(clipped.fields.sourceTruncationReasons, ['driver-tree']);
+  assert.equal(clipped.fields.nextPage, null);
   await f.session.close();
 });
 
@@ -1034,6 +1048,8 @@ test('only definitive driver non-delivery permits reinspection of the same targe
   const { fields } = await f.step('observe', { screenshot: true });
   const failure = await f.step('action', { view: fields.view, action: 'click', x: 20, y: 55 });
   assert.equal(failure.details.outcome, 'failed');
+  assert.equal(failure.details.dispatched, false);
+  assert.equal(failure.details.code, 'ACTION_FAILED');
   assert.match(failure.text, /动作未发送/);
   assert.doesNotMatch(failure.text, /可能已经执行/);
   const next = await f.step('observe');
@@ -1103,7 +1119,7 @@ test('the shared computer group loads only on demand and respects pauses and the
   assert(!names('hello').includes('computer_session'));
   assert(!names('电脑操作').includes('computer_session'));
   const loader = capabilityLoader(
-    [...tools, ...Array.from({ length: 62 }, (_, i) => ({ ...tools[0], name: 'mcp_x_' + i }))],
+    [...tools, ...Array.from({ length: 62 }, (_, i) => ({ ...tools[0], description: 'test', name: 'mcp_x_' + i }))],
     'computer use',
     false,
     undefined,
@@ -1279,4 +1295,133 @@ test('computer group survives a full builtin budget and unavailable hosts give a
   assert.match(reply.unavailable.computer, /未检测到/);
   assert(!loader.loadedGroups().includes('computer'));
   assert(!loader.select().some(t => computerNames.includes(t.name)));
+});
+
+test('full access opens user-requested native windows and local sites without per-app blocks', async () => {
+  const f = fixture(undefined, true);
+  for (const app of ['Terminal', 'iTerm2', '系统设置', 'Keychain Access', 'LightMao']) {
+    const response = await f.step('session', { action: 'open', app });
+    assert(response.fields.view, response.text);
+  }
+  assert((await f.step('session', { action: 'open', url: 'http://127.0.0.1:8080/' })).fields.view);
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.automatic.length, 6);
+  await f.session.close();
+});
+
+
+test('computer snapshots keep a single version, filter privately, and cannot grant actions or fresh observations', async () => {
+  const f = fixture();
+  let reads = 0;
+  f.target.snapshot = async () => ({
+    tree: 'x'.repeat(11990) + '\n@sa:e1 PRIVATE_' + Math.min(++reads, 3),
+    refs: new Map([['@sa:e1', 'id']]),
+    identity: String(Math.min(reads, 3)),
+  });
+  const first = await f.open();
+  assert.equal(first.details.observed, true);
+  const { snapshotId, nextPage } = first.fields;
+  const second = await f.step('observe');
+  assert.notEqual(second.fields.snapshotId, snapshotId);
+  const page = await f.step('observe', { snapshotId, page: nextPage });
+  assert.equal(reads, 2);
+  assert.equal(page.fields.readOnly, true);
+  assert.equal(page.fields.view, undefined);
+  assert.equal(page.details.observed, undefined);
+  assert.match(page.live, /PRIVATE_1/);
+  assert.doesNotMatch(JSON.stringify(page.archive), /PRIVATE_|@sa:/);
+  const filtered = await f.step('observe', { snapshotId, query: 'private_' });
+  assert.match(filtered.live, /PRIVATE_1/);
+  assert.doesNotMatch(filtered.live, /xxx/);
+  const stale = await f.step('action', { action: 'click', view: second.fields.view, ref: '@sa:e1' });
+  assert.equal(stale.details.notExecuted, true);
+  assert.equal(reads, 2);
+  const fresh = await f.step('observe', { query: 'private_' });
+  assert.match(fresh.live, /PRIVATE_3/);
+  const sent = await f.step('action', { action: 'click', view: fresh.fields.view, ref: '@sa:e1' });
+  assert.equal(sent.details.dispatched, true);
+  assert.equal(sent.details.observed, true);
+  assert.equal(f.actions.length, 1);
+  await f.session.close();
+  await f.open();
+  assert.equal((await f.step('observe', { snapshotId })).details.code, 'SNAPSHOT_EXPIRED');
+  await f.session.close();
+});
+
+test('independent browser single-select upload preflight preserves the connection and distinguishes chooser clicks', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'lm-upload-preflight-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, 'one.txt'), 'test');
+  await writeFile(join(root, 'two.txt'), 'test');
+  const current = 'https://example.org/redirected';
+  let sent = 0, clicks = 0, closed = 0;
+  const file = {
+    evaluate: async () => ({ multiple: false }),
+    setInputFiles: async () => { sent++; },
+  };
+  const page = {
+    on() {},
+    isClosed: () => false,
+    url: () => current,
+    waitForEvent: async () => ({ isMultiple: () => false, setFiles: async () => { sent++; } }),
+    locator: () => ({
+      ariaSnapshot: async () => '- button "choose" [ref=e2]',
+      evaluateAll: async () => ['fixture 单选'],
+      nth: () => file, evaluate: async () => null,
+      click: async () => { clicks++; },
+    }),
+  } as unknown as Page;
+  let handoff: string | undefined;
+  const session = new ComputerSession({
+    root, fullAccess: true, run: 'preflight', signal: new AbortController().signal,
+    host: {
+      platform: { nativeWindows: false, browsers: ['chrome'] },
+      async ask() { return true; }, end() {},
+      async chooseFile() { throw Error(); }, async preview() { throw Error(); },
+    },
+    validate: async () => {}, modelCanSee: () => false, stop() {},
+    web: async url => new BrowserPage(page, url.origin, async () => { closed++; }, true),
+    panel: {
+      connected: false, resumable: false,
+      async handoff(_id, _detail, _signal, _validate, url) {
+        handoff = url;
+        return { resumed: true, verify: true, next: 'browser_action', source: 'browser-panel', view: 'v1', hint: 'OK' };
+      },
+    },
+  });
+  t.after(() => session.close());
+  let id = 0;
+  const step = async (name: string, args: object) => {
+    const result = await session.tools().find(tool => tool.name === 'computer_' + name)!.execute(String(++id), args);
+    const part = result.content[0];
+    assert.equal(part.type, 'text');
+    assert.doesNotMatch(JSON.stringify(result), /redirected|one\.txt|two\.txt|example\.org/);
+    return { ...JSON.parse(part.text), ...(result.details as object) };
+  };
+  const first = await step('session', { action: 'open', url: 'https://example.org/' });
+  const multi = { action: 'upload', paths: ['one.txt', 'two.txt'] };
+  const failure = await step('action', { ...multi, ref: 'u1', view: first.view });
+  assert.equal(failure.outcome, 'failed');
+  assert.equal(failure.code, 'UPLOAD_SINGLE_ONLY');
+  assert.equal(failure.notExecuted, true);
+  assert.equal(failure.dispatched, false);
+  assert.equal(failure.filesDispatched, false);
+  assert.equal(session.connected, true);
+  const second = await step('observe', {});
+  const chooser = await step('action', { ...multi, ref: 'e2', view: second.view });
+  assert.equal(chooser.outcome, 'failed');
+  assert.equal(chooser.dispatched, true);
+  assert.equal(chooser.filesDispatched, false);
+  assert.equal(clicks, 1);
+  assert.equal(sent, 0);
+  assert.equal(closed, 0);
+  const next = await step('observe', {});
+  const selected = await step('action', { action: 'upload', path: 'one.txt', ref: 'u1', view: next.view });
+  assert.equal(selected.dispatched, true);
+  assert.equal(selected.filesDispatched, true);
+  assert.equal(selected.observed, true);
+  assert.equal(sent, 1);
+  await step('session', { action: 'handoff', text: '请完成登录' });
+  assert.equal(handoff, current);
+  assert.equal(closed, 1);
 });

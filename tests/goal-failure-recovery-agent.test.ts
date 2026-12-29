@@ -491,19 +491,6 @@ test(
     const contractText = JSON.stringify({ goalId: f.goal.id, objective: f.goal.objective });
     await mkdir(join(f.project.root, 'docs'));
     await writeFile(join(f.project.root, 'docs/game-contract.json'), contractText);
-    const collaborationPlan = f.local.collaboration.setPlan(f.owner, f.session.id, f.project.id, {
-      objective: f.goal.objective,
-      milestones: ['Inspect the real private delivery before Main integration'],
-      roles: [
-        {
-          id: 'worker',
-          name: 'Private implementer',
-          kind: 'implementer',
-          capabilities: ['project'],
-          writePaths: ['worker/'],
-        },
-      ],
-    });
     const orchestrationId = hash({ protocol: 'isolated-host-baseline', goalId: f.goal.id });
     const baselineRoot = join(
       f.dir,
@@ -534,6 +521,21 @@ test(
     });
     const oldRun = await f.start();
     await until(() => f.held(), f.diagnostic);
+    // The collaboration window belongs to the same workbench as the Main
+    // that opened it, including across a fresh-context recovery.
+    const collaborationPlan = f.local.collaboration.setPlan(f.owner, f.session.id, f.project.id, {
+      objective: f.goal.objective,
+      milestones: ['Inspect the real private delivery before Main integration'],
+      roles: [
+        {
+          id: 'worker',
+          name: 'Private implementer',
+          kind: 'implementer',
+          capabilities: ['project'],
+          writePaths: ['worker/'],
+        },
+      ],
+    }, oldRun.id);
     const child = await f.local.collaboration.delegate(
       f.owner,
       f.token,
@@ -559,7 +561,11 @@ test(
         },
       },
     );
-    const reported = await f.local.collaboration.wait(f.owner, f.project.id, child.id, 10);
+    // The wait endpoint can return a live task at the poll boundary. Keep
+    // observing the same child within the existing 30 s test deadline.
+    let reported = await f.local.collaboration.wait(f.owner, f.project.id, child.id, 10);
+    if (reported.status === 'queued' || reported.status === 'running')
+      reported = await f.local.collaboration.wait(f.owner, f.project.id, child.id, 5);
     assert.equal(reported.status, 'reported', reported.summary);
     assert.equal(reported.changes.length, 1);
     assert.equal(childTurns, 3);
@@ -1482,7 +1488,16 @@ test(
     const toolDetails = f.local.store
       .list<any>('tool-detail', f.owner)
       .filter((row) => row.runId === recovered.id);
-    assert(toolDetails.some((row) => row.name === 'get_perception_result' && !row.isError));
+    const lookup = toolDetails.find((row) => row.name === 'get_perception_result');
+    assert(lookup, 'Recovered Main requested the original job receipt');
+    const record = f.local.store.get<{text: string}>('tool-payload', lookup.id, f.owner);
+    assert(record);
+    const payload = JSON.parse(record.text);
+    const observation = JSON.parse(payload.result.content[0].text);
+    assert.equal(observation.id, job.id);
+    assert.equal(observation.status, 'unknown');
+    assert.equal(payload.result.details.outcome, 'unknown');
+    assert.equal(lookup.isError, true, 'An unresolved job must not appear to have succeeded');
     assert(
       toolDetails.some(
         (row) => row.name === 'write_file' && row.isError && /quarantined/.test(row.argsSummary),

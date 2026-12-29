@@ -8,10 +8,10 @@ async function main() {
     const { root, operation, args } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
       root: string;
       operation: string;
-      args?: { sourcePaths?: string[] };
+      args?: { sourcePaths?: string[]; browserPreview?: boolean };
     };
     if (operation !== 'fingerprint_project') throw new Error('未知文件工具');
-    const value = await snapshotEngineProject(root, false, false, args?.sourcePaths);
+    const value = await snapshotEngineProject(root, false, false, args?.sourcePaths, args?.browserPreview);
     process.stdout.write(JSON.stringify({ ok: true, value }));
   } catch (error) {
     const e = error as Error & { code?: string; statusCode?: number };

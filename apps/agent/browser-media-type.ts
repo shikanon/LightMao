@@ -1,3 +1,5 @@
+import { extname } from 'node:path';
+
 const types = new Map(
   Object.entries({
     html: 'text/html; charset=utf-8',
@@ -27,4 +29,20 @@ const types = new Map(
 export function browserGameMediaType(path: string) {
   const extension = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase();
   return extension && types.get(extension);
+}
+
+// Files used by static 3D engines in addition to common browser assets.
+const modelAssets = new Map([
+  ['.gltf', 'model/gltf+json'],
+  ['.glb', 'model/gltf-binary'],
+  ['.ktx2', 'image/ktx2'],
+  ...['.bin', '.hdr', '.exr', '.drc', '.fbx', '.obj', '.mtl', '.basis'].map(
+    (extension) => [extension, 'application/octet-stream'] as const,
+  ),
+]);
+
+export function projectResourceType(path: string) {
+  return path.toLowerCase().endsWith('.htm')
+    ? 'text/html; charset=utf-8'
+    : browserGameMediaType(path) || modelAssets.get(extname(path).toLowerCase());
 }

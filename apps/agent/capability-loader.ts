@@ -1,7 +1,9 @@
+import { taskActions } from '../../packages/shared/task-requirements.ts';
+import { requirementSchema } from './task-requirements.ts';
 import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
 import { shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
-import { filePolicyHint, fileToolBlocked, projectFilePolicy, type FilePolicy } from './file-policy.ts';
+import { fileDeclaration, fileModes, filePolicyHint, fileToolBlocked, type FilePolicy } from './file-policy.ts';
 import { textPageLimit } from './read-page-limit.ts';
 import { searchTools } from './tool-search.ts';
 import { visualToolNames } from './visual-quality.ts';
@@ -13,13 +15,34 @@ import { collaborationToolNames } from './collaboration-tools.ts';
 import { workbenchCapabilities, workbenchTerminal } from './workbench-capabilities.ts';
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
-const reserved = new Set([...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
+const reserved = new Set(['resolve_operation', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
   'request_capability', 'read_session_history', 'read_skill_resource', 'read_progress']);
 
+// At 32K the main request has ~19 KiB for tools, policy, verified history
+// and the live result together. Shorten prose, never schemas or receipts.
+const compactDescriptions = new Map([
+  ['request_user_choice','确需决定时单独调用。禁止索取隐私或代替授权。'],
+  ['update_plan','Stable IDs and criteria, one in_progress. Files: action + target.path. Only verified evidence completes steps.'],
+  ['read_session_history','Read-only. messageId, runId or summaryRef+item. Follow offset and nextBeforeMessageId.'],
+  ['read_tool_result','ref=r_… or detail ID. result=body, archive=args. Follow nextOffset. No replay.'],
+]);
+
 /** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
-function budgetTools(selected: AgentTool[], priority: readonly string[]) {
-  if (selected.length <= 64) return selected;
+function budgetTools(selected: AgentTool[], priority: readonly string[], compact = false) {
+  if (selected.length <= 64 && !selected.some(t => t.name.startsWith('mcp_'))) return selected;
+  // Budget model declarations independently from the full authorized catalog.
+  // An explicitly pinned large schema can use a turn by itself.
+  let mcpBytes = 0;
+  const admit = (tool: AgentTool) => {
+    if (keep.has(tool) || keep.size >= 64) return;
+    if (tool.name.startsWith('mcp_')) {
+      const bytes = Buffer.byteLength(JSON.stringify([tool.name, tool.description, tool.parameters]));
+      if (mcpBytes && mcpBytes + bytes > (compact ? 48 : 96) * 1024) return;
+      mcpBytes += bytes;
+    }
+    keep.add(tool);
+  };
   const builtin = selected.filter(tool => !tool.name.startsWith('mcp_'));
   const keep = new Set(builtin.filter(tool => reserved.has(tool.name) || computerNames.includes(tool.name) || browserNames.includes(tool.name)));
   // An explicit load can bring a tool back even when other groups fill the
@@ -28,12 +51,12 @@ function budgetTools(selected: AgentTool[], priority: readonly string[]) {
   for (const name of priority) {
     if (keep.size >= 64) break;
     const candidate = byName.get(name);
-    if (candidate) keep.add(candidate);
+    if (candidate) admit(candidate);
   }
   for (const tools of [builtin, selected.filter(tool => tool.name.startsWith('mcp_'))])
     for (const tool of tools) {
       if (keep.size >= 64) break;
-      keep.add(tool);
+      admit(tool);
     }
   return selected.filter(tool => keep.has(tool));
 }
@@ -50,6 +73,8 @@ export function capabilityLoader(
     selectedAttachments?: boolean;
     stagedAct?: () => boolean;
     filePolicy?: () => FilePolicy;
+    declareRequirements?: (entries: z.infer<typeof requirementSchema>[]) => void;
+    declareFilePolicy?: (declaration: z.infer<typeof fileDeclaration>) => Promise<void>;
     engine?: string;
     loadedGroups?: readonly string[];
     loadedTools?: readonly string[];
@@ -172,14 +197,18 @@ export function capabilityLoader(
   let priority: string[] = [];
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
-  const initialPolicy = options.filePolicy ? 'normal' : projectFilePolicy(intent);
-  const filePolicy = options.filePolicy ?? (() => initialPolicy);
+  const filePolicy = options.filePolicy ?? (() => 'normal' as const);
   const base = !planning && (!options.goal || !specialized);
   // General sessions select extensions through model calls, never by scanning
   // the user message. Restore only previous model selections in the same Goal.
   const pinned = new Set(planning ? [] : options.loadedTools?.filter(n => availableNames.has(n)));
   const save = () => options.onLoaded?.([...loaded], [...pinned]);
-  if (!planning) {
+  if (planning) {
+    // Plans have no capability loader. Only the operation-free declarations
+    // from the authorized desktop are available while gathering evidence.
+    if (hasBrowser) load('browser');
+    load('computer');
+  } else {
     for (const group of [...(options.loadedGroups ?? []), ...(options.selectedGroups ?? [])]) load(group);
     if (options.goal) load('progress');
   }
@@ -190,6 +219,7 @@ export function capabilityLoader(
   }
   if (!planning) save();
   const permitted = (tool: AgentTool) => (!options.ready || options.ready(tool.name)) &&
+    !(planning && ['browser_action', 'computer_action'].includes(tool.name)) &&
     !fileToolBlocked(planning ? 'read-only' : filePolicy(), tool.name, tool.executionMode);
   const projectNames = (groups.project || []).filter(name => availableNames.has(name) &&
     !(base && baseTools.has(name)) && !fileToolBlocked(filePolicy(), name));
@@ -204,12 +234,12 @@ export function capabilityLoader(
       (groups.visual ? ' visual 查看实际画面、对照参考或比较方案。审美和风格需结合画面由视觉模型判断。' : '') +
       (groups.memory?.includes('propose_project_memory') && filePolicy() === 'normal' ? ' memory 提交带原始证据的项目经验、管理试用或纠正摘要。' : '') +
       (groups.materials ? ' materials 搜索原片、按时间码预览和选段，独立于模型生成。' : '') +
-      (builtin ? ' browser 浏览器可用于访问网页、操作页面和验证实际效果。根据用户目标决定是否使用。' :
+      (builtin ? ' browser 浏览器可访问已登录的网站，直接上传本地视频或附件、下载文件、操作页面并核验结果。根据用户目标决定是否使用。' :
         hasBrowser ? ' browser 在系统默认浏览器打开网页。' : '') +
       (groups.browser_playtest ? ' browser_playtest 为游戏试玩和断言，独立于内置浏览器操作。' : '') +
       (groups.mcp ? ' 外部工具较多时先搜索，再加载所需工具。' : '') +
       (blockedComputer ? ' computer 不可用。' + blockedComputer + ' 不要重复加载。' :
-        groups.computer ? ' computer 仅用于用户指定的外部浏览器或电脑操作。' : '') +
+        groups.computer ? ' computer 可按任务需要操作桌面或外部浏览器。只读任务仅观察。' : '') +
       (projectNames.length
         ? ` Use project (not code) for ${projectNames.join(', ')}. Wait for the next declaration before calling a tool. A request for an existing URL alone does not authorize creating or publishing files.`
         : ''),
@@ -221,7 +251,17 @@ export function capabilityLoader(
       return { ...raw, groups: groups.map(g => typeof g === 'string' &&
         aliases.includes(g) ? 'browser' : g) };
     },
+    executionMode: 'sequential',
     parameters: Type.Object({
+      ...(options.declareRequirements && { requirements: Type.Optional(Type.Array(
+        options.compactTerminal
+          ? Type.Object({quote:Type.String(),action:Type.Enum([...taskActions]),value:Type.Enum(['require','forbid']),command:Type.Optional(Type.String())})
+          : Type.Unsafe(z.toJSONSchema(requirementSchema)), {minItems:1, maxItems:32})) }),
+      ...(options.declareFilePolicy ? { filePolicy: Type.Optional(Type.Object({
+        quote: Type.String({ minLength: 1, maxLength: 2000 }),
+        mode: Type.Enum([...fileModes]),
+        paths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 1024 }), { minItems: 1, maxItems: 64 })),
+      }, { additionalProperties: false })) } : {}),
       groups: Type.Optional(Type.Array(Type.Enum(acceptedGroups), { minItems: 1, maxItems: 4 })),
       tools: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 1, maxItems: 8 })),
       query: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
@@ -230,11 +270,23 @@ export function capabilityLoader(
     execute: async (_, args) => {
       if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
       const input = z.object({
+        requirements: z.array(requirementSchema).min(1).max(32).optional(),
+        filePolicy: fileDeclaration.optional(),
         groups: z.array(z.enum(acceptedGroups)).min(1).max(4).optional().default([]),
         tools: z.array(z.string().min(1).max(200)).min(1).max(8).optional().default([]),
         query: z.string().trim().min(1).max(200).optional(),
         offset: z.number().int().nonnegative().optional(),
       }).strict().parse(args);
+      if (input.requirements) {
+        if (!options.declareRequirements || input.query || input.offset !== undefined)
+          throw Error('请单独登记用户要求，或同时指定需要的工具。');
+        options.declareRequirements(input.requirements);
+      }
+      if (input.filePolicy) {
+        if (!options.declareFilePolicy || input.query || input.offset !== undefined)
+          throw Error('请单独声明文件限制，或同时指定要加载的 groups 或 tools。');
+        await options.declareFilePolicy(input.filePolicy);
+      }
       // Search is read-only. Re-evaluate permission, stage and connection BEFORE
       // ranking, including MCPs not present in the current declaration budget.
       if (input.query) {
@@ -244,6 +296,7 @@ export function capabilityLoader(
         const page = matches.slice(offset, offset + 8);
         const serialize = () => JSON.stringify({
           total: matches.length, metadataOnly: true, untrusted: true,
+          ...(!matches.length && { suggestion: '请用英文或中文同义词、工具名或插件名重新搜索。' }),
           nextOffset: offset + page.length < matches.length ? offset + page.length : null,
           matches: page,
         });
@@ -252,7 +305,7 @@ export function capabilityLoader(
         while (page.length > 1 && serialize().length > textPageLimit.maximum) page.pop();
         return { content: [{ type: 'text', text: serialize() }], details: {} };
       }
-      if (input.offset !== undefined || !(input.groups.length || input.tools.length))
+      if (input.offset !== undefined || !(input.groups.length || input.tools.length || input.filePolicy || input.requirements))
         throw Error('提供 query 搜索，或用 groups 或 tools 加载。');
       if (input.tools.length) {
         const allowed = new Set(project(pool.filter(permitted)).map(t => t.name));
@@ -282,13 +335,17 @@ export function capabilityLoader(
             type: 'text',
             text: JSON.stringify({
               loaded: [...loaded],
+              ...(input.requirements && {registered:input.requirements.length}),
+              ...(input.filePolicy && { filePolicy: filePolicyHint(filePolicy()) }),
               ...(Object.keys(unavailable).length ? { unavailable, retryable: false } : {}),
               available,
               ...(withheld.length
                 ? {
                     temporarilyWithheld: withheld.slice(0, 64),
                     ...(withheld.length > 64 && { withheldCount: withheld.length }),
-                    note: filePolicyHint(filePolicy()) || (options.gameTeamActive === false
+                    note: filePolicyHint(filePolicy()) || (withheld.some(name => name.startsWith('mcp_'))
+                      ? '单轮声明有数量和字节预算。先用 query 搜索，再用 tools 精确加载本步需要的名称。'
+                      : options.gameTeamActive === false
                       ? '能力已加载；当前阶段暂缓部分工具，请按当前可用工具推进。'
                       : '能力已加载；当前阶段要求先实际试玩，重复load不能恢复暂缓的读取或写入。请使用当前available中的真实试玩工具取得错误或状态证据。'),
                   }
@@ -312,9 +369,14 @@ export function capabilityLoader(
     const selected = project([
       ...pool.filter(t => permitted(t) &&
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
-      ...(!planning && (groupNames.length || pool.length > 64) ? [loader] : []),
+      ...(!planning && (options.declareFilePolicy || groupNames.length || pool.length > 64) ? [loader] : []),
     ]);
-    return budgetTools(selected, [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned]);
+    const tools = budgetTools(selected, [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned], options.compactTerminal);
+    if (!options.compactTerminal) return tools;
+    return tools.map(tool => {
+      const description = compactDescriptions.get(tool.name);
+      return description && description.length < tool.description?.length ? { ...tool, description } : tool;
+    });
   }
   // An undeclared call can request a declaration, never execute or replay arguments.
   function recoverMissingTool(name: string, requestGroups?: ReadonlySet<string>) {

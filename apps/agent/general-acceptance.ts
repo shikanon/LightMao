@@ -2,11 +2,10 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ProjectVerification } from './general-verification.ts';
 import {
-  requestedProjectChecks,
-  requestedProjectCommands,
+  directCommands,
+  packageCommand,
   verificationSource,
   type ProjectCheck,
-  type ProjectScript,
 } from './general-verification-policy.ts';
 import { visualHash } from './visual-review-history.ts';
 
@@ -16,7 +15,12 @@ type Scope = {
   project: string;
   revision: number;
   goalId?: string;
-  target: () => { objective: string; contract?: string };
+  target: () => {
+    objective: string;
+    instructions?: string[];
+    contract?: string;
+    constraints?: import('../../packages/shared/task-requirements.ts').TaskConstraint[];
+  };
   store: Store;
   signal: AbortSignal;
   tool?: AgentTool;
@@ -35,7 +39,10 @@ const kind = 'project-check-receipts';
  * scripts. Across Goal turns the ledger is scoped to the same user contract. */
 export class GeneralAcceptance {
   private state?: State;
-  private commands = new Map<ProjectScript, { key: string; id: string; passed?: boolean; source?: string }>();
+  private commands = new Map<
+    string,
+    { key: string; id: string; passed?: boolean; source?: string }
+  >();
   private retries = 0;
   private reminder = '';
   readonly tool?: AgentTool;
@@ -78,10 +85,11 @@ export class GeneralAcceptance {
               edits,
               this.scope.owner,
             )?.paths ?? [])
-          : [],
+          : [...(this.state?.modified ?? [])],
         checks: {},
       };
       this.reminder = '';
+      this.retries = 0;
     }
     return this.state;
   }
@@ -111,39 +119,62 @@ export class GeneralAcceptance {
       verificationSource(path) &&
       /\.(?:[cm]?[jt]sx?|css)$/i.test(path) &&
       !state.modified.includes(path) &&
-      !/故意|反例|无效示例|不要检查|不要验证|invalid fixture|negative test|do not check/i.test(
-        this.scope.target().objective,
-      )
+      !this.scope
+        .target()
+        .constraints?.some(
+          (rule) => rule.action === 'test' && rule.value === 'forbid' && !rule.command,
+        )
     )
       state.modified.push(path);
     this.save();
   }
   private get scripts() {
-    return requestedProjectChecks(this.scope.target().objective);
+    const target = this.scope.target();
+    const commands = new Set((target.instructions ?? [target.objective]).flatMap(directCommands));
+    for (const rule of target.constraints ?? []) {
+      if (rule.action !== 'test') continue;
+      if (rule.value === 'forbid') {
+        if (rule.command) commands.delete(rule.command);
+        else commands.clear();
+      } else if (rule.command) commands.add(rule.command);
+    }
+    return [...commands];
+  }
+  // An unrelated Act amendment must not repeat an already completed command.
+  // Reuse is local to this run, exact command, working directory and source.
+  private receiptKey() {
+    const { owner, session, project, revision, target } = this.scope;
+    return target().contract ? this.key() : visualHash([owner, session, project, revision]);
   }
   // Bind real shell execution to the current run only. Never infer a pass
   // from a launch, matching stdout, a prior session or an arbitrary script.
   prepareCommand({ command, cwd }: { command: string; cwd?: string }) {
     if (!this.scope.terminal || (cwd && cwd !== '.')) return;
-    const requested = requestedProjectCommands(this.scope.target().objective);
+    const requested = this.scripts;
     const parts = command.trim().split(/\s*&&\s*/);
-    const matches = requested.filter(item => parts.includes(item.command));
-    if (!matches.length || parts.length !== matches.length ||
-        !matches.every((item, i) => item.command === parts[i])) return;
-    const key = this.key();
+    const matches = requested.filter((item) => parts.includes(item));
+    if (
+      !matches.length ||
+      parts.length !== matches.length ||
+      !matches.every((item, i) => item === parts[i])
+    )
+      return;
+    const key = this.receiptKey();
     return (result: { process_id: string; reused: boolean }) => {
-      if (result.reused || key !== this.key()) return;
-      for (const { check } of matches) {
-        delete this.data().checks[check];
-        this.commands.set(check, { key, id: result.process_id });
+      if (result.reused || key !== this.receiptKey()) return;
+      for (const command of matches) {
+        const check = packageCommand(command);
+        if (check) delete this.data().checks[check];
+        this.commands.set(command, { key, id: result.process_id });
       }
       this.save();
     };
   }
   async observeProcess(job: { process_id: string; status: string; exit_code: number | null }) {
     if (job.status !== 'exited' || job.exit_code !== 0) return;
-    const entries = [...this.commands.values()].filter(entry => !entry.passed &&
-      entry.id === job.process_id && entry.key === this.key());
+    const entries = [...this.commands.values()].filter(
+      (entry) => !entry.passed && entry.id === job.process_id && entry.key === this.receiptKey(),
+    );
     if (!entries.length) return;
     // Build artifacts and test logs are part of the project fingerprint.
     // Pin it at the first observed exit, never refresh it on a later read.
@@ -158,9 +189,9 @@ export class GeneralAcceptance {
       entry.source = source;
     }
   }
-  private nativePassed(check: ProjectScript, source?: string) {
+  private nativePassed(check: string, source?: string) {
     const entry = this.commands.get(check);
-    return entry?.passed && entry.key === this.key() && entry.source === source;
+    return entry?.passed && entry.key === this.receiptKey() && entry.source === source;
   }
   modifiedPaths() {
     return this.data().modified;
@@ -172,15 +203,18 @@ export class GeneralAcceptance {
     const checks = this.scripts;
     return [
       checks.length && this.scope.terminal
-        ? '用户指定了项目脚本。可在项目根目录用 ' + this.scope.terminal +
+        ? '待核对命令 ' +
+          JSON.stringify(checks) +
+          '。在项目根目录用 ' +
+          this.scope.terminal +
           ' 原样执行指定命令。已启动时用 process_read 核对退出码，避免重复执行。'
         : checks.length && this.tool
-        ? '用户指定项目脚本。先用 verify_project 的 static 取得当前版本，再分别验证 ' +
-          checks.join('、') +
-          '。不要盲目重试未确认的执行。'
-        : checks.length
-        ? '当前无法使用项目终端或隔离检查。请说明指定命令尚未验证。'
-        : '',
+          ? '用户指定项目脚本。先用 verify_project 的 static 取得当前版本，再分别验证 ' +
+            checks.join('、') +
+            '。不要盲目重试未确认的执行。'
+          : checks.length
+            ? '当前无法使用项目终端或隔离检查。请说明指定命令尚未验证。'
+            : '',
       this.reminder,
     ]
       .filter(Boolean)
@@ -191,7 +225,7 @@ export class GeneralAcceptance {
     const state = this.data();
     const scripts = this.scripts;
     if (!this.tool) {
-      if (!state.modified.length && scripts.every(script => this.nativePassed(script))) return;
+      if (!state.modified.length && scripts.every((script) => this.nativePassed(script))) return;
       return '未取得当前项目的检查结果。请核对项目读取权限、隔离环境和命令执行结果。';
     }
     if (!state.checks.static) {
@@ -218,8 +252,10 @@ export class GeneralAcceptance {
       if (!syntax.diagnostics || syntax.diagnostics.length < (syntax.failures ?? 1))
         return '存在未定位的语法问题，请通过 verify_project 核对完整范围。';
     }
-    for (const check of scripts) {
-      if (this.nativePassed(check, source)) continue;
+    for (const command of scripts) {
+      if (this.nativePassed(command, source)) continue;
+      const check = packageCommand(command);
+      if (!check) return '指定的测试命令尚无成功退出回执。' + command;
       const proof = state.checks[check];
       if (!proof || proof.sourceSha256 !== source || proof.status !== 'passed')
         return (
@@ -236,7 +272,10 @@ export class GeneralAcceptance {
     this.reminder = reason;
     return this.tool &&
       this.retries++ < 2 &&
-      !this.scripts.some((c) => this.data().checks[c]?.status === 'unavailable')
+      !this.scripts.some((c) => {
+        const check = packageCommand(c);
+        return check && this.data().checks[check]?.status === 'unavailable';
+      })
       ? 'retry'
       : reason;
   }

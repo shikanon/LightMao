@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMockApi } from '../scripts/mock-model.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { useProjectFiles } from './helpers/project-file-fixture.ts';
 import type {
   DeviceAuthorization,
   LocalBootstrap,
@@ -18,8 +19,9 @@ import type {
   User,
 } from '../packages/shared/types.ts';
 
-test('durable task credentials survive access expiry/logout/restart; revocation pauses tasks until explicit reauthorization', async () => {
+test('durable task credentials survive access expiry/logout/restart; revocation pauses tasks until explicit reauthorization', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-task-auth-'));
+  await useProjectFiles(t, root);
   let time = Date.now();
   const api = await createMockApi({
     dataDir: root,

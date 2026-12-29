@@ -1,3 +1,4 @@
+import { checkTerminalPackage } from './check-terminal-package.mjs';
 import { checkBrowserPackage } from './check-browser-package.mjs';
 import { checkBundledFfmpeg } from './build-ffmpeg.mjs';
 import { createRequire } from 'node:module';
@@ -79,6 +80,7 @@ try {
     join(source, 'package.json'),
     JSON.stringify({ name, version, type, main, dependencies }),
   );
+  await checkTerminalPackage(source);
   await checkBrowserPackage(source);
   await checkBundledFfmpeg(source);
   const audit = await auditPackage(source, { sourceTree: true });

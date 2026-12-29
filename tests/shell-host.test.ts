@@ -82,7 +82,7 @@ async function host(t: TestContext) {
   const session = (await local.app.inject({
     method: 'POST', url: '/local/sessions', headers, payload: { projectId: project.id },
   })).json();
-  async function run(prompt: string, ...responses: Reply[]) {
+  async function execute(expected: Run['status'], prompt: string, ...responses: Reply[]) {
     replies = responses;
     const response = await local.app.inject({
       method: 'POST', url: '/local/sessions/' + session.id + '/runs', headers,
@@ -95,7 +95,7 @@ async function host(t: TestContext) {
       if (errors.length) throw errors[0];
       const current = local.store.get<Run>('run', id, login.user.id);
       if (current?.endedAt) {
-        assert.equal(current.status, 'completed', current.error);
+        assert.equal(current.status, expected, current.error);
         assert.equal(replies.length, 0);
         return current;
       }
@@ -103,12 +103,14 @@ async function host(t: TestContext) {
     }
     assert.fail('shell run timed out');
   }
-  return { run, project, dir, login, headers, local, api };
+  const run = execute.bind(null, 'completed');
+  const failed = execute.bind(null, 'failed');
+  return { run, failed, project, dir, login, headers, local, api };
 }
 
 test('full permissions share external paths across file tools and the native shell and honor revocation during a run',
   { skip: !['win32', 'darwin'].includes(process.platform), timeout: 45_000 }, async (t) => {
-    const { run, project, dir, headers, api } = await host(t);
+    const { run, failed, project, dir, headers, api } = await host(t);
     const windows = process.platform === 'win32';
     const name = windows ? 'powershell' : 'bash';
     const create = windows
@@ -166,12 +168,18 @@ test('full permissions share external paths across file tools and the native she
       () => ({ name: 'write_file', args: { path: '.lightmao/DESIGN.md', createOnly: true, content: '使用网格布局' } }),
       body => { assert.match(toolOutput(body), /工具完成.*write_file/); });
     assert.equal(await readFile(join(project.root, '.lightmao/DESIGN.md'), 'utf8'), '使用网格布局');
-    await run('在指定外部目录新建 sample.js。', async () => {
+    const rejected = await failed('在指定外部目录新建 sample.js。', async () => {
       const changed = await api.app.inject({ method: 'PATCH', url: '/api/permissions', headers,
         payload: { mode: 'custom', revision: 0 } });
       assert.equal(changed.statusCode, 200);
       return { name: 'write_file', args: { path: file, createOnly: true, content: 'blocked' } };
-    }, body => { assert.match(toolOutput(body), /\[FILE_AUTH_CHANGED\].*\n.*授权已变化/); });
+    }, body => { assert.match(toolOutput(body), /\[FILE_AUTH_CHANGED\].*\n.*授权已变化/); }, body => {
+      assert.ok(names(body).includes('resolve_operation'));
+      assert.match(JSON.stringify(body.messages), /FILE_AUTH_CHANGED/);
+    });
+    assert.equal(rejected.text,'');
+    assert.equal(rejected.delivery?.status,'failed');
+    assert.match(rejected.error!, /任务未完成.*write_file/);
     await assert.rejects(readFile(file), { code: 'ENOENT' });
   });
 
@@ -217,6 +225,11 @@ test('a project-only read sends the path restriction and recovery to the next mo
         const ref = /ref=(r_[0-9a-f]+)/.exec(reason)?.[1];
         assert.ok(ref);
         assert.doesNotMatch(reason, /按错误修正参数|操作系统拒绝|请以管理员/);
+        return { name:'resolve_operation',args:{status:'diagnosed',evidence:ref,finding:'外部安装文件不在当前可读范围'} };
+      },
+      body => {
+        const ref = /ref=(r_[0-9a-f]+)/.exec(body.messages.findLast(m=>m.role==='tool' && m.content.includes('[PROJECT_PATH_FORBIDDEN]'))?.content??'')?.[1];
+        assert.ok(ref);
         return { name: 'read_tool_result', args: { ref, view: 'result' } };
       },
       body => {
@@ -307,7 +320,7 @@ test('Act exposes only native Bash, continues an interactive job between runs an
     const payload = local.store.get<{ text: string }>('tool-payload', write.id, login.user.id);
     assert.ok(payload);
     assert.doesNotMatch(JSON.stringify([write, payload]), /private-input-canary/);
-    await run('这次只读检查工程，不改文件。', body => {
+    await run('/file-policy {"mode":"read-only"}\n这次只读检查工程，不改文件。', body => {
       const available = names(body);
       assert.ok(available.includes('read_file'));
       assert.ok(!available.includes('bash') && !available.includes('process_write'));
@@ -380,6 +393,13 @@ test('next provider requests keep the terminal exit code and multilingual tail, 
       assert.match(text, /ref=r_[0-9a-f]+/);
       return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
     };
+    const diagnose = (body:RequestBody, name:string) => {
+      const text=body.messages.findLast(m=>m.role==='tool')?.content??'';
+      const evidence=/ref=(r_[0-9a-f]+)/.exec(text)?.[1];
+      assert.ok(evidence);
+      assert.ok(names(body).includes('resolve_operation'));
+      return { name:'resolve_operation',args:{status:'diagnosed',evidence,finding:name+' 退出码 42，已检查末尾诊断'} };
+    };
     let processId: string;
     const current = await run('执行一条命令，检查退出码并按原进程游标回读末尾诊断。',
       () => ({ name, args: { command } }),
@@ -394,8 +414,12 @@ test('next provider requests keep the terminal exit code and multilingual tail, 
         assert.ok(result.output.startsWith('BEGIN') && result.output.endsWith(tail));
         assert.match(result.recovery, /read_tool_result/);
         processId = result.process_id;
+        return diagnose(body,name);
+      },
+      body => {
+        assert.equal(receipt(body, 'resolve_operation').status,'diagnosed');
         return { name: 'process_read', args: {
-          process_id: processId, cursor: result.cursor - tail.length, limit: tail.length,
+          process_id: processId, cursor: output.length - tail.length, limit: tail.length,
         } };
       },
       body => {
@@ -404,9 +428,175 @@ test('next provider requests keep the terminal exit code and multilingual tail, 
         assert.equal(result.exit_code, 42);
         assert.equal(result.output_start, output.length - tail.length);
         assert.equal(result.output, tail);
-      });
+        return diagnose(body,'process_read');
+      },
+      body => {assert.equal(receipt(body,'resolve_operation').remaining,0);});
     const detail = local.store.list<ToolDetail>('tool-detail', login.user.id)
       .find(d => d.runId === current.id && d.name === name)!;
     const payload = local.store.get<{ text: string }>('tool-payload', detail.id, login.user.id)!;
     assert.equal(JSON.parse(JSON.parse(payload.text).result.content[0].text).output, output);
+  });
+
+test('model-declared directory and file restrictions reach Pi, file tools and the macOS shell',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async t => {
+    const { run, project } = await host(t);
+    const draft = join(project.root, 'draft');
+    await mkdir(draft);
+    await writeFile(join(draft, 'original.txt'), 'unchanged');
+    await writeFile(join(project.root, 'notes.txt'), 'unchanged');
+    const quote = '保留 draft 目录及 notes.txt 原样';
+    await run(quote + '，把结果放到其他文件。',
+      body => {
+        assert(names(body).includes('load_capabilities'));
+        return { name: 'load_capabilities', args: { filePolicy: { mode: 'read-only', paths: ['draft', 'notes.txt'], quote } } };
+      },
+      body => {
+        assert.match(body.messages.findLast(m => m.role === 'tool')?.content ?? '', /draft/);
+        assert(names(body).includes('bash'));
+        assert(!names(body).includes('process_write'));
+        return { name: 'bash', args: {
+          command: 'if (echo wrong > draft/original.txt) || (echo wrong > notes.txt) || (echo wrong > draft/new.txt); then exit 1; fi; echo allowed > other.txt',
+        }};
+      },
+      body => {
+        assert.equal(receipt(body, 'bash').exit_code, 0);
+        return { name: 'write_file', args: { path: 'answer.txt', content: 'allowed', createOnly: true } };
+      },
+      body => {
+        assert.match(body.messages.findLast(m => m.role === 'tool')?.content ?? '', /工具完成.*write_file/);
+      });
+    assert.equal(await readFile(join(draft, 'original.txt'), 'utf8'), 'unchanged');
+    assert.equal(await readFile(join(project.root, 'notes.txt'), 'utf8'), 'unchanged');
+    assert.equal(await readFile(join(project.root, 'other.txt'), 'utf8'), 'allowed\n');
+    assert.equal(await readFile(join(project.root, 'answer.txt'), 'utf8'), 'allowed');
+    await assert.rejects(readFile(join(draft, 'new.txt')), {code:'ENOENT'});
+  });
+
+test('actual gateway fences a lost write reply until an independent MCP lookup confirms the original job',
+  { timeout: 25000 }, async t => {
+    const {run,local,headers,project,login} = await host(t);
+    let writes=0, reads=0;
+    const service=createServer(async (req,res)=>{
+      if(req.method!=='POST') return res.writeHead(405).end();
+      let raw='';
+      for await (const part of req) raw+=part;
+      const m=JSON.parse(raw);
+      if (m.id===undefined) return res.writeHead(202).end();
+      let result:unknown;
+      if(m.method==='initialize') result={protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'jobs',version:'1'}};
+      else if(m.method==='tools/list') result={tools:['submit','lookup'].map(name=>({
+        name, description:name,inputSchema:{type:'object',properties:{},additionalProperties:false},
+        annotations:{readOnlyHint:name==='lookup'},
+      }))};
+      else if(m.params.name==='submit'){
+        assert.deepEqual(m.params.arguments,{});
+        writes++;
+        return res.destroy();
+      } else {
+        reads++;
+        result={content:[{type:'text',text:'job-42 published'}]};
+      }
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
+    });
+    await new Promise<void>(resolve=>service.listen(0,'127.0.0.1',resolve));
+    t.after(()=>{service.closeAllConnections(); service.close();});
+    const address=service.address();
+    assert(address && typeof address==='object');
+    const post=async(path:string,payload:Record<string,unknown>)=>{
+      const r=await local.app.inject({method:'POST',url:'/local/mcp-plugins'+path,headers,payload});
+      assert.equal(r.statusCode,200,r.body);
+      return r.json();
+    };
+    const {id}=await post('',{projectId:project.id,access:'write',transport:'http',name:'jobs',
+      endpoint:'http://127.0.0.1:'+address.port+'/mcp'});
+    const probe=await post('/'+id+'/probe',{});
+    await post('/'+id+'/approve',{tools:['submit','lookup'],catalogHash:probe.catalogHash});
+    const latest=(body:RequestBody)=>body.messages.findLast(m=>m.role==='tool')!.content;
+    const ref=(body:RequestBody)=>{
+      const value=/ref=(r_[0-9a-f]+)/.exec(latest(body))?.[1];
+      assert.ok(value,latest(body)); return value;
+    };
+    const intent={account:'account-1',object:'upload-1',action:'publish',state:'published'};
+    let submit='', lookup='', original='';
+    const result=await run('通过 jobs 提交并核对实际发布结果。',
+      body=>{
+        const tools=names(body).filter(name=>name.startsWith('mcp_'));
+        assert.equal(tools.length,2);
+        [lookup,submit]=tools; // MCP catalogs are sorted by tool name.
+        return {name:submit,args:{lightmaoIntent:intent}};
+      },
+      body=>{
+        assert.equal(writes,1);
+        assert.match(latest(body),/未确认/);
+        original=ref(body);
+        return {name:submit,args:{lightmaoIntent:intent}};
+      },
+      body=>{
+        assert.match(latest(body),/勿重发/);
+        assert.equal(writes,1);
+        return {name:lookup,args:{}};
+      },
+      body=>{
+        assert.match(latest(body),/job-42/);
+        assert(names(body).includes('resolve_operation'));
+        return {name:'resolve_operation',args:{ids:[original],evidence:ref(body),status:'confirmed',
+          businessId:'job-42',actual:intent,finding:'原始发布记录已经存在'}};
+      },
+      body=>{assert.equal(receipt(body,'resolve_operation').remaining,0);});
+    assert.equal(reads,1);
+    assert.equal(writes,1);
+    const actions=local.store.list<{runId:string;state:string;businessId?:string}>('external-operation-v1',login.user.id);
+    assert.deepEqual(actions.filter(a=>a.runId===result.id).map(a=>[a.state,a.businessId]),[['confirmed','job-42']]);
+  });
+
+test('real tty handoff round-trips through the local API without sending the private exchange to the model or events',
+  { skip: !['win32','darwin'].includes(process.platform), timeout: 30000 }, async t => {
+    const {run,headers,local,login} = await host(t);
+    const windows = process.platform === 'win32', name = windows ? 'powershell' : 'bash';
+    const privateText = 'local-only-tty-input';
+    const command = windows
+      ? 'echo READY; $x=[Console]::ReadLine(); echo "echo-$x"; Start-Sleep 20'
+      : 'test -t 0 && test -t 1 || exit 8; echo READY; read -r x; echo "echo-$x"; sleep 20';
+    let process_id = '';
+    const active = run('打开交互终端并交给我输入，交还后停止。',
+      () => ({ name, args: {command,tty:true} }),
+      body => {
+        const receiptBody = receipt(body,name);
+        assert.equal(receiptBody.tty,true);
+        process_id = receiptBody.process_id;
+        return {name:'process_write',args:{process_id,handoff:true}};
+      },
+      body => {
+        assert.doesNotMatch(JSON.stringify(body.messages),new RegExp(privateText));
+        assert.equal(receipt(body,'process_write').handoff,'finished');
+        return {name:'process_stop',args:{process_id}};
+      },
+      body => {
+        assert.doesNotMatch(JSON.stringify(body.messages),new RegExp(privateText));
+        assert.equal(receipt(body,'process_stop').status,'stopped');
+      });
+    const events = () => local.store.list<RunEvent>('event',login.user.id);
+    const until = async <T>(fn:()=>T|Promise<T>) => {
+      for(let i=0;i<300;i++) {
+        const value = await fn();
+        if(value) return value;
+        await delay(40);
+      }
+      throw Error('terminal fixture timed out');
+    };
+    const handoff = await Promise.race([
+      until(()=>events().find(e=>e.type==='terminal.requested')),
+      active.then(()=>{throw Error('shell exited before requesting control')})
+    ]);
+    const send = async (action:object) => {
+      const response = await local.app.inject({method:'POST',headers,
+        url:'/local/runs/'+handoff.runId+'/terminal',payload:{id:handoff.data.id,...action}});
+      assert.equal(response.statusCode,200,response.body);
+      return response.json<{output?:string}>();
+    };
+    await send({input:privateText+'\r'});
+    await until(async()=> (await send({})).output?.includes('echo-'+privateText));
+    await send({finish:true});
+    await active;
+    assert.doesNotMatch(JSON.stringify(events()),new RegExp(privateText));
   });

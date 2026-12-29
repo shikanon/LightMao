@@ -167,8 +167,8 @@ export function usePersonalDraft(owner: string, notify: (value: string) => void)
         notify('一次最多添加 8 份附件。');
         break;
       }
-      if (!file.size || file.size > 20 * 1024 * 1024) {
-        notify('请添加小于等于 20 MiB 的非空文件。');
+      if (!file.size) {
+        notify('空文件不能作为附件。');
         continue;
       }
       const id = crypto.randomUUID();

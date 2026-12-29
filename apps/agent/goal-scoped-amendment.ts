@@ -1,3 +1,4 @@
+import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { createHash } from 'node:crypto';
 import { expectedWorkspaceRoot } from './subagent-workspace.ts';
 import { realpath } from 'node:fs/promises';
@@ -369,7 +370,7 @@ export class GoalAmendmentService {
     rawScope?: LocalGoalAmendmentScope): Promise<Draft> {
     must(identifier.safeParse(owner).success && identifier.safeParse(session).success &&
       identifier.safeParse(messageId).success, '用户修订缺少已认证作用域或稳定消息身份');
-    const constraint = z.string().trim().min(1).max(6000).parse(text);
+    const constraint = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(text);
     must(!/^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/iu.test(constraint),
       '继续请求不能作为用户规范修订');
     const goal = this.options.workflows.goal(owner, session);

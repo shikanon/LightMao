@@ -38,8 +38,8 @@ export function shellOutputSummary(name: string, parsed: unknown, limit: number)
   if (name === 'process_list') {
     if (!Array.isArray(parsed.processes) || !parsed.processes.every(object)) return;
     const active = (row: RecordValue) => Number(row.status === 'starting' || row.status === 'running');
-    const jobs = parsed.processes.map(({ process_id, status, exit_code, interactive }) =>
-      ({ process_id, status, exit_code, interactive })).sort((a, b) => active(b) - active(a));
+    const jobs = parsed.processes.map(({ process_id, status, exit_code, interactive, tty, purpose, service }) =>
+      ({ process_id, status, exit_code, interactive, tty, purpose, service })).sort((a, b) => active(b) - active(a));
     return fit(limit, jobs.length, n => ({
       processes: jobs.slice(0, n), omitted_processes: jobs.length - n, recovery: archive,
     }));
@@ -49,20 +49,30 @@ export function shellOutputSummary(name: string, parsed: unknown, limit: number)
   const { process_id, status, exit_code, signal, code, statusCode, interactive, reused,
     cursor, output_start, has_more, truncated, timeout_ms, elapsed_ms, input_sent, outcome,
     stdin_code, verification_error } = parsed;
-  const meta = { process_id, status, exit_code, signal, code, statusCode, interactive, reused,
+  const meta = { tty: parsed.tty, purpose: parsed.purpose, service: parsed.service,
+    missing_range: parsed.missing_range, total_chars: parsed.total_chars,
+    first_error_start: parsed.first_error_start, tail_start: parsed.tail_start,
+    process_id, status, exit_code, signal, code, statusCode, interactive, reused,
     cursor, output_start, has_more, truncated, timeout_ms, elapsed_ms, input_sent, outcome,
     stdin_code, verification_error };
   const recovery = [
-    truncated && '进程缓存最早的输出已丢失。',
+    truncated && '部分中间输出已丢失，见 missing_range。',
     (has_more || status === 'running' || status === 'starting') && '用 process_read 传 process_id 和 cursor 续读。',
     archive,
   ].filter(Boolean).join('');
   const error = typeof parsed.error === 'string' ? parsed.error : '';
   const output = typeof parsed.output === 'string' ? parsed.output : '';
+  const highlights = ['first_error','tail','head'].filter(key => typeof parsed[key] === 'string');
   return fit(limit, error.length + output.length, n => {
     const forError = Math.min(error.length, Math.max(Math.floor(n / 3), n - output.length));
     return {
       ...meta,
+      ...(n && highlights.length ? Object.fromEntries(highlights.map(key => {
+        const size = Math.max(1, Math.min(384, Math.floor(n / 3)));
+        const value = parsed[key] as string;
+        return [key, key === 'tail' ? value.slice(-size).replace(/^[\udc00-\udfff]/, '') :
+          value.slice(0, size).replace(/[\ud800-\udbff]$/, '')];
+      })) : {}),
       ...(error && excerpt('error', error, forError)),
       ...(typeof parsed.output === 'string' && excerpt('output', output, n - forError)),
       recovery,

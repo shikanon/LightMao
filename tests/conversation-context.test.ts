@@ -1240,7 +1240,7 @@ test('continuous history preparation exceeds four real Pi summary batches and re
     assert.equal(
       f.summaries().length,
       4,
-      'Ordinary sessions retain the four-batch compatibility policy',
+      'Standalone preparation without a live run retains its four-batch limit',
     );
     const prefix = f.local.store
       .list<{ unitHashes: string[] }>('conversation-work', f.owner)
@@ -1628,23 +1628,18 @@ test('an unexpected summary tool call has no authority and cannot trigger anothe
   }
 });
 
-test('bounded summary batches persist verified progress and resume without repeating completed batches or historical tools', async () => {
+test('ordinary Act advances past four verified batches in a single request without repeating completed batches or historical tools', async () => {
   const f = await fixture();
   try {
     // The service's current policy/tool declarations need a real 32K window.
-    // More original history still exercises the unchanged ordinary four-batch cap.
+    // More original history exercises several batches beyond the old limit.
     await f.budget(32768);
     const session = await f.create();
     seedConversation(f.local.store, f.owner, session.id, 20, 6000, f.marker);
-    let result: Run | undefined;
-    for (let attempts = 0; attempts < 6; attempts++) {
-      result = await f.send(session.id, '继续整理并检查历史');
-      if (result.status === 'completed') break;
-      assert.equal(result.status, 'failed', result.error);
-      assert.match(result.error!, /已保存四批/);
-      await f.restart();
-    }
-    assert.equal(result?.status, 'completed', result?.error);
+    const before = f.local.store.list<Run>('run', f.owner).length;
+    const result = await f.send(session.id, '继续整理并检查历史');
+    assert.equal(result.status, 'completed', result.error);
+    assert.equal(f.local.store.list<Run>('run', f.owner).length, before + 1);
     const unitHashes = f
       .summaries()
       .flatMap((b) =>
@@ -1734,13 +1729,7 @@ test('large configured model windows still compact before the gateway request-by
     await f.budget(2000000);
     const session = await f.create();
     seedConversation(f.local.store, f.owner, session.id, 51, 15000, f.marker);
-    let result = await f.send(session.id, 'REQUEST_BYTES_BOUNDARY');
-    for (
-      let resumes = 0;
-      result.status === 'failed' && /已保存四批/.test(result.error || '') && resumes < 6;
-      resumes++
-    )
-      result = await f.send(session.id, 'REQUEST_BYTES_BOUNDARY_EXPLICIT_CONTINUATION');
+    const result = await f.send(session.id, 'REQUEST_BYTES_BOUNDARY');
     assert.equal(result.status, 'completed', result.error);
     assert(f.summaries().length >= 1);
     assert(Buffer.byteLength(JSON.stringify(f.requests.at(-1))) < 200000);
@@ -1750,7 +1739,7 @@ test('large configured model windows still compact before the gateway request-by
         .get<Session>('session', session.id, f.owner)!
         .messages.filter((message) => message.text.includes(f.marker)).length,
       1,
-      'All original source rounds survive explicit ordinary-mode continuation',
+      'All original source rounds survive automatic ordinary-mode continuation',
     );
     assert.equal(result.historyContext!.budgetTokens, 258000);
   } finally {

@@ -14,6 +14,7 @@ import type { useBrowserProfiles } from './BrowserProfiles';
 import type { BrowserPanelEvent, BrowserProfile, PanelTarget } from '../desktop';
 import { SettingHelp } from './SettingHelp';
 import { useWorkspace } from '../context';
+import { post } from '../api';
 import { BrowserSkillRecording } from './BrowserSkillRecording';
 import { browserPreference, browserPreferenceKey, type BrowserMode } from './browser-routing';
 import './browser-panel.css';
@@ -30,8 +31,12 @@ export function useBrowserChoice(owner: string, isolatedSession?: string) {
   // user's normal preference. Explicit changes stay local to this chat.
   const key = browserPreferenceKey(owner, isolatedSession);
   const [stored, store] = useState<{ key: string; mode: BrowserMode }>();
+  const mode = stored?.key === key ? stored.mode : browserPreference(key);
+  useEffect(() => {
+    if (!isolatedSession) void post('/local/browser-preference', { mode }).catch(() => {});
+  }, [owner, mode, isolatedSession]);
   return {
-    mode: stored?.key === key ? stored.mode : browserPreference(key),
+    mode,
     choose(value: BrowserMode) {
       store({ key, mode: value });
       try {
@@ -279,7 +284,7 @@ export function useBrowserTabs(
     const stop = api?.subscribe((e) => listener.current(e));
     return () => {
       stop?.();
-      for (const token of owned.current) void api?.command('close', token);
+      for (const token of owned.current) void api?.command('leave', token);
       owned.current.clear();
     };
   }, [scope, enabled]);
@@ -370,7 +375,7 @@ export function BrowserPage({
         rect &&
         rect.width > 0 &&
         rect.height > 0 &&
-        !document.hidden &&
+        (!document.hidden || !!agent) &&
         !document.querySelector('[aria-modal="true"],dialog[open],.modal-overlay')
           ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
           : null;
@@ -410,7 +415,7 @@ export function BrowserPage({
       document.removeEventListener('visibilitychange', update);
       void api.command('layout', token, null);
     };
-  }, [token, active, error, api]);
+  }, [token, active, error, api, agent]);
   const address = page?.address ?? (entry ? undefined : url);
   let path = entry;
   if (entry && page?.local) {

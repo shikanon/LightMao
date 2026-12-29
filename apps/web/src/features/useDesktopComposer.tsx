@@ -261,7 +261,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
             );
             patch({
               status: 'ready',
-              assetId: previous.asset.id,
+              assetId: previous.asset.id, name: previous.asset.name, mime: previous.asset.mime, bytes: previous.asset.size,
               sha256: previous.asset.sha256,
               error: undefined,
             });
@@ -400,14 +400,11 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       let added = false;
       if (candidates.length > remaining) value.notify('一条消息最多添加8个附件；超出部分未添加。');
       for (const file of candidates.slice(0, remaining)) {
-        const kind = mediaFile(file) ? 'reference' : 'asset';
-        const bytesLimit = kind === 'reference' ? 256 * 1024 * 1024 : 20 * 1024 * 1024;
-        if (!file.size || file.size > bytesLimit) {
-          value.notify(
-            !file.size
-                ? '空文件不能作为附件。'
-                : `${file.name} 超过${kind === 'reference' ? '256' : '20'}MiB限制。`,
-          );
+        // Oversized media still belongs in the conversation. Retain the
+        // original for file tools when automatic reference sampling won't fit.
+        const kind = mediaFile(file) && file.size <= 256 * 1024 * 1024 ? 'reference' : 'asset';
+        if (!file.size) {
+          value.notify('空文件不能作为附件。');
           continue;
         }
         const id = crypto.randomUUID();
@@ -534,6 +531,17 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       update(currentKey.current, (d) => ({ ...d, text: text.slice(0, MAX_DRAFT_LENGTH) })),
     [],
   );
+  const restoreInstruction = useCallback((text:string,ids:string[],cloud:string[])=>{
+    const key=currentKey.current;
+    const existing=read(key);
+    if(existing.text || existing.attachments.length) return;
+    update(key,d=>({...d,text,attachments:ids.map((id,i)=>({
+      id,assetId:id,kind:'asset' as const,local:!cloud.includes(id),
+      name:'原消息附件 '+(i+1),mime:'',bytes:0,status:'unknown' as const,
+    }))}));
+    for(const id of ids) void prepareAttachment(key,latest.current.scope,id,true);
+    composerRef.current?.focus({preventScroll:true});
+  },[composerRef,prepareAttachment]);
   const prepareSend = useCallback(() => {
     const sentKey = currentKey.current,
       sent = read(sentKey),
@@ -576,6 +584,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
     retryAttachment,
     clearAfterSend,
     prepareSend,
+    restoreInstruction,
     dragging,
     fileInputRef,
     openFiles: () => fileInputRef.current?.click(),

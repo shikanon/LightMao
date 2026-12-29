@@ -4,6 +4,7 @@ import type { ProjectSearchResult } from './project-search.ts';
 import { invalidPageLimit } from './read-page-limit.ts';
 import { webObservation } from './working-memory-web.ts';
 import { mediaObservation } from './working-memory-media.ts';
+import { notDelivered } from './tool-feedback.ts';
 
 const repeatedReadTools = new Set([
   'read_file',
@@ -18,6 +19,10 @@ const repeatedReadTools = new Set([
   'project_memory',
   'read_session_history',
   'read_skill_resource',
+  'read_progress',
+  'read_game_version',
+  'read_subagent_memory',
+  'discover_capabilities',
 ]);
 
 const sha256 = /^[0-9a-f]{64}$/u;
@@ -39,6 +44,8 @@ export interface ActLoopStamp {
   tool: string;
   sha256: string;
   invalidArguments?: true;
+  /** A live read can corroborate a mixed loop, never stop a poll on its own. */
+  live?: true;
   page?: Range;
   search?: { scope: string; hits: Range[]; preview?: string; blocked?: true };
 }
@@ -82,8 +89,23 @@ export function invalidArgumentStamp(
   return { tool, invalidArguments: true, sha256: digest([tool, args, text.slice(0, end)]) };
 }
 
-/** A known, read-only observation. Unknown effects, polling, writes and MCP
- * tools cannot be evidence of a stall. No source text is kept by the watchdog. */
+/** Compare declared reads or definite pre-dispatch failures. Never hash an
+ * entire private view, credentials or tool bodies into the checkpoint. */
+export function mixedReadStamp(
+  tool: string, args: unknown,
+  result: { content: readonly unknown[]; details?: unknown }, isError: boolean,
+  context: { readOnlyMcp?: boolean; viewDigest?: string } = {},
+): ActLoopStamp | undefined {
+  if (isError && notDelivered(object(result.details) || {}))
+    return { tool, sha256: digest([tool, args, result.content, 'not-dispatched']) };
+  if (context.readOnlyMcp)
+    return { tool, live: true, sha256: digest([tool, args, isError, result.content]) };
+  if (context.viewDigest && (tool === 'browser_observe' || tool === 'computer_observe'))
+    return { tool, live: true, sha256: digest([tool, args, context.viewDigest]) };
+}
+
+/** A known, read-only observation. Unknown effects, polling and writes
+ * cannot be evidence of a stall. No source text is kept by the watchdog. */
 export function actLoopObservation(
   tool: string,
   args: unknown,
@@ -204,6 +226,8 @@ export class ActLoopWatchdog {
   private readonly seen = new Map<string, { turn: number; source?: boolean; page?: Range }>();
   private readonly repeated = new Set<string>();
   private previousInvalidBatch?: string;
+  private mixedBatch?: string;
+  private mixedRepeats = 0;
   private invalidTurns = 0;
   private turn = 0;
   private streak = 0;
@@ -217,10 +241,14 @@ export class ActLoopWatchdog {
     this.seen.clear();
     this.repeated.clear();
     this.previousInvalidBatch = undefined;
+    this.mixedBatch = undefined;
+    this.mixedRepeats = 0;
     this.invalidTurns = this.streak = 0;
   }
 
   get advice() {
+    if (this.mixedRepeats >= 2)
+      return '混合工具调用中的读取反复得到相同结果。先复用已有材料，核对其他操作的实际进度，等待异步任务时只查询原任务，不重复提交。';
     if (this.invalidTurns)
       return '上一轮工具参数校验失败，调用未执行。按当前工具声明核对报错字段、范围和可选值，勿原样重试。缺少能力时改用可用工具或说明阻碍。';
     if (this.streak >= 2 && this.repeated.has('search_project'))
@@ -249,7 +277,13 @@ export class ActLoopWatchdog {
     };
     // A write, poll or unknown outcome may invalidate every observation.
     // A mixed batch has no guaranteed ordering relative to the effect.
-    const uncertain = stamps.includes(undefined);
+    const uncertain = stamps.includes(undefined) || (stamps.length > 0 && stamps.every(stamp => stamp?.live));
+    // Unknown side effects invalidate hard evidence, but need not suppress
+    // guidance about a repeating subset. Never stop a run on this alone.
+    const known = uncertain ? stamps.flatMap(s => s ? [s.sha256] : []).sort() : [];
+    const mixed = known.length ? digest([stamps.length, known]) : undefined;
+    this.mixedRepeats = mixed && mixed === this.mixedBatch ? this.mixedRepeats + 1 : 0;
+    this.mixedBatch = mixed;
     if (uncertain) this.seen.clear();
     // Test the union of previous turns, never other reads in this batch.
     // Sliding a page by one character is progress if it exposes a single new character.

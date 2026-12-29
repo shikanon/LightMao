@@ -134,7 +134,7 @@ declare global {
       };
       browserPanel?: {
         skillRecording?: boolean;
-        command: (op: 'profile-select'|'profile-clear'|'open'|'preview'|'layout'|'close'|'reload'|'forward'|'back'
+        command: (op: 'profile-select'|'profile-clear'|'open'|'preview'|'layout'|'close'|'leave'|'reload'|'forward'|'back'
           |'record-start'|'record-pause'|'record-resume'|'record-stop'|'record-discard', token: string, value?: unknown) => Promise<void>;
         subscribe: (callback: (event: BrowserPanelEvent) => void) => () => void;
       };

@@ -1,3 +1,4 @@
+import { launchTerminal, type TerminalSize } from './shell-terminal.ts';
 import { nativeSearchPath, nativeFindFiles, nativeProjectSearch } from './native-search.ts';
 import type { SearchReuse } from './project-search.ts';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
@@ -35,6 +36,7 @@ export interface ExecutionPolicy {
   fullDisk?: boolean;
   /** Explicit per-launch choice. File access alone never grants network access. */
   shellNetwork?: 'system';
+  terminal?: TerminalSize;
   cwd?: string;
   pathEntries?: string[];
   writable: boolean;
@@ -49,7 +51,7 @@ export interface ExecutionPolicy {
   graphics?: boolean;
 }
 export interface IsolatedProcess {
-  child: ChildProcessWithoutNullStreams;
+  child: Pick<ChildProcessWithoutNullStreams, 'pid' | 'stdin' | 'stdout' | 'stderr'>;
   done: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   terminate: () => void;
   close: () => Promise<void>;
@@ -412,7 +414,11 @@ export class IsolatedExecutor {
       const protectedRules = (policy.protectedPaths || []).map(path => {
         const target = resolve(root, path);
         if (!target.startsWith(root + sep)) throw Error('保护路径超出工作区');
-        let rules = '(deny file-write* (subpath ' + JSON.stringify(target) + '))\n';
+        // The runtime specifically allows create/unlink under writable roots.
+        // A wildcard deny alone does not override those exact operations.
+        const subtree = '(subpath ' + JSON.stringify(target) + ')';
+        let rules = '(deny file-write* ' + subtree + ')\n' +
+          '(deny file-write-create file-write-unlink ' + subtree + ')\n';
         for (let dir = dirname(target); dir !== root; dir = dirname(dir))
           rules += '(deny file-write-unlink (literal ' + JSON.stringify(dir) + '))\n';
         return rules;
@@ -456,6 +462,16 @@ export class IsolatedExecutor {
       closeBroker = prepared.close;
       if (this.closed) failed('工具运行器已停止');
       const wrapped = prepared.wrapped;
+      if (policy.terminal) {
+        const terminal = await launchTerminal(wrapped.command, wrapped.args, policy.cwd ?? wrapped.root,
+          wrapped.env, scratch, policy.terminal);
+        launched = { ...terminal, close: async () => {
+          try { await terminal.close(); } finally { await closeBroker?.(); this.active.delete(launched!); }
+        } };
+        this.active.add(launched);
+        void launched.done.finally(() => closeBroker?.()).catch(() => {});
+        return launched;
+      }
       const child = spawn(wrapped.command, wrapped.args, {
         cwd: policy.cwd ?? wrapped.root,
         env: wrapped.env,
@@ -619,9 +635,9 @@ export class IsolatedExecutor {
     return this.windowsSnapshot<{ bytes: number; sha256: string }>(root, target, signal,
       'snapshot_media_file', { path });
   }
-  async captureWindowsWeb(root: string, target: string, signal: AbortSignal) {
+  async captureWindowsWeb(root: string, target: string, signal: AbortSignal, browserPreview = false) {
     return this.windowsSnapshot<EngineSnapshot>(root, target, signal, 'snapshot_web',
-      { sourcePaths: await gitSourcePaths(root, signal) });
+      { sourcePaths: await gitSourcePaths(root, signal), browserPreview });
   }
   // The worker reads the project and writes only to a fresh private directory.
   // Never pass a caller-chosen output path or a write grant on the project to it.

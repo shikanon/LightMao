@@ -201,9 +201,54 @@ export class ActProgress {
   }
 }
 
-export function actTruncation(consecutive: number, hasCalls: boolean, cancelled: boolean) {
+/** Retain only visible, uninterrupted prose. Incomplete tool arguments, reasoning
+ * and superseded answers cannot be stitched into either a tool call or a reply. */
+export class ActContinuation {
+  private prefix = '';
+  private fragments = new Set<string>();
+  stalled = 0;
+
+  reset() {
+    this.prefix = '';
+    this.fragments.clear();
+    this.stalled = 0;
+  }
+
+  observe(reason: string, text: string, hasCalls: boolean, superseded: boolean) {
+    if (reason !== 'length' || superseded) {
+      const reply = reason === 'stop' && !superseded && !hasCalls && !text.startsWith(this.prefix)
+        ? this.prefix + text : text;
+      this.reset();
+      return reply;
+    }
+    if (hasCalls) {
+      this.prefix = '';
+      this.fragments.clear();
+    }
+    if (hasCalls || !text.trim() || this.fragments.has(text)) this.stalled++;
+    else {
+      this.stalled = 0;
+      this.fragments.add(text);
+      this.prefix = text.startsWith(this.prefix) ? text : this.prefix + text;
+    }
+    return text;
+  }
+
+  hint(consecutive: number) {
+    if (!consecutive) return;
+    if (this.prefix)
+      return '上次生成达到单次输出上限。正文已保留，请从中断处接着写，直接续写剩余内容，不重复前文。';
+    return consecutive === 1
+      ? '上次生成达到单次输出上限，未完成。先核对已有操作回执，不重复副作用。缩小下一步，只处理一个具体缺口，分段交付。'
+      : '连续达到输出上限。先核对现有回执，不重发已执行动作。省略复述和长分析，每次只执行一个最小步骤，大文件改为小块编辑，参数不完整的调用未执行。';
+  }
+}
+
+export function actTruncation(consecutive: number, hasCalls: boolean, cancelled: boolean, stalled = consecutive) {
   if (!consecutive || cancelled) return;
-  if (consecutive >= 2) return 'fail';
+  // Bound empty reasoning / failed call loops separately from a long answer
+  // whose visible text advances across multiple provider output windows.
+  if (stalled >= 4 || consecutive >= 12) return 'fail';
   // Pi already generates failed tool receipts and continues for a truncated batch.
   if (!hasCalls) return 'recover';
 }

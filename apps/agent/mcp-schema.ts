@@ -16,7 +16,7 @@ const keyAllowed = (key: string) =>
   !['__proto__', 'constructor', 'prototype'].includes(key);
 
 // Untrusted schemas never reach a code generator or a regular-expression engine.
-export function safeMcpSchema(input: unknown) {
+export function safeMcpSchema(input: unknown, _output = false) {
   if (JSON.stringify(input).length > 48000) fail();
   let nodes = 0;
   function visit(value: unknown, depth: number): Record<string, unknown> {
@@ -105,10 +105,6 @@ export function safeMcpSchema(input: unknown) {
         fail();
       result[key] = source[key];
     }
-    if (source.type === 'string')
-      result.maxLength = Math.min((source.maxLength as number | undefined) ?? 128000, 128000);
-    if (source.type === 'array')
-      result.maxItems = Math.min((source.maxItems as number | undefined) ?? 1000, 1000);
     for (const key of ['enum', 'const']) {
       if (source[key] === undefined) continue;
       const values = key === 'enum' ? source[key] : [source[key]];
@@ -128,7 +124,7 @@ export function safeMcpSchema(input: unknown) {
 }
 export const mcpValidator: jsonSchemaValidator = {
   getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
-    const safe = safeMcpSchema(schema);
+    const safe = safeMcpSchema(schema, true);
     return (input: unknown) =>
       Value.Check(safe, input)
         ? { valid: true, data: input as T, errorMessage: undefined }

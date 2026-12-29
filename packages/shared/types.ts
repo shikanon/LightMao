@@ -321,7 +321,7 @@ export type EngineJobSummary = Pick<
 >;
 export interface ChatMessage {
   /** A user instruction submitted to a live run. Applied when Pi adds it to the context. */
-  steering?: { requestId: string; applied: boolean };
+  steering?: { requestId: string; applied: boolean; queuedAt?:string; includedAt?:string; acknowledgedAt?:string; resumedBy?:string };
   /** Host-created continuation guidance; never user-supplied authority. */
   origin?: 'goal-supervisor' | 'host-diagnostic' | 'browser-delegation' | 'personal-delegation';
   id: string;
@@ -375,6 +375,12 @@ export interface SessionPage {
   total: number;
 }
 export interface Run {
+  requirements?: import('./task-requirements.ts').TaskRequirements;
+  resumeFromRunId?: string;
+  skillIds?: string[];
+  browserPreference?: 'system'|'panel';
+  /** Domain result held separately from the execution lifecycle. */
+  delivery?: { status: 'failed'|'partial'|'unverified'|'blocked'|'awaiting_user'; refs:string[] };
   assetIds?: string[];
   referenceIds?: string[];
   id: string;
@@ -465,6 +471,12 @@ export type ToolOutputGuardReceipt = {
   inputLimitBytes: number;
 };
 export interface ToolDetail {
+  diagnostic?: {
+    delivery: 'not_executed'|'failed'|'sent'|'unknown';
+    recovery: 'correct_input'|'verify_first'|'read_or_switch'|'inspect';
+    attempts: number;
+    stage?: string; code?: string | number; reason?: string; next?: string;
+  };
   deliveryError?: string;
   systemPermission?: 'files' | 'command' | 'elevation';
   feedback?: {
@@ -1286,7 +1298,10 @@ export interface McpToolInfo {
   outputSchema?: Record<string, unknown>;
   readOnly: boolean;
 }
+export const mcpResponseMiB = { default: 64, min: 1, max: 256 } as const;
 export interface McpPlugin {
+  skippedTools?: { name: string; reason: string }[];
+  responseLimitMiB?: number;
   scope?: CapabilityScope;
   id: string;
   projectId: string;

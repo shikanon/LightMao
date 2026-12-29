@@ -1,0 +1,15 @@
+.terminal-handoff {
+  padding: 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  max-height: 55vh;
+  min-width: 0;
+  overflow: auto;
+  font-size: var(--type-ui);
+}
+.terminal-handoff header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.terminal-handoff code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 6px; }
+.terminal-handoff p { margin: 6px 0; }
+.terminal-handoff-body { overflow: auto; padding: 8px; border-radius: 8px; background: #000; }
+.terminal-handoff-body .xterm { width: max-content; }

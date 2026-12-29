@@ -6,6 +6,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { DreamComplete } from './project-dream-candidates.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { visualHash } from './visual-review-history.ts';
+import { unquotedInstructions } from '../../packages/shared/general-request-mode.ts';
 import { visualLocalOnly } from './visual-restrictions.ts';
 
 const roles = {
@@ -29,9 +30,10 @@ const clean = (s: string) =>
   safeDiagnosticText(s.replace(/\bark-[\w-]{12,}/gi, '<redacted>'), 1200);
 const line = z.string().trim().min(1).max(500).transform(clean);
 const advice = z.object({ finding: line, nextCheck: line, uncertainty: line }).strict();
-export function consultationAllowed(prompt: string) {
+export function consultationAllowed(target: Parameters<typeof visualLocalOnly>[0]) {
+  const prompt = unquotedInstructions(typeof target === 'string' ? target : target.objective);
   return (
-    !visualLocalOnly(prompt) &&
+    !visualLocalOnly(target) &&
     !/(?:不要|不能|禁止|不允许|不得|别|无需|不用).{0,10}(?:协作|委派|模型|额外|调用|转发|外发|会审|咨询)|独立完成|(?:no|do not|don't|never) (?:delegate|delegation|subagents?|extra calls|consult)/iu.test(
       prompt,
     )
@@ -77,7 +79,7 @@ export function createConsultation(options: {
       const args = request.parse(raw);
       const { owner, session, project, run, store } = options;
       const target = options.target();
-      if (!consultationAllowed(target.objective))
+      if (!consultationAllowed(target))
         throw Error('本次要求限制外发或额外调用，未启动会审。');
       const key = visualHash([owner, project, session, target.contract ?? run]);
       const prompt = JSON.stringify({

@@ -32,7 +32,13 @@ if (process.argv.includes('--skill-recording-bar')) {
     el('stop').onclick = () => ipcRenderer.send('skill-recording:control', 'stop');
   });
 } else {
-  ipcRenderer.once('skill-recording:choices', (_, sources, denied) => {
+  ipcRenderer.once('skill-recording:choices', (_, sources, denied, shareOrigin) => {
+    if (shareOrigin) {
+      document.querySelector('#picker h1').textContent = '选择要共享给 ' + shareOrigin + ' 的画面';
+      el('hint').textContent = '未找到可共享的窗口或屏幕。请检查系统录屏权限。';
+      el('share').textContent = '开始共享';
+      el('sources').setAttribute('aria-label', '共享来源');
+    }
     const select = (index) => ipcRenderer.send('skill-recording:select', index);
     el('picker').hidden = false;
     el('settings').hidden = !denied;
@@ -47,8 +53,8 @@ if (process.argv.includes('--skill-recording-bar')) {
       el('share').disabled = true;
       el('share').onclick = null;
       el('hint').textContent = screen
-        ? '整个屏幕上的通知和其他窗口也会被录入。'
-        : '只录制所选窗口的画面，不采集系统声音。';
+        ? shareOrigin ? '对方也会看到屏幕上的通知和其他窗口。' : '整个屏幕上的通知和其他窗口也会被录入。'
+        : shareOrigin ? '只共享所选窗口的画面，不采集系统声音。' : '只录制所选窗口的画面，不采集系统声音。';
       el('windows').setAttribute('aria-pressed', String(!screen));
       el('screens').setAttribute('aria-pressed', String(screen));
       sources.forEach((source, index) => {

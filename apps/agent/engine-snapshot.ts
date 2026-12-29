@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, mkdir, realpath, copyFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { projectResourceType } from './browser-media-type.ts';
 
 export const engineSnapshotLimits = {
   files: 4096,
@@ -15,6 +16,7 @@ export interface EngineSnapshot {
   sha256: string;
   excluded: string[];
   excludedCount: number;
+  skippedMedia?: number;
 }
 const fail = (message: string): never => {
   throw Object.assign(new Error(message), { statusCode: 400, code: 'ENGINE_SNAPSHOT_REJECTED' });
@@ -34,6 +36,7 @@ export async function snapshotEngineProject(
   requireGodot = true,
   copyFiles = true,
   sourcePaths?: readonly string[],
+  browserPreview = false,
 ): Promise<EngineSnapshot> {
   root = await realpath(root);
   const scratch = process.env.TMPDIR;
@@ -53,6 +56,7 @@ export async function snapshotEngineProject(
       if (selected.size > engineSnapshotLimits.entries) fail('Git 工程目录项超过采集上限');
     }
   }
+  let skippedMedia = 0;
   let totalBytes = 0,
     entries = 0,
     excludedCount = 0;
@@ -81,6 +85,19 @@ export async function snapshotEngineProject(
         if (copyFiles) await mkdir(output, { mode: 0o700 });
         await walk(source, output, resource, depth + 1);
         continue;
+      }
+      // Browser previews can only serve web resources. Large video exports
+      // should not prevent an unrelated HTML page from loading. Playtests,
+      // builds and evidence snapshots always keep the complete source rules.
+      if (browserPreview) {
+        const type = projectResourceType(resource);
+        const media = type && /^(video|audio)\//.test(type);
+        if (!type || (media && info.size > engineSnapshotLimits.file)) {
+          if (media) skippedMedia++;
+          excludedCount++;
+          if (excluded.length < 100) excluded.push(resource);
+          continue;
+        }
       }
       if (!info.isFile() || info.nlink !== 1) fail(`工程包含非普通文件或硬链接：${resource}`);
       if (
@@ -138,5 +155,6 @@ export async function snapshotEngineProject(
     sha256: createHash('sha256').update(JSON.stringify(files)).digest('hex'),
     excluded,
     excludedCount,
+    ...(skippedMedia ? { skippedMedia } : {}),
   };
 }

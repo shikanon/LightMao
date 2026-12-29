@@ -1,3 +1,4 @@
+import { checkTerminalPackage } from './check-terminal-package.mjs';
 import { cleanupDesktopBuilds } from './cleanup-desktop-builds.mjs';
 import { checkBrowserPackage } from './check-browser-package.mjs';
 import { checkBundledFfmpeg } from './build-ffmpeg.mjs';
@@ -94,6 +95,7 @@ try {
     }
   }
   await removeEditorCaches(join(source, 'node_modules'));
+  await checkTerminalPackage(source);
   await checkBrowserPackage(source);
   const staged = await auditPackage(source, { sourceTree: true });
   if (
@@ -189,7 +191,8 @@ try {
     },
     extendInfo: {
       LSMinimumSystemVersion: '13.0',
-      NSMicrophoneUsageDescription: '轻喵语音聊天和语音操作电脑需要麦克风，语音会发送到阿里云百炼。',
+      NSCameraUsageDescription: '内置浏览器中的网站可以在你允许后使用摄像头进行视频通话或拍摄。',
+      NSMicrophoneUsageDescription: '语音聊天和语音操作会将语音发送到阿里云百炼。你授权的网站也可使用麦克风。',
     },
   });
   const app = join(directory, 'LightMao.app');

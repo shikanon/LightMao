@@ -93,7 +93,7 @@ async function fixture(
     reports: Body[];
     errors: string[];
     respond: (fn: (body: Body, count: number) => Reply) => void;
-    start: (prompt: string, workMode: 'act' | 'plan' | 'goal') => Promise<Run>;
+    start: (prompt: string, workMode: 'act' | 'plan' | 'goal', expected?: Run['status']) => Promise<Run>;
     until: (check: () => boolean, label: string) => Promise<void>;
   }) => Promise<void>,
 ) {
@@ -256,7 +256,7 @@ async function fixture(
       );
       assert.deepEqual(errors, []);
     };
-    const start = async (prompt: string, workMode: 'act' | 'plan' | 'goal') => {
+    const start = async (prompt: string, workMode: 'act' | 'plan' | 'goal', expected: Run['status']='completed') => {
       const started = await local.app.inject({
         method: 'POST',
         url: `/local/sessions/${session.id}/runs`,
@@ -270,7 +270,7 @@ async function fixture(
         'Pi Main did not finish',
       );
       const final = local.store.get<Run>('run', run.id, owner)!;
-      assert.equal(final.status, 'completed', final.error);
+      assert.equal(final.status, expected, final.error);
       return final;
     };
     await fn({
@@ -499,11 +499,15 @@ test(
         assert(!names(body).includes('search_project'));
         assert(!names(body).includes('read_file'));
         if (count === 1) return { tool: ['search_project', { query: needle, path: 'src' }] };
-        assert.equal(count, 2);
+        // The journal offers one correction when an undeclared call failed.
+        // A textual explanation alone is not a successful project search.
+        assert(count === 2 || count === 3);
         return { text: '本次未取得搜索结果，项目内容未修改。' };
       });
-      const run = await start(`定位项目代码「${needle}」的实际位置，不要修改文件。`, 'act');
-      assert.equal(bodies.length, 2);
+      const run = await start(`定位项目代码「${needle}」的实际位置，不要修改文件。`, 'act', 'failed');
+      assert.equal(bodies.length, 3);
+      assert.equal(run.delivery?.status, 'failed');
+      assert.match(run.error ?? '', /search_project/);
       assert.deepEqual(await fileHashes(project.root), before);
       const details = local.store
         .list<ToolDetail>('tool-detail', owner)

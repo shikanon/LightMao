@@ -35,7 +35,7 @@ function createPanel(kind, options) {
 }
 
 // The workbench never receives a source ID or a list of the user's other windows.
-async function chooseSource(win, signal) {
+async function chooseSource(win, signal, shareOrigin) {
   const sources = await desktopCapturer
     .getSources({
       types: ['window', 'screen'],
@@ -48,16 +48,17 @@ async function chooseSource(win, signal) {
     process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('screen') === 'denied';
   if (!sources.length && !denied) return;
   const panel = createPanel('picker', {
-    title: '轻喵 · 技能录制',
+    title: shareOrigin ? '轻喵 · 共享给 ' + shareOrigin : '轻喵 · 技能录制',
     parent: win,
     modal: true,
     width: 480,
     height: 444,
   });
   const contents = panel.webContents;
+  let cancel;
   try {
     const selected = new Promise((resolve) => {
-      const cancel = () => resolve(null);
+      cancel = () => resolve(null);
       signal.addEventListener('abort', cancel, { once: true });
       panel.once('closed', cancel);
       contents.once('render-process-gone', cancel);
@@ -86,6 +87,7 @@ async function chooseSource(win, signal) {
                   : undefined,
             })),
             denied,
+            shareOrigin,
           );
           panel.show();
         })
@@ -93,6 +95,7 @@ async function chooseSource(win, signal) {
     });
     return await selected;
   } finally {
+    signal.removeEventListener('abort', cancel);
     if (!panel.isDestroyed()) panel.destroy();
   }
 }
@@ -274,4 +277,4 @@ function registerSkillRecording(win, trusted, apiBase) {
   });
 }
 
-module.exports = { registerSkillRecording };
+module.exports = { registerSkillRecording, chooseSource };

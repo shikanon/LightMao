@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ActProgress, actTaskShape, actTruncation } from '../apps/agent/act-progress.ts';
+import { ActContinuation, ActProgress, actTaskShape, actTruncation } from '../apps/agent/act-progress.ts';
 
 test('long exploration receives soft guidance, a real edit or test resets it, private notes grant nothing', () => {
   const p = new ActProgress('a', '分阶段实现和测试应用');
@@ -25,12 +25,29 @@ test('long exploration receives soft guidance, a real edit or test resets it, pr
   assert.equal(p.finishTurn().explorationTurns, 0);
   assert.equal(p.stats().fileActions,1);
 });
-test('recover one empty cutoff, do not replay tool calls or continue after cancellation', () => {
+test('recover consecutive cutoffs, bound stalled and active continuations and never replay calls or ignore cancellation', () => {
   assert.equal(actTruncation(1,false,false),'recover');
   assert.equal(actTruncation(1,true,false),undefined);
   assert.equal(actTruncation(1,false,true),undefined);
-  assert.equal(actTruncation(2,false,false),'fail');
+  assert.equal(actTruncation(2,false,false),'recover');
+  assert.equal(actTruncation(4,false,false),'fail');
+  assert.equal(actTruncation(4,true,false),'fail');
+  assert.equal(actTruncation(4,false,false,0),'recover');
+  assert.equal(actTruncation(12,false,false,0),'fail');
   assert.equal(actTruncation(0,false,false),undefined);
+});
+
+test('only uninterrupted visible answer fragments are joined once', () => {
+  const c = new ActContinuation();
+  for (const part of ['A', 'A', 'AB', 'C']) c.observe('length',part,false,false);
+  assert.equal(c.observe('stop','D',false,false),'ABCD');
+  for (const [call,queued] of [[true,false],[false,true]]) {
+    c.observe('length','discard',false,false);
+    c.observe('length','partial',call,queued);
+    assert.equal(c.observe('stop','new',false,false),'new');
+  }
+  for (let i=0;i<5;i++) c.observe('length','same',false,false);
+  assert.equal(c.stalled,4);
 });
 
 test('simple work incurs no stage instruction, including a large read, a single correction and repeated probes', () => {

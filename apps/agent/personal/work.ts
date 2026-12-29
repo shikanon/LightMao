@@ -22,9 +22,11 @@ import {
 import type { PersonalFiles } from './attachments.ts';
 import { guidance, publish } from './plan.ts';
 import { normalize } from './intent.ts';
+import { desktopObservations } from '../desktop-runtime.ts';
 
 // Filter discovery and validate at dispatch. New capabilities must explicitly opt in.
 const readTools = new Set([
+  ...desktopObservations,
   'list_files',
   'read_file',
   'search_project',
@@ -63,6 +65,7 @@ function researchEvidence(a: Account, run: Run) {
   return evidence.some(
     (e) =>
       readTools.has(String(e.name)) &&
+      e.name !== 'browser_close' && e.name !== 'computer_session' &&
       e.name !== 'load_capabilities' &&
       e.name !== 'request_user_choice',
   );
