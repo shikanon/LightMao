@@ -7,7 +7,7 @@ import { downloadName, saveDownload, verifyFile } from '../apps/agent/computer/d
 import assert from 'node:assert/strict';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { ComputerSession, archivedComputerArgs } from '../apps/agent/computer/tools.ts';
-import { desktopComputerHost, type Approval } from '../apps/agent/computer/host.ts';
+import { desktopComputerHost, type Approval, type WindowPreview } from '../apps/agent/computer/host.ts';
 import {
   chromePage,
   chromeTabIndex,
@@ -54,6 +54,7 @@ function fixture(
     clip: undefined as Rect | undefined,
   };
   let stop = () => {};
+  let preview: WindowPreview | undefined;
   const actions: Action[] = [];
   const target: Target = {
     label: 'fixture',
@@ -86,6 +87,9 @@ function fixture(
     run: 'qa',
     host: {
       platform,
+      present(_, source) {
+        preview = source;
+      },
       async chooseFile(_, file) {
         assert.equal(file.mode, 'verify');
         return state.chosenFile;
@@ -140,7 +144,7 @@ function fixture(
       live: JSON.stringify(session.project([archive])),
       text: data.text,
       fields: data.text.startsWith('{') ? JSON.parse(data.text) : {},
-      details: result.details as { outcome: string; failed?: boolean },
+      details: result.details as { outcome: string; failed?: boolean; delivery?: string },
     };
   }
   return {
@@ -149,12 +153,127 @@ function fixture(
     step,
     session,
     actions,
+    preview: () => preview,
     prompts,
     automatic,
     stop: () => stop(),
     open: () => step('session', { action: 'open', app: 'Fixture' }),
   };
 }
+
+test('workbench frames are local, lazy and bound to a single open window', async () => {
+  const f = fixture(undefined, true);
+  let focused = 0;
+  f.target.focus = async () => { focused++; };
+  f.state.vision = false;
+  const opened = await f.open();
+  const first = f.preview()!;
+  assert.equal(first.name, 'Fixture');
+  assert.equal(f.state.captures, 0);
+  assert.deepEqual(await first.frame(), { png: Buffer.from('0') });
+  assert.doesNotMatch(JSON.stringify(f.session.project([opened.archive])), /image\/jpeg/);
+  assert.equal(opened.fields.width, undefined);
+  await first.focus!();
+  assert.equal(focused, 1);
+  f.state.shot++;
+  await f.step('observe');
+  assert.equal(f.preview()!.token, first.token);
+  assert.equal(await first.frame(), undefined);
+  assert.deepEqual(await f.preview()!.frame(), { png: Buffer.from('1') });
+  await f.open();
+  assert.notEqual(f.preview()!.token, first.token);
+  await assert.rejects(first.focus!());
+  assert.equal(focused, 1);
+  await f.step('session', { action: 'close' });
+  assert.equal(f.preview(), undefined);
+});
+
+test('per-action workbench preview only reuses a specifically approved frame', async () => {
+  const f = fixture();
+  await f.open();
+  assert.equal(await f.preview()!.frame(), undefined);
+  assert.equal(f.state.captures, 0);
+  await f.step('observe', { screenshot: true });
+  assert.deepEqual(await f.preview()!.frame(), { data: 'image' });
+  assert.equal(f.state.captures, 1);
+  await f.step('observe');
+  assert.equal(await f.preview()!.frame(), undefined);
+  assert.deepEqual(f.prompts, ['open', 'screenshot']);
+});
+
+test('preview IPC drops stale frames and refuses focus across runs and targets', async () => {
+  let receive!: (event: { data: unknown }) => void;
+  const messages: unknown[] = [];
+  const host = desktopComputerHost({
+    on: (_, callback) => { receive = callback; },
+    postMessage: message => messages.push(message),
+  });
+  let focused = 0;
+  let resolveFrame!: (value: { data: string }) => void;
+  const frame = new Promise<{ data: string }>((resolve) => { resolveFrame = resolve; });
+  const source = {
+    name: 'Fixture', token: 'first',
+    focus: async () => { focused++; },
+    frame: () => frame,
+  };
+  host.present!('run', source);
+  receive({ data: { computer: 'frame', run: 'run', token: 'first', id: 'old' } });
+  host.present!('run', { ...source, token: 'next' });
+  resolveFrame({ data: 'private' });
+  for (const [run, token] of [['run', 'first'], ['other', 'next'], ['run', 'next']])
+    receive({ data: { computer: 'focus', run, token, id: 'click' } });
+  host.end('run');
+  receive({ data: { computer: 'focus', run: 'run', token: 'next', id: 'late' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(focused, 1);
+  assert.doesNotMatch(JSON.stringify(messages), /private/);
+  assert.equal(messages.filter(m => JSON.stringify(m).includes('preview-result')).length, 5);
+});
+
+test('the model cannot opt into foreground input, even with full access', async () => {
+  const f = fixture(undefined, true);
+  const declaration = f.session.tools().find(t => t.name === 'computer_action')!;
+  assert.doesNotMatch(JSON.stringify(declaration.parameters), /foreground/);
+  assert.doesNotMatch(computerSkill.content, /foreground|--headed/);
+  let focused = 0;
+  f.target.focus = async () => { focused++; };
+  const first = await f.open();
+  const legacy = await f.step('action', {
+    view: first.fields.view, action: 'click', ref: '@sa:e1', foreground: true,
+  });
+  assert.equal(legacy.details.failed, true);
+  const refreshed = await f.step('observe');
+  const drag = await f.step('action', {
+    view: refreshed.fields.view, action: 'drag', ref: '@sa:e1', toRef: '@sa:e1',
+  });
+  assert.equal(drag.details.failed, true);
+  assert.equal(drag.details.delivery, 'not_delivered');
+  assert.match(drag.text, /不支持后台拖拽/);
+  assert.doesNotMatch(drag.text, /foreground|--headed/);
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(f.automatic, ['open']);
+  assert.equal(focused, 0);
+  await f.preview()!.focus!();
+  assert.equal(focused, 1);
+  await f.session.close();
+});
+
+test('the isolated page can still drag without bringing up a desktop window', async () => {
+  const f = fixture(undefined, true);
+  f.target.snapshot = async () => ({
+    tree: '- button "Source" [ref=e1]\n- button "Destination" [ref=e2]',
+    refs: new Map([['e1', 'Source'], ['e2', 'Destination']]),
+    identity: 'web',
+  });
+  const open = await f.step('session', { action: 'open', url: 'https://fixture.test/' });
+  const result = await f.step('action', {
+    view: open.fields.view, action: 'drag', ref: 'e1', toRef: 'e2',
+  });
+  assert.equal(result.details.outcome, 'completed');
+  assert.equal(f.actions[0].action, 'drag');
+  assert.equal(f.preview()?.focus, undefined);
+  await f.session.close();
+});
 
 test('full permission still registers stop, validates each step and waits for a human handoff', async () => {
   const f = fixture(undefined, true);
@@ -199,6 +318,7 @@ test('handoff suspends observation, drops private data and resumes on a fresh si
   });
   await f.open();
   const old = await f.step('observe', { screenshot: true });
+  const preview = f.preview();
   const pause = f.step('session', { action: 'handoff', text: '请完成登录' });
   assert.deepEqual(await shown, {
     kind: 'handoff',
@@ -207,6 +327,9 @@ test('handoff suspends observation, drops private data and resumes on a fresh si
     resume: 'window',
   });
   assert.doesNotMatch(JSON.stringify(f.session.project([old.archive])), /private-view|测试控件/);
+  assert.equal(f.preview(), preview);
+  assert.equal(await preview!.frame(), undefined);
+  assert.equal(f.state.captures, 1);
   assert((await f.step('observe')).details.failed);
   assert.equal(f.state.snapshots, 2);
   f.state.applied++;
@@ -1022,12 +1145,11 @@ test('Chrome confirms focused download menu, returning a receipt without archivi
       view,
       action: 'download',
       ref,
-      foreground: true,
       ...(mode === 'path' ? { path: '/tmp/private.mp4' } : {}),
     });
     if (mode === 'accept') {
       assert.deepEqual(f.prompts, ['open', 'download']);
-      assert.deepEqual(f.actions, [{ action: 'press', key: 'return', ref, foreground: true }]);
+      assert.deepEqual(f.actions, [{ action: 'press', key: 'return', ref }]);
       assert.deepEqual(result.fields.download, {
         verified: true,
         extension: '.mp4',

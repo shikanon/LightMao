@@ -84,7 +84,6 @@ const action = z
       ])
       .optional(),
     direction: z.enum(['up', 'down', 'left', 'right']).optional(),
-    foreground: z.boolean().optional(),
   })
   .strict()
   .refine((a) => {
@@ -97,7 +96,7 @@ const action = z
       return false;
     if (a.x !== undefined || a.y !== undefined)
       return (
-        a.x !== undefined && a.y !== undefined && !a.ref && a.action === 'click' && !a.foreground
+        a.x !== undefined && a.y !== undefined && !a.ref && a.action === 'click'
       );
     return !!a.ref;
   });
@@ -114,7 +113,7 @@ const help: Record<Tool, string> = {
   computer_observe:
     '用 {} 重新读取当前窗口的控件树，无需传 view。query 筛选控件。长观察保留 query 并用 page=nextPage 续读。归档不含窗口内容。仅 imageInput 为 true 时可请求 screenshot。动作必须使用新返回的 view 和 ref。',
   computer_action:
-    '单次动作，传 view 与 ref。click 也可用截图 x,y，网页坐标仅限页面内。fill 传 text，press 传 key，scroll 必须传当前可见控件的 ref 和 direction，drag 传 toRef。浏览器下载用 download 指向已核对的下载控件，不传 URL 或路径。优先后台，前台操作按当前权限执行。delivery=sent 时只核对结果，禁止重复动作。',
+    '仅在后台操作，不切换前台窗口。单次动作，传 view 与 ref。click 也可用截图 x,y，网页坐标仅限页面内。fill 传 text，press 传 key，scroll 必须传当前可见控件的 ref 和 direction。drag 仅限独立网页，传 toRef。浏览器下载用 download 指向已核对的下载控件，不传 URL 或路径。后台不支持时先尝试其他后台方法，不要用脚本激活应用。delivery=sent 时只核对结果，禁止重复动作。',
   computer_wait: '等待窗口出现 text，返回新视图。超时不能自动重复操作。',
 };
 type View = {
@@ -241,7 +240,7 @@ const archiveFields: Record<string, Record<string, z.ZodType>> = {
     y: action.shape.y,
     key: action.shape.key,
     direction: action.shape.direction,
-    foreground: action.shape.foreground,
+    foreground: z.boolean(), // Historical receipts only, never an action parameter.
   },
   browser_open: { ...browserWait, restart: z.boolean() },
   browser_observe: { ...browserWait, page: z.int().min(0) },
@@ -334,6 +333,7 @@ function handoffLink(text: string) {
 
 export class ComputerSession {
   private target?: Target;
+  private display?: { token: string; name: string; controller: AbortController };
   private view?: View;
   private live?: Live;
   private stopped = new AbortController();
@@ -378,6 +378,9 @@ export class ComputerSession {
   }
   async close() {
     const target = this.target;
+    this.display?.controller.abort();
+    this.display = undefined;
+    this.options.host.present?.(this.options.run);
     this.target = undefined;
     this.browserUrl = undefined;
     this.view = undefined;
@@ -511,6 +514,7 @@ export class ComputerSession {
       this.view = undefined;
       this.live = undefined;
       if (error instanceof NativeInputRejected) this.dispatched = false;
+      else this.options.host.present?.(this.options.run);
       if (
         abort.aborted ||
         name === 'computer_session' ||
@@ -548,6 +552,8 @@ export class ComputerSession {
         // be operated by the user or silently promoted to a personal browser.
         this.view = undefined;
         this.live = undefined;
+        // Leave the last native thumbnail available for the user's double-click.
+        // Clearing the view above prevents new captures during the handoff.
         if (resume === 'browser') await this.close();
         signal.throwIfAborted();
         if (resume !== 'window' && panel && (url || panel.connected || (webStep && panel.resumable))) {
@@ -624,6 +630,47 @@ export class ComputerSession {
       }
       this.target = result.target;
     }
+    this.display = {
+      token: randomUUID(),
+      name: input.app ?? url!.hostname,
+      controller: new AbortController(),
+    };
+  }
+
+  private present(target: Target, view: string, image?: string) {
+    const { host, run, fullAccess, signal, validate } = this.options;
+    const display = this.display;
+    if (!display || !host.present) return;
+    // Expire requests before the desktop IPC deadline, including if authorization
+    // is slow. A timed-out double-click must not raise a window later.
+    const requestSignal = () => AbortSignal.any([
+      signal, this.stopped.signal, display.controller.signal, AbortSignal.timeout(7500),
+    ]);
+    const focus = target.focus?.bind(target);
+    host.present(run, {
+      token: display.token,
+      name: display.name,
+      focus: focus && (async () => {
+        const active = requestSignal();
+        active.throwIfAborted();
+        await validate();
+        active.throwIfAborted();
+        await focus(active);
+      }),
+      // Capture lazily, only for a visible conversation. The workbench never
+      // grants model vision or creates a coordinate view. In per-action mode
+      // reuse only an image already approved for this exact observation.
+      frame: async () => {
+        const active = requestSignal();
+        if (active.aborted || this.view?.id !== view) return;
+        if (image) return { data: image };
+        if (!fullAccess) return;
+        await validate();
+        if (active.aborted || this.view?.id !== view) return;
+        const { png } = await target.capture(active);
+        if (!active.aborted && this.view?.id === view) return { png };
+      },
+    });
   }
   // Chrome can expose no page or two overlapping pages while navigating.
   // Only sample the same bound window again. Never retry an input event.
@@ -665,8 +712,8 @@ export class ComputerSession {
         throw stale();
       if (!this.browser && a.action === 'press' && !prior.snapshot.focused?.has(a.ref!))
         throw new ComputerError('按键只能发送给当前焦点控件，请先核对窗口焦点。');
-      if (!this.browser && a.action === 'drag' && !a.foreground)
-        throw new ComputerError('桌面拖拽需要前台操作，请指定 foreground=true。');
+      if (!this.browser && a.action === 'drag')
+        throw new NativeInputRejected('动作未发送。原生窗口不支持后台拖拽。请重新观察并改用移动、排序等控件，确需手动拖拽时再请求用户接管。');
       const pixel = a.x !== undefined ? prior.pixels : undefined;
       if (a.x !== undefined && (!pixel || a.x >= pixel.width || a.y! >= pixel.height))
         throw stale();
@@ -681,7 +728,6 @@ export class ComputerSession {
       )
         throw new ComputerError('请使用 download 请求一次浏览器下载并核验文件。');
       const detail = [
-        a.foreground ? '前台操作会使用鼠标或键盘。' : '',
         a.action === 'download' ? '' : label[a.action],
         controlDescription(show(a.ref)),
         controlDescription(show(a.toRef)),
@@ -693,7 +739,7 @@ export class ComputerSession {
         .filter(Boolean)
         .join(' · ');
       if (a.action === 'download') {
-        if (!target.download || (this.browser && a.foreground))
+        if (!target.download)
           throw new ComputerError('请在原生 Google Chrome 窗口或独立网页中选择下载控件。');
         if (
           target.download === 'native' &&
@@ -741,8 +787,8 @@ export class ComputerSession {
           const menu = prior.snapshot.focused?.has(a.ref!) && /^menuitem /i.test(show(a.ref)!);
           await target.act(
             menu
-              ? { action: 'press', key: 'return', ref: a.ref, foreground: a.foreground }
-              : { action: 'click', ref: a.ref, foreground: a.foreground },
+              ? { action: 'press', key: 'return', ref: a.ref }
+              : { action: 'click', ref: a.ref },
             signal,
           );
           result = await verifyFile(await choose(), started, signal);
@@ -798,6 +844,7 @@ export class ComputerSession {
       }
     } catch (error) {
       if (!(error instanceof ChromePageUnavailable)) throw error;
+      this.options.host.present?.(this.options.run);
       // Acknowledged by the driver, but not yet verified in the UI. Keep the
       // binding and issue no view or pixels until one page can be identified.
       return {
@@ -870,6 +917,7 @@ export class ComputerSession {
         ? '如当前步骤必须本人处理，单独调用 computer_session 的 handoff 等待。未看到结果时不可推测。'
         : '';
     this.live = { id, text: (hint ? hint + '\n' : '') + target.label + '\n' + tree, image };
+    this.present(target, view, image);
     const guidance = [
       changed && '窗口已变化，不要拼接旧的观察内容。需要时从第 0 页重新核对。',
       textFallback &&

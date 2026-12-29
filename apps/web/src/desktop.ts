@@ -9,6 +9,13 @@ import type {
 type Result<T> =
   { ok: true; value: T } | { ok: false; status: number; code?: string; error: string };
 
+export interface ComputerPreviewFrame {
+  token: string;
+  name: string;
+  native: boolean;
+  data?: string;
+}
+
 export interface PhoneStatus {
   addresses: string[];
   address?: string;
@@ -119,6 +126,11 @@ declare global {
         }): Promise<string | null>;
         control(id: string, action: 'finish' | 'cancel'): Promise<void>;
         onProgress(callback: (id: string, phase: 'recording' | 'saving') => void): () => void;
+      };
+      computerPreview?: {
+        read(run: string, dismissed?: string): Promise<ComputerPreviewFrame | undefined>;
+        focus(run: string, token: string): Promise<boolean>;
+        subscribe(callback: (run: string, token?: string) => void): () => void;
       };
       browserPanel?: {
         skillRecording?: boolean;

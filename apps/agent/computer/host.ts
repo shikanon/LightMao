@@ -9,8 +9,17 @@ export type Approval = { target: string; detail: string } & (
   | { kind: 'handoff'; resume: 'window' | 'browser' | 'unbound' | 'panel' }
 );
 export type FileRequest = { mode: 'save'; name: string } | { mode: 'verify' };
+// Workbench-only capabilities. No window identifiers, URLs or input commands
+// travel from the renderer to the driver.
+export interface WindowPreview {
+  token: string;
+  name: string;
+  focus?: () => Promise<void>;
+  frame: () => Promise<{ png: Buffer } | { data: string } | undefined>;
+}
 export interface ComputerHost {
   readonly platform?: ComputerPlatform;
+  present?(run: string, preview?: WindowPreview): void;
   openWebUrl?(run: string, url: string, signal: AbortSignal): Promise<boolean>;
   chooseFile(run: string, file: FileRequest, signal: AbortSignal): Promise<string | undefined>;
   ask(
@@ -34,10 +43,29 @@ export interface ComputerHost {
 export function desktopComputerHost(port: ParentPort): ComputerHost {
   const pending = new Map<string, (value: unknown) => void>();
   const stops = new Map<string, () => void>();
+  const previews = new Map<string, WindowPreview>();
   port.on('message', ({ data }) => {
-    const message = data as { computer?: string; run: string; id: string; result: unknown };
+    const message = data as { computer?: string; run: string; id: string; token: string; result: unknown };
     if (message?.computer === 'reply') pending.get(message.id)?.(message.result);
     if (message?.computer === 'stop') stops.get(message.run)?.();
+    if (message?.computer === 'frame' || message?.computer === 'focus') {
+      const { run, id, token } = message;
+      const source = previews.get(run);
+      const respond = async () => {
+        if (!source || source.token !== token) return;
+        if (message.computer === 'focus') {
+          if (!source.focus) return;
+          await source.focus();
+          return { focused: true };
+        }
+        const frame = await source.frame();
+        if (source === previews.get(run)) return frame;
+      };
+      void respond()
+        .catch(() => undefined)
+        .then(result => port.postMessage({ computer: 'preview-result', run, id, result }))
+        .catch(() => {});
+    }
   });
   function send(
     run: string,
@@ -78,6 +106,14 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
   }
   return {
     get platform() { return computerPlatform(); },
+    present(run, preview) {
+      if (preview) previews.set(run, preview);
+      else if (!previews.delete(run)) return;
+      port.postMessage({
+        computer: 'preview', run,
+        target: preview && { token: preview.token, name: preview.name, native: !!preview.focus },
+      });
+    },
     async openWebUrl(run, url, signal) {
       return (await send(run, { openWebUrl: url }, signal)) === true;
     },
@@ -99,6 +135,7 @@ export function desktopComputerHost(port: ParentPort): ComputerHost {
       return value;
     },
     end(run) {
+      previews.delete(run);
       if (stops.delete(run)) port.postMessage({ computer: 'end', run });
     },
   };

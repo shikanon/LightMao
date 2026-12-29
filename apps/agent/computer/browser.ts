@@ -277,7 +277,6 @@ export class BrowserPage implements Target {
   }
   async act(a: Action, signal: AbortSignal) {
     this.check(signal);
-    if (a.foreground) throw new ComputerError('独立网页无需前台模式。');
     if (a.action === 'click' && !a.ref) return this.page.mouse.click(a.x!, a.y!);
     const element = this.page.locator('aria-ref=' + a.ref);
     if ((await element.count()) !== 1) throw stale();

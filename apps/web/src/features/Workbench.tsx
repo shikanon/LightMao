@@ -73,6 +73,7 @@ import { closeArtifact, MAX_ARTIFACT_TABS, mediaTabKey, openArtifact, openMediaA
 import { useDesktopComposer } from './useDesktopComposer';
 import { useConversationViewport } from './useConversationViewport';
 import { ConversationAttachments, ComposerShortcutHint } from './ConversationAttachments';
+import { ComputerPreview } from './ComputerPreview';
 import { desktopShortcutLabels } from './useDesktopShortcuts';
 import { modelImageInput } from '../../../../packages/shared/model-budget';
 import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './desktop-session-state';
@@ -1429,7 +1430,7 @@ export function Workbench({
             ))
           )}
           {s.activeRunId && (
-            <div className="message assistant">
+            <div className="message assistant current-run">
               <div className="agent-heading">
                 <span className="agent-avatar">
                   <LogoMark size={28} />
@@ -1459,6 +1460,9 @@ export function Workbench({
           )}
           <div />
         </div>
+        {s.activeRunId && !unavailable && !canvasExpanded && !(narrow && preview) && (
+          <ComputerPreview key={s.activeRunId} run={s.activeRunId} />
+        )}
         {!viewport.following && (
           <button className="jump-latest text-button" onClick={viewport.scrollToLatest}>
             <ChevronDown size={13} />

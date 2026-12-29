@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { randomUUID, createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -19,6 +20,7 @@ import { qaArtifactDirectory } from './verification-output.mjs';
 import { Store } from '../packages/shared/store.ts';
 import { COZE_TURBO_261215, DEEPSEEK_FLASH_261214 } from '../packages/shared/model-budget.ts';
 const custom = process.argv.includes('--custom');
+const previewChecked = Promise.withResolvers();
 const visionModel = process.argv.includes('--deepseek') ? DEEPSEEK_FLASH_261214 : COZE_TURBO_261215;
 const root = await mkdtemp(join(tmpdir(), 'lm-computer-qa-'));
 const out = await qaArtifactDirectory('computer-use');
@@ -146,11 +148,13 @@ const upstream = createServer(async (req, res) => {
         break;
       case 13:
         assert(view && text.includes('坐标测试') && text.includes('嵌套页面'), text.slice(0, 350));
+        if (!custom) await previewChecked.promise;
         name = 'computer_observe';
-        args = { view, screenshot: true };
+        args = { screenshot: true };
         break;
       case 14: {
         assert(view && wire.includes('data:image/jpeg;base64,'), text.slice(0, 320));
+        if (custom) await previewChecked.promise;
         const width = Number(text.match(/"width":(\d+)/)?.[1]);
         const height = Number(text.match(/"height":(\d+)/)?.[1]);
         assert(
@@ -182,17 +186,17 @@ const upstream = createServer(async (req, res) => {
         assert(view && text.includes('"match":false'));
         chromeView = view;
         name = 'computer_observe';
-        args = { view, screenshot: true };
+        args = { screenshot: true };
         break;
       case 19:
         assert(view && view !== chromeView && text.includes('"screenshotSkipped":"text-only"'));
         assert(text.includes('下载测试文件') && !wire.includes('data:image/jpeg;base64,'));
         name = 'computer_observe';
-        args = { view: chromeView };
+        args = {};
         break;
       case 20:
         assert(view && view !== chromeView && text.includes('下载测试文件'));
-        pass('text-only Chrome observation recovers from screenshot and old-view read');
+        pass('text-only Chrome observation recovers from a skipped screenshot with a fresh read');
         name = 'computer_action';
         args = { action: 'download', view, ref: text.match(/(@s\w+:e\d+) link 下载测试文件/)?.[1] };
         assert(args.ref, 'missing link reference');
@@ -383,7 +387,11 @@ try {
     projectId: initial.sessions[0].projectId,
     expertTeamChoice: 'none',
   });
-  fixture = spawn(target, [], { stdio: 'ignore' });
+  const activated = join(root, 'fixture-activated');
+  fixture = spawn(target, [], {
+    stdio: 'ignore',
+    env: { ...process.env, LIGHTMAO_QA_ACTIVATED: activated },
+  });
   async function waitForWindow(appName, pid, caption) {
     for (let i = 0; i < 35; i++) {
       await delay(240);
@@ -463,6 +471,8 @@ try {
       await respond(w, '#allow');
     }
   const handoff = await panel('handoff');
+  assert(!existsSync(activated), 'the background app became active before the handoff');
+  pass('native open, fill, click, capture and wait leave the application in the background');
   pass(
     custom
       ? 'custom mode requests approval for open, actions and screenshot'
@@ -504,6 +514,7 @@ try {
   const second = await call('/local/sessions/' + session.id + '/runs', {
     mode: 'ark',
     workMode: 'act',
+    skillIds: [skillId],
     prompt: '电脑操作，读取测试窗口并等待我接管。',
   });
   if (custom) await respond(await panel('open'), '#allow');
@@ -575,6 +586,11 @@ try {
     ),
   );
   await page2.goto('https://fixture.test/');
+  // Playwright normally forces document.hasFocus() to true even for background tabs.
+  for (const tab of [other, page2]) {
+    const client = await context.newCDPSession(tab);
+    await client.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  }
   const cdp = await chrome.newBrowserCDPSession();
   const pid = (await cdp.send('SystemInfo.getProcessInfo')).processInfo.find(
     (p) => p.type === 'browser',
@@ -582,14 +598,57 @@ try {
   await cdp.detach();
   chromeWindow = await waitForWindow('Google Chrome', pid, browserName);
   assert(chromeWindow, 'no matching test Chrome window');
-  const vision = await call('/local/sessions/' + session.id + '/runs', {
+  const showWorkbench = async () => {
+    await app.evaluate(({ app, BrowserWindow }) => {
+      const main = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('http'));
+      app.focus({ steal: true });
+      main.show();
+      main.focus();
+    });
+    await page2.waitForFunction(() => !document.hasFocus(), null, { timeout: 5000 });
+  };
+  await showWorkbench();
+  await page2.evaluate(() => {
+    window.activations = 0;
+    window.addEventListener('focus', () => window.activations++);
+  });
+  const previewSession = await call('/local/sessions', {
+    projectId: initial.sessions[0].projectId,
+    expertTeamChoice: 'none',
+  });
+  const vision = await call('/local/sessions/' + previewSession.id + '/runs', {
     mode: 'ark',
     workMode: 'act',
     skillIds: [skillId],
     prompt: '电脑操作，点击测试窗口中的坐标测试按钮一次并核验。',
   });
   if (custom)
-    for (const kind of ['open', 'screenshot', 'action']) await respond(await panel(kind), '#allow');
+    for (const kind of ['open', 'screenshot']) await respond(await panel(kind), '#allow');
+  // Select the active run just as a user returning to this conversation would.
+  // A newly mounted workbench must be able to recover its existing preview.
+  await page.evaluate(({ owner, id }) => sessionStorage.setItem('lightmao.active.' + owner, id),
+    { owner: (await call('/api/bootstrap')).user.id, id: previewSession.id });
+  await page.reload();
+  const preview = page.getByRole('button', { name: '双击切换到 Google Chrome' });
+  await preview.locator('img').waitFor({ timeout: 20000 });
+  await preview.locator('img').evaluate(img => img.decode());
+  await page.screenshot({ path: join(out, custom ? 'window-preview-custom.png' : 'window-preview.png') });
+  assert.equal(await page2.evaluate(() => document.hasFocus()), false, 'preview stole focus');
+  await preview.click();
+  assert.equal(await page2.evaluate(() => document.hasFocus()), false, 'single click switched windows');
+  assert.equal(await page2.evaluate(() => window.activations), 0, 'Chrome briefly stole focus');
+  await preview.dblclick();
+  await page2.waitForFunction(() => document.hasFocus(), null, { timeout: 8000 });
+  assert((await page2.evaluate(() => window.activations)) > 0);
+  assert.equal(await other.evaluate(() => document.hasFocus()), false);
+  assert.equal(await page2.evaluate(() => window.hits), 0);
+  await showWorkbench();
+  await page2.evaluate(() => { window.activations = 0; });
+  await page.getByRole('button', { name: '关闭后台操作预览' }).click();
+  await preview.waitFor({ state: 'hidden' });
+  previewChecked.resolve();
+  if (custom) await respond(await panel('action'), '#allow');
+  pass('background preview, exact Chrome window focus and independent dismissal');
   for (let i = 0; i < 150; i++) {
     events = await call('/local/runs/' + vision.id + '/events');
     if (events.some((e) => e.type === 'run.finished')) break;
@@ -597,8 +656,11 @@ try {
   }
   if (failed) throw failed;
   assert.equal(turn, 16);
+  assert.equal(await preview.count(), 0);
   assert.equal(events.at(-1).data.status, 'completed');
   assert.equal(await page2.evaluate(() => window.hits), 1);
+  assert.equal(await page2.evaluate(() => window.activations), 0, 'background click activated Chrome');
+  pass('Chrome stayed in the background during the coordinate click and verification');
   // Playwright saves the exact Chrome event, simulating the user's file choice.
   // The actual UI approval, private IPC, AX click, file validation and model receipt run normally.
   await app.evaluate(({ dialog }, path) => {
@@ -612,7 +674,7 @@ try {
       return { canceled: false, filePaths: [path] };
     };
   }, testFile);
-  // Replay a text-only model asking for pixels and then reading the old view.
+  // Replay a text-only model asking for pixels and then taking a fresh observation.
   // Only the local fixture API and synthetic upstream are used.
   const switched = await api.app.inject({
     method: 'PATCH',
@@ -656,6 +718,7 @@ try {
   assert.equal(turn, 22);
   assert.equal(events.at(-1).data.status, 'completed');
   assert.equal(await readFile(testFile, 'utf8'), csv);
+  assert.equal(await page2.evaluate(() => window.activations), 0, 'download activated Chrome');
   assert(!JSON.stringify(events).includes(testFile));
   pass('scoped native Chrome download and verified receipt');
   const db = new Store(join(dataDir, 'local.sqlite'));
@@ -680,6 +743,7 @@ try {
   );
   console.log(out);
 } finally {
+  previewChecked.resolve();
   fixture?.kill();
   await chrome?.close();
   await app?.close();

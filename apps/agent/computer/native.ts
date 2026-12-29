@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -83,7 +84,7 @@ export function driverError(
   const code = safeLine(String(error?.code || 'FAILED'), 56);
   const hint =
     code === 'POLICY_DENIED'
-      ? '后台方式不支持此动作，重新观察后核对是否需要前台操作。'
+      ? '后台不支持此动作。重新观察后改用其他后台控件或已授权的接口，无法继续时再请用户接管。'
       : command === 'mouse-click'
         ? '坐标可能被遮挡。请用 computer_observe({}) 重新定位，优先使用对应控件的 ref。'
         : '请重新观察并核对目标控件及系统权限。';
@@ -401,19 +402,28 @@ class MacWindow implements Target {
       throw stale();
     return w;
   }
+  async focus(signal: AbortSignal) {
+    // Never fall back to activating the app: its front window may be unrelated.
+    const w = await this.check(signal);
+    if (w.app_name === 'Google Chrome') {
+      const data = await this.readTree(true, signal);
+      if (data.window?.id !== w.id || chromeTabIndex(data.tree) !== this.tabIndex)
+        throw stale();
+      chromePage(data.tree);
+    }
+    await call(this.home, ['focus-window', ...this.flags, '--headed'], signal);
+  }
+  private readTree(chrome: boolean, signal: AbortSignal) {
+    return call(
+      this.home,
+      ['snapshot', ...this.flags, '--compact', ...(chrome ? ['--max-depth', '32', '--include-bounds'] : [])],
+      signal,
+    );
+  }
   async snapshot(signal: AbortSignal) {
     const w = await this.check(signal);
     const chrome = w.app_name === 'Google Chrome';
-    const data = await call(
-      this.home,
-      [
-        'snapshot',
-        ...this.flags,
-        '--compact',
-        ...(chrome ? ['--max-depth', '32', '--include-bounds'] : []),
-      ],
-      signal,
-    );
+    const data = await this.readTree(chrome, signal);
     if (data.window?.id !== w.id) throw stale();
     if (!chrome) {
       this.window = w;
@@ -435,7 +445,8 @@ class MacWindow implements Target {
     const w = await this.check(signal);
     if (identity(w) !== identity(this.window)) throw stale();
     // On macOS, w-N is CGWindowID N. Omit shadows so window points map to pixels.
-    const file = join(this.home, 'window.png');
+    // A local workbench thumbnail can overlap an agent-requested capture.
+    const file = join(this.home, randomUUID() + '.png');
     try {
       await run(
         '/usr/sbin/screencapture',
@@ -452,20 +463,19 @@ class MacWindow implements Target {
     }
   }
   async act(a: Action, signal: AbortSignal) {
+    // Only focus(), invoked by the workbench preview, may use --headed.
+    if (a.action === 'drag') throw new NativeInputRejected('动作未发送。原生窗口不支持后台拖拽。');
     await this.check(signal);
     const args =
       a.action === 'press'
         ? ['press', a.key!, ...this.flags]
         : a.action === 'scroll'
           ? ['scroll', a.ref!, '--direction', a.direction || 'down']
-          : a.action === 'drag'
-            ? ['drag', '--from', a.ref!, '--to', a.toRef!]
-            : a.action === 'fill'
-              ? ['set-value', a.ref!, '--stdin']
-              : a.ref
-                ? ['click', a.ref]
-                : ['mouse-click', '--window-id', this.window.id, '--window-xy', a.x + ',' + a.y];
-    if (a.foreground) args.push('--headed');
+          : a.action === 'fill'
+            ? ['set-value', a.ref!, '--stdin']
+            : a.ref
+              ? ['click', a.ref]
+              : ['mouse-click', '--window-id', this.window.id, '--window-xy', a.x + ',' + a.y];
     await call(this.home, args, signal, a.text);
   }
   async close() {

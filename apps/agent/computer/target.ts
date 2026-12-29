@@ -22,7 +22,6 @@ export type Action = {
   direction?: 'up' | 'down' | 'left' | 'right';
   x?: number;
   y?: number;
-  foreground?: boolean;
 };
 export interface Capture {
   png: Buffer;
@@ -31,6 +30,7 @@ export interface Capture {
 }
 export interface Target {
   label: string;
+  focus?(signal: AbortSignal): Promise<void>;
   download?: 'native' | ((ref: string, signal: AbortSignal) => Promise<Download>);
   snapshot(signal: AbortSignal): Promise<Snapshot>;
   capture(signal: AbortSignal): Promise<Capture>;
