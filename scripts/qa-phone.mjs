@@ -1,6 +1,7 @@
 // End-to-end desktop smoke for the Android protocol, using only a loopback listener.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { _electron, request } from 'playwright';
@@ -27,7 +28,7 @@ try {
   });
   desktop = await _electron.launch({
     executablePath: createRequire(import.meta.url)('electron'),
-    args: ['scripts/qa-desktop-entry.cjs'],
+    args: ['scripts/qa-desktop-entry.cjs', '--lightmao-qa-hidden'],
     env,
   });
   const page = await desktop.firstWindow({ timeout: 90_000 });
@@ -40,7 +41,10 @@ try {
   await page.getByText('下载 Android 版', { exact: true }).click();
   const download = page.getByRole('img', { name: '安卓安装包下载二维码' });
   await download.waitFor();
-  await download.screenshot({ path: join(dataDir, 'android-download.png') });
+  // Save the actual QR vector. A hidden window can suspend compositor frames.
+  const svg = await download.evaluate((el) => new XMLSerializer().serializeToString(el));
+  assert.match(svg, /<path d="M/);
+  await writeFile(join(dataDir, 'android-download.svg'), svg);
   assert.equal((await status()).address, undefined);
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', {
@@ -79,7 +83,9 @@ try {
   }
   credential = (await call('pair')).token;
   assert.equal((await status()).paired, true);
-  const [workspace] = (await call('projects')).projects;
+  const projects = await call('projects');
+  assert.equal(projects.mobileMedia, true);
+  const [workspace] = projects.projects;
   assert.deepEqual(Object.keys(workspace).sort(), ['id', 'name']);
   const project = workspace.id;
   const session = (await call('create', { project })).id;
@@ -96,7 +102,18 @@ try {
   }
   for (const answer of [{ index: '1' }, { customText: '先建空目录，后续再决定' }]) {
     const prompt = '请新建测试项目，先询问类型 ' + Object.keys(answer)[0];
-    const { run } = await call('send', { session, prompt });
+    const message = { session, prompt };
+    if (answer.index) {
+      const block = Buffer.from('测试项目资料');
+      const { token, offset } = await call('upload', {
+        session, name: '计划.txt', mime: 'text/plain', index: '0', offset: '0',
+        data: block.toString('base64url'), last: '1',
+      });
+      assert.equal(offset, block.length);
+      message.upload = token;
+      await call('send', { ...message, session: other }, 400);
+    }
+    const { run } = await call('send', message);
     const view = await waitForView((v) => v.decision || !v.run);
     assert.ok(view.decision, view.failure || 'Missing question');
     const { id } = view.decision;
@@ -113,6 +130,7 @@ try {
     assert.equal(done.decision, null);
     assert.equal(done.status, 'completed');
     assert.equal(done.messages.filter((m) => m.text === prompt).length, 1);
+    assert.equal(done.messages.find((m) => m.text === prompt).attachments, answer.index ? 1 : 0);
     assert.match(done.messages.at(-1).text, /项目上下文已就绪|检查完成/);
   }
   await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('logout').click());

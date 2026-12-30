@@ -118,6 +118,7 @@ const unitTests = new Set([
   'tests/desktop-phone.test.ts',
   'tests/phone-relay.test.ts',
   'tests/phone-files.test.ts',
+  'tests/phone-media.test.ts',
   'tests/computer-use.test.ts',
   'tests/run-steering.test.ts',
   'tests/desktop-update.test.ts',

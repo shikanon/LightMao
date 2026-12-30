@@ -52,7 +52,7 @@ async function identity(host) {
   return { cert: forge.pki.certificateToPem(c), key: keys.privateKey };
 }
 
-async function startPhone(host, dispatch) {
+async function startPhone(host, dispatch, onClose = () => {}) {
   if (!addresses().includes(host)) throw Error('请选择本机局域网地址');
   const tls = await identity(host);
   const pin = new X509Certificate(tls.cert).fingerprint256.replaceAll(':', '').toLowerCase();
@@ -64,6 +64,7 @@ async function startPhone(host, dispatch) {
   const sockets = new Set();
   function close() {
     closed = true;
+    onClose();
     invite = token = undefined;
     clearTimeout(timer);
     server.close();
@@ -120,7 +121,7 @@ async function startPhone(host, dispatch) {
         res.once('finish', close);
         return send(200);
       }
-      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision', 'preview'].includes(message?.action))
+      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision', 'preview', 'upload', 'voice'].includes(message?.action))
         return send(400, { error: '不支持的操作' });
       if (busy) return send(409, { error: '上一项请求仍在处理' });
       busy = true;
@@ -159,7 +160,7 @@ async function startPhone(host, dispatch) {
   };
 }
 
-function registerPhone({ ipcMain, win, trusted }) {
+function registerPhone({ ipcMain, win, trusted, apiBase }) {
   let current,
     pending,
     generation = 0;
@@ -196,10 +197,12 @@ function registerPhone({ ipcMain, win, trusted }) {
     if (command === 'stop' || command === 'start') stop();
     if (command === 'start') {
       const version = generation;
+      const voice = require('./phone-voice.cjs').phoneVoice(dispatch, apiBase);
+      const handle = message => message.action === 'voice' ? voice.handle(message) : dispatch(message);
       const bridge =
         host === 'internet'
-          ? await require('./phone-internet.cjs').internetPhone(ticket, dispatch)
-          : await startPhone(host, dispatch);
+          ? await require('./phone-internet.cjs').internetPhone(ticket, handle, fetch, voice.close)
+          : await startPhone(host, handle, voice.close);
       if (version !== generation) bridge.close();
       else current = bridge;
     }

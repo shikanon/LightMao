@@ -26,7 +26,7 @@ function pack(message, key, requestNonce) {
   ]);
 }
 
-async function internetPhone(ticket, dispatch, fetcher = fetch) {
+async function internetPhone(ticket, dispatch, fetcher = fetch, onClose = () => {}) {
   if (typeof ticket !== 'string' || !/^[a-f0-9]{144}$/.test(ticket))
     throw Error('无法取得中继凭证');
   const peer = createHash('sha256').update(ticket).digest('hex');
@@ -58,6 +58,7 @@ async function internetPhone(ticket, dispatch, fetcher = fetch) {
   function close() {
     if (stop.signal.aborted) return;
     stop.abort();
+    onClose();
     clearTimeout(timer);
     key.fill(0);
     seen.clear();
@@ -110,7 +111,7 @@ async function internetPhone(ticket, dispatch, fetcher = fetch) {
       }
       return;
     }
-    if (!['projects', 'sessions', 'view', 'create', 'send', 'stop', 'decision', 'preview'].includes(message.action))
+    if (!['projects', 'sessions', 'view', 'create', 'send', 'stop', 'decision', 'preview', 'upload', 'voice'].includes(message.action))
       return reply({ error: '不支持的操作' });
     const result = await dispatch(message);
     if (stop.signal.aborted) return;
