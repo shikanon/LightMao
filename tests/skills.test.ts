@@ -2,20 +2,11 @@ import { mockCompletion } from '../scripts/mock-model.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  rm,
-  symlink,
-  link,
-  unlink,
-  stat,
-} from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, link, unlink, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fixtureLink } from './helpers/fixture-link.ts';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { parseSkill, resourcePath, digest } from '../packages/skills/format.ts';
@@ -85,7 +76,8 @@ test(
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
-      if (JSON.stringify(body.messages).includes('Use cloud guide')) return mockCompletion(body, res);
+      if (JSON.stringify(body.messages).includes('Use cloud guide'))
+        return mockCompletion(body, res);
       requests.push(body);
       const phase = (body.messages as { role: string }[]).filter(
         (message) => message.role === 'tool',
@@ -300,10 +292,13 @@ test(
       await t.test(
         'native snapshot rejects symlinks and hard links without reading external content',
         async () => {
-          const outside = join(dir, 'outside.txt');
+          // Keep the Windows junction fallback outside the tree being scanned.
+          const externalDir = join(dir, 'external');
+          await mkdir(externalDir);
+          const outside = join(externalDir, 'outside.txt');
           await writeFile(outside, 'PRIVATE_OUTSIDE_SKILL');
           const escape = join(folder, 'references', 'escape.md');
-          await symlink(outside, escape);
+          await fixtureLink(outside, escape);
           assert.equal(
             (
               await call(
@@ -592,7 +587,10 @@ test(
           );
           assert.deepEqual(image.rawPayload, Buffer.from(files()[3].base64, 'base64'));
           const blob = join(dataDir, 'skill-bundles', digest(owner.user.id), ref.sha256);
-          assert.equal((await stat(blob)).mode & 0o777, 0o600);
+          const info = await lstat(blob);
+          assert(info.isFile());
+          // Windows mirrors the read/write bits across classes; mode does not describe its ACL.
+          assert.equal(info.mode & (process.platform === 'win32' ? 0o700 : 0o777), 0o600);
           await writeFile(blob, 'CORRUPTED');
           assert.equal(
             (
