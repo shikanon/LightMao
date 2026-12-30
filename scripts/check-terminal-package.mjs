@@ -33,7 +33,10 @@ export async function checkTerminalPackage(root, prune = true) {
     term.onData(s => { text += s; });
     term.onExit(({exitCode}) => {
       if (exitCode || !text.includes('PTY-OK')) process.exit(1);
-      console.log('PTY-OK', process.platform, process.arch, 'electron', process.versions.electron);
+      // ConPTY can keep Electron's event loop alive after the shell has exited.
+      // Flush the success marker before ending this isolated probe.
+      const marker = ['PTY-OK', process.platform, process.arch, 'electron', process.versions.electron];
+      process.stdout.write(marker.join(' ') + '\\n', err => process.exit(err ? 1 : 0));
     });
   `;
   const { stdout } = await promisify(execFile)(require('electron'), ['-e', smoke], {
