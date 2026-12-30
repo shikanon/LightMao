@@ -30,13 +30,13 @@ async function setup(t: TestContext) {
 }
 
 test('only clear persistent requests with a writable deliverable default to Goal', () => {
-  const decide = (prompt: string) => generalRequestWorkMode({ access: 'write', prompt });
+  const decide = (prompt: string, continuous=false) => generalRequestWorkMode({ access: 'write', prompt, continuous });
   for (const prompt of [
     '修复网页直到验收通过',
     '完善并实现这个功能，测试后修复再复测',
     'Fix the app until all tests pass',
   ])
-    assert.equal(decide(prompt), 'goal', prompt);
+    assert.equal(decide(prompt,true), 'goal', prompt);
   for (const prompt of [
     '帮我做一个网站',
     '给我方案即可，修复项目直到完成',
@@ -53,9 +53,9 @@ test('only clear persistent requests with a writable deliverable default to Goal
 
 test('visual prohibitions remain effective regardless of the tool selected', () => {
   for (const prompt of ['创建精致感更强的页面，仅本地', '创建网页，不要视觉评审', '不要上传截图'])
-    assert.ok(reviewRestricted(prompt));
+    assert.ok(reviewRestricted({objective:prompt,constraints:[{action:'cloudReview',value:'forbid',messageId:'u',quote:prompt}]}));
   assert.equal(visualPreviewForbidden('制作网页，不要上传截图做评审'), false);
-  assert.equal(visualPreviewForbidden('制作网页，不要截图'), true);
+  assert.equal(visualPreviewForbidden({objective:'制作网页，不要截图',constraints:[{action:'preview',value:'forbid',messageId:'u',quote:'不要截图'}]}), true);
 });
 
 test('one-shot choices require a live matching owner and cannot grant privileges', async () => {
@@ -149,7 +149,7 @@ test('independent consultations are scoped, budgeted, sanitized and never accept
   await assert.rejects(tool.execute('3', { ...args, roles: ['planner', 'planner'] }));
   assert.equal(started, 2);
   for (const text of ['只在本地', '禁止委派', '不允许额外调用模型', 'no delegation'])
-    assert.equal(consultationAllowed(text), false, text);
+    assert.equal(consultationAllowed({objective:text,constraints:[{action:'consult',value:'forbid',messageId:'u',quote:text}]}), false, text);
 });
 
 test('only matching host receipts survive a continuation, not source or contract changes', async (t) => {
@@ -176,7 +176,7 @@ test('only matching host receipts survive a continuation, not source or contract
   } as unknown as AgentTool;
   const opts = {
     ...env,
-    target: () => ({ objective: '修复项目，并运行 npm test', contract }),
+    target: () => ({ objective: '修复项目，并运行 npm test', commands:['npm test'], contract }),
     tool,
     currentSource: async () => version,
     report: () => {},
@@ -200,7 +200,7 @@ test('only matching host receipts survive a continuation, not source or contract
 test('unavailable verification does not suggest a missing tool or accept unverified commands', async t => {
   const run = new GeneralAcceptance({
     ...await setup(t),
-    target: () => ({ objective: '运行 npm test' }),
+    target: () => ({ objective: '运行 npm test', commands:['npm test'] }),
     currentSource: async () => assert.fail('no project access'), report: () => {},
   });
   assert.doesNotMatch(run.hint(), /verify_project/);
@@ -217,7 +217,7 @@ test('only an observed zero exit of the requested native project command satisfi
   } as unknown as AgentTool;
   const run = new GeneralAcceptance({
     ...await setup(t), terminal: 'bash', tool,
-    target: () => ({ objective: '运行 npm test' }),
+    target: () => ({ objective: '运行 npm test', commands:['npm test'] }),
     currentSource: async () => version, report: () => {},
   });
   for (const command of ['npm test || true', 'pnpm test', 'echo npm test', 'npm test && echo ok'])
@@ -277,7 +277,7 @@ test('amending the Goal preserves touched paths but never reuses a prior pass', 
 
 test('Act amendments preserve exact test receipts and separately track structured commands', async t => {
   const instructions = ['请运行 pnpm lint'];
-  const constraints: import('../packages/shared/task-requirements.ts').TaskConstraint[] = [];
+  const constraints: import('../packages/shared/task-requirements.ts').TaskConstraint[] = [{messageId:'1',quote:instructions[0],action:'test',value:'require',command:'pnpm lint'}];
   let version = 'v1';
   const tool = {
     execute: async () => ({
@@ -304,4 +304,28 @@ test('Act amendments preserve exact test receipts and separately track structure
   version = 'v2';
   assert.match((await run.check())!,/版本已变化/);
   assert.match((await run.check())!,/pnpm lint/);
+});
+
+test('a non-JS project can use a native receipt only for the exact command and current source', async t => {
+  const command = 'pytest -q';
+  let version = 'first';
+  let resultCode = 'NO_APPLICABLE_SOURCE';
+  const run = new GeneralAcceptance({
+    ...await setup(t), terminal:'bash',
+    target:()=>({objective:'执行已批准计划',instructions:['修改 main.py 后运行 pytest -q'],commands:[command]}),
+    currentSource:async()=>version,report:()=>{},
+    tool:{execute:async()=>({content:[],details:{verification:{
+      check:'static',status:'unavailable',resultCode,reason:'未找到支持检查的源文件。',sourceSha256:version,
+    }}})} as unknown as AgentTool,
+  });
+  assert.match((await run.check())!,/语法检查/);
+  run.prepareCommand({command})!({process_id:'1',reused:false});
+  await run.observeProcess({process_id:'1',status:'exited',exit_code:0});
+  assert.equal(await run.check(),undefined);
+  version = 'modified';
+  assert.match((await run.check())!,/版本已变化/);
+  resultCode = 'TOOL_UNAVAILABLE';
+  run.prepareCommand({command})!({process_id:'2',reused:false});
+  await run.observeProcess({process_id:'2',status:'exited',exit_code:0});
+  assert.match((await run.check())!,/语法检查/);
 });

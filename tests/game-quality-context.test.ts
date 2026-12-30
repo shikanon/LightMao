@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -140,6 +141,7 @@ function withDiagnostics(input = state()) {
 
 test('asset-only quality guidance uses matched assets and retains whole-game scores without treating them as asset failures', () => {
   const task = {
+    constraints: [gameRule('gameAssets', '制作与原片一致的一名主角和攻击动画')],
     objective:
       '根据这段游戏视频，制作与原片一致的一名主角和攻击动画，先展示素材效果并与原视频对比。',
   };
@@ -167,6 +169,7 @@ test('asset-only quality guidance uses matched assets and retains whole-game sco
   const full = gameQualityContext(input, {
     ...task,
     userConstraints: ['制作完整可玩游戏并实际试玩'],
+    constraints: [gameRule('gameAssets', '制作完整可玩游戏', 'forbid'), gameRule('playtest', '实际试玩')],
   });
   assert.equal(full.phase, 'orchestration');
   assert.equal(full.requiresVisualDiagnosis, true);

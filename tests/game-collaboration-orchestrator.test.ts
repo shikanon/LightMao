@@ -613,6 +613,11 @@ async function fixture(withContract = true, childWrites = true, motion = false,
     workMode: 'goal',
     status: 'running',
     prompt: goal.objective,
+    requirements: {revision:1,messageIds:['u'], constraints:[
+      {messageId:'u', quote:goal.objective,action:'playtest',value:'require'},
+      {messageId:'u', quote:goal.objective,action:'matchReference',value:'require'},
+      ...(motion ? [{ messageId:'u', quote:goal.objective, action:'gameMotion', value:'require' } as const] : []),
+    ]},
     referenceIds: [referenceId],
     startedAt: time,
     text: '',
@@ -1783,6 +1788,7 @@ test(
       const old = f.collaboration.get('owner', f.project.id, art.id);
       const plan = f.collaboration.plan('owner', 'session');
       let confirmed = false;
+      let motionGap = false;
       const orchestrator = new GameCollaborationOrchestrator({
         ...f.options,
         externalStateConfirmed: async () => confirmed,
@@ -1794,11 +1800,24 @@ test(
         reviewContract: async (context) => reviewed(context, true),
         remainingEvidence: async (input, goal, sha) => {
           const assessment = remainingEvidence(input, goal, sha);
-          assessment.criteria.find(({ criterion }) => criterion === 'feedback')!.reason = 'Reference uses an attack animation missing from the observed build.';
+          const feedback = assessment.criteria.find(({ criterion }) => criterion === 'feedback')!;
+          feedback.reason = 'Reference uses an attack animation missing from the observed build.';
+          if (motionGap) feedback.motionGap = true;
           f.store.put('playtest', 'owner', passingFixturePlaytest(input, assessment));
           return assessment;
         },
       });
+      // Free text alone cannot trigger a motion worker. An explicit constraint overrides the assessment.
+      assert.equal((await orchestrator.ensure(f.input)).reason, 'deferred_art_needs_current_motion_evidence');
+      motionGap = true;
+      const parent = f.store.get<Run>('run', f.parent.id, 'owner')!;
+      const restricted = structuredClone(parent);
+      restricted.requirements!.constraints.push({
+        messageId: 'u', quote: '不要新增特效', action: 'gameMotion', value: 'forbid',
+      });
+      f.store.put('run', 'owner', restricted);
+      assert.equal((await orchestrator.ensure(f.input)).reason, 'deferred_art_needs_current_motion_evidence');
+      f.store.put('run', 'owner', parent);
       assert.equal((await orchestrator.ensure(f.input)).reason, 'deferred_art_motion_unavailable_or_external_unknown');
       confirmed = true;
       const lease = f.collaboration.leases.acquire('owner', f.project.id, 'another-editor', ['handoffs/assets/']);
@@ -2119,10 +2138,14 @@ for (const race of ['contract-rejected', 'source-change', 'manual-window', 'user
             return evidence;
           },
         };
-        if (race === 'user-optout')
+        if (race === 'user-optout') {
+          f.store.put('run','owner',{...f.parent,requirements:{...f.parent.requirements!,constraints:[
+            ...f.parent.requirements!.constraints,{messageId:'edit',quote:'不要使用子Agent',action:'collaborate',value:'forbid'},
+          ]}});
           f.changeGoal({
             userConstraints: [{ text: '不要使用子Agent', at: new Date().toISOString() }],
           });
+        }
         const result = await new GameCollaborationOrchestrator(options).ensure(f.input);
         assert.notEqual(result.status, 'started');
         assert.equal(f.collaboration.tasks('owner', 'session').length, 3);
@@ -2268,9 +2291,13 @@ test(
         'skipped',
       );
       assert.equal((await f.orchestrator.ensure({ ...f.input, planning: true })).status, 'skipped');
+      f.store.put('run','owner',{...f.parent,requirements:undefined});
       f.changeGoal({ objective: '修复游戏开始按钮的颜色' });
       assert.equal((await f.orchestrator.ensure(f.input)).status, 'skipped');
       for (const text of ['不要使用子Agent，由主Agent完成', '不使用子Agent', '无需自动协作']) {
+        f.store.put('run','owner',{...f.parent,requirements:{...f.parent.requirements!,constraints:[
+          ...f.parent.requirements!.constraints,{messageId:'edit',quote:text,action:'collaborate',value:'forbid'},
+        ]}});
         f.changeGoal({
           objective: f.goal.objective,
           userConstraints: [{ text, at: new Date().toISOString() }],

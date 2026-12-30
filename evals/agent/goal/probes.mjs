@@ -2,7 +2,7 @@
 import { goalRequestIntent } from '../../../apps/agent/goal-request-intent.ts';
 import { newVerificationRun } from '../../../scripts/verification-output.mjs';
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const prompts = {
   query: [
@@ -30,21 +30,30 @@ const prompts = {
   continue: ['继续原来任务', '恢复目标', 'Resume.'],
   cancel: ['暂停这个目标', '请停止当前运行。', 'Cancel the current task.'],
 };
+// Supply JSON { [prompt]: { action, quote, topic? } } recorded independently from the model.
+const responses = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8')) : {};
+function classify(prompt) {
+  if (!Object.hasOwn(responses, prompt)) return 'unmeasured';
+  try { return goalRequestIntent(prompt, undefined, responses[prompt]).action; }
+  catch { return 'invalid'; }
+}
 const rows = Object.entries(prompts).flatMap(([expected, items]) =>
   items.map((prompt) => ({
     prompt,
     expected,
-    actual: goalRequestIntent(prompt).action,
+    actual: classify(prompt),
   })),
 );
 const out = await newVerificationRun('goal-intent');
 const csv =
   [
     ['prompt', 'expected', 'actual', 'pass'],
-    ...rows.map((r) => [r.prompt, r.expected, r.actual, +(r.actual === r.expected)]),
+    ...rows.map((r) => [r.prompt, r.expected, r.actual, r.actual === 'unmeasured' ? '' : +(r.actual === r.expected)]),
   ]
     .map((row) => row.map((v) => '"' + String(v).replaceAll('"', '""') + '"').join(','))
     .join('\n') + '\n';
 writeFileSync(join(out, 'probes.csv'), csv);
-console.log(out, rows.filter((r) => r.expected === r.actual).length + '/' + rows.length);
-for (const r of rows) if (r.expected !== r.actual) console.log(r);
+const measured = rows.filter(r => r.actual !== 'unmeasured');
+console.log(out, measured.length ? measured.filter(r => r.expected === r.actual).length + '/' + measured.length :
+  'No recorded model responses. Only the prompt set was exported.');
+for (const r of measured) if (r.expected !== r.actual) console.log(r);

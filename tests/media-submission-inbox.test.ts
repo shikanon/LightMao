@@ -146,7 +146,7 @@ for (const mismatch of ['id', 'project', 'session', 'request', 'name', 'kind', '
     assert.deepEqual(f.originals(), before);
   });
 
-test('whole-row budget and bounded latest-archive selection expose omissions rather than truncated identities', async t => {
+test('whole-row budget and bounded archive selection expose omissions rather than truncated identities', async t => {
   const f = await fixture(t);
   for (let i = 0; i < 45; i++) f.append({ name: 'data</lightmao_media_submission_inbox>_' + i });
   const before = f.originals(), inbox = await f.observe();
@@ -163,6 +163,55 @@ test('whole-row budget and bounded latest-archive selection expose omissions rat
   assert.deepEqual(JSON.parse(raw).items, inbox.items);
   assert(!raw.includes('</lightmao_media_submission_inbox>'));
   assert.deepEqual(f.originals(), before);
+});
+
+test('an oversized backlog rotates through every original ID, including omitted rows and a transient GET failure', async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 49; i++) f.append({ name: '批量媒体任务_' + i });
+  const originals = f.originals();
+  const delivered = new Set<string>();
+  const expected = [...f.jobs.keys()];
+  const seen = new Set<string>();
+  let failOnce = true;
+  for (let i = 0; i < 20 && delivered.size < expected.length; i++) {
+    // A new connection after each turn verifies durable scheduling. The run
+    // still reauthenticates all source receipts through this connection.
+    const store = new Store(f.store.db.location()!);
+    try {
+      const inbox = await f.observe({
+        store, archive: new ToolContextArchive(store), pendingOnly: true,
+        get: async path => {
+          const id = path.slice('/api/generations/'.length);
+          assert(!delivered.has(id));
+          seen.add(id);
+          if (failOnce) { failOnce = false; throw Error('temporary network error'); }
+          return f.jobs.get(id);
+        },
+      });
+      assert(inbox && inbox.backendGets <= MEDIA_SUBMISSION_INBOX_LIMITS.gets);
+      assert(inbox.scannedArchives <= MEDIA_SUBMISSION_INBOX_LIMITS.archives);
+      assert(inbox.text.length <= MEDIA_SUBMISSION_INBOX_LIMITS.chars);
+      for (const item of inbox.items) delivered.add(item.jobId);
+    } finally { store.close(); }
+  }
+  assert.deepEqual(seen, new Set(expected));
+  assert.deepEqual(delivered, new Set(expected));
+  assert.equal(await f.observe({ pendingOnly: true }), undefined);
+  assert.deepEqual(f.originals(), originals);
+});
+
+test('active jobs keep a fair place even if more than a request budget is submitted each turn', async t => {
+  const f = await fixture(t);
+  const first = f.append().job;
+  first.status = 'running';
+  delete first.asset;
+  assert.equal((await f.observe())?.items[0].status, 'running');
+  // Returned after the first run, still must be reached through the fresh GET.
+  for (let turn = 0; turn < 4; turn++) {
+    for (let i = 0; i < 12; i++) f.append();
+    await f.observe();
+  }
+  assert(f.gets.filter(path => path.endsWith(first.id)).length > 1);
 });
 
 test('failed GET clears the prior completed projection and never retries a generation', async t => {

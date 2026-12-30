@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkTable, tableShape } from '../apps/agent/table-check.ts';
 import { Store } from '../packages/shared/store.ts';
+import type { TaskConstraint } from '../packages/shared/task-requirements.ts';
 import { ExecutionFeedback } from '../apps/agent/execution-feedback.ts';
 import { WorkflowService } from '../apps/agent/workflows.ts';
 import { sourceMutationDigest, workerFileMutationEffect } from '../apps/agent/source-mutation.ts';
@@ -15,6 +16,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const scope = { ownerId: 'owner', projectId: 'project', sessionId: 'session', runId: 'run' };
 const path = 'folder/data.json';
 const prompt = '请更新 folder/data.json，确保它能正常解析。';
+const delivery:TaskConstraint = {action:'deliver',value:'require',path,quote:prompt,messageId:'u'};
 const args = { path, oldText: 'unknown', newText: 'after' };
 const current = async () => sha('original');
 async function setup(t: TestContext) {
@@ -24,8 +26,8 @@ async function setup(t: TestContext) {
     store.close();
     await rm(dir, { recursive: true, force: true });
   });
-  const act = (text = prompt) =>
-    new ExecutionFeedback({ ...scope, store, prompt: text, revision: 1, goal: () => undefined });
+  const act = (text = prompt, rules: TaskConstraint[] = text === prompt ? [delivery] : [], readText?: (path:string) => Promise<string | undefined>) =>
+    new ExecutionFeedback({ ...scope, store, prompt: text, constraints: () => rules, readText, revision: 1, goal: () => undefined });
   return { act, dir, store };
 }
 const error = (message: string, outcome = 'failed') => ({
@@ -91,6 +93,7 @@ test('a failure persists within one live Goal and never crosses user, root revis
       ...scope,
       store,
       prompt,
+      constraints: () => [delivery],
       goalId: goal.id,
       revision: 1,
       goal: () => goal,
@@ -315,22 +318,22 @@ test('delimited snapshots preserve quoting, newlines, IDs and exact totals acros
 test('hard table corrections require named unambiguous outputs and an observed contradiction', async (t) => {
   const { act, dir } = await setup(t);
   const path = 'export.csv';
-  const cases: [string, string, string | undefined][] = [
-    ['生成 export.csv，固定 3 列', 'a,b\n1,2', 'column_mismatch'],
-    ['创建 export.csv，每行列数一致', 'a,b\n1', 'column_mismatch'],
-    ['创建 export.csv，确保可解析', 'a,b\n"1', 'invalid_table'],
-    ['生成 export.csv，共 2 行数据', 'a,b\n1,2', 'row_mismatch'],
-    ['Write exactly 2 data rows to export.csv.', 'a,b\n1,2', 'row_mismatch'],
+  const cases: [string, string, string | undefined, Partial<TaskConstraint>?][] = [
+    ['生成 export.csv，固定 3 列', 'a,b\n1,2', 'column_mismatch',{columns:3}],
+    ['创建 export.csv，每行列数一致', 'a,b\n1', 'column_mismatch',{consistent:true}],
+    ['创建 export.csv，确保可解析', 'a,b\n"1', 'invalid_table',{format:'csv'}],
+    ['生成 export.csv，共 2 行数据', 'a,b\n1,2', 'row_mismatch',{rows:2}],
+    ['Write exactly 2 data rows to export.csv.', 'a,b\n1,2', 'row_mismatch',{rows:2}],
     ['生成 export.csv，共 2 行', 'a,b\n1,2', undefined],
     ['生成 export.csv，可变列数', 'a,b\n1', undefined],
     ['生成 export.csv，故意构造反例，可解析', 'a,b\n1', undefined],
     ['生成 export.csv，至少 2 行数据', 'a,b\n1,2', undefined],
     ['创建 export.csv，必须可解析', 'a,a\n1,2', undefined],
-    ['从 input.csv 转换生成 export.csv，固定 3 列', 'a,b\n1,2', undefined],
+    ['从 input.csv 转换生成 export.csv，固定 3 列', 'a,b\n1,2', 'column_mismatch',{columns:3}],
     ['导出一个可解析的 CSV', 'a,b\n1', undefined],
   ];
-  for (const [prompt, content, cause] of cases) {
-    const loop = act(prompt);
+  for (const [prompt, content, cause, condition] of cases) {
+    const loop = act(prompt, condition ? [{...delivery,path,quote:prompt,...condition}] : []);
     const written = await writeProjectFile(dir, path, content);
     const result = await loop.observe(committed('write_file', { path, content }, written));
     assert.equal(result?.cause, cause, prompt);
@@ -356,7 +359,8 @@ test('hard table corrections require named unambiguous outputs and an observed c
 
 test('known invalid content is not rewritten unchanged and explicit no-retry still prevents a false delivery', async (t) => {
   const { act } = await setup(t);
-  const loop = act(prompt + '若失败不要重试。');
+  const loop = act(prompt + '若失败不要重试。', [delivery,
+    {messageId:'u',quote:'若失败不要重试',action:'retry',value:'forbid'}]);
   const invalid = { path, content: '{bad' };
   await loop.observe(committed('write_file', invalid, { invalidJson: true }));
   assert.match(
@@ -388,6 +392,7 @@ test('known invalid content is not rewritten unchanged and explicit no-retry sti
 test('patch feedback verifies each requested output and keeps failed or unconfirmed files unresolved', async t => {
   const {act} = await setup(t);
   const request = '更新 a.json 和 b.txt。';
+  const rules = ['a.json','b.txt'].map(path => ({...delivery,path,quote:request}));
   const operation = {patch:'*** Begin Patch\n*** Add File: a.json\n+{}\n*** Add File: b.txt\n+ok\n*** End Patch'};
   const patched = committed('apply_patch',operation,{},'commit_text_changes');
   patched.result.details.sourceMutation.effects = [
@@ -395,15 +400,61 @@ test('patch feedback verifies each requested output and keeps failed or unconfir
   ];
   const patchFiles = [{path:'a.json',before:null,after:'{}\n'},{path:'b.txt',before:null,after:'ok\n'}];
   const read = async (path: string) => sha(path === 'a.json' ? '{}\n' : 'ok\n');
-  const success = act(request);
+  const success = act(request, rules);
   await success.observe({...patched,patchFiles},read);
   assert.equal(await success.finishAct(true,read),undefined);
   assert.equal((await success.finishAct(true,async p => p==='b.txt'?sha('concurrent'):read(p)))?.action,'end');
-  const invalid = act(request);
+  const invalid = act(request, rules);
   assert.equal((await invalid.observe({...patched,patchFiles:[{...patchFiles[0],after:'{\n'},patchFiles[1]]},read))?.cause,'invalid_json');
   assert.equal((await invalid.finishAct(true,read))?.action,'continue');
-  const uncertain = act(request);
+  const uncertain = act(request, rules);
   await uncertain.observe(patched,read);
   assert.equal((await uncertain.finishAct(true,read))?.action,'end');
   assert.match((await uncertain.before('apply_patch',operation,read))!,/不能直接重放/);
+});
+
+test('identical prose cannot impose delivery or retry policy without a model declaration', async t => {
+  const {act} = await setup(t);
+  const text = prompt + '若失败不要重试。';
+  const rules: TaskConstraint[] = [];
+  const run = act(text, rules);
+  await run.observe(observation, current);
+  assert.equal(await run.finishAct(true, current), undefined);
+  rules.push(delivery);
+  await run.observe(observation, current);
+  assert.equal((await run.finishAct(true, current))?.action, 'continue');
+  rules.splice(0, 1, {...delivery, value:'forbid'});
+  assert.equal(await run.finishAct(true, current), undefined);
+  assert(!run.awaitingVerification);
+});
+
+test('all registered deliveries need actual matching files, including output from shell and revised contracts', async t => {
+  const {act} = await setup(t);
+  const rules: TaskConstraint[] = [delivery, {...delivery,path:'data.csv',format:'csv',rows:2}];
+  const files = new Map([[path, '{}']]);
+  const readText = async (path:string) => files.get(path);
+  const hash = async (path:string) => files.has(path) ? sha(files.get(path)!) : undefined;
+  const run = act(prompt, rules, readText);
+  assert(run.awaitingVerification);
+  assert.equal((await run.finishAct(true, hash))?.action, 'continue');
+  assert.match(run.hint(), /交付文件/);
+  await assert.rejects(run.checkDeliveries(hash), /交付文件/);
+  files.set('data.csv', 'label,value\nx,0');
+  await assert.rejects(run.checkDeliveries(hash), /数据行数/);
+  files.set('data.csv', 'label,value\nx,0\ny,1');
+  await run.checkDeliveries(hash);
+  assert.equal(await run.finishAct(true, hash), undefined);
+  files.set(path, 'deliberately malformed');
+  await assert.rejects(run.checkDeliveries(hash), /JSON/);
+  rules[0] = {...delivery,format:'raw'};
+  assert.equal(await run.finishAct(true, hash), undefined);
+  const values = {path,content:'malformed'};
+  rules[0] = delivery;
+  await run.observe(committed('write_file',values,{invalidJson:true}));
+  assert.match((await run.before('write_file',values,async () => sha(values.content)))!, /相同内容/);
+  rules[0] = {...delivery,format:'raw'};
+  assert.equal(await run.before('write_file',values,async () => sha(values.content)),undefined);
+  rules[0] = {...delivery,value:'forbid'};
+  files.delete(path);
+  assert.equal(await run.finishAct(true,hash), undefined);
 });

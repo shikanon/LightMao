@@ -43,7 +43,8 @@ export function ComputerPreview({ run }: { run: string }) {
   }, [api, run]);
   if (!api || !frame || (!frame.native && !frame.data)) return null;
   const { name, token, native, data } = frame;
-  const title = native ? '双击切换到 ' + name : '双击查看独立网页 ' + name;
+  const title = frame.permissionPending ? '网站请求设备权限，双击查看并选择' :
+    native ? '双击切换到 ' + name : '双击查看独立网页 ' + name;
   const reveal = async () => {
     if (!native) return expand(token);
     if (!(await api.focus(run, token).catch(() => false)))
@@ -62,7 +63,9 @@ export function ComputerPreview({ run }: { run: string }) {
             if (event.detail === 0) void reveal();
           }}
         >
-          {data ? (
+          {frame.permissionPending ? (
+            <span><Monitor size={16} />{title}</span>
+          ) : data ? (
             <img src={'data:image/jpeg;base64,' + data} alt="" draggable={false} />
           ) : (
             <span>

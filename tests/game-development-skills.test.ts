@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -63,9 +64,9 @@ test('original execution and slice guidance migrates exact stock and enters the 
     const metadata = skillSummary(active);
     const activeReader = createSkillReader([metadata], {} as LocalSkills, owner, async id =>
       (await api.app.inject({ url: '/api/skills/' + id, headers })).json());
-    assert.equal(await activateGameSkill({ objective: '复刻完整可玩的游戏', planning: false,
+    assert.equal(await activateGameSkill({ objective: '复刻完整可玩的游戏', constraints: [gameRule('playtest', '复刻完整可玩的游戏')], planning: false,
       goal: true, phase: 'player-testing', skills: bootstrap.skills, reader }), undefined);
-    const loaded = await activateGameSkill({ objective: '复刻完整可玩的游戏', planning: false,
+    const loaded = await activateGameSkill({ objective: '复刻完整可玩的游戏', constraints: [gameRule('playtest', '复刻完整可玩的游戏')], planning: false,
       goal: true, phase: 'player-testing', skills: [metadata], reader: activeReader });
     assert(loaded);
     assert.equal(loaded.text, current.content); assert.equal(loaded.nextOffset, null);
@@ -704,7 +705,7 @@ test('actual current role resources remain complete in one page and phase routin
       const before: number = reads.length;
       const expected = current.find((skill) => skill.slug === slug)!;
       const active = await activateGameSkill({
-        objective: '根据选定参考视频复刻完整可玩的游戏。',
+        objective: '根据选定参考视频复刻完整可玩的游戏。', constraints: [gameRule('playtest', '根据选定参考视频复刻完整可玩的游戏。')],
         planning: false,
         goal: true,
         phase,

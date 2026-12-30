@@ -24,6 +24,7 @@ export type RecordMessage = PersonalMessage & {
   sourceVersion?: number;
   sourceFrom?: string;
   topic?: string;
+  interest?: { projectId: string; enabled: boolean };
   hidden?: boolean;
 };
 export type WorkTarget = {
@@ -39,6 +40,11 @@ export type Brief = {
   acceptance: string[];
   instructions: string;
   sourceIds: string[];
+  // Bind each user turn to its exact project-specific quotation. The model's
+  // objective and constraints are guidance, not a source of authorization.
+  sourceTexts?: string[];
+  expectFiles?: boolean;
+  review?: boolean;
   intent: 'execute' | 'research';
   assets: string[];
   title: string;

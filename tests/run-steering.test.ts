@@ -40,6 +40,15 @@ test(
         }) +
         '\n\n';
       res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (body.response_format?.type === 'json_object') {
+        // Simulate structured routing without leaking the images being decided on.
+        assert(!users.includes('image_url'));
+        const output = users.includes('再加一份验收用的 result.csv')
+          ? {action:'amend', quote:'再加一份验收用的 result.csv'}
+          : users.includes('DELTA') ? {sendImages:'forbid',quote:'不要上传图片'} : {sendImages:'unspecified'};
+        res.end(chunk({role:'assistant',content:JSON.stringify(output)},'stop')+'data: [DONE]\n\n');
+        return;
+      }
       res.write(chunk({ role: 'assistant', content: '正在核对' }));
       requests.push({
         users,
@@ -298,7 +307,10 @@ test(
       requirements.messageIds,
       users.map((m) => m.id),
     );
-    assert.equal(requirements.revision, 4);
+    assert.equal(requirements.revision, users.length + 1);
+    assert.deepEqual(requirements.constraints, [
+      {action:'sendImages',value:'forbid',quote:'不要上传图片',messageId:users[3].id},
+    ]);
     assert(users.slice(1).every((m) => m.steering?.acknowledgedAt && m.steering.includedAt));
     assert.deepEqual((await post(url, first)).json(), result.json());
     const later = await start('继续任务 EPSILON');
@@ -358,7 +370,7 @@ test(
     const ongoing = await post('/local/sessions/' + sibling.id + '/runs', {
       mode: 'ark',
       expertTeamChoice: 'none',
-      prompt: '开发项目，持续执行直到完成，不要推送',
+      prompt: '开发项目，持续执行直到完成，不要推送', workMode:'goal',
     });
     assert.equal(ongoing.statusCode, 200, ongoing.body);
     const liveGoal = ongoing.json<Run>();

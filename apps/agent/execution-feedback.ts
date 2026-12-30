@@ -1,4 +1,4 @@
-import { unquotedInstructions } from '../../packages/shared/general-request-mode.ts';
+import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
 import { patchPaths } from './project-patch.ts';
 import type { TextChange } from '../../packages/shared/file-changes.ts';
 import { createHash } from 'node:crypto';
@@ -94,6 +94,7 @@ const issueSchema = z
     ref: sha,
     count: z.number().int().positive(),
     required: z.boolean(),
+    check: sha.optional(),
   })
   .strict();
 type Issue = z.infer<typeof issueSchema>;
@@ -115,6 +116,9 @@ type Scope = {
   runId: string;
   revision: number;
   prompt: string;
+  constraints?: () => readonly TaskConstraint[];
+  readText?: FileCheck;
+  verifyDerived?: (path: string, content: string) => Promise<void>;
   retryPolicy?: () => 'require' | 'forbid' | undefined;
   goalId?: string;
   goal: () => AgentGoal | undefined;
@@ -148,11 +152,22 @@ function signature(tool: Tool, args: unknown) {
     ]),
   );
 }
-function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolean, code?: unknown): Cause {
+function classify(
+  tool: Tool,
+  text: string,
+  unknown: boolean,
+  dispatched: boolean,
+  code?: unknown,
+): Cause {
   if (unknown) return 'unknown';
   if (code === 'PROJECT_PATH_FORBIDDEN' || code === 'WINDOWS_DRIVE_RELATIVE') return 'path';
   if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return 'missing';
-  if (code === 'EACCES' || code === 'EPERM' || code === 'PROJECT_READ_ONLY' || code === 'FILE_AUTH_CHANGED')
+  if (
+    code === 'EACCES' ||
+    code === 'EPERM' ||
+    code === 'PROJECT_READ_ONLY' ||
+    code === 'FILE_AUTH_CHANGED'
+  )
     return 'permissions';
   if (/EACCES|EPERM|权限|授权|停用|只读|锁定|permission denied|Tool [a-z_]+ not found/iu.test(text))
     return 'permissions';
@@ -165,66 +180,59 @@ function classify(tool: Tool, text: string, unknown: boolean, dispatched: boolea
   return 'failed';
 }
 
-// Only an attempted named delivery is subject to a mandatory corrective turn.
-// Probes, negative tests, general diagnostics and speculative files must not
-// acquire new write authority or a new acceptance condition from this journal.
-function requested(text: string, path: string) {
-  const explicit = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Scope exceptions to the named deliverable. A restriction on another
-  // file must not veto validation or trigger extra writes to a read-only file.
-  const target = new RegExp('(?<![\\w./-])(?:\\./)?' + explicit + '(?![\\w/-]|\\.[\\w-])', 'u');
-  return text.split(/[，,；;。\n]/u).some(part=>target.test(part) &&
-    !/只读|不要(?:再|直接)?(?:写|修改|创建|删除|覆盖|替换)|禁止写|不得写|故意|预期失败|模拟失败|\b(?:read.only|do not (?:write|modify|delete|overwrite|change)|intentionally|invalid fixture|negative test)\b/iu.test(part) &&
-    /写入|创建|修改|修复|更新|新建|改为|保存|生成|导出|转换|交付|删除|替换|\b(?:create|write|fix|modify|save|generate|deliver|update|delete|replace|edit|export|convert)\b/iu.test(part));
+// Only the model declares what the user asked for. Match the canonical path
+// exactly and compare the corresponding snapshot, never a neighbouring file.
+export function deliveryRequirement(rules: readonly TaskConstraint[] | undefined, path: string) {
+  const rule = rules?.findLast((r) => r.action === 'deliver' && r.path === path);
+  return rule?.value === 'require' ? rule : undefined;
 }
-function jsonRequired(text: string, path: string) {
+function jsonRequired(rule: TaskConstraint | undefined, path: string) {
   return (
-    !/(?:^|\/)(?:tsconfig(?:\..+)?|jsconfig|settings|tasks|launch)\.json$/i.test(path) &&
-    !/JSONC|带注释|保留注释|非法样例|反例|无效示例|invalid sample|malformed fixture/iu.test(text)
+    rule?.format === 'json' ||
+    (rule?.format !== 'raw' &&
+      /\.json$/iu.test(path) &&
+      !/(?:^|\/)(?:tsconfig(?:\..+)?|jsconfig|settings|tasks|launch)\.json$/iu.test(path))
   );
 }
 
-// Only compare an explicit, unambiguous requirement to the native worker's
-// actual snapshot. Never turn a model-supplied expectedRows into a user rule.
-export function tableProblem(text: string, path: string, shape: unknown): Cause | undefined {
-  if (
-    !/\.(?:csv|tsv)$/i.test(path) ||
-    text.match(/\.(?:csv|tsv)\b/gi)?.length !== 1 ||
-    /故意构造反例|预期失败|模拟失败|negative test|无需|不必|不要求|不限|不限定|允许|至少|至多|最多|不少于|约\s*\d|示例|样例|举例|非标准|无表头|不含表头的文件|\b(?:at least|up to|optional|example|headerless|without a header|approx(?:imately)?|not required)\b/iu.test(
-      text,
-    )
-  )
-    return;
+export function tableProblem(
+  rule: TaskConstraint | undefined,
+  path: string,
+  shape: unknown,
+): Cause | undefined {
+  if (!rule || rule.path !== path || rule.format === 'raw' || !/\.(csv|tsv)$/iu.test(path)) return;
   const actual = record(shape);
-  const parse =
-    /可(?:正常)?解析|有效\s*(?:CSV|TSV)|合法\s*(?:CSV|TSV)|\b(?:parseable|valid\s+(?:csv|tsv))\b/iu.test(
-      text,
-    );
-  const consistent =
-    /固定列数|列数(?:保持)?一致|每行列数相同|各行列数相同|\bconsistent column count\b/iu.test(text);
-  const columns = [
-    ...text.matchAll(
-      /(?:固定|必须(?:有|为)?|恰好|严格|正好|要求|每行|共|只有|应有|exactly)\s*(\d{1,3})\s*(?:列|columns\b)/giu,
-    ),
-  ];
-  const rows = [
-    ...text.matchAll(
-      /(?:固定|必须(?:有|为)?|恰好|严格|正好|要求|共|只有|应有|exactly)\s*(\d{1,7})\s*(?:行数据|条记录|个?数据行|data rows\b|records\b)/giu,
-    ),
-  ];
-  const expectedCols = columns.length === 1 ? Number(columns[0][1]) : undefined;
-  const expectedRows = rows.length === 1 ? Number(rows[0][1]) : undefined;
-  if (actual.error === 'ragged' && (consistent || expectedCols !== undefined))
+  if (actual.error === 'ragged' && (rule.consistent || rule.columns !== undefined))
     return 'column_mismatch';
-  if (parse && ['ragged', 'quotes'].includes(String(actual.error))) return 'invalid_table';
+  if (
+    (rule.format === 'csv' || rule.format === 'tsv') &&
+    ['ragged', 'quotes'].includes(String(actual.error))
+  )
+    return 'invalid_table';
   if (
     typeof actual.columns === 'number' &&
-    expectedCols !== undefined &&
-    actual.columns !== expectedCols
+    rule.columns !== undefined &&
+    actual.columns !== rule.columns
   )
     return 'column_mismatch';
-  if (typeof actual.rows === 'number' && expectedRows !== undefined && actual.rows !== expectedRows)
+  if (typeof actual.rows === 'number' && rule.rows !== undefined && actual.rows !== rule.rows)
     return 'row_mismatch';
+}
+
+function contentProblem(
+  rule: TaskConstraint | undefined,
+  path: string,
+  content: string,
+): Cause | undefined {
+  if (jsonRequired(rule, path)) {
+    try {
+      JSON.parse(content.replace(/^\uFEFF/, ''));
+    } catch {
+      return 'invalid_json';
+    }
+  }
+  if (rule && /\.(csv|tsv)$/iu.test(path))
+    return tableProblem(rule, path, tableShape(path, content));
 }
 
 /** Bounded, advisory history. Never a permission, verified observation, review
@@ -238,17 +246,29 @@ export class ExecutionFeedback {
   private externalEffect = false;
   private readonly writes = new Map<string, string>();
   private readonly binding?: z.infer<typeof recordSchema>;
-  private instruction: string;
-  updateInstruction(text: string) {
-    if(this.binding || this.instruction===text)return;
-    this.instruction = text;
-    this.corrections = 0;
+  private missing?: string;
+  private get deliveries() {
+    const rules = this.scope.constraints?.() ?? [];
+    const current = new Map<string, TaskConstraint & { path: string }>();
+    for (const rule of rules) {
+      if (rule.action !== 'deliver' || !rule.path) continue;
+      if (rule.value === 'forbid') current.delete(rule.path);
+      else current.set(rule.path, { ...rule, path: rule.path });
+    }
+    return [...current.values()];
+  }
+  private active(issue: Issue) {
+    if (!issue.required) return false;
+    const rule = this.deliveries.find((r) => digest(r.path) === issue.target);
+    // A withdrawn or changed format check must not prohibit a corrected retry.
+    return !!rule && (!issue.check || issue.check === sourceMutationDigest(rule));
+  }
+  updateInstruction(_text: string) {
+    this.corrections = this.refused = this.repeatedInvalid = 0;
+    this.missing = undefined;
   }
   constructor(private readonly scope: Scope) {
     const goal = scope.goal();
-    this.instruction = goal
-      ? [goal.objective, ...(goal.userConstraints ?? []).map((c) => c.text)].join('\n')
-      : scope.prompt;
     if (
       scope.goalId &&
       goal?.id === scope.goalId &&
@@ -342,30 +362,43 @@ export class ExecutionFeedback {
   }
 
   get awaitingVerification() {
-    return !this.scope.goalId && (this.issues.some((i) => i.required) || this.writes.size > 0);
+    return !this.scope.goalId && this.deliveries.length > 0;
   }
 
   async observe(input: Observation, read?: FileCheck) {
     if (input.name !== 'apply_patch') return this.observePath(input, read);
     let paths: string[];
-    try { paths = patchPaths(record(input.args).patch as string); }
-    catch { return this.observePath(input, read); }
+    try {
+      paths = patchPaths(record(input.args).patch as string);
+    } catch {
+      return this.observePath(input, read);
+    }
     let problem;
     for (const path of paths) {
-      const file = input.patchFiles?.find(f => f.path === path);
+      const file = input.patchFiles?.find((f) => f.path === path);
       const observed = await this.observePath(input, read, path, file?.after);
       if (observed) problem = observed;
     }
     return problem;
   }
 
-  private async observePath(input: Observation, read?: FileCheck, patchPath?: string, after?: string | null) {
+  private async observePath(
+    input: Observation,
+    read?: FileCheck,
+    patchPath?: string,
+    after?: string | null,
+  ) {
     const parsed = tools.safeParse(input.name);
     if (!parsed.success || !sha.safeParse(input.ref).success || !this.current()) return;
     const tool = parsed.data;
+    if (mutations.has(tool)) this.missing = undefined;
     const args: Record<string, unknown> = patchPath
-      ? {...record(input.args), path: patchPath, ...(typeof after === 'string' ? {content:after} : {})}
-      : record(input.args),
+        ? {
+            ...record(input.args),
+            path: patchPath,
+            ...(typeof after === 'string' ? { content: after } : {}),
+          }
+        : record(input.args),
       path = pathOf(args),
       target = path && digest(path);
     const raw = input.result.content.find((p) => p.type === 'text')?.text ?? '';
@@ -393,21 +426,24 @@ export class ExecutionFeedback {
     const failed = input.failed || details.failed === true || details.outcome === 'failed';
     const unknown = effect?.outcome === 'unknown' || details.outcome === 'unknown';
     const operation = signature(tool, args);
-    const required = !!path && mutations.has(tool) && requested(this.instruction, path);
+    const rule =
+      path && mutations.has(tool)
+        ? deliveryRequirement(this.scope.constraints?.(), path)
+        : undefined;
+    const required = !!rule;
     const runtime = this.scope.goal()?.runtime;
     const intended =
-      (tool === 'write_file' || tool === 'apply_patch') && typeof args.content === 'string' ? digest(args.content) : undefined;
+      (tool === 'write_file' || tool === 'apply_patch') && typeof args.content === 'string'
+        ? digest(args.content)
+        : undefined;
     const invalidContent = () => {
-      if ((tool !== 'write_file' && tool !== 'apply_patch') || !path || typeof args.content !== 'string') return;
-      if (/\.json$/i.test(path) && jsonRequired(this.instruction, path)) {
-        try {
-          JSON.parse(args.content.replace(/^\uFEFF/, ''));
-        } catch {
-          return 'invalid_json' as const;
-        }
-      }
-      if (required && /\.(?:csv|tsv)$/i.test(path))
-        return tableProblem(this.instruction, path, tableShape(path, args.content));
+      if (
+        (tool !== 'write_file' && tool !== 'apply_patch') ||
+        !path ||
+        typeof args.content !== 'string'
+      )
+        return;
+      return contentProblem(rule, path, args.content);
     };
     let version = input.source?.files.find((f) => f.path === path)?.sha256;
     const issue = (cause: Cause) =>
@@ -420,6 +456,9 @@ export class ExecutionFeedback {
         count: 1,
         intended,
         required,
+        ...(rule &&
+          failedChecks.has(cause) &&
+          cause !== 'module' && { check: sourceMutationDigest(rule) }),
         source: runtime?.sourceVersion,
         environment: runtime?.environmentVersion,
         version,
@@ -462,16 +501,20 @@ export class ExecutionFeedback {
       if (!this.scope.goalId && sha256 && required) this.writes.set(path, sha256);
       else this.writes.delete(path);
       version = sha256 ?? version;
-      if (payload.invalidJson === true && jsonRequired(this.instruction, path))
-        return issue('invalid_json');
+      if (payload.invalidJson === true && jsonRequired(rule, path)) return issue('invalid_json');
       const problem =
         payload.tableShape && required
-          ? tableProblem(this.instruction, path, payload.tableShape)
+          ? tableProblem(rule, path, payload.tableShape)
           : invalidContent();
       if (problem) return issue(problem);
-      if (record(payload.moduleLinks).status === 'faults' ||
-          (tool === 'apply_patch' && Array.isArray(payload.moduleChecks) &&
-            payload.moduleChecks.some(item => record(item).path === path && record(item).status === 'faults')))
+      if (
+        record(payload.moduleLinks).status === 'faults' ||
+        (tool === 'apply_patch' &&
+          Array.isArray(payload.moduleChecks) &&
+          payload.moduleChecks.some(
+            (item) => record(item).path === path && record(item).status === 'faults',
+          ))
+      )
         return issue('module');
     } else {
       const oldCount = this.issues.length;
@@ -514,7 +557,9 @@ export class ExecutionFeedback {
   }
 
   hint() {
-    if (!this.current() || !this.issues.length) return '';
+    if (!this.current()) return '';
+    if (this.missing) return this.missing;
+    if (!this.issues.length) return '';
     const runtime = this.scope.goal()?.runtime;
     const ordered = [
       ...this.issues.filter((i) => !i.required),
@@ -545,7 +590,7 @@ export class ExecutionFeedback {
   async before(name: string, args: unknown, read: FileCheck) {
     if (name === 'apply_patch') {
       for (const path of patchPaths(record(args).patch as string)) {
-        const problem = await this.beforePath(name, {...record(args), path}, read);
+        const problem = await this.beforePath(name, { ...record(args), path }, read);
         if (problem) return problem;
       }
       return;
@@ -579,7 +624,7 @@ export class ExecutionFeedback {
     )
       return;
     const sameInvalidContent =
-      previous.required &&
+      this.active(previous) &&
       tool.data === 'write_file' &&
       failedChecks.has(previous.cause) &&
       previous.cause !== 'module';
@@ -605,7 +650,7 @@ export class ExecutionFeedback {
     if (!this.current() || !this.binding) return;
     const runtime = this.scope.goal()?.runtime;
     for (const issue of this.issues) {
-      if (!issue.required || !issue.target) continue;
+      if (!this.active(issue) || !issue.target) continue;
       const file = evidence.find(
         (e) => e.kind === 'file' && digest(observedDirectoryPath(e.ref) ?? '') === issue.target,
       );
@@ -634,29 +679,84 @@ export class ExecutionFeedback {
     if (this.refused >= 3 || this.repeatedInvalid >= 4)
       return { action: 'end', reason: '重复失败路径未改变，已停止重复执行并保留原始回执。' };
     if (!terminal) return;
-    const unresolved = this.issues.filter((i) => i.required);
+    const unresolved = this.issues.filter((i) => this.active(i));
     if (unresolved.length) {
       const stop = unresolved.find(
         (i) => i.cause === 'unknown' || i.cause === 'permissions' || i.tool === 'delete_file',
       );
       const reason =
         '请求的文件操作或校验尚未通过。' + guidance[(stop ?? unresolved.at(-1)!).cause];
-      const policy = this.scope.retryPolicy?.();
-      const noRetry = policy ? policy === 'forbid' : unquotedInstructions(this.instruction)
-        .split(/[。.,，；;！!\n]/u).some(clause => ['不要重试','不重试','若失败不要重试','失败后停止','失败就停止',
-          '仅尝试一次','do not retry','only try once'].includes(clause.trim().toLowerCase()));
-      if (!stop && !noRetry && !this.externalEffect && this.corrections++ < 2)
-        return { action: 'continue', reason };
-      return { action: 'end', reason };
+      return this.correction(reason, !!stop);
     }
-    for (const [path, expected] of this.writes) {
+    const missing = await this.deliveryProblem(read);
+    this.missing = missing?.reason;
+    if (missing) return this.correction(missing.reason, missing.changed);
+  }
+
+  private correction(reason: string, stop = false): ActDecision {
+    const policy =
+      this.scope.retryPolicy?.() ??
+      this.scope.constraints?.().findLast((r) => r.action === 'retry')?.value;
+    if (!stop && policy !== 'forbid' && !this.externalEffect && this.corrections++ < 2)
+      return { action: 'continue', reason };
+    return { action: 'end', reason };
+  }
+
+  async checkDeliveries(read: FileCheck) {
+    if (!this.current()) return;
+    const missing = await this.deliveryProblem(read);
+    if (missing) throw Error(missing.reason);
+  }
+
+  // A successful shell or external operation may also supply the delivery.
+  // Verify the actual file before asking for work. Never replay the producer.
+  private async deliveryProblem(read: FileCheck) {
+    for (const [index, rule] of this.deliveries.entries()) {
+      const { path } = rule;
+      const item = '第 ' + (index + 1) + ' 个交付项：';
+      const expected = this.writes.get(path);
       const actual = await read(path);
-      if (!actual || actual !== expected)
+      if (expected && expected !== actual)
         return {
-          action: 'end',
           reason:
+            item +
             '提交后无法确认指定文件仍与写入回执一致，已保留当前文件。请核对外部变化或读取权限。',
+          changed: true,
         };
+      if (!actual || !sha.safeParse(actual).success)
+        return {
+          reason:
+            item +
+            '尚未核验已登记的交付文件。核对目标路径、文件是否实际存在和读取权限，勿重复执行外部操作。',
+        };
+      if (
+        this.scope.readText &&
+        (rule.derive ||
+          jsonRequired(rule, path) ||
+          rule.format === 'csv' ||
+          rule.format === 'tsv' ||
+          rule.rows !== undefined ||
+          rule.columns !== undefined ||
+          rule.consistent)
+      ) {
+        const text = await this.scope.readText(path);
+        if (text === undefined || digest(text) !== actual)
+          return { reason: item + '无法读取与交付摘要一致的完整文件，请核对当前版本与文件格式。' };
+        const cause = contentProblem(rule, path, text);
+        if (cause) return { reason: item + guidance[cause] };
+        if (rule.derive && this.scope.verifyDerived) {
+          try {
+            await this.scope.verifyDerived(path, text);
+          } catch (error) {
+            if (error instanceof Error && error.name === 'AbortError') throw error;
+            return {
+              reason:
+                item +
+                '派生值未通过复核。用 read_file.derive 重新读取当前来源，核对字段、计算结果与顺序。',
+            };
+          }
+        }
+      }
     }
   }
 }

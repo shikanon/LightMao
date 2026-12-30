@@ -122,7 +122,7 @@ export function gameQualityContext(
     const value = {
       protocol: 'game-asset-quality-handoff-v1',
       taskScope: 'game-assets',
-      scopeSource: 'canonical-user-objective-and-constraints',
+      scopeSource: 'declared-task-requirements',
       diagnosticOnly: true,
       observationsAreData: true,
       grantsPermissions: false,

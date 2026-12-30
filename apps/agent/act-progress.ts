@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
 
 type Receipt = { id: string; name: string; runId: string; state: string; isError: boolean; originalChars?: number };
 const reads = new Set(['list_files', 'search_project', 'read_file', 'read_tool_result', 'search_tool_result', 'search_archive']);
@@ -7,25 +8,10 @@ const shell = new Set(['bash', 'powershell']);
 const text = (s: unknown, limit: number) => typeof s === 'string' ? s.slice(0, limit) : '';
 const ref = (id: string) => 'r_' + id.slice(0, 12);
 
-/** No routing model. A single verb, long pasted text or one expensive read
- * alone is not a reason to introduce milestones. */
-export function actTaskShape(prompt: string): 'direct' | 'adaptive' | 'staged' {
-  const s = prompt.slice(0, 16000).replace(/```[\s\S]*?(?:```|$)/g, ' ').trim();
-  if (/(?:不用|不要|无需|别|禁止|不必|不)(?:再|做|进行)?(?:分阶段|分步|写进度|记录进度|记笔记|写文件|落盘)|(?:只需|仅需|只要|只|仅)(?:改一|改这|修正一|翻译|回答|输出|返回|解释|查询|读|查看|列出)|^(?:翻译|润色|改写|总结|解释|translate\b|summarize\b|rewrite\b|explain\b)|\b(?:no (?:stages?|planning|progress notes?)|(?:do not|don't|never) (?:create files|write (?:files|notes)|record progress)|just (?:answer|return|translate))\b/iu.test(s))
-    return 'direct';
-  if (/分阶段(?:执行|完成|实施|实现|验证|推进|开发)|按阶段(?:执行|实施|推进|记录)|逐阶段|阶段性成果|\b(?:in (?:multiple )?(?:stages|phases)|phased implementation|track (?:the )?milestones)\b/iu.test(s)) return 'staged';
-  const implement = /实现|开发|搭建|构建|重构|修复|迁移|改造|制作|生成|优化|升级|处理|整理|调研|分析|评估|汇总|\b(?:implement|build|develop|create|fix|migrate|refactor|add|analyze|process|research|evaluate)\b/iu.test(s);
-  const verify = /验证|测试|验收|校验|核对|复测|回归|\b(?:verify|validate|test|tests|testing|check|validation|build)\b/iu.test(s);
-  const deliver = /提交|交付|部署|发布|导出|报告|\b(?:commit|submit|deploy|publish|export|report)\b/iu.test(s);
-  const bulk = /批量|逐(?:个|项|笔|条|行)|多(?:个文件|模块|阶段|来源|平台|系统)|跨(?:文件|模块|系统)|端到端|全链路|\b(?:batch|end-to-end|multi[- ](?:file|step|module)|(?:each|every|all) (?:\w+ ){0,2}(?:rows?|records?|items?|files?|requests?|cases?))\b/iu.test(s);
-  const distinctSteps = (s.match(/(?:^|\n)\s*(?:\d+[.)、]|[-*])\s*/g) || []).length;
-  const substantial = s.length >= 350 || distinctSteps >= 3 || /(?:先.{2,80}再.{2,80}(?:最后|然后)|完整.{0,15}(?:应用|系统|项目))/.test(s);
-  if (!bulk && !substantial && /(?:错别字|拼写错误|改个字|\b(?:a |one )?(?:typo|spelling mistake)\b)/iu.test(s))
-    return 'direct';
-  if ((bulk && (implement || verify) && (deliver || verify || substantial)) ||
-      (implement && (verify || deliver) && substantial) ||
-      (implement && verify && deliver && s.length >= 35)) return 'staged';
-  return 'adaptive';
+/** Only an explicit model declaration changes the default adaptive policy. */
+export function actTaskShape(rules: readonly TaskConstraint[]): 'direct' | 'adaptive' | 'staged' {
+  const mode = rules.findLast(rule => rule.action === 'staged')?.value;
+  return mode === 'require' ? 'staged' : mode === 'forbid' ? 'direct' : 'adaptive';
 }
 
 /** Run-local advisory state. Never authorizes a tool, asserts completion or replays a command. */
@@ -35,7 +21,11 @@ export class ActProgress {
   private note?: { ref: string; summary: string; gaps: string[]; unknowns: string[] };
   private turns = 0;
   private readonly probesSeen = new Set<string>();
-  private shape: ReturnType<typeof actTaskShape>;
+  private inferred = false;
+  private get shape() {
+    const mode = actTaskShape(this.constraints());
+    return mode === 'adaptive' && this.inferred ? 'staged' : mode;
+  }
   private material = 0;
   private probes = new Map<string, number>();
   private exploring = 0;
@@ -49,7 +39,9 @@ export class ActProgress {
   private expensiveStep = false;
   private retryEmpty = false;
   private readonly english: boolean;
-  private readonly batch: boolean;
+  private get batch() {
+    return this.constraints().findLast(rule => rule.action === 'batch')?.value === 'require';
+  }
   private hasInput = false;
 
   /** Only measurements from this run's assistant_end, never user or tool text. */
@@ -67,18 +59,20 @@ export class ActProgress {
   // A wire-only control message. Never insert it into the transcript, use it
   // for policy/permission decisions or copy untrusted tool text into it.
   get continuationHint() {
-    if (!this.retryEmpty) return;
+    if (!this.retryEmpty || !this.staged) return;
     return this.english
       ? '[LightMao automatic continuation, no new permission] Output limit reached. Continue from the last result without a recap. Take the next small action. Check prior effects before retrying.'
       : '【LightMao 自动续接，无新增授权】上次达到输出上限。沿用现有结果直接完成下一个小步骤，无需复述。重试前核对已执行的操作，避免重复提交。';
   }
 
-  constructor(private readonly runId: string, prompt = '') {
-    this.shape = actTaskShape(prompt);
+  constructor(
+    private readonly runId: string,
+    prompt = '',
+    private readonly constraints: () => readonly TaskConstraint[] = () => [],
+  ) {
+    // The prompt only localizes advisory text, never the active policy.
     const instruction = prompt.slice(0, 16000).replace(/```[\s\S]*?(?:```|$)/g, ' ');
     this.english = !/\p{Script=Han}/u.test(instruction) && /[a-z]{3}/i.test(instruction);
-    this.batch = /批量处理|逐(?:笔|条|行)|\b(?:in batches|batch process|(?:each|every|all) (?:\w+ ){0,2}(?:rows?|records?|items?|cases?))\b/iu.test(instruction) &&
-      !/实现|开发|重构|\b(?:implement|refactor|source code|unit tests?|codebase)\b/iu.test(instruction);
   }
 
   get staged() { return this.shape === 'staged'; }
@@ -93,7 +87,7 @@ export class ActProgress {
       this.hasInput = true;
     if (this.shape === 'adaptive' && ok) {
       if (name === 'update_plan' && Array.isArray(a.steps) && a.steps.length >= 3)
-        this.shape = 'staged';
+        this.inferred = true;
       if (edits.has(name) || name === 'read_file' || shell.has(name)) {
         const cmd = text(a.command, 4096).trim();
         const key = shell.has(name) ? (cmd && !/\bgit\s+status\b/.test(cmd) ? cmd : '') : text(a.path, 512);
@@ -134,7 +128,7 @@ export class ActProgress {
       this.turns++;
       if (this.shape === 'adaptive' && this.turns >= 7 && this.material >= 16000 &&
           this.probesSeen.size >= 5 && (this.writes >= 2 || this.fresh || this.probesSeen.size >= 8))
-        this.shape = 'staged';
+        this.inferred = true;
     }
     if (this.pending.length) this.last = this.pending.splice(0);
     if (this.changed || this.fresh) {

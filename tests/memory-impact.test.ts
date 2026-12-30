@@ -15,7 +15,7 @@ import { MemoryDelivery } from '../apps/agent/project-memory-delivery.ts';
 import { observeCitedCorrection } from '../apps/agent/project-memory-feedback.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { listFailureHints } from '../apps/agent/memory-failure-hints.ts';
-import { memoryTempDir, grantMemoryProject } from './project-memory-fixture.ts';
+import { assignMemory, memoryTempDir, grantMemoryProject } from './project-memory-fixture.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 
 const owner = 'owner',
@@ -297,6 +297,7 @@ test('feedback is owner scoped, reversible, conflict checked and distinct from s
     text: '刚才那条经验不适用',
     at: new Date().toISOString(),
   };
+  assignMemory(msg,row.sessionId,{action:'feedback'});
   observeCitedCorrection(db, owner, projectId, row.sessionId, { ...msg, sample: true });
   assert.equal(report().rows[0].corrected, false);
   observeCitedCorrection(db, owner, projectId, row.sessionId, msg);

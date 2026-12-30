@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ActContinuation, ActProgress, actTaskShape, actTruncation } from '../apps/agent/act-progress.ts';
 
+const stagedRule = (quote: string, value: 'require' | 'forbid' = 'require') =>
+  () => [{messageId:'u',action:'staged',value,quote} as const];
+
 test('long exploration receives soft guidance, a real edit or test resets it, private notes grant nothing', () => {
-  const p = new ActProgress('a', '分阶段实现和测试应用');
+  const p = new ActProgress('a', '分阶段实现和测试应用', stagedRule('分阶段实现和测试应用'));
   const receipt = { id: 'e'.repeat(64), name: 'bash', runId: 'a', state: 'completed', isError: false };
   for (let i = 0; i < 12; i++) {
     p.observe(receipt, { command: 'git status; ls ' + i });
@@ -68,14 +71,15 @@ test('simple work incurs no stage instruction, including a large read, a single 
 test('compound requests, substantive plans and multi-source execution can enable stages without an extra turn', () => {
   for (const prompt of ['分阶段实现并测试这个工具', '跨模块迁移，验证并发布', '批量处理表格，逐条核对后导出',
     'Process each open record and submit the decisions.', 'Develop and test multiple files, then publish the report.']) {
-    assert.equal(actTaskShape(prompt), 'staged', prompt);
-    const p = new ActProgress('run', prompt);
+    assert(!new ActProgress('run', prompt).staged);
+    assert.equal(actTaskShape(stagedRule(prompt)()), 'staged', prompt);
+    const p = new ActProgress('run', prompt, stagedRule(prompt));
     assert.match(p.guidance(true), /progress.md/);
     assert(!p.guidance(false).includes('record_progress'));
   }
   const receipt = { id:'b'.repeat(64), name:'read_file', runId:'run', state:'completed', isError:false, originalChars:4100 };
   const a = new ActProgress('run', '检查现有的项目');
-  const b = new ActProgress('run', '不要分阶段');
+  const b = new ActProgress('run', '不要分阶段', stagedRule('不要分阶段','forbid'));
   for (const p of [a,b]) {
     for (let n = 0; n < 8; n++) {
       p.observe(receipt,{path:'file'+n});
@@ -140,7 +144,7 @@ test('only a staged task with no action or visible output gets a temporary conti
   small.generation('length', 16384, 0, 0);
   assert(!small.needsSmallStep);
   assert(!small.continuationHint);
-  const staged = new ActProgress('staged','分阶段完成并验证');
+  const staged = new ActProgress('staged','分阶段完成并验证', stagedRule('分阶段完成并验证'));
   staged.generation('toolUse', 10500, 2, 500);
   assert(staged.needsSmallStep);
   assert(!staged.continuationHint);
@@ -156,7 +160,12 @@ test('only a staged task with no action or visible output gets a temporary conti
 });
 
 test('early milestone follows successful inspection, respects tool availability and stops after a note', () => {
-  const p = new ActProgress('r', 'Process each open record and submit the decisions.');
+  const quote = 'Process each open record and submit the decisions.';
+  let batch = false;
+  const p = new ActProgress('r', quote, () => [
+    ...stagedRule(quote)(),
+    ...(batch ? [{ messageId: 'u', action: 'batch', value: 'require', quote } as const] : []),
+  ]);
   const receipt = {id:'1'.repeat(64), name:'read_file', runId:'r', state:'completed', isError:false};
   assert(!p.guidance(true).includes('Now use'));
   for (const path of ['a','b']) {
@@ -167,6 +176,8 @@ test('early milestone follows successful inspection, respects tool availability 
   p.observe(receipt, {path:'c'});
   p.finishTurn();
   assert.match(p.guidance(true), /Now use record_progress/);
+  assert.match(p.guidance(true), /one unit/);
+  batch = true;
   assert.match(p.guidance(true), /representative item/);
   assert(!p.guidance(false).includes('record_progress'));
   assert(!p.stats().hasNote);
@@ -175,12 +186,12 @@ test('early milestone follows successful inspection, respects tool availability 
   assert(!p.guidance(true).includes('Now use'));
   assert(!p.guidance(true).includes('untrusted'));
   assert.equal(new ActProgress('r', 'Fix a typo in the header, test and commit this change.').guidance(true), '');
-  const coding = new ActProgress('r','Implement in phases and verify batch processing for all rows.');
+  const coding = new ActProgress('r','Implement in phases and verify batch processing for all rows.', stagedRule('Implement in phases and verify batch processing for all rows.'));
   assert.match(coding.guidance(true), /one unit/);
 });
 
 test('automatic continuation keeps the existing stage policy stable and never repeats tool data', () => {
-  const p = new ActProgress('r', 'Implement in phases and run tests.');
+  const p = new ActProgress('r', 'Implement in phases and run tests.', stagedRule('Implement in phases and run tests.'));
   for (let i = 0; i < 6; i++) {
     p.observe({id:'a'.repeat(64),name:'read_file',runId:'r',state:'completed',isError:false},
       {path:'PRIVATE_INPUT_' + i});

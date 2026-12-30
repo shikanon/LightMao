@@ -9,6 +9,15 @@ export const taskActions = [
   'test',
   'retry',
   'continuous',
+  'playtest',
+  'gameAssets',
+  'gameMotion',
+  'matchReference',
+  'collaborate',
+  'deliver',
+  'staged',
+  'batch',
+  'consult',
 ] as const;
 export interface TaskConstraint {
   messageId: string;
@@ -16,11 +25,26 @@ export interface TaskConstraint {
   action: (typeof taskActions)[number];
   value: 'require' | 'forbid';
   command?: string;
+  /** A single named delivery. Rows count data records, excluding the header. */
+  path?: string;
+  format?: 'json' | 'csv' | 'tsv' | 'raw';
+  rows?: number;
+  columns?: number;
+  consistent?: boolean;
+  derive?: {
+    field: string;
+    listField?: string;
+    counts?: number[];
+    codePath?: string;
+    constantOnly?: boolean;
+  };
 }
 /** Original text is stored once on the session. Never copy generated plans into this list. */
 export interface TaskRequirements {
   revision: number;
   messageIds: string[];
   sourceRunId?: string;
+  /** Immutable excerpts provided only by the host for cross-session delegation. */
+  delegated?: { id: string; text: string }[];
   constraints: TaskConstraint[];
 }

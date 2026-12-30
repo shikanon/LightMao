@@ -1,18 +1,5 @@
 import { memoryContentSha } from './memory-evidence.ts';
 
-// Narrow by design. A mixed task, a correction awaiting review or a message
-// merely quoting an assignment must retain its normal tools.
-export function simpleDeclaration(prompt: string) {
-  return (
-    /^(?:请记住|项目记忆|Remember)\s*[:：]\s*[\p{L}\p{N}_ -]{1,60}\s*[=：:]\s*[\p{L}\p{N}_./+@-]{1,100}[。]?$/iu.test(
-      prompt.trim(),
-    ) &&
-    !/(?:然后|同时|并且|并请|(?:并|再)(?:修改|执行|打开|读取|写入|生成|创建|更新|保存|输出|删除|移除|导出|发|提交|合并|上传|检查)|\b(?:and|then)\b)/iu.test(
-      prompt,
-    )
-  );
-}
-
 function locator(args: unknown) {
   if (!args || typeof args !== 'object' || 'trial' in args || !('source' in args)) return;
   const src = args.source;

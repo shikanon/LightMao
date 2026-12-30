@@ -63,7 +63,7 @@ async function prepareProfile(session) {
     // Chromium handles ordinary user downloads. An Agent click can supply a
     // destination without opening a blocking Save dialog in another window.
     session.on('will-download', (_event, item, contents) => {
-      views.get(contents?.id)?.download?.(item);
+      views.get(contents?.id)?.download?.(item, contents);
     });
     require('./browser-permissions.cjs').installPermissions(session);
     session.setDevicePermissionHandler(() => false);

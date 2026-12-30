@@ -32,7 +32,9 @@ async function personalService(t: TestContext) {
       res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
     const response = { id: 'resp_mock', model: body.model, status: 'in_progress', output: [] };
     send('response.created', { response });
-    const tool = !body.input.some((v: any) => v.type === 'function_call_output');
+    const policy = body.text?.format?.type === 'json_object';
+    if (policy) assert(!JSON.stringify(body.input).includes('input_image'));
+    const tool = !policy && !body.input.some((v: any) => v.type === 'function_call_output');
     const item = tool
       ? {
           id: 'fc_1',
@@ -45,7 +47,9 @@ async function personalService(t: TestContext) {
       : { id: 'msg_mock', type: 'message', role: 'assistant', content: [], status: 'in_progress' };
     send('response.output_item.added', { item, output_index: 0 });
     const part = { type: 'output_text', text: '', annotations: [] };
-    const text = 'Personal model result';
+    const text = policy ? JSON.stringify(JSON.stringify(body.input).includes('Do not upload.')
+      ? {sendImages:'forbid', quote:'Do not upload.'} : {sendImages:'unspecified'})
+      : 'Personal model result';
     if (tool) send('response.function_call_arguments.delta', { delta: '{}', output_index: 0 });
     else {
       send('response.content_part.added', { part, output_index: 0, content_index: 0 });
@@ -215,7 +219,10 @@ test('custom Responses image input sends a selected preview with text only when 
       run = await good<Run>('/local/runs/' + run.id);
     }
     assert.equal(run.status, 'completed', run.error);
-    const input = received[start].body.input;
+    const inputs = received.slice(start).map(r => r.body);
+    const classified = inputs.filter(body => body.text?.format?.type === 'json_object');
+    assert.equal(classified.length, revision === 1 || revision === 2 ? 1 : 0);
+    const input = inputs.find(body => body.text?.format?.type !== 'json_object').input;
     const user = input.find(
       (m: any) => m.role === 'user' && JSON.stringify(m.content).includes(prompt),
     );

@@ -18,7 +18,7 @@ const native = ['run_godot', 'read_engine_log', 'run_godot_playtest', 'read_play
 
 test('Godot requests retain complete native tools without automatically loading the browser playtest schema', () => {
   for (const [intent, engine] of [
-    ['请在 Godot 中运行 tests/smoke.gd，读取实际日志', undefined],
+    ['请在 Godot 中运行 tests/smoke.gd，读取实际日志', 'Godot'],
     ['继续复刻参考录屏里的游戏', 'Godot'],
   ]) {
     const loader = capabilityLoader(pool, intent!, false, undefined, { gameTeamActive:true, engine });
@@ -48,10 +48,12 @@ test('browser projects use browser declarations while unknown and explicitly mix
   }
 });
 
-test('explicit engine intent overrides project default and legacy game state remains discoverable without granting permission', async () => {
+test('an explicit model selection loads another engine without overriding permissions or inferring scope from language', async () => {
   const explicit = capabilityLoader(pool, '用浏览器游戏试玩', false, undefined, { gameTeamActive:true, engine: 'Godot' });
+  assert(!names(explicit).includes('run_browser_playtest'));
+  assert(names(explicit).includes('run_godot'));
+  await explicit.select().find(t=>t.name==='load_capabilities')!.execute('load', {groups:['browser_playtest']});
   assert(names(explicit).includes('run_browser_playtest'));
-  assert(!names(explicit).includes('run_godot'));
   const persisted: string[][] = [];
   const loader = capabilityLoader(pool, '运行Godot游戏', false, undefined, {
     gameTeamActive:true, engine: 'Godot', onLoaded: groups => persisted.push(groups),

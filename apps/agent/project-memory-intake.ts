@@ -1,17 +1,18 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
-import { activeIntents, isLocalIntent } from './memory-intent.ts';
+import { bindMemoryDirective, localDirective, readMemoryDirective, type MemoryDirective } from './memory-directive.ts';
+import { readHistoryEvidence } from './history-memory-evidence.ts';
+import { activeIntents } from './memory-intent.ts';
 import { memoryRuleKey } from './project-memory-replacement.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ChatMessage, ToolDetail } from '../../packages/shared/types.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
 import {
   memoryContentSha,
-  readMemoryEvidence,
   type MemoryEvidenceSource,
 } from './memory-evidence.ts';
 import { ProjectMemoryFiles } from './project-memory-files.ts';
-import { parseProjectMemoryCorrection, parseProjectMemoryObservation, transientMemoryFact } from './project-memory-correction.ts';
+import { projectCorrection,projectObservation } from './project-memory-correction.ts';
 import { bindSubagentMemory, SubagentMemoryService } from './subagent-memory.ts';
 import { memoryCodePaths } from './project-memory-review.ts';
 import { MAIN_REPAIR_KIND, lessonObservation, memoryToolReceipt, orderedChildRepair, orderedMainRepair } from './project-memory-receipts.ts';
@@ -49,6 +50,7 @@ const locatorSchema = z
   .strict();
 const proposalSchema = z
   .object({
+    temporary: z.boolean().optional(),
     title: z.string().trim().min(1).max(120),
     category: z.enum([
       'decisions',
@@ -95,11 +97,11 @@ function bindSource(store: Store, owner: string, projectId: string, request: Sou
   const { quote: requestedQuote, range: requestedRange, expectedSha256, ...identity } = request;
   let original: string | undefined;
   try {
-    original = readMemoryEvidence(store, owner, projectId, { ...identity, quote: '', sha256: '' });
+    original = readHistoryEvidence(store, owner, projectId, { ...identity, quote: '', sha256: '' });
   } catch {
     // Invalid or retained-away checkpoints cannot substantiate a new note.
   }
-  if (!original || (identity.kind === 'message' && isLocalIntent(original))) return;
+  if (!original) return;
   let range = requestedRange;
   if (requestedQuote !== undefined) {
     const start = original.indexOf(requestedQuote);
@@ -116,8 +118,15 @@ function bindSource(store: Store, owner: string, projectId: string, request: Sou
   // Queued user events from older hosts may bind only a first-line range.
   // Recheck the full message before allowing even a provisional publication.
   if (event?.trigger === 'user-correction' || event?.trigger === 'user-observation') {
+    const row=store.db.prepare(`SELECT json_extract(m.value,'$.memoryDirective') AS directive
+      FROM records r,json_each(r.data,'$.messages') m WHERE r.kind='session'
+      AND r.owner=? AND r.id=? AND json_extract(r.data,'$.projectId')=?
+      AND json_extract(m.value,'$.id')=? AND json_extract(m.value,'$.role')='user'
+      AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0`)
+      .get(owner,identity.sessionId,projectId,identity.ref);
+    const directive=readMemoryDirective(original,row?.directive,identity.ref,identity.sessionId);
     const parsed = event.trigger === 'user-correction'
-      ? parseProjectMemoryCorrection(original) : parseProjectMemoryObservation(original);
+      ? projectCorrection(original,directive) : projectObservation(original,directive);
     if (!parsed || parsed.start !== range.start || parsed.end !== range.end) return;
     const claim = 'subject' in parsed ? parsed.subject + '：' + parsed.current : parsed.claim;
     if (event.claim !== claim) return;
@@ -174,22 +183,50 @@ export class ProjectMemoryIntake {
     });
   }
 
+  async applyDirective(owner: string, projectId: string, sessionId: string, message: ChatMessage,
+    raw:MemoryDirective, writable:boolean, persist:()=>void) {
+    const directive=bindMemoryDirective(message,sessionId,raw);
+    const local=localDirective(directive);
+    if(!local && !writable) throw Error('当前会话仅可调整临时约定，不能更新项目记忆。');
+    const previous=message.memoryDirective;
+    if(previous && JSON.stringify(previous)!==JSON.stringify(directive))
+      throw Error('同一用户消息已有其他记忆回执，不能覆盖。');
+    let event: IntakeEvent|undefined;
+    this.store.db.exec('SAVEPOINT user_memory_directive');
+    try {
+      message.memoryDirective=directive;
+      persist();
+      if(!local) event=this.captureUserMessage(owner,projectId,sessionId,message);
+      this.store.db.exec('RELEASE user_memory_directive');
+    } catch(error) {
+      message.memoryDirective=previous;
+      this.store.db.exec('ROLLBACK TO user_memory_directive; RELEASE user_memory_directive');
+      throw error;
+    }
+    if(local) return local.reset?'局部覆盖已撤销。恢复默认是操作，不可作为业务值。':'已记录局部约定，仅在指定范围内使用。';
+    if(!event) return '已核对反馈。只有与上次实际引用的唯一版本匹配时才调整排序。';
+    await this.drainThrough(owner,projectId,event.id);
+    return await this.declarationNotice(owner,projectId,event.id) || '尚未收到有效记忆回执。';
+  }
+
   /** Call from the transaction persisting the original user message. */
   captureUserMessage(owner: string, projectId: string, sessionId: string, message: ChatMessage) {
     if (!isUser(message)) return;
+    const directive=readMemoryDirective(message.text,message.memoryDirective,message.id,sessionId);
+    if(!directive || localDirective(directive)) return;
     observeCitedCorrection(this.store, owner, projectId, sessionId, message);
-    const correction = parseProjectMemoryCorrection(message.text);
+    const correction = projectCorrection(message.text,directive);
     if (!correction) {
-      const observation = parseProjectMemoryObservation(message.text);
+      const observation = projectObservation(message.text,directive);
       if (!observation) return;
       return this.record(owner, projectId, 'user-observation', {
-        title: observation.title, category: 'pitfalls', claim: observation.claim,
+        title: observation.title, temporary: directive.temporary, category: 'pitfalls', claim: observation.claim,
         source: { kind: 'message', sessionId, ref: message.id, expectedSha256: memoryContentSha(message.text),
           range: { start: observation.start, end: observation.end } },
       });
     }
     return this.record(owner, projectId, 'user-correction', {
-      title: correction.subject,
+      title: correction.subject, temporary: directive.temporary,
       category: correction.previous ? 'decisions' : 'general',
       claim: correction.subject + '：' + correction.current,
       source: {
@@ -308,6 +345,7 @@ export class ProjectMemoryIntake {
         type: 'object',
         properties: {
           ...(manageTrial ? { trial: trialParameters } : {}),
+          temporary: { type:'boolean',description:'本轮暂态事实或临时约定，不能跨会话引用' },
           title: { type: 'string', minLength: 1, maxLength: 120, pattern: '\\S' },
           category: {
             type: 'string',
@@ -356,7 +394,7 @@ export class ProjectMemoryIntake {
           const result = await manageTrial(trial);
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
         }
-        const { title, category, claim, source, tags, aliases, replacesNoteId, codePaths } = proposalSchema
+        const { title, category, claim, source, tags, aliases, replacesNoteId, codePaths, temporary } = proposalSchema
           .extend({
             source: z
               .object({
@@ -369,7 +407,7 @@ export class ProjectMemoryIntake {
               .refine(s => (s.range === undefined) !== (s.quote === undefined), '必须提供 range 或 quote 中的一项'),
           })
           .parse(raw);
-        if (isLocalIntent(title) || isLocalIntent(claim)) throw new Error('临时约定仅在本轮、会话或分支内适用。');
+        if(temporary) throw Error('临时信息不保存为跨会话经验。');
         if (source.kind === 'tool') {
           const tool = this.store.get<ToolDetail>('tool-detail', source.ref, owner);
           if (!tool || !visibleRunIds.has(tool.runId) ||
@@ -499,7 +537,7 @@ export class ProjectMemoryIntake {
             body: event.claim,
             tags: [...new Set([...(event.tags ?? []), ...(event.aliases ?? [])])],
             proposedReplacementId: event.replacesNoteId, codeVersions: event.codeVersions,
-            optimistic: !transientMemoryFact(event.title, event.claim),
+            optimistic: !event.temporary,
             source,
           },
         );

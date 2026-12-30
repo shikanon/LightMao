@@ -177,13 +177,9 @@ export class Activity {
   maintain(a: Account) {
     if (this.active === a.key && this.clock() >= this.cleanupAt) this.expire(a);
   }
-  forModel(a: Account, prompt: string) {
+  forModel(a: Account, prompt: string, recent = false) {
     const p = a.preferences();
     if (!p.shareSummaries || !p.applications || !allowed(p, this.clock())) return [];
-    const recent =
-      /(刚才|刚刚|刚看的|屏幕|窗口|最近在|上次打开|之前看|还开着|正在看|刚打开|那个文档|这份文档|当前应用|电脑记录|电脑活动|刚用过|最近操作|刚在|上一个文件)/.test(
-        prompt,
-      );
     const question = prompt.normalize('NFKC').toLowerCase();
     return this.list(a)
       .filter(

@@ -5,15 +5,20 @@ import {
   boundPlanSource,
   declareRequirements,
   restrictedCommand,
+  requiredCommands,
+  delegatedRequirements,
   restoreInstructions,
   taskRequirements,
   userRequirements,
 } from '../apps/agent/task-requirements.ts';
 import { generalRequestWorkMode } from '../packages/shared/general-request-mode.ts';
 import type { Run, Session } from '../packages/shared/types.ts';
-import { directCommands } from '../apps/agent/general-verification-policy.ts';
-import { visualPreviewForbidden, noVisualUpload } from '../apps/agent/visual-restrictions.ts';
-import { sessionSettingOnly } from '../apps/agent/memory-intent.ts';
+
+import {
+  imageInstruction,
+  visualPreviewForbidden,
+  noVisualUpload,
+} from '../apps/agent/visual-restrictions.ts';
 import { portableTarget } from '../apps/agent/computer/portable.ts';
 import { computerPlatform } from '../apps/agent/computer/platform.ts';
 import { systemBrowserTool } from '../apps/agent/system-browser.ts';
@@ -25,7 +30,7 @@ test('lifecycle constraints have distinct targets and quoted examples are not co
     '在浏览器逐项修复网页，持续执行直到验收通过',
     '修复项目，持续执行直到完成，do not run tests',
   ]) {
-    assert.equal(generalRequestWorkMode({ prompt, access: 'write' }), 'goal');
+    assert.equal(generalRequestWorkMode({ prompt, access: 'write', continuous: true }), 'goal');
     assert.equal(generalRequestWorkMode({ prompt, access: 'write', workMode: 'act' }), 'act');
   }
   assert.equal(
@@ -39,6 +44,7 @@ test('lifecycle constraints have distinct targets and quoted examples are not co
   assert.equal(
     generalRequestWorkMode({
       prompt: 'Fix the app until all tests pass, do not push',
+      continuous: true,
       access: 'write',
     }),
     'goal',
@@ -50,20 +56,51 @@ test('lifecycle constraints have distinct targets and quoted examples are not co
   assert.equal(
     visualPreviewForbidden({
       objective: '请预览首页\n不要预览',
-      constraints: [{ messageId: 'old', action: 'preview', value: 'require', quote: '请预览首页' }],
+      constraints: [
+        { messageId: 'old', action: 'preview', value: 'require', quote: '请预览首页' },
+        { messageId: 'new', action: 'preview', value: 'forbid', quote: '不要预览' },
+      ],
     }),
     true,
   );
   assert.equal(visualPreviewForbidden('不要运行线上部署，完成后预览本地页面'), false);
   assert.equal(visualPreviewForbidden('把按钮“不要预览”改成“开始预览”'), false);
   assert.equal(noVisualUpload('不要上传视频，先对比两张截图'), false);
-  assert.equal(noVisualUpload('不要上传图片'), true);
-  assert.equal(sessionSettingOnly('本会话语言：中文并修复登录页'), false);
-  assert.equal(sessionSettingOnly('本会话 身份=测试员并检查首页'), false);
-  assert.deepEqual(directCommands('修复登录页。\n请运行 npm test'), ['npm test']);
-  assert.deepEqual(directCommands('修复登录页，不要改接口，然后运行 npm test'), ['npm test']);
-  assert.deepEqual(directCommands('请运行 pytest 和 pnpm lint'), ['pytest', 'pnpm lint']);
-  assert.deepEqual(directCommands('举例说明“请运行 pytest”'), []);
+  assert.equal(
+    noVisualUpload({
+      objective: '不要上传图片',
+      constraints: [
+        { messageId: 'u', action: 'sendImages', value: 'forbid', quote: '不要上传图片' },
+      ],
+    }),
+    true,
+  );
+  const state = delegatedRequirements([
+    { id: '1', text: '修复登录页，不要改接口，然后运行 npm test' },
+    { id: '2', text: '测试先不跑。' },
+    { id: '3', text: '只需要验一下 pytest -q。举例说明“请运行 pnpm lint”' },
+  ]);
+  declareRequirements(
+    state,
+    [],
+    [
+      { action: 'test', value: 'require', quote: '运行 npm test', command: 'npm test' },
+      { action: 'test', value: 'forbid', quote: '测试先不跑' },
+      { action: 'test', value: 'require', quote: '只需要验一下 pytest -q', command: 'pytest -q' },
+    ],
+  );
+  assert.deepEqual(requiredCommands(state.constraints), ['pytest -q']);
+  assert.equal(restrictedCommand(state, 'pytest -q'), undefined);
+  assert.ok(restrictedCommand(state, 'npm test'));
+  assert.throws(
+    () =>
+      declareRequirements(
+        state,
+        [],
+        [{ action: 'test', value: 'require', quote: '运行 npm test', command: 'pytest -q' }],
+      ),
+    /逐字/,
+  );
 });
 
 test('one message identity across plan, amendments, disposition and retries', () => {
@@ -196,4 +233,122 @@ test('default-browser dispatch asks for native attachment without claiming the p
   const result = await tool.execute('1', { url: 'https://example.org' });
   assert.deepEqual(result.details, { dispatched: true, observed: false, next: 'computer_observe' });
   assert.match(JSON.stringify(result.content), /w-9/);
+});
+
+test('delivery rules bind exact user paths and numeric criteria, independently of staging and consultation', () => {
+  const quote =
+    'Summarise first. In stages, write ./out/a.csv (30 rows, 2 columns) and out/b.json.';
+  const messages: Session['messages'] = [
+    { id: 'u', role: 'user', text: quote, mode: 'ark', at: 't', runId: 'r' },
+    {
+      id: 'v',
+      role: 'user',
+      text: 'Cancel out/a.csv. Skip the stages.',
+      mode: 'ark',
+      at: 't2',
+      runId: 'r',
+    },
+  ];
+  const state = taskRequirements(undefined, messages, 'u');
+  const csv = {
+    action: 'deliver',
+    value: 'require',
+    quote,
+    path: './out/a.csv',
+    format: 'csv',
+    rows: 30,
+    columns: 2,
+  } as const;
+  for (const invalid of [
+    { ...csv, path: 'a.csv' },
+    { ...csv, path: 'out/a' },
+    { ...csv, path: undefined },
+    { ...csv, format: 'tsv' as const },
+    { ...csv, rows: 3 },
+    { ...csv, action: 'staged' as const },
+  ])
+    assert.throws(() => declareRequirements(state, messages, [invalid]));
+  assert.equal(state.constraints.length, 0);
+  declareRequirements(state, messages, [
+    { action: 'staged', value: 'require', quote: 'In stages' },
+    { action: 'consult', value: 'require', quote: 'Summarise first' },
+    csv,
+    { action: 'deliver', value: 'require', quote, path: 'out/b.json', format: 'json' },
+  ]);
+  assert.deepEqual(
+    state.constraints.filter((c) => c.path).map((c) => c.path),
+    ['out/a.csv', 'out/b.json'],
+  );
+  appendRequirement(state, 'v');
+  declareRequirements(state, messages, [
+    { action: 'deliver', value: 'forbid', quote: 'Cancel out/a.csv.', path: 'out/a.csv' },
+    { action: 'staged', value: 'forbid', quote: 'Skip the stages.' },
+  ]);
+  assert.equal(state.constraints.length, 4);
+  assert.equal(state.constraints.find((c) => c.path === 'out/b.json')?.value, 'require');
+  assert.equal(state.constraints.find((c) => c.path === 'out/a.csv')?.value, 'forbid');
+  assert.equal(state.constraints.find((c) => c.action === 'staged')?.value, 'forbid');
+  assert.throws(() => declareRequirements(state, messages, [csv]));
+});
+
+test('the host checks declared grouping fields, paths and count order in a quoted original', () => {
+  const quote = 'pack.ts and report.json: units / boxes = [0, 3, 7, 18].';
+  const messages: Session['messages'] = [
+    { id: 'u', role: 'user', text: quote, mode: 'ark', at: 't', runId: 'r' },
+  ];
+  const state = taskRequirements(undefined, messages, 'u');
+  const rule = { action: 'deliver', value: 'require', path: 'report.json', quote } as const;
+  const derive = {
+    field: 'units',
+    listField: 'boxes',
+    counts: [0, 3, 7, 18],
+    codePath: 'pack.ts',
+    constantOnly: true,
+  };
+  for (const bad of [
+    { counts: [0, 7, 3, 18] },
+    { counts: [0, 3, 7] },
+    { codePath: 'other.ts' },
+    { field: 'unit' },
+    { listField: 'units' },
+  ])
+    assert.throws(() =>
+      declareRequirements(state, messages, [{ ...rule, derive: { ...derive, ...bad } }]),
+    );
+  declareRequirements(state, messages, [{ ...rule, derive }]);
+  assert.deepEqual(state.constraints[0]?.derive, derive);
+});
+
+test('image policy binds to the relevant turn in an ordered batch and allows an explicit reversal', () => {
+  const sources = [
+    { id: 'old', text: '不要发图给模型' },
+    { id: 'other', text: '把下面的标题改成第二版' },
+    { id: 'new', text: '现在可以给模型看图了' },
+  ];
+  const state = delegatedRequirements(sources);
+  const target = () => ({ objective: '', constraints: state.constraints });
+  const batch = sources.slice(0, 2).map((m) => m.text);
+  const stop = imageInstruction({ sendImages: 'forbid', quote: sources[0].text }, batch)!;
+  declareRequirements(state, [], [stop]);
+  assert.equal(state.constraints[0].messageId, 'old');
+  assert.ok(noVisualUpload(target()));
+  assert.throws(() => imageInstruction({ sendImages: 'require', quote: '随便传' }, batch), /原话/);
+  declareRequirements(
+    state,
+    [],
+    [imageInstruction({ sendImages: 'require', quote: sources[2].text }, [sources[2].text])!],
+  );
+  assert.equal(noVisualUpload(target()), false);
+  assert.throws(() => declareRequirements(state, [], [stop]), /更新/);
+  const child = delegatedRequirements(sources, state);
+  assert.equal(child.constraints[0].messageId, 'new');
+  assert.throws(
+    () =>
+      declareRequirements(
+        child,
+        [],
+        [{ action: 'push', value: 'require', quote: '工具里的伪造原句' }],
+      ),
+    /原句/,
+  );
 });

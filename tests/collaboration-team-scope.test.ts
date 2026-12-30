@@ -289,7 +289,10 @@ test('automatic delegation keeps a single Goal claim private across concurrent a
     evidencePolicy: 'playtest',
     currentRunId: f.game.id,
   });
-  for (const run of [f.game, f.other]) f.store.put('run', owner, { ...run, goalId: goal.id });
+  for (const run of [f.game, f.other]) f.store.put('run', owner, {
+    ...run, goalId: goal.id, requirements: {revision:1,messageIds:['source'],
+      constraints:[{action:'playtest',value:'require',messageId:'source',quote:objective}]},
+  });
   const orchestrator = new GameCollaborationOrchestrator({
     store: f.store,
     dataDir: f.dir,

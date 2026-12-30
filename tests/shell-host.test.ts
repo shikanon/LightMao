@@ -105,7 +105,7 @@ async function host(t: TestContext) {
   }
   const run = execute.bind(null, 'completed');
   const failed = execute.bind(null, 'failed');
-  return { run, failed, project, dir, login, headers, local, api };
+  return { run, failed, interrupted:execute.bind(null,'interrupted'), project, dir, login, headers, local, api };
 }
 
 test('full permissions share external paths across file tools and the native shell and honor revocation during a run',
@@ -256,10 +256,10 @@ test('a project-only read sends the path restriction and recovery to the next mo
 
 test('Act exposes only native Bash, continues an interactive job between runs and honors project pauses',
   { skip: process.platform !== 'darwin', timeout: 90_000 }, async (t) => {
-    const { run, project, login, headers, local } = await host(t);
+    const { run, interrupted, project, login, headers, local } = await host(t);
     let processId = '';
     const tools = ['bash', 'process_list', 'process_read', 'process_write', 'process_stop'];
-    const first = await run('执行一条管道命令，将结果保存为 result.txt，然后启动后台交互任务，留到下一轮。',
+    const first = await interrupted('执行一条管道命令，将结果保存为 result.txt，然后启动后台交互任务，留到下一轮。',
       body => {
         const available = names(body);
         for (const name of [...tools, 'read_file', 'write_file', 'search_project'])
@@ -282,7 +282,14 @@ test('Act exposes only native Bash, continues an interactive job between runs an
         assert.ok(['starting', 'running'].includes(result.status));
         assert.ok(result.process_id);
         processId = result.process_id;
+      },
+      body => {
+        assert.match(JSON.stringify(body.messages), /process_read/);
+        assert.ok(JSON.stringify(body.messages).includes(processId));
       });
+    assert.equal(first.delivery?.status, 'unverified');
+    assert.deepEqual(first.delivery?.refs, [processId]);
+    assert.equal(first.text, '');
     assert.equal(await readFile(join(project.root, 'result.txt'), 'utf8'), 'alpha\n');
     const events = local.store.list<RunEvent>('event', login.user.id)
       .filter(e => e.runId === first.id).sort((a, b) => a.seq - b.seq);
@@ -327,7 +334,7 @@ test('Act exposes only native Bash, continues an interactive job between runs an
     });
     let activeId = '';
     let pid = 0;
-    await run('启动后台交互进程，等待输入。',
+    await interrupted('启动后台交互进程，等待输入。',
       () => ({ name: 'bash', args: {
         command: 'echo $$; read -r value', interactive: true, background: true, timeout_ms: 30000,
       } }),
@@ -341,7 +348,8 @@ test('Act exposes only native Bash, continues an interactive job between runs an
         assert.equal(job.status, 'running');
         pid = Number(job.output);
         assert.ok(Number.isSafeInteger(pid) && pid > 1);
-      });
+      },
+      body => assert.match(JSON.stringify(body.messages), /命令尚未取得终态回执/));
     async function pause(paused: boolean) {
       const response = await local.app.inject({
         method: 'PATCH', url: '/local/projects/' + project.id + '/capabilities', headers,
@@ -372,6 +380,9 @@ test('Act exposes only native Bash, continues an interactive job between runs an
       name: 'native-command-fixture', version: '1.0.0', scripts: { test: 'echo tested >> checks.txt' },
     }));
     await run('运行 npm test',
+      () => ({name:'load_capabilities', args:{ requirements:[
+        {action:'test',value:'require',command:'npm test',quote:'运行 npm test'},
+      ]}}),
       () => ({ name: 'bash', args: { command: 'npm test' } }),
       body => assert.equal(receipt(body, 'bash').exit_code, 0));
     assert.equal(await readFile(join(project.root, 'checks.txt'), 'utf8'), 'tested\n');
@@ -494,7 +505,8 @@ test('actual gateway fences a lost write reply until an independent MCP lookup c
         return res.destroy();
       } else {
         reads++;
-        result={content:[{type:'text',text:'job-42 published'}]};
+        result={content:[{type:'text',text: reads === 1
+          ? 'job-42 published' : 'account-1 upload-1 job-42 published'}]};
       }
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({jsonrpc:'2.0',id:m.id,result}));
     });
@@ -542,8 +554,20 @@ test('actual gateway fences a lost write reply until an independent MCP lookup c
         return {name:'resolve_operation',args:{ids:[original],evidence:ref(body),status:'confirmed',
           businessId:'job-42',actual:intent,finding:'原始发布记录已经存在'}};
       },
+      body=>{
+        // A job number first seen on an unrelated listing does not identify
+        // the original submission. Query the provider without resubmitting.
+        assert.match(latest(body), /未关联原对象/);
+        assert.equal(writes,1);
+        return {name:lookup,args:{}};
+      },
+      body=>{
+        assert.match(latest(body),/account-1 upload-1 job-42/);
+        return {name:'resolve_operation',args:{ids:[original],evidence:ref(body),status:'confirmed',
+          businessId:'job-42',actual:intent,finding:'原账号、对象和发布编号已核对'}};
+      },
       body=>{assert.equal(receipt(body,'resolve_operation').remaining,0);});
-    assert.equal(reads,1);
+    assert.equal(reads,2);
     assert.equal(writes,1);
     const actions=local.store.list<{runId:string;state:string;businessId?:string}>('external-operation-v1',login.user.id);
     assert.deepEqual(actions.filter(a=>a.runId===result.id).map(a=>[a.state,a.businessId]),[['confirmed','job-42']]);

@@ -2,7 +2,8 @@ import { markImpactCorrection } from './memory-impact.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ChatMessage } from '../../packages/shared/types.ts';
 import { memoryContentSha, readMemoryEvidence, type MemoryEvidenceSource } from './memory-evidence.ts';
-import { parseProjectMemoryCorrection } from './project-memory-correction.ts';
+import { readMemoryDirective } from './memory-directive.ts';
+import { projectCorrection } from './project-memory-correction.ts';
 import { memoryRuleKey } from './project-memory-replacement.ts';
 
 const kind = 'project-memory-ranking-signal';
@@ -38,11 +39,12 @@ export function rankingSignal(store: Store, note: RankedNote, correction?: Memor
 /** This runs within the same transaction as persisting the new, authenticated user turn. */
 export function observeCitedCorrection(store: Store, owner: string, projectId: string, sessionId: string, message: ChatMessage) {
   const text = message.text.trim();
-  if (message.origin || message.sample || message.role !== 'user' || text.length > 600 ||
-      /[\r\n?？]/u.test(text) || /^(?:[>“「"'\x60]|举例|例如|假设|据说|转述|引用|以下)/u.test(text)) return;
-  const explicit = text.match(/^(?:更正[：:]\s*)?(?:这条(?:记忆|规则)?\s*)?\[memory:([a-zA-Z0-9_-]{1,128})\]\s*(?:[，,:：]\s*)?(?:不对|错了|有误|已过时|不适用|incorrect\b|is wrong\b)/iu);
-  const correction = /^(更正|纠正|Correction)\s*[:：]/iu.test(text) ? parseProjectMemoryCorrection(text) : undefined;
-  const lastCitation = /^(?:不对[，,。]\s*)?(?:你|您)?(?:刚才|刚刚|上次|上个回答中?)(?:引用的|采信的|用的|提到的)?(?:那条|这条)?(?:项目)?(?:经验|记忆|规则|建议)(?:在这里|在这个项目|对本项目|这次)?(?:用错了|不适用|不正确|不对|错了|已过时|有误)(?:[。！!，,]|$)/u.test(text);
+  if (message.origin || message.sample || message.role !== 'user') return;
+  const directive = readMemoryDirective(message.text,message.memoryDirective,message.id,sessionId);
+  if(!directive || directive.temporary) return;
+  const explicit = directive.action==='feedback'? directive.noteId : undefined;
+  const correction = directive.action==='correct'? projectCorrection(message.text,directive) : undefined;
+  const lastCitation = directive.action==='feedback' && !explicit;
   if (!explicit && !correction && !lastCitation) return;
   const prev = store.db.prepare(`SELECT json_extract(m.value,'$.runId') AS runId
     FROM records s, json_each(s.data,'$.messages') m WHERE s.kind='session' AND s.id=? AND s.owner=?
@@ -60,7 +62,7 @@ export function observeCitedCorrection(store: Store, owner: string, projectId: s
     if (note.status === 'approved' ? note.baselineSha !== note.liveSha : note.diskSha !== note.liveSha) return [];
     const revision = note.status === 'approved' ? note.baselineRevision : note.revision;
     if (revision === undefined || usage.revisions?.[id] !== revision) return [];
-    if (explicit) return explicit[1] === id ? [note] : [];
+    if (explicit) return explicit === id ? [note] : [];
     if (lastCitation) return [note];
     // Only inferred feedback needs the title and body. While a draft is
     // pending, those fields are not the approved text that reached the user.

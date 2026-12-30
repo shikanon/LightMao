@@ -100,10 +100,10 @@ test('live tasks wait, unmerged work is verified first, and unresolved or foreig
 
 test('disabled collaboration, explicit opt-out, nonactive Goals and unrelated or empty windows do not create delegation guidance', () => {
   const input = state();
-  assert(collaborationOptOut('不要再安排子 Agent，保留当前结果'));
+  assert(collaborationOptOut([{messageId:'u',action:'collaborate',value:'forbid',quote:'不要再安排子 Agent，保留当前结果'}]));
   for (const value of [
     { ...input, enabled: false },
-    { ...input, optedOut: collaborationOptOut('只用主Agent') },
+    { ...input, optedOut: collaborationOptOut([{messageId:'u',action:'collaborate',value:'forbid',quote:'只用主Agent'}]) },
     { ...input, goal: undefined },
     { ...input, plan: undefined },
     { ...input, tasks: [] },

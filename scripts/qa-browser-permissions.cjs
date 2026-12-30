@@ -26,14 +26,14 @@ async function run() {
   const win = new BrowserWindow(options);
   const other = new BrowserWindow(options);
   const wc = win.webContents;
-  let restoring = false, restores = 0;
+  let agentActive = false, focused = true;
   let active = true,
     grant = true,
     choices = 0;
   const asks = [];
   const notice = bindPermissions(
     wc,
-    win,
+    { isFocused: () => focused },
     () => active,
     async (_win, site, devices) => {
       assert.equal(site, origin);
@@ -45,11 +45,7 @@ async function run() {
       choices++;
       return grant ? other.webContents.mainFrame : null;
     },
-    async () => {
-      if (!restoring) return;
-      restores++;
-      active = true;
-    },
+    { agentActive: () => agentActive },
   );
   await other.loadURL(origin + '/source');
   await win.loadURL(origin);
@@ -80,13 +76,26 @@ async function run() {
   assert.match(await request('getDisplayMedia({video:true})'), /Error$/);
   assert.equal(choices, 2);
   console.log('PASS inactive tab cannot start screen sharing');
-  restoring = true;
+  agentActive = true;
+  focused = false;
   grant = true;
-  assert.equal(await request('getDisplayMedia({video:true})'), 'video');
-  assert.equal(restores, 1);
+  const waiting = request('getDisplayMedia({video:true})');
+  for (let i = 0; i < 100 && !notice.waitingForTab(); i++)
+    await new Promise(resolve => setTimeout(resolve, 20));
+  assert(notice.waitingForTab());
+  assert.match(notice(), /等待设备授权/);
+  assert.equal(win.isVisible(), false);
+  active = true;
+  notice.visibilityChanged();
+  assert(notice.waitingForTab());
+  assert.equal(choices, 2);
+  focused = true;
+  notice.visibilityChanged();
+  assert.equal(await waiting, 'video');
+  assert(!notice.waitingForTab());
   assert.equal(choices, 3);
   assert.equal(notice(), undefined);
-  console.log('PASS one pending display request restores original tab before selection');
+  console.log('PASS pending display request waits for explicit tab selection and focus');
   grant = false;
   active = true;
   await win.loadURL('about:blank');

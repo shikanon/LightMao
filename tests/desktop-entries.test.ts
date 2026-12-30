@@ -149,7 +149,7 @@ test('scheduled, board and goal continuations reach a background panel; plans an
       return;
     }
     if (JSON.stringify(body.messages.at(-1)?.content).includes('currentUser')) {
-      const content = JSON.stringify({ kind: 'plan', items: [{
+      const content = JSON.stringify({ kind: 'plan', confirm: false, items: [{
         title: '核对网页', projectName, objective: '核对网页', intent: 'research', acceptance: ['看到网页内容'],
       }] });
       res.writeHead(200, { 'content-type': 'text/event-stream' });

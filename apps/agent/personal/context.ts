@@ -190,6 +190,10 @@ export function materials(
           projectName,
           state,
           revision,
+          intent: w.intent,
+          allowed: view(w).allowed,
+          question: w.decision?.question,
+          options: w.decision?.options,
           detail: clip(detail ?? '', 150),
           constraints: w.constraints,
           objective: clip(w.objective),
@@ -279,14 +283,13 @@ export function suggest(a: Account, projects: Project[], sessions: SessionServic
   )
     return;
   const { focus, excludedProjects, mutedProjects } = a.preferences();
-  const conversations = a
+  // Only use the model's decision attached to the user's original message.
+  // A newer opt-out supersedes an older interest even while a project is in focus.
+  const interests = a
     .page(a.seq + 1, 45)
     .messages.filter(
       (m) =>
-        m.role === 'user' &&
-        !m.localOnly &&
-        !m.workIds?.length &&
-        Date.now() - Date.parse(m.at) < 14 * day,
+        m.role === 'user' && !m.localOnly && m.interest && Date.now() - Date.parse(m.at) < 14 * day,
     );
   const relevant = projects.filter(
     (p) => available(p) && !excludedProjects.includes(p.id) && !mutedProjects.includes(p.id),
@@ -294,22 +297,8 @@ export function suggest(a: Account, projects: Project[], sessions: SessionServic
   for (const p of relevant.sort(
     (x, y) => Number(namesProject(focus, y.name)) - Number(namesProject(focus, x.name)),
   )) {
-    const named = (t: string) => namesProject(t, p.name);
-    const recent = conversations.findLast(
-      (m) =>
-        named(m.text) &&
-        /关注|担心|卡在|在意|上次|还没|想要|需要|准备|希望|等到|等着|麻烦|想知道/.test(m.text),
-    );
-    if (!recent && !named(focus)) continue;
-    if (
-      conversations.some(
-        (m) =>
-          named(m.text) &&
-          (!recent || m.seq >= recent.seq) &&
-          /不再关注|暂时不用|随口聊|不需要|别再提醒|不用再管/.test(m.text),
-      )
-    )
-      continue;
+    const recent = interests.findLast((m) => m.interest?.projectId === p.id);
+    if (!(recent?.interest?.enabled ?? namesProject(focus, p.name))) continue;
     const hit = sessions
       .list(a.owner, { projectId: p.id, limit: 12 })
       .items.filter(

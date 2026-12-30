@@ -1,3 +1,4 @@
+import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
 import { createHash } from 'node:crypto';
 import type {
   CollaborationCapability,
@@ -9,45 +10,34 @@ import type {
 import type { EngineSnapshot } from './engine-snapshot.ts';
 import { inspectionSchema, normalizeReadPath } from './read-coverage.ts';
 import {
-  collaborationRoleAliases,
   defaultGameCollaborationPlan,
-  gameCollaborationIntent,
   gameCollaborationGuidance,
-  usesGameRolePresets,
 } from '../../packages/skills/game-collaboration.ts';
 import { collaborationPlanContext } from './collaboration-plan-context.ts';
 
 // Legacy callers (including restored game contracts) use this public export.
 export { defaultGameCollaborationPlan };
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export function collaborationOptOut(intent: string) {
-  return /(?:不要|不用|无需|不需要|不使用|不启用|不调用|禁止|别)(?:再|自动)?(?:使用|启用|启动|调用|安排|进行|让)?\s*(?:任何|额外的)?(?:子\s*agents?|sub.?agents?|多\s*agent|协作|分工)|单\s*agent|(?:只用|仅用|只让)主\s*agent|(?:do not|don't|no)\s+(?:use\s+)?(?:(?:a|an|the|any|additional)\s+)?(?:sub.?agents?|delegat\w*)|single.?agent/i.test(
-    collaborationRoleAliases(intent),
-  );
+export function collaborationOptOut(constraints: readonly TaskConstraint[] = []) {
+  return constraints.findLast(rule => rule.action === 'collaborate')?.value === 'forbid';
 }
 
-/** This chooses declarations, not execution or permission. A simple edit must stay simple. */
+/** Model choices can select a workflow. They cannot grant roles, tools or project access. */
 export function collaborationIntent(
-  intent: string,
-  options: {
-    planning?: boolean;
-    goal?: boolean;
-    autoOnly?: boolean;
-    gameTeamActive?: boolean;
-  } = {},
+  constraints: readonly TaskConstraint[] = [],
+  options: { planning?: boolean; goal?: boolean; autoOnly?: boolean; gameTeamActive?: boolean } = {},
 ): 'explicit' | 'complex_game' | undefined {
-  if (options.planning || collaborationOptOut(intent)) return;
-  if (
-    !options.autoOnly &&
-    /sub.?agents?|多\s*agent|子\s*agent|协作|分工/i.test(collaborationRoleAliases(intent))
-  )
-    return 'explicit';
-  if (options.gameTeamActive === false) return;
-  return gameCollaborationIntent(intent, options);
+  if (options.planning || collaborationOptOut(constraints)) return;
+  const requested = (action: TaskConstraint['action']) =>
+    constraints.findLast(rule => rule.action === action)?.value === 'require';
+  if (!options.autoOnly && requested('collaborate')) return 'explicit';
+  if (options.gameTeamActive !== false && requested('playtest') && !requested('gameAssets'))
+    return 'complex_game';
 }
 
 /** Ready for a host system section. This does not create a plan or submit any task. */
 export function collaborationInstructions(input: {
+  constraints?: readonly TaskConstraint[];
   selected?: boolean;
   objective: string;
   userConstraints?: readonly string[];
@@ -56,11 +46,12 @@ export function collaborationInstructions(input: {
   goal?: boolean;
   gameTeamActive?: boolean;
 }) {
-  if (!input.selected && !collaborationIntent([input.objective, ...(input.userConstraints || [])].join('\n'), input))
-    return '';
+  if (input.planning || collaborationOptOut(input.constraints) ||
+      (!input.selected && !collaborationIntent(input.constraints, input))) return '';
   const common =
     '仅按当前目标安排独立子任务。用 plan_subagents 定义角色、依赖、交付标准和不重叠的写入范围，再用 delegate_subagent 分派。只读任务不授予写权限。共享预算，子任务不能递归分派、扩权或完成主目标。每 3–4 轮检查真实文件和工具证据，有进展时继续。同版本重复读取、改计划名、自读刚写的内容不能替代独立观察。reported 和 needs_parent 都需主 Agent 按原始记录和实际文件核验。需要合并时先 read_subagent_changes，查看所需的 diff、before 或 after，核对冲突并 verify_subagent_result，再 apply_subagent_changes，合并后在主工程复验。保留未完子任务，暂停或结束时由宿主协调取消和释放锁。';
-  if (input.gameTeamActive === false || !usesGameRolePresets(input)) return common;
+  if (input.gameTeamActive === false || !input.constraints?.some(rule =>
+    ['playtest','gameAssets'].includes(rule.action) && rule.value === 'require')) return common;
   const plan = collaborationPlanContext(
     defaultGameCollaborationPlan(input),
     input.goal ? { objective: input.objective } : undefined,

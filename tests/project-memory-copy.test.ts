@@ -30,13 +30,13 @@ async function fixture(t: TestContext) {
     const files = new ProjectMemoryFiles(store, root);
     const session = 'session-' + id;
     const messages: { id: string; text: string; role: string }[] = [];
-    async function propose(claim: string, category = 'workflows') {
+    async function propose(claim: string, category = 'workflows', temporary = false) {
       const ref = 'message-' + messages.length;
       const quote = '原始凭据仅供审核' + messages.length;
       messages.push({ id: ref, role: 'user', text: quote });
       store.put('session', owner, { id: session, projectId: id, messages });
       const result = await intake.tool(owner, id, session, new Set()).execute('propose', {
-        title: '经验' + messages.length, category, claim, source: { kind: 'message', ref, quote },
+        title: '经验' + messages.length, category, claim, temporary, source: { kind: 'message', ref, quote },
       });
       const { noteId } = JSON.parse((result.content[0] as { text: string }).text);
       return files.entry(owner, id, noteId);
@@ -60,7 +60,7 @@ test('Agent-authored project copies publish only active, reviewed experience and
   await writeFile(join(a.root, 'memory', 'manual.md'), '# 个人草稿\n\n人工编写的内容');
   const [manual] = await a.files.list(owner, a.id);
   await a.files.review(owner, a.id, manual.id, manual.revision, 'approved');
-  await a.propose('文件当前导出的内容只是临时数据');
+  await assert.rejects(a.propose('文件当前导出的内容只是临时数据', 'workflows', true), /临时信息/);
   await a.refresh();
   await assert.rejects(lstat(a.folder), { code: 'ENOENT' });
   await a.approve('先编译共享组件再发布。');

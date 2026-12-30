@@ -21,7 +21,14 @@ test('the background tab stays offscreen until a double-click or handoff, then t
   const select = (value: unknown) => ipc({}, 'profile-select', randomUUID(), value);
   const table = { x: 20, y: 120, width: 600, height: 500 };
   let created = 0, closed = 0, dropLayout = false;
+  let request!: (...args: unknown[]) => void;
+  let share!: (...args: unknown[]) => void;
+  const prompts: string[] = [];
   const wc = Object.assign(new EventEmitter(), {
+    id: 1, mainFrame: {}, getURL: () => 'https://example.org',
+    session: { setPermissionCheckHandler() {},
+      setDisplayMediaRequestHandler(fn: typeof share) { share = fn; },
+      setPermissionRequestHandler(fn: typeof request) { request = fn; } },
     ipc: new EventEmitter(), isDestroyed: () => closed > 0,
     setAudioMuted() {}, send() {}, close: () => { closed++; },
     capturePage: async () => ({ isEmpty: () => false,
@@ -59,7 +66,12 @@ test('the background tab stays offscreen until a double-click or handoff, then t
     './browser-profiles.cjs': { profileKey },
     './builtin-browser.cjs': require('../apps/desktop/builtin-browser.cjs'),
     './browser-recording.cjs': { createBrowserRecorder: () => ({ attach() {}, stop() {} }) },
-    './browser-permissions.cjs': { bindPermissions() {} },
+    './browser-permissions.cjs': {
+      bindPermissions: (view: unknown, host: unknown, visible: unknown, _a: unknown, _p: unknown, options: unknown) =>
+        require('../apps/desktop/browser-permissions.cjs').bindPermissions(view, host, visible,
+          async () => { prompts.push('media'); return false; },
+          async () => { prompts.push('screen'); return null; }, options),
+    },
     './playtest-worker.cjs': {
       createRuntime: (panel: { attach: (p: unknown) => Promise<{ canOperate(): boolean; canFocus(): boolean }>; partition: string }) => {
         let live: Awaited<ReturnType<typeof panel.attach>>;
@@ -98,14 +110,28 @@ test('the background tab stays offscreen until a double-click or handoff, then t
   await send('reveal', { run: 'first' });
   assert.deepEqual(events, ['visible:false']);
   assert.equal((await panel.preview('read', 'first')).data, Buffer.from('mock-frame').toString('base64'));
+  const permission = new Promise<boolean>(done => request(wc, 'media', done, { mediaTypes: ['video', 'audio'] }));
+  await new Promise<void>(done => setImmediate(done));
+  assert.equal((await panel.preview('read', 'first')).permissionPending, true);
+  assert.deepEqual(prompts, []);
   assert.equal(await panel.preview('focus', 'first', 'stale-token'), false);
   assert.deepEqual(events, ['visible:false']);
   assert.equal(await panel.preview('focus', 'first', token), true);
   assert.deepEqual(events.slice(-4), ['activate', 'show', 'agent', 'visible:true']);
+  assert.equal(await permission, false);
+  assert.deepEqual(prompts, ['media']);
   assert((await send('browser_observe')).result.focus);
   select(other);
   assert.equal(closed, 0);
   assert(!(await send('browser_observe')).result.focus);
+  const screen = new Promise<unknown>(done => share({
+    userGesture: true, videoRequested: true, frame: wc.mainFrame, securityOrigin: wc.getURL(),
+  }, done));
+  assert.equal((await panel.preview('read', 'first')).permissionPending, true);
+  wc.emit('did-start-navigation', { isMainFrame: true, url: 'https://another.example.org' });
+  assert.equal(await screen, null);
+  assert.deepEqual(prompts, ['media']);
+  assert.equal((await panel.preview('read', 'first')).permissionPending, undefined);
   channel.emit('message', { browser: 'idle', token });
   await send('reveal', { run: 'second', background: true });
   assert((await send('browser_observe')).result.usable);

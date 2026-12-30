@@ -2,7 +2,9 @@ import { TerminalHandoff, type TerminalHost, type TerminalAction } from './termi
 import { serviceAddress, ensureServicePortFree, serviceHealth } from './shell-service.ts';
 import { ShellLog, ShellRequestError } from './shell-log.ts';
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { resolve, sep } from 'node:path';
+import { realpath, lstat } from 'node:fs/promises';
+import { validProjectPath } from '../../packages/shared/media-canvas-state.ts';
 import type { IsolatedProcess } from './isolation.ts';
 
 export interface ShellScope {
@@ -16,6 +18,7 @@ export interface ShellScope {
   fullDisk?: boolean;
   protectedPaths?: readonly string[];
   attachmentPaths?: ReadonlySet<string>;
+  onOutputs?: (paths: string[]) => void;
 }
 export interface ShellCommand {
   command: string;
@@ -23,6 +26,7 @@ export interface ShellCommand {
   timeout_ms?: number;
   yield_time_ms?: number;
   background?: boolean;
+  outputs?: string[];
   interactive?: boolean;
   tty?: boolean;
   rows?: number;
@@ -51,7 +55,30 @@ function milliseconds(value: number | undefined, fallback: number, min: number, 
   return value;
 }
 
+// Verify declared terminal deliverables without crawling an arbitrary project
+// root, inferring filenames from shell text or attributing another run's files.
+async function outputVersions(root: string, paths?: string[]) {
+  const versions = new Map<string,string>();
+  if (!paths?.length) return versions;
+  const base = await realpath(root);
+  for (const path of new Set(paths)) {
+    if (!validProjectPath(path)) continue;
+    const filename = resolve(base,path);
+    if (!filename.startsWith(base.endsWith(sep) ? base : base + sep)) continue;
+    try {
+      if (await realpath(filename) !== filename) continue;
+      const stat = await lstat(filename,{bigint:true});
+      if (stat.isFile()) versions.set(path,[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code==='ENOENT') versions.set(path,'');
+    }
+  }
+  return versions;
+}
+
 class Job {
+  private observedExit = false;
+  private outputs?: string[];
   readonly id = randomUUID();
   readonly output = new ShellLog();
   private readonly listeners = new Set<() => void>();
@@ -92,6 +119,8 @@ class Job {
           await ensureServicePortFree(request.service_url);
           this.controller.signal.throwIfAborted();
         }
+        const before = request.outputs?.length ? await outputVersions(scope.root,request.outputs) : undefined;
+        if (before) this.controller.signal.throwIfAborted();
         const proc = this.proc = await launch(scope, request, this.controller.signal);
         this.status = 'running';
         for (const pipe of [proc.child.stdout, proc.child.stderr]) {
@@ -111,6 +140,11 @@ class Job {
         if (this.reason) proc.terminate();
         this.notify();
         this.exit = await proc.done;
+        if (!this.reason && this.exit.code === 0 && before) {
+          const after = await outputVersions(scope.root,request.outputs).catch(() => new Map<string,string>());
+          this.outputs = [...after].filter(([path,v])=>v && before.has(path) && before.get(path)!==v).map(([path])=>path);
+          if (this.outputs.length) scope.onOutputs?.(this.outputs);
+        }
       } catch (error) {
         if (!this.reason) {
           this.error = error instanceof Error ? error.message : '进程启动失败';
@@ -152,7 +186,7 @@ class Job {
     return this.status === 'running' && !this.reason && !!this.health?.ready;
   }
   get blocks() {
-    return this.request.service_url ? !this.retired && !this.ready : !this.finished;
+    return this.request.service_url ? !this.retired && !this.ready : !this.retired && (!this.finished || !this.observedExit);
   }
   stop(reason: StopReason) {
     if (reason === 'stopped') this.retired = true;
@@ -255,7 +289,17 @@ class Job {
   }
 
   result(cursor?: number, limit?: number) {
-    return { ...this.summary(), ...this.output.read(cursor, limit) };
+    const unresolved = this.outputs && [...new Set(this.request.outputs)].filter(path => !this.outputs!.includes(path));
+    const result = {
+      ...this.summary(), ...this.output.read(cursor, limit),
+      ...(this.outputs && {outputs:this.outputs}),
+      ...(unresolved?.length && {
+        unverified_outputs: unresolved,
+        verification_error: '命令正常退出，但部分声明的交付文件没有可核对的新增或变更。请检查文件，勿重复提交命令。',
+      }),
+    };
+    if (this.finished) this.observedExit = true;
+    return result;
   }
 }
 
@@ -329,6 +373,9 @@ export class ShellProcesses {
     return { ...job.result(), reused: false };
   }
 
+  hasPending(scope: ShellScope) {
+    return [...this.jobs.values()].some(job => job.related(scope) && job.blocks);
+  }
   async acceptance(scope: ShellScope) {
     const tasks = [...this.jobs.values()].filter(job => job.related(scope));
     await Promise.all(tasks.map(job => job.probe()));

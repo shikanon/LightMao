@@ -18,7 +18,7 @@ import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type { EngineSnapshot } from '../apps/agent/engine-snapshot.ts';
 
 const prompt = '请根据所附游戏录屏，完整复刻为可以直接游玩的浏览器游戏，并通过实际操作和录屏对照持续修正玩法、画面、动画与声音。';
-async function fixture() {
+async function fixture(interpret = false) {
   const dir = await mkdtemp(join(tmpdir(), 'lm-game-admission-native-'));
   // The loopback upstream exercises the gateway and Pi/Goal lifecycle. No game or
   // perception output is fabricated as acceptance evidence.
@@ -27,7 +27,14 @@ async function fixture() {
     makeApi = (await import(pathToFileURL(join(import.meta.dirname, '../dist/api/server.js')).href)).createApi;
     makeLocal = (await import(pathToFileURL(join(import.meta.dirname, '../dist/agent/server.js')).href)).createLocalAgent;
   } else assert(['source', undefined].includes(process.env.LIGHTMAO_ADMISSION_RUNTIME));
-  const api = await createMockApi({ dataDir: join(dir, 'api'), demo: true }, makeApi);
+  const api = await createMockApi({ dataDir: join(dir, 'api'), demo: true }, makeApi, interpret ? {
+    requirements(last) {
+      const ordinary = '修复 report.json 文件直到测试通过';
+      const scripts = [prompt, ...(['Web', 'Three.js', 'Godot'] as const).map(referenceGamePromptForEngine)];
+      const quote = [ordinary, ...scripts].find(text => last.includes(JSON.stringify(text).slice(1, -1)));
+      if (quote) return [{ action: quote === ordinary ? 'continuous' : 'playtest', value: 'require', quote }];
+    },
+  } : undefined);
   await api.app.listen({ host: '127.0.0.1', port: 0 });
   const local = await makeLocal({
     dataDir: join(dir, 'agent'), apiUrl: api.app.listeningOrigin, tickMs: 3600000,
@@ -106,7 +113,7 @@ test('native admission validates reference ownership before creation or amendmen
 });
 
 test('ordinary deliverables keep artifact verification with or without an expert team', { timeout: 45000 }, async () => {
-  const f = await fixture();
+  const f = await fixture(true);
   try {
     for (const expertTeamChoice of ['none', 'project'] as const) {
       const session = await f.session();
@@ -114,13 +121,13 @@ test('ordinary deliverables keep artifact verification with or without an expert
         prompt: '修复 report.json 文件直到测试通过', mode: 'ark', expertTeamChoice,
       });
       assert.equal(response.statusCode, 200, response.body);
-      const run = response.json<Run>();
+      assert.equal(response.json<Run>().workMode, 'act');
+      const run = await f.settled(response.json<Run>().id);
       assert.equal(run.expertTeamId, expertTeamChoice === 'none' ? null : 'game-canvas-2d');
       assert.equal(run.workMode, 'goal');
       const goal = f.local.workflows.goal(f.owner, session.id);
       assert.equal(run.goalId, goal?.id);
       assert.equal(goal?.evidencePolicy, 'artifact');
-      await f.settled(run.id);
       const current = f.local.workflows.goal(f.owner, session.id)!;
       f.local.workflows.control(f.owner, session.id, 'pause', current.revision);
     }
@@ -128,7 +135,7 @@ test('ordinary deliverables keep artifact verification with or without an expert
 });
 
 test('ordinary engine-specific recording prompts enter the same strict native Goal', { timeout: 60000 }, async () => {
-  const f = await fixture();
+  const f = await fixture(true);
   try {
     for (const engine of ['Web', 'Three.js', 'Godot'] as const) {
       const project = (await f.call('/local/projects', {
@@ -144,14 +151,14 @@ test('ordinary engine-specific recording prompts enter the same strict native Go
       const request = { prompt: referenceGamePromptForEngine(engine), referenceIds: [referenceId], mode: 'ark' };
       const response = await f.call('/local/sessions/' + session.id + '/runs', request);
       assert.equal(response.statusCode, 200, response.body);
-      const run = response.json<Run>(), goal = f.local.workflows.goal(f.owner, session.id);
+      assert.equal(response.json<Run>().workMode, 'act');
+      const run = await f.settled(response.json<Run>().id), goal = f.local.workflows.goal(f.owner, session.id);
       assert.equal(run.workMode, 'goal', engine);
       assert.equal(run.goalId, goal?.id);
       assert.equal(goal?.objective, request.prompt);
       assert.equal(goal?.visualMinScore, 90);
       assert.equal(goal?.evidencePolicy, 'playtest');
       assert.deepEqual(run.referenceIds, request.referenceIds);
-      await f.settled(run.id);
       const current = f.local.workflows.goal(f.owner, session.id)!;
       f.local.workflows.control(f.owner, session.id, 'pause', current.revision);
     }
@@ -159,7 +166,7 @@ test('ordinary engine-specific recording prompts enter the same strict native Go
 });
 
 test('native ordinary request retains references and strict Goal across real mock model windows and user pause', { timeout: 60000 }, async () => {
-  const f = await fixture();
+  const f = await fixture(true);
   try {
     assert.equal(f.bootstrap.runtime.automaticGameGoals, true);
     assert.equal((await f.call('/local/health')).json().features.automaticGameGoals, true);
@@ -175,7 +182,8 @@ test('native ordinary request retains references and strict Goal across real moc
       // Intentionally no workMode, goalOptions or skill IDs.
     });
     assert.equal(response.statusCode, 200, response.body);
-    const run = response.json<Run>(), goal = f.local.workflows.goal(f.owner, s.id)!;
+    assert.equal(response.json<Run>().workMode, 'act');
+      const run = await f.settled(response.json<Run>().id), goal = f.local.workflows.goal(f.owner, s.id)!;
     assert.equal(run.workMode, 'goal');
     assert.equal(run.goalId, goal.id);
     assert.equal(goal.objective, prompt);

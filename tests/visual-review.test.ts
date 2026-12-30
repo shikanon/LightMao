@@ -340,6 +340,7 @@ test('lost paid response resolves only through the original scoped request, neve
 async function harness(t: TestContext) {
   const { history } = await fixture(t),
     remote = await server(t);
+  let constraints: import('../packages/shared/task-requirements.ts').TaskConstraint[] = [];
   let contract = 'original',
     objective = '创建网页，写入 index.html，做视觉验收。',
     current = true;
@@ -371,7 +372,7 @@ async function harness(t: TestContext) {
     runId: 'run',
     apiUrl: remote.apiUrl,
     token: 'fixture',
-    target: () => ({ objective, contract }),
+    target: () => ({ objective, contract, constraints }),
     signal: s,
     writable: true,
     referenceIds: new Set<string>(),
@@ -399,8 +400,9 @@ async function harness(t: TestContext) {
     invalidate: () => {
       current = false;
     },
-    set: (p: string) => {
+    set: (p: string, forbid?: 'cloudReview'|'sendImages') => {
       objective = p;
+      constraints = forbid ? [{messageId: 'user', action: forbid, value: 'forbid', quote:p}] : [];
     },
   };
 }
@@ -441,7 +443,7 @@ test('clean measurements cannot override the visual reviewer’s holistic decisi
 
 test('explicitly local checks never schedule a model or create an impossible review gate', async (t) => {
   const { run, base, s, set, remote, options } = await harness(t);
-  set('仅本地检查，不上传');
+  set('仅本地检查，不上传', 'sendImages');
   const capture = await run.capture({ path: 'index.html', checks: { review: true } }, s);
   assert.equal(capture.basicCheck.passed, true);
   assert.equal(new VisualRun(options).requiresCheck(), false);
@@ -536,7 +538,7 @@ test('read, write, plan, direct image input and independent upload use distinct 
     pool.find((t) => t.name === 'promote_visual_candidate')!.execute('call', {}, s),
     /只读/,
   );
-  set('只在本地制作网页，禁止上传');
+  set('只在本地制作网页，禁止上传', 'sendImages');
   await assert.rejects(
     direct.execute('call', { artifactId: base.id, frameId: 'sample' }, s),
     /限制传图/,
@@ -629,14 +631,14 @@ test('required source references cannot be omitted or substitute a project image
   await run.capture({ path: 'index.html', checks: { reference: true } }, s);
   await assert.rejects(run.assess(base.id, [], undefined, s), /实际参考/);
   await assert.rejects(run.assess(base.id, [], { artifactId: randomUUID() }, s), /实际参考/);
-  set('按附件还原网页，不要评审');
+  set('按附件还原网页，不要评审', 'cloudReview');
   await assert.rejects(run.assess(base.id, [], undefined, s), /限制上传/);
   assert.equal(remote.count().posts, 0);
 });
 
 test('a Goal resumes CSS work across a correction but only a current entry loading that file can pass', async (t) => {
   const { options, run, base, s, set, amend } = await harness(t);
-  set('把网页按钮调亮，修改 app.css，仅本地');
+  set('把网页按钮调亮，修改 app.css，仅本地', 'sendImages');
   options.goalScope = { id: 'goal', revision: 2 };
   options.artifacts.htmlEntry = async () => 'index.html';
   options.artifacts.capture = async () => base;
@@ -661,7 +663,7 @@ test('a Goal resumes CSS work across a correction but only a current entry loadi
 
 test('local-only multi-page check requires each actual page without uploading', async (t) => {
   const { options, run, base, s, set, remote } = await harness(t);
-  set('创建 PDF，写入 memo.pdf，逐页检查，仅本地');
+  set('创建 PDF，写入 memo.pdf，逐页检查，仅本地', 'sendImages');
   base.frames[0].pageCount = 2;
   options.artifacts.capture = async (input) => ({ ...base, input });
   await run.capture({ path: 'memo.pdf', page: 1, checks: { allPages: true } }, s);
@@ -673,7 +675,7 @@ test('local-only multi-page check requires each actual page without uploading', 
 
 test('local warnings go to Main once per version and do not veto its judgment', async (t) => {
   const { options, run, base, set } = await harness(t);
-  set('字再大一点，仅本地');
+  set('字再大一点，仅本地', 'sendImages');
   options.artifacts.capture = async () => base;
   base.frames[0].errors = ['[control-contrast] unreadable'];
   run.noteWrite('edit_file', { path: 'index.html' });

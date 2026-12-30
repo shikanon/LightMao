@@ -21,6 +21,7 @@ test(
     const errors: string[] = [];
     let turns: { system: string; history: string }[] = [];
     let scenario = '';
+    let declaration: string | undefined;
     let reviews = 0;
     const upstream = createServer(async (request, response) => {
       try {
@@ -73,14 +74,24 @@ test(
           return;
         }
         const report = system.includes('LIGHTMAO_MAIN_PROGRESS_REPORT_V1');
-        turns.push({
+        const quote = report ? undefined : declaration;
+        declaration = undefined;
+        if (!quote) turns.push({
           system,
           history: JSON.stringify(parsed.messages.filter((m) => m.role === 'tool')),
         });
         const turn = turns.length;
         assert(turn <= 7, 'run did not stop');
-        function nextTool() {
+        function nextTool(turn: number) {
           if (report) return;
+          if (quote) return {
+            name: 'load_capabilities',
+            args: {requirements:[{
+              quote, action:'deliver', value:'require',
+              ...(scenario==='table' ? {path:'result.tsv',format:'tsv',columns:2,rows:1}
+                : scenario==='repeated' ? {path:'target.txt'} : {path:'result.json',format:'json'}),
+            }]},
+          };
           if (scenario === 'table') {
             if (turn === 1)
               return {
@@ -120,7 +131,10 @@ test(
           if (turn === 1 && scenario !== 'unrelated')
             return { name: 'write_file', args: { path: 'result.json', content: '{"ready":bad}' } };
         }
-        const tool = nextTool();
+        const tool = nextTool(turn);
+        // Keep the corrected edit and its follow-up verification within the
+        // supervisor's four-round checkpoint, after the declaration turn.
+        const check = !report && scenario === 'goal' && turn === 3 ? nextTool(4) : undefined;
         const delta = tool
           ? {
               role: 'assistant',
@@ -131,6 +145,8 @@ test(
                   type: 'function',
                   function: { name: tool.name, arguments: JSON.stringify(tool.args) },
                 },
+                ...(check ? [{index:1, id:'goal-check', type:'function',
+                  function:{name:check.name,arguments:JSON.stringify(check.args)}}] : []),
               ],
             }
           : {
@@ -212,6 +228,7 @@ test(
       async function run(name: string, prompt: string) {
         turns = [];
         scenario = name;
+        declaration = name === 'unrelated' ? undefined : prompt;
         const result = await local.app.inject({
           method: 'POST',
           url: '/local/sessions/' + session.id + '/runs',

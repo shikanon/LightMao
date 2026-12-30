@@ -371,8 +371,6 @@ export class GoalAmendmentService {
     must(identifier.safeParse(owner).success && identifier.safeParse(session).success &&
       identifier.safeParse(messageId).success, '用户修订缺少已认证作用域或稳定消息身份');
     const constraint = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(text);
-    must(!/^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/iu.test(constraint),
-      '继续请求不能作为用户规范修订');
     const goal = this.options.workflows.goal(owner, session);
     must(goal?.contractHash && goal.status !== 'completed', '当前没有可修订的原Goal');
     must(this.options.store.get<Project>('project', goal.projectId, owner)?.rootIdentity,

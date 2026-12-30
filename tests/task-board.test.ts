@@ -356,3 +356,58 @@ test('paused queue validates ownership and batches, persists edits, and preserve
   assert.deepEqual((await good(path, undefined, 'DELETE')).lanes, []);
   assert.equal((await good<SessionView>('/local/sessions/' + sessionId)).messages.length, 4);
 });
+
+test('completed goal returns all its rounds and only surviving verified files', async (t) => {
+  const { api, projectId, headers, good, dir } = await fixture(t);
+  const { user } = (await api.app.inject({ url: '/api/bootstrap', headers })).json<CloudBootstrap>();
+  const { lanes: [lane] } = await good(lanes, {
+    projectId, name: '多轮交付', paused: true, tasks: [{ prompt: '整合材料', workMode: 'goal' }],
+  });
+  const { sessionId } = lane;
+  const task = lane.tasks[0];
+  const scope = { projectId, sessionId, goalId: 'goal-receipt' };
+  const store = new Store(join(dir, 'local.sqlite'));
+  try {
+    const first = { ...scope, id: 'start', status: 'completed', outputPaths: ['命令.xlsx', '旧图.png'] };
+    store.put('run', user.id, { ...first, id: 'before', outputPaths: ['before.md'] });
+    store.put('run', user.id, first);
+    for (const field of ['projectId', 'sessionId', 'goalId'])
+      store.put('run', user.id, { ...first, id: field, [field]: 'other', outputPaths: [field + '.md'] });
+    store.put('run', 'other', { ...first, id: 'foreign', outputPaths: ['foreign.md'] });
+    store.put('run', user.id, { ...first, id: 'middle', outputPaths: ['命令.xlsx', '../bad.md'] });
+    store.put('run', user.id, { ...scope, id: 'last', status: 'completed', mode: 'ark', text: '交付完成' });
+    store.put('run', user.id, { ...first, id: 'later', outputPaths: ['later.md'] });
+    store.put('run', user.id, first);
+    for (const [runId, name, path] of [
+      ['start', 'write_file', '初稿.md'], ['middle', 'import_generated_asset', '图.png'],
+      ['middle', 'import_reference_frame', '帧.jpg'], ['middle', 'export_video_clip', '片段.mp4'],
+      ['last', 'delete_file', '旧图.png'], ['last', 'delete_file', '初稿.md'],
+    ]) {
+      store.put('tool-detail', user.id, {
+        ...scope, id: name + path, ownerId: user.id, runId, name, toolCallId: name + path,
+        state: 'completed', isError: false, at: new Date().toISOString(), argsSummary: JSON.stringify({ path }),
+      });
+    }
+    const proof = {
+      kind: 'file', ref: '检查表.json', sha256: 'a'.repeat(64), verifiedAt: new Date().toISOString(), runId: 'last',
+    };
+    store.put('agent-goal', user.id, {
+      ...scope, id: scope.goalId, status: 'completed', lastRunId: 'last', contractHash: 'contract',
+      completion: { contractHash: 'contract', at: new Date().toISOString() },
+      evidence: [proof, { ...proof, ref: '待核实.md', verifiedAt: undefined },
+        { ...proof, ref: '其他轮.md', runId: 'later' }, { ...proof, ref: '本地.md', goalReport: 'local' }],
+    });
+    store.put('board-lane', user.id, {
+      ...lane, ownerId: user.id, tasks: [{ ...task, status: 'running', runId: first.id }],
+    });
+  } finally {
+    store.close();
+  }
+  const settled = (await good(board(projectId))).lanes[0].tasks[0];
+  assert.equal(settled.status, 'completed');
+  const result = await good<BoardResult>(tasks + '/' + task.id + '/result');
+  assert.equal(result.text, '交付完成');
+  assert.deepEqual(result.runIds, ['start', 'middle', 'last']);
+  assert.deepEqual(result.files.sort(), ['检查表.json', '命令.xlsx', '图.png', '帧.jpg', '片段.mp4'].sort());
+  assert.deepEqual(settled.result, { runId: 'last', firstFile: '检查表.json', fileCount: 5 });
+});

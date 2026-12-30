@@ -2,11 +2,11 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { Store } from '../../packages/shared/store.ts';
 import type { ProjectVerification } from './general-verification.ts';
 import {
-  directCommands,
   packageCommand,
   verificationSource,
   type ProjectCheck,
 } from './general-verification-policy.ts';
+import { requiredCommands } from './task-requirements.ts';
 import { visualHash } from './visual-review-history.ts';
 
 type Scope = {
@@ -18,6 +18,7 @@ type Scope = {
   target: () => {
     objective: string;
     instructions?: string[];
+    commands?: string[];
     contract?: string;
     constraints?: import('../../packages/shared/task-requirements.ts').TaskConstraint[];
   };
@@ -130,15 +131,7 @@ export class GeneralAcceptance {
   }
   private get scripts() {
     const target = this.scope.target();
-    const commands = new Set((target.instructions ?? [target.objective]).flatMap(directCommands));
-    for (const rule of target.constraints ?? []) {
-      if (rule.action !== 'test') continue;
-      if (rule.value === 'forbid') {
-        if (rule.command) commands.delete(rule.command);
-        else commands.clear();
-      } else if (rule.command) commands.add(rule.command);
-    }
-    return [...commands];
+    return target.commands ?? requiredCommands(target.constraints ?? []);
   }
   // An unrelated Act amendment must not repeat an already completed command.
   // Reuse is local to this run, exact command, working directory and source.
@@ -244,6 +237,9 @@ export class GeneralAcceptance {
       this.save();
       return '项目版本已变化，请重新核验。';
     }
+    if (source && syntax.status === 'unavailable' && syntax.resultCode === 'NO_APPLICABLE_SOURCE'
+        && !state.modified.length && scripts.length && scripts.every(command => this.nativePassed(command, source)))
+      return;
     if (!source || syntax.status === 'unavailable' || syntax.status === 'stale')
       return '当前版本未能完成语法检查。' + syntax.reason;
     if (syntax.status === 'failed') {

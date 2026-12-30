@@ -28,7 +28,8 @@ function selectedSkill(messages: Completion['messages']) {
   }
 }
 
-type ToolFixture = ({ path: string; content: string } | { question: string; options: string[] }) & {
+type ToolFixture = ({ path: string; content: string } | { question: string; options: string[] }
+  | { requirements: (last: string) => object[] | undefined }) & {
   personalReply?: (message: string) => object;
   personalDelivery?: () => string;
 };
@@ -44,6 +45,9 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: T
   if (skillId && available.has('read_skill_resource')) names.push('read_skill_resource');
   if (output && 'question' in output && available.has('request_user_choice'))
     names.splice(0, names.length, 'request_user_choice');
+  const requirements = output && 'requirements' in output && available.has('load_capabilities') && !results.length
+    ? output.requirements(JSON.stringify(body.messages[last]?.content ?? '')) : undefined;
+  if (requirements) names.splice(0, names.length, 'load_capabilities');
   const calls = results.length
     ? []
     : names.map((name, index) => ({
@@ -53,6 +57,7 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: T
         function: {
           name,
           arguments: JSON.stringify(
+            name === 'load_capabilities' ? { requirements } :
             name === 'write_file' || name === 'request_user_choice' ? output : name === 'read_skill_resource'
               ? { skillId, path: 'SKILL.md' }
               : name === 'list_files'

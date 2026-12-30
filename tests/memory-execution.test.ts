@@ -4,7 +4,7 @@ import { Value } from 'typebox/value';
 import { join } from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Store } from '../packages/shared/store.ts';
-import { sessionSettingOnly } from '../apps/agent/memory-intent.ts';
+import { localDirective, readMemoryDirective } from '../apps/agent/memory-directive.ts';
 import {
   calibratePlanDependencies,
   currentPlanDependencyProblems,
@@ -16,25 +16,18 @@ import { WorkflowService, workflowTools } from '../apps/agent/workflows.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import { useProjectFiles } from './helpers/project-file-fixture.ts';
-import { memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, memoryTempDir } from './project-memory-fixture.ts';
 
-test('only standalone branch and session assignments have a tool-free turn', () => {
-  for (const prompt of [
-    '本分支：发布通道 = HX74',
-    '本分支：发布通道 = 恢复默认',
-    '本分支：更新时间 = 恢复默认',
-    '本分支：保存格式 = CSV',
-    'this session: channel = reset',
-  ])
-    assert.ok(sessionSettingOnly(prompt), prompt);
-  for (const prompt of [
-    '本次：按周汇总 = CSV',
-    '本分支：发布通道 = HX74，并生成周报',
-    '本分支：发布通道 = HX74 并写入 report.json',
-    '例如本分支：发布通道 = HX74',
-    '请记住：发布通道 = HX74',
-  ])
-    assert.ok(!sessionSettingOnly(prompt), prompt);
+test('the model picks local overrides independently of the task in the same user turn', () => {
+  for(const text of ['本分支：发布通道 = HX74，并生成周报', '本分支：发布通道 = HX74 并写入 report.json',
+      '本会话语言：中文并修复登录页','本会话 身份=测试员并检查首页']) {
+    const [title,value]=text.includes('语言')?['语言','中文']:text.includes('身份')?['身份','测试员']:['发布通道','HX74'];
+    const {memoryDirective:decision}=assignMemory({id:'m',text},'s',{action:'session',title,value});
+    assert.equal(localDirective(decision)?.text,value);
+    assert(!readMemoryDirective(text+'，不要设置',decision,'m','s'));
+    assert(!readMemoryDirective(text,decision,'m','fork'));
+    assert(!readMemoryDirective(text,decision,'other','s'));
+  }
 });
 
 test('general structured file contracts agree with the verifier and cannot supply a completion receipt', async (t) => {
@@ -226,20 +219,14 @@ test('standalone file plan dependencies require current scope and a fresh matchi
 });
 
 import { readFile } from 'node:fs/promises';
-import { DerivedDelivery, needsDerivation } from '../apps/agent/derived-delivery.ts';
-import { simpleDeclaration, ProposalGuard } from '../apps/agent/memory-turn.ts';
+import { DerivedDelivery } from '../apps/agent/derived-delivery.ts';
+import { ProposalGuard } from '../apps/agent/memory-turn.ts';
 
 test('confirmed simple declarations preserve mixed tasks and rejected locators can be corrected', () => {
-  for (const p of ['请记住：结算批次 = BD82', 'Remember: group = red', '项目记忆：颜色 = 绿色'])
-    assert(simpleDeclaration(p));
-  for (const p of [
-    '请记住：渠道 = AB，并生成公告',
-    '请记住：渠道 = AB然后输出结果',
-    '记住这个',
-    'Remember: color = red and edit file',
-    '请记住：模式 = a\n不要保存',
-  ])
-    assert(!simpleDeclaration(p));
+  const msg = {text:'请记住：渠道 = AB，并生成公告', id:'1'};
+  const decision=assignMemory(msg,'s',{action:'remember',title:'渠道',value:'AB',quote:'请记住：渠道 = AB'}).memoryDirective;
+  assert.equal(decision.value,'AB');
+  assert.throws(()=>assignMemory(msg,'s',{action:'session',title:'渠道',value:'AC'}),/原|指令/);
   const guard = new ProposalGuard('msg-1');
   const source = { kind: 'message', ref: 'missing', quote: 'test quote' };
   assert.equal(guard.failure({ source }, '权限错误'), undefined);
@@ -261,6 +248,10 @@ const spec = {
   counts: [0, 3, 7, 18],
   listField: 'boxes',
 };
+const groupRule = {
+  messageId:'u', quote:request, action:'deliver', value:'require', path:spec.target,
+  derive:{field:spec.field, listField:spec.listField, counts:spec.counts},
+} as const;
 const source = '{"limit":8,"reserved":2}';
 const answer = '{"units":6,"boxes":[0,1,2,3]}';
 
@@ -272,8 +263,7 @@ test('derived delivery enforces current source, shape, order and verified readba
   await mkdir(root);
   const src = join(root, 'policy.json');
   await writeFile(src, source);
-  assert(needsDerivation(request));
-  const d = new DerivedDelivery(request);
+  const d = new DerivedDelivery(() => [groupRule]);
   d.changed(['policy.json']);
   const executor = new IsolatedExecutor(dir);
   const tools = createProjectTools(
@@ -318,7 +308,7 @@ test('derived delivery enforces current source, shape, order and verified readba
 });
 
 test('typed arithmetic rejects ambiguous fields, scope escape, overflow and drift even after preflight', async () => {
-  const d = new DerivedDelivery('derive result.json');
+  const d = new DerivedDelivery();
   for (const [op, want] of [
     ['multiply', 16],
     ['add', 10],
@@ -351,7 +341,7 @@ test('typed arithmetic rejects ambiguous fields, scope escape, overflow and drif
   current = source + ' ';
   await assert.rejects(op!.verify(), /变化/);
   assert.equal(
-    await new DerivedDelivery('text').prepare(
+    await new DerivedDelivery().prepare(
       { path: 'report.json', content: 'bad' },
       false,
       async () => source,
@@ -363,7 +353,8 @@ test('typed arithmetic rejects ambiguous fields, scope escape, overflow and drif
 test('code checks bind one literal, reject unrelated edits and detect drift after JSON delivery', async () => {
   const formula = { left: 'limit', op: 'subtract', right: 'reserved' };
   const code = 'export function next(){\n  const units = 8;\n  return units;\n}\n';
-  const d = new DerivedDelivery('按 limits.json 校准 pack.ts， 仅替换 const units 右侧的数字。');
+  const d = new DerivedDelivery(() => [{...groupRule,path:'pack.ts',
+    quote:'按 limits.json 校准 pack.ts， 仅替换 const units 右侧的数字。',derive:{field:'units',constantOnly:true}}]);
   d.bind('limits.json', source, { ...formula, target: 'pack.ts', field: 'units' });
   const oldText = 'units = 8';
   const edit = (newText: string) =>
@@ -374,7 +365,8 @@ test('code checks bind one literal, reject unrelated edits and detect drift afte
   await assert.rejects(edit('units = 6; //'), /唯一独立行/);
   await assert.rejects(edit('units  = 6'), /仅替换/);
   assert.ok(await edit('units = 6'));
-  const grouped = new DerivedDelivery('如不一致只改 pack.ts 中 units 的数字。' + request);
+  const grouped = new DerivedDelivery(() => [{...groupRule,
+    quote:'如不一致只改 pack.ts 中 units 的数字。' + request,derive:{...groupRule.derive, codePath:'pack.ts',constantOnly:true}}]);
   assert(grouped.ordered);
   grouped.changed(['limits.json']);
   const tryEdit = (value: number) =>
@@ -407,7 +399,7 @@ test('code checks bind one literal, reject unrelated edits and detect drift afte
 });
 
 test('a stale note alone cannot require a missing dependency or bless the output as source-verified', async () => {
-  const d = new DerivedDelivery(request);
+  const d = new DerivedDelivery(() => [groupRule]);
   d.changed(['gone.json']);
   const op = await d.prepare({ path: 'report.json', content: answer }, false, async (path) => {
     if (path === 'gone.json') throw Error('ENOENT');
@@ -416,4 +408,16 @@ test('a stale note alone cannot require a missing dependency or bless the output
   });
   assert.equal((await op!.verify()).groupingOnly, true);
   assert.throws(() => d.bind('limits.json', '{"limit":8.0000000000000001,"reserved":2}', spec));
+});
+
+test('a declared formula checks existing outputs and current source before completion', async () => {
+  const d = new DerivedDelivery(() => [groupRule]);
+  assert(!d.protects('unrelated.json'));
+  assert(d.protects('report.json'));
+  d.bind('limits.json', source, {left:'limit',right:'reserved',op:'subtract'});
+  await d.verifyCurrent('report.json',answer,async () => source);
+  await assert.rejects(d.verifyCurrent('report.json',answer.replace('[0,1','[1,0'),async () => source), /顺序/);
+  await assert.rejects(d.verifyCurrent('report.json',answer,async () => source + ' '), /变化/);
+  d.reset('unrelated.json');
+  await assert.rejects(d.verifyCurrent('report.json',answer,async () => source + ' '), /变化/);
 });

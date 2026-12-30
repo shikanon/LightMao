@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -364,7 +365,7 @@ test('fresh bootstrap exposes metadata without role bodies and the current imple
     );
     assert.equal(reads.length, 0);
     const active = await activateGameSkill({
-      objective: '复刻完整可玩的参考游戏。',
+      objective: '复刻完整可玩的参考游戏。', constraints: [gameRule('playtest', '复刻完整可玩的参考游戏。')],
       goal: true,
       planning: false,
       phase: 'implementation',

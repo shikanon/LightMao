@@ -13,7 +13,7 @@ import { shellProcessNames } from '../packages/shared/shell-tools.ts';
 import type { CloudBootstrap } from '../packages/shared/types.ts';
 
 test('every extension adds to the ordinary policy and preserves general Goal admission', () => {
-  const base = { prompt: '修复 report.json 文件直到测试通过', access: 'write' as const };
+  const base = { continuous:true, prompt: '修复 report.json 文件直到测试通过', access: 'write' as const };
   const policy = {
     references: [],
     allowed: [],
@@ -34,7 +34,7 @@ test('every extension adds to the ordinary policy and preserves general Goal adm
     assert.deepEqual(agentRequestMode({ ...base, team, access: 'read' }), { mode: 'act' });
     for (const workMode of ['plan', 'act', 'goal'] as const)
       assert.deepEqual(agentRequestMode({ ...base, team, workMode }), { mode: workMode });
-    const goal = agentRequestMode({ ...base, team, prompt: '制作一个完整的游戏' }).automaticGoal;
+    const goal = agentRequestMode({ ...base, team, playtest:true, prompt: '制作一个完整的游戏' }).automaticGoal;
     assert.equal(goal?.evidencePolicy === 'playtest', isGameExpertTeam(team));
   }
 });
@@ -100,7 +100,7 @@ test('embedded browser and domain playtesting coexist without authorizing extern
   assert(!names().includes('browser_open'));
   await loader.select().find(t => t.name === 'load_capabilities')!.execute('browser', { groups: ['browser'] });
   assert(browserNames.every((n) => names().includes(n)));
-  assert(!names().includes('run_browser_playtest'));
+  assert(names().includes('run_browser_playtest'));
   assert(names().includes('verify_project'));
   assert(!names().some((n) => computerNames.includes(n)));
   const load = loader.select().find((t) => t.name === 'load_capabilities')!;

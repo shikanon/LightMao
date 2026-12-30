@@ -15,6 +15,9 @@ function input(): GameContractGateInput {
   };
   return {
     goal,
+    constraints: (['playtest','matchReference'] as const).map(action=>({
+      messageId:'source',quote:goal.objective,action,value:'require' as const,
+    })),
     referenceIds: ['selected-owned-reference'],
     workMode: 'goal',
     collaborationEnabled: true,
@@ -198,9 +201,10 @@ test('non-Goal, Plan, small repairs, absent references, disabled collaboration, 
     '只分析如何复刻这个视频游戏',
     '不要使用子Agent复刻这个游戏',
   ])
-    variants.push({ ...base, goal: { ...base.goal!, objective } });
+    variants.push({ ...base, constraints:[], goal: { ...base.goal!, objective } });
   variants.push({
     ...base,
+    constraints:[...base.constraints!,{messageId:'new',action:'collaborate',value:'forbid',quote:'不使用子Agent'}],
     goal: {
       ...base.goal!,
       userConstraints: [{ text: '不使用子Agent', at: new Date().toISOString() }],

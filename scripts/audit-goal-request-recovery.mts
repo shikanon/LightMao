@@ -69,13 +69,20 @@ for (const path of paths) {
     assert.equal(b.observations.filter((o: any) => o.activity.workerStarted).length, 2);
     assert.deepEqual(records('subagent-task').sort((a: any, b: any) => a.id.localeCompare(b.id)),
       a.tasks.toSorted((a: any, b: any) => a.id.localeCompare(b.id)));
+    let classifications = 0;
     for (const request of e.provider) {
       const systems = request.body.messages.filter((m: any) => m.role === 'system')
         .map((m: any) => typeof m.content === 'string' ? m.content : JSON.stringify(m.content)).join('\n');
-      assert(systems.includes('你是 LightMao 的独立子 Agent'));
+      if (request.body.response_format?.type === 'json_object') {
+        assert(systems.includes('目标调度助手'));
+        assert.equal(request.body.tools?.length ?? 0, 0);
+        classifications++;
+      } else assert(systems.includes('你是 LightMao 的独立子 Agent'));
       sdkRequests++;
     }
-    assert.equal(e.provider.length, 2);
+    const modelRouted = e.originals.some((item: { path: string }) => item.path === 'apps/agent/intent-model.ts');
+    assert.equal(classifications, !modelRouted || e.scenario === 'explicit-query' ? 0 : 1);
+    assert.equal(e.provider.length, 2 + classifications);
     if (['query', 'explicit-query', 'continue'].includes(e.scenario)) {
       assert.equal(a.goal.contractHash, b.goal.contractHash);
       assert.equal(a.goal.contractVersion, b.goal.contractVersion);
@@ -102,7 +109,7 @@ for (const path of paths) {
       assert.equal(facts.goal.contractHash, b.goal.contractHash);
       assert.deepEqual(facts.children.map((c: any) => c.status).sort(), ['queued', 'running', 'running']);
       const intent = events.find((r: any) => r.type === 'goal.request').data;
-      assert.equal(intent.action, 'query'); assert.equal(intent.modelRequested, false); assert(intent.reason);
+      assert.equal(intent.action, 'query'); assert.equal(intent.modelRequested, classifications === 1); assert(intent.reason);
       const stream = e.http.find((r: any) => r.url.endsWith('/stream'));
       assert(stream);
       assert.deepEqual(stream.body.split('\n').filter((line: string) => line.startsWith('data: '))

@@ -53,6 +53,7 @@ test('native Main refreshes media before request measurement and clears stale da
     let audioStarted!: () => void;
     const started = new Promise<void>(resolve => audioStarted = resolve);
     const wires: any[] = [], audioRequests: any[] = [], errors: string[] = [];
+    let loadAudio = false;
     let gatewayWires: NativeGatewayBody[] = [];
     let originalSubmission: ToolDetail | undefined;
     const upstream = createServer(async (req, res) => {
@@ -65,9 +66,17 @@ test('native Main refreshes media before request measurement and clears stale da
           audioResponse = res; audioStarted(); return;
         }
         wires.push({ bytes: bytes.length, sha256: hash(bytes), body: bytes.toString() });
-        const count = wires.length;
+        // Current runtimes let the model choose a group. Older frozen runtimes
+        // can already expose the tool on the first request.
+        if (wires.length === 1)
+          loadAudio = !body.tools.some((tool: any) => tool.function.name === 'generate_audio');
+        const count = wires.length - Number(loadAudio);
         let call: [string, object] | undefined;
-        if (count === 1) call = ['generate_audio', prompt];
+        if (count === 0) call = ['load_capabilities', { groups: ['audio'] }];
+        else if (count === 1) {
+          assert(body.tools.some((tool: any) => tool.function.name === 'generate_audio'));
+          call = ['generate_audio', prompt];
+        }
         else if (count === 2) {
           const original = result(body, 'generate_audio');
           assert.equal(original.status, 'created');
@@ -176,7 +185,7 @@ test('native Main refreshes media before request measurement and clears stale da
       await new Promise<void>(resolve => setTimeout(resolve, 20));
     assert.deepEqual(errors, []);
     assert.equal(local.store.get<Run>('run', runId, owner)!.status, 'completed');
-    assert.equal(wires.length, boundary === 'import' ? 4 : 3); assert.equal(audioRequests.length, 1);
+    assert.equal(wires.length, (boundary === 'import' ? 4 : 3) + Number(loadAudio)); assert.equal(audioRequests.length, 1);
     if (boundary === 'import') assert.deepEqual(await readFile(join(project.root, 'audio/actual.wav')), wav);
     else {
       await assert.rejects(readFile(join(project.root, 'audio/actual.wav')), { code: 'ENOENT' });

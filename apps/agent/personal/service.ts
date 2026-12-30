@@ -20,15 +20,7 @@ import {
 import { Activity, type ActivitySensor } from './activity.ts';
 import { type ModelInput, type Proposal } from './model.ts';
 import { PersonalSoulStore } from './soul.ts';
-import {
-  agentSpendLimit,
-  chooseWorks,
-  controlIntent,
-  displayedContext,
-  gates,
-  normalize,
-  shortAgree,
-} from './intent.ts';
+import { displayedContext, namesProject, normalize } from './intent.ts';
 import { PersonalWork, diagnostic, view, type WorkHost } from './work.ts';
 import { publish, preparePlan } from './plan.ts';
 import {
@@ -63,6 +55,7 @@ function publicMessage(m: RecordMessage): PersonalMessage {
     sourceVersion,
     sourceFrom,
     hidden,
+    interest,
     topic,
     replyTo,
     revisions,
@@ -203,17 +196,9 @@ export class PersonalAgent {
     }
     const reference = displayedContext(a, input.replyTo, input.visibleSeq);
     const live = this.turns.get(a.key);
-    if (live) {
-      if (
-        !controlIntent(input.text) &&
-        !/^(?:请|帮我)?清除\s*QQ\s*临时记录/i.test(input.text) &&
-        !/(?:暂停|关闭|断开|别再|停止|撤销)(?:电脑历史|活动记录|屏幕观察|从?飞书|从?钉钉|.{0,12}授权)/.test(
-          input.text,
-        )
-      )
-        return reject(409, '上一条消息还在回复中，你的草稿已保留。');
-      this.stop(a, live.id);
-    }
+    // Only the stop endpoint can interrupt the outstanding model request.
+    // A new message may be a query about cancellation rather than a command.
+    if (live) return reject(409, '上一条消息还在回复中，你的草稿已保留。');
     const assets = this.host.files.assets(a, input.attachmentIds);
     const message = a.transaction(() => {
       if (input.draftRevision !== undefined) {
@@ -264,22 +249,14 @@ export class PersonalAgent {
     return this.snapshot(a);
   }
 
-  private async direct(
+  private async activityAction(
     a: Account,
-    token: string,
-    msg: RecordMessage,
-    ref: RecordMessage | undefined,
+    action: Extract<Proposal, { kind: 'activity' }>['action'],
     signal: AbortSignal,
-    visibleSeq?: number,
   ) {
-    const text = msg.text.trim();
-    if (/^发送给当前模型总结[。！!]*$/.test(text))
-      return this.im.summarize(a, msg, ref, signal, (input) =>
-        this.host.ask(a.owner, token, input),
-      );
     const prefs = a.preferences();
-    if (/^(?:请|帮我)?(?:暂停|关闭)(?:电脑历史(?:记录)?|活动记录|屏幕观察)/.test(text)) {
-      const off = text.includes('关闭');
+    if (action === 'pause' || action === 'disable') {
+      const off = action === 'disable';
       a.configure(
         off ? { history: false } : { pausedUntil: new Date(Date.now() + 3600000).toISOString() },
         prefs.revision,
@@ -289,12 +266,7 @@ export class PersonalAgent {
       a.say(off ? '已关闭电脑历史记录。' : '已暂停记录一小时，期间不会补采。', { kind: 'note' });
       return true;
     }
-    if (
-      /(?:常用|用得最多|最常用|使用时长|使用时间|用了多久|装了哪些).{0,10}(?:通讯|聊天|沟通|IM|飞书|钉钉|微信)|(?:通讯|聊天|沟通|IM|飞书|钉钉|微信).{0,10}(?:用得最多|最常用|使用时长|用了多久|用多久|用了多长)/i.test(
-        text,
-      ) &&
-      !/开发|功能|实现|方案|集成|优化/.test(text)
-    ) {
+    if (action === 'usage') {
       const usage = await this.activity.overview(a);
       signal.throwIfAborted();
       const rows = usage.im.slice(0, 8).map((row) => {
@@ -325,11 +297,7 @@ export class PersonalAgent {
       a.say(answer, { kind: 'note', localOnly: true, sourceVersion: prefs.revision });
       return true;
     }
-    if (
-      /^(?:我)?(?:刚才|之前)(?:在忙什么|做到哪[里儿了]*|看了什么|在做什么|用过哪些应用)[？?。]*$/.test(
-        text,
-      )
-    ) {
+    if (action === 'recent') {
       const seen = this.activity.list(a).filter((e) => !e.im);
       if (seen.length) {
         a.say(
@@ -354,48 +322,30 @@ export class PersonalAgent {
         return true;
       }
     }
-    if (
-      /^(?:请|麻烦)?(?:别再|不要|停止|禁止|断开|撤销|不用再|不再|关闭|别从|别用|别读).{0,36}(?:飞书|钉钉|feishu|dingtalk)/i.test(
-        text,
-      ) &&
-      (await this.im.direct(a, msg, ref, signal))
-    )
-      return true;
-    if (
-      /^(?:请|帮我|请你|记住)?(?:在|到|当|等|明天|下周|每[天周月])?.{0,36}提醒我/.test(text) &&
-      !/(?:怎么|如何|功能|设置|界面|开发|加入|别再|不需要|不要)/.test(text)
-    ) {
-      a.say(
-        '我现在能跟进委托进度，还不能保证按指定条件或时间提醒你。这次没有创建提醒或安排执行。',
-        { kind: 'note' },
-      );
-      return true;
-    }
-    const memory = text.match(
-      /^(?:请|帮我)?(?:请你)?(?:记住|记一下|以后记得)[，,：:\s]*(.{1,400})$/s,
-    );
-    const focus = focusRequest(text);
-    const forgetText = text.match(/^(?:请|帮我)?(?:忘记|忘掉)[，,：:\s]*(.{1,400})$/s);
-    if (focus || memory || forgetText) {
-      a.put('message', { ...msg, localOnly: true });
-      if ((focus || memory) && sensitiveNote(text)) {
-        a.say('这看起来包含敏感信息，我没有保存为偏好或关注点。', {
-          kind: 'note',
-          localOnly: true,
-        });
-        return true;
-      }
-    }
-    if (
-      /^(?:请|帮我)?(?:清除|清空|取消|忘掉|移除)(?:当前|现在|我的)?(?:的)?(?:重点关注|关注重点|关注点|关注)[。！]*$/.test(
-        text,
-      )
-    ) {
+    a.say('没有可用于核对的本机活动记录。', { kind: 'note', localOnly: true });
+  }
+
+  private preference(
+    a: Account,
+    msg: RecordMessage,
+    { action, value, period }: Extract<Proposal, { kind: 'preference' }>,
+  ) {
+    const prefs = a.preferences();
+    a.put('message', { ...msg, localOnly: true });
+    if (action === 'clearFocus') {
       a.configure({ focus: '' }, prefs.revision);
       a.say('已清空当前关注，已交办的工作保持不变。', { kind: 'note' });
       return true;
     }
-    if (focus) {
+    const original = () =>
+      value && msg.text.includes(value) ? value : reject(409, '偏好内容必须引用本次用户原话。');
+    if ((action === 'focus' || action === 'remember') && sensitiveNote(msg.text)) {
+      a.say('这看起来包含敏感信息，我没有保存为偏好或关注点。', { kind: 'note', localOnly: true });
+      return;
+    }
+    if (action === 'focus') {
+      const focus = focusRequest(original(), period);
+
       if (focus.focusUntil && Date.parse(focus.focusUntil) <= Date.now()) {
         a.say('这个时段已经过去了，当前关注保持不变。');
         return true;
@@ -418,29 +368,24 @@ export class PersonalAgent {
       });
       return true;
     }
-    if (memory) {
-      remember(a, memory[1], msg.id);
+    if (action === 'remember') {
+      remember(a, original(), msg.id);
       a.say('记住了。你可以在「设置 → 个人助手 → 记忆与来源」里更正或删除。', {
         kind: 'note',
         localOnly: true,
       });
       return true;
     }
-    if (forgetText) {
-      const matches = a
-        .memory()
-        .filter((n) => normalize(n.text).includes(normalize(forgetText[1])));
+    if (action === 'forget') {
+      const target = normalize(original());
+      const matches = a.memory().filter((n) => target && normalize(n.text).includes(target));
       if (matches.length === 1) {
         forget(a, matches[0]);
         a.say('已从个人记忆里移除。原聊天记录仍在。', { kind: 'note' });
       } else a.say('没有找到唯一对应的个人记忆。可以在「设置 → 个人助手」里选中要移除的那条。');
       return true;
     }
-    if (
-      /^(?:你)?(?:记住了什么|了解我什么|知道我什么|记得我什么|我的偏好|个人记忆)[?？。]*$/.test(
-        text,
-      )
-    ) {
+    if (action === 'list') {
       const notes = a.memory().map((n) => '- ' + n.text);
       a.say(
         notes.length ? '你明确让我记住的内容\n\n' + notes.join('\n') : '你还没有让我长期记住什么。',
@@ -448,12 +393,25 @@ export class PersonalAgent {
       );
       return true;
     }
+  }
+
+  private async applyControl(
+    a: Account,
+    token: string,
+    msg: RecordMessage,
+    ref: RecordMessage | undefined,
+    visibleSeq: number | undefined,
+    visible: Map<string, number>,
+    decision: Extract<Proposal, { kind: 'control' | 'approval' | 'choice' | 'progress' }>,
+  ) {
     this.work.observe(a);
     const all = a.works().sort((x, y) => y.updatedAt.localeCompare(x.updatedAt));
-    // A typed answer belongs to the exact question on screen. Never infer a
-    // choice from an assistant summary, a previous decision, or another window.
-    const choices = all.filter((w) => w.state === 'decision' && w.decision);
-    if (choices.length) {
+    if (decision.kind === 'progress') {
+      if (decision.workIds?.some((id) => !visible.has(id))) reject(409, '没有找到对应的委托。');
+      return progress(a, decision, all);
+    }
+    if (decision.kind === 'choice') {
+      const choices = all.filter((w) => w.state === 'decision' && w.decision);
       const latest = a.page(msg.seq, 1).messages.at(-1);
       const target = msg.replyTo
         ? ref
@@ -467,29 +425,18 @@ export class PersonalAgent {
           target.workIds?.includes(w.id) &&
           target.revisions?.[w.id] === w.revision,
       );
-      if (work?.decision) {
-        const value = text.replace(/[。！]+$/, '').trim();
-        const ordinal = value.match(
-          /^(?:我)?(?:选|用|就选|选择)?第([一二三四1234])(?:项|个|种)(?:吧)?$/,
-        );
-        const index = ordinal
-          ? (Number(ordinal[1]) || '一二三四'.indexOf(ordinal[1]) + 1) - 1
-          : work.decision.options.findIndex(
-              (o) => value === o || value === '选' + o || value === '我选' + o,
-            );
-        if (
-          index >= 0 &&
-          index < work.decision.options.length &&
-          !controlIntent(text) &&
-          !shortAgree.test(text)
-        ) {
-          this.work.answer(a, work.id, work.version, { id: work.decision.id, index });
-          return true;
-        }
-      }
+      if (
+        !work?.decision ||
+        visible.get(work.id) !== work.version ||
+        decision.index >= work.decision.options.length
+      )
+        return reject(409, '没有对应这条回复的有效选择，请核对原问题。');
+      return this.work.answer(a, work.id, work.version, {
+        id: work.decision.id,
+        index: decision.index,
+      });
     }
-    if (progress(a, text, all)) return true;
-    if (shortAgree.test(text) || /^(?:按计划开始|确认执行|确认开始|同意执行)[。！]*$/.test(text)) {
+    if (decision.kind === 'approval') {
       if (
         !msg.replyTo &&
         all.filter((w) => w.state === 'confirm' || w.state === 'planned').length > 1
@@ -500,6 +447,7 @@ export class PersonalAgent {
       const waiting = all.filter(
         (w) =>
           w.state === 'confirm' &&
+          visible.get(w.id) === w.version &&
           w.planId === ref?.id &&
           ref.kind === 'plan' &&
           (msg.replyTo ||
@@ -520,25 +468,21 @@ export class PersonalAgent {
       for (const w of waiting) await this.work.control(a, token, w.id, w.version, 'confirm');
       return true;
     }
-    const action = controlIntent(text);
-    if (action) {
-      const candidates = all.filter((w) => view(w).allowed.includes(action));
-      const targets = chooseWorks(candidates, ref, text);
+    // Validate all targets before executing the first action. Never expand
+    // a model-selected id to a whole group by searching the user's text.
+    const ids = new Set([decision.workId, ...(decision.additionalWorkIds ?? [])]);
+    const targets = [...ids].map((id) => a.work(id));
+    for (const w of targets) {
       if (
-        !targets.length ||
-        (targets.length > 1 && !/全部|所有|全都|都停|一起停|all\b/i.test(text))
-      ) {
-        a.say(
-          candidates.length
-            ? '有几项工作可能符合，请告诉我具体的项目名或回复对应的那条消息。'
-            : '目前没有能执行这项操作的委托。',
-          { kind: 'question', workIds: candidates.map((w) => w.id) },
-        );
-      } else
-        await Promise.all(targets.map((w) => this.work.control(a, token, w.id, w.version, action)));
-      return true;
+        visible.get(w.id) !== w.version ||
+        !view(w).allowed.includes(decision.action) ||
+        (msg.replyTo && (!ref?.workIds?.includes(w.id) || ref.revisions?.[w.id] !== w.revision))
+      )
+        reject(409, '目标委托或版本与当前要求不符，我没有更改执行状态。');
     }
-    return this.im.direct(a, msg, ref, signal);
+    await Promise.all(
+      targets.map((w) => this.work.control(a, token, w.id, w.version, decision.action)),
+    );
   }
 
   private async respond(
@@ -550,34 +494,24 @@ export class PersonalAgent {
     visibleSeq?: number,
   ) {
     const signal = turn.controller.signal;
-    if (agentSpendLimit(message.text)) {
-      a.say('目前还不能为多次模型调用和工具费用设置合并硬上限。我没有调用模型或派发工作。', {
-        kind: 'note',
-        localOnly: true,
-      });
-      return;
-    }
+    // A reply to this explicit consent command shares one local IM excerpt
+    // with an isolated model call. Do not send the excerpt to the planner.
     if (
       !message.attachments?.length &&
-      (await this.direct(a, token, message, reference, signal, visibleSeq))
+      (await this.im.summarize(a, message, reference, signal, (input) =>
+        this.host.ask(a.owner, token, input),
+      ))
     )
       return;
     signal.throwIfAborted();
+    this.work.observe(a);
     const projects = this.host.projects.list(a.owner);
     const soul = new PersonalSoulStore(a).read();
     const { context, visible } = materials(a, projects, message, reference);
     const { files, images } = await this.host.files.context(a, message.attachments ?? [], signal);
-    const consult =
-      /(?:刚才|最近|之前|昨[天晚]|刚刚|当前|这份|上次|正在|电脑活动|窗口里|屏幕上|现在在|我在)/.test(
-        message.text,
-      );
-    const command =
-      /(?:开工|派发|创建|安排|开发|帮我做|执行|帮我写|导出|生成|交给|开始做|新建|实现|修复|制作|委托)/.test(
-        message.text,
-      );
-    const activity = consult && !command ? this.activity.forModel(a, message.text) : [];
     const prefs = a.preferences();
-    const revision = activity.length ? prefs.revision : undefined;
+    let activity: ReturnType<Activity['forModel']> = [];
+    let revision: number | undefined;
     const check = () => {
       signal.throwIfAborted();
       const current = a.preferences();
@@ -611,7 +545,34 @@ export class PersonalAgent {
       response = await ask({ sessions: lookup, previousUserMessages: personal });
       check();
     }
+    if ('quote' in response && (!message.text || response.quote !== message.text.trim()))
+      reject(409, '没有核对到当前完整原话，未改变委托或偏好。');
+    if (response.kind === 'activity' && response.action === 'lookup') {
+      if (prefs.revision !== a.preferences().revision) reject(409, '电脑历史的使用范围刚刚改变。');
+      activity = this.activity.forModel(a, message.text, true);
+      if (!activity.length)
+        return void a.say('没有可用于核对的本机活动记录。', { kind: 'note', localOnly: true });
+      revision = prefs.revision;
+      response = await ask();
+      check();
+      if (response.kind !== 'reply') return reject(409, '本机活动只用于回答问题，不能派发工作。');
+    }
     if (response.kind === 'reply') {
+      const follow = response.follow;
+      if (
+        follow &&
+        revision === undefined &&
+        !source &&
+        !personalSource &&
+        follow.quote === message.text.trim() &&
+        !prefs.excludedProjects.includes(follow.projectId) &&
+        projects.some((p) => p.id === follow.projectId && namesProject(message.text, p.name))
+      ) {
+        a.put('message', {
+          ...message,
+          interest: { projectId: follow.projectId, enabled: follow.enabled },
+        });
+      }
       a.say(response.text, {
         projectSessionId: source,
         personalSource,
@@ -627,44 +588,46 @@ export class PersonalAgent {
       });
       return;
     }
+    if (response.kind === 'unsupported') {
+      a.say(
+        response.reason === 'budget'
+          ? '目前还不能为多次模型调用和工具费用设置合并硬上限。已解读本次要求，未派发工作。'
+          : '我现在能跟进委托进度，还不能保证按指定条件或时间提醒你。这次没有创建提醒或安排执行。',
+        { kind: 'note', localOnly: true },
+      );
+      return;
+    }
     if (response.kind === 'communication') {
-      await this.im.offer(a, message, response, signal);
+      await this.im.direct(a, message, response, reference, signal);
       return;
     }
-    if (response.kind === 'control') {
-      const w = a.work(response.workId);
-      if (
-        visible.get(w.id) !== w.version ||
-        !chooseWorks([w], reference, message.text).length ||
-        controlIntent(message.text) !== response.action
-      )
-        reject(409, '这项控制需要你明确指定委托和操作，我没有更改执行状态。');
-      await this.work.control(a, token, w.id, w.version, response.action);
+    if (response.kind === 'preference' || response.kind === 'activity') {
+      if (prefs.revision !== a.preferences().revision)
+        reject(409, '设置已在其他窗口改变，请核对最新状态。');
+      if (response.kind === 'preference') this.preference(a, message, response);
+      else await this.activityAction(a, response.action, signal);
       return;
     }
-    if (
-      !message.text ||
-      (revision !== undefined && /^(?:这个|按刚才|照着|就按这个|它)/.test(message.text))
-    )
-      reject(409, '请直接说明要交给哪个项目以及它可以使用哪些材料。');
-    if (activity.length)
-      reject(409, '这项安排涉及本机活动。请直接指定要交给会话的项目和要求，我没有转发窗口内容。');
-    if (gates(message.text).discuss && /方案|思路|计划|建议/.test(message.text)) {
-      const outline = response.items
-        .map((item, index) =>
-          [
-            index + 1 + '. ' + item.objective,
-            item.constraints.length ? '需要保留的约束　' + item.constraints.join('，') : '',
-            item.acceptance.length ? '建议的验收方式　' + item.acceptance.join('，') : '',
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        )
-        .join('\n\n');
-      a.say('先看方案，这次没有创建项目或派发工作。\n\n' + outline);
+    if (response.kind !== 'plan') {
+      await this.applyControl(a, token, message, reference, visibleSeq, visible, response);
       return;
     }
-    const { work, confirm } = preparePlan(a, projects, response, message, visible, reference);
+    if (!message.text) reject(409, '请直接说明要交给哪个项目以及它可以使用哪些材料。');
+    const { work, confirm, discussionItems } = preparePlan(
+      a,
+      projects,
+      response,
+      message,
+      visible,
+      reference,
+    );
+    if (discussionItems.length)
+      a.say(
+        (work.length ? '以下部分仅提供方案。' : '先看方案，这次没有创建项目或派发工作。') +
+          '\n\n' +
+          discussionItems.join('\n\n'),
+      );
+    if (!work.length) return;
     await this.work.revise(a, work, signal);
     check();
     publish(a, work, confirm);

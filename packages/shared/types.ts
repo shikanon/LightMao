@@ -320,6 +320,12 @@ export type EngineJobSummary = Pick<
   | 'verification'
 >;
 export interface ChatMessage {
+  /** Host-bound interpretation of this user message, never accepted in a request. */
+  memoryDirective?: {
+    action: 'remember'|'correct'|'observe'|'feedback'|'session'|'turn'|'resetSession'|'resetTurn';
+    title?: string; value?: string; previous?: string; noteId?: string; temporary?: boolean;
+    quote: string; sha256: string; sessionId: string; messageId: string;
+  };
   /** A user instruction submitted to a live run. Applied when Pi adds it to the context. */
   steering?: { requestId: string; applied: boolean; queuedAt?:string; includedAt?:string; acknowledgedAt?:string; resumedBy?:string };
   /** Host-created continuation guidance; never user-supplied authority. */
@@ -376,6 +382,8 @@ export interface SessionPage {
 }
 export interface Run {
   requirements?: import('./task-requirements.ts').TaskRequirements;
+  /** Verified files produced by finished terminal jobs. */
+  outputPaths?: string[];
   resumeFromRunId?: string;
   skillIds?: string[];
   browserPreference?: 'system'|'panel';

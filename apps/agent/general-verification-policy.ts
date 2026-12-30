@@ -7,75 +7,14 @@ export type VerificationPlan =
   | { kind: 'node-test'; entries: string[] }
   | { kind: 'tsc'; noEmit: boolean };
 
-// Only recognise direct command syntax here. The model can register other
-// commands as receipt requirements. Nothing in this parser executes them.
-export function requestedProjectChecks(prompt: string): ProjectScript[] {
-  return requestedProjectCommands(prompt).map((item) => item.check);
-}
+// Inputs are individual commands selected by the model and bound to a user message.
 export function packageCommand(command: string): ProjectScript | undefined {
   const match =
     /^(?:npm (?:run )?(test)|npm run (build)|(?:pnpm|yarn) (?:run )?(test|build))$/.exec(command);
   return match ? ((match[1] || match[2] || match[3]) as ProjectScript) : undefined;
 }
-export function requestedProjectCommands(
-  prompt: string,
-): { check: ProjectScript; command: string }[] {
-  return directCommands(prompt).flatMap((command) => {
-    const check = packageCommand(command);
-    return check ? [{ check, command }] : [];
-  });
-}
-
-// Conservative compatibility path for standalone shell syntax, first-party
-// command shortcuts and the two previously supported isolated scripts.
-export function directCommands(prompt: string): string[] {
-  if (/[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f\u2028\u2029]|\x60{2}/.test(prompt)) return [];
-  const clauses = prompt
-    .trim()
-    .replace(/[。.!！]$/, '')
-    .split(/[。！!，,；;\n]|(?=并(?:运行|执行))|(?=\band (?:run|execute) )/i)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const actions = new Map<string, string>();
-  let ambiguous = false;
-  for (const clause of clauses) {
-    const command = clause.replace(
-      /^(?:请|帮我|然后|最后|并|再|同时|完成后|修复后|修改后|验证时|接着|也|\s)*(?:执行|运行)\s*|^(?:and\s+|then\s+|please\s+)*(?:run|execute)\s+/i,
-      '',
-    );
-    if (command !== clause || clauses.length === 1) {
-      const parts = command.split(/\s*(?:和|及|、|&&|\band\b)\s*/i);
-      for (const part of parts) {
-        const direct = command === clause ? part : part.replace(/^\x60([^\x60]+)\x60$/, '$1');
-        const key =
-          packageCommand(direct) ??
-          (/^(?:(?:npm run|(?:pnpm|yarn) (?:run )?)(?:lint|typecheck)|(?:python3? -m )?pytest(?: [-\w./:=]+)*|go test(?: [-\w./:=]+)*|cargo test)$/u.test(
-            direct,
-          )
-            ? direct
-            : undefined);
-        if (!key || actions.has(key)) return [];
-        actions.set(key, direct);
-      }
-    } else {
-      // Unrelated edit constraints cannot cancel a separate test instruction.
-      // Mixed examples/quotes are left to the model for contextual interpretation.
-      const standaloneEdit =
-        /^(?:请|帮我|please )?(?:修复|实现|优化|改进|创建|开发|更新|修改|编写|补充|调整|完成|fix |implement |update |improve |create |build )[\p{L}\p{N}_ .\/-]{1,100}$/iu.test(
-          clause,
-        );
-      const independentLimit =
-        /^(?:不要|禁止|别|勿)(?:修改|改动?|推送|部署|删除|发布)[\p{L}\p{N}_ .\/-]*$/u.test(clause);
-      if (
-        (!standaloneEdit && !independentLimit) ||
-        /说明|教程|引用|示例|确认|运行|执行|\b(?:readme|example|sample|approval|npm|pnpm|run|execute)\b/i.test(
-          clause,
-        )
-      )
-        ambiguous = true;
-    }
-  }
-  return ambiguous ? [] : [...actions.values()];
+export function requestedProjectChecks(commands: readonly string[]): ProjectScript[] {
+  return [...new Set(commands.flatMap(command => packageCommand(command) ?? []))];
 }
 
 // Only non-sensitive source files enter the execution copy. An excluded

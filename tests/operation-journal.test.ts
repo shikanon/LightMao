@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
 import type { Run } from '../packages/shared/types.ts';
+import { operationView } from '../apps/agent/operation-view.ts';
 import { OperationJournal } from '../apps/agent/operation-journal.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 
@@ -27,7 +28,11 @@ async function fixture(t: TestContext) {
   });
   const run = (id = 'run', ownerId = 'owner', sessionId = 'one') => {
     const current = { ...scope, runId: id, ownerId, sessionId };
-    const journal = new OperationJournal(store, current, ['mcp_query']);
+    const journal = new OperationJournal(store, current, [
+      'mcp_query',
+      'mcp_jobs_query',
+      'mcp_weather_read',
+    ]);
     const observe = (name: string, id: string, meta: Record<string, unknown>, content = 'ok') => {
       const d = archive.save(
         current,
@@ -54,27 +59,37 @@ async function fixture(t: TestContext) {
   return { store, archive, run };
 }
 
-test('resumed Act must check interrupted external work even across tool changes, without tying unrelated tasks to it', async t => {
-  const {store,archive} = await fixture(t);
-  const source = {...scope,goalId:undefined};
-  const original = new OperationJournal(store,source);
-  assert.equal(original.start('publish','mcp_submit',{item:5}),undefined);
-  const next = {...source,runId:'new'};
-  assert.equal(new OperationJournal(store,next).required,false);
-  const resumed = new OperationJournal(store,next,['mcp_query'],[source.runId]);
-  assert.equal(resumed.required,true);
-  assert.match(resumed.start('retry','browser_action',click)!,/勿重发/);
-  assert.match(resumed.start('retry-other','mcp_different',{item:42})!,/勿重发/);
-  assert.equal(resumed.start('query','mcp_query',{item:5}),undefined);
-  const meta = {outcome:'completed'};
-  const check = archive.save(next,{id:'query',name:'mcp_query',arguments:{item:5}},
-    {content:[{type:'text',text:'success'}],details:meta},false,new Date().toISOString());
-  resumed.observe(check,meta);
-  const [op] = store.list<{id:string}>('external-operation-v1');
-  await resumed.tool.execute('verify',{status:'confirmed',ids:[op.id],finding:'present',evidence:check.id});
-  assert.equal(resumed.required,false);
-  assert.equal(resumed.start('other','browser_action',click),undefined);
-  assert.match(resumed.start('already-done','mcp_submit',{item:5})!,/已核实完成/);
+test('resumed Act must check interrupted external work even across tool changes, without tying unrelated tasks to it', async (t) => {
+  const { store, archive } = await fixture(t);
+  const source = { ...scope, goalId: undefined };
+  const original = new OperationJournal(store, source);
+  assert.equal(original.start('publish', 'mcp_jobs_submit', { item: 5 }), undefined);
+  const next = { ...source, runId: 'new' };
+  assert.equal(new OperationJournal(store, next).required, false);
+  const resumed = new OperationJournal(store, next, ['mcp_jobs_query'], [source.runId]);
+  assert.equal(resumed.required, true);
+  assert.match(resumed.start('retry', 'browser_action', click)!, /勿重发/);
+  assert.match(resumed.start('retry-other', 'mcp_different', { item: 42 })!, /勿重发/);
+  assert.equal(resumed.start('query', 'mcp_jobs_query', { item: 5 }), undefined);
+  const meta = { outcome: 'completed' };
+  const check = archive.save(
+    next,
+    { id: 'query', name: 'mcp_jobs_query', arguments: { item: 5 } },
+    { content: [{ type: 'text', text: 'success' }], details: meta },
+    false,
+    new Date().toISOString(),
+  );
+  resumed.observe(check, meta);
+  const [op] = store.list<{ id: string }>('external-operation-v1');
+  await resumed.tool.execute('verify', {
+    status: 'confirmed',
+    ids: [op.id],
+    finding: 'present',
+    evidence: check.id,
+  });
+  assert.equal(resumed.required, false);
+  assert.equal(resumed.start('other', 'browser_action', click), undefined);
+  assert.match(resumed.start('already-done', 'mcp_jobs_submit', { item: 5 })!, /已核实完成/);
 });
 
 test('lost response survives a new Goal round, only later live evidence can resolve it', async (t) => {
@@ -108,20 +123,26 @@ test('request isolation, crash before receipt and verified non-delivery allow on
   const { run, store } = await fixture(t);
   const first = run(),
     args = { secret: 'private-marker', item: 5 };
-  first.journal.start('rpc', 'mcp_publish', args);
+  first.journal.start('rpc', 'mcp_jobs_publish', args);
   const next = run('restart');
   const id = next.journal
-    .start('duplicate', 'mcp_publish', { item: 5, secret: 'private-marker' })!
+    .start('duplicate', 'mcp_jobs_publish', { item: 5, secret: 'private-marker' })!
     .split(' ')[0];
   assert(!JSON.stringify(store.list('external-operation-v1')).includes('private-marker'));
-  assert.equal(next.journal.start('query', 'mcp_query', args), undefined);
-  const proof = next.observe('mcp_query', 'query', { outcome: 'completed' });
+  assert.equal(next.journal.start('query', 'mcp_jobs_query', args), undefined);
+  const proof = next.observe('mcp_jobs_query', 'query', { outcome: 'completed' });
   assert(await next.resolve('not_applied', [id], proof));
   assert(next.journal.required, 'non-delivery alone is not completion');
-  assert.equal(next.journal.start('corrected', 'mcp_publish', args), undefined);
-  const sent = next.observe('mcp_publish', 'corrected', { outcome: 'completed', dispatched: true });
+  assert.equal(next.journal.start('corrected', 'mcp_jobs_publish', args), undefined);
+  const sent = next.observe('mcp_jobs_publish', 'corrected', {
+    outcome: 'completed',
+    dispatched: true,
+  });
   assert(!(await next.resolve('confirmed', [sent], proof)));
-  const latest = next.observe('mcp_query', 'later', { outcome: 'completed' });
+  const unrelated = next.observe('mcp_jobs_query', 'unrelated', { outcome: 'completed' });
+  assert(!(await next.resolve('confirmed', [sent], unrelated)));
+  assert.equal(next.journal.start('later', 'mcp_jobs_query', { item: 5 }), undefined);
+  const latest = next.observe('mcp_jobs_query', 'later', { outcome: 'completed' });
   assert(await next.resolve('confirmed', [sent], latest));
   assert(!next.journal.required);
 });
@@ -142,8 +163,13 @@ test('invalid file input never locks out a retry, upload needs independent follo
   assert.equal(result.status, 'interrupted');
   assert.equal(result.delivery?.status, 'unverified');
   assert.equal(result.text, '');
-  const proof = observe('computer_observe', 'read', { observed: true });
+  const proof = observe('computer_observe', 'read', { observed: true }, 'first');
   assert(await resolve('confirmed', [id], proof));
+  assert(journal.required, 'the other file still needs a receipt');
+  assert.equal(journal.start('ok2', 'computer_action', { ...args, paths: ['second'] }), undefined);
+  const second = observe('computer_action', 'ok2', { observed: true, dispatched: true });
+  const both = observe('computer_observe', 'both', { observed: true }, 'first, second');
+  assert(await resolve('confirmed', [second], both));
   assert(!journal.required);
 });
 
@@ -204,7 +230,12 @@ test('stable intent fences a tool switch across sessions and checks account, obj
   const second = run('again', 'owner', 'other-session');
   assert.match(second.journal.start('rpc', 'mcp_publish', { lightmaoIntent: intent })!, /勿重发/);
   second.observe('mcp_publish', 'rpc', { failed: true });
-  const evidence = second.observe('mcp_query', 'check', { outcome: 'completed' });
+  const evidence = second.observe(
+    'mcp_query',
+    'check',
+    { outcome: 'completed' },
+    'creator-7 video-2026 public',
+  );
   const verify = async (actual: typeof intent) => {
     const result = await second.journal.tool.execute('proof', {
       ids: [id],
@@ -298,4 +329,276 @@ test('a user handoff and an unverified result do not turn into a completed deliv
     assert.match(record.error!, /继续核对原订单/);
     assert.ok(record.error?.includes(id));
   }
+});
+
+test('an unrelated lookup cannot confirm uploads or release an unknown write for retry', async (t) => {
+  const { run } = await fixture(t);
+  const { journal, observe, resolve } = run();
+  const upload = (file: string) => {
+    const arg = { action: 'upload', ref: 'u1', path: file };
+    assert.equal(journal.start(file, 'browser_action', arg), undefined);
+    return observe('browser_action', file, { dispatched: true });
+  };
+  const a = upload('A.mp4'),
+    b = upload('B.mp4');
+  const weather = observe('mcp_weather_read', 'weather', { outcome: 'completed' }, 'sunny');
+  assert(!(await resolve('confirmed', [a, b], weather)));
+  assert(!(await resolve('not_applied', [a], weather)));
+  assert.match(
+    journal.start('again', 'browser_action', {
+      action: 'upload',
+      ref: 'changed',
+      paths: ['A.mp4'],
+    })!,
+    /勿重发/,
+  );
+  const suffix = observe('browser_observe', 'suffix', { observed: true }, 'BA.mp4');
+  assert(!(await resolve('confirmed', [a], suffix)));
+  const partial = observe('browser_observe', 'one', { observed: true }, 'A.mp4');
+  assert(!(await resolve('confirmed', [a, b], partial)));
+  const result = (await journal.tool.execute('list', { status: 'list' })).content[0];
+  assert(result.type === 'text');
+  assert.equal(JSON.parse(result.text).operations.length, 2);
+  const both = observe('browser_observe', 'two', { observed: true }, 'A.mp4, B.mp4');
+  assert(await resolve('confirmed', [a, b], both));
+  assert(!journal.required);
+});
+
+test('not_applied needs the matching account and actual object even within the same MCP provider', async (t) => {
+  const { run } = await fixture(t);
+  const { journal, observe } = run();
+  const intent = { account: 'creator-1', object: 'video-66', action: 'post', state: 'published' };
+  const args = { lightmaoIntent: intent };
+  journal.start('publish', 'mcp_jobs_post', args);
+  const original = observe('mcp_jobs_post', 'publish', {
+    failed: true,
+    dispatched: true,
+    outcome: 'unknown',
+  });
+  const verify = async (evidence: string, actual: typeof intent) => {
+    const r = await journal.tool.execute('verify', {
+      ids: [original],
+      status: 'not_applied',
+      actual,
+      evidence,
+      finding: 'no submission',
+    });
+    return !(r.details as { failed?: boolean }).failed;
+  };
+  const actual = { ...intent, state: 'missing' };
+  const weather = observe('mcp_weather_read', 'weather', { outcome: 'completed' }, 'sunny');
+  assert(!(await verify(weather, actual)));
+  const wrong = observe('mcp_jobs_query', 'wrong', { outcome: 'completed' }, 'creator-1 video-99');
+  assert(!(await verify(wrong, actual)));
+  const right = observe(
+    'mcp_jobs_query',
+    'right',
+    { outcome: 'completed' },
+    'creator-1 video-66 missing',
+  );
+  assert(!(await verify(right, { ...actual, account: 'creator-2' })));
+  assert(!(await verify(right, intent)));
+  assert.match(journal.start('repeat', 'mcp_jobs_post', args)!, /勿重发/);
+  assert(await verify(right, actual));
+  assert.equal(journal.start('again', 'mcp_jobs_post', args), undefined);
+});
+
+test('failed upload preflight cannot be hidden by a different successful upload', async (t) => {
+  const { run } = await fixture(t);
+  const { journal, observe, resolve } = run();
+  const a = { action: 'upload', path: 'A.mp4' };
+  journal.start('a', 'browser_action', a);
+  const failed = observe('browser_action', 'a', { failed: true, filesDispatched: false });
+  journal.start('b', 'browser_action', { action: 'upload', path: 'B.mp4' });
+  const other = observe('browser_action', 'b', { dispatched: true });
+  const proof = observe('browser_observe', 'read', { observed: true }, 'B.mp4');
+  assert(await resolve('confirmed', [other], proof));
+  assert(journal.required);
+  assert(!(await resolve('superseded', [failed], other)));
+  const resumed = run('resumed');
+  assert(resumed.journal.required);
+  assert.equal(resumed.journal.start('retry', 'browser_action', a), undefined);
+  const sent = resumed.observe('browser_action', 'retry', { dispatched: true });
+  const ok = resumed.observe('browser_observe', 'after', { observed: true }, 'A.mp4');
+  assert(await resumed.resolve('confirmed', [sent], ok));
+  assert(!resumed.journal.required);
+  assert(!run('last').journal.required);
+});
+
+test('manual continuation and restart follow the same failed and confirmed receipts, without affecting new work', async (t) => {
+  const { store, archive } = await fixture(t);
+  const create = (id: string, previous: string[] = []) => {
+    const s = { ...scope, goalId: undefined, runId: id };
+    store.put('run', s.ownerId, {
+      id,
+      projectId: s.projectId,
+      sessionId: s.sessionId,
+      workMode: 'act',
+      status: 'interrupted',
+    });
+    const journal = new OperationJournal(store, s, [], previous);
+    const call = (
+      name: string,
+      id: string,
+      args: Record<string, unknown>,
+      details: Record<string, unknown>,
+      text = 'ok',
+    ) => {
+      assert.equal(journal.start(id, name, args), undefined);
+      const d = archive.save(
+        s,
+        { name, id, arguments: args },
+        { content: [{ type: 'text', text }], details },
+        !!details.failed,
+        new Date().toISOString(),
+      );
+      journal.observe(d, details);
+      return d.id;
+    };
+    return { journal, call };
+  };
+  const original = create('original');
+  const submit = { action: 'upload', ref: 'old', path: 'video.mp4' };
+  const id = original.call('browser_action', 'a', submit, { dispatched: true });
+  const proof = original.call('browser_observe', 'verify', {}, { observed: true }, 'video.mp4');
+  await original.journal.tool.execute('v', {
+    status: 'confirmed',
+    ids: [id],
+    evidence: proof,
+    finding: 'accepted',
+  });
+  assert(!original.journal.required);
+  const command = { command: 'build --fixture' };
+  const failure = original.call('bash', 'build', command, {
+    failed: true,
+    exit_code: 1,
+    status: 'exited',
+  });
+  const ls = original.call('list_files', 'ls', {}, {});
+  const refused = await original.journal.tool.execute('s', {
+    status: 'superseded',
+    ids: [failure],
+    finding: 'ok',
+    evidence: ls,
+  });
+  assert.equal((refused.details as { failed?: boolean }).failed, true);
+  const otherCommand = original.call(
+    'bash',
+    'unrelated',
+    { command: 'pwd' },
+    { status: 'exited', exit_code: 0 },
+  );
+  const unrelated = await original.journal.tool.execute('s2', {
+    status: 'superseded',
+    ids: [failure],
+    finding: 'unrelated',
+    evidence: otherCommand,
+  });
+  assert.equal((unrelated.details as { failed?: boolean }).failed, true);
+  const fresh = create('fresh');
+  assert(!fresh.journal.required);
+  const continued = create('continued');
+  assert.throws(() => continued.journal.resume('nonexistent'));
+  assert.deepEqual(continued.journal.resume('original'), {
+    resumed: true,
+    pending: 1,
+    confirmed: 1,
+  });
+  assert.match(
+    continued.journal.start('again', 'browser_action', { ...submit, ref: 'new' })!,
+    /已核实/,
+  );
+  const restored = create('restored', ['continued']);
+  assert(restored.journal.required);
+  assert.match(restored.journal.start('dup', 'browser_action', submit)!, /已核实/);
+  restored.call('bash', 'still-building', command, {
+    process_id: 'build1',
+    status: 'running',
+    exit_code: null,
+  });
+  assert(restored.journal.required);
+  restored.call(
+    'process_read',
+    'retry',
+    { process_id: 'build1' },
+    { process_id: 'build1', status: 'exited', exit_code: 0 },
+  );
+  assert(!restored.journal.required);
+  assert(!create('later', ['original']).journal.required);
+  assert.equal(fresh.journal.start('different-task', 'browser_action', submit), undefined);
+});
+
+test('driver-provided identity binds controls across refresh and allows navigation while checking an interrupted write', async (t) => {
+  const { run, store, archive } = await fixture(t);
+  const action = { action: 'click', ref: 'node-1:click', view: 'v1' };
+  let source = 'https://creator.example',
+    control = 'Confirm',
+    call = 'old',
+    text = 'unrelated';
+  const bound = (journal: OperationJournal, name: string) => {
+    const tool = {
+      name,
+      label: name,
+      description: '',
+      parameters: { type: 'object', properties: {} },
+      [operationView]: () => ({ source, control, call, text }),
+      execute: async (_: string, args: unknown) => ({ content: [], details: args }),
+    };
+    return journal.bind(tool as unknown as Parameters<OperationJournal['bind']>[0]);
+  };
+  const orig = run();
+  bound(orig.journal, 'browser_action');
+  orig.journal.start('post', 'browser_action', action);
+  const id = orig.observe('browser_action', 'post', {
+    outcome: 'unknown',
+    failed: true,
+    dispatched: true,
+  });
+  const next = { ...scope, runId: 'restored' };
+  const journal = new OperationJournal(store, next, [], [scope.runId]);
+  const input = bound(journal, 'browser_action');
+  bound(journal, 'browser_observe');
+  const changed = { ...action, ref: 'node-7:click', view: 'v2' };
+  assert.match(journal.start('repeat', 'browser_action', changed)!, /勿重发/);
+  assert.match(
+    journal.start('same', 'browser_action', { ...changed, lightmaoLookup: id })!,
+    /勿重发/,
+  );
+  assert.equal(
+    journal.start('filter', 'browser_action', { action: 'fill', ref: 'f1', text: 'order number' }),
+    undefined,
+  );
+  control = 'Find order';
+  const lookup = { ...changed, lightmaoLookup: id };
+  assert.equal(journal.start('lookup', 'browser_action', lookup), undefined);
+  assert.deepEqual((await input.execute('lookup', lookup)).details, changed);
+  const verify = async () => {
+    const meta = { observed: true };
+    const receipt = archive.save(
+      next,
+      { name: 'browser_observe', id: call, arguments: {} },
+      { content: [{ type: 'text', text: 'redacted' }], details: meta },
+      false,
+      new Date().toISOString(),
+    );
+    journal.observe(receipt, meta);
+    const r = await journal.tool.execute('resolve', {
+      status: 'confirmed',
+      ids: [id],
+      evidence: receipt.id,
+      finding: 'checked',
+    });
+    return !(r.details as { failed?: boolean }).failed;
+  };
+  call = 'wrong';
+  source = 'https://weather.example';
+  assert(!(await verify()));
+  call = 'right';
+  source = 'https://creator.example';
+  text = 'private order';
+  assert(await verify());
+  assert.doesNotMatch(
+    JSON.stringify(store.list('external-operation-v1')),
+    /private order|Find order|Confirm|creator\.example/,
+  );
 });

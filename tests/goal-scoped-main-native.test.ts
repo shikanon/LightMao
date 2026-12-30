@@ -181,8 +181,14 @@ test('ordinary authenticated running Main appends complete scoped constraints an
       '修复原模块、角色、连续动作及完整同步音轨，保留所有原始验收义务。', 'ark',
       { evidencePolicy: 'artifact', visualMinScore: 90 });
     goalId = original.id;
+    const skill = await api.app.inject({ method:'POST', url:'/api/skills', headers, payload:{
+      name:'Scope fixture',description:'Check source scope',category:'测试',content:'# Inspect the source',
+      enabled:true,scope:{kind:'global'},
+    }});
+    assert.ok(skill.statusCode < 300,skill.body);
+    const skillIds = [skill.json().id];
     const response = await invoke('/local/sessions/' + sessionId + '/runs',
-      { prompt: '继续', mode: 'ark', workMode: 'goal' });
+      { prompt: '继续', mode: 'ark', workMode: 'goal',goalIntent:'continue',skillIds });
     assert.equal(response.statusCode, 200, response.body);
     mainId = response.json<Run>().id;
     await firstReady.promise; assert.deepEqual(errors, []);
@@ -224,9 +230,10 @@ test('ordinary authenticated running Main appends complete scoped constraints an
     firstRelease.resolve();
     await secondReady.promise; assert.deepEqual(errors, []);
     const second = await invoke('/local/sessions/' + sessionId + '/runs',
-      { prompt: constraints[1], mode: 'ark', goalIntent: 'amend',
+      { prompt: constraints[1], mode: 'ark', goalIntent: 'amend',skillIds,
         goalAmendmentScope: { ...scope, expectedGoalContractHash: firstHash } });
     assert.equal(second.statusCode, 200, second.body); assert.equal(second.json<Run>().id, mainId);
+    assert.deepEqual(second.json<Run>().skillIds,skillIds);
     secondHash = local.workflows.goal(owner, sessionId)!.contractHash!;
     secondRelease.resolve();
     const deadline = Date.now() + 25000;

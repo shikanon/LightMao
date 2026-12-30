@@ -35,6 +35,17 @@ const upstream = createServer(async (req, res) => {
     provider.push({ url: req.url, body, rawSha256: digest(raw) });
     const system = body.messages.filter((m: any) => m.role === 'system')
       .map((m: any) => content(m.content)).join('\n');
+    if (body.response_format?.type === 'json_object') {
+      assert.equal(body.tools?.length ?? 0, 0);
+      assert(system.includes('目标调度助手'));
+      const {currentUser} = JSON.parse(content(body.messages.findLast((m: any)=>m.role==='user').content));
+      const action = scenario === 'mixed-amendment' ? 'amend' : scenario;
+      const chunk = {id:'fixture-routing',choices:[{index:0,delta:{role:'assistant',
+        content:JSON.stringify({action,quote:currentUser})},finish_reason:'stop'}]};
+      res.writeHead(200, {'content-type':'text/event-stream'});
+      res.end('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n');
+      return;
+    }
     if (system.includes('你是 LightMao 的独立子 Agent')) {
       if (++childCount === 2) reached();
     } else mainCount++;
@@ -156,6 +167,8 @@ try {
       .map((line: string) => JSON.parse(line.slice(6)));
     assert.deepEqual(streamed, events);
   }
+  assert.equal(provider.filter((p:any)=>p.body.response_format?.type === 'json_object').length,
+    scenario === 'explicit-query' ? 0 : 1);
   assert.deepEqual(providerErrors, []);
 } catch (e) {
   failure = e instanceof Error ? e.stack ?? e.message : String(e);
@@ -164,7 +177,7 @@ try {
   const rows: any[] = local?.store.db.prepare('SELECT kind,id,owner,data FROM records ORDER BY kind,id').all() ?? [];
   const originals: any[] = [];
   for (const path of ['scripts/verify-goal-request-intent.mts', 'apps/agent/server.ts',
-    'apps/agent/goal-request-intent.ts', 'apps/agent/collaboration.ts', 'apps/agent/workflows.ts',
+    'apps/agent/goal-request-intent.ts', 'apps/agent/intent-model.ts', 'apps/agent/collaboration.ts', 'apps/agent/workflows.ts',
     ...(runtime === 'dist' ? ['dist/agent/server.js'] : [])]) {
     try { const bytes = await readFile(join(workspace, path)); originals.push({ path, sha256: digest(bytes) }); }
     catch (e: any) { if (e.code !== 'ENOENT') throw e; }

@@ -583,6 +583,16 @@ test('a valid current score at or above the Goal threshold is not a remaining-wo
     assert.equal(f.database(), before);
   }));
 
+test('the original feedback motion finding reaches dispatch with reference and actual evidence', () =>
+  fixture(async (f) => {
+    const feedback = f.job.result!.scores!.find(s => s.criterion === 'feedback')!;
+    feedback.motionGap = true;
+    feedback.evidenceIds.push('reference-frame-0');
+    f.job.outputSha256 = digest(JSON.stringify(f.job.result));
+    const evidence = await loadRemainingGameEvidence(f.options);
+    assert.equal(evidence?.criteria.find(c => c.criterion === 'feedback')?.motionGap, true);
+  }));
+
 test('new assessment UUIDs and model wording do not change the source/reference/criterion gap facts used for dispatch deduplication', () =>
   fixture(async (f) => {
     const first = await loadRemainingGameEvidence(f.options);

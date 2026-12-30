@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -88,6 +89,16 @@ test('a source edit retires the state diagnostic and its historical reread while
   } finally { store.close(); }
 });
 
+// These migrations predate JSON selection and the Canvas tile runtime.
+// Use the stock body from that release before checking each pinned digest.
+async function stateEraSkill(stock: Skill) {
+  if (stock.slug === 'game-implementation')
+    return (await readFile(new URL('./fixtures/game-implementation-pre-json-selection.md', import.meta.url), 'utf8')).trimEnd();
+  if (stock.slug === 'game-architecture')
+    return stock.content.split('\n').filter(line => !line.startsWith('Canvas已处理静态角色')).join('\n');
+  return stock.content;
+}
+
 test('state transfer guidance upgrades exact stock once and preserves customized and disabled skills', async () => {
   const root = await mkdtemp('/tmp/lm-state-skill-'), api = await createApi({ dataDir: root, demo: true });
   try {
@@ -103,9 +114,7 @@ test('state transfer guidance upgrades exact stock once and preserves customized
     api.store.put('skill', owner, custom);
     for (const [slug, oldHash] of Object.entries(oldHashes)) {
       const stock = api.store.list<Skill>('skill', owner).find(s => s.slug === slug && s.id !== custom.id)!;
-      const original = slug === 'game-implementation'
-        ? (await readFile(new URL('./fixtures/game-implementation-pre-json-selection.md', import.meta.url), 'utf8')).trimEnd()
-        : stock.content;
+      const original = await stateEraSkill(stock);
       const previous = original.split('\n').filter(l => !l.startsWith('Godot状态返回交接取证')).join('\n');
       assert.equal(hash(previous), oldHash);
       api.store.put('skill', owner, { ...stock, content: previous, enabled: false, revision: 10 });
@@ -138,9 +147,7 @@ test('exact oversized state-era stock upgrades once and the ordinary implementat
     const custom: Skill[] = [];
     for (const [slug, before] of Object.entries(prior)) {
       const current = api.store.list<Skill>('skill', owner).find(skill => skill.slug === slug)!;
-      const original = slug === 'game-implementation'
-        ? (await readFile(new URL('./fixtures/game-implementation-pre-json-selection.md', import.meta.url), 'utf8')).trimEnd()
-        : current.content;
+      const original = await stateEraSkill(current);
       const content = original.replace(godotStateProbeGuidance, previousGuide);
       assert.equal(hash(content), before, 'migration binds actual pre-change bytes');
       const old = { ...current, content, enabled: slug === 'game-implementation', revision: 8 };
@@ -171,7 +178,7 @@ test('exact oversized state-era stock upgrades once and the ordinary implementat
     const role = { id: 'gameplay', name: '玩法实现', kind: 'implementer' as const,
       writePaths: ['gameplay/'], capabilities: ['project' as const] };
     const activated = await activateGameRoleSkill({
-      objective: '复刻这个游戏视频，交付完整可玩游戏', goal: true, role, skills: summaries, reader, engine: 'Godot',
+      objective: '复刻这个游戏视频，交付完整可玩游戏', constraints: [gameRule('playtest', '复刻这个游戏视频，交付完整可玩游戏')], goal: true, role, skills: summaries, reader, engine: 'Godot',
     });
     assert.equal(activated?.text, skill.content);
     assert.equal(activated?.nextOffset, null);

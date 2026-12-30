@@ -5,7 +5,6 @@ import { modelFailureHints, type FailureHintMode } from './memory-failure-hints.
 import type { StartupStrategy } from './project-memory-policy.ts';
 import { TOOL_CONTEXT_LIMITS } from './tool-context.ts';
 import { memoryPage, memoryVersion, staleMemoryPage, searchMemoryPage, detailMemoryPage, type MemoryCursor, type MemoryRow } from './project-memory-page.ts';
-import { isProjectMemoryDeclaration, transientMemoryFact } from './project-memory-correction.ts';
 import { assertTrialDraftApprovable, trialNoteIsEligible } from './project-memory-trials.ts';
 import { ProjectMemoryTrials, searchProjectMemoryTrials } from './project-memory-trials.ts';
 import { learnFromMemoryHistory } from './memory-history-learning.ts';
@@ -2731,11 +2730,10 @@ export class ProjectMemoryFiles {
       if (!event || event.message.text.trim() !== draft.source.quote.trim() ||
           memoryContentSha(event.message.text) !== draft.source.sha256) return;
       const { subject, current, previous } = event.correction;
-      if (draft.title !== subject || draft.body !== subject + '：' + current || transientMemoryFact(subject, current) ||
-          /[?？]|(?:例如|比如|假如|假设|仅供|示例|也许)/u.test(event.message.text)) return;
+      if (draft.title !== subject || draft.body !== subject + '：' + current || event.correction.temporary) return;
       if (activeIntents(this.store, owner, projectId).has(memoryRuleKey(subject))) return;
       const matches = suggestedMemoryReplacements(draft, this.effectiveRegs(owner, projectId));
-      const remember = isProjectMemoryDeclaration(draft.source.quote);
+      const remember = event.correction.declaration;
       if (matches.length > 1) return;
       const key = memoryRuleKey(subject);
       const prior = matches[0];
@@ -3372,7 +3370,7 @@ export class ProjectMemoryFiles {
     return memoryPage({ memories: [], message: '没有找到匹配记忆。可用 directory=true 浏览项目专题。' });
   }
 
-  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turnId?: string, includeHistory = false, failureMode?: FailureHintMode, prompt?: string): AgentTool[] {
+  tools(owner: string, projectId: string, sessionId: string, onRecall?: (ids: string[], access: MemoryAccess, text: string, callId: string) => void, turn?: string | (() => string), includeHistory = false, failureMode?: FailureHintMode, prompt?: string): AgentTool[] {
     // Only retain digests for four previews in this turn. Reauthorize and
     // regenerate every page before comparison. An immediate retry replays it.
     const previews = new Set<string>();
@@ -3400,6 +3398,7 @@ export class ProjectMemoryFiles {
         },
       }),
       execute: async (callId, raw) => {
+        const turnId = typeof turn === 'function' ? turn() : turn;
         const page = await this.toolPage(owner, projectId, { sessionId, turnId, prompt }, includeHistory, failureMode, raw ?? {});
         const cursor = raw as MemoryCursor & { id?: string };
         const preview = turnId && !cursor?.id && !cursor?.offset && !cursor?.version && page.text.length > 420

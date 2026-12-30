@@ -143,6 +143,28 @@ const decision = {
   },
 };
 
+test('a supervisor receives only the applicable game scope, without exposing unrelated declarations', async () => {
+  const f = await fixture();
+  try {
+    const constraints = [
+      { action: 'gameAssets', value: 'require', quote: 'asset-only-quote', messageId: 'scope' },
+      { action: 'test', value: 'require', command: 'private-command', quote: 'private-command', messageId: 'work' },
+    ] as const;
+    const base = { ...f.authority, constraints };
+    const general = mainReviewSnapshot(f.goal, undefined, messages, { ...base, gameTeamActive: false });
+    assert.equal(general.hostExecution?.gameAssetsOnly, undefined);
+    const asset = mainReviewSnapshot(f.goal, undefined, messages, { ...base, gameTeamActive: true });
+    assert.equal(asset.hostExecution?.gameAssetsOnly, true);
+    assert.match(buildGoalReviewPrompt(asset), /deliverableScope=game-assets/);
+    assert.doesNotMatch(JSON.stringify(asset), /private-command|asset-only-quote/);
+    const full = mainReviewSnapshot(f.goal, undefined, messages, {
+      ...base, gameTeamActive: true, constraints: [...constraints, { ...constraints[0], value: 'forbid' }],
+    });
+    assert.equal(full.hostExecution?.gameAssetsOnly, undefined);
+    assert.doesNotMatch(buildGoalReviewPrompt(full), /deliverableScope=game-assets/);
+  } finally { await f.close(); }
+});
+
 test('host authority is separately scoped, included in input hashes, and never changes old unannotated snapshots', async () => {
   const f = await fixture();
   try {

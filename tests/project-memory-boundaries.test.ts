@@ -1,3 +1,4 @@
+import { assignMemory } from './project-memory-fixture.ts';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
@@ -39,6 +40,7 @@ async function fixture(t: TestContext) {
     const message: ChatMessage = {
       id: 'user-rule', role: 'user', mode: 'ark', text: '请记住：缓存版本 = CacheV2', at: new Date().toISOString(),
     };
+    assignMemory(message,'source',{action:'remember',title:'缓存版本',value:'CacheV2'});
     store.put('session', owner, { id: 'source', projectId: id, messages: [message] });
     return intake.captureUserMessage(owner, id, 'source', message)!;
   };

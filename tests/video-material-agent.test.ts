@@ -16,6 +16,7 @@ import { createApi } from '../apps/api/server.ts';
 import type { Project, Run, Session } from '../packages/shared/types.ts';
 
 type RequestBody = {
+  response_format?: { type: string };
   model: string;
   tools?: { function: { name: string } }[];
   messages: {
@@ -59,7 +60,8 @@ test(
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const body: RequestBody = JSON.parse(Buffer.concat(chunks).toString());
       const step = requests.length;
-      requests.push(body);
+      const policy = body.response_format?.type === 'json_object';
+      if (!policy) requests.push(body);
       const sourceId = /"sourceId"\s*:\s*"([a-f0-9]{64})"/.exec(resultText(1))?.[1];
       const args = [
         { pageUrl },
@@ -67,8 +69,8 @@ test(
         { sourceId, ...framing, count: 2 },
         { sourceId, ...framing, path },
       ][step];
-      const name = toolNames[step];
-      const delta = name
+      const name = policy ? undefined : toolNames[step];
+      const delta = policy ? {role:'assistant', content:JSON.stringify({sendImages:'unspecified'})} : name
         ? {
             role: 'assistant',
             tool_calls: [

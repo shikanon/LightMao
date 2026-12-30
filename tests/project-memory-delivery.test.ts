@@ -10,7 +10,7 @@ import { detailMemoryPage } from '../apps/agent/project-memory-page.ts';
 import { projectMemoryIntent } from '../apps/agent/capability-context.ts';
 import { ToolContextArchive, TOOL_CONTEXT_LIMITS } from '../apps/agent/tool-context.ts';
 import { Store } from '../packages/shared/store.ts';
-import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import type { AgentGoal, AgentPlan } from '../packages/shared/types.ts';
 
 test('archive and final request carry all ranked IDs, exact versioned text, unbroken emoji and source metadata', async (t) => {
@@ -189,6 +189,7 @@ test('host strategies respect project overrides and shadow captures only IDs and
     mode: 'ark' as const,
     at: new Date().toISOString(),
   };
+  assignMemory(note,'s',{action:'remember',title:'引擎版本',value:'4.2'});
   store.put('session', 'u', { id: 's', projectId: 'p', messages: [note] });
   const event = intake.captureUserMessage('u', 'p', 's', note);
   await intake.drainThrough('u', 'p', event?.id);

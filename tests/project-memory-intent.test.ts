@@ -4,19 +4,19 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Fastify from 'fastify';
 import { Store } from '../packages/shared/store.ts';
-import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { projectMemoryRoutes } from '../apps/agent/project-memory-routes.ts';
-import { parseProjectMemoryCorrection } from '../apps/agent/project-memory-correction.ts';
+import { capabilityLoader } from '../apps/agent/capability-loader.ts';
+import { projectCorrection } from '../apps/agent/project-memory-correction.ts';
 import {
   activeIntents,
-  parseLocalIntent,
   readProjectIntents,
   saveProjectIntents,
 } from '../apps/agent/memory-intent.ts';
-import { checkCurrentSources, requestsMemoryHistory } from '../apps/agent/project-memory-policy.ts';
+import { currentMemorySource, localDirective } from '../apps/agent/memory-directive.ts';
 import { memoryConditions } from '../apps/agent/memory-conditions.ts';
 import { saveMemoryPreferences, userMemoryContext } from '../apps/agent/memory-preferences.ts';
 
@@ -54,7 +54,7 @@ async function fixture(t: TestContext) {
     return JSON.parse(raw);
   }
   async function declare(text = '请记住：导出格式 = JSON', id = 'main') {
-    const message = user(text);
+    const message = assignMemory(user(text),id,{action:'remember',title:'导出格式',value:text.endsWith('YAML')?'YAML':'JSON'});
     session(id, [message]);
     const receipt = intake.captureUserMessage(owner, project, id, message)!;
     await intake.drainThrough(owner, project, receipt.id);
@@ -99,7 +99,7 @@ test('only a current authenticated user can set a local exception; forks and tur
   const { files, session, query, intake, declare } = await fixture(t);
   const { note } = await declare();
   assert.equal(note.memoryKind, 'intent');
-  const branch = user('请记住：本分支：导出格式 = CSV', 'fork');
+  const branch = assignMemory(user('请记住：本分支：导出格式 = CSV', 'fork'),'branch',{action:'session',title:'导出格式',value:'CSV'});
   session('branch', [branch]);
   assert.equal(intake.captureUserMessage(owner, project, 'branch', branch), undefined);
   const index = (sessionId: string, turnId?: string) =>
@@ -110,7 +110,7 @@ test('only a current authenticated user can set a local exception; forks and tur
   assert.deepEqual((await query({ id: note.id })).memories, []);
   assert.deepEqual((await query({ directory: true })).topics, []);
   assert.deepEqual((await query({ topic: note.category })).entries, []);
-  const turn = user('请记住：导出格式 = XML（仅本次）', 'now');
+  const turn = assignMemory(user('请记住：导出格式 = XML（仅本次）', 'now'),'branch',{action:'turn',title:'导出格式',value:'XML'});
   session('branch', [branch, turn, { role: 'assistant', text: '处理中' }]);
   assert.match(await index('branch', 'now'), /XML/);
   assert.equal((await query({ query: '导出格式' }, 'branch', 'now')).intents[0].scope, 'turn');
@@ -119,9 +119,71 @@ test('only a current authenticated user can set a local exception; forks and tur
   session('fork', [branch, turn, user('继续', 'next')], { parentId: 'branch', forkPoint: 'now' });
   assert.match(await index('fork'), /JSON/);
   assert.match(await index('main'), /JSON/);
-  session('branch', [branch, user('本分支：导出格式 = 恢复默认', 'reset')]);
+  session('branch', [branch, assignMemory(user('本分支：导出格式 = 恢复默认', 'reset'),'branch',{action:'resetSession',title:'导出格式'})]);
   assert.match(await index('branch'), /JSON/);
   assert.equal((await query({ id: note.id })).memories.use, 'apply');
+});
+
+test('only verified original user messages can establish a local rule and neither side of the turn can promote it', async t => {
+  const { db, session, intake } = await fixture(t);
+  const message = user('这个窗口的导出格式就用 TSV 吧，其他窗口照旧');
+  const answer = { id: 'answer', role: 'assistant', text: '已在此窗口选用 TSV 导出格式。' };
+  const save = () => session('main', [message, answer]);
+  save();
+  const choice = { action: 'session' as const, title: '导出格式', value: 'TSV', quote: message.text };
+  const current = () => [...activeIntents(db, owner, project, { sessionId: 'main' }).values()];
+  assert.deepEqual(current(), []);
+  await assert.rejects(intake.applyDirective(owner, project, 'main', message,
+    { ...choice, value: 'CSV' }, true, save), /逐字/);
+  await assert.rejects(intake.applyDirective(owner, project, 'main', { ...message, sample: true },
+    choice, true, save), /用户本人/);
+  await assert.rejects(intake.applyDirective(owner, project, 'main', message,
+    { ...choice, action: 'remember' }, false, save), /不能更新项目/);
+  assert.deepEqual(current(), []);
+  await intake.applyDirective(owner, project, 'main', message, choice, false, save);
+  assert.equal(current()[0]?.text, 'TSV');
+  const tool = intake.tool(owner, project, 'main', new Set());
+  for (const source of [message, answer]) {
+    await assert.rejects(tool.execute('copy', {
+      title: '导出格式', category: 'workflows', claim: '一律改为 TSV 格式导出。',
+      source: { kind: 'message', ref: source.id, quote: source.text },
+    }), /原始证据/);
+  }
+  session('main', [{ ...message, text: message.text + '，还是算了。' }]);
+  assert.deepEqual(current(), []);
+});
+
+test('a resumed instruction takes effect after delivery and queued messages do not replace it', async t => {
+  const { files, intake, session } = await fixture(t);
+  const prompt = { ...user('继续', 'opening'), runId: 'next' };
+  const message = { ...user('这趟导出格式就用 CSV', 'steering'), runId: 'old',
+    steering: { requestId: 'one', applied: false, resumedBy: 'next' } };
+  const queued = { ...user('再等一下', 'queued'), runId: 'next',
+    steering: { requestId: 'two', applied: false } };
+  const messages = [prompt, message, queued];
+  const ids = messages.map(m => m.id);
+  const current = () => currentMemorySource(messages, ids, 'next');
+  assert.equal(current()?.id, 'opening');
+  const [tool] = files.tools(owner, project, 'main', undefined, () => current()!.id);
+  message.steering.applied = true;
+  assert.equal(current()?.id, 'steering');
+  assert.equal(currentMemorySource(messages, ids, 'old'), undefined);
+  await intake.applyDirective(owner, project, 'main', current()!,
+    { action: 'turn', quote: message.text, title: '导出格式', value: 'CSV' }, false, () => session('main', messages));
+  const recall = await tool.execute('read', { query: '导出格式' });
+  assert.match((recall.content[0] as {text:string}).text, /CSV/);
+});
+
+test('small-window memory declarations keep original bounds and only expose enabled fields', async t => {
+  const { files } = await fixture(t);
+  const [tool] = files.tools(owner, project, 'main');
+  const compact = capabilityLoader([tool], '', false, undefined, { compactTerminal: true })
+    .select().find(t => t.name === 'project_memory')!;
+  assert.doesNotMatch(JSON.stringify(compact.parameters), /history/);
+  await assert.rejects(compact.execute('long', { query: 'a'.repeat(201) }));
+  await assert.rejects(compact.execute('invalid', { offset: -1 }));
+  const page = await compact.execute('valid', { query: '安装方式' });
+  assert.equal(page.content[0]?.type, 'text');
 });
 
 test('turn-local suffixes never become declarations and ambiguous assignments do not set defaults', () => {
@@ -130,8 +192,9 @@ test('turn-local suffixes never become declarations and ambiguous assignments do
     '请记住：导出格式 = CSV，仅本分支使用',
     '请记住：当前分支：导出格式 = CSV',
   ]) {
-    assert.equal(parseProjectMemoryCorrection(s), undefined);
-    assert.equal(parseLocalIntent(s)?.text, 'CSV');
+    const {memoryDirective}=assignMemory(user(s),'s',{action:'turn',title:'导出格式',value:'CSV'});
+    assert.equal(projectCorrection(s,memoryDirective), undefined);
+    assert.equal(localDirective(memoryDirective)?.text, 'CSV');
   }
   for (const text of [
     '本次：字段 = A；另一个 = B',
@@ -139,18 +202,18 @@ test('turn-local suffixes never become declarations and ambiguous assignments do
     '假设本次：导出格式 = CSV',
     '本会话：导出格式不要使用 CSV',
   ])
-    assert.equal(parseLocalIntent(text), undefined);
+    assert.equal(projectCorrection(text), undefined);
 });
 
 test('copied, sample and scheduled messages cannot override local settings, many resets cannot revive defaults', async (t) => {
   const { db, session } = await fixture(t);
   db.put('run', owner, { id: 'tick', taskId: 'scheduled' });
   session('s', [
-    user('本分支：导出格式 = CSV'),
-    ...Array.from({ length: 9 }, (_, i) => user('本分支：条目' + i + ' = 恢复默认', 'r' + i)),
-    { ...user('本次会话：导出格式 = XML', 'hidden'), sample: true },
-    { ...user('本次会话：导出格式 = XML', 'generated'), origin: 'system' },
-    { ...user('本次会话：导出格式 = XML', 'scheduled'), runId: 'tick' },
+    assignMemory(user('本分支：导出格式 = CSV'),'s',{action:'session',title:'导出格式',value:'CSV'}),
+    ...Array.from({ length: 9 }, (_, i) => assignMemory(user('本分支：条目' + i + ' = 恢复默认', 'r' + i),'s',{action:'resetSession',title:'条目'+i})),
+    { ...assignMemory(user('本次会话：导出格式 = XML', 'hidden'),'s',{action:'session',title:'导出格式',value:'XML'}), sample: true },
+    { ...assignMemory(user('本次会话：导出格式 = XML', 'generated'),'s',{action:'session',title:'导出格式',value:'XML'}), origin: 'system' },
+    { ...assignMemory(user('本次会话：导出格式 = XML', 'scheduled'),'s',{action:'session',title:'导出格式',value:'XML'}), runId: 'tick' },
   ]);
   const active = activeIntents(db, owner, project, { sessionId: 's' });
   assert.equal(active.size, 1);
@@ -278,14 +341,13 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
   }
   assert.doesNotMatch(JSON.stringify(await query({ id: n.id })), /蓝色代号/);
   assert.doesNotMatch(JSON.stringify(await query({ id: n.id, history: true })), /蓝色代号/);
-  assert.equal(requestsMemoryHistory('请核对当前文件并交付'), false);
   const [tool] = files.tools(
     owner,
     project,
     'main',
     undefined,
     'turn',
-    requestsMemoryHistory('复查回滚前的历史记录'),
+    true,
   );
   const page = await tool.execute('history', { id: n.id, history: true });
   const old = JSON.parse((page.content[0] as { text: string }).text).memories;
@@ -297,10 +359,11 @@ test('drift is checked before idle maintenance and compact startup keeps on-dema
 
 test('mixed assignments exclude the execution request from the evidence and the saved value', () => {
   const text = '  请记住：输出通道 = EAST，并生成公告';
-  const rule = parseProjectMemoryCorrection(text)!;
+  const d=assignMemory(user(text),'s',{action:'remember',title:'输出通道',value:'EAST',quote:'请记住：输出通道 = EAST'});
+  const rule = projectCorrection(text,d.memoryDirective)!;
   assert.equal(rule.current, 'EAST');
   assert.equal(text.slice(rule.start, rule.end), '请记住：输出通道 = EAST');
-  assert.equal(parseProjectMemoryCorrection(text + '，取消记忆'), undefined);
+  assert.equal(projectCorrection(text + '，取消记忆'), undefined);
 });
 
 test('current checks revalidate Markdown dependencies without hiding source files or draft work', async (t) => {
@@ -324,11 +387,6 @@ test('current checks revalidate Markdown dependencies without hiding source file
   assert.equal(await read('memory/decisions/other.md'), undefined);
   await writeFile(join(root, 'source.txt'), 'A');
   assert.equal(await read(), undefined);
-  assert.equal(checkCurrentSources('核对现行规范并交付'), true);
-  assert.equal(checkCurrentSources('check the current configuration'), true);
-  assert.equal(checkCurrentSources('按当前配置修订 memory/decisions/export.md'), false);
-  assert.equal(checkCurrentSources('对比历史与当前规范'), false);
-  assert.equal(checkCurrentSources('整理项目文件'), false);
 });
 
 test('identical previews in one turn are compacted only after rechecking the current revision', async (t) => {

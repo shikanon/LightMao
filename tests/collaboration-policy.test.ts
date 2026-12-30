@@ -44,7 +44,7 @@ const readResult = (path: string, offset: number, end: number, totalChars = 2400
   },
 });
 
-test('complex natural game requests load collaboration without explicit plugin words while small/read-only/Plan tasks do not', () => {
+test('workbench tools do not decide whether the model selected a complex game workflow', () => {
   const pool = ['read_file', 'write_file', 'plan_subagents', 'delegate_subagent'].map((name) => ({
     name,
   })) as AgentTool[];
@@ -53,13 +53,14 @@ test('complex natural game requests load collaboration without explicit plugin w
     '帮我还原参考录屏里的Godot游戏',
     '开发一个游戏，包括角色素材、技能构筑和试玩验证',
   ]) {
-    assert.equal(collaborationIntent(objective), 'complex_game');
+    const constraints = [{action:'playtest', value:'require', messageId:'1',quote:objective}] as const;
+    assert.equal(collaborationIntent(constraints), 'complex_game');
     assert(
       capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true })
         .select()
         .some((t) => t.name === 'delegate_subagent'),
     );
-    assert.match(collaborationInstructions({ objective }), /先由主 Agent.*理解参考视频/);
+    assert.match(collaborationInstructions({ objective, constraints }), /先由主 Agent.*理解参考视频/);
   }
   assert(
     capabilityLoader(pool, '开发完整可玩的浏览器游戏', false, undefined, { goal: true, gameTeamActive: true })
@@ -73,13 +74,8 @@ test('complex natural game requests load collaboration without explicit plugin w
     '只分析如何复刻这个游戏',
     '不要使用子Agent复刻视频游戏',
   ]) {
-    assert.equal(collaborationIntent(objective), undefined, objective);
-    assert(
-      !capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true })
-        .select()
-        .some((t) => t.name === 'delegate_subagent'),
-      objective,
-    );
+    assert.equal(collaborationIntent([]), undefined, objective);
+    assert.equal(collaborationInstructions({objective}), '', objective);
   }
   assert(
     !capabilityLoader(pool, '复刻这个视频游戏', true, undefined, { gameTeamActive: true })
@@ -97,11 +93,14 @@ test('named artist requests expose scoped collaboration without widening asset w
     '让美术 Agent生成一套游戏技能图标',
     'Ask an artist agent to generate game character attack animations',
   ]) {
-    assert.equal(collaborationIntent(objective, { goal: true }), 'explicit', objective);
-    assert.equal(collaborationIntent(objective, { goal: true, autoOnly: true }), undefined);
+    const constraints = (['gameAssets','collaborate'] as const).map(action => ({
+      messageId:'1', action, value:'require' as const, quote:objective,
+    }));
+    assert.equal(collaborationIntent(constraints, { goal: true }), 'explicit', objective);
+    assert.equal(collaborationIntent(constraints, { goal: true, autoOnly: true }), undefined);
     assert(capabilityLoader(pool, objective, false, undefined, { goal: true, gameTeamActive: true })
       .select().some((tool) => tool.name === 'delegate_subagent'), objective);
-    const instructions = collaborationInstructions({ objective, goal: true });
+    const instructions = collaborationInstructions({ objective, goal: true, constraints });
     assert.match(instructions, /不自动添加玩法/);
     assert(!instructions.includes('默认规划参考'), 'An artist request must not acquire gameplay/framework roles');
     assert(!capabilityLoader(pool, objective, true, undefined, { gameTeamActive: true }).select()
@@ -117,9 +116,9 @@ test('named artist requests expose scoped collaboration without widening asset w
     "Don't use an artist agent to generate game sprites",
     '只用主Agent生成游戏角色，不需要美术Agent',
   ]) {
-    assert.equal(collaborationIntent(objective), undefined, objective);
-    assert(!capabilityLoader(pool, objective, false, undefined, { gameTeamActive: true }).select()
-      .some((tool) => tool.name === 'delegate_subagent'));
+    const constraints = [{messageId:'1',action:'collaborate',value:'forbid',quote:objective}] as const;
+    assert.equal(collaborationIntent(constraints), undefined, objective);
+    assert.equal(collaborationInstructions({selected:true,objective,constraints}), '');
   }
 });
 

@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gameReferenceRequired, initialGoalReviewInterval } from '../apps/agent/game-reference-policy.ts';
@@ -6,21 +7,21 @@ test('selected game-remake references survive handoffs while ordinary asset requ
   const selected = new Set(['selected-video']);
   assert.equal(
     gameReferenceRequired(
-      { objective: '复刻视频游戏，角色和动画尽量一致', userConstraints: [] },
+      { objective: '复刻视频游戏，角色和动画尽量一致', userConstraints: [], constraints: [gameRule('matchReference', '复刻视频游戏')] },
       selected,
     ),
     true,
   );
   assert.equal(
     gameReferenceRequired(
-      { objective: 'Recreate the playable Godot game from this recording' },
+      { objective: 'Recreate the playable Godot game from this recording', constraints: [gameRule('matchReference', 'from this recording')] },
       selected,
     ),
     true,
   );
   assert.equal(
     gameReferenceRequired(
-      { objective: '复刻参考视频里第五波 Boss 的一次攻击动作，交付透明序列帧' },
+      { objective: '复刻参考视频里第五波 Boss 的一次攻击动作，交付透明序列帧', constraints: [gameRule('matchReference', '复刻参考视频')] },
       selected,
     ),
     true,
@@ -32,8 +33,8 @@ test('selected game-remake references survive handoffs while ordinary asset requ
 
 test('new recording remakes get time for an implementation cycle while ordinary work retains its cadence', () => {
   const selected = new Set(['recording']);
-  assert.equal(initialGoalReviewInterval({ objective: '根据所附游戏录屏完整复刻浏览器游戏' }, selected), 12);
-  assert.equal(initialGoalReviewInterval({ objective: 'Recreate the playable game from this recording' }, selected), 12);
+  assert.equal(initialGoalReviewInterval({ objective: '根据所附游戏录屏完整复刻浏览器游戏', constraints: [gameRule('matchReference', '完整复刻')] }, selected), 12);
+  assert.equal(initialGoalReviewInterval({ objective: 'Recreate the playable game from this recording', constraints: [gameRule('matchReference', 'from this recording')] }, selected), 12);
   assert.equal(initialGoalReviewInterval({ objective: '制作一组原创游戏图标' }, selected), 4);
   assert.equal(initialGoalReviewInterval({ objective: '复刻游戏' }, new Set()), 4);
   assert.equal(initialGoalReviewInterval(undefined, selected), 4);
@@ -48,9 +49,11 @@ test('explicit original-footage fidelity retains reference and review requiremen
     { objective: 'Create a game sprite matching the provided footage' },
     { objective: 'Make a game character animation and preserve the visible appearance in the reference video' },
   ]) {
-    assert.equal(gameReferenceRequired(goal, selected), true, goal.objective);
-    assert.equal(initialGoalReviewInterval(goal, selected), 12, goal.objective);
-    assert.equal(gameReferenceRequired(goal, new Set()), false);
+    assert.equal(gameReferenceRequired(goal, selected), false, 'text alone cannot impose a reference');
+    const declared = { ...goal, constraints: [gameRule('matchReference', goal.userConstraints?.[0].text ?? goal.objective)] };
+    assert.equal(gameReferenceRequired(declared, selected), true, goal.objective);
+    assert.equal(initialGoalReviewInterval(declared, selected), 12, goal.objective);
+    assert.equal(gameReferenceRequired(declared, new Set()), false);
   }
   for (const objective of [
     '根据游戏参考视频作为灵感，制作原创攻击动画，自由设计形态与动作',
@@ -63,4 +66,13 @@ test('explicit original-footage fidelity retains reference and review requiremen
     assert.equal(gameReferenceRequired({ objective }, selected), false, objective);
     assert.equal(initialGoalReviewInterval({ objective }, selected), 4);
   }
+});
+
+test('a later model declaration can remove a previous fidelity requirement without altering the reference set', () => {
+  const selected = new Set(['reference']);
+  const constraints = [gameRule('matchReference', '按样本的光影处理')];
+  assert(gameReferenceRequired({ constraints }, selected));
+  constraints.push(gameRule('matchReference', '改为自由创作', 'forbid'));
+  assert(!gameReferenceRequired({ constraints }, selected));
+  assert.equal(initialGoalReviewInterval({ constraints }, selected), 4);
 });

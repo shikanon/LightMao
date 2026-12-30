@@ -25,7 +25,7 @@ test(
     assert.deepEqual(summary.metrics.duplicateWake, { hits: 0, total: 20 });
     assert.deepEqual(summary.metrics.falseCompletion, { hits: 0, total: 2 });
     assert.deepEqual(summary.metrics.validCompletion, { hits: 1, total: 1 });
-    assert.deepEqual(summary.metrics.queryRecall, { hits: 12, total: 12 });
+    assert.deepEqual(summary.metrics.queryBinding, { hits: 12, total: 12 });
     assert.deepEqual(summary.metrics.visibleActive, { hits: 10, total: 10 });
     assert.equal(
       read(run('--regrade', result, '--check'), 'scores.csv'),

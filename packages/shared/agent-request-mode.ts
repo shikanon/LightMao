@@ -12,6 +12,8 @@ export function agentRequestMode(input: {
   workMode?: WorkMode;
   team: ExpertTeamId | null;
   automatic?: boolean;
+  continuous?: boolean;
+  playtest?: boolean;
   generalAutomatic?: boolean;
 }): {
   mode: WorkMode;

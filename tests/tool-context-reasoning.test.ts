@@ -655,7 +655,8 @@ test('measured Act replay keeps complete terminal output and several groups with
 test('staged empty cutoff preserves the native call/result pairs and drops the failed generation', async t => {
   const { ActProgress } = await import('../apps/agent/act-progress.ts');
   const f = await fixture(t);
-  const progress = new ActProgress(scope.runId, '分阶段完成并验证');
+  const progress = new ActProgress(scope.runId, '分阶段完成并验证',
+    () => [{messageId:'u',action:'staged',value:'require',quote:'分阶段完成并验证'}]);
   const options = { purpose: 'main' as const, requestProjection:true, retainReadPages:true, actProgress:progress,
     contextWindowTokens:128000,maxOutputTokens:16384,sourceByteLimit:20000 };
   const a = append(f, 1, 'private-marker'.repeat(1500), {
@@ -692,7 +693,8 @@ test('staged empty cutoff preserves the native call/result pairs and drops the f
 test('large staged retry preserves the same budgeted selection without replacing tool bodies by an index', async t => {
   const { ActProgress } = await import('../apps/agent/act-progress.ts');
   const f = await fixture(t);
-  const progress = new ActProgress(scope.runId, '分阶段完成并验证');
+  const progress = new ActProgress(scope.runId, '分阶段完成并验证',
+    () => [{messageId:'u',action:'staged',value:'require',quote:'分阶段完成并验证'}]);
   const refs = [];
   for (let i = 0; i < 12; i++) {
     const { detail } = append(f, i, 'private-thinking', {

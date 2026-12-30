@@ -74,6 +74,18 @@ const malformedQuote = () =>
   JSON.stringify(output()).replace('"Observed sampled frames"', '"Observed "sampled" frames"');
 const malformedComma = () => JSON.stringify(output()).replace('"scores":[', '"scores":[,');
 
+test('feedback motion evidence uses a typed finding without changing the score', () => {
+  const value = output();
+  const feedback = value.scores.find(s => s.criterion === 'feedback')!;
+  feedback.evidenceIds.push('reference-frame');
+  const check = (motionGap: unknown) => validatePerceptionOutput(
+    scoreJob(), JSON.stringify({ ...value, scores: value.scores.map(s => s === feedback ? { ...s, motionGap } : s) }),
+  );
+  assert.equal(check(true).result.scores!.find(s => s.criterion === 'feedback')?.motionGap, true);
+  assert.equal(check(true).visualScore, 47);
+  assert.throws(() => check('true'));
+});
+
 test('only exact numeric scoreReason duplicates normalize, without changing scores, evidence, original text or rubric identity', () => {
   const original = output(),
     raw = JSON.stringify(original),

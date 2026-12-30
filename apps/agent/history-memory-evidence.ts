@@ -1,4 +1,4 @@
-import { isLocalIntent } from './memory-intent.ts';
+import { localDirective, readMemoryDirective } from './memory-directive.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   memoryContentSha,
@@ -22,8 +22,9 @@ export function readHistoryEvidence(
   if (source.kind !== 'message') return readMemoryEvidence(store, owner, project, source);
   const row = store.db.prepare(`
     SELECT json_extract(m.value,'$.text') AS text, json_extract(m.value,'$.role') AS role,
+      json_extract(m.value,'$.memoryDirective') AS directive,
       CASE WHEN json_extract(m.value,'$.role')='assistant' THEN (
-        SELECT json_extract(u.value,'$.text') FROM json_each(s.data,'$.messages') u
+        SELECT json_object('text',json_extract(u.value,'$.text'),'id',json_extract(u.value,'$.id'),'directive',json_extract(u.value,'$.memoryDirective')) FROM json_each(s.data,'$.messages') u
         WHERE u.key<m.key AND json_extract(u.value,'$.role')='user'
         ORDER BY u.key DESC LIMIT 1
       ) END AS prompt
@@ -31,10 +32,13 @@ export function readHistoryEvidence(
     WHERE s.kind='session' AND s.owner=? AND s.id=? AND json_extract(s.data,'$.projectId')=?
       AND json_extract(m.value,'$.id')=? AND json_extract(m.value,'$.role') IN ('user','assistant')
       AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0
-  `).get(owner, source.sessionId, project, source.ref) as { text?: string; prompt?: string; role?: string } | undefined;
+  `).get(owner, source.sessionId, project, source.ref) as { text?: string; prompt?: string; role?: string; directive?:string } | undefined;
   if (source.role && source.role !== row?.role) return;
-  if (typeof row?.text !== 'string' || isLocalIntent(row.text) ||
-      (typeof row.prompt === 'string' && isLocalIntent(row.prompt))) return;
+  if (typeof row?.text !== 'string' || localDirective(readMemoryDirective(row.text,row.directive,source.ref))) return;
+  if(row.prompt) {
+    const prior=JSON.parse(row.prompt);
+    if(typeof prior.text==='string' && localDirective(readMemoryDirective(prior.text,prior.directive,prior.id))) return;
+  }
   return row.text;
 }
 

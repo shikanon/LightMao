@@ -3,11 +3,11 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { Store } from '../packages/shared/store.ts';
-import { grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
 import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { parseMemoryMarkdown, ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
-import { parseProjectMemoryObservation } from '../apps/agent/project-memory-correction.ts';
+import { projectObservation } from '../apps/agent/project-memory-correction.ts';
 
 const owner = 'owner1';
 const project = 'project1';
@@ -32,6 +32,17 @@ async function fixture(t: TestContext) {
   }
   async function declare(text: string, at?: string) {
     const { session, msg } = message(text, at);
+    const [title,value]=text.slice('请记住：'.length).split(' = ');
+    const corrected:Record<string,[string,string]> = {
+      '更正：现在构建一律改用 pnpm build':['构建','pnpm build'],
+      '更正：引擎版本改为 4.2':['引擎版本','4.2'],
+      '更正：引擎版本改为 3.9':['引擎版本','3.9'],
+    };
+    if(corrected[text]) assignMemory(msg,session,{action:'correct',title:corrected[text][0],value:corrected[text][1]});
+    else if(text==='以后本项目打包脚本统一用 npm run build')assignMemory(msg,session,{action:'remember',title:'打包脚本',value:'npm run build'});
+    else if(text.includes('旧接口'))assignMemory(msg,session,{action:'observe',title:'旧接口',quote:'不对，别调那个旧接口，早废弃了。'});
+    else assignMemory(msg,session,{action:'remember',title,value,temporary:title==='当前分支'});
+    db.put('session',owner,{id:session,projectId:project,messages:[msg]});
     const event = intake.captureUserMessage(owner, project, session, msg)!;
     await intake.drain(owner, project);
     const receipt = db.get<{ noteId: string }>('project-memory-intake', event.id, owner)!;
@@ -145,7 +156,7 @@ test('an inline correction nominates a grounded candidate; quoted material, gues
     '~~~text\n不对，别调那个旧接口，早废弃了。\n~~~',
     '不对，别调那个旧接口？',
     '现在 modules.ts 当前导出 foo 和 bar。',
-  ]) assert.equal(parseProjectMemoryObservation(quoted), undefined);
+  ]) assert.equal(projectObservation(quoted), undefined);
   assert.equal((await declare('请记住：当前分支 = feature/one')).status, 'candidate');
 });
 

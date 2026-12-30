@@ -313,11 +313,20 @@ function lateReview(f) {
 }
 
 function intent(f) {
-  const route = (q) => f.api.goalRequestIntent(q).action;
+  // Offline test of host binding only. Semantic accuracy requires recorded model outputs.
+  const route = (prompt, action) => {
+    const parse = raw => f.api.goalRequestIntent(prompt, undefined, raw);
+    for (const raw of [{action}, {action, quote: 'wrong source'}, {action: 'unknown', quote: prompt}]) {
+      try { parse(raw); return 'accepted_invalid'; }
+      catch (e) { if (e.statusCode !== 422) throw e; }
+    }
+    const result = parse({action, quote: prompt});
+    return result.source === 'model' ? result.action : 'wrong_origin';
+  };
   return {
-    queries: f.data.questions.map(route),
-    corrections: f.data.corrections.map(route),
-    control: ['继续', '暂停当前目标'].map(route),
+    queries: f.data.questions.map(q => route(q, 'query')),
+    corrections: f.data.corrections.map(q => route(q, 'amend')),
+    control: [route('继续', 'continue'), route('暂停当前目标', 'cancel')],
   };
 }
 

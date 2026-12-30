@@ -22,6 +22,7 @@ interface Options {
   root: string;
   authorize: (signal: AbortSignal) => Promise<void>;
   prompt: string | (() => string | string[]);
+  commands?: () => string[];
   modifiedPaths?: () => readonly string[];
 }
 type Outcome = {
@@ -224,7 +225,7 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
     const value = typeof options.prompt === 'string' ? options.prompt : options.prompt();
     return Array.isArray(value) ? value : [value];
   };
-  const objective = () => JSON.stringify(instructions());
+  const objective = () => JSON.stringify([instructions(), options.commands?.()]);
   let previous: { sha256: string; prompt: string; succeeded?: ProjectScript } | undefined;
   async function verify(
     input: z.infer<typeof form>,
@@ -232,9 +233,9 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
     automatic: boolean,
   ): Promise<ProjectVerification> {
     const { check, expectedSourceSha256 } = input;
-    const originals = instructions();
-    const prompt = JSON.stringify(originals);
-    const requested = [...new Set(originals.flatMap(requestedProjectChecks))];
+    const prompt = objective();
+    const commands = options.commands?.() ?? [];
+    const requested = requestedProjectChecks(commands);
     const authorize = async () => {
       signal.throwIfAborted();
       await options.authorize(signal);
@@ -250,14 +251,16 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
     await authorize();
     if (check !== 'static') {
       if (!requested.includes(check))
-        return finish(unavailable('未收到用户直接运行该项目脚本的明确要求。'));
+        return finish(unavailable('未收到用户直接运行该项目脚本的明确要求。如有原话，请先用 load_capabilities.requirements 登记 test 和具体 command。'));
       if (!expectedSourceSha256 || !previous)
         return finish({ ...stale, reason: '请先执行 static，再将其 sourceSha256 原样传入 expectedSourceSha256。' });
       if (previous.prompt !== prompt || previous.sha256 !== expectedSourceSha256)
         return finish(stale);
       // A shell-style chain grants the second script conditionally. The
       // model cannot reorder it or reuse a pass from a different snapshot.
-      if (prompt.includes('&&') && check === requested[1] && previous.succeeded !== requested[0])
+      if (check === requested[1] && previous.succeeded !== requested[0] &&
+          instructions().some(text => text.split(/\s*&&\s*/).some((part,i,parts) =>
+            part.endsWith(commands[0]) && parts[i+1]?.startsWith(commands[1]))))
         return finish({
           status: 'stale',
           reason: '请先在当前版本成功完成前序命令 ' + requested[0] + '。',
@@ -282,7 +285,7 @@ export function createGeneralVerificationTool(options: Options): AgentTool {
       if (edited.size && edited.size !== files.length) return finish(stale);
       result.sourceSha256 = snapshot.sha256;
       result.excluded = snapshot.excludedCount + snapshot.files.length - files.length;
-      if (!files.length) return finish(unavailable('未找到支持检查的源文件。'));
+      if (!files.length) return finish({ ...unavailable('未找到支持检查的源文件。'), resultCode: 'NO_APPLICABLE_SOURCE' });
       if (
         files.length > 512 ||
         files.some((f) => f.bytes > 1024 * 1024) ||

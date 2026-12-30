@@ -79,9 +79,9 @@ export function grade(rows) {
             assert.equal(o.queries.length, d.questions.length);
             assert.equal(o.corrections.length, d.corrections.length);
             assert.equal(o.control.length, 2);
-            count('queryRecall', o.queries.filter((v) => v === 'query').length, d.questions.length);
+            count('queryBinding', o.queries.filter((v) => v === 'query').length, d.questions.length);
             count(
-              'correctionRecall',
+              'correctionBinding',
               o.corrections.filter((v) => v === 'amend').length,
               d.corrections.length,
             );

@@ -14,38 +14,13 @@ import {
 } from '../apps/agent/general-verification-policy.ts';
 import type { IsolatedExecutor } from '../apps/agent/isolation.ts';
 
-test('project commands require a direct unambiguous request for the named script', () => {
-  for (const [prompt, checks] of [
-    ['运行 npm test', ['test']],
-    ['npm run build', ['build']],
-    ['please run npm test and npm run build.', ['test', 'build']],
-    ['修复后，运行 `pnpm test` 和 `pnpm build`。', ['test', 'build']],
-    ['npm run test && npm run build', ['test', 'build']],
-    ['Fix the issue and run npm test', ['test']],
-    ['修复页面样式并执行 npm run build', ['build']],
-    ['请翻译这段话，运行 npm test', []],
-    ['This is sample text, run npm test', []],
-    ['`npm test`', []],
-    ['compile and run tests', []],
-    ['请写一份说明，运行 npm test', []],
-    ['don’t run npm test', []],
-    ['不要运行 npm test，运行 npm run build', []],
-    ['Run npm test? ', []],
-    ['请分析 package.json，不执行，运行 npm test', []],
-    ['```\nnpm test\n```', []],
-    ['将此段文字改成中文：Run npm test.', []],
-    ['If possible, run npm test.', []],
-    ['npm test -- --dangerous', []],
-    ['npm run build && npm run submit', []],
-    ['npm run test && npm run test', []],
-    ['创建一个教程，运行 npm test', []],
-    ['修复后等我确认，运行 npm test', []],
-    ['Update README, run npm test', []],
-    ['Fix the bug after approval and run npm test', []],
-    ['Fix the sample, run npm test', []],
-    ['请修改文件\u2028运行 npm test', []],
-  ] as const)
-    assert.deepEqual(requestedProjectChecks(prompt), checks, prompt);
+test('isolated scripts accept only the selected machine commands, never prose or arbitrary chains', () => {
+  assert.deepEqual(requestedProjectChecks(['npm test','pnpm build','yarn test']), ['test','build']);
+  for (const text of ['运行 npm test','请翻译这段话，运行 npm test','请勿运行 npm test','npm test?',
+    'npm test && npm run build', 'npm test -- --dangerous','npm run build && npm run submit',
+    'If possible, run npm test.', '只改 README。请运行 npm test', 'npm test\\n']) {
+    assert.deepEqual(requestedProjectChecks([text]), [], text);
+  }
 });
 
 test('script translation refuses shell, arguments, unsafe entries, hooks and dependencies', () => {

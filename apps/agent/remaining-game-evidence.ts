@@ -416,6 +416,7 @@ export async function loadRemainingGameEvidence(
           score: s.score,
           evidenceIds: [...s.evidenceIds],
           reason: s.reason,
+          ...(s.criterion === 'feedback' && s.motionGap === true && { motionGap: true }),
         };
       }),
     };

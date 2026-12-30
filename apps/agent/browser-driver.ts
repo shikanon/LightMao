@@ -25,6 +25,7 @@ export type BrowserInput = { expectedDownloads?: number } & (
   | { action: 'back' | 'forward' | 'reload' });
 export type BrowserTransfer = {
   batch: string; id: string; state: string; path: string; bytes: number; sha256?: string; verified?: boolean;
+  candidateBatches?: string[];
 };
 
 export interface BrowserView {
