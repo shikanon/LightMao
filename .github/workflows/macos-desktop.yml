@@ -2,6 +2,8 @@ name: Desktop packages
 
 on:
   workflow_dispatch:
+  push:
+    branches: [release/v0.2.4]
 
 permissions:
   contents: read
@@ -14,12 +16,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 336d647cecaaa6c47d3ea5b8696500f20e9f023d
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test tests/site-updater.test.ts tests/portable-update.test.ts
       - run: pnpm exec install-electron
       - run: pnpm package:desktop
         env:
@@ -50,16 +54,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 336d647cecaaa6c47d3ea5b8696500f20e9f023d
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test tests/site-updater.test.ts tests/portable-update.test.ts
       - run: pnpm exec install-electron
       - run: pnpm build
       - run: pnpm test:windows-access
-      - run: node --import tsx scripts/qa-system-permissions.mjs
+      - run: node --import tsx scripts/qa-system-permissions.mjs --headed
       - run: node scripts/package-windows.mjs
       - run: node --import tsx scripts/qa-desktop-workbench.mjs --packaged
       - name: Prepare verified Windows archive
@@ -79,6 +85,7 @@ jobs:
           compression-level: 0
 
   backend:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -87,6 +94,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          ref: 336d647cecaaa6c47d3ea5b8696500f20e9f023d
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -110,3 +118,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'shikanon/LightMao' && github.ref == 'refs/heads/release/v0.2.4'
+    needs: [package, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify archives and publish v0.2.4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: 336d647cecaaa6c47d3ea5b8696500f20e9f023d
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v0.2.3
+          mac=LightMao-0.2.4-macos-arm64.dmg
+          win=LightMao-0.2.4-win32-x64.zip
+          gh run download "$GITHUB_RUN_ID" --name LightMao-macos-arm64 --dir mac
+          gh run download "$GITHUB_RUN_ID" --name LightMao-win32-x64 --dir win
+          (cd mac && sha256sum -c SHA256SUMS)
+          (cd win && sha256sum -c SHA256SUMS)
+          unzip -p "win/$win" LightMao/resources/app/dist/web/runtime.json | jq -e '.version=="0.2.4" and (.runtime | length == 64)'
+          unzip -p "win/$win" LightMao/resources/app/package.json | jq -e '.version=="0.2.4"'
+          python3 - "$win" <<'PY'
+          import sys,zipfile
+          with zipfile.ZipFile('win/'+sys.argv[1]) as archive:
+              assert not any(n.endswith(('/android-preview.txt','/ark-control.json','.env')) for n in archive.namelist())
+              assert any(b'https://lightmao.tensorbytes.com/downloads/android/LightMao.apk' in archive.read(n) for n in archive.namelist() if n.startswith('LightMao/resources/app/dist/web/') and n.endswith('.js'))
+          PY
+          cat > notes.txt <<'NOTES'
+          桌面端「设置 → 常规 → 手机遥控」可扫码下载 Android 正式版。配对 Android 0.2.4 后，手机能直接预览会话中的音频、图片、视频和文档，Markdown 表格支持横向滚动。
+
+          修复了会话中的图片、视频和音频因子目录定位错误而无法预览的问题，也改进了从聊天链接打开文件所在文件夹的体验。
+
+          新增个人助手和技能录制，改进任务中断后的接续、浏览器与电脑操作。
+
+          Mac 版适用于 Apple 芯片、macOS 13 及以上版本，仅有临时签名，未经 Apple 公证。Windows x64 版未进行代码签名，请完整解压 ZIP 后运行 LightMao.exe。请从官网或本次 GitHub 发布页下载。
+          NOTES
+          test "$(gh api repos/$GH_REPO/releases/latest --jq .tag_name)" = v0.2.3
+          gh release create v0.2.4 --draft --target "$SOURCE" --title 'LightMao v0.2.4' --notes-file notes.txt "mac/$mac" "win/$win"
+          id=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="v0.2.4" and .draft) | .id')
+          test -n "$id"
+          gh api "repos/$GH_REPO/releases/$id" > release.json
+          jq -e --arg ref "$SOURCE" '.draft and (.target_commitish==$ref) and (.assets|length==2)' release.json
+          for file in "mac/$mac" "win/$win"; do
+            sum=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "$(basename "$file")" --arg digest "sha256:$sum" '.assets[] | select(.name==$name and .state=="uploaded" and .digest==$digest) | .name' release.json
+          done
+          gh release edit v0.2.4 --draft=false --latest
