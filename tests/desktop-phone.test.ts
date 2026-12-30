@@ -15,7 +15,11 @@ test('APK preview requires an unpackaged checkout and a valid local path', (t) =
   assert.deepEqual(androidPreviewArgs(false, root), []);
   mkdirSync(join(root, '.lightmao'));
   const file = join(root, '.lightmao', 'android-preview.txt');
-  const path = '0.2.1/' + 'a'.repeat(32);
+  for (const version of ['0.2.1', '0.2.4', '0.1.10']) {
+    writeFileSync(file, version + '/' + 'a'.repeat(32));
+    assert.deepEqual(androidPreviewArgs(false, root), []);
+  }
+  const path = '0.2.10/' + 'a'.repeat(32);
   writeFileSync(file, path + '\r\n');
   assert.deepEqual(androidPreviewArgs(false, root), ['--lightmao-android-preview=' + path]);
   assert.deepEqual(androidPreviewArgs(true, root), []);
