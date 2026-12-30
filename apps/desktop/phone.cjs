@@ -5,19 +5,33 @@ const { networkInterfaces, hostname } = require('node:os');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-// Only a local checkout can opt into an unlisted APK. Never accept a custom origin.
-function androidPreviewArgs(packaged, root) {
-  if (packaged) return [];
+// Only a version and an opaque path segment are allowed. The renderer owns the origin.
+function validAndroidPreview(path) {
+  if (typeof path !== 'string') return false;
+  const match = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path);
+  return !!match && match[1].localeCompare('0.2.4', 'en', { numeric: true }) > 0;
+}
+
+function checkoutPreview(root) {
   try {
-    const path = readFileSync(join(root, '.lightmao', 'android-preview.txt'), 'utf8').trim();
-    const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path);
-    // A checkout may still have the local opt-in file after an APK goes public.
-    if (preview && preview[1].localeCompare('0.2.4', 'en', { numeric: true }) > 0)
-      return ['--lightmao-android-preview=' + path];
+    return readFileSync(join(root, '.lightmao', 'android-preview.txt'), 'utf8').trim();
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('Cannot read Android preview configuration');
   }
-  return [];
+}
+
+// Ordinary builds must not inherit a developer's local preview setting.
+function androidPreviewForBuild(root, args) {
+  if (!args.includes('--android-preview')) return undefined;
+  const path = checkoutPreview(root);
+  if (!validAndroidPreview(path))
+    throw Error('请在 .lightmao/android-preview.txt 配置有效的 Android 预览版路径');
+  return path;
+}
+
+function androidPreviewArgs(packaged, root, bundledPreview) {
+  const path = packaged ? bundledPreview : checkoutPreview(root);
+  return validAndroidPreview(path) ? ['--lightmao-android-preview=' + path] : [];
 }
 
 function addresses() {
@@ -214,4 +228,4 @@ function registerPhone({ ipcMain, win, trusted, apiBase }) {
   win.webContents.on('render-process-gone', stop);
   win.webContents.once('destroyed', stop);
 }
-module.exports = { registerPhone, startPhone, androidPreviewArgs };
+module.exports = { registerPhone, startPhone, androidPreviewArgs, androidPreviewForBuild };

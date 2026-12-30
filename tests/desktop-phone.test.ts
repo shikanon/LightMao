@@ -7,12 +7,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { androidPreviewArgs, startPhone } = createRequire(import.meta.url)('../apps/desktop/phone.cjs');
+const { androidPreviewArgs, androidPreviewForBuild, startPhone } =
+  createRequire(import.meta.url)('../apps/desktop/phone.cjs');
 
-test('APK preview requires an unpackaged checkout and a valid local path', (t) => {
+test('APK preview requires a valid checkout path or explicit packaging opt-in', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'lightmao-apk-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.deepEqual(androidPreviewArgs(false, root), []);
+  assert.throws(() => androidPreviewForBuild(root, ['--android-preview']), /android-preview.txt/);
   mkdirSync(join(root, '.lightmao'));
   const file = join(root, '.lightmao', 'android-preview.txt');
   for (const version of ['0.2.1', '0.2.4', '0.1.10']) {
@@ -23,9 +25,15 @@ test('APK preview requires an unpackaged checkout and a valid local path', (t) =
   writeFileSync(file, path + '\r\n');
   assert.deepEqual(androidPreviewArgs(false, root), ['--lightmao-android-preview=' + path]);
   assert.deepEqual(androidPreviewArgs(true, root), []);
+  assert.equal(androidPreviewForBuild(root, []), undefined);
+  const pinned = androidPreviewForBuild(root, ['--android-preview']);
+  assert.equal(pinned, path);
   for (const invalid of ['https://example.org/' + path, '../' + path, path + '?x', path.slice(1)]) {
     writeFileSync(file, invalid);
     assert.deepEqual(androidPreviewArgs(false, root), []);
+    assert.throws(() => androidPreviewForBuild(root, ['--android-preview']));
+    assert.deepEqual(androidPreviewArgs(true, root, invalid), []);
+    assert.deepEqual(androidPreviewArgs(true, root, pinned), ['--lightmao-android-preview=' + path]);
   }
 });
 
