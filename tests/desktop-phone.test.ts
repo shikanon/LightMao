@@ -82,7 +82,10 @@ test('desktop pairing is single-use, scoped and revocable', async (t) => {
   assert.equal((await call('/local/bootstrap', paired.token)).status, 400);
   assert.equal((await call('projects', paired.token)).status, 200);
   assert.equal((await call('preview', paired.token)).status, 200);
-  assert.deepEqual(calls, ['projects', 'preview']);
+  assert.equal((await call('voiceTicket', paired.token)).status, 400);
+  assert.equal((await call('voice', paired.token)).status, 200);
+  assert.equal((await call('upload', paired.token)).status, 200);
+  assert.deepEqual(calls, ['projects', 'preview', 'voice', 'upload']);
   assert.equal((await call('disconnect', paired.token)).status, 200);
   assert.deepEqual(bridge.status(), {});
   await assert.rejects(call('projects', paired.token));

@@ -1,5 +1,15 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUpRight, Copy, Paperclip, Plus, Reply, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUpRight,
+  ChevronRight,
+  Copy,
+  Mic,
+  Paperclip,
+  Plus,
+  Reply,
+  X,
+} from 'lucide-react';
 import {
   workLabels,
   workActionText,
@@ -14,7 +24,7 @@ import { useWorkspace } from '../../context';
 import { copyText } from '../../clipboard';
 import { Markdown } from '../../components/MarkdownContent';
 import { LogoMark, Spinner, formatTime } from '../../components/UI';
-import { AgentHeading, UserBubble, ComposerFrame, SendButton } from '../ConversationParts';
+import { UserBubble, ComposerFrame, SendButton } from '../ConversationParts';
 import { ConversationAttachments } from '../ConversationAttachments';
 import { BoardResultPanel } from '../BoardResult';
 import { AgentModelSelect } from '../AgentModelSelect';
@@ -23,6 +33,8 @@ import './personal.css';
 
 type Request = (url: string, data: unknown) => Promise<boolean>;
 const windowId = crypto.randomUUID();
+const messageGroupGap = 15 * 60 * 1000;
+const messageDay = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai' });
 
 function PlanReceipt({ message, request }: { message: PersonalMessage; request: Request }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -569,11 +581,11 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
   const messages = state?.messages ?? [];
   const last = new Map<string, string>();
   for (const m of messages) for (const id of m.workIds ?? []) last.set(id, m.id);
-  const empty = !!state && !messages.length;
+  const openVoice = window.lightmaoDesktop?.openVoice;
   return (
     <div
       className="workbench personal-agent"
-      data-skin-view={empty ? 'welcome' : 'conversation'}
+      data-skin-view="conversation"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -590,20 +602,32 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
       }}
     >
       <section className="conversation" aria-label="个人助手">
-        <header className="conversation-header">
-          <div className="breadcrumb">
-            <strong>个人助手</strong>
+        <header className="personal-header">
+          <button
+            className="personal-profile"
+            aria-label="轻喵，个人助手设置"
+            data-tooltip="个人助手设置"
+            onClick={w.openPersonalSettings}
+          >
+            <LogoMark size={50} />
+            <span>
+              轻喵
+              <ChevronRight size={14} />
+            </span>
+          </button>
+          <div className="personal-tools">
+            {!!state?.pending && pending.length > 0 && (
+              <button
+                className="text-button personal-jump"
+                disabled={older}
+                aria-label="跳到待处理消息"
+                onClick={() => void jumpToMessage()}
+              >
+                {pending.length} 项待处理
+              </button>
+            )}
+            <AgentModelSelect running={!!state?.turn} compact />
           </div>
-          {!!state?.pending && pending.length > 0 && (
-            <button
-              className="text-button personal-jump"
-              disabled={older}
-              aria-label="跳到待处理消息"
-              onClick={() => void jumpToMessage()}
-            >
-              {pending.length} 项待处理
-            </button>
-          )}
         </header>
         <div
           className="messages"
@@ -615,10 +639,9 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
           }}
         >
           {!state && !error && <Spinner />}
-          {empty && (
-            <div className="personal-welcome">
-              <LogoMark size={54} />
-              <h1>我是轻喵。想一起琢磨点什么，还是有事交给我？</h1>
+          {state && !messages.length && !state.turn && (
+            <div className="message assistant personal-welcome">
+              <div className="assistant-body">我是轻喵。想一起琢磨点什么，还是有事交给我？</div>
             </div>
           )}
           {state?.hasEarlier && (
@@ -631,6 +654,15 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
             </button>
           )}
           {messages.map((m, index) => {
+            const previousMessage = messages[index - 1];
+            const time = formatTime(m.at);
+            const gap = previousMessage && previousMessage.seq + 1 < m.seq;
+            const showTime =
+              !previousMessage ||
+              gap ||
+              Date.parse(m.at) - Date.parse(previousMessage.at) >= messageGroupGap ||
+              messageDay.format(Date.parse(m.at)) !==
+                messageDay.format(Date.parse(previousMessage.at));
             const related = state!.works.filter((work) => m.workIds?.includes(work.id));
             const wait =
               m.planDigest &&
@@ -638,7 +670,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                 related.some((work) => work.planId === m.id && work.state === 'planned'));
             return (
               <Fragment key={m.id}>
-                {index > 0 && messages[index - 1].seq + 1 < m.seq && (
+                {gap && (
                   <button
                     className="text-button personal-older"
                     disabled={older}
@@ -647,9 +679,15 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                     查看中间的消息
                   </button>
                 )}
+                {showTime && (
+                  <time className="personal-time" dateTime={m.at}>
+                    {time}
+                  </time>
+                )}
                 <div
                   className={'message ' + m.role + (highlight === m.id ? ' focused-message' : '')}
                   id={'personal-' + m.id}
+                  title={time}
                 >
                   {m.role === 'user' ? (
                     <>
@@ -663,10 +701,8 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                     </>
                   ) : (
                     <>
-                      <AgentHeading name="轻喵">
-                        {m.kind === 'plan' && <span className="mode-label">计划</span>}
-                      </AgentHeading>
                       <div className="assistant-body">
+                        {m.kind === 'plan' && <span className="mode-label">计划</span>}
                         <Answer message={m} />
                         {wait && !destination && <PlanReceipt message={m} request={request} />}
                         {m.source === 'im-offer' && m.provider && (
@@ -718,29 +754,28 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                             查看原会话 <ArrowUpRight size={14} />
                           </button>
                         )}
-                        {m.files?.length && m.delivery ? (
-                          <button
-                            className="text-button personal-files"
-                            aria-haspopup="dialog"
-                            onClick={() => openDelivery(m.delivery)}
-                          >
-                            <Paperclip size={13} />
-                            {m.files.length === 1
-                              ? m.files[0]
-                              : '查看文件 · ' + m.files.length + (m.files.length === 8 ? '+' : '')}
-                            <ArrowUpRight size={13} />
-                          </button>
-                        ) : null}
                         {related
                           .filter((work) => last.get(work.id) === m.id)
                           .map((work) => (
                             <WorkLine key={work.id} work={work} request={request} />
                           ))}
                       </div>
+                      {m.files?.length && m.delivery ? (
+                        <button
+                          className="text-button personal-files"
+                          aria-haspopup="dialog"
+                          onClick={() => openDelivery(m.delivery)}
+                        >
+                          <Paperclip size={13} />
+                          {m.files.length === 1
+                            ? m.files[0]
+                            : '查看文件 · ' + m.files.length + (m.files.length === 8 ? '+' : '')}
+                          <ArrowUpRight size={13} />
+                        </button>
+                      ) : null}
                     </>
                   )}
                   <div className="message-actions">
-                    <span className="message-time">{formatTime(m.at)}</span>
                     <button
                       className="icon-button"
                       aria-label="复制消息"
@@ -771,7 +806,6 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
           })}
           {state?.turn && (
             <div className="message assistant">
-              <AgentHeading name="轻喵" />
               <div className="assistant-body personal-prose" role="status">
                 {state.turn.text || '正在梳理…'}
               </div>
@@ -805,7 +839,17 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
               </div>
             )}
             <ConversationAttachments composer={composer} />
-            <div className="slash-composer-input">
+            <div className="personal-input">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="添加附件"
+                data-tooltip="添加附件"
+                disabled={!draft.ready || draft.busy}
+                onClick={() => composer.fileInputRef.current?.click()}
+              >
+                <Plus size={18} />
+              </button>
               <textarea
                 ref={input}
                 aria-label="发送消息"
@@ -813,8 +857,9 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                 value={draft.text}
                 readOnly={draft.busy}
                 disabled={!draft.ready}
-                rows={2}
-                placeholder="给轻喵发消息，或直接说要安排的事"
+                rows={1}
+                placeholder="发送消息"
+                aria-description="Enter 发送，Alt+Enter 或 Shift+Enter 换行"
                 onChange={(e) => {
                   lastActive.current = Date.now();
                   draft.setText(e.target.value);
@@ -840,19 +885,17 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                   }
                 }}
               />
-            </div>
-            <div className="composer-toolbar">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="添加附件"
-                data-tooltip="添加附件"
-                disabled={!draft.ready || draft.busy}
-                onClick={() => composer.fileInputRef.current?.click()}
-              >
-                <Plus size={19} />
-              </button>
-              <AgentModelSelect running={!!state?.turn} />
+              {openVoice && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="语音聊天"
+                  data-tooltip="语音聊天"
+                  onClick={() => void openVoice('chat').catch(() => w.notify('无法开启语音聊天'))}
+                >
+                  <Mic size={16} />
+                </button>
+              )}
               <SendButton
                 busy={draft.busy}
                 disabled={!draft.valid}
@@ -866,9 +909,6 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
               />
             </div>
           </ComposerFrame>
-          <div className="composer-caption">
-            <span>Enter 发送 · Alt+Enter 或 Shift+Enter 换行</span>
-          </div>
         </div>
       </section>
       {delivery && (

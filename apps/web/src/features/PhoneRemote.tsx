@@ -10,6 +10,7 @@ import type {
 import { api, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
+import { PhoneUploads } from './phone-uploads';
 import { PhoneFiles } from './phone-files';
 import { SettingHelp } from './SettingHelp';
 import { browserPreference, browserPreferenceKey } from './browser-routing';
@@ -24,12 +25,21 @@ function id(value: unknown) {
 
 // Only typed operations and projections cross the bridge. The renderer retains
 // desktop authentication and uses the normal local Agent transport.
-async function command(input: unknown, changed: () => void, previews: PhoneFiles) {
+async function command(input: unknown, changed: () => void, previews: PhoneFiles, uploads: PhoneUploads) {
   const q = input as Record<string, unknown>;
   switch (q?.action) {
+    case 'voiceTicket': {
+      const ticket = await post<{ ticket: string }>('/api/voice/session', {
+        mode: q.mode === 'control' ? 'control' : 'chat',
+      });
+      return { ticket: ticket.ticket };
+    }
+    case 'upload':
+      return uploads.append(id(q.session), q);
     case 'projects': {
       const local = await api<LocalBootstrap>('/local/bootstrap');
       return {
+        mobileMedia: true,
         projects: local.projects
           .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
           .map(({ id, name }) => ({ id, name })),
@@ -75,6 +85,7 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
         ? ['等待你选择，请在电脑上回答或更新手机版。', decision.question, ...decision.options].join('\n')
         : run?.text?.slice(-12000);
       return {
+        mobileMedia: true,
         title: session.title,
         status: session.status,
         run: session.activeRunId || '',
@@ -83,7 +94,8 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
         tools: run?.toolCount || 0,
         failure: run?.error?.slice(0, 500),
         older: session.messages.length > 50,
-        messages: session.messages.slice(-50).map(({ id, role, text }) => ({
+        messages: session.messages.slice(-50).map(({ id, role, text, assetIds, referenceIds }) => ({
+          ...(role === 'user' && { attachments: (assetIds?.length || 0) + (referenceIds?.length || 0) }),
           ...(files?.has(id) && { id, files: files.get(id) }),
           role,
           text: text.length > 16000 ? text.slice(0, 16000) + '…（完整内容见电脑）' : text,
@@ -97,7 +109,10 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
       const path = '/local/sessions/' + id(q.session);
       const session = await api<SessionView>(path);
       if (!owner || owner !== currentAuthUser()) throw Error('请重新配对');
+      const assetIds = q.upload === undefined ? undefined : await uploads.stage(session, q.upload, owner);
+      if (owner !== currentAuthUser()) throw Error('请重新配对');
       const run = await post<Run>(path + '/runs', {
+        ...(assetIds && { assetIds }),
         mode: 'ark',
         prompt: q.prompt,
         browserPreference: browserPreference(browserPreferenceKey(
@@ -140,10 +155,12 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
     if (!owner || !desktop?.onPhoneCommand) return;
     const stop = () => void desktop.phone?.('stop');
     const previews = new PhoneFiles();
+    const uploads = new PhoneUploads();
     const off = desktop.onPhoneCommand(async (input) => {
       if (owner !== currentAuthUser()) return { error: '请重新配对' };
       try {
-        return await command(input, () => void refresh().catch(() => {}), previews);
+        const result = await command(input, () => void refresh().catch(() => {}), previews, uploads);
+        return owner === currentAuthUser() ? result : { error: '请重新配对' };
       } catch (e) {
         return { error: e instanceof Error ? e.message : '请求失败' };
       }
@@ -151,6 +168,7 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
     window.addEventListener('lightmao:auth-cleared', stop);
     return () => {
       off();
+      uploads.clear();
       stop();
       window.removeEventListener('lightmao:auth-cleared', stop);
     };

@@ -599,7 +599,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           return await computerPreview?.(op, run, token) || browserPanels.preview(op, run, token);
         });
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
-        registerPhone({ ipcMain, win, trusted });
+        registerPhone({ ipcMain, win, trusted, apiBase });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);

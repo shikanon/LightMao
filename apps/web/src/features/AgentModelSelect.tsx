@@ -1,5 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw, Zap } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  SlidersHorizontal,
+  Zap,
+} from 'lucide-react';
 import type { AgentModelRouting, AgentReasoningEffort } from '../../../../packages/shared/types';
 import { modelImageInput, nativeInputSummary } from '../../../../packages/shared/model-budget';
 import { mainReasoning, smartAgentModels } from '../../../../packages/shared/agent-model-routing';
@@ -134,9 +142,11 @@ function ReasoningSlider({
 export function AgentModelSelect({
   running,
   visionHint,
+  compact = false,
 }: {
   running: boolean;
   visionHint?: string;
+  compact?: boolean;
 }) {
   const w = useWorkspace();
   const picker = useId();
@@ -182,7 +192,8 @@ export function AgentModelSelect({
   if (w.local.personalModel?.enabled)
     return (
       <button
-        className="model-select current-model"
+        className={compact ? 'icon-button' : 'model-select current-model'}
+        aria-label={compact ? '自定义模型设置，' + w.local.personalModel.modelId : undefined}
         data-tooltip={
           '自定义 Responses API · 图片输入已' +
           (modelImageInput(w.local.personalModel) ? '开启' : '关闭') +
@@ -190,8 +201,14 @@ export function AgentModelSelect({
         }
         onClick={() => w.setPage('settings')}
       >
-        <span className="selection-label">{w.local.personalModel.modelId}</span>
-        <ChevronDown size={14} />
+        {compact ? (
+          <SlidersHorizontal size={16} />
+        ) : (
+          <>
+            <span className="selection-label">{w.local.personalModel.modelId}</span>
+            <ChevronDown size={14} />
+          </>
+        )}
       </button>
     );
   const desktop = hasDesktopActions();
@@ -245,6 +262,7 @@ export function AgentModelSelect({
     (value === 'smart' ? '智能选择' : current?.label || main.label || main.modelId) + suffix;
   const triggerLabel = value === 'ark' && !desktop && routing ? '默认 · ' + label : label;
   const depth = reasoning && effortLabels[reasoning.effort];
+  const modelLabel = `选择模型，${triggerLabel}${depth ? '，推理强度' + depth : ''}`;
   const description = [
     title,
     nativeInputSummary(main.modelId),
@@ -291,18 +309,34 @@ export function AgentModelSelect({
       <button
         type="button"
         ref={trigger}
-        className="model-select current-model model-trigger"
+        className={
+          compact ? 'icon-button model-trigger' : 'model-select current-model model-trigger'
+        }
         aria-description={description}
-        aria-label={`选择模型，${triggerLabel}${depth ? '，推理强度' + depth : ''}`}
+        aria-label={modelLabel}
         aria-keyshortcuts={mac ? 'Meta+Shift+M' : 'Control+Shift+M'}
-        data-tooltip={running || !routing ? undefined : reasoning ? '选择推理强度' : '选择模型'}
+        data-tooltip={
+          compact
+            ? modelLabel
+            : running || !routing
+              ? undefined
+              : reasoning
+                ? '选择推理强度'
+                : '选择模型'
+        }
         data-tooltip-key={mac ? '⌘⇧M' : 'Ctrl+Shift+M'}
         aria-haspopup="dialog"
         popoverTarget={picker}
         disabled={running || !routing}
       >
-        <span className="selection-label">{triggerLabel}</span>
-        {depth && <span className="model-effort">{depth}</span>}
+        {compact ? (
+          <SlidersHorizontal size={16} />
+        ) : (
+          <>
+            <span className="selection-label">{triggerLabel}</span>
+            {depth && <span className="model-effort">{depth}</span>}
+          </>
+        )}
       </button>
       {!running && (
         <div

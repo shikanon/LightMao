@@ -93,8 +93,10 @@ export function Tooltips() {
       hide();
       if (!next) return;
       active = next;
-      if (immediate) render();
-      else timer = window.setTimeout(render, 200);
+      // Escape restores focus to the trigger while its popover is still closing.
+      // Wait for that operation to finish before opening the tooltip popover.
+      if (immediate && !(next instanceof HTMLButtonElement && next.popoverTargetElement)) render();
+      else timer = window.setTimeout(render, immediate ? 0 : 200);
     }
 
     const controller = new AbortController();
