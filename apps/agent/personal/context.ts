@@ -14,9 +14,10 @@ import { type SessionService } from '../sessions.ts';
 import { safeDiagnosticText } from '../../../packages/shared/provider-error.ts';
 import { namesProject, normalize } from './intent.ts';
 import { view } from './work.ts';
+import { isProjectAvailable as available } from '../../../packages/shared/project-state.ts';
 
 const day = 86400000;
-export const available = (p: Project) => p.status !== 'archived' && p.access !== 'revoked';
+export { available };
 const clip = (s: string, length = 400) => safeDiagnosticText(s, length) ?? '';
 export function preferWork(a: Account, items: Work[]) {
   const focus = a.preferences().focus;
@@ -164,7 +165,9 @@ export function materials(
     if (budget <= 0 || recent.length >= 20) break;
   }
   const visibleProjects = projects.filter(
-    (p) => !prefs.excludedProjects.includes(p.id) || namesProject(message.text, p.name),
+    (p) =>
+      available(p) &&
+      (!prefs.excludedProjects.includes(p.id) || namesProject(message.text, p.name)),
   );
   const match = visibleProjects.filter((p) => namesProject(message.text, p.name));
   const catalog = [...match, ...visibleProjects.slice(-65)]

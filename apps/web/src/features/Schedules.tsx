@@ -18,6 +18,7 @@ import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
 import { Toggle, Modal, Status, formatTime, Empty } from '../components/UI';
 import { nextOccurrence } from '../../../../packages/shared/scheduler';
+import { isProjectAvailable } from '../../../../packages/shared/project-state';
 import type { Schedule, Run, SessionView, TaskOccurrence } from '../../../../packages/shared/types';
 import './schedule-editor.css';
 
@@ -41,9 +42,15 @@ function ScheduleFields({
   editor: Partial<Schedule>;
   active: Partial<Schedule>;
   busy: boolean;
-  authorize: (id: string, enabled: boolean) => void;
+  authorize: (id: string, enabled: boolean, revision?: number) => void;
 }) {
   const w = useWorkspace();
+  const projects = w.local.projects.filter(isProjectAvailable);
+  const [projectId, setProjectId] = useState(
+    editor.projectId || w.session?.projectId || projects[0]?.id || '',
+  );
+  const unavailable = !projects.some((p) => p.id === projectId);
+  const keepBinding = !!editor.id && projectId === editor.projectId;
   const [frequency, setFrequency] = useState(editor.frequency ?? 'daily');
   const [time, setTime] = useState(editor.time ?? '09:00');
   const [interval, setIntervalText] = useState(String(editor.intervalMinutes ?? 60));
@@ -119,18 +126,34 @@ function ScheduleFields({
           所属项目
           <select
             aria-label="所属项目"
-            name="projectId"
+            name={keepBinding ? undefined : 'projectId'}
             required
-            defaultValue={editor.projectId || w.session?.projectId}
+            value={unavailable && !keepBinding ? '' : projectId}
+            onChange={(e) => setProjectId(e.target.value)}
           >
-            {w.local.projects
-              .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+            {unavailable && !keepBinding && (
+              <option value="" disabled>
+                请选择可用项目
+              </option>
+            )}
+            {editor.id && !projects.some((p) => p.id === editor.projectId) && (
+              <option value={editor.projectId}>
+                {w.local.projects.find((p) => p.id === editor.projectId)?.name ?? '原项目'}
+                （不可用）
+              </option>
+            )}
+            {projects.map((p) => (
+              <option key={p.id} value={p.id} title={p.root}>
+                {p.name}
+                {projects.some((other) => other.id !== p.id && other.name === p.name)
+                  ? ' · ' + p.root
+                  : ''}
+              </option>
+            ))}
           </select>
+          {unavailable && keepBinding && (
+            <small>任务将保留原项目并保持暂停。恢复项目或手动选择其他项目后可重新启用。</small>
+          )}
         </label>
         {editor.mode === 'demo' ? (
           <p className="form-hint">旧版静态任务已停用，仅保留记录。如需使用模型，请新建任务。</p>
@@ -220,7 +243,7 @@ function ScheduleFields({
             type="button"
             className="button secondary small-button"
             disabled={busy}
-            onClick={() => authorize(editor.id!, false)}
+            onClick={() => authorize(editor.id!, false, editor.revision)}
           >
             重新授权
           </button>
@@ -295,14 +318,20 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
     busy ||
     editor?.mode === 'demo' ||
     active?.lastStatus === 'running' ||
-    active?.authorization === 'required' ||
+    (active?.authorization === 'required' && active.enabled !== false) ||
     (!editor?.id && !w.cloud.arkConfigured && !w.local.personalModel?.enabled);
-  const authorize = (id: string, enabled: boolean) => {
+  const authorize = (id: string, enabled: boolean, revision = 0) => {
     setBusy(true);
     void w
       .perform(
         async () => {
-          await post(`/local/schedules/${id}/authorize`, { enabled });
+          const updated = await post<Schedule>(`/local/schedules/${id}/authorize`, {
+            enabled,
+            expectedRevision: revision,
+          });
+          setEditor((draft) =>
+            draft?.id === id ? { ...draft, revision: updated.revision } : draft,
+          );
           await w.refresh();
           closeAuthorization();
         },
@@ -374,8 +403,7 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
     })),
   ].sort((a, b) => b.displayAt.localeCompare(a.displayAt));
   const projectNames = new Map(w.local.projects.map((p) => [p.id, p.name]));
-  // Changing the project on a schedule keeps its old session id. Do not present
-  // results from a different project or a previous dispatch as the current one.
+  // Older schedules may still have a session from the previous project.
   const results = new Map(history.map((row) => [row.id, row]));
   const recentSessions = new Map(w.local.sessions.map((session) => [session.id, session]));
   function lastResult(task: Schedule) {
@@ -401,7 +429,7 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
     w.perform(async () => {
       const r = await post<{ session?: SessionView; occurrence: TaskOccurrence }>(
         `/local/schedules/${task.id}/run`,
-        { requestId: crypto.randomUUID() },
+        { requestId: crypto.randomUUID(), expectedRevision: task.revision ?? 0 },
       );
       await w.refresh();
       if (r.session) w.openSession(r.session.id);
@@ -481,7 +509,10 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
                         onChange={() =>
                           void w.perform(
                             async () => {
-                              await patch(`/local/schedules/${s.id}`, { enabled: !s.enabled });
+                              await patch(`/local/schedules/${s.id}`, {
+                                enabled: !s.enabled,
+                                expectedRevision: s.revision ?? 0,
+                              });
                               await w.refresh();
                             },
                             s.enabled ? '任务已暂停' : '任务已启用',
@@ -653,7 +684,7 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
             <button
               className="button primary"
               disabled={busy}
-              onClick={() => authorize(reauthorize.id, true)}
+              onClick={() => authorize(reauthorize.id, true, reauthorize.revision)}
             >
               授权并启用
             </button>
@@ -674,7 +705,7 @@ export function Schedules({ defaultProjectId }: { defaultProjectId?: string }) {
                 mode: 'ark',
                 intervalMinutes: Number(values.intervalMinutes || 60),
                 time: values.time || '09:00',
-                enabled: active?.enabled ?? true,
+                ...(editor.id ? { expectedRevision: editor.revision ?? 0 } : { enabled: true }),
               };
               void w
                 .perform(async () => {

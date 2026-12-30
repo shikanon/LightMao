@@ -41,6 +41,12 @@ export const EMPTY_DRAFT: ConversationDraft = Object.freeze({
   updatedAt: 0,
 });
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
+// Reassigning a blank session invalidates the old project's state endpoints.
+// Navigating to another chat still flushes the outgoing chat as usual.
+export function projectChanged(previous: ConversationScope, current: ConversationScope) {
+  return previous.sessionId === current.sessionId && previous.ownerId === current.ownerId &&
+    previous.backendId === current.backendId && previous.projectId !== current.projectId;
+}
 export function conversationStateKey(scope: ConversationScope) {
   return (
     PREFIX +

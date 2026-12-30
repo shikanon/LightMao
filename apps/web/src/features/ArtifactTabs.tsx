@@ -42,6 +42,8 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
   const value = record.key === key ? record.value : initial.value;
   const [syncTick, setSyncTick] = useState(0),
     [notice, setNotice] = useState({ key, text: '' });
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
   const activeKey = useRef(key);
   activeKey.current = key;
   const sync = useMemo(
@@ -74,6 +76,7 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
     if (
       !persistent ||
       !scope.session ||
+      (activeScope.current.session === scope.session && activeScope.current.project !== scope.project) ||
       !sync.hydrated ||
       sync.busy ||
       sync.conflict ||
@@ -86,7 +89,7 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
     sync.busy = true;
     try {
       const result = await api<StoredLayout>(
-        `/local/sessions/${scope.session}/ui-state/artifacts`,
+        `/local/sessions/${scope.session}/ui-state/artifacts?projectId=${encodeURIComponent(scope.project)}`,
         {
           method: 'PUT',
           body: JSON.stringify({ revision: sync.revision, value: snapshot }),
@@ -140,7 +143,7 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
     const controller = new AbortController(),
       startedAtVersion = sync.version;
     let live = true;
-    void api<StoredLayout>(`/local/sessions/${scope.session}/ui-state/artifacts`, {
+    void api<StoredLayout>(`/local/sessions/${scope.session}/ui-state/artifacts?projectId=${encodeURIComponent(scope.project)}`, {
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
     })
       .then((remote) => {
@@ -198,7 +201,7 @@ export function useArtifactTabs(scope: WorkspaceScope, persistent = false) {
   const resync = useCallback(async () => {
     if (!persistent || currentAuthUser() !== scope.owner) return;
     try {
-      const remote = await api<StoredLayout>(`/local/sessions/${scope.session}/ui-state/artifacts`);
+      const remote = await api<StoredLayout>(`/local/sessions/${scope.session}/ui-state/artifacts?projectId=${encodeURIComponent(scope.project)}`);
       sync.revision = remote.revision;
       sync.hydrated = true;
       sync.conflict = false;

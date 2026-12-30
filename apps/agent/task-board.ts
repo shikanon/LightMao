@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { selectableAgentModelIds } from '../../packages/shared/agent-model-routing.ts';
 import type { Store } from '../../packages/shared/store.ts';
-import { now, type AgentGoal, type Run, type Session } from '../../packages/shared/types.ts';
+import { now, type AgentGoal, type Project, type Run, type Session } from '../../packages/shared/types.ts';
 import type {
   BoardLane,
   BoardResult,
@@ -15,6 +15,7 @@ import type {
 import { BoardWorktrees, type BoardWorktree } from './board-worktree.ts';
 import type { ProjectService } from './projects.ts';
 import { boardResultRuns, type ResultRun } from './run-results.ts';
+import { isProjectAvailable } from '../../packages/shared/project-state.ts';
 
 type Lane = BoardLane & { ownerId: string };
 type Binding = { id: string; ref: BoardWorktree };
@@ -115,9 +116,28 @@ export class TaskBoard {
   pending(owner: string, sessionId: string) {
     return this.active.get(sessionId)?.owner === owner;
   }
+  private unavailable(lane: Lane) {
+    const project = this.host.store.get<Project>('project', lane.projectId, lane.ownerId);
+    if (!project || !isProjectAvailable(project)) return '项目已归档或断开，请先恢复项目';
+    // Do not decode the session transcript to populate a board overview.
+    const session = this.host.store.db.prepare(
+      "SELECT json_extract(data,'$.projectId') AS projectId, json_extract(data,'$.archivedAt') AS archivedAt FROM records WHERE kind='session' AND id=? AND owner=?",
+    ).get(lane.sessionId, lane.ownerId);
+    if (session?.projectId !== lane.projectId) return '原会话不可用，请核对泳道绑定';
+    return session.archivedAt ? '会话已归档，请先恢复会话' : undefined;
+  }
+  private requireAvailable(lane: Lane) {
+    const reason = this.unavailable(lane);
+    if (reason) fail(409, reason);
+  }
+  bindingChanged(owner: string, projectId: string, sessionId?: string) {
+    for (const lane of this.lanes(owner, projectId))
+      if (!sessionId || sessionId === lane.sessionId) this.track(lane);
+  }
   private track(lane: Lane) {
     const first = head(lane);
-    if (first && (first.status === 'running' || (!lane.paused && first.status === 'pending')))
+    if (first && (first.status === 'running' ||
+        (!lane.paused && first.status === 'pending' && !this.unavailable(lane))))
       this.active.set(lane.sessionId, { owner: lane.ownerId, id: lane.id });
     else this.active.delete(lane.sessionId);
   }
@@ -185,6 +205,7 @@ export class TaskBoard {
         tasks: [],
       };
       lane.paused = false;
+      this.requireAvailable(lane);
       this.append(lane, [item]);
       const task = lane.tasks.at(-1)!;
       task.personalWork = args.work;
@@ -259,6 +280,7 @@ export class TaskBoard {
   // Called synchronously in the transaction which persists the run and message.
   started(owner: string, task: BoardTask, run: Run) {
     const lane = this.lane(owner, task.laneId);
+    this.requireAvailable(lane);
     const first = head(lane);
     if (
       first?.id !== task.id ||
@@ -362,7 +384,11 @@ export class TaskBoard {
     const lanes = this.lanes(owner, projectId).map((lane) => {
       this.reconcile(lane);
       const { ownerId, ...visible } = lane;
-      if (!lane.paused && head(lane)?.status === 'pending')
+      const unavailable = this.unavailable(lane);
+      if (unavailable) {
+        visible.unavailable = true;
+        visible.waitingReason = unavailable;
+      } else if (!lane.paused && head(lane)?.status === 'pending')
         visible.waitingReason = this.starting.has(lane.id) ? '正在启动' : this.host.busy(lane);
       return visible;
     });
@@ -399,6 +425,9 @@ export class TaskBoard {
       if (!latest) return;
       const first = head(latest);
       if (first?.id !== task.id || first.status !== 'pending') return;
+      // Archival can race the preflight. No run was committed. Only a pending
+      // task may resume on restoration, never an uncertain or stopped run.
+      if (this.unavailable(latest)) return this.track(latest);
       first.status = 'blocked';
       first.attempts++;
       first.endedAt = now();
@@ -482,6 +511,7 @@ export class TaskBoard {
         tasks: [],
         worktree: ref && { branch: ref.branch, path: ref.root },
       };
+      this.requireAvailable(lane);
       this.append(lane, data.tasks);
       store.put('board-lane', owner, lane);
       store.db.exec('COMMIT');
@@ -516,10 +546,13 @@ export class TaskBoard {
         .object({ tasks: batch.min(1) })
         .strict()
         .parse(req.body);
-      this.manual(this.lane(owner, req.params.id));
+      const target = this.lane(owner, req.params.id);
+      this.manual(target);
+      this.requireAvailable(target);
       await this.host.authorize(owner, token(req));
       const lane = this.lane(owner, req.params.id);
       this.manual(lane);
+      this.requireAvailable(lane);
       this.append(lane, tasks);
       this.save(lane);
       return this.snapshot(owner, lane.projectId);
@@ -530,10 +563,14 @@ export class TaskBoard {
         .object({ paused: z.boolean().optional(), name: name.optional() })
         .strict()
         .parse(req.body);
-      if (patch.paused === false && head(this.lane(owner, req.params.id)))
-        await this.host.authorize(owner, token(req));
+      if (patch.paused === false) {
+        const target = this.lane(owner, req.params.id);
+        this.requireAvailable(target);
+        if (head(target)) await this.host.authorize(owner, token(req));
+      }
       const lane = this.lane(owner, req.params.id);
       this.manual(lane);
+      if (patch.paused === false) this.requireAvailable(lane);
       if (patch.paused && this.starting.has(lane.id)) fail(409, '任务正在启动，请稍后再暂停');
       this.save({ ...lane, ...patch });
       return this.snapshot(owner, lane.projectId);
@@ -565,7 +602,7 @@ export class TaskBoard {
         .strict()
         .parse(req.body);
       if (patch.action === 'retry') {
-        this.find(owner, req.params.id);
+        this.requireAvailable(this.find(owner, req.params.id).lane);
         await this.host.authorize(owner, token(req));
       }
       const { lane, task } = this.find(owner, req.params.id);
@@ -583,6 +620,7 @@ export class TaskBoard {
       }
       this.mutable(lane, task);
       if (patch.action === 'retry') {
+        this.requireAvailable(lane);
         if (task.status !== 'blocked') fail(409, '只有中断的任务可以重试');
         Object.assign(task, {
           status: 'pending',

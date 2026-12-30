@@ -60,11 +60,14 @@ export function registerDesktopUiState(
   });
 
   type State = { id: string; revision: number; value: Record<string, unknown>; updatedAt: string };
-  const scope = async (req: { params: { id: string; namespace: string } }) => {
+  const scope = async (req: { params: { id: string; namespace: string }; query: unknown }) => {
     const owner = options.actor(req).id;
     const ns = namespace.parse(req.params.namespace);
     const session = z.uuid().parse(req.params.id);
     const { projectId } = await options.access(owner, session);
+    const expected = z.object({ projectId: z.string().optional() }).parse(req.query).projectId;
+    if (expected !== undefined && projectId !== expected)
+      fail(409, '会话已切换项目，未读写其他项目的工作区状态。');
     const id = createHash('sha256')
       .update(JSON.stringify([options.backend, owner, projectId, session, ns]))
       .digest('hex');

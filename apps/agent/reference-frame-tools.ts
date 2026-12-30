@@ -594,23 +594,33 @@ export function createReferenceFrameTools(options: {
         uploadIntentId: intent.id,
         manifest: intent.manifest,
         transfers,
-        error: '上传结果待核对；未授予模型参考权限，未重复POST。再次调用仅核对原意图。',
+        error: '上传结果待核对。再次调用时先核对原意图，确认未写入后才重试。',
       },
       true,
     );
   async function resume(intent: Intent, signal?: AbortSignal) {
     const existing = await cloudAsset(intent.id, signal);
     if (existing) return complete(existing, intent, signal);
+    if (intent.status === 'completed')
+      throw Error('云端参考图已被移除，请从回收站恢复或重新选择，未自动上传');
     const transferResponse = await call('/api/assets/transfers', signal);
     if (!transferResponse.response.ok || !Array.isArray(transferResponse.data))
       throw Error('无法核对上传意图，未开始上传');
     const transfer = transferResponse.data.find(
       (transfer: { id?: string }) => transfer.id === intent.id,
     );
-    if (intent.status === 'prepared' && !transfer) return undefined;
+    if ((intent.status === 'prepared' && !transfer) || transfer?.status === 'failed')
+      return undefined;
     options.store.put(intentKind, options.owner, { ...intent, status: 'unknown' });
-    const reconciled = await call('/api/assets/reconcile', signal, { method: 'POST' });
+    const reconciled = await call('/api/assets/reconcile', signal, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: intent.id }),
+    });
     if (reconciled.response.ok) {
+      if (reconciled.data.status === 'failed') return undefined;
+      if (reconciled.data.status === 'trashed')
+        throw Error('云端参考图已在回收站，请恢复或重新选择，未自动上传');
       const asset = await cloudAsset(intent.id, signal);
       if (asset) return complete(asset, intent, signal);
     }

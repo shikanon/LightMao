@@ -239,6 +239,58 @@ test('cloud generation promotes only a selected local image, once, with a stable
   const result = (await service.inspect(scope, { assetId: legacy.id }, signal)) as { text: string };
   assert.equal(result.text, '云端旧附件');
   assert.equal(uploads, 2);
+  const act = async (method: 'POST' | 'DELETE', path = '') => {
+    const result = await api.app.inject({
+      method,
+      url: '/api/assets/' + image + path,
+      headers: { authorization: 'Bearer ' + login.token },
+    });
+    assert.equal(result.statusCode, 200, result.body);
+  };
+  await act('DELETE');
+  await assert.rejects(service.local.ensureCloud(scope, image), /回收站/);
+  await act('POST', '/restore');
+  await service.local.ensureCloud(scope, image);
+  await act('DELETE');
+  await act('DELETE', '/purge');
+  await assert.rejects(service.local.ensureCloud(scope, image), /重新选择/);
+  assert.equal(uploads, 2, 'a deleted or purged cloud asset is never recreated from a cached receipt');
+});
+
+test('pending local attachment retries only after the service verifies the original object is missing', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'lm-attachment-retry-'));
+  const api = await createApi({ dataDir: root, demo: true });
+  t.after(async () => {
+    await api.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const url = await api.app.listen({ host: '127.0.0.1', port: 0 });
+  const login = (await api.app.inject({method: 'POST', url: '/api/auth/demo', payload: {}})).json();
+  const { scope, service } = await setup(t, url);
+  scope.token = login.token;
+  scope.ownerId = login.user.id;
+  const id = randomUUID();
+  const data = Buffer.from('selected image');
+  await service.local.stage(scope, id, 'local.png', 'image/png', data);
+  const storage = api.assets.primary;
+  const put = storage.put.bind(storage);
+  const get = storage.get.bind(storage);
+  let writes = 0;
+  storage.put = async (...args) => {
+    if (++writes === 1) throw Error('failed before storage commit');
+    await put(...args);
+  };
+  storage.get = async () => {
+    throw Object.assign(Error('temporary proxy error'), {status: 404});
+  };
+  const ensure = () => service.local.ensureCloud(scope, id);
+  await assert.rejects(ensure(), /503/);
+  await assert.rejects(ensure(), /尚未确认/);
+  assert.equal(writes, 1);
+  storage.get = get;
+  await Promise.all([ensure(), ensure()]);
+  assert.equal(writes, 2);
+  assert.deepEqual(await api.assets.read(api.assets.get(scope.ownerId, id)), data);
 });
 test('semantic status and recovery survive archive projection without interpreting file contents', async (t) => {
   const { store, scope } = await setup(t);

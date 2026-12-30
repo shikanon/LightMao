@@ -44,9 +44,17 @@ function SpaceSettings({ version }: { version: number }) {
           {storage.usedBytes !== undefined && storage.quotaBytes > 0 && (
             <progress
               aria-label="已用素材空间"
-              value={Math.min(storage.usedBytes, storage.quotaBytes)}
+              value={Math.min(storage.usedBytes + (storage.reservedBytes ?? 0), storage.quotaBytes)}
               max={storage.quotaBytes}
             />
+          )}
+          {!!storage.reservedBytes && (
+            <p>
+              上传预留 {formatSize(storage.reservedBytes)} · 可用{' '}
+              {formatSize(
+                Math.max(0, storage.quotaBytes - (storage.usedBytes ?? 0) - storage.reservedBytes),
+              )}
+            </p>
           )}
           <p>单文件上限 {formatSize(storage.fileLimitBytes)}</p>
           <button className="text-button" onClick={() => w.setPage('assets', 'user')}>

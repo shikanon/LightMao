@@ -358,7 +358,7 @@ export function BoardComposer({
   ]);
   const nextKey = useRef(2);
   const panel = useRef<HTMLDivElement>(null);
-  const manualLanes = board.lanes.filter((item) => !item.personalWorkId);
+  const manualLanes = board.lanes.filter((item) => !item.personalWorkId && !item.unavailable);
   const selected = manualLanes.find((l) => l.id === laneId);
   const creating = !laneId;
   const emptyLane = newLane && drafts.length === 1 && !drafts[0].prompt.trim();
@@ -486,11 +486,12 @@ export function BoardComposer({
     >
       <div className="tb-form">
         <fieldset disabled={busy || !editable}>
-          {!task && !newLane && manualLanes.length > 0 && (
+          {!task && !newLane && (manualLanes.length > 0 || laneId) && (
             <label>
               目标泳道
               <select value={laneId} onChange={(e) => setLaneId(e.target.value)}>
                 <option value="">＋ 新建泳道</option>
+                {laneId && !selected && <option value={laneId} disabled>原泳道不可用，请重新选择</option>}
                 {manualLanes.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.name}

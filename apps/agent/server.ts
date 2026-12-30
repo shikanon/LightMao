@@ -1965,6 +1965,8 @@ export async function createLocalAgent(options: AgentOptions) {
         store.put('schedule', userId, {
           ...task,
           enabled: false,
+          revision: (task.revision ?? 0) + 1,
+          ...(task.lastStatus === 'queued' ? { lastStatus: 'project_unavailable' } : {}),
           lastError: '项目已归档或目录授权已断开，请先恢复项目并重新启用任务',
         });
       }
@@ -12547,6 +12549,7 @@ export async function createLocalAgent(options: AgentOptions) {
         req.params.id,
         () => projectBusy(req.params.id, actor(req).id),
       );
+      board.bindingChanged(actor(req).id, connected.id);
       await shellProcesses.stopProject(actor(req).id, connected.id);
       await mcp.suspendProject(actor(req).id, connected.id);
       return connected;
@@ -12563,6 +12566,7 @@ export async function createLocalAgent(options: AgentOptions) {
         .strict()
         .parse(req.body);
       const project = projects.patch(actor(req).id, req.params.id, input);
+      if (input.status || input.access) board.bindingChanged(actor(req).id, project.id);
       if (project.status === 'archived' || project.access === 'revoked') {
         suspendProject(project.id, actor(req).id);
         await shellProcesses.stopProject(actor(req).id, project.id);
@@ -12635,11 +12639,48 @@ export async function createLocalAgent(options: AgentOptions) {
         actor(req).id, input.projectId, input.title, true, undefined, input.expertTeamChoice, input.browserMode,
       ));
     });
+    // A paused or empty board lane is still tied to its original project.
+    // Eligibility is checked again after the asynchronous directory check.
+    function canSwitchProject(owner: string, session: Session) {
+      if (session.status !== 'idle' || session.activeRunId || incomingRuns.has(session.id) ||
+          session.messages.length || session.transcript.length || session.archivedAt ||
+          session.parentId || session.worktree || session.browserParentId || session.projectRevision != null)
+        return false;
+      return !store.db.prepare(
+        `SELECT 1 FROM records WHERE owner=? AND (
+          (kind IN ('agent-plan','board-checkout') AND id=?) OR
+          (kind IN ('board-lane','agent-goal') AND json_extract(data,'$.sessionId')=?)
+        ) LIMIT 1`,
+      ).get(owner, session.id, session.id);
+    }
     app.get<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
       const owner = actor(req).id;
-      const view = sessions.view(getSession(req.params.id, owner));
+      const session = getSession(req.params.id, owner);
+      const view = sessions.view(session);
       if (board.pending(owner, view.id)) view.boardPending = true;
+      if (canSwitchProject(owner, session)) view.canSwitchProject = true;
       return view;
+    });
+    app.post<{ Params: { id: string } }>('/local/sessions/:id/project', async (req) => {
+      const owner = actor(req).id;
+      const input = z.object({
+        fromProjectId: z.string().min(1),
+        projectId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+      }).strict().parse(req.body);
+      const destination = await projects.requireAccess(input.projectId, owner);
+      const session = sessions.get(req.params.id, owner);
+      if (session.projectId !== input.fromProjectId || (session.revision ?? 0) !== input.revision ||
+          !canSwitchProject(owner, session))
+        fail(409, '会话已更新或已开始任务，未切换项目。请刷新后重试。', 'SESSION_PROJECT_LOCKED');
+      const team = session.expertTeamChoice;
+      if (team && team !== 'project' && team !== 'none' && !expertTeamMatchesEngine(team, destination.engine))
+        session.expertTeamChoice = 'project';
+      session.projectId = destination.id;
+      session.revision = input.revision + 1;
+      session.updatedAt = now();
+      store.put('session', owner, session);
+      return { ...sessions.view(session), canSwitchProject: true };
     });
     app.get<{ Params: { id: string } }>('/local/sessions/:id/recent-result', async (req) => {
       const owner = actor(req).id;
@@ -12685,6 +12726,7 @@ export async function createLocalAgent(options: AgentOptions) {
           fail(400, '所选游戏制作工作台与项目引擎不匹配。', 'EXPERT_TEAM_ENGINE_MISMATCH');
       }
       const updated = sessions.patch(owner, req.params.id, input);
+      if (input.archived !== undefined) board.bindingChanged(owner, updated.projectId, updated.id);
       if (input.archived) await shellProcesses.stopSession(owner, req.params.id);
       return updated;
     });
@@ -12822,8 +12864,13 @@ export async function createLocalAgent(options: AgentOptions) {
       if (incomingRuns.has(req.params.id)) fail(409, '当前会话正在启动任务，请稍后再试');
       incomingRuns.add(req.params.id);
       try {
+        const owner = actor(req).id;
+        // A stale window must never send its first prompt into a different directory.
+        const { expectedProjectId } = z.object({ expectedProjectId: z.string().optional() }).parse(req.body);
+        if (expectedProjectId !== undefined && sessions.header(req.params.id, owner).projectId !== expectedProjectId)
+          fail(409, '会话所属项目已变化，请刷新后核对项目再发送。', 'SESSION_PROJECT_CHANGED');
         return await startRun(
-          actor(req).id,
+          owner,
           tokenOf(req),
           req.params.id,
           z
@@ -13364,7 +13411,6 @@ export async function createLocalAgent(options: AgentOptions) {
           ? undefined
           : z.uuid().parse(req.headers['x-lightmao-upload-intent']),
       );
-      if (file.file.truncated) fail(413, '参考文件最大256MiB');
       return reply.code(202).send(reference);
     });
     app.get<{ Params: { id: string } }>('/local/projects/:id/references', async (req) => {
@@ -13378,6 +13424,9 @@ export async function createLocalAgent(options: AgentOptions) {
     }
     app.get<{ Params: { id: string } }>('/local/references/:id', async (req) =>
       accessibleReference(actor(req).id, req.params.id),
+    );
+    app.post<{ Params: { id: string } }>('/local/references/:id/retry', async (req) =>
+      references.retry(actor(req).id, req.params.id),
     );
     app.get<{ Params: { id: string } }>('/local/references/:id/preview', async (req, reply) => {
       await accessibleReference(actor(req).id, req.params.id);
@@ -13556,10 +13605,25 @@ export async function createLocalAgent(options: AgentOptions) {
       } satisfies LocalAuthorization;
     });
     app.get('/local/schedules', async (req) => store.list<Schedule>('schedule', actor(req).id));
+    // Reject a stale form before renewing device credentials. Check again
+    // after asynchronous work so a concurrent edit cannot redirect the run.
+    function requireSchedule(owner: string, id: string, revision?: number, projectId?: string) {
+      const current = store.get<Owned<Schedule>>('schedule', id, owner) || fail(404, '任务不存在');
+      if (
+        (revision !== undefined && revision !== (current.revision ?? 0)) ||
+        (projectId !== undefined && projectId !== current.projectId)
+      )
+        fail(409, '任务或所属项目已变更，请重新打开任务后再保存', 'SCHEDULE_CHANGED');
+      if (current.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
+      return current;
+    }
+    function currentSchedule(owner: string, snapshot: Schedule) {
+      return requireSchedule(owner, snapshot.id, snapshot.revision ?? 0, snapshot.projectId);
+    }
     app.post('/local/schedules', async (req) => {
       const data = scheduleSchema.strict().parse(req.body);
-      await projects.requireAccess(data.projectId, actor(req).id);
       const credential = await deviceCredential(actor(req).id, tokenOf(req));
+      await projects.requireAccess(data.projectId, actor(req).id);
       const task: Owned<Schedule> = {
         ...data,
         id: randomUUID(),
@@ -13573,10 +13637,13 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.patch<{ Params: { id: string } }>('/local/schedules/:id', async (req) => {
       const owner = actor(req).id;
-      const task =
-        store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
-      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
-      const patch = scheduleSchema.partial().strict().parse(req.body);
+      const { expectedRevision, ...patch } = scheduleSchema.partial().extend({
+        expectedRevision: z.number().int().nonnegative().optional(),
+      }).strict().parse(req.body);
+      const task = requireSchedule(owner, req.params.id, expectedRevision);
+      const rebind = patch.projectId !== undefined && patch.projectId !== task.projectId;
+      if (rebind && expectedRevision === undefined)
+        fail(409, '任务或所属项目已变更，请重新打开任务后再保存', 'SCHEDULE_CHANGED');
       if (patch.enabled === false && Object.keys(patch).length === 1) {
         return journal.update(
           {
@@ -13590,33 +13657,41 @@ export async function createLocalAgent(options: AgentOptions) {
           '用户已暂停任务，待执行项已取消',
         );
       }
-      await projects.requireAccess(patch.projectId || task.projectId, owner);
-      const credential = await deviceCredential(owner, tokenOf(req));
-      const current =
-        store.get<Owned<Schedule>>('schedule', task.id, owner) || fail(404, '任务不存在');
+      // Editing a paused task does not require reauthorizing its archived
+      // project. An explicit move or activation must validate the destination.
+      const enabled = patch.enabled ?? task.enabled;
+      const credential = enabled ? await deviceCredential(owner, tokenOf(req)) : undefined;
+      if (enabled || rebind) await projects.requireAccess(patch.projectId ?? task.projectId, owner);
+      const current = currentSchedule(owner, task);
       if (taskLocks.has(task.id) || current.lastStatus === 'running')
         fail(409, '请等运行结束后编辑任务');
       const next = { ...current, ...patch, revision: (current.revision || 0) + 1 };
+      if (rebind) {
+        // Prior occurrences remain in history under the original project.
+        delete next.lastSessionId;
+        delete next.lastOccurrenceId;
+        delete next.lastRunAt;
+        delete next.lastStatus;
+        delete next.lastError;
+      }
       next.nextRunAt = nextOccurrence(next);
       journal.update(next, '任务设置已更新，旧的待执行项已取消');
-      bindScheduleCredential(next, credential);
+      if (credential) bindScheduleCredential(next, credential);
       return next;
     });
     app.post<{ Params: { id: string } }>('/local/schedules/:id/authorize', async (req) => {
       const owner = actor(req).id;
-      const task =
-        store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
-      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
-      const { enabled } = z
-        .object({ enabled: z.boolean().default(true) })
+      const { enabled, expectedRevision } = z
+        .object({ enabled: z.boolean().default(true), expectedRevision: z.number().int().nonnegative().optional() })
         .strict()
         .parse(req.body || {});
+      const task = requireSchedule(owner, req.params.id, expectedRevision);
       await projects.requireAccess(task.projectId, owner);
+      currentSchedule(owner, task);
       const credential = await deviceCredential(owner, tokenOf(req), true);
+      const current = currentSchedule(owner, task);
       for (const other of store.list<Owned<Schedule>>('schedule', owner))
-        bindScheduleCredential(other, credential);
-      const current =
-        store.get<Owned<Schedule>>('schedule', task.id, owner) || fail(404, '任务不存在');
+        if (other.id !== current.id) bindScheduleCredential(other, credential);
       const next = {
         ...current,
         enabled,
@@ -13629,16 +13704,13 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     app.post<{ Params: { id: string } }>('/local/schedules/:id/run', async (req) => {
       const owner = actor(req).id;
-      const task =
-        store.get<Owned<Schedule>>('schedule', req.params.id, owner) || fail(404, '任务不存在');
-      if (task.mode !== 'ark') fail(409, '旧版静态任务已停用，请新建任务');
-      const { requestId } = z
-        .object({ requestId: z.string().uuid().optional() })
+      const { requestId, expectedRevision } = z
+        .object({ requestId: z.string().uuid().optional(), expectedRevision: z.number().int().nonnegative().optional() })
         .strict()
         .parse(req.body || {});
+      const task = requireSchedule(owner, req.params.id, expectedRevision);
       const credential = await deviceCredential(owner, tokenOf(req));
-      const currentTask =
-        store.get<Owned<Schedule>>('schedule', task.id, owner) || fail(404, '任务不存在');
+      const currentTask = currentSchedule(owner, task);
       bindScheduleCredential(currentTask, credential);
       const occurrence = journal.enqueue(owner, task.id, 'manual', requestId)!;
       const result =

@@ -214,7 +214,7 @@ export class LocalAttachments {
 
   async ensureCloud(scope: Scope & { token: string }, id: string, signal?: AbortSignal) {
     const row = this.lookup(scope, id);
-    if (!row || row.transfer === 'confirmed') return;
+    if (!row) return;
     if (!/^image\/(png|jpeg|webp|gif)$|^audio\/(x-)?wav$/i.test(row.asset.mime))
       throw Error('生成仅可按需使用可支持的图片或 WAV 附件，未上传原件');
     const existing = this.transfers.get(id);
@@ -233,9 +233,10 @@ export class LocalAttachments {
     const headers = { authorization: 'Bearer ' + scope.token };
     const bounded = AbortSignal.any([AbortSignal.timeout(30000), ...(signal ? [signal] : [])]);
     let receipt: Asset | undefined;
-    if (row.transfer === 'pending') {
+    if (row.transfer) {
       const check = await fetch(base + '/' + id + '/preview', {
         headers,
+        cache: 'no-store',
         redirect: 'error',
         signal: bounded,
       });
@@ -243,16 +244,24 @@ export class LocalAttachments {
         receipt = ((await check.json()) as { asset: Asset }).asset;
         if (!receipt) throw Error('原上传回执不完整，未重复提交');
       } else if (check.status !== 404) throw Error('无法核实原附件上传状态，未重复提交');
-      else {
-        const transfers = await fetch(base + '/transfers', {
-          headers,
+      else if (row.transfer === 'confirmed') {
+        throw Error('云端参考附件已被移除，请从回收站恢复或重新选择文件，未自动上传');
+      } else {
+        // Ask the service to verify just this intent. A missing preview alone cannot
+        // distinguish a lost PUT receipt from a file the user moved to the trash.
+        const checked = await fetch(base + '/reconcile', {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ id }),
           redirect: 'error',
           signal: bounded,
         });
-        if (
-          !transfers.ok ||
-          ((await transfers.json()) as { id: string }[]).some((item) => item.id === id)
-        )
+        if (!checked.ok) throw Error('无法核实原附件上传状态，未重复提交');
+        const result = (await checked.json()) as { status?: string; asset?: Asset };
+        if (result.status === 'trashed')
+          throw Error('云端参考附件已在回收站，请恢复或重新选择文件，未自动上传');
+        if (result.status === 'ready' && result.asset) receipt = result.asset;
+        else if (result.status !== 'failed' && result.status !== 'missing')
           throw Error('原附件上传尚未确认，未重复提交');
       }
     }
@@ -274,7 +283,8 @@ export class LocalAttachments {
     }
     if (receipt.id !== id || receipt.sha256 !== asset.sha256 || receipt.size !== asset.size)
       throw Error('云端附件版本不匹配，未发起生成');
-    this.options.store.put(kind, scope.ownerId, { ...row, retained: true, transfer: 'confirmed' });
+    if (row.transfer !== 'confirmed')
+      this.options.store.put(kind, scope.ownerId, { ...row, retained: true, transfer: 'confirmed' });
   }
 }
 

@@ -184,6 +184,22 @@ test(
       assert.equal(createHash('sha256').update(conditioning.data).digest('hex'), conditioningPixelSha256);
       assert.deepEqual(outcome.videoAlphaAnchors, normalized.videoAlphaAnchors);
       assert.equal(outcome.sourceReferenceSha256, uploaded.sha256);
+      // Removing the first reference while loading the last frame must stop the POST.
+      const read = api.assets.read.bind(api.assets);
+      api.assets.read = async (asset) => {
+        const data = await read(asset);
+        if (asset.id === last.id)
+          api.store.put('asset', owner, { ...api.assets.get(owner, first.id), deletedAt: new Date().toISOString() });
+        return data;
+      };
+      const stale = api.generations.create(owner, {
+        ...input,
+        prompt: 'Deleted during reference read',
+        requestId: randomUUID(),
+      });
+      const stopped = await until(async () => api.generations.get(owner, stale.id), 'failed');
+      assert.match(stopped.error!, /参考附件已移除/);
+      assert.equal(packets.length, 3);
     } finally {
       await api.app.close();
       upstream.closeAllConnections();
@@ -652,8 +668,16 @@ test(
       });
       assert.equal((await api.generations.reconcile(login.user.id, job.id)).status, 'unknown');
       assert.equal(api.store.get('asset', original.assetId), undefined);
-      // Fixture-only restoration of the originally absent PUT receipt.
-      api.store.remove('asset-transfer', original.assetId, login.user.id);
+      // A matching failed PUT can retry the same cached output without a new generation.
+      const transfer = api.store.get<any>('asset-transfer', original.assetId, login.user.id)!;
+      api.store.put('asset-transfer', login.user.id, {
+        ...transfer,
+        status: 'unknown',
+        asset: {
+          ...transfer.asset,
+          object: { driver: 'local', key: login.user.id + '/' + original.assetId },
+        },
+      });
       const restored = await Promise.all(
         [1, 2].map(() =>
           api.app.inject({

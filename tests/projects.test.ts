@@ -130,6 +130,59 @@ test('legacy projects keep their original path during authorization, migration a
   }
 });
 
+test('archiving or disconnecting releases a directory without transferring the old project to its replacement', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lightmao-reuse-'));
+  const dataDir = join(root, 'runtime');
+  const store = new Store(join(dataDir, 'local.sqlite'));
+  const service = new ProjectService(store, dataDir);
+  const owner = 'owner';
+  const overlap = { code: 'PROJECT_DIRECTORY_OVERLAP', statusCode: 409 };
+  const folder = join(await realpath(root), 'shared');
+  const child = join(folder, 'child');
+  const create = (grant: ProjectDirectoryGrant) =>
+    service.create(owner, { name: '同名项目', description: '', engine: '通用', grantId: grant.grantId });
+  const prepare = () => service.grant(owner, folder, 'write', undefined, true);
+  try {
+    const original = await create(await prepare());
+    await mkdir(child);
+    await writeFile(join(folder, 'README.md'), '用户原有的文件');
+    const archived = service.patch(owner, original.id, { status: 'archived' });
+    const nextGrant = await prepare();
+    const replacement = await create(nextGrant);
+    assert.notEqual(replacement.id, original.id);
+    assert.equal(replacement.root, original.root);
+    assert.deepEqual(service.get(original.id, owner), archived);
+    assert.equal((await create(nextGrant)).id, replacement.id);
+    assert.throws(() => service.patch(owner, original.id, { status: 'active' }), overlap);
+    assert.deepEqual(service.get(original.id, owner), archived);
+    await assert.rejects(service.requireAccess(original.id, owner), { code: 'PROJECT_ARCHIVED' });
+    await assert.rejects(service.grant('other', folder, 'write'), overlap);
+    await assert.rejects(service.grant(owner, child, 'read'), overlap);
+
+    const reconnect = await service.grant(owner, folder, 'write', replacement.id);
+    service.patch(owner, replacement.id, { access: 'revoked' });
+    const pending = await prepare();
+    const imported = await service.connect(owner, (await service.grant(owner, folder, 'read')).grantId, {});
+    assert.equal(imported.access, 'read');
+    await assert.rejects(service.connect(owner, reconnect.grantId, {}, replacement.id), overlap);
+    await assert.rejects(create(pending), overlap);
+    await assert.rejects(service.requireAccess(replacement.id, owner), { code: 'PROJECT_AUTH_REQUIRED' });
+
+    service.patch(owner, imported.id, { status: 'archived' });
+    const nested = await service.connect(owner, (await service.grant(owner, child, 'write')).grantId, {});
+    assert.throws(() => service.patch(owner, original.id, { status: 'active' }), overlap);
+    await assert.rejects(prepare(), overlap);
+    service.patch(owner, nested.id, { status: 'archived' });
+    service.patch(owner, original.id, { status: 'active' });
+    assert.throws(() => service.patch(owner, nested.id, { status: 'active' }), overlap);
+    assert.equal((await service.requireAccess(original.id, owner)).root, folder);
+    assert.equal(await readFile(join(folder, 'README.md'), 'utf8'), '用户原有的文件');
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('native directory grants enforce owner, read-only tools, idempotent import, revocation, archive and durable reconnection', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'lightmao-projects-'));
   await useProjectFiles(t, root);
