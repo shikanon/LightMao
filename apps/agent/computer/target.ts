@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Download } from 'playwright-core';
+import type { DownloadIdentity, DownloadBatch } from '../../desktop/browser-downloads.mjs';
 export type Rect = { x: number; y: number; width: number; height: number };
 export interface Snapshot {
   tree: string;
@@ -23,6 +24,7 @@ export type Action = {
   direction?: 'up' | 'down' | 'left' | 'right';
   x?: number;
   y?: number;
+  expectedDownloads?: number;
 };
 export interface Capture {
   png: Buffer;
@@ -50,6 +52,8 @@ export interface Target {
     options?: { expectedDownloads?: number; downloadWaitMs?: number }) => Promise<Download>);
   takeDownload?(signal: AbortSignal, waitMs: number): Promise<Download | undefined>;
   downloadStatus?(): { batch: string; expected: number; missing: number; queued: number } | undefined;
+  downloadBatches?(): DownloadBatch[];
+  downloadIdentity?(file: Download): DownloadIdentity | undefined;
   snapshot(signal: AbortSignal): Promise<Snapshot>;
   capture(signal: AbortSignal): Promise<Capture>;
   act(input: Action, signal: AbortSignal, dispatch?: Dispatch): Promise<void>;

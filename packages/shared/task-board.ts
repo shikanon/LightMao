@@ -2,6 +2,8 @@ import type { Mode, WorkMode } from './types.ts';
 
 export interface BoardResult {
   runId: string;
+  /** Ordered rounds used to assemble this result, including the final answer's run. */
+  runIds?: string[];
   messageId?: string;
   text: string;
   mode: Mode;

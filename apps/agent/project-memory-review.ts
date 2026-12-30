@@ -1,3 +1,4 @@
+import { readMemoryDirective } from './memory-directive.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   memoryContentSha,
@@ -6,7 +7,7 @@ import {
   type MemoryEvidenceSource,
 } from './memory-evidence.ts';
 import {
-  parseProjectMemoryCorrection,
+  projectCorrection,
   type ProjectMemoryCorrection,
 } from './project-memory-correction.ts';
 import { fileDigest } from './engine-files.ts';
@@ -159,6 +160,7 @@ export function finishMemoryReview(
 }
 
 type LaterMessage = {
+  directive?: string;
   id: string;
   role: string;
   text: string;
@@ -179,7 +181,8 @@ export function readLaterMemoryMessages(
   return store.db
     .prepare(
       `SELECT json_extract(m.value,'$.id') AS id, json_extract(m.value,'$.role') AS role,
-        substr(json_extract(m.value,'$.text'),1,12001) AS text,
+        substr(json_extract(m.value,'$.text'),1,16001) AS text,
+        json_extract(m.value,'$.memoryDirective') AS directive,
         json_extract(m.value,'$.at') AS at,
         json_extract(m.value,'$.origin') AS origin, json_extract(m.value,'$.sample') AS sample
       FROM records r, json_each(r.data,'$.messages') m
@@ -211,7 +214,8 @@ function memoryMessageAt(
   const rows = store.db
     .prepare(
       `SELECT json_extract(m.value,'$.id') AS id, json_extract(m.value,'$.role') AS role,
-       substr(json_extract(m.value,'$.text'),1,12001) AS text,
+       substr(json_extract(m.value,'$.text'),1,16001) AS text,
+        json_extract(m.value,'$.memoryDirective') AS directive,
        json_extract(m.value,'$.at') AS at, json_extract(m.value,'$.origin') AS origin,
        json_extract(m.value,'$.sample') AS sample, cast(m.key AS integer) AS position
      FROM records r,json_each(r.data,'$.messages') m
@@ -236,10 +240,10 @@ export function readUserCorrectionEvent(
     message.origin ||
     message.sample ||
     typeof message.text !== 'string' ||
-    message.text.length > 12_000
+    message.text.length > 16_000
   )
     return;
-  const correction = parseProjectMemoryCorrection(message.text);
+  const correction = projectCorrection(message.text, readMemoryDirective(message.text,message.directive,message.id,sessionId));
   if (correction) return { sessionId, message, correction };
 }
 
@@ -269,11 +273,9 @@ function findMemoryCorrection(
   note: ReviewNote,
   sessionId: string,
   message: LaterMessage,
-  correction = message.text.length <= 12_000
-    ? parseProjectMemoryCorrection(message.text)
-    : undefined,
+  correction = projectCorrection(message.text, readMemoryDirective(message.text,message.directive,message.id,sessionId)),
 ): Extract<MemoryReviewObservation, { kind: 'user-correction' }> | undefined {
-  if (!correction) return;
+  if (!correction || correction.temporary) return;
   const full = message.text;
   // Require a named overlap plus an exact old value; a bare change of another
   // component to the same version is insufficient.
@@ -288,7 +290,7 @@ function findMemoryCorrection(
   if (
     !previous &&
     subject === title &&
-    /^(?:更正|纠正|Correction)[：:]/iu.test(full.slice(correction.start, correction.end)) &&
+    !correction.declaration &&
     /^v?\d+(?:\.\d+)+$/iu.test(correction.current)
   ) {
     const versions = [...new Set(original.match(/\bv?\d+(?:\.\d+)+\b/giu) ?? [])];

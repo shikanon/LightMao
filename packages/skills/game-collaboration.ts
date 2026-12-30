@@ -6,47 +6,6 @@ import { gameEngineContext } from '../shared/game-engines.ts';
  * Official game skill defaults. Host code projects objectives and enforces
  * permissions, handoff checks and evidence. These functions only supply data.
  */
-/** A user may name the requested role instead of the plugin or "Sub-Agent".
- * Normalize only explicit Agent names; bare role words stay ordinary data. */
-export function collaborationRoleAliases(intent: string) {
-  return intent.replace(
-    /(?:美术|策划|架构|编程|审计|测试)\s*agents?\b|\b(?:art|artist|design|designer|architect|coding|programmer|reviewer|tester)\s+agents?\b/gi,
-    'Sub-Agent',
-  );
-}
-export function gameCollaborationIntent(intent: string, options: { goal?: boolean }) {
-  if (isGameAssetProductionTask({ objective: intent })) return;
-  if (
-    /只读|仅阅读|仅分析|只分析|只解释|不要写|不要实现|read.?only|explain only|analy[sz]e only/i.test(
-      intent,
-    )
-  )
-    return;
-  if (!/游戏|godot|game/i.test(intent)) return;
-  // A reference remake necessarily has observation, assets, gameplay and integration work.
-  if (/复刻|还原|重现|remake|recreate|replicat/i.test(intent)) return 'complex_game';
-  const build = /创建|实现|生成|开发|做一个|制作|构建|build|create|implement|develop/i.test(intent);
-  if (
-    !build ||
-    /(?:修改|修复|调整|改成|fix|change)\s*(?:一个|一处|单个|按钮|文案|颜色|one |a button)/i.test(
-      intent,
-    )
-  )
-    return;
-  if (/(?:完整|整款|整个)(?:的)?游戏|\b(?:full|whole|entire)\s+game\b/iu.test(intent))
-    return 'complex_game';
-  const concerns = [
-    /素材|角色|动画|图标|贴图|sprite|assets?/i,
-    /玩法|战斗|技能|关卡|boss|gameplay|combat|rogueli/i,
-    /框架|架构|界面|布局|存档|数值|养成|runtime|framework|layout|save/i,
-    /试玩|验证|验收|测试|playtest|validat|test/i,
-  ].filter((pattern) => pattern.test(intent)).length;
-  return concerns >= 2 ||
-    (options.goal && /完整|可玩|从零|长期|自主|full|playable|from scratch/i.test(intent))
-    ? 'complex_game'
-    : undefined;
-}
-
 export function defaultGameCollaborationPlan(input: {
   objective: string;
   engine?: 'web' | 'godot';
@@ -101,15 +60,8 @@ export function defaultGameCollaborationPlan(input: {
 
 // Choosing a team also permits ordinary work. Explicit delegation alone
 // carries no information about which specialist roles are appropriate.
-export function usesGameRolePresets(input: { objective: string; userConstraints?: readonly string[] }) {
-  return isGameAssetProductionTask(input) ||
-    /游戏|玩法|试玩|关卡|战斗|\b(?:games?|gameplay|godot|playtest)\b/iu.test(
-      [input.objective, ...(input.userConstraints || [])].join('\n'),
-    );
-}
-
 export function gameCollaborationGuidance(
-  input: { objective: string; userConstraints?: readonly string[] },
+  input: import('../shared/game-task-scope.ts').GameTaskScopeInput,
   projectedPlan: object,
 ) {
   if (isGameAssetProductionTask(input))

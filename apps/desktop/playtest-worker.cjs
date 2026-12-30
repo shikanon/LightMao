@@ -8,6 +8,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { browserInputCommand } = require('./browser-input-command.cjs');
 const { PlaytestAudioRecorder } = require('./playtest-audio-recorder.cjs');
 const { PlaytestVideoRecorder } = require('./playtest-video-recorder.cjs');
+const { DownloadBatches } = require('./browser-downloads.mjs');
 const activeDownloads = new Set();
 // Each embedded tab has its own observation ids, navigation guard and queue.
 // Only the standalone worker may change process state, bind stdio or quit the app.
@@ -851,7 +852,10 @@ function installObserver(generic = false, crossSite = false) {
       ![...e.options].some((o) => !o.disabled && o.value === action.value)
     )
       rejectGuard('stale-option');
-    return { ...action, x, y };
+    const anchor = generic && action.operation === 'CLICK' && e.closest('a[href]');
+    return { ...action, x, y, ...(anchor && { downloadTarget: {
+      href: anchor.href, name: anchor.download,
+    } }) };
   }
   function scrollViewport({ x, y, deltaY }) {
     // A native view can acknowledge a wheel event without moving. Scroll
@@ -1115,6 +1119,7 @@ async function browserView() {
   const observation = await observe();
   const { width, height } = win.getContentBounds();
   const history = win.webContents.navigationHistory;
+  const downloadBatches = batches.status();
   return {
     observation,
     ...((popupParents.size || returnedFromPopup) && { popup: { depth: popupParents.size, returned: returnedFromPopup } }),
@@ -1122,10 +1127,7 @@ async function browserView() {
       download: { ...downloads.at(-1) },
       downloads: downloads.map(item => ({ ...item })),
     }),
-    ...(batches.some(item => item.expected) && {
-      downloadBatches: batches.filter(item => item.expected).map(({ batch, expected, received, until }) =>
-        ({ batch, expected, missing: Math.max(0, expected - received), expired: Date.now() > until })),
-    }),
+    ...(downloadBatches.length && { downloadBatches }),
     permissionNotice: win.permissionNotice?.(),
     ...(win.permissionNotice?.pending?.() && { permissionPending: true }),
     ...(failures.size && { networkFailures: [...failures.values()] }),
@@ -1138,14 +1140,7 @@ async function browserView() {
   };
 }
 
-const downloads = [], batches = [];
-function startDownloads(expected) {
-  const until = Date.now() + 120000;
-  // Keep active or explicitly awaited exports across later unrelated inputs.
-  for (let i = batches.length - 1; i >= 0; i--)
-    if (!batches[i].expected && !batches[i].received) batches.splice(i, 1);
-  batches.push({ batch: randomUUID(), expected, received: 0, until });
-}
+const downloads = [], batches = new DownloadBatches();
 async function verifyDownload(status) {
   const { open, lstat } = require('node:fs/promises');
   const file = await open(status.path, 'r');
@@ -1160,10 +1155,8 @@ async function verifyDownload(status) {
     Object.assign(status, { state: 'completed', verified: true, sha256: digest.digest('hex') });
   } finally { await file.close(); }
 }
-function acceptDownload(item) {
-  const active = batches.filter(batch => Date.now() <= batch.until);
-  const job = active.find(batch => batch.expected > batch.received) ?? active.at(-1);
-  if (!job || !browserReady() || !panel?.agentActive()) return;
+function acceptDownload(item, source, opener) {
+  if (!batches.started(source, opener) || !browserReady() || !panel?.agentActive()) return;
   const { basename, parse } = require('node:path');
   const { lstatSync } = require('node:fs');
   const filename = basename(item.getFilename());
@@ -1183,8 +1176,8 @@ function acceptDownload(item) {
     return;
   }
   activeDownloads.add(path);
-  job.received++;
-  const status = { state: 'progressing', path, bytes: 0, batch: job.batch, id: randomUUID() };
+  const identity = batches.receive(source, item.getURLChain?.() ?? [item.getURL?.()], filename, opener);
+  const status = { state: 'progressing', path, bytes: 0, ...identity, id: randomUUID() };
   downloads.push(status);
   item.on('updated', (_event, state) => {
     status.state = state;
@@ -1292,7 +1285,7 @@ async function applyBrowserInput(request, background) {
   const rejected = navigationBlocks();
   if (!background && (!panel || win.canFocus?.())) win.webContents.focus();
   if (['CLICK', 'PRESS_KEY'].includes(command.operation)) {
-    if (panel?.agentActive()) startDownloads(input.expectedDownloads);
+    if (panel?.agentActive()) batches.start(win.webContents, input.expectedDownloads, action.downloadTarget);
   }
   await dispatch(action, command, background);
   atStage('action-settle');
@@ -1458,7 +1451,8 @@ async function handle(input) {
         const wc = nested.webContents;
         registerView?.(wc, checkRequest, {
           directOrigin: direct ? url.origin : undefined, sameHost: direct, origins: dependencies,
-          rejected: dependencyError, download: direct && !panel.manual ? acceptDownload : undefined,
+          rejected: dependencyError, download: direct && !panel.manual ?
+            item => acceptDownload(item, wc, opener.webContents) : undefined,
         });
         win = nested;
         lastObservationId = undefined;

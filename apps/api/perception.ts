@@ -146,6 +146,7 @@ const scoreKeys = new Set([
   'evidenceIds',
   'reason',
   'score_denominator',
+  'motionGap',
   'scoreReason',
   'score_reason',
   'band',
@@ -240,7 +241,7 @@ export function perceptionSystemPrompt(
     JSON.stringify(structure) +
     '\n</json_structure>\n' +
     (purpose === 'score'
-      ? '评分只针对提供图像；reference开头为参考、actual开头为实际作品。在上述公共字段之外增加scores，必须是恰好四个并列对象的平面数组。每项依次写criterion、evidenceIds、reason、band、score：先看对应实际图像并写具体理由，再选择最符合该理由的档位，最后在该档位范围内独立给整数分。criterion分别为reference、hierarchy、feedback、coherence，各出现一次；不能用这四个ID作为容器或嵌套属性。evidenceIds至少引用一张本次actual作品图；reason是非空的具体画面依据，明确已有表现与差距。band只能是absent/minimal/partial/recognizable/close/faithful；score为0到100的整数。这里不给预填分数或可复制的分数模板。档位与分数必须同时满足：' +
+      ? '评分只针对提供图像；reference开头为参考、actual开头为实际作品。在上述公共字段之外增加scores，必须是恰好四个并列对象的平面数组。每项依次写criterion、evidenceIds、reason、band、score：先看对应实际图像并写具体理由，再选择最符合该理由的档位，最后在该档位范围内独立给整数分。criterion分别为reference、hierarchy、feedback、coherence，各出现一次；不能用这四个ID作为容器或嵌套属性。evidenceIds至少引用一张本次actual作品图；reason是非空的具体画面依据，明确已有表现与差距。仅当参考和实际画面能直接证明动作或特效存在差距时，在feedback项增加布尔字段motionGap为true，并在evidenceIds同时列出参考和实际图片。静帧无法判断的运动列入unknowns。band只能是absent/minimal/partial/recognizable/close/faithful；score为0到100的整数。这里不给预填分数或可复制的分数模板。档位与分数必须同时满足：' +
         JSON.stringify(visualScoreBands) +
         '。absent仅指该维度在全部实际画面中完全缺失；若理由已承认该维度有可见表现，不能选absent或给0。有缺陷不等于完全不存在。缺少阶段采样列unknowns，仍评价实际可见部分。不得为达到目标分数提高档位。' +
         '本次可用实际作品ID：' +

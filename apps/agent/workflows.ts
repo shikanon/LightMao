@@ -1796,14 +1796,14 @@ export class WorkflowService {
   }
   // First-turn model interpretation may refine an automatic Act admission.
   // Committed with the originating session, before any external operation.
-  queueInterpretedGoal(owner:string, run:Run, prompt:string) {
+  queueInterpretedGoal(owner:string, run:Run, prompt:string, options: {evidencePolicy:'artifact'|'playtest';visualMinScore?:number} = {evidencePolicy:'artifact'}) {
     if(run.workMode!=='act' || run.goalId || run.taskId || run.status!=='completed')
       fail(409,'当前运行不适合切换到持续目标。');
     const prior=this.goal(owner,run.sessionId);
     if(prior && prior.status!=='completed') fail(409,'会话已有未完成目标。');
     this.store.db.exec('SAVEPOINT interpreted_goal');
     try {
-      this.create(owner,run.sessionId,run.projectId,prompt,run.mode,{evidencePolicy:'artifact'});
+      this.create(owner,run.sessionId,run.projectId,prompt,run.mode,options);
       const goal=this.enableSupervision(owner,run.sessionId,{maxOutputTokens:2048});
       const queued=this.save(owner,{...goal,lastRunId:run.id,nextRunAt:this.at()});
       this.store.db.exec('RELEASE interpreted_goal');
@@ -2856,7 +2856,6 @@ export class WorkflowService {
       fail(409, '用户修订的完整Goal或当前规范身份已变化');
     if (g.status === 'completed') fail(409, '已完成目标不能追加约束，请明确创建新目标');
     const constraint = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(text);
-    if (/^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/i.test(constraint)) return g;
     if ((g.userConstraints?.length || 0) >= 32)
       fail(409, '追加约束较多，请明确整理并创建新目标；原文未被截断');
     const prior =
@@ -3900,6 +3899,7 @@ export class WorkflowService {
     objective: string,
     provider: Mode,
     raw: unknown,
+    replacement?: Pick<AgentGoal,'id'|'revision'>,
   ) {
     const existing = this.goal(owner, session);
     if (existing && !['completed', 'blocked', 'budget_limited'].includes(existing.status))
@@ -3907,8 +3907,8 @@ export class WorkflowService {
     if (
       existing &&
       existing.status !== 'completed' &&
-      (objective.trim() === existing.objective ||
-        /^(?:继续|继续当前目标|continue|resume)[。.!！\s]*$/i.test(objective.trim()))
+      (objective.trim() === existing.objective || replacement?.id !== existing.id ||
+        replacement.revision !== existing.revision)
     )
       fail(409, '当前目标尚未完成；请明确恢复或增加已有预算，不能创建新目标重置已消耗预算');
     const parsedObjective = z.string().trim().min(1).max(MAX_REQUEST_CHARS).parse(objective);

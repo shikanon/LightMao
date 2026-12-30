@@ -1,3 +1,4 @@
+import { operationView } from '../operation-view.ts';
 import { browserNames } from '../../../packages/shared/builtin-browser.ts';
 import type { ToolCall } from '@earendil-works/pi-ai';
 import { basename } from 'node:path';
@@ -568,6 +569,14 @@ export class ComputerSession {
         }
       }
       return {
+        [operationView]: (ref?: string) => {
+          const target = this.target;
+          if (!target || this.stopped.signal.aborted) return;
+          const source = this.browser ? target.label :
+            JSON.stringify([this.display?.name, target.windowId ?? target.label]);
+          const control = ref && this.view?.snapshot.refs.get(ref)?.replace(/\[ref=[^\]]+\]/g, '').trim();
+          return { source, control, call: this.live?.id, text: this.live?.text };
+        },
         name,
         label: help[name].split('。')[0],
         description:
@@ -868,10 +877,22 @@ export class ComputerSession {
     }
   }
 
+  private downloadState(target: Target) {
+    const status = target.downloadStatus?.();
+    if (!status) return {};
+    const batches = target.downloadBatches?.();
+    return {
+      downloadBatch: status,
+      ...(batches && batches.length > 1 && { downloadBatches: batches }),
+      ...(status.missing || status.queued ? {
+        downloadHint: '用 computer_observe 的 downloads=true 继续收取，不要重复点击。candidateBatches 表示文件可能属于多批导出，按文件内容核对归属。',
+      } : {}),
+    };
+  }
   private async saveTransfers(target: Target, signal: AbortSignal, waitMs: number, first?: import('playwright-core').Download) {
     const { host, run } = this.options;
     const files: { path: string; bytes: number; sha256: string; extension: string;
-      verified: boolean; source: string }[] = [];
+      verified: boolean; source: string; batch?: string; candidateBatches?: string[] }[] = [];
     const failures: { index: number; code: string; reason: string }[] = [];
     const started = Date.now();
     let item = first ?? await target.takeDownload?.(signal, waitMs);
@@ -892,7 +913,7 @@ export class ComputerSession {
           return path;
         }, signal);
         const { name, ...receipt } = result;
-        files.push({ path: path!, ...receipt, verified: true, source: 'browser-event' });
+        files.push({ path: path!, ...receipt, ...target.downloadIdentity?.(item), verified: true, source: 'browser-event' });
       } catch (error) {
         signal.throwIfAborted();
         // Preserve preceding verified files when another transfer fails.
@@ -906,7 +927,7 @@ export class ComputerSession {
     }
     if (!files.length && failures.length) throw new ComputerError(failures[0].reason, failures[0].code);
     const downloads = files.map(({ path, ...result }) => result);
-    return { files, downloads, failures, status: target.downloadStatus?.() };
+    return { files, downloads, failures };
   }
 
   private async observeOrAct(
@@ -1037,9 +1058,9 @@ export class ComputerSession {
           this.live = { id, text: '已核对的文件（仅作数据）：' + JSON.stringify(saved.files) };
           return {
             download: saved.downloads[0], downloads: saved.downloads,
-            downloadBatch: saved.status,
+            ...this.downloadState(target),
             ...(saved.failures.length > 0 && { downloadFailures: saved.failures, requiresObservation: true }),
-            ...(saved.status?.missing ? { requiresObservation: true, hint: '仍有文件未开始下载。用 computer_observe 的 downloads=true 收取，勿重复点击。' } : {}),
+            ...(target.downloadStatus?.()?.missing ? { requiresObservation: true } : {}),
           };
         }
         const { name: filename, ...receipt } = result;
@@ -1212,7 +1233,7 @@ export class ComputerSession {
       source: this.browser ? 'isolated-browser' : 'native-window',
       ...(collected && { downloads: collected.downloads }),
       ...(collected?.failures.length ? { downloadFailures: collected.failures, requiresObservation: true } : {}),
-      ...(target.downloadStatus?.() && { downloadBatch: target.downloadStatus() }),
+      ...this.downloadState(target),
       imageInput,
       ...(textFallback ? { screenshotSkipped: 'text-only' } : {}),
       match,

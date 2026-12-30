@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { operationView } from './operation-view.ts';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { basename, join } from 'node:path';
@@ -480,6 +481,15 @@ export class BuiltinBrowser {
       const canDelegate = name === 'browser_open' && !this.o.observeOnly && this.o.delegate;
       const { $schema, ...parameters } = z.toJSONSchema(canDelegate ? delegatedOpen : schema);
       return {
+        [operationView]: (ref?: string) => {
+          const page = this.view?.observation;
+          if (!page || !this.connected) return;
+          const source = URL.parse(page.url)?.origin ?? this.win?.origin;
+          if (!source) return;
+          const control = ref && (page.actions.find(a => a.id === ref)?.label ||
+            page.uploads?.find(a => a.id === ref)?.label);
+          return { source, control, call: this.live?.call, text: this.live?.text };
+        },
         name,
         label,
         description:
@@ -915,7 +925,7 @@ export class BuiltinBrowser {
         ...(view.background && { background: true }),
         ...(view.downloads && { downloads: view.downloads.map(({ path, ...result }) => result) }),
         ...(view.downloadBatches && { downloadBatches: view.downloadBatches,
-          downloadHint: 'missing 为尚未开始下载的数量。等候生成时只观察，不要重复提交。仅 verified 表示文件已落盘核验。' }),
+          downloadHint: 'missing 为尚未匹配到的文件数量。等候生成时只观察，不要重复提交。candidateBatches 表示文件可能属于多批导出，按文件内容核对归属。仅 verified 表示文件已落盘核验。' }),
         ...(view.download && { latestDownload: { state: view.download.state, bytes: view.download.bytes } }),
         ...(this.win.local?.skippedMedia && {
           previewNotice: '本地网页预览未复制 ' + this.win.local.skippedMedia +

@@ -97,12 +97,13 @@ function bindPermissions(
   ask = askSite,
   pick = (win, signal, origin) =>
     require('./skill-recording.cjs').chooseSource(win, signal, origin),
-  restore,
+  { agentActive, changed } = {},
 ) {
   const tabs = installPermissions(wc.session);
   const id = wc.id;
   const grants = new Set();
   const pending = new Set();
+  const deferred = new Set();
   let controller = new AbortController(),
     note,
     picking = false,
@@ -130,18 +131,33 @@ function bindPermissions(
     tabs.delete(id);
   });
   const current = (site, signal) => !!site && !signal.aborted && site === origin() && visible();
-  const hidden = '请显示当前网页标签并接管，完成网站权限选择后继续。';
-  let restoring;
+  const hidden = '网站正在等待设备授权。请双击预览或打开原网页标签进行选择。';
+  const canPrompt = (site, signal) => current(site, signal) && (win.isFocused?.() ?? true);
+  // Browser code must never raise a window or switch chats. Keep the original
+  // Chromium callback alive until the user actually brings this tab forward.
   const ensureVisible = async (site, signal) => {
-    if (current(site, signal)) return true;
-    if (restore && !signal.aborted && site && site === origin()) {
-      note = '等待显示原网页并完成设备授权。';
-      restoring ??= Promise.resolve().then(restore).catch(() => {}).finally(() => { restoring = undefined; });
-      await restoring;
-    }
-    if (current(site, signal)) return true;
+    if (canPrompt(site, signal)) return true;
+    if (signal.aborted || !site || site !== origin() || !agentActive?.()) return false;
     note = hidden;
-    return false;
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        deferred.delete(resume);
+        const ok = !!agentActive() && canPrompt(site, signal);
+        if (!deferred.size && !signal.aborted)
+          note = ok ? undefined : '未完成网站权限选择。请在原网页打开时再申请。';
+        resolve(ok);
+        changed?.();
+      };
+      const resume = () => {
+        if (!agentActive() || canPrompt(site, signal)) finish();
+      };
+      const timer = setTimeout(finish, 120000);
+      signal.addEventListener('abort', finish, { once: true });
+      deferred.add(resume);
+      changed?.();
+    });
   };
   const track = async task => {
     const token = {};
@@ -166,8 +182,8 @@ function bindPermissions(
       const devices = permission === 'media' ? details.mediaTypes : [permission];
       if (!devices?.length || devices.some((d) => !Object.hasOwn(names, d))) return false;
       const run = async () => {
-        if (!current(site, signal) && permission !== 'media') { note = hidden; return false; }
-        if (!await ensureVisible(site, signal)) return false;
+        if (!canPrompt(site, signal) && permission !== 'media') return false;
+        if (!await ensureVisible(site, signal) || !canPrompt(site, signal)) return false;
         const missing = devices.filter((d) => !grants.has(d));
         if (!missing.length) { note = undefined; return true; }
         const allowed = await ask(win, site, missing, signal);
@@ -191,7 +207,7 @@ function bindPermissions(
       const site = webOrigin(request.securityOrigin);
       if (picking || !request.videoRequested || !request.userGesture || !owns(request.frame))
         return null;
-      if (!await ensureVisible(site, signal) || !owns(request.frame) || picking) return null;
+      if (!await ensureVisible(site, signal) || !canPrompt(site, signal) || !owns(request.frame) || picking) return null;
       picking = true;
       try {
         const source = await pick(win, signal, site);
@@ -204,7 +220,11 @@ function bindPermissions(
     },
   };
   tabs.set(id, tab);
-  return Object.assign(() => note, { pending: () => pending.size > 0 });
+  return Object.assign(() => note, {
+    pending: () => pending.size > 0,
+    waitingForTab: () => deferred.size > 0,
+    visibilityChanged: () => { for (const resume of deferred) resume(); },
+  });
 }
 
 module.exports = { bindPermissions, installPermissions };

@@ -15,6 +15,7 @@ function frameForPreview(win, url) {
 // Public tabs can share a profile, but each view has its own controller.
 function browserPanels(getWindow, trusted, environment) {
   const records = new Map();
+  const permissions = new WeakMap();
   const recorder = require('./browser-recording.cjs').createBrowserRecorder({ send, visible });
   const clearing = new Set();
   let selected;
@@ -97,6 +98,19 @@ function browserPanels(getWindow, trusted, environment) {
       win.webContents.send('lightmao:computer-preview-changed', record.tab.target.run,
         record.background && !record.detached && !record.routing && records.has(record.token) ? record.token : undefined);
   }
+  function bindPermissions(record, view) {
+    const win = getWindow();
+    const notice = require('./browser-permissions.cjs').bindPermissions(
+      view.webContents, win, () => record.view === view && visible(record), undefined, undefined,
+      {
+        agentActive: () => !!record.child && !record.detached && !record.routing &&
+          records.get(record.token) === record && record.view === view,
+        changed: () => previewChanged(record),
+      },
+    );
+    permissions.set(view, notice);
+    return notice;
+  }
   // A human double-click or login handoff is the only way a hidden task may
   // select another chat. Reattach the existing WebContents, never navigate.
   async function reveal(record) {
@@ -152,6 +166,7 @@ function browserPanels(getWindow, trusted, environment) {
       if (!record.child || record.detached || record.routing) record.view.webContents.setAudioMuted(!rect);
       record.view.setVisible(!!rect);
       if (rect) record.mounted.resolve();
+      permissions.get(record.view)?.visibilityChanged();
       previewChanged(record);
     }
   }
@@ -215,12 +230,8 @@ function browserPanels(getWindow, trusted, environment) {
         view.setVisible(!!record.rect);
         win.contentView.addChildView(view);
         if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
-        const permissionNotice = require('./browser-permissions.cjs').bindPermissions(
-          wc, win, () => record.view === view && visible(record), undefined, undefined,
-          child ? async () => {
-            if (!record.detached && !record.routing && record.view === view) await reveal(record);
-          } : undefined,
-        );
+        const permissionNotice = bindPermissions(record, view);
+        permissions.get(parent)?.visibilityChanged();
         const report = () => {
           if (records.get(token) !== record || record.view !== view || wc.isDestroyed()) return;
           const address = wc.getURL();
@@ -245,6 +256,7 @@ function browserPanels(getWindow, trusted, environment) {
           if (record.rect) previous.setBounds(record.rect);
           previous.setVisible(!!record.rect);
           restore(previous.webContents);
+          permissions.get(previous)?.visibilityChanged();
           previous.webContents.emit('did-stop-loading');
         });
         return {
@@ -276,13 +288,7 @@ function browserPanels(getWindow, trusted, environment) {
         });
         record.view = view;
         const wc = view.webContents;
-        const permissionNotice = require('./browser-permissions.cjs').bindPermissions(
-          wc, win, () => record.view === view && visible(record), undefined, undefined,
-          child ? async () => {
-            if (record.detached || record.routing || records.get(token) !== record) return;
-            await reveal(record);
-          } : undefined,
-        );
+        const permissionNotice = bindPermissions(record, view);
         recorder.attach(record);
         if (account?.profile.userAgent) wc.setUserAgent(account.profile.userAgent);
         view.setVisible(false);
@@ -366,6 +372,8 @@ function browserPanels(getWindow, trusted, environment) {
     channels.set(win, records);
     for (const event of ['hide', 'close', 'minimize'])
       win.on(event, () => recorder.stop(undefined, '窗口已隐藏。'));
+    for (const event of ['show', 'restore', 'focus'])
+      win.on(event, () => permissions.get(current?.view)?.visibilityChanged());
     const clear = () => {
       selected = undefined;
       for (const pending of waiting.values()) pending.resolve();
@@ -459,6 +467,7 @@ function browserPanels(getWindow, trusted, environment) {
             wc.setAudioMuted(!visible(record));
           }
           record.routeLinks?.(true);
+          permissions.get(record.view)?.visibilityChanged();
           previewChanged(record);
           if (record.detached && !record.rect) dispose(record);
         }
@@ -535,7 +544,8 @@ function browserPanels(getWindow, trusted, environment) {
     if (!records.has(record.token) || record.tab.target.run !== run || record.routing || !record.background) return;
     const data = frame && !frame.isEmpty()
       ? frame.resize({ width: 680 }).toJPEG(68).toString('base64') : undefined;
-    return { name: '内置浏览器', token: record.token, native: true, data };
+    return { name: '内置浏览器', token: record.token, native: true, data,
+      ...(permissions.get(record.view)?.waitingForTab() && { permissionPending: true }) };
   }
   return { register, connect, preview };
 }

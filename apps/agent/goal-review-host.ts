@@ -1,4 +1,6 @@
 import type { AgentGoal, AgentPlan, ChatMessage } from '../../packages/shared/types.ts';
+import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
+import { isGameAssetProductionTask } from '../../packages/shared/game-task-scope.ts';
 import {
   hostExecutionSchema,
   assertGoalReviewRequestCapacity,
@@ -15,6 +17,7 @@ import { z } from 'zod';
 export interface MainExecutionAuthority {
   sourceRunId: string;
   gameTeamActive?: boolean;
+  constraints?: readonly TaskConstraint[];
   observedAt: string;
   permissionMode: 'full' | 'custom' | 'unknown';
   permissionRevision?: number;
@@ -22,6 +25,15 @@ export interface MainExecutionAuthority {
   authorizedTools: readonly string[];
   pendingCapabilityRequests: readonly { id: string; pluginId: string }[];
   externalReceipts: 'none' | 'pending' | 'unknown';
+}
+
+// The reviewer only needs the scope decision for the source run. Keep unrelated
+// commands, excerpts and file paths out of the authority snapshot.
+function reviewAuthority({ constraints, ...authority }: MainExecutionAuthority) {
+  return {
+    ...authority,
+    ...(authority.gameTeamActive && isGameAssetProductionTask({ constraints }) && { gameAssetsOnly: true }),
+  };
 }
 
 export type GoalReviewBlockingAssessment = {
@@ -110,7 +122,7 @@ function assessBlockingFacts(
       return { status: 'unverified', reason: 'goal_or_authority_scope_changed', canAdopt: false };
     const authority = hostExecutionSchema
       .omit({ version: true, goalId: true, contractHash: true, projectId: true, sessionId: true })
-      .parse(options.authority);
+      .parse(reviewAuthority(options.authority));
     const current = hostExecutionSchema.parse({
       version: 1,
       goalId: goal.id,
@@ -121,6 +133,8 @@ function assessBlockingFacts(
     });
     if (
       current.sourceRunId !== goal.lastRunId ||
+      current.gameTeamActive !== original.gameTeamActive ||
+      current.gameAssetsOnly !== original.gameAssetsOnly ||
       !Number.isFinite(Date.parse(goal.updatedAt)) ||
       Date.parse(current.observedAt) > (options.now ?? Date.now()) ||
       Date.parse(current.observedAt) < Date.parse(goal.updatedAt) ||
@@ -290,6 +304,7 @@ export function mainReviewSnapshot(
             sessionId: goal.sessionId,
             sourceRunId: authority.sourceRunId,
             ...(authority.gameTeamActive === undefined ? {} : { gameTeamActive: authority.gameTeamActive }),
+            ...(authority.gameTeamActive && isGameAssetProductionTask(authority) && { gameAssetsOnly: true }),
             observedAt: authority.observedAt,
             permissionMode: authority.permissionMode,
             ...(authority.permissionRevision === undefined

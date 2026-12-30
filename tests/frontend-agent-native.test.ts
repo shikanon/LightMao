@@ -1,3 +1,4 @@
+import { gameRule } from './helpers/game-scope.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -106,7 +107,7 @@ test('ordinary native Agent requests install the real library, search/read origi
       const reader = createSkillReader(bootstrap.skills, {} as LocalSkills, owner,
         async id => (await api.app.inject({ url: '/api/skills/' + id, headers })).json());
       const activated = await activateGameRoleSkill({
-        engine: 'Three.js', objective: '完整复刻游戏', goal: true,
+        engine: 'Three.js', objective: '完整复刻游戏', constraints: [gameRule('playtest', '完整复刻游戏')], goal: true,
         role: { id: 'framework', name: '表现与框架', kind: 'implementer', writePaths: ['runtime/'], capabilities: ['project', 'game'] },
         skills: bootstrap.skills, reader,
       });

@@ -16,31 +16,35 @@ const ordinary = { gameTeamActive: false };
 const game = { gameTeamActive: true };
 const objective = '复刻完整游戏，开发角色素材、玩法、界面和试玩验证';
 const explicit = '请用子 Agent 分工核对三份报价表，再由主 Agent 整理差异';
+const playtest = [{action:'playtest',value:'require',quote:objective,messageId:'1'}] as const;
+const collaborate = [{action:'collaborate',value:'require',quote:explicit,messageId:'1'}] as const;
 const domainTerms =
   /游戏|试玩|gameplay|framework|assets|godot|game_contract|game-contract|playtest|game_asset|当前引擎/iu;
 
 test('ordinary collaborations only load on explicit requests and never acquire an engine or a game plan', () => {
   for (const opts of [ordinary, game, ordinary]) {
     assert.equal(
-      collaborationIntent(objective, opts),
+      collaborationIntent(playtest, opts),
       opts.gameTeamActive ? 'complex_game' : undefined,
     );
-    const text = collaborationInstructions({ objective, ...opts });
+    const text = collaborationInstructions({ objective, ...opts, constraints:playtest });
     if (opts.gameTeamActive) assert.match(text, /gameplay.*framework/);
     else assert.equal(text, '');
   }
-  assert.equal(collaborationIntent(explicit, ordinary), 'explicit');
-  assert.equal(collaborationIntent(explicit, { ...ordinary, planning: true }), undefined);
-  assert.equal(collaborationIntent(explicit, { ...ordinary, autoOnly: true }), undefined);
+  assert.equal(collaborationIntent(collaborate, ordinary), 'explicit');
+  assert.equal(collaborationIntent(collaborate, { ...ordinary, planning: true }), undefined);
+  assert.equal(collaborationIntent(collaborate, { ...ordinary, autoOnly: true }), undefined);
   assert.equal(
     collaborationInstructions({
       objective: explicit,
       ...ordinary,
       userConstraints: ['不要使用子Agent'],
+      constraints: [...collaborate,{messageId:'2',quote:'不要使用子Agent',action:'collaborate',value:'forbid'}],
     }),
     '',
   );
   const policy = collaborationInstructions({
+    constraints: collaborate,
     objective: explicit,
     ...ordinary,
     goal: true,
@@ -51,8 +55,8 @@ test('ordinary collaborations only load on explicit requests and never acquire a
     /plan_subagents.*delegate_subagent.*verify_subagent_result.*apply_subagent_changes/,
   );
   assert.doesNotMatch(policy, domainTerms);
-  assert.equal(collaborationInstructions({ ...game, objective: explicit, goal: true }), policy);
-  assert(collaborationInstructions({ ...game, objective }).startsWith(policy + '\n'));
+  assert.equal(collaborationInstructions({ ...game, objective: explicit, goal: true, constraints:collaborate }), policy);
+  assert(collaborationInstructions({ ...game, objective, constraints:playtest }).startsWith(policy + '\n'));
 });
 
 test('same host supplies private context, checkpoints and execution boundaries before optional team guidance', () => {

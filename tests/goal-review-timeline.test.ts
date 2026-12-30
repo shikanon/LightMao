@@ -38,7 +38,7 @@ function embedded(prompt: string) {
   return JSON.parse(matches[0][1]);
 }
 
-test('the supervisor derives asset scope from canonical users, not an expanded assistant plan or a whole-game score', () => {
+test('the supervisor uses the scope declared for the source run despite an expanded assistant plan or a whole-game score', () => {
   const input = snapshot();
   const general = buildGoalReviewPrompt(input).split('<review_snapshot')[0];
   assert.doesNotMatch(general, /游戏|试玩|GAME_CONTRACT|inspect_playtest_capture/);
@@ -63,6 +63,8 @@ test('the supervisor derives asset scope from canonical users, not an expanded a
     ],
   };
   input.conversation[3].text = '素材预览全局评分55，缺少战场和HUD，计划补可玩入口';
+  assert(!buildGoalReviewPrompt(input).includes('deliverableScope=game-assets'));
+  input.hostExecution.gameAssetsOnly = true;
   const before = structuredClone(input),
     prompt = buildGoalReviewPrompt(input);
   assert(prompt.includes('deliverableScope=game-assets'));
@@ -71,6 +73,8 @@ test('the supervisor derives asset scope from canonical users, not an expanded a
   assert.deepEqual(embedded(prompt), before);
   assert.deepEqual(input, before);
   input.contract.userConstraints.push('接下来制作完整可玩游戏并实际试玩');
+  assert(buildGoalReviewPrompt(input).includes('deliverableScope=game-assets'));
+  delete input.hostExecution.gameAssetsOnly;
   const extended = buildGoalReviewPrompt(input);
   assert(extended.includes('只改变实现顺序，不能替换原片规则'));
   assert(!extended.includes('deliverableScope=game-assets'));

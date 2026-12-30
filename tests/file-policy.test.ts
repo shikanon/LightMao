@@ -204,3 +204,14 @@ test('material export creates a new file only when the output path and policy pe
   assert(fileExecutionBlock(scoped, 'export_video_clip', args));
   assert(!fileExecutionBlock(scoped, 'export_video_clip', { path: 'cuts/two.mp4' }));
 });
+
+test('a protected path preserves desktop access and read-only tools on a mixed MCP connection', () => {
+  const policy: FilePolicy = {root:process.cwd(),global:'normal',rules:[{mode:'read-only',path:'data/old.csv'}],
+    protectedPaths:['data/old.csv'],shell:false};
+  assert.equal(fileToolBlocked(policy,'computer_action'),false);
+  assert.equal(fileToolBlocked(policy,'mcp_calendar_list','read-only'),false);
+  assert.equal(fileToolBlocked(policy,'mcp_calendar_write','sequential'),true);
+  assert.equal(fileToolBlocked('read-only','computer_action'),true);
+  assert.ok(fileExecutionBlock(policy,'write_file',{path:'data/old.csv'}));
+  assert.ok(!fileExecutionBlock(policy,'write_file',{path:'data/new.csv'}));
+});

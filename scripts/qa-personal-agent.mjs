@@ -28,6 +28,19 @@ const api = await createMockApi({ dataDir, demo: true }, undefined, {
     assert(
       !message.includes('交付时间改为周三下午') && !message.includes('本次决定是周三下午交付'),
     );
+    for (const [quote, action] of [
+      ['查一下 QQ 群里的交付时间', 'read'],
+      ['清除QQ临时记录', 'clear'],
+    ])
+      if (message.includes(quote))
+        return {
+          kind: 'communication',
+          provider: 'qq',
+          scope: 'group',
+          action,
+          missing: '交付时间',
+          quote,
+        };
     if (message.includes('长计划'))
       return {
         kind: 'plan',
@@ -36,6 +49,7 @@ const api = await createMockApi({ dataDir, demo: true }, undefined, {
           {
             title: '说明会筹备',
             projectName: target,
+            intent: 'execute',
             objective: '准备说明会材料。',
             constraints: Array.from(
               { length: 9 },
@@ -47,10 +61,12 @@ const api = await createMockApi({ dataDir, demo: true }, undefined, {
     if (message.includes(path))
       return {
         kind: 'plan',
+        confirm: true,
         items: [
           {
             title: '整理演示提纲',
             projectName: target,
+            intent: 'execute',
             objective: '整理演示提纲，写入演示提纲.md。',
             constraints: ['保留原有文件'],
             acceptance: ['文件里含三个部分'],

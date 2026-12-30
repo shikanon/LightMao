@@ -9,7 +9,6 @@ import {
   WORKING_CONTEXT_CAP_TOKENS,
 } from '../../packages/shared/model-budget.ts';
 import { finalModelRequestBudget } from './model-request-budget.ts';
-import { isGameAssetProductionTask } from '../../packages/shared/game-task-scope.ts';
 
 export const GOAL_REVIEW_PROTOCOL = 'goal-supervisor-v1' as const;
 export const GOAL_REVIEW_LIMITS = {
@@ -47,6 +46,7 @@ export const hostExecutionSchema = z
     sessionId: text(128),
     sourceRunId: text(128),
     gameTeamActive: z.boolean().optional(),
+    gameAssetsOnly: z.boolean().optional(),
     observedAt: z.iso.datetime({ offset: true }),
     permissionMode: z.enum(['full', 'custom', 'unknown']),
     permissionRevision: z.number().int().nonnegative().optional(),
@@ -333,7 +333,7 @@ function renderGoalReviewPrompt(input: GoalReviewInput) {
     (message) => message.role === 'assistant',
   );
   const withTeam = input.hostExecution?.gameTeamActive === true;
-  const assetOnly = withTeam && isGameAssetProductionTask(input.contract);
+  const assetOnly = withTeam && input.hostExecution?.gameAssetsOnly === true;
   const gameScope = !withTeam ? '' : assetOnly ? 'deliverableScope=game-assets：本目标是素材制作与必要展示，优先审阅指定角色/动作/icon与原片是否已配对核验。素材画廊缺少整款游戏的敌人、战场、HUD或可玩闭环不能当作本目标的缺陷，也不能要求主Agent为提高全局分数补造这些内容。实际透明/边缘QA、动作播放与配对素材对比仍需核实，不能降低原有验收。' : 'deliverableScope=original-user-task：整款游戏目标仍须完整玩法、集成后的实际试玩和原有视觉验收；不能用一项素材合格替代整款游戏完成。';
   const gameChecks = !withTeam ? '' : `已授权不代表工作流前置条件已满足。主干若报告GAME_CONTRACT_REQUIRED、契约字段错误或角色路径重叠，换策略应先修正对应字段、核对观察或消解具体职责冲突；不要反复建议直接写同一入口或换路径绕过保护。GAME_CONTRACT_REVIEW_UNAVAILABLE表示审查过程尚待调和，不是文件权限错误；保留原请求与回执，不重复收费，也不要求用户重启来解除普通格式问题。素材提示词审查与核心实现可以分别推进，但核心实现仍需满足自身的契约和角色前置条件。
 ${assetOnly ? '' : '复刻现有游戏时，“先形成可玩核心”只改变实现顺序，不能替换原片规则。只有主干快照明确报告的玩法与输入才可作为待核假设；报告仍不等于原片事实或已批准契约。没有来源时不要新增键盘移动、手动攻击、不同胜负规则或缩短整局，先让主Agent核对实际参考/契约中的对应机制并在已确认范围实现；缺项保持unknown。几何占位、静态图片、动画/声音计数、局部片段或辅助页面只能帮助诊断，不满足原目标的角色身份、画面、生成连续动作、完整输入周期、完整音轨/同步与同阶段保真要求；先做核心不能删除这些最终验收，也不能绕过契约前置条件、原回执或既有预算。\n'}试玩截图的actual-final是记录最后一张，可能已经重开。按主干已核对的阶段和实际画面定位差距。主干未说明阶段时，先让主Agent核对对应截图，避免从截图ID推断缺陷出在胜利结算页。

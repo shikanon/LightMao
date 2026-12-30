@@ -467,7 +467,7 @@ function currentHints(
       review === 'accepted' &&
       hit.tool === 'read_file' &&
       hit.signal === 'ENOENT' &&
-      !/禁止|不要|不许|仅允许|只读|已恢复|已修复|私密|敏感|密码|令牌|凭据|重建|恢复了|\b(?:never|except|only|avoid|restored|secret|private|token|password)\b/iu.test(
+      !/私密|敏感|密码|令牌|凭据|\b(?:secret|private|token|password)\b/iu.test(
         currentRequest,
       )
         ? [

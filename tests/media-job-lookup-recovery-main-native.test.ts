@@ -125,9 +125,21 @@ test('ordinary Main recovers a wrong media ID using original request and scoped 
           assert.equal(value.jobs.length, 1); assert.equal(value.jobs[0].jobId, jobId);
           assert.equal(value.jobs[0].status, 'completed');
           emit('get_media_job', { jobId: value.jobs[0].jobId });
+        } else if (count === 7 || count === 8) {
+          if (count === 7) {
+            assert.equal(value.jobId, jobId); assert.equal(value.status, 'completed');
+            assert.equal(value.asset.sha256, sha(wav));
+          } else assert.deepEqual(value, { status: 'diagnosed', remaining: 1 });
+          // The real job was found. Each deliberately wrong ID has its own
+          // failed query receipt, never claim the real job belongs to that ID.
+          const failed = visible[count === 7 ? 2 : 4];
+          const evidence = /详情引用 ([a-f0-9]{64})/u.exec(failed.text)?.[1];
+          assert(evidence);
+          emit('resolve_operation', { status: 'diagnosed', evidence,
+            finding: '错误任务号 ' + failed.value.lookup.jobId + ' 查询返回 404。已按原始回执找回 ' + jobId + ' 并核实完成，未重复提交。' });
         } else {
-          assert.equal(count, 7); assert.equal(value.jobId, jobId); assert.equal(value.status, 'completed');
-          assert.equal(value.asset.sha256, sha(wav));
+          assert.equal(count, 9);
+          assert.deepEqual(value, { status: 'diagnosed', remaining: 0 });
         }
         last = call;
         const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: call.id, type: 'function',
@@ -177,7 +189,7 @@ test('ordinary Main recovers a wrong media ID using original request and scoped 
         await delay(20);
       assert.deepEqual(errors, []);
       assert.equal(local.store.get<Run>('run', runId, owner)!.status, 'completed');
-      assert.equal(wires.length, 8); assert.equal(audioRequests.length, 1);
+      assert.equal(wires.length, 10); assert.equal(audioRequests.length, 1);
       assert.equal(api.store.list('generation', owner).length, 1);
       assert.equal(original(), originalRows);
       assert.deepEqual(local.store.get('tool-detail', originalSubmission!.id, owner), originalSubmission);

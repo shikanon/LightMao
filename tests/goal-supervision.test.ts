@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
 import { WorkflowService } from '../apps/agent/workflows.ts';
+import { goalRequestIntent } from '../apps/agent/goal-request-intent.ts';
 import { goalDigest } from '../apps/agent/long-horizon.ts';
 import { attestGoalRecoveryHostSnapshot } from '../apps/agent/goal-failure-recovery.ts';
 import type { AgentGoal, GoalEvidence, Run } from '../packages/shared/types.ts';
@@ -283,7 +284,9 @@ test('a true user amendment cancels the old review/candidate while automatic con
   fixture(({ service, create, advance }) => {
     const goal = create(),
       { intent, candidate } = submit(service, goal);
-    assert.equal(service.amend(owner, session, '继续').supervision?.currentReviewId, intent.id);
+    const decision = goalRequestIntent('继续',undefined,{action:'continue',quote:'继续'});
+    if (decision.action === 'amend') service.amend(owner, session, '继续');
+    assert.equal(service.goal(owner, session)?.supervision?.currentReviewId, intent.id);
     advance(1000);
     const changed = service.amend(
       owner,
@@ -552,9 +555,14 @@ test('an old goal receipt is charged to its original immutable goal even after t
       action: 'needs_user',
       summary: '用户明确停止此路径并启动另一个目标',
     });
-    const next = service.create(owner, session, project, '另一个明确授权的新目标', 'ark', {
+    const held = service.goal(owner, session)!;
+    const newObjective = '另一个明确授权的新目标';
+    assert.throws(() => service.create(owner, session, project, newObjective, 'ark', {}), /重置/);
+    assert.throws(() => service.create(owner, session, project, newObjective, 'ark', {},
+      {id:held.id,revision:held.revision - 1}), /重置/);
+    const next = service.create(owner, session, project, newObjective, 'ark', {
       evidencePolicy: 'artifact',
-    });
+    }, {id:held.id,revision:held.revision});
     const settled = service.recordReview(
       owner,
       session,

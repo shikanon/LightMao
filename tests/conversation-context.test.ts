@@ -210,6 +210,22 @@ async function fixture() {
     } else {
       const lastUser = body.messages.findLastIndex((m) => m.role === 'user');
       const prompt = text(body.messages[lastUser]);
+      const memory = prompt === '请记住：首帧缓存 = RenderCacheV1'
+        ? { action: 'remember', value: 'RenderCacheV1' }
+        : prompt === '更正：首帧缓存 从 RenderCacheV1 改为 RenderCacheV2'
+          ? { action: 'correct', previous: 'RenderCacheV1', value: 'RenderCacheV2' }
+          : undefined;
+      if (memory && lastUser === body.messages.length - 1) {
+        res.write(frame({ role: 'assistant', tool_calls: [{
+          index: 0, id: 'memory-' + memory.action, type: 'function',
+          function: { name: 'load_capabilities', arguments: JSON.stringify({
+            memory: { ...memory, quote: prompt, title: '首帧缓存' },
+          }) },
+        }] }));
+        res.write(frame({}, 'tool_calls'));
+        res.end('data: [DONE]\n\n');
+        return;
+      }
       if (prompt === 'PLAN_AFTER_COMPACTION') {
         const reports = body.messages.slice(lastUser + 1).filter(m => m.role === 'tool').length;
         if (reports < 2) {

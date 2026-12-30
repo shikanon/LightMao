@@ -6,8 +6,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import type { DreamComplete } from './project-dream-candidates.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 import { visualHash } from './visual-review-history.ts';
-import { unquotedInstructions } from '../../packages/shared/general-request-mode.ts';
-import { visualLocalOnly } from './visual-restrictions.ts';
+import { restricted, visualLocalOnly } from './visual-restrictions.ts';
 
 const roles = {
   planner: '作为规划员，找出依赖、可并行工作和最小可逆步骤。',
@@ -31,13 +30,7 @@ const clean = (s: string) =>
 const line = z.string().trim().min(1).max(500).transform(clean);
 const advice = z.object({ finding: line, nextCheck: line, uncertainty: line }).strict();
 export function consultationAllowed(target: Parameters<typeof visualLocalOnly>[0]) {
-  const prompt = unquotedInstructions(typeof target === 'string' ? target : target.objective);
-  return (
-    !visualLocalOnly(target) &&
-    !/(?:不要|不能|禁止|不允许|不得|别|无需|不用).{0,10}(?:协作|委派|模型|额外|调用|转发|外发|会审|咨询)|独立完成|(?:no|do not|don't|never) (?:delegate|delegation|subagents?|extra calls|consult)/iu.test(
-      prompt,
-    )
-  );
+  return !visualLocalOnly(target) && !restricted(target, 'consult');
 }
 
 /** Read-only consultations. No ambient session history, provider tools, files, or

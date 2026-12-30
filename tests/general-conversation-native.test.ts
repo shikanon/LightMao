@@ -8,7 +8,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { createApi } from '../apps/api/server.ts';
-import type { Project, Run, RunEvent, Session } from '../packages/shared/types.ts';
+import type { AgentGoal, Project, Run, RunEvent, Session } from '../packages/shared/types.ts';
 
 type Wire = {
   model: string;
@@ -24,7 +24,7 @@ const brief = { question: '如何确认两份统计一致？', evidence: '第一
 const consult = { name: 'consult_specialists', args: { roles: ['planner', 'reviewer'], ...brief } };
 
 // Independent gateway accounts keep each scenario below the normal 30 requests/minute limit.
-type Scenario = 'general conversations' | 'general delegation' | 'Canvas team';
+type Scenario = 'general continuity' | 'general conversations' | 'general delegation' | 'Canvas team';
 const runConversation = (scenario: Scenario) => test(
   scenario + ' with a local model and the real gateway',
   {
@@ -36,7 +36,7 @@ const runConversation = (scenario: Scenario) => test(
     const childTurns: Wire[] = [],
       turns: Wire[] = [],
       reviews: Wire[] = [];
-    const queue: { name: string; args: object }[] = [];
+    const queue: { name: string; args: object | (() => object) }[] = [];
     const upstream = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -77,7 +77,7 @@ const runConversation = (scenario: Scenario) => test(
                 index: 0,
                 id: child ? 'child-' + childTurns.length : 'step-' + turns.length,
                 type: 'function',
-                function: { name: call.name, arguments: JSON.stringify(call.args) },
+                function: { name: call.name, arguments: JSON.stringify(typeof call.args === 'function' ? call.args() : call.args) },
               },
             ],
           }
@@ -113,6 +113,7 @@ const runConversation = (scenario: Scenario) => test(
     await api.app.listen({ host: '127.0.0.1', port: 0 });
     const local = await createLocalAgent({
       dataDir: join(dir, 'agent'),
+      tickMs: 3600000,
       apiUrl: api.app.listeningOrigin,
     });
     try {
@@ -159,6 +160,60 @@ const runConversation = (scenario: Scenario) => test(
           assert.fail(type + ' missing: ' + (state().error || state().status));
         }
         return { url, state, events, waitFor };
+      }
+      if (scenario === 'general continuity') {
+        await t.test(
+          'a verified first write plus a complete read reaches another conversation',
+          async () => {
+            const path = 'verified.json';
+            const prompt = '请创建 verified.json，写入合法 JSON 然后完整回读核对格式。';
+            const first = await start(
+              prompt,
+              { name: 'load_capabilities', args: { requirements: [
+                { action: 'deliver', value: 'require', quote: prompt, path, format: 'json' },
+              ] } },
+              { name: 'write_file', args: { path, content: '{"result":"ok"}' } },
+              { name: 'read_file', args: { path } },
+            );
+            await first.waitFor('run.finished');
+            assert.equal(first.state().status, 'completed', first.state().error);
+            const next = await start('请核对 verified.json 的格式并简短回复。');
+            await next.waitFor('run.finished');
+            assert.ok(JSON.stringify(turns[0].messages).includes('首次写入后通过结构检查'));
+          },
+        );
+        await t.test(
+          'unambiguous continuous requests start a stoppable general Goal with no explicit mode',
+          async () => {
+            const session = await post<Session>('/local/sessions', { projectId: project.id });
+            const prompt = '修复网页直到测试通过';
+            queue.push({
+              name: 'load_capabilities',
+              args: { requirements: [{ action: 'continuous', value: 'require', quote: prompt }] },
+            });
+            const run = await post<Run>('/local/sessions/' + session.id + '/runs', {
+              prompt,
+              mode: 'ark',
+              expertTeamChoice: 'none',
+            });
+            // The first model turn interprets the quoted instruction. Only then
+            // can the host bind the original request to its ongoing Goal.
+            const current = () => local.store.get<Run>('run', run.id, login.user.id)!;
+            const deadline = Date.now() + 15000;
+            while (current().status === 'running' && Date.now() < deadline) await delay(25);
+            const bound = current();
+            assert.equal(bound.workMode, 'goal', bound.error);
+            assert.ok(bound.goalId);
+            const goal = local.store.get<AgentGoal>('agent-goal', bound.goalId, login.user.id)!;
+            assert.equal(goal.status, 'active');
+            assert.equal(goal.objective, prompt);
+            const paused = await post<AgentGoal>('/local/sessions/' + session.id + '/goal/control', {
+              action: 'pause', revision: goal.revision,
+            });
+            assert.equal(paused.status, 'paused');
+          },
+        );
+        return;
       }
       if (scenario === 'general delegation') {
         await t.test(
@@ -297,8 +352,8 @@ const runConversation = (scenario: Scenario) => test(
           assert.equal(system.includes('LightMao game dev'), team);
           for (const name of ['read_file', 'apply_patch', 'update_plan', 'request_user_choice'])
             assert(tools().includes(name), name);
-          for (const name of ['verify_project', 'consult_specialists'])
-            assert.equal(tools().includes(name), team, name);
+          assert.equal(tools().includes('verify_project'), team);
+          assert(!tools().includes('consult_specialists'));
           assert.match(JSON.stringify(turns[1].messages), /working-memory-v1/);
           const last = turns[2].messages;
           const index = last.find((m) => String(m.content).includes('working-memory-v1'));
@@ -315,7 +370,19 @@ const runConversation = (scenario: Scenario) => test(
           );
         },
       );
-      if (team) return;
+      if (team) {
+        await t.test('the model can request consultation without losing the user choice tool', async () => {
+          const run = await start('请安排一次独立会审。',
+            { name: 'load_capabilities', args: { groups: ['consultation'] } });
+          await run.waitFor('run.finished');
+          assert.equal(run.state().status, 'completed', run.state().error);
+          assert(!tools().includes('consult_specialists'));
+          const next = turns[1].tools?.map(tool => tool.function.name) ?? [];
+          for (const name of ['consult_specialists', 'request_user_choice', 'load_capabilities'])
+            assert(next.includes(name), name);
+        });
+        return;
+      }
       await t.test(
         'identical validation failures prompt a correction and end an unproductive loop',
         async () => {
@@ -334,10 +401,16 @@ const runConversation = (scenario: Scenario) => test(
         const path = 'corrected.txt';
         await writeFile(join(project.root, path), 'correct request');
         const invalid = { name: 'read_file', args: { path, offset: -1 } };
-        const r = await start('读取 corrected.txt。', invalid, invalid, {
-          name: 'read_file',
-          args: { path, limit: 3 },
+        const ref = (turn: number) => /详情引用 ([a-f0-9]{64})/u.exec(result(turn))?.[1];
+        const corrected = (failed: number, checked: number) => ({
+          name: 'resolve_operation',
+          args: () => ({ status: 'superseded', ids: [ref(failed)], evidence: ref(checked),
+            finding: '修正负偏移量后已分两页读完 corrected.txt。' }),
         });
+        const r = await start('读取 corrected.txt。', invalid, invalid,
+          { name: 'read_file', args: { path, limit: 3 } },
+          { name: 'read_file', args: { path, offset: 3 } },
+          corrected(1, 3), corrected(2, 4));
         await r.waitFor('run.finished');
         assert.equal(r.state().status, 'completed', r.state().error);
         assert.equal(r.state().toolErrorCount, 2);
@@ -473,38 +546,6 @@ const runConversation = (scenario: Scenario) => test(
           assert.match(result(3), /已经请求过会审/);
         },
       );
-      await t.test(
-        'a verified first write plus a complete read reaches another conversation',
-        async () => {
-          const path = 'verified.json';
-          const prompt = '请创建 verified.json，写入合法 JSON 然后完整回读核对格式。';
-          const first = await start(
-            prompt,
-            { name: 'write_file', args: { path, content: '{"result":"ok"}' } },
-            { name: 'read_file', args: { path } },
-          );
-          await first.waitFor('run.finished');
-          assert.equal(first.state().status, 'completed', first.state().error);
-          const next = await start('请核对 verified.json 的格式并简短回复。');
-          await next.waitFor('run.finished');
-          assert.ok(JSON.stringify(turns[0].messages).includes('首次写入后通过结构检查'));
-        },
-      );
-      await t.test(
-        'unambiguous continuous requests start a stoppable general Goal with no explicit mode',
-        async () => {
-          const session = await post<Session>('/local/sessions', { projectId: project.id });
-          const run = await post<Run>('/local/sessions/' + session.id + '/runs', {
-            prompt: '修复网页直到测试通过',
-            mode: 'ark',
-            expertTeamChoice: 'none',
-          });
-          assert.equal(run.workMode, 'goal');
-          assert.ok(run.goalId);
-          await post('/local/runs/' + run.id + '/stop', {});
-          assert.equal(local.store.get<Run>('run', run.id, login.user.id)?.status, 'cancelled');
-        },
-      );
     } finally {
       await local.app.close();
       await api.app.close();
@@ -516,5 +557,6 @@ const runConversation = (scenario: Scenario) => test(
 );
 
 runConversation('general conversations');
+runConversation('general continuity');
 runConversation('general delegation');
 runConversation('Canvas team');

@@ -235,7 +235,7 @@ test('the real SDK caps oversized read requests before permission checks, keepin
     const archive = new ToolContextArchive(store);
     const executor = {} as IsolatedExecutor;
     const tools: AgentTool[] = [
-      ...createProjectTools('.', ['read_file', 'write_file'], executor, undefined, false, new DerivedDelivery('')),
+      ...createProjectTools('.', ['read_file', 'write_file'], executor, undefined, false, new DerivedDelivery()),
       archive.reader(scope),
       archive.archiveSearcher(scope),
       sessionHistoryReader({} as SessionService, scope),

@@ -307,26 +307,28 @@ for (const path of config.media) {
       const match = /<lightmao_media_submission_inbox data_only="true">\n([\s\S]*?)\n<\/lightmao_media_submission_inbox>/u.exec(system);
       return match ? JSON.parse(match[1]) : null;
     };
-    assert.equal(inbox(requests[1]).items[0].originalSubmission.status, 'created');
+    const offset = Number(tools.some(v => v.detail.toolCallId === 'media-inbox-0' &&
+      v.detail.name === 'load_capabilities' && !v.detail.isError));
+    assert.equal(inbox(requests[offset + 1]).items[0].originalSubmission.status, 'created');
     const imports = tools.filter(v => v.detail.name === 'import_generated_asset');
     if (e.boundary === 'import') {
-      const item = inbox(requests[2]).items.find((v: any) => v.jobId === e.jobId);
+      const item = inbox(requests[offset + 2]).items.find((v: any) => v.jobId === e.jobId);
       assert.equal(item.status, 'completed');
       assert.equal(item.originalSubmission.status, 'created');
       assert.equal(item.integration, 'not_verified_by_this_inbox');
       assert.equal(item.audioMetadata.evidence, 'backend_metadata_only');
-      const requestEvent = events.filter(v => v.kind === 'model.request')[2];
+      const requestEvent = events.filter(v => v.kind === 'model.request')[offset + 2];
       const capacity = events.filter(v => v.kind === 'context.source_capacity' && v.sequence < requestEvent.sequence).at(-1)!;
       const observation = events.filter(v => v.kind === 'media.submission_inbox.observed' && v.sequence < capacity.sequence).at(-1)!;
       assert(capacity && observation);
-      assert.deepEqual(payload(observation).items, inbox(requests[2]).items);
+      assert.deepEqual(payload(observation).items, inbox(requests[offset + 2]).items);
       assert.equal(imports.length, 1);
       const imported = JSON.parse(imports[0].value.result.content[0].text);
       const wav = await readFile(join(get('project', e.projectId).root, 'audio/actual.wav'));
       assert.equal(sha(wav), imported.sha256);
       assert.equal(imports[0].value.arguments.expectedSha256, imported.sha256);
       assert.equal(imported.jobId, e.jobId);
-    } else { assert.equal(inbox(requests[2]), null); assert.equal(imports.length, 0); }
+    } else { assert.equal(inbox(requests[offset + 2]), null); assert.equal(imports.length, 0); }
     for (const row of e.inboxes) {
       assert.equal(sha(JSON.stringify(row.value)), row.sha256);
       assert.equal(row.value.scope.runId, e.runId);

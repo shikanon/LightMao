@@ -197,9 +197,11 @@ test('on-device summaries require a supported stable window and explicit sharing
   await f.tick(window);
   await f.tick(window);
   assert.equal(f.counts().captures, 1);
-  assert.deepEqual(f.activity.forModel(f.a, '刚才看了什么'), []);
+  assert.deepEqual(f.activity.forModel(f.a, '刚才看了什么', true), []);
   f.change({ shareSummaries: true });
-  assert.ok(f.activity.forModel(f.a, '刚才看了什么').some((v) => v.excerpt?.includes('异常')));
+  assert.ok(
+    f.activity.forModel(f.a, '刚才看了什么', true).some((v) => v.excerpt?.includes('异常')),
+  );
   assert.deepEqual(f.activity.forModel(f.a, '你好'), []);
   for (let i = 0; i < 12; i++) {
     const fg = { ...window, title: '当前窗口 ' + i };
@@ -208,7 +210,7 @@ test('on-device summaries require a supported stable window and explicit sharing
   }
   assert.equal(f.counts().captures, 8);
   f.change({ pausedUntil: new Date(f.time() + 360000).toISOString() });
-  assert.deepEqual(f.activity.forModel(f.a, '刚才看了什么'), []);
+  assert.deepEqual(f.activity.forModel(f.a, '刚才看了什么', true), []);
   const count = f.counts().probes;
   await f.tick(window);
   assert.equal(f.counts().probes, count);
@@ -297,20 +299,23 @@ test('local priorities expire at calendar boundaries without being turned into a
   const { focusRequest } = await import('../apps/agent/personal/attention.ts');
   const { a, change } = await fixture(t);
   const time = new Date(2026, 11, 29, 9, 42);
-  const focus = focusRequest('上午我只看演示的消息', time)!;
+  const focus = focusRequest('演示的消息', 'morning', time)!;
   assert.equal(focus.focusUntil, new Date(2026, 11, 29, 12).toISOString());
   assert.equal(
-    focusRequest('本周我最关注年底总结', time)?.focusUntil,
+    focusRequest('年底总结', 'week', time)?.focusUntil,
     new Date(2027, 0, 4, 0).toISOString(),
   );
-  assert.equal(focusRequest('我最关注什么？'), undefined);
-  assert.equal(focusRequest('今天我最关注汇报，帮我整理一下'), undefined);
+  assert.equal(
+    focusRequest('汇报', 'afternoon', time).focusUntil,
+    new Date(2026, 11, 29, 18).toISOString(),
+  );
+  assert.equal(focusRequest('今天').focusUntil, undefined);
   const past = change({ ...focus, focusUntil: new Date(Date.now() - 100).toISOString() });
   assert.equal(a.preferences().focus, '');
   assert.throws(() => a.configure({ history: true }, past.revision), /设置/);
   assert.equal(a.preferences().history, false);
   assert.equal(a.memory().length, 0);
-  change(focusRequest('现在先看发版', time)!);
+  change(focusRequest('发版', undefined, time)!);
   assert.equal(a.preferences().focus, '发版');
 });
 
@@ -329,4 +334,108 @@ test('an empty window sample can retry after the cooldown, without continuous ca
   assert.equal(f.activity.list(f.a)[0].excerpt, '窗口可见 failed');
   for (let i = 0; i < 12; i++) await f.tick(window);
   assert.equal(count, 2);
+});
+
+test('research verification binds each supplied ref to an actual source read in this project run', async (t) => {
+  const { a, db } = await fixture(t);
+  const { ToolContextArchive } = await import('../apps/agent/tool-context.ts');
+  const { researchEvidence } = await import('../apps/agent/personal/work.ts');
+  const archive = new ToolContextArchive(db);
+  const scope = { ownerId: a.owner, projectId: 'p', runId: 'r', sessionId: 's' };
+  const run = {
+    id: 'r',
+    projectId: 'p',
+    sessionId: 's',
+    toolCount: 5,
+    toolErrorCount: 1,
+  } as import('../packages/shared/types.ts').Run;
+  function receipt(id: string, name: string, failed = false, runId = 'r') {
+    const d = archive.save(
+      { ...scope, runId },
+      { id, name, arguments: { path: 'facts.md' } },
+      {
+        content: [{ type: 'text', text: failed ? 'unavailable' : '演示范围为原型' }],
+        details: failed ? { failed: true } : {},
+      },
+      failed,
+      new Date().toISOString(),
+    );
+    return 'r_' + d.id.slice(0, 12);
+  }
+  for (const name of [
+    'list_files',
+    'read_skill_resource',
+    'computer_wait',
+    'browser_open',
+    'load_capabilities',
+  ])
+    assert.equal(researchEvidence(a, run, '结论 ' + receipt(name, name)), false);
+  const failed = receipt('failed', 'read_file', true),
+    ok = receipt('fixed', 'read_file');
+  assert.equal(researchEvidence(a, run, '未提供来源'), false);
+  assert.equal(researchEvidence(a, run, '结论 ' + failed), false);
+  const earlier = '上一轮来源 ' + receipt('old', 'read_file', false, 'earlier');
+  assert.equal(researchEvidence(a, run, earlier), false);
+  assert.equal(researchEvidence(a, run, earlier, ['earlier', 'r']), true);
+  assert.equal(researchEvidence(a, run, ok), false);
+  assert.equal(researchEvidence(a, run, '演示范围为原型。' + ok + '\n另一个没有来源的结论'), false);
+  assert.equal(researchEvidence(a, run, '结论 ' + ok + ' r_aaaaaaaaaaaa'), false);
+  assert.equal(researchEvidence(a, run, '演示范围为原型。见 facts.md ' + ok), true);
+});
+
+test('a delegated requirement is the original branch quote, including amended text, never the model summary', async (t) => {
+  const { a } = await fixture(t);
+  const { preparePlan, publish, userSources } = await import('../apps/agent/personal/plan.ts');
+  const { proposal } = await import('../apps/agent/personal/model.ts');
+  const parse = (items: object[]) => {
+    const p = proposal.parse({ kind: 'plan', confirm: false, items });
+    if (p.kind !== 'plan') assert.fail();
+    return p;
+  };
+  const input = 'A项目只出方案，B项目修复登录';
+  const msg = a.say(input, { role: 'user' });
+  const b = {
+    projectName: 'B',
+    title: '修复登录',
+    objective: '模型建议',
+    intent: 'execute',
+    source: 'B项目修复登录',
+  };
+  const first = preparePlan(
+    a,
+    [],
+    parse([
+      {
+        projectName: 'A',
+        title: '方案',
+        objective: '说明',
+        intent: 'discuss',
+        source: 'A项目只出方案',
+      },
+      b,
+    ]),
+    msg,
+    new Map(),
+  );
+  assert.equal(first.work.length, 1);
+  assert.equal(first.discussionItems.length, 1);
+  const plan = publish(a, first.work, false);
+  const w = a.work(first.work[0].id);
+  const amendment = a.say('请运行 pytest -q', { role: 'user', replyTo: plan.id });
+  const updated = preparePlan(
+    a,
+    [],
+    parse([{ ...b, source: undefined, workId: w.id }]),
+    amendment,
+    new Map([[w.id, w.version]]),
+    plan,
+  ).work[0];
+  assert.deepEqual(userSources(a, updated), [
+    { id: msg.id, text: b.source },
+    { id: amendment.id, text: amendment.text },
+  ]);
+  assert(!updated.instructions.includes('方案'));
+  assert(!updated.instructions.includes('模型建议'));
+  a.put('message', { ...msg, hidden: true });
+  assert.throws(() => userSources(a, updated), /变化/);
 });

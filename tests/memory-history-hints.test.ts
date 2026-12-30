@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Fastify from 'fastify';
 import { Store } from '../packages/shared/store.ts';
-import { grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, grantMemoryProject, memoryTempDir } from './project-memory-fixture.ts';
 import { historyTrace } from '../apps/agent/history-traces.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
@@ -317,7 +317,7 @@ test('incremental review excludes turn and session instructions and assistant ec
       updatedAt: new Date().toISOString(),
       messages: [
         { id: 'm1', role: 'user', text: '公开约定写入项目中的日期格式为 ISO。' },
-        { id: 'm2', role: 'user', text },
+        assignMemory({ id: 'm2', role: 'user', text },id,{action:id==='session'?'session':'turn',title:'报表模板',value:'私密模板'}),
         { id: 'm3', role: 'assistant', text: '已将输出模板切换为私密模板。' },
       ],
     });

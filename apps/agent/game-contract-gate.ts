@@ -1,6 +1,6 @@
 import type { AgentGoal, AgentPlan, WorkMode } from '../../packages/shared/types.ts';
 import type { GameCollaborationResult } from './game-collaboration-orchestrator.ts';
-import { collaborationIntent, collaborationOptOut } from './collaboration-policy.ts';
+import { collaborationIntent } from './collaboration-policy.ts';
 import { gameReferenceRequired } from './game-reference-policy.ts';
 import { normalizeReadPath } from './read-coverage.ts';
 import { gameContractFormatGuide } from './game-contract-format.ts';
@@ -11,6 +11,7 @@ type CanonicalGoal = Pick<AgentGoal, 'objective' | 'userConstraints'> & {
   contractHash: string;
 };
 export interface GameContractGateInput {
+  constraints?: readonly import('../../packages/shared/task-requirements.ts').TaskConstraint[];
   /** Only the host supplies this canonical WorkflowService policy, never model JSON. */
   goal?: CanonicalGoal;
   referenceIds: readonly string[];
@@ -90,11 +91,6 @@ export function gameContractRepairFocusAllowed(
     name: 'edit_file', arguments: { path: contractPath },
   });
 }
-const smallRepair = (text: string) =>
-  /^(?:(?:请|帮我|麻烦|只要|仅需|只|仅|先只)\s*)?(?:修改|修复|调整|改成|fix\b|change\b)/i.test(
-    text.trim(),
-  ) && /一个|一处|单个|按钮|文案|颜色|\bone\b|\ba button\b/i.test(text);
-
 /** This is a workflow prerequisite, not read-only mode, new authority or user approval. */
 export function gameContractPrerequisite(input: GameContractGateInput) {
   const goal = input.goal;
@@ -108,12 +104,8 @@ export function gameContractPrerequisite(input: GameContractGateInput) {
     input.automatic.contractHash === goal.contractHash &&
     (input.automatic.result.status === 'waiting_contract' ||
       input.automatic.result.nextAction === 'reconcile_review') &&
-    !smallRepair(goal.objective) &&
-    ![goal.objective, ...(goal.userConstraints || []).map((c) => c.text)].some(
-      collaborationOptOut,
-    ) &&
-    collaborationIntent(goal.objective, { goal: true, autoOnly: true }) === 'complex_game' &&
-    gameReferenceRequired(goal, new Set(input.referenceIds))
+    collaborationIntent(input.constraints, { goal: true, autoOnly: true }) === 'complex_game' &&
+    gameReferenceRequired({ ...goal, constraints: input.constraints }, new Set(input.referenceIds))
   );
 }
 

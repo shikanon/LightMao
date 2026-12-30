@@ -27,6 +27,11 @@ type Receipt = Pick<
   changes?: { path: string; deleted: boolean }[];
 };
 
+export const resultFileTools = [
+  'write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate',
+  'import_generated_asset', 'import_reference_frame', 'export_video_clip',
+];
+
 // Describe failed attempts, never infer a final verdict from their count. Do not
 // forward tool output, arguments or the contents of a file to the result card.
 function issueReason({ name, summary }: Receipt) {
@@ -66,10 +71,21 @@ export function liveRunResults(events: RunEvent[], runId?: string) {
   return summarizeResults(receipts);
 }
 
-export function summarizeResults(receipts: Iterable<Receipt>): RunResults | undefined {
+// Strings are paths verified by the host (shell outputs or completed goal evidence).
+// Replay them alongside receipts so a later deletion also removes earlier rounds' outputs.
+export function summarizeResults(receipts: Iterable<Receipt | string>, includeAllFiles = false): RunResults | undefined {
   const files = new Map<string, boolean>();
   const issues: RunResults['issues'] = [];
+  function record(path: unknown, deleted: boolean) {
+    if (!validProjectPath(path) || /[:?#]/.test(path) || (!includeAllFiles && !outputKind(path))) return;
+    files.delete(path);
+    if (!deleted) files.set(path, false);
+  }
   for (const receipt of receipts) {
+    if (typeof receipt === 'string') {
+      if (!files.has(receipt)) record(receipt, false);
+      continue;
+    }
     const { name, state, isError, sourceMutation } = receipt;
     if (isError || state === 'failed' || state === 'unknown') {
       const reason = issueReason(receipt);
@@ -84,7 +100,7 @@ export function summarizeResults(receipts: Iterable<Receipt>): RunResults | unde
       if (files.has(path)) files.set(path, true);
       continue;
     }
-    if (!['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name)) continue;
+    if (!resultFileTools.includes(name)) continue;
     // A patch can both add and delete files. Only its journal distinguishes the two.
     const targets = sourceMutation
       ? sourceMutation.effects.flatMap((effect) =>
@@ -98,11 +114,7 @@ export function summarizeResults(receipts: Iterable<Receipt>): RunResults | unde
       (name === 'apply_patch'
         ? []
         : targets.map((path) => ({ path, deleted: name === 'delete_file' })));
-    for (const { path, deleted } of changes) {
-      if (!validProjectPath(path) || /[:?#]/.test(path) || !outputKind(path)) continue;
-      files.delete(path);
-      if (!deleted) files.set(path, false);
-    }
+    for (const { path, deleted } of changes) record(path, deleted);
   }
   if (!files.size) return;
   // Latest write first within each group. A later README must not bury a page.

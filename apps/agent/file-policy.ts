@@ -171,17 +171,17 @@ const mutations = new Set([
   'computer_action',
 ]);
 
-/** Only the MCP adapter's project-approved read-only tools have parallel executionMode. */
+/** An approved read can also be sequential on a mixed-access MCP connection. */
 export function fileToolBlocked(policy: FilePolicy, name: string, executionMode?: string) {
   if (policy === 'normal') return false;
   if (typeof policy === 'object') {
-    if (writerTools.has(name) || name === 'apply_subagent_changes') return fileToolBlocked(policy.global, name);
+    if (writerTools.has(name) || name === 'apply_subagent_changes' || name === 'computer_action') return fileToolBlocked(policy.global, name);
     if (name === 'bash' || name === 'powershell') return !policy.shell;
-    return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
+    return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel' && executionMode !== 'read-only');
   }
   if (name === 'write_file' || name === 'export_video_clip') return policy !== 'create-only' && policy !== 'no-delete';
   if (name === 'edit_file') return policy !== 'edit-only' && policy !== 'no-delete';
-  return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel');
+  return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel' && executionMode !== 'read-only');
 }
 
 export function fileExecutionBlock(

@@ -41,10 +41,12 @@ for (const continuationOnly of [true, false]) test(
           )
           .findLast(Boolean);
         assert(tag, 'expected a known user instruction');
-        const turn = (requests.get(tag) || 0) + 1;
-        requests.set(tag, turn);
         const handoff = tag === 'handoff';
         const retry = tag === 'observationRetry';
+        // Round zero registers the user's staging choice. The same input alone
+        // cannot activate progress tools.
+        const turn = (requests.get(tag) ?? (handoff || retry ? -1 : 0)) + 1;
+        requests.set(tag, turn);
         const longReply = tag === 'longReply';
         const finished = (retry && turn === 4) || tag === 'resume' || (tag === 'recoverLength' && turn === 3) || (longReply && turn === 6) || (tag === 'unique' && turn === checkpoint + 1) || (handoff && turn === 10);
         if (handoff && turn === 8) {
@@ -91,7 +93,7 @@ for (const continuationOnly of [true, false]) test(
             assert.match(JSON.stringify(body.messages), /上次生成达到单次输出上限/);
             assert(!JSON.stringify(body.messages).includes('fixture'.repeat(10)));
           }
-        const name = handoff ? (turn === 8 ? 'record_progress' : turn === 9 ? 'read_progress' : 'read_file')
+        const name = turn === 0 ? 'load_capabilities' : handoff ? (turn === 8 ? 'record_progress' : turn === 9 ? 'read_progress' : 'read_file')
           : retry && turn === 3 ? 'write_file'
           : tag === 'mixed' ? ['read_file', 'project_memory', 'search_archive'][(turn - 1) % 3]
           : truncated ? 'write_file' : turn === 1 ? 'read_file' : 'read_tool_result';
@@ -137,7 +139,8 @@ for (const continuationOnly of [true, false]) test(
                   function: {
                     name,
                     arguments: JSON.stringify(
-                      handoff ? turn === 9 ? {} : turn === 8 ? { summary: 'RESUME_POINT', gaps: ['check last section'] }
+                      turn === 0 ? {requirements:[{action:'staged',value:'require',quote:'分阶段执行并验证这个项目'}]}
+                      : handoff ? turn === 9 ? {} : turn === 8 ? { summary: 'RESUME_POINT', gaps: ['check last section'] }
                         : { path: 'large.txt', offset: (turn - 1) * 4000, limit: 4000 }
                       : retry && turn === 3 ? { path: 'after-retry.txt', createOnly:true, content:'verified next step' }
                       : truncated
@@ -300,7 +303,7 @@ for (const continuationOnly of [true, false]) test(
         const retry = await run(await session(), 'observationRetry');
         assert.equal(retry.status, 'completed', retry.error);
         assert.equal(requests.get('observationRetry'), 4);
-        assert.equal(retry.toolCount, 2);
+        assert.equal(retry.toolCount, 3);
         assert.equal(await readFile(join(project.root, 'after-retry.txt'),'utf8'), 'verified next step');
         assert.deepEqual((await readdir(join(dir,'agent'))).filter(x => x.startsWith('act-')), []);
         assert.deepEqual(failures, []);
@@ -347,7 +350,7 @@ for (const continuationOnly of [true, false]) test(
       const handoff = await run(await session(), 'handoff');
       assert.equal(handoff.status, 'completed', handoff.error);
       assert.equal(requests.get('handoff'), 10);
-      assert.equal(handoff.toolCount, 9);
+      assert.equal(handoff.toolCount, 10);
       assert.equal((await journals()).length, 1);
       const markdown = await readFile(join(dir,'agent',(await journals())[0],'progress.md'),'utf8');
       assert.match(markdown, /RESUME_POINT/);

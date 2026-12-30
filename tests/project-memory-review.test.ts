@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Store } from '../packages/shared/store.ts';
-import { grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
+import { assignMemory, grantMemoryProject, localMemoryIndex, memoryTempDir } from './project-memory-fixture.ts';
 import {
   ProjectMemoryFiles,
   reconcileAllProjectMemory,
@@ -85,6 +85,7 @@ const correction: Message = {
   role: 'user',
   text: '更正：引擎版本从 4.1 改为 4.2',
 };
+assignMemory(correction,session,{action:'correct',title:'引擎版本',previous:'4.1',value:'4.2'});
 
 test('later scoped user correction is distinct evidence and follows the accepted revision', async (t) => {
   const f = await fixture(t);
@@ -95,6 +96,7 @@ test('later scoped user correction is distinct evidence and follows the accepted
     message: original,
   });
   const other = { ...correction, id: 'other', text: '更正：导出版本从 4.1 改为 4.2' };
+  assignMemory(other,session,{action:'correct',title:'导出版本',previous:'4.1',value:'4.2'});
   f.messages(
     original,
     other,
@@ -158,6 +160,7 @@ test('a newer authentic user correction supersedes a matching decision across se
     text: '更正：引擎版本从 4.1 改为 4.3',
     at: '2026-12-12T12:00:00Z',
   };
+  assignMemory(sameSession,session,{action:'correct',title:'引擎版本',previous:'4.1',value:'4.2'});
   f.messages(first, sameSession);
   const note = await f.approve('engine', {
     title: '引擎版本',
@@ -173,6 +176,8 @@ test('a newer authentic user correction supersedes a matching decision across se
   const wrong = { ...latest, id: 'earlier', at: '2026-12-10T12:00:00Z' };
   const host = { ...latest, id: 'host', origin: 'host-diagnostic' };
   const noOldValue = { ...latest, id: 'no-old-value', text: '更正：引擎版本应为 4.3' };
+  for (const item of [latest,wrong,host]) assignMemory(item,later,{action:'correct',title:'引擎版本',previous:'4.1',value:'4.3'});
+  assignMemory(noOldValue,later,{action:'correct',title:'引擎版本',value:'4.3'});
   f.store.put('session', owner, {
     id: later,
     projectId: project,
@@ -217,6 +222,7 @@ test('an explicit later version assignment can recover its unique old version an
     ...correction,
     text: ' '.repeat(2600) + '\n' + statement + '\n' + '这段只是背景。'.repeat(450),
   };
+  assignMemory(late,session,{action:'correct',title:'引擎版本',value:'4.2',quote:statement});
   f.messages(original, pasted, late);
   assert.equal(await f.memory.observeUserCorrection(owner, project, session, pasted.id), 0);
   assert.equal(await f.memory.observeUserCorrection(owner, project, session, late.id), 1);
@@ -276,7 +282,7 @@ test('Dreaming caps costly scans, prioritizes known changes and advances the col
   // Both high-priority records are outside the initial rotation.
   const corrected = notes[40], drifted = notes[39];
   await f.memory.review(owner, project, corrected.id, 1, 'approved');
-  f.messages(original, {...correction, text: '更正：' + corrected.title + '从 4.1 改为 4.2'});
+  f.messages(original, assignMemory({...correction, text: '更正：' + corrected.title + '从 4.1 改为 4.2'},session,{action:'correct',title:corrected.title,previous:'4.1',value:'4.2'}));
   assert.equal(await f.memory.observeUserCorrection(owner, project, session, correction.id), 1);
   await writeFile(join(f.root, path), 'export const version = 2;');
   await f.memory.inspect(owner, project, drifted.id);
@@ -565,6 +571,7 @@ test('first-turn excerpts support direct citations and a later explicit correcti
   const msg = { id: 'followup', role: 'user' as const, mode: 'ark' as const, at: new Date().toISOString(),
     text: '更正：构建命令改用 pnpm build' };
   f.store.put('session', owner, { id: session, projectId: project, messages: [assistant] });
+  assignMemory(msg,session,{action:'correct',title:'构建命令',value:'pnpm build'});
   intake.captureUserMessage(owner, project, session, msg);
   f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, msg] });
   const flagged = await f.memory.entry(owner, project, approved.id);
@@ -577,6 +584,7 @@ test('first-turn excerpts support direct citations and a later explicit correcti
   await f.memory.setRankingFeedback(owner, project, approved.id, approved.revision, 'restore', '此规则仅用于旧版镜像');
   assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback, undefined);
   const natural = { ...msg, id: 'natural', text: '刚才那条经验不适用' };
+  assignMemory(natural,session,{action:'feedback'});
   intake.captureUserMessage(owner, project, session, natural);
   f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, natural] });
   assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback?.reason, natural.text);
@@ -584,6 +592,7 @@ test('first-turn excerpts support direct citations and a later explicit correcti
   intake.recordRecall(owner, project, run, [competing.id], 'shown');
   intake.recordCitations(owner, project, run, `[memory:${approved.id}] [memory:${competing.id}]`);
   const ambiguous = { ...msg, id: 'which', text: '你刚才引用的那条记忆用错了' };
+  assignMemory(ambiguous,session,{action:'feedback'});
   intake.captureUserMessage(owner, project, session, ambiguous);
   f.store.put('session', owner, { id: session, projectId: project, messages: [assistant, ambiguous] });
   assert.equal((await f.memory.entry(owner, project, approved.id)).rankingFeedback, undefined);

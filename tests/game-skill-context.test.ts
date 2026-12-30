@@ -1,6 +1,7 @@
+import { gameRule } from './helpers/game-scope.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activateGameSkill, activateGameRoleSkill } from '../apps/agent/game-skill-context.ts';
+import { activateGameSkill, activateGameRoleSkill, isComplexGameSkillTask } from '../apps/agent/game-skill-context.ts';
 import { createSkillReader } from '../apps/agent/skill-tools.ts';
 import type { LocalSkills } from '../apps/agent/skills.ts';
 import { gameDevelopmentSkills } from '../packages/shared/game-development-skills.ts';
@@ -22,11 +23,12 @@ function fixture(current?: Skill) {
   return { skills, reader, reads };
 }
 
-test('a simple game request automatically loads only the current versioned entry skill through the ordinary reader', async () => {
+test('a declared playtest loads only the current versioned entry skill through the ordinary reader', async () => {
   const { skills, reader, reads } = fixture();
   const before = structuredClone(skills);
   const context = await activateGameSkill({
     objective,
+    constraints: [gameRule('playtest', objective)],
     planning: false,
     goal: true,
     skills,
@@ -61,7 +63,7 @@ test('small edits, analysis, Plan and unrelated work do not automatically read g
   assert.deepEqual(reads, []);
 });
 
-test('single-sentence asset work reads one current artist body without requiring a whole-game or collaboration request', async () => {
+test('declared asset work reads one current artist body without requiring a whole-game or collaboration request', async () => {
   for (const objective of [
     '根据这段游戏视频，制作与原片一致的一名主角和攻击动画，先展示素材效果并与原视频对比。',
     '为Godot制作主角的攻击序列帧',
@@ -78,6 +80,7 @@ test('single-sentence asset work reads one current artist body without requiring
       before = structuredClone(skills);
     const result = await activateGameSkill({
       objective,
+      constraints: [gameRule('gameAssets', objective)],
       planning: false,
       goal: false,
       skills,
@@ -122,10 +125,11 @@ test('asset-only goals retain the artist after whole-game quality routing and ne
     'Recreate this game character and its attack animation',
   ]) {
     const { skills, reader, reads } = fixture();
-    assert.equal(collaborationIntent(objective, { goal: true, autoOnly: true }), undefined);
+    const constraints = [gameRule('gameAssets', objective)];
+    assert.equal(collaborationIntent(constraints, { goal: true, autoOnly: true }), undefined);
     for (const phase of ['orchestration', 'artifact-review', 'art-production'] as const) {
       const activated = await activateGameSkill({
-        objective,
+        objective, constraints,
         planning: false,
         goal: true,
         skills,
@@ -136,9 +140,10 @@ test('asset-only goals retain the artist after whole-game quality routing and ne
       assert.equal(activated?.phase, 'art-production');
     }
     assert.deepEqual(reads, Array(3).fill('game-art-production'));
-    assert.equal(collaborationInstructions({ objective, goal: true }), '');
+    assert.equal(collaborationInstructions({ objective, constraints, goal: true }), '');
     assert.match(
-      collaborationInstructions({ objective: objective + '，让子Agent协作', goal: true }),
+      collaborationInstructions({ objective: objective + '，让子Agent协作', goal: true,
+        constraints: [...constraints, gameRule('collaborate', '让子Agent协作')] }),
       /不自动添加玩法/,
     );
   }
@@ -156,8 +161,9 @@ test('whole-game objectives and canonical amendments keep orchestration despite 
     },
   ]) {
     const { skills, reader } = fixture();
+    const constraints = [gameRule('playtest', input.userConstraints?.[0] ?? input.objective)];
     const activated = await activateGameSkill({
-      ...input,
+      ...input, constraints,
       planning: false,
       goal: true,
       skills,
@@ -165,7 +171,7 @@ test('whole-game objectives and canonical amendments keep orchestration despite 
       phase: 'orchestration',
     });
     assert.equal(activated?.skillId, 'game-development-orchestration', JSON.stringify(input));
-    assert.match(collaborationInstructions({ ...input, goal: true }), /玩法、框架/);
+    assert.match(collaborationInstructions({ ...input, constraints, goal: true }), /玩法、框架/);
   }
 });
 
@@ -176,14 +182,14 @@ test('disabled, missing, changed or revoked skills cannot be activated from stal
   ]) {
     const { skills, reader } = fixture(current);
     assert.equal(
-      await activateGameSkill({ objective, planning: false, goal: true, skills, reader }),
+      await activateGameSkill({ objective, constraints: [gameRule('playtest', objective)], planning: false, goal: true, skills, reader }),
       undefined,
     );
   }
   const { skills, reader, reads } = fixture();
   assert.equal(
     await activateGameSkill({
-      objective,
+      objective, constraints: [gameRule('playtest', objective)],
       planning: false,
       goal: true,
       skills: skills.filter((skill) => skill.slug !== 'game-development-orchestration'),
@@ -193,7 +199,7 @@ test('disabled, missing, changed or revoked skills cannot be activated from stal
   );
   assert.equal(
     await activateGameSkill({
-      objective,
+      objective, constraints: [gameRule('playtest', objective)],
       planning: false,
       goal: true,
       skills: skills.map((skill) => ({ ...skill, enabled: false })),
@@ -210,7 +216,7 @@ test('cancellation prevents an automatic resource read and never initiates tools
   controller.abort(Error('stopped'));
   await assert.rejects(
     activateGameSkill({
-      objective,
+      objective, constraints: [gameRule('playtest', objective)],
       planning: false,
       goal: true,
       skills,
@@ -229,7 +235,7 @@ test('a quality phase replaces the entry with one current art or review body wit
     ['artifact-review', 'game-artifact-review'],
   ] as const) {
     const activated = await activateGameSkill({
-      objective,
+      objective, constraints: [gameRule('playtest', objective)],
       planning: false,
       goal: true,
       skills,
@@ -255,8 +261,8 @@ test('Main player phase and tester receive the full paired audio guidance throug
   };
   const roleBefore = structuredClone(role);
   const activations = [
-    await activateGameSkill({ objective, planning: false, goal: true, phase: 'player-testing', skills, reader }),
-    await activateGameRoleSkill({ objective, goal: true, role, skills, reader }),
+    await activateGameSkill({ objective, constraints: [gameRule('playtest', objective)], planning: false, goal: true, phase: 'player-testing', skills, reader }),
+    await activateGameRoleSkill({ objective, constraints: [gameRule('playtest', objective)], goal: true, role, skills, reader }),
   ];
   for (const activated of activations) {
     assert(activated);
@@ -300,7 +306,7 @@ test('a child receives one role-specific skill while keeping its declared permis
       capabilities: ['project' as const],
     };
     const before = structuredClone(role);
-    const activated = await activateGameRoleSkill({ objective, goal: true, role, skills, reader });
+    const activated = await activateGameRoleSkill({ objective, constraints: [gameRule('playtest', objective)], goal: true, role, skills, reader });
     assert.equal(activated?.skillId, entry.slug);
     assert.deepEqual(role, before);
   }
@@ -316,6 +322,7 @@ test('an explicitly delegated custom media role receives the artist skill for a 
   const input = {
     objective: '复刻参考视频里第五波 Boss 的一次完整攻击动作，交付透明序列帧。',
     goal: true, skills, reader,
+    constraints: [gameRule('gameAssets', '交付透明序列帧')],
   };
   const activated = await activateGameRoleSkill({
     ...input, role: { ...role, capabilities: [...role.capabilities] },
@@ -337,7 +344,7 @@ test('phase routing honors a disabled or changed target skill and does not subst
     const { skills, reader } = fixture(change);
     assert.equal(
       await activateGameSkill({
-        objective,
+        objective, constraints: [gameRule('playtest', objective)],
         planning: false,
         goal: true,
         skills,
@@ -358,5 +365,20 @@ test('phase routing honors a disabled or changed target skill and does not subst
     }),
     undefined,
   );
+  assert.deepEqual(reads, []);
+});
+
+test('workflow selection follows the current declarations, even when the same wording names other workflows', async () => {
+  const { skills, reader, reads } = fixture();
+  const base = { objective, planning: false, goal: true, skills, reader };
+  assert.equal(await activateGameSkill(base), undefined);
+  const playtest = gameRule('playtest', '验收');
+  const standalone = gameRule('gameAssets', '只交这一张图');
+  assert(isComplexGameSkillTask({ ...base, objective: '验收', constraints: [playtest] }));
+  assert(!isComplexGameSkillTask({ ...base, constraints: [playtest], planning: true }));
+  assert(!isComplexGameSkillTask({ ...base, constraints: [playtest, standalone] }));
+  assert(!isComplexGameSkillTask({ ...base, constraints: [playtest, gameRule('collaborate', '由我单独完成', 'forbid')] }));
+  assert(isComplexGameSkillTask({ ...base,
+    constraints: [playtest, standalone, gameRule('gameAssets', '需要整作', 'forbid')] }));
   assert.deepEqual(reads, []);
 });

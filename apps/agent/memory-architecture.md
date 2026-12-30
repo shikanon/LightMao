@@ -131,7 +131,7 @@ flowchart TD
 {"path":"limits.json","derive":{"left":"limit","op":"subtract","right":"reserved","target":"report.json","field":"units","counts":[0,3,7,18],"listField":"boxes"}}
 ~~~
 
-当 `limit=8` 且 `reserved=2`，预期值为 `{"units":6,"boxes":[0,1,2,3]}`。仅当请求明确给出唯一 JSON 输出、中文有序数量列表、容量与数组字段时，宿主可补全目标和数量。此时模型仅提供 `left`、`op`、`right`。如果相关已批准笔记失效且存在唯一可用的 JSON 依赖，先要求核算再写入有序结果或配套常量。失效提示不会自动选择公式。配置缺失、候选不唯一或不适合计算时，不强制沿用旧路径。
+当 `limit=8` 且 `reserved=2`，预期值为 `{"units":6,"boxes":[0,1,2,3]}`。模型根据用户原句为每个文件登记 `deliver` 的 `path` 和 `derive`。宿主核对字段、配套文件和输入数量顺序。只有一个派生文件时，模型可在 `read_file.derive` 仅提供 `left`、`op`、`right`。多个派生文件按 `target` 区分。如果相关已批准笔记失效且存在唯一可用的 JSON 依赖，先要求核算再写入有序结果或配套常量。失效提示不会自动选择公式。配置缺失、候选不唯一或不适合计算时，不强制沿用旧路径。
 
 绑定只在本轮有效。`write_file` 和 `edit_file` 写入前后核对源哈希、字段类型和数值、数组顺序、目标文本。代码仅支持单独一行的 `const name = 整数;` 文本检查，限定只改数字时要求使用精确编辑。显式指定同名常量与清单时，两者使用同一核算结果。工具回执中的 `sourceSha256` 表示已核对绑定源，`groupingOnly` 表示只核对结果内部一致性。写后核对失败会返回 `writeApplied`，应先回读再决定是否修复。不同文件间没有原子提交。宿主不执行生成代码，不能替代语义评审或测试。详见[核算实现](derived-delivery.ts)。
 

@@ -205,7 +205,7 @@ for (const [path, final, runtime] of [
   assert.equal(failedLookups.length, final ? 2 : 1);
   if (final) {
     assert.deepEqual(e.errors, []); assert.equal(local.get('run', e.runId).status, 'completed');
-    assert.equal(e.wires.length, 8); assert.equal(e.visible.length, 7);
+    assert.equal(e.wires.length, 10); assert.equal(e.visible.length, 9);
     for (const id of ['media-lookup-2', 'media-lookup-4']) {
       const raw = JSON.parse(n.tool(id).result);
       assert.equal(raw.outcome, 'unknown'); assert.equal(raw.code, 'MEDIA_JOB_LOOKUP_NOT_FOUND');
@@ -216,7 +216,14 @@ for (const [path, final, runtime] of [
       assert.equal(raw.recovery.resubmit, false);
     }
     assert.deepEqual(emitted.map(c => c.name), ['load_capabilities', 'generate_audio', 'wait_media_job',
-      'get_media_job', 'get_media_job', 'get_media_job', 'get_media_job']);
+      'get_media_job', 'get_media_job', 'get_media_job', 'get_media_job',
+      'resolve_operation', 'resolve_operation']);
+    for (const [index, failed] of [[7, 2], [8, 4]]) {
+      const diagnosis = n.tool('media-lookup-' + index);
+      assert.equal(diagnosis.raw.arguments.status, 'diagnosed');
+      assert.equal(diagnosis.raw.arguments.evidence, n.tool('media-lookup-' + failed).detail.id);
+      assert.deepEqual(JSON.parse(diagnosis.result), { status: 'diagnosed', remaining: 8 - index });
+    }
     assert.deepEqual(n.tool('media-lookup-3').raw.arguments, { requestId: generation.requestId });
     assert.deepEqual(n.tool('media-lookup-5').raw.arguments, {});
     assert.deepEqual(n.tool('media-lookup-6').raw.arguments, { jobId: generation.id });

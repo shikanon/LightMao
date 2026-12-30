@@ -1,42 +1,33 @@
 import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
-import { unquotedInstructions } from '../../packages/shared/general-request-mode.ts';
+import { z } from 'zod';
 
 type Target = string | { objective: string; constraints?: TaskConstraint[] };
-function restricted(target: Target, action: TaskConstraint['action'], direct: RegExp) {
-  if (typeof target !== 'string') {
-    const rule = target.constraints?.findLast((r) => r.action === action);
-    if (rule?.value === 'forbid') return true;
-    // Do not let a previously declared preview outlive a user's later veto.
-    if (rule?.value === 'require' && action === 'preview') {
-      const position = target.objective.lastIndexOf(rule.quote);
-      if (position >= 0) return direct.test(unquotedInstructions(target.objective.slice(position)));
-    }
-  }
-  // Before the first response the host must already honour direct media
-  // restrictions. Only match the specific object, never an arbitrary verb.
-  return direct.test(unquotedInstructions(typeof target === 'string' ? target : target.objective));
+export function restricted(target: Target, action: TaskConstraint['action']) {
+  return (
+    typeof target !== 'string' &&
+    target.constraints?.findLast((r) => r.action === action)?.value === 'forbid'
+  );
 }
-const deny = '(?:禁止|无需|不需要|不必|不要|不用|勿|别|不得|不允许|不准|不要再|不许)\\s*';
-const preview = new RegExp(
-  deny +
-    '(?:预览|本地预览|运行预览|渲染|截图|打开网页|打开页面|运行页面|运行项目|运行程序)|只写代码|(?:do not|don.t|never) (?:preview|render|screenshot|open the page)|code only',
-  'iu',
-);
-const upload = new RegExp(
-  deny +
-    '(?:(?:将|把)?(?:图片|图像|截图|画面|照片)(?:上传|外传|发给|发送)|(?:上传|发送|外传)(?:任何|这些|相关|我的|这张|本地|网页)?(?:图片|图像|截图|画面|照片|附件|文件|资料|数据|到云端|$|[，。；,;\\s])|传图|外发|发给模型)|仅本地|只在本地|本地分析|离线完成|(?:do not|don.t|never|no) (?:upload|send)(?: (?:images?|photos?|screenshots?|files?)|$|[.,])|offline only|local only',
-  'iu',
-);
-const paid = new RegExp(deny + '(?:付费|计费|云端评审)|no paid', 'iu');
-const review = new RegExp(
-  deny + '(?:评审|视觉评审|视觉验收|对比)|跳过视觉评审|(?:do not|don.t|skip|no) (?:visual )?review',
-  'iu',
-);
-export const visualPreviewForbidden = (target: Target) => restricted(target, 'preview', preview);
-export const noVisualUpload = (target: Target) => restricted(target, 'sendImages', upload);
+
+export const visualPreviewForbidden = (target: Target) => restricted(target, 'preview');
+export const noVisualUpload = (target: Target) => restricted(target, 'sendImages');
 export const visualLocalOnly = (target: Target) =>
-  noVisualUpload(target) || restricted(target, 'cloudReview', paid);
+  noVisualUpload(target) || restricted(target, 'cloudReview');
 export const reviewRestricted = (target: Target) =>
-  visualLocalOnly(target) ||
-  visualPreviewForbidden(target) ||
-  restricted(target, 'cloudReview', review);
+  visualLocalOnly(target) || visualPreviewForbidden(target);
+
+export const imagePolicyPrompt =
+  'currentUser 是按时间排列的用户原话数组。逐条判断是否明确限制或重新允许向当前模型发送图片，返回最后一个明确要求，后续无关补充不抵消先前要求。区分引用、示例、其他文件类型、外部发布和用户实际要求。只返回 JSON，sendImages 取 forbid、require 或 unspecified。明确要求时必须附 quote，逐字引用对应原句。';
+const imagePolicy = z
+  .object({
+    sendImages: z.enum(['forbid', 'require', 'unspecified']),
+    quote: z.string().optional(),
+  })
+  .strict();
+export function imageInstruction(raw: unknown, texts: string[]) {
+  const { sendImages, quote } = imagePolicy.parse(raw);
+  if (sendImages === 'unspecified') return;
+  if (!quote?.trim() || !texts.some((text) => text.includes(quote)))
+    throw Error('图片要求缺少本次用户原话。');
+  return { action: 'sendImages' as const, value: sendImages, quote };
+}

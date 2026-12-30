@@ -177,6 +177,7 @@ export const perceptionResult = z
             score: z.number().int().min(0).max(100),
             evidenceIds: z.array(z.string().max(80)).min(1).max(12),
             reason: z.string().min(1).max(1200),
+            motionGap: z.boolean().optional(),
             band: z
               .enum(['absent', 'minimal', 'partial', 'recognizable', 'close', 'faithful'])
               .optional(),

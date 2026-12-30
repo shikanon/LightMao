@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { localDirective, readMemoryDirective } from './memory-directive.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import { memoryContentSha } from './memory-evidence.ts';
 import { memoryRuleKey, singleMemoryRuleValue } from './project-memory-replacement.ts';
@@ -91,72 +92,6 @@ export function saveProjectIntents(store: Store, owner: string, project: string,
 }
 
 export type IntentContext = { sessionId?: string; prompt?: string; turnId?: string };
-const localPrefix =
-  /^(?:仅限?|只限?)?(这次会话|本次会话|本次|这次|这一次|本轮|这一轮|当前轮次|本会话|当前会话|本分支|当前分支|这个分支|这里|this turn|this session|this branch)\s*[:：，,]?\s*/iu;
-const stripDeclaration = (text: string) =>
-  text.trim().replace(/^(?:请记住|项目记忆|Remember|更正|纠正|Correction)\s*[:：]\s*/iu, '');
-const localSuffix =
-  /(?:[（(，,]|\s)\s*(?:仅限?|只限?)?(本次会话|这次会话|本次|这次|本轮|本会话|当前会话|本分支|当前分支|这个分支|this turn|this session|this branch)(?:使用|有效|生效|适用|为准| only)?[）)]?[。.]?$/iu;
-export function isLocalIntent(text: string) {
-  const body = stripDeclaration(text);
-  // “当前分支 = main” is a transient observation, not an override of a default.
-  return (
-    !/^当前分支(?:名)?(?:\s*=|$)/u.test(body) &&
-    (localPrefix.test(body) ||
-      localSuffix.test(body) ||
-      /(?:仅限?|只限?)(?:这次|本次|本轮|本会话|本分支|当前会话|当前分支)/u.test(body))
-  );
-}
-
-export function parseLocalIntent(text: string) {
-  const line = stripDeclaration(text);
-  if (
-    line.length > 280 ||
-    /[\r\n\u2028\u2029?？]|例如|举例|假设|如果|不确定|也许|示例|比如|引述|引用|据说/u.test(line)
-  )
-    return;
-  if (!isLocalIntent(line)) return;
-  const prefix = line.match(localPrefix);
-  const suffix = line.match(localSuffix);
-  if (!!prefix === !!suffix) return;
-  const pair = (prefix ? line.slice(prefix[0].length) : line.slice(0, suffix!.index)).match(
-    /^(.{1,60}?)\s*(?:=|：|:|临时改用|临时用|改用|只试用|只试|试用|使用)\s*(.+?)。?$/u,
-  );
-  if (
-    !pair ||
-    /[；;，。]|(?:不要|不能|不用|取消|作废|引述|除外|改回|但是|仅当|除非)/u.test(
-      pair[1] + pair[2],
-    ) ||
-    !name.safeParse(pair[1]).success ||
-    !value.safeParse(pair[2]).success
-  )
-    return;
-  const scope = /会话|分支|这里|session|branch/iu.test((prefix ?? suffix)![1]) ? 'session' : 'turn';
-  return { title: pair[1].trim(), text: pair[2].trim(), scope } as const;
-}
-
-export function resetsIntent(value?: string) {
-  return !!value && /^(?:恢复默认|使用默认|reset)$/iu.test(value);
-}
-
-/** Standalone assignments change conversation state, never the shared workspace.
- * Do not suppress ordinary requests that include a task alongside a preference. */
-export function sessionSettingOnly(prompt: string) {
-  const item = parseLocalIntent(prompt);
-  return (
-    item?.scope === 'session' &&
-    /[=：:]|(?:恢复默认|使用默认|reset)[。.]?$/iu.test(
-      stripDeclaration(prompt).replace(localPrefix, ''),
-    ) &&
-    !/(?:请|写入|写到|生成|修改|编辑|删除|执行|创建|运行|保存到|更新文件)|\b(?:write|edit|generate|delete|run)\b/iu.test(
-      item.title,
-    ) &&
-    !/[,;；。！？!?]|并|同时|然后|接着|随后|以及|再请|(?:请|再)?(?:写入|写到|生成|修改|编辑|更新|保存|删除|导出到|执行|创建|运行)|\b(?:write|edit|generate|delete|and|then|run)\b/iu.test(
-      item.text,
-    )
-  );
-}
-
 // Only the local part of a fork may set its defaults. Read directly from the
 // authenticated user events so deletion, fork boundaries and resets cannot
 // leave a second copy of a private exception in the project index.
@@ -181,9 +116,11 @@ export function activeIntents(store: Store, owner: string, project: string, ctx?
       FROM records WHERE kind='session' AND owner=? AND id=? AND json_extract(data,'$.projectId')=?
     )
     SELECT json_extract(m.value,'$.id') AS id,
-      CASE WHEN length(json_extract(m.value,'$.text'))<=300 THEN json_extract(m.value,'$.text') END AS text
+      json_extract(m.value,'$.memoryDirective') AS directive,
+      CASE WHEN json_type(m.value,'$.memoryDirective')='object' THEN json_extract(m.value,'$.text') END AS text
     FROM s CROSS JOIN json_each(s.messages) m
     WHERE m.key > s.boundary AND json_extract(m.value,'$.role')='user'
+      AND coalesce(json_extract(m.value,'$.steering.applied'),1)=1
       AND json_extract(m.value,'$.origin') IS NULL AND coalesce(json_extract(m.value,'$.sample'),0)=0
       AND NOT EXISTS (SELECT 1 FROM records r WHERE r.kind='run' AND r.owner=s.owner
         AND r.id=json_extract(m.value,'$.runId') AND
@@ -191,14 +128,14 @@ export function activeIntents(store: Store, owner: string, project: string, ctx?
     ORDER BY cast(m.key as integer) DESC`,
     )
     .iterate(owner, ctx.sessionId, project);
-  const session = new Map<string, ReturnType<typeof parseLocalIntent>>();
-  let turn: ReturnType<typeof parseLocalIntent>;
+  const session = new Map<string, ReturnType<typeof localDirective>>();
+  let turn: ReturnType<typeof localDirective>;
   let latest = true;
   for (const row of changes) {
     const current = latest;
     latest = false;
-    if (typeof row.text !== 'string') continue;
-    const item = parseLocalIntent(row.text);
+    if (typeof row.text !== 'string' || typeof row.id!=='string') continue;
+    const item = localDirective(readMemoryDirective(row.text,row.directive,row.id,ctx.sessionId));
     if (!item) continue;
     if (item.scope === 'turn') {
       if (current && (ctx.turnId ? ctx.turnId === row.id : ctx.prompt === row.text)) turn = item;
@@ -208,17 +145,17 @@ export function activeIntents(store: Store, owner: string, project: string, ctx?
     if (!session.has(key)) session.set(key, item);
   }
   for (const item of [...session.values()].reverse()) {
-    if (item && !resetsIntent(item.text)) put(item);
+    if (item && !item.reset) put({title:item.title,text:item.text,scope:item.scope});
   }
   if (turn) {
-    if (resetsIntent(turn.text)) {
+    if (turn.reset) {
       const key = memoryRuleKey(turn.title);
       active.delete(key);
       const prior = readProjectIntents(store, owner, project).entries.find(
         (item) => memoryRuleKey(item.title) === key,
       );
       if (prior) put({ ...prior, scope: 'project' });
-    } else put(turn);
+    } else put({title:turn.title,text:turn.text,scope:turn.scope});
   }
   return active;
 }

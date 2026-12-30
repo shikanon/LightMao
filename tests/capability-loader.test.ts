@@ -8,7 +8,6 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { catalog } from '../packages/shared/catalog.ts';
 import { pluginsInExpertScope } from '../packages/shared/expert-teams.ts';
 import { capabilityLoader } from '../apps/agent/capability-loader.ts';
-import { audioCreationIntent } from '../apps/agent/workbench-capabilities.ts';
 const pool = [
   'read_file',
   'search_project',
@@ -128,7 +127,7 @@ test('general extensions are invariant to task wording and follow only explicit 
   }
 });
 
-test('teams keep baseline file tools and can recover deferred project extensions', async () => {
+test('workbenches expose authorized project tools without inferring an implementation request', async () => {
   const saved: string[][] = [];
   const loader = capabilityLoader(pool, '你可以把网页地址发给我', false, undefined, {
     gameTeamActive: true, onLoaded: groups => saved.push(groups),
@@ -137,7 +136,8 @@ test('teams keep baseline file tools and can recover deferred project extensions
   assert.match(load.description, /project .*prepare_frontend_engine/);
   await load.execute('code-only', { groups: ['code'] }, new AbortController().signal);
   assert(loader.select().some(tool => tool.name === 'write_file'));
-  assert.equal(loader.recoverMissingTool('prepare_frontend_engine'), 'project');
+  assert(loader.select().some(tool => tool.name === 'prepare_frontend_engine'));
+  assert.equal(loader.recoverMissingTool('prepare_frontend_engine'), undefined);
   assert(saved.at(-1)?.includes('project'));
   assert(loader.select().some(tool => tool.name === 'write_file'));
   assert.equal(loader.recoverMissingTool('write_file'), undefined);
@@ -157,18 +157,17 @@ test('undeclared calls cannot recover denied, withheld, planning or read-only wr
     assert(!loader.select().some(tool => tool.name === 'write_file'));
   }
 });
-test('explicit game team instructions expose authorized creation, vision, playtest and image skills without mistaking reference video for a video-generation request', () => {
+test('the same game workbench exposes authorized tools independent of prompt wording', () => {
   const names = capabilityLoader(pool, '复刻参考录屏里的游戏，保留角色与战斗风格', false,undefined,{gameTeamActive:true})
     .select()
     .map((t) => t.name);
   for (const name of ['write_file', 'generate_image', 'analyze_reference', 'run_browser_playtest'])
     assert(names.includes(name));
-  assert(!names.includes('generate_video'));
-  assert(
-    capabilityLoader(pool, '为角色生成大招动画和过场CG视频', false,undefined,{gameTeamActive:true})
-      .select()
-      .some((t) => t.name === 'generate_video'),
-  );
+  assert(names.includes('generate_video'));
+  for (const prompt of ['为角色生成大招动画和过场CG视频','举例说明工具如何工作，不生成内容','xyz']) {
+    const other = capabilityLoader(pool, prompt, false, undefined, {gameTeamActive:true});
+    assert.deepEqual(other.select().map(t => t.name), names);
+  }
   const plan = capabilityLoader(pool, '复刻参考录屏里的游戏', true)
     .select()
     .map((t) => t.name);
@@ -310,9 +309,6 @@ test('read-only restrictions survive manual, previous and amended groups and can
 
 test('general audio is model-selected, leaving workbench defaults and plugin permissions intact', async () => {
   const prompt = '帮我编一段恐怖的旋律';
-  assert(audioCreationIntent(prompt));
-  assert(audioCreationIntent('compose a short melody'));
-  assert(!audioCreationIntent('分析这段旋律，不要生成音乐'));
   for (const team of [null, 'game-canvas-2d', 'game-threejs-3d', 'game-godot', null] as const) {
     const plugins = pluginsInExpertScope(catalog, team);
     const audio = plugins.find(p => p.id === 'audio-generation')!;
@@ -327,7 +323,7 @@ test('general audio is model-selected, leaving workbench defaults and plugin per
     };
     assert(!select(false).includes('generate_audio'));
     assert(!select(true, true).includes('generate_audio'));
-    assert(!select(true, false, '分析已有的旋律').includes('generate_audio'));
+    assert.deepEqual(select(true, false, '分析已有的旋律'), select(true));
     if (team) for (const name of audio.tools) assert(select(true).includes(name), name);
     else {
       assert(!select(true).includes('generate_audio'));
@@ -390,4 +386,28 @@ test('ordinary Act only preloads stage tools when complexity requires them and p
   assert(before.every(name => after.includes(name)));
   staged = false;
   assert.deepEqual(loader.select().map(t => t.name), before);
+});
+
+test('the model may ask for unavailable audio by group or by name without receiving a grant', async () => {
+  let calls = 0;
+  const host = capabilityLoader([], '请解释生成音频这四个字', false, undefined,
+    {gameTeamActive:false, audioUnavailable:() => { calls++; return 'audio-generation disabled'; }});
+  const tool = host.select().find(t => t.name === 'load_capabilities')!;
+  assert.equal(calls, 0);
+  for (const arg of [{groups:['audio']},{tools:['generate_audio']}]) {
+    const result = await tool.execute('why',arg);
+    assert.match(JSON.stringify(result.content), /audio-generation disabled/);
+    assert(!host.select().some(t => t.name === 'generate_audio'));
+  }
+  assert.equal(calls, 2);
+});
+
+test('Plan exposes the complete authorized reference analysis and polling chain without previous groups', () => {
+  const names=['list_references','analyze_reference','analyze_attachment','get_perception_result',
+    'read_game_version','search_web_guidance','read_web_guidance'];
+  const authorized=[...names,'write_file','computer_action'].map(name=>({name})) as AgentTool[];
+  const plan=capabilityLoader(authorized,'',true,undefined,{gameTeamActive:false});
+  const tools=plan.select().map(t=>t.name);
+  for(const name of names) assert.ok(tools.includes(name),name);
+  for(const name of ['write_file','computer_action','load_capabilities']) assert.ok(!tools.includes(name));
 });

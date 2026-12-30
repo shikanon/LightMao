@@ -5,7 +5,7 @@ import { FileEdits, type FileChangeHooks } from './file-change-journal.ts';
 import {
   fullDiskFileTools, resolveFileTarget, separateFileWorker, type ProjectFileOptions, type SeparateFile,
 } from './full-disk-files.ts';
-import { maxProjectPatchBytes } from './project-patch.ts';
+import { maxProjectPatchBytes, patchPaths } from './project-patch.ts';
 import { denied, projectPath, readProjectFile, maxProjectTextBytes } from './project-file-access.ts';
 export { projectPath, listFiles, readProjectFile, maxProjectTextBytes, maxPagedProjectTextBytes } from './project-file-access.ts';
 import { textPageLimit } from './read-page-limit.ts';
@@ -414,7 +414,8 @@ export function createProjectTools(
     let resolvedProjectPath: string | undefined;
     try {
       if (operation === 'apply_patch') {
-        if (!edits || !id || delivery || checkWrite) throw Error('当前任务请使用 edit_file 或 write_file');
+        if (!edits || !id || checkWrite || (delivery && patchPaths(String(args.patch)).some(path => delivery.protects(path))))
+          throw Error('当前任务的派生交付请使用 edit_file 或 write_file，以核验来源和结果。');
         const value = await edits.patch(id, String(args.patch), signal);
         const modules = value.applied.filter(f => f.sha256 && moduleSourceExtension.test(f.path));
         if (!modules.length || !allowed.includes('inspect_module_links')) return result(value);
@@ -712,8 +713,7 @@ export function createProjectTools(
       description:
         (globalDir ? '本机系统及软件快照用 path='+inventoryPath+'，可选 query 按软件名筛选，offset/limit 按条分页。' : '') +
         'Check existence with list_files. Omit limit (4000). Follow offset=nextOffset to null. line is 1-based. Over 512KiB use search_project fileSha256 + charOffset as offset (literal to 8MiB). JSON only: RFC6901 jsonPointer, follow jsonSelection.nextValueOffset via valueOffset. Exact source pages archived for read_tool_result.' +
-        (delivery?.ordered ? ' derive 读取当前 JSON 配置计算容量。仅传 left、op、right，源键不加斜线，扣除占用用 subtract。按 derived.expected 输出原序数组。先核算，常量已相等时无需改写。' :
-          delivery ? ' derive 用当前 JSON 整数键 left 和 right 按 op 计算，target 为输出文件路径，field 为目标 JSON 字段或 JS/TS 的 const 名。可选 listField[i]=ceil(counts[i]/field)。' : '') +
+        (delivery ? ' derive 用当前 JSON 整数键 left 和 right 按 op 计算。target 为输出路径，field 为目标字段或常量，listField[i]=ceil(counts[i]/field)。用户指定的字段、数量或配套常量请先登记 deliver.derive。按 derived.expected 输出。' : '') +
         (tableChecks ? ' CSV, TSV, JSON object or array of objects: check processes ALL rows, even when paged. Use actual column names and returned total/groups. Compare row counts and digest after conversion. equals=["column=value"] filters, product=["qty","price"] sums products (omit for count), groupBy splits totals. Only assert known expectations: expectedRows (before filtering, one object = one row), expectedMatched (filtered count), expectedTotal (decimal), expectedDigest (ordered rows as text, keys sorted) after conversion.' : ''),
       parameters: Type.Object({
         path: Type.String(),
@@ -726,9 +726,9 @@ export function createProjectTools(
         valueOffset: Type.Optional(Type.Integer({ minimum: 0 })),
         ...(delivery && { derive: Type.Optional(Type.Object({
           left: Type.String(), op: Type.String({ enum:['subtract','add','multiply','ceilDivide'] }),
-          right: Type.String(), ...(delivery.ordered ? {} : { target:Type.String(), field:Type.String(),
-          counts: Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:1,maxItems:64})),
-          listField: Type.Optional(Type.String()) }),
+          right: Type.String(), target: Type.Optional(Type.String()), field: Type.Optional(Type.String()),
+          counts: Type.Optional(Type.Array(Type.Integer({minimum:0}),{minItems:1})),
+          listField: Type.Optional(Type.String()),
         },{additionalProperties:false})) }),
         ...(tableChecks && { check: Type.Optional(Type.Object({
           equals: Type.Optional(Type.Array(Type.String(), { maxItems: 8 })),
@@ -911,5 +911,5 @@ export function createProjectTools(
     }
   }
   return all.filter((t) => allowed.includes(t.name) && (t.name !== 'apply_patch' ||
-    (edits && !checkWrite && !delivery && ['write_file', 'edit_file', 'delete_file'].every(n => allowed.includes(n)))));
+    (edits && !checkWrite && ['write_file', 'edit_file', 'delete_file'].every(n => allowed.includes(n)))));
 }

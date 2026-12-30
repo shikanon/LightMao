@@ -154,7 +154,14 @@ async function setup(t: TestContext) {
 test('scope and login are checked separately; only the chosen group is read once. IM data and codes are never forwarded', async (t) => {
   const f = await setup(t);
   const user = f.say('查一下飞书群里确定的演示范围');
-  await f.im.direct(f.a, user);
+  await f.im.direct(f.a, user, {
+    kind: 'communication',
+    action: 'read',
+    provider: 'feishu',
+    scope: 'group',
+    missing: '演示范围',
+    quote: user.text,
+  });
   assert.equal(f.calls.length, 0);
   assert.deepEqual(f.installed, []);
   assert.equal(f.a.page().messages.at(-1)?.provider, 'feishu');
@@ -312,8 +319,21 @@ test('only high-use IM with a real information gap qualifies, opt-in preinstalls
       at: new Date(Date.now() - i * 86400000).toISOString(),
     });
   const offer = (s: string) =>
-    f.im.offer(f.a, f.say(s), { kind: 'communication', missing: '讨论过什么' });
-  await offer('我要做一个演示');
+    f.im.offer(f.a, f.say(s), {
+      kind: 'communication',
+      action: 'offer',
+      missing: '讨论过什么',
+      quote: s,
+    });
+  await assert.rejects(
+    f.im.offer(f.a, f.say('我要做一个演示'), {
+      kind: 'communication',
+      action: 'offer',
+      missing: '演示范围',
+      quote: '查一下群里',
+    }),
+    /本人要求/,
+  );
   assert.deepEqual(f.installed, []);
   await offer('帮我查一下群里讨论了什么');
   assert.equal(f.installed.length, 0);
@@ -328,7 +348,14 @@ test('only high-use IM with a real information gap qualifies, opt-in preinstalls
   assert.equal(f.calls.length, 0);
   await offer('群里还说了什么');
   assert.equal(f.a.list<RecordMessage>('message').filter((m) => m.provider === 'feishu').length, 1);
-  await f.im.direct(f.a, f.say('别再从飞书取信息'));
+  await f.im.direct(f.a, f.say('别再从飞书取信息'), {
+    kind: 'communication',
+    provider: 'feishu',
+    action: 'disconnect',
+    missing: '决议',
+    scope: 'group',
+    quote: '别再从飞书取信息',
+  });
   assert.deepEqual(f.a.preferences().mutedProviders, ['feishu']);
   assert.equal(f.view().status, 'disabled');
   await offer('帮我查一下群里做了什么决定');
@@ -354,12 +381,28 @@ test('installation notice expires on settings changes and unsupported frequent I
   }
   await f.im.offer(f.a, f.say('帮我查一下群里讨论了什么'), {
     kind: 'communication',
+    action: 'offer',
     missing: '演示范围',
+    quote: '帮我查一下群里讨论了什么',
   });
   assert.equal(f.a.page().messages.at(-1)?.provider, undefined);
-  await f.im.direct(f.a, f.say('查一下微信群里的消息'));
+  await f.im.direct(f.a, f.say('查一下微信群里的消息'), {
+    kind: 'communication',
+    provider: 'wechat',
+    action: 'read',
+    missing: '决议',
+    scope: 'group',
+    quote: '查一下微信群里的消息',
+  });
   assert.match(f.a.page().messages.at(-1)!.text, /暂无|暂时没有/);
-  await f.im.direct(f.a, f.say('查一下飞书群里商量的演示范围'));
+  await f.im.direct(f.a, f.say('查一下飞书群里商量的演示范围'), {
+    kind: 'communication',
+    provider: 'feishu',
+    action: 'read',
+    missing: '决议',
+    scope: 'group',
+    quote: '查一下飞书群里商量的演示范围',
+  });
   const m = f.a.page().messages.at(-1)!;
   assert.ok(m.planDigest);
   f.a.configure({ autoInstall: false }, 1);
@@ -607,8 +650,21 @@ test('QQ ChatLab JSON and JSONL are local, scoped, expiring, and never forwarded
   assert.throws(() => readQqFile(json.replace('"qq"', '"other"'), false));
   assert.throws(() => readQqFile('not a json file', false));
   f.im.loadQq(f.a, input);
-  const ask = async (s: string) => {
-    assert(await f.im.direct(f.a, f.say(s)));
+  const ask = async (
+    s: string,
+    scope: 'private' | 'group' = 'group',
+    action: 'clear' | 'read' = 'read',
+  ) => {
+    assert(
+      await f.im.direct(f.a, f.say(s), {
+        kind: 'communication',
+        provider: 'qq',
+        scope,
+        action,
+        missing: '演示范围',
+        quote: s,
+      }),
+    );
     return f.a.page().messages.at(-1)!;
   };
   const msg = await ask('帮我查一下 QQ 群里的演示范围');
@@ -623,8 +679,8 @@ test('QQ ChatLab JSON and JSONL are local, scoped, expiring, and never forwarded
   );
   const other = new Account(f.db, 'other', f.dir, 'https://backend.invalid');
   assert.equal(f.im.qqStatus(other), undefined);
-  assert.match((await ask('帮我查一下 QQ 私聊里的演示范围')).text, /类型不符/);
-  await ask('清除QQ临时记录');
+  assert.match((await ask('帮我查一下 QQ 私聊里的演示范围', 'private')).text, /类型不符/);
+  await ask('清除QQ临时记录', 'group', 'clear');
   assert.equal(f.im.qqStatus(f.a), undefined);
   assert.doesNotMatch(f.im.display(f.a, msg).text, /只保留蓝色/);
   const status = f.im.loadQq(f.a, input);
@@ -650,7 +706,14 @@ test('Only an explicit reply can send one excerpt for a summary. No commands, no
       { at: new Date().toISOString(), text: '这是另外一个话题', author: '乙' },
     ],
   });
-  await f.im.direct(f.a, f.say('查一下 QQ 群里的决议'));
+  await f.im.direct(f.a, f.say('查一下 QQ 群里的决议'), {
+    kind: 'communication',
+    provider: 'qq',
+    action: 'read',
+    missing: '决议',
+    scope: 'group',
+    quote: '查一下 QQ 群里的决议',
+  });
   const ref = f.a.page().messages.at(-1)!;
   const msg = f.a.say('发送给当前模型总结', { role: 'user', replyTo: ref.id });
   assert.equal(

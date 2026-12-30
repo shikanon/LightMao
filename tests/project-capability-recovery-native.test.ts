@@ -30,6 +30,12 @@ for (const restrictions of [true, false]) test(restrictions
       messages: JSON.stringify(body.messages),
     });
     const batch = calls.shift();
+    for (const call of batch ?? []) {
+      if (call.name !== 'resolve_operation') continue;
+      const rejected = body.messages.findLast((entry: {tool_call_id?:string}) =>
+        entry.tool_call_id === call.args.evidence);
+      call.args.evidence = /详情引用 ([a-f0-9]{64})/u.exec(String(rejected?.content))?.[1];
+    }
     const delta = batch ? { role: 'assistant', tool_calls: batch.map((call, index) => ({
       index, id: call.id ?? ('recovery-' + n + '-' + index), type: 'function',
       function: { name: call.name, arguments: JSON.stringify(call.args) },
@@ -117,8 +123,15 @@ for (const restrictions of [true, false]) test(restrictions
       ], 'failed');
       await assert.rejects(readFile(join(project.root, 'duplicate.txt')), { code: 'ENOENT' });
 
+      // These blocked edits intentionally test the restriction. Diagnose their
+      // own receipts, never attribute success on another file to those writes.
+      const deniedWrite = (id:string, path:string) => ({...write(path, 'must not replace',false), id});
+      const diagnose = (id:string) => ({name:'resolve_operation',args:{
+        status:'diagnosed', evidence:id, finding:'已核准文件限制生效，原件未写入，另存允许的新文件。',
+      }});
       const protectedOriginal = await act('/file-policy {"mode":"create-only"}\n不要修改原文件，另建副本 copy.txt。',
-        [[write('index.html', 'must not replace', false)], [write('copy.txt', 'copy')]]);
+        [[deniedWrite('protected-original','index.html')], [write('copy.txt', 'copy')],
+          [diagnose('protected-original')]]);
       assert.equal(protectedOriginal.errors, 1);
       assert(protectedOriginal.turns.every(r => r.names.includes('write_file') && !r.names.includes('edit_file')));
       assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
@@ -129,8 +142,9 @@ for (const restrictions of [true, false]) test(restrictions
       const quote = '保护 src-private 目录和 index.html';
       const scoped = await act(quote + '，另建记录。',
         [[{name:'load_capabilities',args:{filePolicy:{mode:'read-only',paths:['src-private','index.html'],quote}}},
-          write('src-private/blocked.txt','blocked'), write('index.html','blocked',false)],
-         [write('src-private-other/allowed.txt','allowed')]]);
+          deniedWrite('protected-dir','src-private/blocked.txt'), deniedWrite('protected-file','index.html')],
+         [write('src-private-other/allowed.txt','allowed')],
+         [diagnose('protected-dir'),diagnose('protected-file')]]);
       assert.equal(scoped.errors, 2);
       await assert.rejects(readFile(join(project.root, 'src-private/blocked.txt')), { code: 'ENOENT' });
       assert.equal(await readFile(join(project.root, 'index.html'), 'utf8'), page);
@@ -236,8 +250,10 @@ for (const restrictions of [true, false]) test(restrictions
     assert.equal((await original.undo()).statusCode,403);
     assert.equal(await readFile(join(project.root,'index.html'),'utf8'),page);
     const disabled = await act('创建 blocked.txt', [[write('blocked.txt', 'blocked')]], 'failed');
-    assert.match(disabled.error || '', /权限/);
-    assert.equal(disabled.turns.length, 2);
+    assert.match(disabled.error || '', /WRITER_UNAVAILABLE/);
+    // The extra confirmation turn exposes unresolved evidence without replay.
+    assert.equal(disabled.turns.length, 3);
+    assert(disabled.turns.at(-1)!.names.includes('resolve_operation'));
     assert.equal(disabled.errors, 1);
     assert(disabled.turns.every(r => !r.names.includes('write_file')));
     assert.match(disabled.turns.at(-1)!.messages, /文件创作.*未启用/);

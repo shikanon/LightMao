@@ -15,6 +15,7 @@ const strict = { additionalProperties: false };
 const commandSchema = Type.Object({
   command: Type.String({ minLength: 1, maxLength: 32768 }),
   cwd: Type.Optional(Type.String({ maxLength: 2048, description: 'Defaults to project root. LIGHTMAO_PROJECT_ROOT stays fixed even when cwd changes. Full access also accepts external absolute directories.' })),
+  outputs: Type.Optional(Type.Array(Type.String({minLength:1}),{description:'List expected deliverables relative to the project root so the host can verify changed files and include them in results.'})),
   background: Type.Optional(Type.Boolean({ description: 'Return immediately with a process_id.' })),
   interactive: Type.Optional(Type.Boolean({ description: 'Keep pipe stdin open for process_write. For a real terminal use tty.' })),
   tty: Type.Optional(Type.Boolean({ description: 'Allocate a PTY with stdin for menus, TTY-only commands and user handoff. Send Enter as \r.' })),
@@ -40,7 +41,7 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
     record?: () => void, writing = false) => {
     try {
       record?.();
-      await acceptance?.observeProcess(result);
+      if (!result.unverified_outputs?.length) await acceptance?.observeProcess(result);
     } catch {
       // The command was already dispatched. A bookkeeping exception must not
       // erase its handle, output or actual exit code, or suggest running it again.
@@ -137,7 +138,7 @@ function response(result: Awaited<ReturnType<ShellProcesses['read']>>, stopping 
     ...state, ...(verification_error && { verification_error }),
     ...(writing && state.stdin_code && { outcome: 'unknown', error: '标准输入发送结果未确认，请先读取进程状态和输出，勿重复发送。' }),
   };
-  const failed = !stopping && (meta.outcome === 'unknown' || ['failed', 'stopped', 'timed_out'].includes(meta.status) ||
+  const failed = !stopping && (!!meta.unverified_outputs?.length || meta.outcome === 'unknown' || ['failed', 'stopped', 'timed_out'].includes(meta.status) ||
     (meta.status === 'exited' && meta.exit_code !== 0));
   return {
     content: [{ type: 'text' as const, text: JSON.stringify({ ...meta, output }) }],

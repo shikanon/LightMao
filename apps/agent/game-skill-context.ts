@@ -1,8 +1,7 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { SkillSummary } from '../../packages/shared/types.ts';
 import type { CollaborationRole } from '../../packages/shared/collaboration.ts';
-import { collaborationIntent } from './collaboration-policy.ts';
-import { isGameAssetProductionTask } from '../../packages/shared/game-task-scope.ts';
+import { gameRequirement, isGameAssetProductionTask, type GameTaskScopeInput } from '../../packages/shared/game-task-scope.ts';
 import { subagentModelRole } from '../../packages/shared/agent-model-routing.ts';
 import { gamePhaseSkills as phaseSkills, gameRoleSkill, type GameSkillPhase } from '../../packages/skills/game-role-presets.ts';
 export type { GameSkillPhase } from '../../packages/skills/game-role-presets.ts';
@@ -25,26 +24,18 @@ export function gameRoleSkillSlug(role: CollaborationRole, engine?: string): str
 
 /** Task classification is available before reading a phase body. Material
  * inventory is an input to that choice, so it cannot depend on activation. */
-export function isComplexGameSkillTask(input: {
-  objective: string;
-  userConstraints?: readonly string[];
+export function isComplexGameSkillTask(input: GameTaskScopeInput & {
   planning: boolean;
   goal: boolean;
 }): boolean {
-  return (
-    collaborationIntent([input.objective, ...(input.userConstraints || [])].join('\n'), {
-      planning: input.planning,
-      goal: input.goal,
-      autoOnly: true,
-    }) === 'complex_game'
-  );
+  return !input.planning && !isGameAssetProductionTask(input) &&
+    gameRequirement(input, 'playtest') === 'require' &&
+    gameRequirement(input, 'collaborate') !== 'forbid';
 }
 
 /** Domain entry guidance is small and version checked by the ordinary reader.
  * This does not activate plugins, launch roles, execute scripts or grant tools. */
-export async function activateGameSkill(input: {
-  objective: string;
-  userConstraints?: readonly string[];
+export async function activateGameSkill(input: GameTaskScopeInput & {
   planning: boolean;
   goal: boolean;
   skills: readonly SkillSummary[];
@@ -68,9 +59,7 @@ export async function activateGameSkill(input: {
 
 /** Load one role's actual, current skill through the same versioned reader.
  * Roles keep their existing tool/path limits regardless of this guidance. */
-export async function activateGameRoleSkill(input: {
-  objective: string;
-  userConstraints?: readonly string[];
+export async function activateGameRoleSkill(input: GameTaskScopeInput & {
   goal: boolean;
   role: CollaborationRole;
   skills: readonly SkillSummary[];
@@ -78,19 +67,12 @@ export async function activateGameRoleSkill(input: {
   signal?: AbortSignal;
   engine?: string;
 }): Promise<GameSkillActivation | undefined> {
-  if (!input.reader) return;
+  if (!input.reader || gameRequirement(input, 'collaborate') === 'forbid') return;
   const { phase, slug } = roleSkill(input.role, input.engine);
   if (isGameAssetProductionTask(input))
     return phase === 'art-production' || phase === 'artifact-review'
       ? readGameSkill(input, phase) : undefined;
-  if (
-    collaborationIntent([input.objective, ...(input.userConstraints || [])].join('\n'), {
-      planning: false,
-      goal: input.goal,
-      autoOnly: true,
-    }) !== 'complex_game'
-  )
-    return;
+  if (!isComplexGameSkillTask({ ...input, planning: false })) return;
   return readGameSkill(input, phase, slug);
 }
 

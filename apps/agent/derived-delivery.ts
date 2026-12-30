@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { z } from 'zod';
+import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
 import { selectJsonSourceRange } from './json-source-selection.ts';
 import { replaceExactFileEdits } from './file-edit-batch.ts';
 
@@ -17,7 +18,7 @@ export const deriveSpec = z
       .max(240)
       .regex(/\.(?:json|[cm]?[jt]s)$/iu),
     field: key,
-    counts: z.array(integer.nonnegative()).min(1).max(64).optional(),
+    counts: z.array(integer.nonnegative()).min(1).optional(),
     listField: key.optional(),
   })
   .strict();
@@ -84,56 +85,6 @@ export function deriveFields(text: string, spec: Spec) {
   };
 }
 
-// Use only a single, unambiguous sequence explicitly present in the request.
-// A missing or ambiguous sequence never supplies implicit test cases.
-function requestedCounts(prompt: string) {
-  const matches = [...prompt.matchAll(/(?<![\w.+、-])\d+(?:\s*、\s*\d+){1,63}(?![\w.、])/gu)];
-  if (matches.length !== 1 || !/各占|分别|按输入|依次|对应|每组/u.test(prompt)) return;
-  const counts = matches[0][0].split('、').map(Number);
-  return counts.every(Number.isSafeInteger) ? counts : undefined;
-}
-
-// A named, ordered integer grouping in a JSON delivery is a stronger
-// contract than a loose request to summarize numbers. Avoid applying this
-// validation to ambiguous requests, multiple outputs, or arbitrary arrays.
-function orderedGroups(prompt: string, counts?: number[]) {
-  if (
-    !counts ||
-    !/按输入(?:次序|顺序)|依次对应/u.test(prompt) ||
-    !/各占多少|分成多少|需要多少|分别占/u.test(prompt)
-  )
-    return;
-  const fields = prompt.match(
-    /顶层\s*([A-Za-z_]\w*)\s*为每(?:页|组|批|箱|包|车)[^，。,;\n]{1,45}[，,]\s*([A-Za-z_]\w*)\s*为[^。，;\n]{0,32}数组/u,
-  );
-  const files = [...prompt.matchAll(/(?:^|[^\w./-])([\w./-]+\.json)\b/giu)];
-  if (!fields || files.length !== 1 || fields[1] === fields[2]) return;
-  const target = files[0][1];
-  if (target.includes('..') || target.startsWith('/') || /^(?:\.\/)*memory\//iu.test(target))
-    return;
-  const code = [
-    ...prompt.matchAll(/(?:^|[^\w./-])([\w./-]+\.[cm]?[jt]s)\s*中\s*(\w+)\s*的数字/giu),
-  ];
-  const codePath =
-    code.length === 1 &&
-    code[0][2] === fields[1] &&
-    !code[0][1].includes('..') &&
-    !/^(?:\.\/)*memory\//iu.test(code[0][1]) &&
-    !code[0][1].startsWith('/')
-      ? code[0][1]
-      : undefined;
-  return { target, field: fields[1], listField: fields[2], counts, codePath };
-}
-
-export function needsDerivation(prompt: string) {
-  return (
-    /\.json\b/iu.test(prompt) &&
-    /计算|核算|推导|派生|每组|每页|容量|配额|减去|加上|乘以|除以|\b(?:calculate|derive|capacity|quota|batch size|per page)\b/iu.test(
-      prompt,
-    )
-  );
-}
-
 function check(text: string, fields: ReturnType<typeof deriveFields>) {
   const data = object(text);
   for (const [k, v] of Object.entries(fields)) {
@@ -164,17 +115,34 @@ function literal(text: string, field: string) {
  * that the whole task passed. No executing user expressions or generated code. */
 export class DerivedDelivery {
   private readonly targets = new Map<string, Proof>();
-  private readonly counts;
-  private readonly groups;
   private readonly sources = new Map<string, string>();
-  private readonly constantOnly;
-  get ordered() {
-    return !!this.groups;
+  constructor(private readonly constraints: () => readonly TaskConstraint[] = () => []) {}
+
+  private get rules() {
+    return this.constraints().flatMap((r) =>
+      r.action === 'deliver' && r.value === 'require' && r.path && r.derive
+        ? [{ ...r.derive, target: r.path }]
+        : [],
+    );
   }
-  constructor(prompt: string) {
-    this.counts = requestedCounts(prompt);
-    this.groups = orderedGroups(prompt, this.counts);
-    this.constantOnly = /(?:仅替换|只改|仅修改)[^。；\n]{0,90}数字/u.test(prompt);
+  get ordered() {
+    return this.rules.length === 1 && !!this.rules[0].counts;
+  }
+  reset(path?: string) {
+    if (!path) this.targets.clear();
+    else if (this.targets.size && !/^(?:\.\/)*memory\//iu.test(path))
+      this.targets.delete(normalized(path));
+  }
+  protects(path: string) {
+    if (!this.targets.size && !this.rules.length) return false;
+    if (!/\.(?:json|[cm]?[jt]s)$/iu.test(path) || /^(?:\.\/)?memory\//iu.test(path)) return false;
+    const key = normalized(path);
+    return (
+      this.targets.has(key) ||
+      this.rules.some(
+        (r) => normalized(r.target) === key || (r.codePath && normalized(r.codePath) === key),
+      )
+    );
   }
 
   // Called only for a matching host-approved memory with drift. The path
@@ -214,58 +182,80 @@ export class DerivedDelivery {
   }
 
   bind(path: string, text: string, raw: unknown) {
-    const group = this.groups;
-    // In a single ordered delivery the request already fixes both field
-    // names and every test input. The model only needs to select a formula.
-    const input =
-      group && raw && typeof raw === 'object' && !Array.isArray(raw)
+    const args =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const rules = this.rules;
+    const rule =
+      typeof args.target === 'string'
+        ? rules.find((r) => normalized(r.target) === normalized(String(args.target)))
+        : rules.length === 1
+          ? rules[0]
+          : undefined;
+    const spec = deriveSpec.parse(
+      rule
         ? {
-            target: group.target,
-            field: group.field,
-            listField: group.listField,
-            counts: group.counts,
-            ...raw,
+            target: rule.target,
+            field: rule.field,
+            listField: rule.listField,
+            counts: rule.counts,
+            ...args,
           }
-        : raw;
-    const spec = deriveSpec.parse(input);
+        : raw,
+    );
     const target = normalized(spec.target);
     if (!/\.json$/iu.test(path) || normalized(path) === target)
       throw Error('读取现行 JSON 来源，target 必须是另一个交付文件');
-    if (this.counts && spec.counts && JSON.stringify(spec.counts) !== JSON.stringify(this.counts))
-      throw Error('按原请求数量与次序核算 ' + JSON.stringify(this.counts));
-    if (group && normalized(group.target) === target) {
-      if (spec.field !== group.field || spec.listField !== group.listField)
-        throw Error(
-          '省略 target、field、listField 和 counts。只传 derive 的 left、op、right 核算每组容量。',
-        );
-    }
+    if (
+      rule &&
+      (spec.field !== rule.field ||
+        spec.listField !== rule.listField ||
+        JSON.stringify(spec.counts) !== JSON.stringify(rule.counts))
+    )
+      throw Error('字段、分组数量和次序必须与已登记的交付条件一致。');
     if (!/\.json$/iu.test(target) && (spec.counts || !/^[A-Za-z_]\w*$/u.test(spec.field)))
       throw Error('代码目标只核对一个整数常量');
     const expected = deriveFields(text, spec);
-    if (this.targets.size >= 8 && !this.targets.has(target))
-      throw Error('本轮派生文件数量已达上限');
     this.targets.set(target, { path, sha256: hash(text), spec });
     return { target: spec.target, expected, checkOnly: true };
   }
 
-  async prepare(args: Record<string, unknown>, edit: boolean, read: Read) {
-    if ((!this.targets.size && !this.groups) || typeof args.path !== 'string') return;
+  async verifyCurrent(path: string, content: string, read: Read) {
+    // Validate shell-created or pre-existing artifacts without reapplying an
+    // edit. Compare-and-swap remains mandatory for an actual literal change.
+    await this.checkTarget({ path, content }, false, read, true);
+  }
+
+  prepare(args: Record<string, unknown>, edit: boolean, read: Read) {
+    return this.checkTarget(args, edit, read, false);
+  }
+
+  private async checkTarget(
+    args: Record<string, unknown>,
+    edit: boolean,
+    read: Read,
+    currentOnly: boolean,
+  ) {
+    if (typeof args.path !== 'string' || !this.protects(args.path)) return;
     const path = args.path;
-    if (!/\.(?:json|[cm]?[jt]s)$/iu.test(path) || /^(?:\.\/)?memory\//iu.test(path)) return;
     const key = normalized(path);
-    // The same binding protects both writes even when code is edited first.
-    // Never let an unverified aggregate invalidate a previously correct constant.
-    const companion = this.groups?.codePath && normalized(this.groups.codePath) === key;
-    const bindingKey = companion ? normalized(this.groups!.target) : key;
+    // One registered grouping can also protect the corresponding constant.
+    const rule = this.rules.find(
+      (r) => (r.codePath && normalized(r.codePath) === key) || normalized(r.target) === key,
+    );
+    const companion = rule?.codePath && normalized(rule.codePath) === key;
+    const bindingKey = companion ? normalized(rule.target) : key;
     const proof = this.targets.get(bindingKey);
     const groups =
-      this.groups && normalized(this.groups.target) === bindingKey ? this.groups : undefined;
-    if (!proof && !groups) return;
+      rule?.counts && rule.listField
+        ? { ...rule, counts: rule.counts, listField: rule.listField }
+        : undefined;
+    if (!proof && !groups) throw Error('请先用 read_file.derive 读取当前配置并绑定公式。');
     if (!proof && groups && (await this.needsBinding(key, read)))
       throw Error(
         '尚未写入。关联配置已变化，请先用 read_file 读取现行 JSON，derive 仅传 left、op、right 计算每组可用容量，源键不加斜线。代码和数组共用核算结果。',
       );
-    if (companion && !proof) return;
+    if (companion && !proof)
+      throw Error('修改配套常量之前，请先用 read_file.derive 绑定现行来源。');
     const code = !/\.json$/iu.test(key);
     const validate = async (
       text: string,
@@ -276,7 +266,11 @@ export class DerivedDelivery {
         const field = proof.spec.field;
         const value = fields[field] as number;
         if (literal(text, field).value !== value) throw Error('常量应为 ' + field + ' = ' + value);
-        if (this.constantOnly && (!previous || literal(previous, field).replace(value) !== text))
+        if (
+          !currentOnly &&
+          rule?.constantOnly &&
+          (!previous || literal(previous, field).replace(value) !== text)
+        )
           throw Error('请用 edit_file 仅替换常量数字，保留其他原文。');
         return;
       }

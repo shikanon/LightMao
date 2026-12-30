@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
+import { operationView, type OperationView } from './operation-view.ts';
 import { notDelivered } from './tool-feedback.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
@@ -28,6 +29,12 @@ type Operation = Scope & {
   name: string;
   action?: string;
   fingerprint: string;
+  // Driver/provider identity and user-visible object IDs are stored as hashes.
+  source?: string;
+  targets?: string[];
+  uploadPaths?: string[];
+  requestKey?: string;
+  initialFingerprint?: string;
   state:
     | 'dispatching'
     | 'unknown'
@@ -42,7 +49,22 @@ type Operation = Scope & {
   businessId?: string;
   updatedAt: string;
 };
-type Observation = { ref: string; name: string; order: number; external: boolean };
+type Observation = {
+  ref: string;
+  name: string;
+  order: number;
+  external: boolean;
+  call: string;
+  source?: string;
+  targets?: string[];
+  commandPassed?: boolean;
+};
+type Lineage = Pick<Scope, 'ownerId' | 'projectId' | 'sessionId' | 'revision'> & {
+  id: string;
+  previous: string;
+};
+const lineage = 'operation-lineage-v1';
+const failureKind = 'operation-failure-v1';
 const kind = 'external-operation-v1';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const idOf = (s: Scope, call: string) => hash(s.projectId + '\0' + s.runId + '\0' + call);
@@ -61,6 +83,53 @@ const body = (args: unknown) =>
         .map((k) => [k, value[k]]),
     );
   });
+// MCP adapter names carry the plugin UUID prefix, independently of tool labels.
+// Request values, browser text and URLs are never copied into the journal.
+const fileMutation = (name: string) =>
+  ['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name);
+const shellCommand = (name: string) => ['bash', 'powershell', 'process_read'].includes(name);
+const provider = (name: string) =>
+  shellCommand(name)
+    ? 'shell'
+    : name.startsWith('mcp_')
+      ? name.slice(0, name.lastIndexOf('_') > 3 ? name.lastIndexOf('_') : name.length)
+      : name.split('_')[0];
+const uploadPaths = (input: Record<string, unknown>) => {
+  const files = Array.isArray(input.paths)
+    ? input.paths
+    : Array.isArray(input.files)
+      ? input.files
+      : [input.directory ?? input.path];
+  return files.filter((f): f is string => typeof f === 'string' && !!f);
+};
+const uploadNames = (input: Record<string, unknown>) =>
+  uploadPaths(input).map((f) => f.split(/[\\/]/).at(-1)!);
+function mentions(text: string, value: string) {
+  // Receipt markers must be complete IDs. Neither 42 in 142 nor A.mp4 in BA.mp4 is a match.
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(?<![\\w.-])' + escaped + '(?![\\w-]|\\.\\w)', 'u').test(text);
+}
+function targets(name: string, input: Record<string, unknown>, action?: string) {
+  if (shellCommand(name) && typeof input.command === 'string')
+    return [hash(body([name, input.cwd ?? '.', input.command.trim()]))];
+  if (
+    ['read_file', 'write_file', 'edit_file', 'delete_file'].includes(name) &&
+    typeof input.path === 'string'
+  )
+    return [hash(input.path)];
+  const ids =
+    action === 'upload'
+      ? uploadNames(input)
+      : name.startsWith('mcp_')
+        ? Object.entries(input).flatMap(([key, value]) =>
+            /^(?:id|item|object|order|post|record|job|video|.*(?:_id|Id|ID))$/.test(key) &&
+            (typeof value === 'string' || typeof value === 'number')
+              ? [String(value)]
+              : [],
+          )
+        : [];
+  return ids.length ? [...new Set(ids.filter(Boolean).map(hash))] : undefined;
+}
 const currentAction = (name: string, input: unknown) => {
   const a = dictionary(input);
   return (name === 'browser_action' || name === 'computer_action') &&
@@ -90,28 +159,107 @@ export class OperationJournal {
   private disposition?: (typeof dispositions)[number];
   private failures = new Map<string, Operation>();
   private readonly reads: Set<string>;
+  private readonly views = new Map<string, OperationView>();
+  private readonly uploadLabels = new Map<string, string[]>();
+  private readonly objectIds = new Map<string, string[]>();
+  private readonly processes = new Map<string, string[]>();
+  private readonly resumedRunIds = new Set<string>();
+  private readonly used = new Map<string, Set<string>>();
+  private dispatched = false;
 
   constructor(
     private store: Store,
     private scope: Scope,
     readMcp: Iterable<string> = [],
-    private readonly resumedRunIds: readonly string[] = [],
+    resumedRunIds: readonly string[] = [],
   ) {
     this.reads = new Set(readMcp);
+    for (const run of resumedRunIds) this.follow(run);
+    this.follow(scope.runId);
+    this.resumedRunIds.delete(scope.runId);
+    this.load();
+  }
+
+  private follow(run: string) {
+    while (!this.resumedRunIds.has(run)) {
+      this.resumedRunIds.add(run);
+      const prior = this.store.get<Lineage>(lineage, run, this.scope.ownerId);
+      if (prior) {
+        if (
+          prior.sessionId !== this.scope.sessionId ||
+          prior.projectId !== this.scope.projectId ||
+          prior.revision !== this.scope.revision
+        )
+          break;
+        run = prior.previous;
+      } else {
+        const source = this.store.get<Run>('run', run, this.scope.ownerId);
+        if (
+          !source?.resumeFromRunId ||
+          source.projectId !== this.scope.projectId ||
+          source.sessionId !== this.scope.sessionId
+        )
+          break;
+        run = source.resumeFromRunId;
+      }
+    }
+  }
+
+  // Explicitly selected by the agent on a user-requested continuation. The
+  // host supplies the original run ID; free-form text cannot select a scope.
+  resume(runId: string) {
+    const { ownerId, projectId, sessionId, revision } = this.scope;
+    if (
+      this.dispatched ||
+      this.scope.goalId ||
+      this.scope.occurrenceId ||
+      this.resumedRunIds.size ||
+      runId === this.scope.runId
+    )
+      throw Error('请在普通任务首次执行外部操作前绑定要继续的原任务。');
+    const original = this.store.get<Run>('run', runId, ownerId);
+    if (
+      !original ||
+      original.projectId !== projectId ||
+      original.sessionId !== sessionId ||
+      original.workMode !== 'act' ||
+      original.goalId ||
+      original.taskOccurrenceId ||
+      original.status === 'running'
+    )
+      throw Error('未找到本会话可继续的普通任务。');
+    this.store.put<Lineage>(lineage, ownerId, {
+      id: this.scope.runId,
+      ownerId,
+      projectId,
+      sessionId,
+      revision,
+      previous: runId,
+    });
+    this.follow(runId);
+    this.load();
+    return {
+      resumed: true,
+      pending: this.pending.size + this.failures.size,
+      confirmed: new Set(this.confirmed.values()).size,
+    };
+  }
+
+  private load() {
+    const { scope, store } = this;
     const rows = store.db
       .prepare(
-        `SELECT data FROM records WHERE kind=? AND owner=?
-      AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
-      AND json_extract(data,'$.state') IN ('dispatching','dispatched','unknown','confirmed','not_applied')`,
+        'SELECT data FROM records WHERE kind IN (?,?) AND owner=? ' +
+          "AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=? " +
+          "AND json_extract(data,'$.state')!='superseded'",
       )
-      .all(kind, scope.ownerId, scope.projectId, scope.sessionId);
+      .all(kind, failureKind, scope.ownerId, scope.projectId, scope.sessionId);
     for (const row of rows) {
       const op: Operation = JSON.parse(String(row.data));
       if (op.revision !== scope.revision) continue;
-      // An old Act is discoverable, but must not block an unrelated new task.
       const same =
         op.runId === scope.runId ||
-        resumedRunIds.includes(op.runId) ||
+        this.resumedRunIds.has(op.runId) ||
         (scope.goalId && op.goalId === scope.goalId) ||
         (scope.occurrenceId && scope.occurrenceId === op.occurrenceId);
       if (op.state === 'confirmed') {
@@ -120,9 +268,16 @@ export class OperationJournal {
           (op.intentKey || op.businessId || op.action === 'upload' || op.name.startsWith('mcp_'))
         )
           this.rememberConfirmed(op);
-      } else if (op.state === 'not_applied') {
-        if (same) this.failures.set(op.id, op);
-      } else (same ? this.pending : this.prior).set(op.id, op);
+      } else if (!open(op)) {
+        if (!same) continue;
+        this.failures.set(op.id, op);
+        const d = store.get<ToolDetail>('tool-detail', op.id, scope.ownerId);
+        const reason = d?.diagnostic?.reason ?? d?.feedback?.hint;
+        if (reason) this.errors.set(op.id, reason.slice(0, 180));
+      } else if (same) {
+        this.prior.delete(op.id);
+        this.pending.set(op.id, op);
+      } else this.prior.set(op.id, op);
     }
   }
   get required() {
@@ -137,8 +292,10 @@ export class OperationJournal {
   // The optional envelope is for the host only. Never forward it to a site,
   // MCP server or native driver, or shadow a provider's existing parameter.
   bind(tool: AgentTool): AgentTool {
-    if (!['computer_action', 'browser_action'].includes(tool.name) && !this.isWrite(tool.name, {}))
-      return tool;
+    const view = (tool as AgentTool & { [operationView]?: OperationView })[operationView];
+    if (view) this.views.set(tool.name, view);
+    const desktop = tool.name === 'computer_action' || tool.name === 'browser_action';
+    if (!desktop && !this.isWrite(tool.name, {})) return tool;
     const schema = dictionary(tool.parameters);
     const properties = dictionary(schema.properties);
     if (Object.hasOwn(properties, 'lightmaoIntent')) {
@@ -149,20 +306,62 @@ export class OperationJournal {
       ...tool,
       parameters: Type.Unsafe({
         ...schema,
-        properties: { ...properties, lightmaoIntent: intentSchema },
+        properties: {
+          ...properties,
+          lightmaoIntent: intentSchema,
+          ...(desktop && {
+            lightmaoLookup: Type.String({
+              minLength: 1,
+              maxLength: 64,
+              description:
+                '恢复时仅用于导航查单的点击或按键，传原待核对操作编号。禁止借此重做提交。',
+            }),
+          }),
+        },
       }),
       execute: (id, raw, signal, update) => {
         const { lightmaoIntent: _intent, ...payload } = dictionary(raw);
+        if (desktop) delete payload.lightmaoLookup;
         return tool.execute(id, payload, signal, update);
       },
     };
   }
   private rememberConfirmed(op: Operation) {
     this.confirmed.set(op.fingerprint, op);
+    if (op.action === 'upload' && op.targets?.length) {
+      for (const prior of this.failures.values()) {
+        if (
+          prior.action !== 'upload' ||
+          prior.state !== 'not_executed' ||
+          prior.source !== op.source ||
+          prior.intentKey !== op.intentKey ||
+          !prior.targets?.length
+        )
+          continue;
+        // A failed multi-selection can be retried as separate uploads. Only
+        // retire it once every file has its own verified receipt.
+        const completed = [...this.confirmed.values()].filter(
+          (item) =>
+            item.action === 'upload' &&
+            item.source === prior.source &&
+            item.intentKey === prior.intentKey &&
+            item.updatedAt >= prior.updatedAt,
+        );
+        const covered = prior.uploadPaths?.length
+          ? prior.uploadPaths.every((key) =>
+              completed.some((done) => done.uploadPaths?.includes(key)),
+            )
+          : prior.targets.every((key) => completed.some((done) => done.targets?.includes(key)));
+        if (covered) this.supersede(prior, op.id);
+      }
+    }
     if (op.intentKey) this.confirmed.set(op.intentKey, op);
   }
   private persist(op: Operation) {
-    this.store.put(kind, this.scope.ownerId, { ...op, updatedAt: new Date().toISOString() });
+    this.store.put(op.fingerprint ? kind : failureKind, this.scope.ownerId, {
+      ...op,
+      updatedAt: new Date().toISOString(),
+    });
   }
   // Synchronous with handing the call to the executor. On a hard exit a
   // dispatching operation stays unresolved, even without a tool-end event.
@@ -175,19 +374,52 @@ export class OperationJournal {
       : undefined;
     if (intent) delete input.lightmaoIntent;
     const intentKey = intent ? hash(body(intent)) : undefined;
+    const view = this.views.get(name)?.(typeof input.ref === 'string' ? input.ref : undefined);
+    const source = hash(view?.source ?? provider(name));
+    const ids = targets(name, input, action);
+    const original = { ...input };
+    for (const field of ['view', 'screenshot', 'waitMs', 'lightmaoLookup']) delete original[field];
+    const initialFingerprint = action ? hash(body([name, original])) : undefined;
+    if (ids) this.objectIds.set(id, ids);
+    if (action === 'upload') this.uploadLabels.set(id, uploadNames(input));
+    const lookup =
+      action &&
+      !intent &&
+      (action === 'click' || action === 'press') &&
+      [...this.pending.values()].some(
+        (o) => input.lightmaoLookup === short(o.id) || input.lightmaoLookup === o.id,
+      );
     if (action) {
-      for (const field of ['view', 'screenshot', 'waitMs']) delete input[field];
+      for (const field of [
+        'view',
+        'screenshot',
+        'waitMs',
+        'chooserWaitMs',
+        'downloadWaitMs',
+        'lightmaoLookup',
+      ])
+        delete input[field];
+      // A new snapshot may assign a different reference to the same control.
+      // A duplicate submission must not become a fresh request on a rerender.
+      if (action === 'upload') {
+        delete input.ref;
+        const files = input.paths ?? (input.path ? [input.path] : undefined);
+        if (files) {
+          input.paths = files;
+          delete input.path;
+        }
+      } else if (input.ref) {
+        input.ref =
+          view?.control || (action === 'click' || action === 'press' ? undefined : input.ref);
+      }
     }
-    const fingerprint = hash(body([name, input]));
+    const fingerprint = hash(body(action ? [name, source, input] : [name, input]));
     this.requests.set(id, fingerprint);
     if (!this.isWrite(name, args)) return;
-    // An interrupted dispatch might have succeeded. A model-generated new
-    // click, different arguments or switching tools cannot bypass the check.
-    if ([...this.pending.values()].some(op => this.resumedRunIds.includes(op.runId))) {
-      this.skipped.add(id);
-      return blocked;
-    }
-    const completed = this.confirmed.get(intentKey ?? fingerprint);
+    this.dispatched = true;
+    const completed =
+      this.confirmed.get(intentKey ?? fingerprint) ??
+      (!intentKey && initialFingerprint ? this.confirmed.get(initialFingerprint) : undefined);
     if (completed) {
       this.skipped.add(id);
       return (
@@ -197,7 +429,17 @@ export class OperationJournal {
       );
     }
     let previous = [...this.pending.values(), ...this.prior.values()].find((o) =>
-      intentKey && o.intentKey ? o.intentKey === intentKey : o.fingerprint === fingerprint,
+      intentKey && o.intentKey
+        ? o.intentKey === intentKey
+        : o.fingerprint === initialFingerprint ||
+          (o.fingerprint === fingerprint &&
+            !(
+              lookup &&
+              !view?.control &&
+              action &&
+              o.initialFingerprint &&
+              o.initialFingerprint !== initialFingerprint
+            )),
     );
     // An explicit business identity can follow a handoff to another tool
     // or session in the same project. Never match unrelated generic clicks.
@@ -224,6 +466,16 @@ export class OperationJournal {
       this.pending.set(previous.id, previous);
       return short(previous.id) + ' ' + blocked;
     }
+    // During an interrupted Act a new submit may be the old write through
+    // another tool. Still allow querying via the site's own search form.
+    if (
+      [...this.pending.values()].some((op) => this.resumedRunIds.has(op.runId)) &&
+      !lookup &&
+      (action !== 'fill' || intent)
+    ) {
+      this.skipped.add(id);
+      return blocked + ' 查单可填写筛选框。仅导航点击或按键传 lightmaoLookup=原操作编号。';
+    }
     if (this.store.get(kind, id, this.scope.ownerId)) return '该操作编号已使用，请核对原回执。';
     const op: Operation = {
       ...this.scope,
@@ -233,6 +485,10 @@ export class OperationJournal {
       intent,
       intentKey,
       fingerprint,
+      source,
+      targets: ids,
+      ...(action === 'upload' && { uploadPaths: uploadPaths(input).map(hash) }),
+      initialFingerprint,
       state: 'dispatching',
       updatedAt: new Date().toISOString(),
     };
@@ -255,6 +511,14 @@ export class OperationJournal {
     if (this.skipped.delete(d.id)) return;
     const op = this.pending.get(d.id);
     const request = this.requests.get(d.id);
+    const command = shellCommand(d.name);
+    if (command && typeof meta.process_id === 'string') {
+      const keys = this.objectIds.get(d.id) ?? this.processes.get(meta.process_id);
+      if (keys) {
+        this.processes.set(meta.process_id, keys);
+        this.objectIds.set(d.id, keys);
+      }
+    }
     const failed = d.isError || d.state !== 'completed' || !!d.deliveryError;
     const notExecuted = notDelivered(meta);
     const unknown =
@@ -293,43 +557,51 @@ export class OperationJournal {
       if (reason) this.errors.set(d.id, reason.slice(0, 180));
       // Keep failed reads separate from an uncertain write. A read timeout
       // cannot be turned into a successful submission by a later observation.
-      if (!op || !open(op))
-        this.failures.set(
-          d.id,
-          op ?? {
-            ...this.scope,
-            id: d.id,
-            name: d.name,
-            fingerprint: '',
-            state: notExecuted ? 'not_executed' : 'failed',
-            ref: d.id,
-            updatedAt: d.at,
-          },
-        );
+      if (!op || !open(op)) {
+        const failure: Operation = op ?? {
+          ...this.scope,
+          id: d.id,
+          name: d.name,
+          fingerprint: '',
+          requestKey: request,
+          targets: this.objectIds.get(d.id),
+          source: hash(provider(d.name)),
+          // Permission and argument refusals bypass start() and never dispatch.
+          state:
+            notExecuted || (!request && fileMutation(d.name) && !meta.dispatched)
+              ? 'not_executed'
+              : 'failed',
+          ref: d.id,
+          updatedAt: d.at,
+        };
+        if (!op) this.persist(failure);
+        this.failures.set(d.id, failure);
+      }
       return;
     }
+    const commandPassed = command && meta.status === 'exited' && meta.exit_code === 0;
+    if (command && !commandPassed) return;
     for (const [id, prior] of this.failures) {
       const sameIntent = op?.intentKey && prior.intentKey === op.intentKey;
-      if (!sameIntent) {
-        if (
-          (op?.intentKey && prior.intentKey) ||
+      const priorKey = prior.fingerprint || prior.requestKey;
+      const sameCommand =
+        commandPassed &&
+        shellCommand(prior.name) &&
+        prior.targets?.length &&
+        prior.targets.every((key) => this.objectIds.get(d.id)?.includes(key));
+      if (
+        !sameCommand &&
+        !sameIntent &&
+        (prior.intentKey ||
+          op?.intentKey ||
           prior.name !== d.name ||
-          (prior.action && prior.action !== op?.action)
-        )
-          continue;
-        const priorKey = prior.fingerprint || this.requests.get(id);
-        // A healthy lookup with different arguments never resolves a failed
-        // MCP request, even if that request failed while connecting.
-        if (
-          priorKey &&
-          priorKey !== request &&
-          (prior.state !== 'not_executed' || prior.name.startsWith('mcp_'))
-        )
-          continue;
-      }
-      if (prior.state === 'not_applied')
-        this.persist({ ...prior, state: 'superseded', evidence: d.id });
-      this.failures.delete(id);
+          !priorKey ||
+          priorKey !== request)
+      )
+        continue;
+      // A correction is tied to the exact original request or its declared
+      // business identity. A different successful file cannot erase a failure.
+      this.supersede(prior, d.id);
     }
     if (
       [
@@ -354,8 +626,23 @@ export class OperationJournal {
         !meta.requiresObservation) ||
       (this.reads.has(d.name) && meta.outcome === 'completed');
     if (!external(d.name) || live || (op && d.name.startsWith('mcp_'))) {
-      this.observations.set(d.id, { ref: d.id, name: d.name, order, external: live });
+      const current = this.views.get(d.name)?.();
+      if (live && this.views.has(d.name) && current?.call !== d.toolCallId) return;
+      this.observations.set(d.id, {
+        ref: d.id,
+        name: d.name,
+        call: d.toolCallId,
+        order,
+        external: live,
+        source: hash(current?.source ?? provider(d.name)),
+        targets: this.objectIds.get(d.id),
+        commandPassed,
+      });
     }
+  }
+  private supersede(op: Operation, evidence: string) {
+    this.persist({ ...op, state: 'superseded', evidence });
+    this.failures.delete(op.id);
   }
   private entries() {
     return [...this.pending.values(), ...this.failures.values(), ...this.prior.values()];
@@ -405,6 +692,57 @@ export class OperationJournal {
       return false;
     }
   }
+  private proofText(proof: Observation) {
+    const current = this.views.get(proof.name);
+    if (current) {
+      const live = current();
+      if (live?.call !== proof.call) throw Error('原界面观察已更新，请重新观察并引用新回执。');
+      return live.text ?? '';
+    }
+    // Never scan original arguments: only an actual result can prove a claim.
+    const payload = this.store.get<{ text: string }>('tool-payload', proof.ref, this.scope.ownerId);
+    if (!payload) return '';
+    try {
+      const content = JSON.parse(payload.text).result.content as { text?: string }[];
+      return content.flatMap((part) => (part.text ? [part.text] : [])).join('\n');
+    } catch {
+      return '';
+    }
+  }
+  // Reserve a receipt for one operation unless the actual observation
+  // independently identifies each object. Do not infer business meaning from
+  // localized strings such as "published": that decision belongs to the agent.
+  private evidenceKeys(
+    op: Operation,
+    proof: Observation,
+    args: Record<string, unknown>,
+    text: string,
+  ) {
+    const sameSource = (op.source ?? hash(provider(op.name))) === proof.source;
+    const direct = op.id === proof.ref;
+    if (direct) return ['*'];
+    const objects = Array.isArray(args.objects) ? args.objects : [];
+    const possible = [op.intent?.object, ...(this.uploadLabels.get(op.id) ?? []), ...objects];
+    const matches = new Set(proof.targets);
+    for (const value of possible) {
+      if (typeof value === 'string' && value.trim() && mentions(text, value))
+        matches.add(hash(value));
+    }
+    const byIntent = op.intent && matches.has(hash(op.intent.object));
+    const byRequest = op.targets?.length && op.targets.every((key) => matches.has(key));
+    if (
+      !sameSource &&
+      !(byIntent && mentions(text, op.intent!.object) && mentions(text, op.intent!.account))
+    )
+      throw Error('回执来源不同。请查询同一站点、窗口或插件，或提供能逐项对应原对象的独立回执。');
+    if (byIntent) return [hash(op.intent!.object)];
+    if (byRequest) return op.targets!;
+    if (op.intent || op.targets?.length)
+      throw Error(
+        '回执未关联原对象。请用原编号查单，或在 objects 中列出回执内可复核的原文件名或对象编号。',
+      );
+    return ['*'];
+  }
   private resolve(input: unknown) {
     const args = dictionary(input);
     const status = String(args.status);
@@ -435,6 +773,7 @@ export class OperationJournal {
         op.fingerprint ||
         !(
           this.reads.has(op.name) ||
+          (op.state === 'not_executed' && !op.requestKey && fileMutation(op.name)) ||
           [
             'bash',
             'powershell',
@@ -442,6 +781,8 @@ export class OperationJournal {
             'read_file',
             'list_files',
             'search_project',
+            'get_media_job',
+            'wait_media_job',
             'browser_observe',
             'computer_observe',
             'computer_wait',
@@ -449,8 +790,10 @@ export class OperationJournal {
           ].includes(op.name)
         )
       )
-        throw Error('仅在用户要求诊断时，引用一条失败的查询或命令回执并说明原因。');
-      this.failures.delete(op.id);
+        throw Error(
+          '仅在用户要求诊断时，引用失败的查询、命令或执行前已拒绝的文件操作回执并说明原因。',
+        );
+      this.supersede(op, op.id);
       return { status, remaining: this.pending.size + this.failures.size };
     }
     if (
@@ -465,16 +808,29 @@ export class OperationJournal {
     );
     if (refs.length !== 1) throw Error('请提供本轮实际复查成功的回执，不能使用旧快照或历史摘要。');
     const proof = refs[0];
+    const used = new Set(this.used.get(proof.ref));
+    const text = proof.external ? this.proofText(proof) : '';
     const ops = [...new Set(args.ids)].map((id) => {
       const matches = this.entries().filter((o) => o.id === id || short(o.id) === id);
       if (matches.length !== 1) throw Error('操作编号无效或已经处理。');
       const op = matches[0];
-      if (this.order.get(op.id) !== undefined && proof.order < this.order.get(op.id)!)
+      if (
+        (op.runId === this.scope.runId && op.state === 'dispatching') ||
+        (this.order.get(op.id) !== undefined && proof.order < this.order.get(op.id)!)
+      )
         throw Error('不能使用操作前的回执，请重新核对。');
       if (open(op)) {
-        if (op.intent && status === 'confirmed') {
+        if (op.intent) {
           const actual = dictionary(args.actual);
-          if (!Object.keys(targetFields).every((key) => actual[key] === dictionary(op.intent)[key]))
+          if (
+            !Object.keys(targetFields).every((key) =>
+              key === 'state' && status === 'not_applied'
+                ? typeof actual.state === 'string' &&
+                  !!actual.state.trim() &&
+                  actual.state !== op.intent?.state
+                : actual[key] === dictionary(op.intent)[key],
+            )
+          )
             throw Error(
               '实查账号、对象、动作或状态与目标不一致。用 list 查看原操作，报告当前进度或继续核对。',
             );
@@ -491,6 +847,20 @@ export class OperationJournal {
           );
       } else if (status !== 'superseded')
         throw Error('已明确失败的调用只能用替代方案的成功结果核销。');
+      else {
+        const command = shellCommand(op.name);
+        if (
+          command
+            ? !proof.commandPassed
+            : proof.name !== op.name &&
+              !(op.action && this.confirmed.get(op.intentKey ?? op.fingerprint)?.id === proof.ref)
+        )
+          throw Error('替代回执必须来自对应的执行工具。命令须实际退出成功，读取列表不能代替执行。');
+      }
+      const keys = this.evidenceKeys(op, proof, args, text);
+      if (used.has('*') || keys.some((key) => used.has(key) || (key === '*' && used.size > 0)))
+        throw Error('这份回执无法逐项区分原操作。请提供含独立对象编号的清单，或逐项重新核验。');
+      for (const key of keys) used.add(key);
       return op;
     });
     let link: string | undefined;
@@ -500,6 +870,7 @@ export class OperationJournal {
         throw Error('请提供不含凭据的结果网页链接。');
       link = url.origin + url.pathname;
     }
+    this.used.set(proof.ref, used);
     for (const op of ops) {
       const resolved = {
         ...op,
@@ -510,7 +881,7 @@ export class OperationJournal {
         checkedAt: new Date().toISOString(),
         businessId: typeof args.businessId === 'string' ? args.businessId : undefined,
       };
-      if (op.fingerprint) this.persist(resolved);
+      this.persist(resolved);
       if (
         status === 'confirmed' &&
         (resolved.intentKey ||
@@ -533,7 +904,7 @@ export class OperationJournal {
     label: '核对操作结果',
     executionMode: 'sequential',
     description:
-      'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（若写入时声明过 lightmaoIntent 则必须逐项匹配）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补。仅诊断命令或查询失败时用 diagnosed 和该条失败 evidence。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。不能把按钮点击当作发布成功。',
+      'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（声明过 lightmaoIntent 时必填，未生效也要填实查状态）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补。诊断查询、命令或文件权限预检失败时用 diagnosed 和该条失败 evidence，不证明交付成功。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。共用清单须能逐项核对对象，用 objects 列回执中可见的原文件名或编号。不能把按钮点击当作发布成功。',
     parameters: Type.Object(
       {
         status: Type.Enum([
@@ -546,6 +917,11 @@ export class OperationJournal {
         ]),
         ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 32 })),
         evidence: Type.Optional(Type.String()),
+        objects: Type.Optional(
+          Type.Array(field, {
+            description: '回执实际包含的原始对象编号或文件名。核对多项时逐项列出。',
+          }),
+        ),
         finding: Type.Optional(Type.String({ maxLength: 600 })),
         actual: Type.Optional(Type.Object(targetFields, { additionalProperties: false })),
         link: Type.Optional(Type.String({ maxLength: 2048 })),

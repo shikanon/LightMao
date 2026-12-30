@@ -14,6 +14,7 @@ export interface ComputerPreviewFrame {
   name: string;
   native: boolean;
   data?: string;
+  permissionPending?: boolean;
 }
 
 export interface PhoneStatus {

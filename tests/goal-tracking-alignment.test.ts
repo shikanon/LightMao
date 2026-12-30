@@ -113,7 +113,7 @@ test('the Agent derives acceptance in its existing plan. Corrections supersede i
   assert.equal(policy.acceptanceAnchorProvenance, 'initial-model-plan');
   assert.deepEqual(policy.userConstraints, []);
   assert.equal(trackPlan(current(), plan)?.focus?.acceptance, '同时保留分子、分母，以便复算');
-  const question = goalRequestIntent('验收标准是什么？');
+  const question = goalRequestIntent('验收标准是什么？',undefined,{action:'query',quote:'验收标准是什么？',topic:'criteria'});
   assert.equal(question.action, 'query');
   const criteria = goalProgressText(
     goalProgressSnapshot(current(), plan, [], goal.updatedAt),
@@ -121,7 +121,7 @@ test('the Agent derives acceptance in its existing plan. Corrections supersede i
   );
   assert.match(criteria, /Agent 根据当前目标拟定/);
   assert.match(criteria, /保留分子/);
-  assert.equal(goalRequestIntent('验收标准是什么？把结果改成百分比。').action, 'amend');
+  assert.equal(goalRequestIntent('验收标准是什么？把结果改成百分比。',undefined,{action:'amend',quote:'验收标准是什么？把结果改成百分比。'}).action, 'amend');
   const revised = service.amend(owner, session, '只保留比例，保留四位小数', 'msg');
   assert.equal(revised.contractVersion, 2);
   assert.equal(trackPlan(revised, plan), null);
@@ -234,7 +234,7 @@ test('progress queries count all scoped children, retain live work and quarantin
   assert.equal(snapshot.childSummary, '运行中 1 · 已合并 26');
   assert.equal(snapshot.grantsAcceptance, false);
   assert.match(goalProgressText(snapshot), /复核行数/);
-  const work = goalProgressText(snapshot, goalRequestIntent('谁在做什么？').topic);
+  const work = goalProgressText(snapshot, goalRequestIntent('谁在做什么？',undefined,{action:'query',quote:'谁在做什么？',topic:'collaboration'}).topic);
   assert.match(work, /复查数据完整性/);
   assert.doesNotMatch(work, /复核行数/);
   assert.equal(service.runtimePolicy(owner, session)?.previousHandoff?.dataOnly, true);
@@ -248,8 +248,8 @@ test('progress queries count all scoped children, retain live work and quarantin
   );
   assert.equal(service.runtimePolicy(owner, session)?.previousHandoff, undefined);
   for (const text of ['现在还差什么？', '谁在做什么？', '目前进展如何？', 'what is left?'])
-    assert.equal(goalRequestIntent(text).action, 'query');
-  assert.equal(goalRequestIntent('还差什么？另外保留四位。').action, 'amend');
+    assert.equal(goalRequestIntent(text,undefined,{action:'query',quote:text}).action, 'query');
+  assert.equal(goalRequestIntent('还差什么？另外保留四位。',undefined,{action:'amend',quote:'还差什么？另外保留四位。'}).action, 'amend');
 });
 
 test('tracking distinguishes verified, reported and stale plan steps and does not advance past a stale dependency', (t) => {

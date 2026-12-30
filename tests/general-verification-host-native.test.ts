@@ -55,7 +55,17 @@ test(
               };
             return;
           }
-          if (!turn) return { name:'load_capabilities', args:{groups:['verification']} };
+          if (!turn) {
+            const quote = body.messages.findLast(m => m.role === 'user')!.content;
+            const commands = scenario === 'scripts' ? ['npm test', 'npm run build']
+              : scenario === 'denied' || scenario === 'failure' ? ['npm test'] : [];
+            const requirements = commands.map(command => ({
+              action: 'test', value: scenario === 'denied' ? 'forbid' : 'require', command, quote,
+            }));
+            return { name: 'load_capabilities', args: {
+              groups: ['verification'], ...(commands.length && { requirements }),
+            } };
+          }
           if (turn === 1) return { name: 'verify_project', args: { check: 'static' } };
           if (turn === 2 || (scenario === 'scripts' && turn === 4)) {
             assert(digest, 'static source digest missing in tool output: ' + result.slice(-650));

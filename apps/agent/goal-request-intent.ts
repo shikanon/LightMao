@@ -1,4 +1,6 @@
-import type { AgentGoal, AgentPlan } from '../../packages/shared/types.ts';
+import { interpretMessage } from './intent-model.ts';
+import { z } from 'zod';
+import type { AgentGoal, AgentPlan, CloudBootstrap } from '../../packages/shared/types.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
 
 import { currentGoalPlan, trackGoal, goalLabels } from './goal-tracking.ts';
@@ -7,89 +9,92 @@ export type GoalRequestIntent = 'query' | 'continue' | 'amend' | 'cancel';
 export interface GoalRequestDecision {
   action: GoalRequestIntent;
   topic?: 'criteria' | 'collaboration';
-  source: 'explicit-user-field' | 'ordinary-user-text';
+  source: 'explicit-user-field' | 'model';
   reason: string;
 }
 
-/** Whole-message matching prevents a progress prefix from swallowing a real
- * appended requirement. An explicit authenticated field is authoritative.
- * Goal-supervisor calls bypass this classifier at the host. */
+// Only an existing goal needs a decision before normal inference: amending
+// its contract can invalidate ongoing work. Never guess on a provider error.
+const interpretation = z
+  .object({
+    action: z.enum(['query', 'continue', 'amend', 'cancel']),
+    topic: z.enum(['criteria', 'collaboration']).optional(),
+    quote: z.string().trim().min(1),
+  })
+  .strict();
+
 export function goalRequestIntent(
   prompt: string,
   explicit?: GoalRequestIntent,
+  modelResult?: unknown,
 ): GoalRequestDecision {
   if (explicit)
     return { action: explicit, source: 'explicit-user-field', reason: '用户明确指定请求意图。' };
-  const text = prompt
-    .trim()
-    .replace(/[‘’]/g, "'")
-    .replace(/[。.!！?？\s]+$/, '');
+  const result = interpretation.safeParse(modelResult);
   if (
-    /^(?:继续(?:当前|原来|上次)?(?:目标|任务)?|恢复(?:目标|任务)?|按原计划继续|continue|resume)$/i.test(
-      text,
-    )
+    !result.success ||
+    !prompt.includes(result.data.quote) ||
+    (result.data.action === 'cancel' && result.data.quote !== prompt.trim())
   )
-    return { action: 'continue', source: 'ordinary-user-text', reason: '沿用原目标继续执行。' };
-  if (
-    /^(?:(?:请)?(?:取消|停止|暂停)(?:当前|这个|原来)?(?:目标|任务|执行|运行)|cancel(?: the)?(?: current)? (?:goal|task|run)|stop(?: the)?(?: current)? (?:goal|task|run))$/i.test(
-      text,
-    )
-  )
-    return {
-      action: 'cancel',
-      source: 'ordinary-user-text',
-      reason: '用户明确停止当前目标及协作。',
-    };
-  // Only normalize polite framing. Match the entire remainder so a question
-  // followed by a new requirement still takes the amendment path.
-  const question = text
-    .replace(/^(?:请问(?:一下)?|麻烦(?:你)?(?:说|讲)一下|请告诉我)[，,、\s]*/u, '')
-    .replace(/^(?:现在|目前|当前|这个目标|这个任务|目标|任务)(?:的)?\s*/u, '')
-    .replace(/呢$/u, '');
-  if (
-    /^(?:验收标准(?:是什么|有哪些)|怎么判断完成|如何验收|按什么标准验收|怎样算完成)$/u.test(
-      question,
-    )
-  )
-    return {
-      action: 'query',
-      topic: 'criteria',
-      source: 'ordinary-user-text',
-      reason: '查看当前目标的验收依据。',
-    };
-  if (/^(?:谁在做什么|协作进展如何|子任务进度如何|哪些子任务还在运行)$/u.test(question))
-    return {
-      action: 'query',
-      topic: 'collaboration',
-      source: 'ordinary-user-text',
-      reason: '查询正在执行的协作。',
-    };
-  if (
-    /^(?:进展(?:如何|怎么样)|(?:进度|进展|做|进行)到哪(?:儿|里|一步|个阶段)?了?|卡在哪(?:儿|里|一步)?了?|哪个(?:环节|步骤)(?:还)?卡(?:着|住了)|(?:已经|已)?完成(?:了)?多少(?:了)?|还差什么|还剩(?:下)?哪些(?:任务|工作)|还有哪些(?:任务|工作)?(?:没|未)(?:做|完成)|有哪些阻塞|下一步是什么|完成了吗|状态如何|状态怎么样)$/u.test(
-      question,
-    ) ||
-    /^(?:status|progress|what(?: is|'s) (?:left|blocking progress))$/i.test(text)
-  )
-    return {
-      action: 'query',
-      source: 'ordinary-user-text',
-      reason: '仅查询进展、协作或剩余工作。',
-    };
-  if (
-    /^(?:(?:请)?(?:问(?:一下)?|告诉我|查看|查询|汇报|报告)?(?:[，,]\s*)?(?:一下)?(?:现在|目前|当前|任务|目标|这个任务|当前任务)?(?:的)?进度(?:怎么样|如何|到哪了|到哪一步了|是什么|情况)?(?:了|呢)?|(?:请问(?:一下)?[，,\s]*)?(?:现在|目前|当前)(?:做到|进行到)哪(?:一步)?了|what(?:'s| is) (?:the )?(?:current )?(?:progress|status)|how is (?:the )?(?:task|goal) (?:going|progressing)|(?:show|report)(?: me)? (?:the )?(?:current )?(?:progress|status))$/i.test(
-      text,
-    )
-  )
-    return {
-      action: 'query',
-      source: 'ordinary-user-text',
-      reason: '仅询问当前状态，读取宿主事实。',
-    };
+    throw Object.assign(Error('模型未能将目标操作对应到用户原句。原目标保持不变。'), {
+      statusCode: 422,
+    });
+  const { action, topic } = result.data;
   return {
-    action: 'amend',
-    source: 'ordinary-user-text',
-    reason: '普通后续指令作为显式用户补充保留原文。',
+    action,
+    ...(action === 'query' && topic && { topic }),
+    source: 'model',
+    reason: '模型根据用户原句识别目标操作。',
   };
+}
+
+export async function interpretGoalRequest(
+  apiUrl: string,
+  token: string,
+  bootstrap: CloudBootstrap,
+  goal: AgentGoal,
+  prompt: string,
+  signal?: AbortSignal,
+) {
+  const raw = await interpretMessage(
+    apiUrl,
+    token,
+    bootstrap,
+    '你是目标调度助手。只判断当前用户消息意图，不执行任务。返回单个 JSON 对象，字段 action 取 query（只询问进度、已有内容或讨论）、continue（按原要求继续）、amend（确实增加或变更要求，包含提问同时追加任务）、cancel（明确要求停止当前目标）。疑问、引用、举例及谈及其他对象的取消不能当停机指令。不确定时用 query。quote 必须逐字摘录当前用户消息中的依据。cancel 时 quote 必须是整条当前消息，包括限定条件。仅查询验收标准或协作分工时可加 topic 字段，值为 criteria 或 collaboration。其他字段省略。目标仅作背景。',
+    { goal: goal.objective, status: goal.status, currentUser: prompt },
+    signal,
+  );
+  return goalRequestIntent(prompt, undefined, raw);
+}
+
+// A separate, explicitly requested Goal must not reset a held task's budget.
+export function replacementDecision(prompt: string, raw: unknown) {
+  const result = z
+    .object({ distinct: z.boolean(), quote: z.string().trim().min(1) })
+    .strict()
+    .safeParse(raw);
+  return !!(result.success && result.data.distinct && prompt.includes(result.data.quote));
+}
+
+export async function identifyNewGoal(
+  apiUrl: string,
+  token: string,
+  bootstrap: CloudBootstrap,
+  goal: AgentGoal,
+  prompt: string,
+) {
+  const result = await interpretMessage(
+    apiUrl,
+    token,
+    bootstrap,
+    '用户显式选择创建目标，但本会话有受阻或预算耗尽的目标。只判断任务关系，不执行操作。返回 JSON，distinct 仅在明确要新建不同的任务时为 true，继续、改写、追问、举例、重新执行同一个任务或者不确定均为 false。quote 逐字摘录本次用户原话。',
+    {
+      previousGoal: goal.objective,
+      constraints: goal.userConstraints?.map((c) => c.text),
+      currentUser: prompt,
+    },
+  );
+  return replacementDecision(prompt, result) ? { id: goal.id, revision: goal.revision } : undefined;
 }
 
 /** No model inference, evidence revalidation, settlement or lifecycle writes. */

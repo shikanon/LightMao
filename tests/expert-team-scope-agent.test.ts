@@ -209,7 +209,7 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean,
       const footageNames = footageInput.tools?.map(t => t.function.name) ?? [];
       for (const name of ['search_video_materials','prepare_video_source','inspect_video_material','export_video_clip'])
         assert(footageNames.includes(name), name);
-      assert(!footageNames.includes('generate_video'));
+      assert(footageNames.includes('generate_video'));
       assert.match(JSON.stringify(footageInput.messages), /视频素材搜索/);
       const guide = api.store.list<Skill>('skill', owner).find(skill => skill.slug === 'video-material-search')!;
       for (const [kind, capabilityId] of [['skills', guide.id], ['plugins', 'video-materials']]) {
@@ -244,8 +244,12 @@ async function checkScope(t: import('node:test').TestContext, turnOnly: boolean,
     if (branchOnly) {
       const scoped = await post<Session>('/local/sessions', { projectId: project.id });
       for (const value of ['HX74', '恢复默认']) {
-        const changed = await turn(scoped.id, 'none', '本分支：发布通道 = ' + value);
-        assert.equal(requests[changed.index].tools?.length ?? 0, 0);
+        const quote = '本分支：发布通道 = ' + value;
+        const directive = value === '恢复默认' ? {action:'resetSession'} : {action:'session', value};
+        calls.push({name:'load_capabilities',args:{memory:{quote,title:'发布通道',...directive}}});
+        const changed = await turn(scoped.id, 'none', quote);
+        assert(requests[changed.index].tools?.some(t => t.function.name === 'load_capabilities'));
+        assert.equal(changed.run.toolErrorCount, 0);
       }
       const normal = await turn(scoped.id, 'none', '请修改发布清单文件。');
       assert(requests[normal.index].tools?.some(tool => tool.function.name === 'write_file'));

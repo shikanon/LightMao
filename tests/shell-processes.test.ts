@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -49,6 +49,63 @@ function fixture(t: TestContext, waitForLaunch = 0) {
   t.after(() => manager.close());
   return { manager, children };
 }
+
+test('shell only records declared project files produced or updated by a successful command', async t => {
+  const { manager } = fixture(t);
+  const dir = await mkdtemp(join(tmpdir(), 'lightmao-shell-outputs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'project');
+  await mkdir(root);
+  await writeFile(join(root, 'unchanged.csv'), 'before');
+  const deliveries: string[][] = [];
+  const ctx = { ...scope, root, onOutputs: (paths: string[]) => deliveries.push(paths) };
+  const outputs = ['list.csv', 'unchanged.csv', 'missing.csv', '../outside.csv', 'list.csv'];
+  const first = await manager.start(ctx, {
+    command: "for(const p of ['list.csv','extra.csv','../outside.csv']) require('node:fs').writeFileSync(p,'new')",
+    outputs, yield_time_ms: 5000,
+  });
+  assert.equal(first.status, 'exited');
+  assert.deepEqual(first.outputs, ['list.csv']);
+  assert.deepEqual(first.unverified_outputs, ['unchanged.csv', 'missing.csv', '../outside.csv']);
+  const tools = createShellTools(manager, ctx, shellToolNames, new AbortController().signal);
+  const receipt = await tools.find(t => t.name === shellName)!.execute('verify_missing',
+    {command:'void 0', outputs:['missing.csv'], yield_time_ms:5000});
+  assert.equal(receipt.isError, true);
+  assert.equal(receipt.details.exit_code, 0);
+  assert.deepEqual(receipt.details.unverified_outputs, ['missing.csv']);
+  const failed = await manager.start(ctx, {
+    command: "require('node:fs').writeFileSync('list.csv','partial');process.exitCode=1",
+    outputs, yield_time_ms: 5000,
+  });
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.outputs, undefined);
+  const unchanged = await manager.start(ctx, { command: 'void 0', outputs, yield_time_ms: 5000 });
+  assert.deepEqual(unchanged.outputs, []);
+  assert.deepEqual(deliveries, [['list.csv']]);
+  const changed = await manager.start(ctx, {
+    command: "require('node:fs').writeFileSync('list.csv','updated contents')",
+    outputs: ['list.csv'], yield_time_ms: 5000,
+  });
+  assert.deepEqual(changed.outputs, ['list.csv']);
+  assert.deepEqual(deliveries, [['list.csv'], ['list.csv']]);
+});
+
+test('a finished background command blocks acceptance until its exit result is retrieved', async t => {
+  const { manager } = fixture(t);
+  const ctx = { ...scope, goal: 'shell-goal' };
+  const next = { ...ctx, run: 'verification' };
+  for (const exit of [0, 1]) {
+    const job = await manager.start(ctx, { command: 'process.exitCode=' + exit, background: true });
+    const ref = { process_id: job.process_id };
+    const deadline = Date.now() + 5000;
+    while (manager.list(ctx).processes[0].exit_code === null && Date.now() < deadline) await delay(10);
+    assert.equal(manager.list(ctx).processes[0].exit_code, exit);
+    assert.deepEqual((await manager.acceptance(next)).blocked, [job.process_id]);
+    assert.deepEqual((await manager.acceptance({ ...next, goal: 'other' })).blocked, []);
+    assert.equal((await manager.read(next, ref)).exit_code, exit);
+    assert.deepEqual((await manager.acceptance(next)).blocked, []);
+  }
+});
 
 test('foreground shell reports real nonzero status, drains both streams and coalesces previews', async t => {
   const { manager } = fixture(t);

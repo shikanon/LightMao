@@ -14,6 +14,7 @@ import type {
 } from '../../packages/shared/task-board.ts';
 import { BoardWorktrees, type BoardWorktree } from './board-worktree.ts';
 import type { ProjectService } from './projects.ts';
+import { boardResultRuns, type ResultRun } from './run-results.ts';
 
 type Lane = BoardLane & { ownerId: string };
 type Binding = { id: string; ref: BoardWorktree };
@@ -22,7 +23,7 @@ type Host = {
   store: Store;
   projects: ProjectService;
   session: (id: string, owner: string) => Session;
-  resultFiles: (owner: string, run: Run) => string[];
+  resultFiles: (owner: string, runs: ResultRun[], verified: string[]) => string[];
   createSession: (
     owner: string,
     projectId: string,
@@ -284,12 +285,27 @@ export class TaskBoard {
       .find((l) => l.sessionId === sessionId);
     if (lane) this.reconcile(lane);
   }
-  private resultFiles(owner: string, run: Run): string[] {
+  private outputs(owner: string, firstId: string, final: Run) {
+    let runIds = [final.id];
     // A damaged receipt must not block the queue or hide the original answer.
     try {
-      return this.host.resultFiles(owner, run);
+      const runs = boardResultRuns(this.host.store, owner, firstId, final);
+      runIds = runs.map(run => run.id);
+      const goal = final.goalId ? this.host.store.get<AgentGoal>('agent-goal', final.goalId, owner) : undefined;
+      const verified: string[] = [];
+      if (goal?.status === 'completed' && goal.id === final.goalId &&
+          goal.sessionId === final.sessionId && goal.projectId === final.projectId &&
+          goal.lastRunId === final.id && goal.completion && goal.completion.contractHash === goal.contractHash) {
+        for (const proof of goal.evidence) {
+          if (proof.kind === 'file' && proof.goalReport !== 'local' && proof.sha256 && proof.verifiedAt &&
+              (!proof.runId || runIds.includes(proof.runId)) &&
+              (!goal.completion.sourceVersion || proof.sourceVersion === goal.completion.sourceVersion))
+            verified.push(proof.ref);
+        }
+      }
+      return { runIds, files: this.host.resultFiles(owner, runs, verified) };
     } catch {
-      return [];
+      return { runIds, files: [] };
     }
   }
   private reconcile(lane: Lane) {
@@ -300,10 +316,11 @@ export class TaskBoard {
         !(first.status === 'blocked' && first.workMode === 'goal' && first.runId))
     )
       return;
-    const run = this.host.store.get<Run>('run', first.runId!, lane.ownerId);
+    const stored = this.host.store.get<Run>('run', first.runId!, lane.ownerId);
+    const run = stored?.projectId === lane.projectId && stored.sessionId === lane.sessionId ? stored : undefined;
     if (run?.status === 'running') return;
     const goal = run?.goalId ? this.host.goal(lane.ownerId, lane.sessionId) : undefined;
-    const sameGoal = goal && goal.id === run?.goalId;
+    const sameGoal = goal && goal.id === run?.goalId && goal.projectId === lane.projectId && goal.sessionId === lane.sessionId;
     if (sameGoal && (goal.status === 'active' || goal.status === 'reviewing')) {
       if (first.status === 'blocked') {
         // A user can also resume a paused Goal directly in chat.
@@ -327,7 +344,7 @@ export class TaskBoard {
       const final = last && last.goalId === run.goalId && last.sessionId === lane.sessionId &&
         last.projectId === lane.projectId && last.status === 'completed' ? last : run;
       // Avoid scanning tool history on each board refresh.
-      const files = this.resultFiles(lane.ownerId, final);
+      const { files } = this.outputs(lane.ownerId, run.id, final);
       first.result = { runId: final.id, fileCount: files.length, firstFile: files[0] };
     }
     first.endedAt = (sameGoal && goal.updatedAt) || run?.endedAt || now();
@@ -366,7 +383,7 @@ export class TaskBoard {
       messageId: answer?.id,
       text: answer?.text || run.text,
       mode: run.mode,
-      files: this.resultFiles(owner, run),
+      ...this.outputs(owner, task.runId ?? runId, run),
     };
   }
   private async launch(lane: Lane, task: BoardTask) {

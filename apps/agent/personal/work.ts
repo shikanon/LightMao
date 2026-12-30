@@ -1,4 +1,4 @@
-import { now, type Run } from '../../../packages/shared/types.ts';
+import { now, type Run, type ToolDetail } from '../../../packages/shared/types.ts';
 import {
   workActions,
   workLabels,
@@ -6,6 +6,7 @@ import {
   type PersonalWorkView,
   type WorkAction,
 } from '../../../packages/shared/personal-agent.ts';
+import { TOOL_CONTEXT_JSON as field } from '../../../packages/shared/store.ts';
 import type { BoardTask } from '../../../packages/shared/task-board.ts';
 import { safeDiagnosticText } from '../../../packages/shared/provider-error.ts';
 import type { ProjectService } from '../projects.ts';
@@ -20,7 +21,7 @@ import {
   type Work,
 } from './account.ts';
 import type { PersonalFiles } from './attachments.ts';
-import { guidance, publish } from './plan.ts';
+import { guidance, publish, userSources } from './plan.ts';
 import { normalize } from './intent.ts';
 import { desktopObservations } from '../desktop-runtime.ts';
 
@@ -53,22 +54,64 @@ const readTools = new Set([
   'request_user_choice',
 ]);
 export const researchTool = (name: string) => readTools.has(name);
-function researchEvidence(a: Account, run: Run) {
-  if (!run.toolCount) return false;
-  const evidence = a.store.db
+// A tool finished event only proves that a call returned. Require the report
+// to cite completed source observations from this exact run. Recovered failures
+// remain in the archive but do not invalidate a later verified result.
+const sourceTools = new Set([
+  'read_file',
+  'read_game_version',
+  'read_engine_log',
+  'read_playtest_log',
+  'read_web_guidance',
+  'read_session_history',
+  'browser_observe',
+  'computer_observe',
+  'analyze_attachment',
+  'analyze_reference',
+  'get_perception_result',
+  'inspect_playtest_capture',
+]);
+export function researchEvidence(
+  a: Account,
+  run: Run,
+  report: string,
+  runIds: string[] = [run.id],
+) {
+  // Each conclusion is one Markdown line. Keep the mapping in the original
+  // report even when the personal chat only shows a condensed excerpt.
+  const cited = new Set<string>();
+  for (const line of report.split('\n')) {
+    if (!line.trim()) continue;
+    const refs = line.match(/\br_[a-f0-9]{12}\b/g);
+    if (!refs || !/[\p{L}\p{N}]/u.test(line.replace(/\br_[a-f0-9]{12}\b/g, ''))) return false;
+    for (const ref of refs) cited.add(ref);
+  }
+  if (!cited.size || !runIds.includes(run.id)) return false;
+  const rows = a.store.db
     .prepare(
-      `SELECT json_extract(data,'$.data.name') AS name FROM records
-    WHERE owner=? AND kind='event' AND json_extract(data,'$.runId')=?
-    AND json_extract(data,'$.type')='tool.finished' AND json_extract(data,'$.data.isError')=0`,
+      `SELECT id,data FROM records WHERE owner=? AND kind='tool-detail' AND json_valid(data)=1
+     AND ${field.projectId}=? AND ${field.runId} IN (SELECT value FROM json_each(?)) AND ${field.sessionId}=?
+     AND 'r_' || substr(id,1,12) IN (SELECT value FROM json_each(?))`,
     )
-    .all(a.owner, run.id);
-  return evidence.some(
-    (e) =>
-      readTools.has(String(e.name)) &&
-      e.name !== 'browser_close' && e.name !== 'computer_session' &&
-      e.name !== 'load_capabilities' &&
-      e.name !== 'request_user_choice',
-  );
+    .all(a.owner, run.projectId, JSON.stringify(runIds), run.sessionId, JSON.stringify([...cited]));
+  const proofs = new Map<string, boolean>();
+  for (const row of rows) {
+    const d = JSON.parse(String(row.data)) as ToolDetail;
+    const ref = 'r_' + String(row.id).slice(0, 12);
+    proofs.set(
+      ref,
+      !proofs.has(ref) &&
+        row.id === d.id &&
+        d.ownerId === a.owner &&
+        sourceTools.has(d.name) &&
+        d.isError === false &&
+        d.state === 'completed' &&
+        !d.deliveryError &&
+        !d.feedback &&
+        !d.outputGuard,
+    );
+  }
+  return [...cited].every((ref) => proofs.get(ref) === true);
 }
 
 export type WorkHost = {
@@ -145,6 +188,8 @@ export class PersonalWork {
       brief.digest !== plan.planDigest ||
       brief.work.planId !== w.planId ||
       brief.work.instructions !== w.instructions ||
+      hash(brief.work.sourceIds) !== hash(w.sourceIds) ||
+      hash(brief.work.sourceTexts ?? []) !== hash(w.sourceTexts ?? []) ||
       brief.work.intent !== w.intent ||
       !w.sourceIds.length ||
       !w.sourceIds.every((id) => {
@@ -204,6 +249,9 @@ export class PersonalWork {
       reject(409, '项目或授权发生变化，需要重新确认。');
     if (!this.dependencies(a, w)) reject(409, '上游交付尚未确认。');
     return w;
+  }
+  userSources(a: Account, task: BoardTask) {
+    return userSources(a, this.check(a, task));
   }
   policy(a: Account, task: BoardTask) {
     return guidance(this.check(a, task));
@@ -597,7 +645,17 @@ export class PersonalWork {
         } else if (task.status === 'completed') {
           const result = this.host.board.personalResult(a.owner, task.id);
           const run = a.store.get<Run>('run', result.runId, a.owner);
-          if (!run || run.status !== 'completed' || !result.messageId || run.id !== w.binding.runId)
+          if (
+            !run ||
+            run.status !== 'completed' ||
+            !result.messageId ||
+            run.sessionId !== task.sessionId ||
+            run.projectId !== task.projectId ||
+            !(
+              run.id === w.binding.runId ||
+              (!!w.binding.runId && result.runIds?.includes(w.binding.runId))
+            )
+          )
             throw Error('会话结束了，但交付回执不完整，请打开原会话核对。');
           const full = result.text.trim();
           if (!full) throw Error('没有可核对的结果，请检查原会话。');
@@ -612,12 +670,7 @@ export class PersonalWork {
                 '\n\n…（详见项目会话）…\n\n' +
                 condensed.slice(-260).trimStart()
               : condensed;
-          const missingFile =
-            !result.files.length &&
-            w.intent === 'execute' &&
-            /(?:写入|保存为|另存为|生成|创建|编写|写一)[^。！？\n]{0,120}[.][a-z0-9]{1,10}\b/i.test(
-              w.instructions,
-            );
+          const missingFile = !result.files.length && !!w.expectFiles;
           // A completed Run is not proof of every acceptance criterion. Require
           // review before resolving unknowns or unlocking dependent work.
           const upstream = a
@@ -627,20 +680,16 @@ export class PersonalWork {
                 activeWork(next) &&
                 next.dependsOn?.some((dep) => dep.id === w.id && dep.revision === w.revision),
             );
-          const explicit =
-            /验收|等我(?:看|核对)|请我(?:看|确认)|人工确认|我来(?:确认|过目)|审片/.test(
-              w.instructions,
-            );
-          const inspected = w.intent !== 'research' || researchEvidence(a, run);
+          const explicit = w.review;
+          const inspected =
+            w.intent !== 'research' || researchEvidence(a, run, full, result.runIds);
+          const executed =
+            !!run.toolCount ||
+            (result.runIds &&
+              result.runIds.length > 1 &&
+              (result.files.length > 0 || (w.intent === 'research' && inspected)));
           const incomplete =
-            !inspected ||
-            missingFile ||
-            !!run.toolErrorCount ||
-            !run.toolCount ||
-            !!run.stopReason ||
-            /(尚未完成|未能完成|无法继续|缺少权限|未验证|无法验证|需要你|请先登录|未通过|仍然失败)/.test(
-              full,
-            );
+            !inspected || missingFile || !!run.delivery || !executed || !!run.stopReason;
           const state =
             upstream || explicit || incomplete
               ? 'review'
@@ -649,10 +698,10 @@ export class PersonalWork {
                 : result.files.length
                   ? 'reported'
                   : 'review';
-          const detail = !run.toolCount
+          const detail = !executed
             ? '会话有回复，但没有实际执行记录。请核对后再决定。'
             : !inspected
-              ? '没有找到实际查阅材料的记录，请核对报告。'
+              ? '报告缺少对应本次来源的成功回执，请核对报告。'
               : missingFile
                 ? '会话有回复，但没有记录到交付文件。请先核对实际产出。'
                 : incomplete
@@ -679,7 +728,7 @@ export class PersonalWork {
               kind: 'result',
               workIds: [w.id],
               delivery,
-              files: result.files.slice(0, 8),
+              files: result.files,
               source: result.messageId,
             });
           });

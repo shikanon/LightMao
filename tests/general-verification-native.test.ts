@@ -21,6 +21,7 @@ async function setup(prompt = '请运行 npm test 和 npm run build') {
     executor,
     authorize: async () => {},
     prompt,
+    commands: () => ['npm test', 'npm run build'],
   });
   const check = async (
     kind: 'static' | 'test' | 'build',
@@ -307,6 +308,7 @@ test(
         root,
         executor,
         prompt: () => prompt,
+        commands: () => prompt === '运行 npm test' ? ['npm test'] : [],
         authorize: async () => {
           if (++calls === 5) prompt = '不要运行 npm test';
         },

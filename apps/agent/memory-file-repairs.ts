@@ -1,6 +1,6 @@
 import type { Store } from '../../packages/shared/store.ts';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
-import { tableProblem } from './execution-feedback.ts';
+import { deliveryRequirement, tableProblem } from './execution-feedback.ts';
 import { replaceExactFileEdits } from './file-edit-batch.ts';
 import { memoryContentSha } from './memory-evidence.ts';
 import type { FailureHint } from './memory-failure-hints.ts';
@@ -94,7 +94,7 @@ function receipt(store: Store, owner: string, run: Run, proof: Proof) {
 }
 type Mutation = NonNullable<ReturnType<typeof receipt>>;
 
-function check(m: Mutation, text: string, prompt: string) {
+function check(m: Mutation, text: string, run: Run) {
   const { path, native } = m;
   if (native.bytes !== Buffer.byteLength(text)) return;
   if (/\.json$/i.test(path)) {
@@ -110,7 +110,7 @@ function check(m: Mutation, text: string, prompt: string) {
   if (/\.(csv|tsv)$/i.test(path)) {
     const shape = tableShape(path, text);
     if (!shape || digest(shape) !== digest(native.tableShape ?? null)) return;
-    return tableProblem(prompt, path, shape) ?? ('error' in shape ? undefined : 'passed');
+    return tableProblem(deliveryRequirement(run.requirements?.constraints, path), path, shape) ?? ('error' in shape ? undefined : 'passed');
   }
   const module = verifiedModuleLinkReport(m.moduleLinks);
   if (
@@ -150,10 +150,10 @@ function replay(store: Store, owner: string, run: Run, record: Repair) {
       !a ||
       a.tool !== 'write_file' ||
       typeof a.args.content !== 'string' ||
-      !run.prompt.includes(a.path) ||
+      !deliveryRequirement(run.requirements?.constraints, a.path) ||
       !/\.(?:json|csv|tsv)$/i.test(a.path) ||
       key(owner, run.projectId, record.revision, a.path, record.cause) !== record.id ||
-      check(a, a.args.content, run.prompt) !== 'passed'
+      check(a, a.args.content, run) !== 'passed'
     )
       return;
     const read = memoryToolReceipt(
@@ -192,13 +192,13 @@ function replay(store: Store, owner: string, run: Run, record: Repair) {
     !b ||
     a.path !== b.path ||
     a.tool !== 'write_file' ||
-    !run.prompt.includes(a.path) ||
+    !deliveryRequirement(run.requirements?.constraints, a.path) ||
     !(Date.parse(run.startedAt) <= a.at && a.at < b.at && b.at <= record.at) ||
     key(owner, run.projectId, record.revision, a.path, record.cause) !== record.id
   )
     return;
   const before = a.args.content;
-  if (typeof before !== 'string' || check(a, before, run.prompt) !== record.cause) return;
+  if (typeof before !== 'string' || check(a, before, run) !== record.cause) return;
   let after = b.args.content;
   if (b.tool === 'edit_file') {
     if (b.native.previousSha256 !== memoryContentSha(before)) return;
@@ -208,7 +208,7 @@ function replay(store: Store, owner: string, run: Run, record: Repair) {
     );
     if (b.native.sha256 !== memoryContentSha(String(after))) return;
   }
-  if (typeof after !== 'string' || after === before || check(b, after, run.prompt) !== 'passed')
+  if (typeof after !== 'string' || after === before || check(b, after, run) !== 'passed')
     return;
   return { path: a.path, tool: b.tool };
 }
@@ -319,9 +319,10 @@ export class FileRepairLearning {
       if (paths.length !== 1 || detail.state !== 'completed' || detail.name === 'delete_file')
         continue;
       const proof = { ref, sha: detail.sha256 };
+      const delivery = deliveryRequirement(run.requirements?.constraints, path);
       if (
         /\.(?:json|csv|tsv)$/i.test(path) &&
-        run.prompt.includes(path) &&
+        delivery && delivery.format !== 'raw' &&
         receipt(this.store, this.owner, run, proof)
       ) {
         const candidate = this.begin(path, 'first_pass', proof);
@@ -329,8 +330,7 @@ export class FileRepairLearning {
           first &&
           !issue &&
           detail.name === 'write_file' &&
-          this.initial.size < 8 &&
-          !/故意|反例|无效示例|非法样例|negative test|invalid fixture/i.test(run.prompt)
+          this.initial.size < 8
         )
           this.initial.set(path, candidate);
       }

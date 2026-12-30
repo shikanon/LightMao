@@ -1,3 +1,6 @@
+import { validateToolArguments, type JsonObject } from '@earendil-works/pi-ai';
+import { inventoryPath } from './system-inventory.ts';
+import { memoryDirectiveSchema, type MemoryDirective } from './memory-directive.ts';
 import { taskActions } from '../../packages/shared/task-requirements.ts';
 import { requirementSchema } from './task-requirements.ts';
 import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
@@ -12,16 +15,24 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { collaborationToolNames } from './collaboration-tools.ts';
-import { workbenchCapabilities, workbenchTerminal } from './workbench-capabilities.ts';
+import { workbenchCapabilities } from './workbench-capabilities.ts';
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
-const reserved = new Set(['resolve_operation', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
+const reserved = new Set(['request_user_choice','resolve_operation', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
   'request_capability', 'read_session_history', 'read_skill_resource', 'read_progress']);
 
 // At 32K the main request has ~19 KiB for tools, policy, verified history
-// and the live result together. Shorten prose, never schemas or receipts.
+// and the live result together. Compact declarations, preserve runtime validation and receipts.
 const compactDescriptions = new Map([
+  ['apply_patch','Read first. Up to 16 paths. Delete only on request. Unique exact lines:\n*** Begin Patch\n*** Update File: path\n@@\n context\n-old\n+new\n*** Add File: path\n+content\n*** End Patch'],
+  ['edit_file','Unique exact oldText or atomic edits with expectedSha256. No overlap.'],
+  ['list_files','List or search recursively by glob **/fuzzy query. cursor=next.'],
+  ['search_project','Literal/glob **. Flags r regex/i caseless/w word. Follow next. Verify current source and SHA.'],
+  ['read_skill_resource','Read selected skills. SKILL.md first. Follow offset. No automatic execution.'],
+  ['search_tool_result','Search ref literal/regex. Follow nextOffset. read_tool_result at match offset and view.'],
+  ['search_archive','Substring. Follow nextCursor even on empty hits. Check coverage.complete. Read hits by ref.'],
+  ['project_memory','query检索，id查证据，history查旧版，按version续页。工作稿需核实。'],
   ['request_user_choice','确需决定时单独调用。禁止索取隐私或代替授权。'],
   ['update_plan','Stable IDs and criteria, one in_progress. Files: action + target.path. Only verified evidence completes steps.'],
   ['read_session_history','Read-only. messageId, runId or summaryRef+item. Follow offset and nextBeforeMessageId.'],
@@ -64,7 +75,7 @@ function budgetTools(selected: AgentTool[], priority: readonly string[], compact
 /** Loading declarations never grants permissions; every call still rechecks current policy. */
 export function capabilityLoader(
   pool: AgentTool[],
-  intent: string,
+  _intent: string,
   planning: boolean,
   project: (tools: AgentTool[]) => AgentTool[] = (tools) => tools,
   options: {
@@ -73,12 +84,15 @@ export function capabilityLoader(
     selectedAttachments?: boolean;
     stagedAct?: () => boolean;
     filePolicy?: () => FilePolicy;
+    applyMemory?: (directive:MemoryDirective) => Promise<string>;
+    resumePrevious?: (quote: string) => unknown;
     declareRequirements?: (entries: z.infer<typeof requirementSchema>[]) => void;
     declareFilePolicy?: (declaration: z.infer<typeof fileDeclaration>) => Promise<void>;
     engine?: string;
     loadedGroups?: readonly string[];
     loadedTools?: readonly string[];
     selectedGroups?: readonly string[];
+    audioUnavailable?: () => string;
     computerUnavailable?: string;
     browserUnavailable?: string;
     browserPreference?: 'panel' | 'system';
@@ -146,7 +160,7 @@ export function capabilityLoader(
     ],
   };
   // The broad group remains a compatible explicit/legacy cross-engine load.
-  // Automatic game intent needs only the chosen engine's complete declarations.
+  // The game workbench defaults to its configured runtime.
   // These are views of the same authorized tool objects, not weaker schemas.
   groups.godot = groups.game.filter(name => name !== 'run_browser_playtest');
   // Browser controls and professional playtests have independent permissions,
@@ -160,8 +174,7 @@ export function capabilityLoader(
   const availableNames = new Set(pool.map((tool) => tool.name));
   // On small models keep idle terminal declarations loadable, leaving room
   // for recall and summaries. Ordinary windows always include them directly.
-  if (options.compactTerminal && !options.goal &&
-      (!specialized || !workbenchTerminal(intent))) {
+  if (options.compactTerminal && !options.goal) {
     const terminal = shellToolNames.filter(name => availableNames.has(name));
     if (terminal.length) groups.terminal = terminal;
   }
@@ -191,8 +204,11 @@ export function capabilityLoader(
   // An unavailable group may be queried for a reason, never made executable.
   const blockedComputer = !groups.computer && options.computerUnavailable;
   const blockedBrowser = !groups.browser && options.browserUnavailable;
+  const blockedAudio = !availableNames.has('generate_audio') && options.audioUnavailable;
   const acceptedGroups = [...groupNames, ...(blockedComputer ? ['computer'] : []),
-    ...(blockedBrowser ? ['browser'] : [])];
+    ...(blockedBrowser ? ['browser'] : []), ...(!groups.audio && blockedAudio ? ['audio'] : [])];
+  const actions = taskActions.filter(action => options.gameTeamActive || !['playtest','gameAssets','gameMotion','matchReference'].includes(action));
+  const declaration = requirementSchema.extend({action:z.enum(actions)});
   const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' && mcpNames.length <= 8 ? [] : names));
   let priority: string[] = [];
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
@@ -204,8 +220,6 @@ export function capabilityLoader(
   const pinned = new Set(planning ? [] : options.loadedTools?.filter(n => availableNames.has(n)));
   const save = () => options.onLoaded?.([...loaded], [...pinned]);
   if (planning) {
-    // Plans have no capability loader. Only the operation-free declarations
-    // from the authorized desktop are available while gathering evidence.
     if (hasBrowser) load('browser');
     load('computer');
   } else {
@@ -213,14 +227,16 @@ export function capabilityLoader(
     if (options.goal) load('progress');
   }
   if (specialized) {
-    const defaults = workbenchCapabilities(intent, planning, options, groups, webPlaytest, filePolicy() === 'read-only');
+    const defaults = workbenchCapabilities(planning, options, groups, webPlaytest);
     for (const group of defaults.selected) load(group);
-    if (defaults.priority) priority = groups[defaults.priority] ?? [];
+    priority = [...pinned, ...(mcpNames.length <= 8 ? mcpNames : []),
+      'inspect_godot_integration', 'plan_subagents', 'delegate_subagent', ...defaults.priority];
   }
   if (!planning) save();
   const permitted = (tool: AgentTool) => (!options.ready || options.ready(tool.name)) &&
     !(planning && ['browser_action', 'computer_action'].includes(tool.name)) &&
-    !fileToolBlocked(planning ? 'read-only' : filePolicy(), tool.name, tool.executionMode);
+    !fileToolBlocked(planning ? 'read-only' : filePolicy(), tool.name,
+      (tool as {readOnly?: boolean}).readOnly ? 'read-only' : tool.executionMode);
   const projectNames = (groups.project || []).filter(name => availableNames.has(name) &&
     !(base && baseTools.has(name)) && !fileToolBlocked(filePolicy(), name));
   const loader: AgentTool = {
@@ -253,10 +269,20 @@ export function capabilityLoader(
     },
     executionMode: 'sequential',
     parameters: Type.Object({
+      ...(options.applyMemory && {memory: Type.Optional(options.compactTerminal ? Type.Object({}, {additionalProperties:true,description:'action: turn/session/resetTurn/resetSession/remember/correct/observe/feedback; quote,title,value'}) : Type.Object({
+        action: Type.Enum([...memoryDirectiveSchema.shape.action.options]),quote:Type.String(),
+        title:Type.Optional(Type.String()),value:Type.Optional(Type.String()),previous:Type.Optional(Type.String()),
+        noteId:Type.Optional(Type.String()),temporary:Type.Optional(Type.Boolean())
+      },{additionalProperties:false}))}),
+      ...(options.resumePrevious && {resumePrevious: Type.Optional(Type.String({minLength:1,description:'用户要求继续上次任务的原句，首次操作前恢复回执'}))}),
       ...(options.declareRequirements && { requirements: Type.Optional(Type.Array(
         options.compactTerminal
-          ? Type.Object({quote:Type.String(),action:Type.Enum([...taskActions]),value:Type.Enum(['require','forbid']),command:Type.Optional(Type.String())})
-          : Type.Unsafe(z.toJSONSchema(requirementSchema)), {minItems:1, maxItems:32})) }),
+          ? Type.Object({quote:Type.String(),action:Type.Enum(actions),value:Type.Enum(['require','forbid']),command:Type.Optional(Type.String()),path:Type.Optional(Type.String()),
+            format:Type.Optional(Type.Enum(['json','csv','tsv','raw'])),rows:Type.Optional(Type.Integer()),
+            columns:Type.Optional(Type.Integer()),consistent:Type.Optional(Type.Boolean()),
+            derive:Type.Optional(Type.Object({field:Type.String(),listField:Type.Optional(Type.String()),
+              counts:Type.Optional(Type.Array(Type.Integer())),codePath:Type.Optional(Type.String()),constantOnly:Type.Optional(Type.Boolean())}))})
+          : Type.Unsafe(z.toJSONSchema(declaration)), {minItems:1, maxItems:32})) }),
       ...(options.declareFilePolicy ? { filePolicy: Type.Optional(Type.Object({
         quote: Type.String({ minLength: 1, maxLength: 2000 }),
         mode: Type.Enum([...fileModes]),
@@ -270,13 +296,26 @@ export function capabilityLoader(
     execute: async (_, args) => {
       if (planning) throw Error('计划阶段先保存可确认计划，确认后自动加载实施能力');
       const input = z.object({
-        requirements: z.array(requirementSchema).min(1).max(32).optional(),
+        memory: memoryDirectiveSchema.optional(),
+        resumePrevious: z.string().trim().min(1).optional(),
+        requirements: z.array(declaration).min(1).max(32).optional(),
         filePolicy: fileDeclaration.optional(),
         groups: z.array(z.enum(acceptedGroups)).min(1).max(4).optional().default([]),
         tools: z.array(z.string().min(1).max(200)).min(1).max(8).optional().default([]),
         query: z.string().trim().min(1).max(200).optional(),
         offset: z.number().int().nonnegative().optional(),
       }).strict().parse(args);
+      if (input.memory) {
+        if (!options.applyMemory || Object.keys(args as object).length!==1)
+          throw Error('请单独调用 memory，临时约定不要写成项目记忆。');
+        return {content:[{type:'text',text:await options.applyMemory(input.memory)}],details:{}};
+      }
+      if (input.resumePrevious) {
+        if (!options.resumePrevious || Object.keys(args as object).length !== 1)
+          throw Error('请单独调用 resumePrevious 绑定上一任务。');
+        const result = options.resumePrevious(input.resumePrevious);
+        return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
+      }
       if (input.requirements) {
         if (!options.declareRequirements || input.query || input.offset !== undefined)
           throw Error('请单独登记用户要求，或同时指定需要的工具。');
@@ -307,6 +346,9 @@ export function capabilityLoader(
       }
       if (input.offset !== undefined || !(input.groups.length || input.tools.length || input.filePolicy || input.requirements))
         throw Error('提供 query 搜索，或用 groups 或 tools 加载。');
+      const audioUnavailable = blockedAudio &&
+        (input.groups.includes('audio') || input.tools.includes('generate_audio')) ? blockedAudio() : undefined;
+      if (audioUnavailable) input.tools = input.tools.filter(name => name !== 'generate_audio');
       if (input.tools.length) {
         const allowed = new Set(project(pool.filter(permitted)).map(t => t.name));
         if (input.tools.some(n => !allowed.has(n))) throw Error('工具当前不可用。请用 query 核对可用工具。');
@@ -319,6 +361,7 @@ export function capabilityLoader(
       priority = [...input.tools, ...input.groups.flatMap(group => groups[group] ?? [])];
       save();
       const unavailable = {
+        ...(audioUnavailable && {audio:audioUnavailable}),
         ...(blockedComputer && input.groups.includes('computer') ? { computer: blockedComputer } : {}),
         ...(blockedBrowser && input.groups.includes('browser') ? { browser: blockedBrowser } : {}),
       };
@@ -364,17 +407,46 @@ export function capabilityLoader(
     if (options.selectedAttachments) names.add('analyze_attachment');
     if (!planning && options.stagedAct?.())
       for (const name of groups.progress || []) names.add(name);
-    // Plan has no loader. Keep project text search independent of source tooling.
+    // Plans do not persist or inherit loaded groups. Keep the full authorized read chain visible.
     if (planning || options.goal) names.add('search_project');
+    if (planning) for (const name of [
+      'asset_inventory','inspect_project','inspect_playtest_capture','read_engine_log','read_playtest_log',
+      'search_web_guidance','read_web_guidance','read_game_version','list_references','analyze_reference',
+      'analyze_attachment','get_perception_result',
+    ]) names.add(name);
     const selected = project([
       ...pool.filter(t => permitted(t) &&
         (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
-      ...(!planning && (options.declareFilePolicy || groupNames.length || pool.length > 64) ? [loader] : []),
+      ...(!planning && (options.declareFilePolicy || options.declareRequirements || blockedAudio || groupNames.length || pool.length > 64) ? [loader] : []),
     ]);
     const tools = budgetTools(selected, [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned], options.compactTerminal);
     if (!options.compactTerminal) return tools;
     return tools.map(tool => {
       const description = compactDescriptions.get(tool.name);
+      if (tool.name === 'project_memory' || tool.name === 'read_session_history') {
+        // Both read tools take optional scalar fields. Keep every available field
+        // on the wire and enforce the full constraints again before dispatch.
+        const { properties } = (tool.parameters ?? {}) as { properties?: Record<string, { type: string }> };
+        if (properties) return {
+          ...tool, description: description!,
+          parameters: Type.Unsafe({ type: 'object', additionalProperties: false, properties:
+            Object.fromEntries(Object.entries(properties).map(([name, field]) => [name, { type: field.type }])) }),
+          async execute(id, args, signal, onUpdate) {
+            const checked = validateToolArguments(tool, {
+              type: 'toolCall', id, name: tool.name, arguments: args as JsonObject,
+            });
+            return tool.execute(id, checked, signal, onUpdate);
+          },
+        } satisfies AgentTool;
+      }
+      if (tool.name === 'read_file' && tool.parameters) {
+        // Keep the host-specific inventory path and describe only enabled fields.
+        const fields = (tool.parameters as { properties?: Record<string, unknown> }).properties;
+        return { ...tool, description: (fields?.query ? 'Software inventory path=' + inventoryPath + ', query by name. ' : '') +
+          'list_files first. Follow nextOffset to null. line starts at 1. >512KiB use search_project fileSha256 + charOffset as offset. JSON RFC6901 jsonPointer, valueOffset=nextValueOffset.' +
+          (fields?.derive ? ' derive: JSON integer keys left/right, target output path. Register deliver.derive first. Use derived.expected.' : '') +
+          (fields?.check ? ' check all CSV/TSV/JSON rows: equals=["col=value"], product=["qty","price"] sums products else count. Assert only known totals or digest.' : '') };
+      }
       return description && description.length < tool.description?.length ? { ...tool, description } : tool;
     });
   }

@@ -82,15 +82,14 @@ const operation = z
     purpose: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
-const providerIn = (s: string): ImProvider | undefined =>
-  /飞书|feishu/i.test(s) ? 'feishu' : /钉钉|dingtalk/i.test(s) ? 'dingtalk' : undefined;
-const query =
-  /(查(?:看|一|下)?|核对|确认|回顾|翻|找|总结|提取|读取|检索|搜索|看一下|答应|承诺|谁说|说了什么|讨论了什么|改了什么|怎么定|最后定)/;
-const asksForContext = (s: string) =>
-  /群里|群中|单聊|私聊|聊天|沟通|群聊|讨论|对话记录|会上说|消息|同事说|群消息|群的决定|变更通知/.test(
-    s,
-  );
-const denial = /(?:别再|不要|停止|禁止|不许|断开|撤销|不用再|不再|关闭|别从|别用|别读)/;
+type Communication = Extract<Proposal, { kind: 'communication' }>;
+function namedProvider(msg: RecordMessage, provider: Communication['provider']) {
+  if (!provider || provider === 'other') return;
+  const text = msg.text.toLowerCase();
+  if (!text.includes(provider) && !text.includes(imNames[provider].toLowerCase()))
+    reject(409, '请明确指定本次要使用的通讯应用。');
+  return provider;
+}
 const named = (p: ImProvider) => (p === 'feishu' ? '飞书' : '钉钉');
 const validGrant = (c: PersonalConnection) =>
   c.status === 'verified' && c.once === false && Date.parse(c.expiresAt ?? '') > Date.now();
@@ -211,17 +210,14 @@ export class PersonalIm {
     });
     return status;
   }
-  private queryQq(a: Account, request: string) {
+  private queryQq(a: Account, request: string, scope: Communication['scope']) {
     const entry = this.archives.get(a.key);
     if (!entry || entry.expires <= Date.now()) {
       this.clear(a, 'qq');
       a.say(qqHelp, { localOnly: true });
       return;
     }
-    if (
-      (/群/.test(request) && entry.kind !== 'group') ||
-      (/私聊|单聊/.test(request) && entry.kind !== 'private')
-    ) {
+    if (scope && scope !== entry.kind) {
       a.say('当前载入的 QQ 记录和你问的会话类型不符，可以在设置中更换文件。', { localOnly: true });
       return;
     }
@@ -254,7 +250,7 @@ export class PersonalIm {
   ) {
     // Only an explicit reply to the rendered excerpt authorizes one isolated
     // request. Never pass its output into the planner, tools, history or drafts.
-    if (!/^发送给当前模型总结[。！!]*$/.test(msg.text.trim())) return false;
+    if (msg.text.trim() !== '发送给当前模型总结') return false;
     a.put('message', { ...msg, localOnly: true });
     if (
       !msg.replyTo ||
@@ -612,114 +608,73 @@ export class PersonalIm {
       throw e;
     }
   }
-  async direct(a: Account, msg: RecordMessage, ref?: RecordMessage, signal?: AbortSignal) {
-    const s = msg.text;
-    const p = providerIn(s);
-    if (
-      !p &&
-      (/qq/i.test(s) || ref?.source === 'qq-read') &&
-      !/开发|实现|集成|接入|功能|设计|研究开源/.test(s)
-    ) {
-      const stop = /清除|清空|移除|忘掉|删除|关闭|别读|停止读取/.test(s);
-      if (
-        (stop && /记录|缓存|导入|消息|上下文/.test(s)) ||
-        (query.test(s) &&
-          (asksForContext(s) || /记录|qq群|qq里/i.test(s) || ref?.source === 'qq-read'))
-      ) {
-        a.put('message', { ...msg, localOnly: true });
-        if (stop) {
-          this.clear(a, 'qq');
-          a.say('已清除轻喵临时载入的 QQ 记录和摘录，原文件保留。', { localOnly: true });
-        } else if (denial.test(s)) a.say('这次不会查阅 QQ 记录。', { localOnly: true });
-        else this.queryQq(a, s);
-        return true;
-      }
+  async direct(
+    a: Account,
+    msg: RecordMessage,
+    input: Communication,
+    ref?: RecordMessage,
+    signal?: AbortSignal,
+  ) {
+    if (msg.role !== 'user' || !msg.text.trim() || input.quote !== msg.text.trim())
+      reject(409, '没有找到对应的本人指令。');
+    const { action, scope } = input;
+    const provider = namedProvider(msg, input.provider);
+    a.put('message', { ...msg, localOnly: true });
+    if (provider === 'qq' && (action === 'clear' || action === 'read')) {
+      if (action === 'clear') {
+        this.clear(a, 'qq');
+        a.say('已清除轻喵临时载入的 QQ 记录和摘录，原文件保留。', { localOnly: true });
+      } else this.queryQq(a, msg.text, scope);
+      return true;
     }
+    const p = provider === 'feishu' || provider === 'dingtalk' ? provider : undefined;
     if (
-      (p || ref?.provider) &&
-      /^(?:这次不用|下次再说|暂时不用|不必了|不连接|先不装|别安装|不装了)[。！]*$/.test(s)
+      action === 'dismiss' &&
+      ref?.source === 'im-offer' &&
+      ref.provider &&
+      (!provider || p === ref.provider)
     ) {
-      const id = p ?? ref!.provider!;
-      await this.run(a, { action: 'dismiss', provider: id, revision: this.get(a, id).revision });
+      await this.run(a, {
+        action: 'dismiss',
+        provider: ref.provider,
+        revision: this.get(a, ref.provider).revision,
+      });
       a.say('好，这次不连接。', { kind: 'note', localOnly: true });
       return true;
     }
-    if (
-      p &&
-      denial.test(s) &&
-      /推荐|主动提醒|建议连接/.test(s) &&
-      !/怎么|如何|为什么|如果/.test(s)
-    ) {
+    if (p && (action === 'mute' || action === 'disconnect')) {
+      if (action === 'disconnect')
+        await this.run(a, { action: 'disconnect', provider: p, revision: this.get(a, p).revision });
       const prefs = a.preferences();
       a.configure({ mutedProviders: [...new Set([...prefs.mutedProviders, p])] }, prefs.revision);
       this.invalidate(a);
-      a.say('之后我不会主动建议连接' + named(p) + '。你的已有授权保持不变。', {
-        kind: 'note',
-        localOnly: true,
-      });
+      a.say(
+        action === 'mute'
+          ? '之后我不会主动建议连接' + named(p) + '。你的已有授权保持不变。'
+          : '已停止从' + named(p) + '取信息并关闭相关建议。没有改动你在平台上的其他登录。',
+        { kind: 'note', localOnly: true },
+      );
       return true;
     }
-    if (
-      p &&
-      denial.test(s) &&
-      !/怎么|如何|为什么|如果/.test(s) &&
-      /授权|读取|获取|再从|断开|连接|权限|查看|使用|别用|别读|信息|取消息/.test(s)
-    ) {
+    if (action !== 'read' && action !== 'offer') reject(409, '请核对当前要调整的通讯连接。');
+    if (p && action === 'read') {
       const c = this.get(a, p);
-      await this.run(a, { action: 'disconnect', provider: p, revision: c.revision });
-      const prefs = a.preferences();
-      a.configure({ mutedProviders: [...new Set([...prefs.mutedProviders, p])] }, prefs.revision);
-      a.say('已停止从' + named(p) + '取信息并关闭相关建议。没有改动你在平台上的其他登录。', {
-        kind: 'note',
-        localOnly: true,
-      });
-      return true;
-    }
-    if (
-      !p &&
-      query.test(s) &&
-      asksForContext(s) &&
-      !/开发|实现|接入|集成|功能|设计|研究开源/.test(s)
-    ) {
-      const unsupported = Object.values(imNames)
-        .sort((a, b) => b.length - a.length)
-        .find((name) => s.toLowerCase().includes(name.toLowerCase()));
-      if (unsupported) {
-        a.put('message', { ...msg, localOnly: true });
-        a.say(unsupported + '暂时没有可用的只读连接。我不会从屏幕或本地聊天数据库获取消息。', {
-          localOnly: true,
-        });
-        return true;
-      }
-    }
-    if (
-      !p ||
-      denial.test(s) ||
-      (!/连接|授权/.test(s) && !(query.test(s) && asksForContext(s))) ||
-      /开发|实现|集成|接入|功能|设计|研究开源/.test(s)
-    )
-      return false;
-    a.put('message', { ...msg, localOnly: true });
-    if (query.test(s) && validGrant(this.get(a, p))) {
-      const c = this.get(a, p);
+      // A generated request never expands the grant. Validate the provider,
+      // actual purpose and explicit target against the original user message.
       if (
+        validGrant(c) &&
         c.purpose &&
-        s.includes(c.purpose) &&
-        !/(另一个|其他|全部)/.test(s) &&
-        (c.mode === 'p2p'
-          ? !/群/.test(s) && s.includes(c.target!)
-          : !/单聊|私聊/.test(s) && (!/群/.test(s) || s.includes(c.target!)))
+        msg.text.includes(c.purpose) &&
+        (input.target
+          ? c.target === input.target && msg.text.includes(input.target)
+          : c.mode !== 'p2p' && !scope) &&
+        (c.mode === 'p2p' ? scope === 'private' : scope !== 'private')
       ) {
         await this.run(a, { action: 'check', provider: p, revision: c.revision }, signal);
         return true;
       }
     }
-    await this.offer(
-      a,
-      msg,
-      { kind: 'communication', provider: p, missing: s.slice(0, 120) },
-      signal,
-    );
+    await this.offer(a, msg, input, signal);
     return true;
   }
 
@@ -730,7 +685,10 @@ export class PersonalIm {
     signal?: AbortSignal,
   ) {
     const prefs = a.preferences();
-    const explicit = providerIn(msg.text);
+    if (msg.role !== 'user' || input.quote !== msg.text.trim() || !input.quote)
+      return reject(409, '未找到本人要求核对的沟通来源。');
+    const provider = namedProvider(msg, input.provider);
+    const explicit = provider === 'feishu' || provider === 'dingtalk' ? provider : undefined;
     let p = explicit;
     if (
       !p &&
@@ -752,7 +710,6 @@ export class PersonalIm {
       prefs.history &&
       prefs.recognizeIm &&
       canSuggest(a) &&
-      asksForContext(msg.text) &&
       (!prefs.pausedUntil || Date.parse(prefs.pausedUntil) < Date.now())
     ) {
       const usage = await this.activity.overview(a);
@@ -766,15 +723,10 @@ export class PersonalIm {
       )
         p = likely[0].id as ImProvider;
     }
-    const need =
-      /(?:申请|授权|连接)/.test(msg.text) || (asksForContext(msg.text) && query.test(msg.text));
     if (
-      !need ||
       !p ||
-      denial.test(msg.text) ||
       (!explicit &&
-        (!asksForContext(msg.text) ||
-          prefs.mutedProviders.includes(p) ||
+        (prefs.mutedProviders.includes(p) ||
           excluded(prefs, named(p), p) ||
           Date.now() - (a.get<Offer>('suggestion', idOf(a, p))?.at ?? 0) < 30 * day))
     ) {

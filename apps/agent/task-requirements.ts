@@ -5,6 +5,7 @@ import {
   type TaskRequirements,
 } from '../../packages/shared/task-requirements.ts';
 import type { Run, Session } from '../../packages/shared/types.ts';
+import { observedDirectoryPath } from './missing-directory-observation.ts';
 
 type Message = Session['messages'][number];
 export const requirementSchema = z
@@ -13,6 +14,24 @@ export const requirementSchema = z
     action: z.enum(taskActions),
     value: z.enum(['require', 'forbid']),
     command: z.string().trim().min(1).max(1024).optional(),
+    path: z.string().trim().min(1).max(400).optional(),
+    format: z.enum(['json', 'csv', 'tsv', 'raw']).optional(),
+    rows: z.number().int().nonnegative().optional(),
+    columns: z.number().int().positive().optional(),
+    consistent: z.boolean().optional(),
+    derive: z
+      .object({
+        field: z.string().trim().min(1).max(80),
+        listField: z.string().trim().min(1).max(80).optional(),
+        counts: z.array(z.number().int().nonnegative()).min(1).optional(),
+        codePath: z.string().trim().min(1).max(400).optional(),
+        constantOnly: z.boolean().optional(),
+      })
+      .strict()
+      .describe(
+        '指定核算结果字段，counts 按输入顺序。codePath 为配套代码。constantOnly 要求仅修改常量数字。',
+      )
+      .optional(),
   })
   .strict();
 
@@ -42,6 +61,7 @@ export function taskRequirements(
     messageIds,
     constraints: [...(previous?.constraints ?? [])],
     ...(source && { sourceRunId: source.id }),
+    ...(previous?.delegated && { delegated: previous.delegated.map((m) => ({ ...m })) }),
   };
 }
 export function appendRequirement(state: TaskRequirements, id: string) {
@@ -49,12 +69,80 @@ export function appendRequirement(state: TaskRequirements, id: string) {
   state.messageIds.push(id);
   state.revision++;
 }
-export function userRequirements(state: TaskRequirements, messages: Message[]) {
-  const byId = new Map(
-    messages.filter((m) => m.role === 'user' && !m.origin).map((m) => [m.id, m]),
-  );
+type Original = Pick<Message, 'id' | 'text'>;
+export function userRequirements(state: TaskRequirements, messages: Message[]): Original[] {
+  const byId = new Map<string, Original>((state.delegated ?? []).map((m) => [m.id, m]));
+  for (const m of messages) if (m.role === 'user' && !m.origin) byId.set(m.id, m);
   return state.messageIds.flatMap((id) => byId.get(id) ?? []);
 }
+
+// The host supplies only authenticated original messages. A generated summary,
+// website or plan may never be the authority for a new command.
+export function delegatedRequirements(
+  originals: Original[],
+  source?: TaskRequirements,
+): TaskRequirements {
+  const messages = new Map(originals.map(({ id, text }) => [id, { id, text }]));
+  return {
+    revision: source?.revision ?? messages.size,
+    messageIds: [...messages.keys()],
+    constraints: (source?.constraints ?? [])
+      .filter((c) => messages.get(c.messageId)?.text.includes(c.quote))
+      .map((c) => ({ ...c })),
+    delegated: [...messages.values()],
+  };
+}
+// Bind the chosen object to a complete path token without inferring intent from the quote.
+function containsPath(quote: string, path: string) {
+  const literal = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp('(?<![\\w./-])(?:\\./)?' + literal + '(?![\\w/-]|\\.[\\w-])', 'u').test(quote);
+}
+
+// The model chooses the formula and whether an ordered list is required.
+// Validate the quoted field names and exact sequence without interpreting prose.
+function derivedConstraint(
+  quote: string,
+  path: string,
+  spec: NonNullable<TaskConstraint['derive']>,
+) {
+  const { field, listField, counts, constantOnly } = spec;
+  const codePath = observedDirectoryPath(spec.codePath);
+  const code = /\.[cm]?[jt]s$/iu.test(path);
+  if (
+    /^memory\//iu.test(path) ||
+    (!code && !/\.json$/iu.test(path)) ||
+    !containsPath(quote, field) ||
+    (constantOnly && !code && !codePath)
+  )
+    throw Error('派生校验需指定用户原文中的交付字段。常量仅适用于代码。');
+  if (
+    spec.codePath !== undefined &&
+    (!codePath ||
+      /^memory\//iu.test(codePath) ||
+      !containsPath(quote, codePath) ||
+      !/\.[cm]?[jt]s$/iu.test(codePath) ||
+      !counts)
+  )
+    throw Error('配套常量需引用用户指定的代码路径和有序分组。');
+  if (
+    !!counts !== !!listField ||
+    (listField && (code || listField === field || !containsPath(quote, listField)))
+  )
+    throw Error('请按用户原文提供分组数组字段名和输入数量。');
+  if (counts) {
+    const sequences =
+      quote.match(/[+-]?\d+(?:\.\d+)?(?:(?:\s*[,，、;；]\s*|\s+)[+-]?\d+(?:\.\d+)?)*/gu) ?? [];
+    if (
+      !sequences.some((sequence) => {
+        const values = sequence.split(/[,，、;；\s]+/u);
+        return values.length === counts.length && counts.every((n, i) => String(n) === values[i]);
+      })
+    )
+      throw Error('分组数量和顺序需与用户原文中的输入一致。');
+  }
+  return { ...spec, ...(codePath && { codePath }) };
+}
+
 export function declareRequirements(
   state: TaskRequirements,
   messages: Message[],
@@ -73,7 +161,33 @@ export function declareRequirements(
     )
       throw Error('测试命令必须逐字出自用户原句。');
     const item: TaskConstraint = { ...rule, messageId: message.id };
-    const index = result.findIndex((c) => c.action === item.action && c.command === item.command);
+    if (item.action === 'deliver') {
+      const path = observedDirectoryPath(item.path);
+      if (!path || !containsPath(item.quote, path))
+        throw Error('每个交付项必须引用用户指定的完整项目相对路径。');
+      item.path = path;
+      if (item.derive) item.derive = derivedConstraint(item.quote, path, item.derive);
+      if (item.format && item.format !== 'raw' && !path.toLowerCase().endsWith('.' + item.format))
+        throw Error('交付格式必须与文件扩展名对应。');
+      const counts = [item.rows, item.columns].filter((n) => n !== undefined);
+      if (
+        (counts.length || item.consistent !== undefined) &&
+        (!/\.(csv|tsv)$/iu.test(path) || item.format === 'raw')
+      )
+        throw Error('行列校验只适用于 CSV 或 TSV 交付项。');
+      const numbers: string[] = item.quote.replaceAll(path, '').match(/[+-]?\d+(?:\.\d+)?/gu) ?? [];
+      if (counts.some((n) => !numbers.includes(String(n))))
+        throw Error('精确行列数必须逐字引用用户要求中的数字。');
+    } else if (
+      [item.path, item.format, item.rows, item.columns, item.consistent, item.derive].some(
+        (v) => v !== undefined,
+      )
+    ) {
+      throw Error('仅 deliver 可指定交付文件和格式。');
+    }
+    const index = result.findIndex(
+      (c) => c.action === item.action && c.command === item.command && c.path === item.path,
+    );
     if (index >= 0) {
       if (
         state.messageIds.indexOf(result[index].messageId) > state.messageIds.indexOf(item.messageId)
@@ -89,6 +203,13 @@ export function declareRequirements(
     }
     result.push(item);
   }
+  // An older message can be declared later. Order by authorship, then
+  // apply specific exceptions after general rules within a single message.
+  result.sort(
+    (a, b) =>
+      state.messageIds.indexOf(a.messageId) - state.messageIds.indexOf(b.messageId) ||
+      Number(!!a.command) - Number(!!b.command),
+  );
   if (JSON.stringify(state.constraints) !== JSON.stringify(result)) {
     state.constraints = result;
     state.revision++;
@@ -113,31 +234,59 @@ export function boundPlanSource(
   return run;
 }
 
-// Compare declared constraints with a concrete tool dispatch. No matching on
-// user prose here. Unrecognised shell programs are never evidence of success.
+export function requiredCommands(rules: readonly TaskConstraint[]) {
+  const commands = new Set<string>();
+  for (const rule of rules) {
+    if (rule.action !== 'test') continue;
+    if (rule.value === 'forbid') {
+      if (rule.command) commands.delete(rule.command);
+      else commands.clear();
+    } else if (rule.command) commands.add(rule.command);
+  }
+  return [...commands];
+}
+
+// These are machine command forms, not natural language. Inspect only the
+// executable and subcommand. In particular a git log search term is not a push.
 export function restrictedCommand(state: TaskRequirements, command: string) {
-  const blocked = state.constraints.filter((c) => c.value === 'forbid');
-  if (!blocked.length) return;
-  for (const part of command.split(/(?:&&|\|\||;|\n)/u)) {
-    const argv = part.trim().split(/\s+/u);
-    if (argv[0] === 'git' && argv.includes('push') && blocked.some((r) => r.action === 'push'))
-      return '用户要求不要推送。请保留本地变更。';
+  const rules = state.constraints;
+  const forbidden = (action: TaskConstraint['action']) =>
+    rules.findLast((r) => r.action === action)?.value === 'forbid';
+  for (const segment of command.split(/(?:&&|\|\||;|\n)/u)) {
+    const part = segment.trim();
+    const [bin, ...args] = part.split(/\s+/u);
+    const exe = bin
+      .split(/[\\/]/)
+      .at(-1)
+      ?.toLowerCase()
+      .replace(/\.exe$/, '');
+    if (exe === 'git' && forbidden('push')) {
+      let pos = 0;
+      while (args[pos]?.startsWith('-')) {
+        pos += ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env'].includes(
+          args[pos],
+        )
+          ? 2
+          : 1;
+      }
+      if (args[pos] === 'push') return '用户要求不要推送。请保留本地变更。';
+    }
+    const manager = ['pnpm', 'npm', 'yarn'].includes(exe ?? '');
+    const sub = manager && args[0] === 'run' ? args[1] : args[0];
     if (
-      ['pnpm', 'npm', 'yarn', 'vercel', 'netlify', 'wrangler'].includes(argv[0]) &&
-      argv.slice(1, 3).includes('deploy') &&
-      blocked.some((r) => r.action === 'deploy')
+      (manager || ['vercel', 'netlify', 'wrangler'].includes(exe ?? '')) &&
+      sub === 'deploy' &&
+      forbidden('deploy')
     )
       return '用户禁止部署。仍可按要求运行本地预览。';
+    const test =
+      exe === 'pytest' ||
+      ((['go', 'cargo'].includes(exe ?? '') || manager) && sub === 'test') ||
+      ((exe === 'python' || exe === 'python3') && args[0] === '-m' && args[1] === 'pytest') ||
+      (exe === 'node' && args[0] === '--test');
     if (
-      blocked.some(
-        (r) =>
-          r.action === 'test' &&
-          (r.command
-            ? r.command === part.trim()
-            : ['pytest', 'go test', 'npm test', 'pnpm test', 'cargo test', 'yarn test'].includes(
-                part.trim(),
-              )),
-      )
+      rules.findLast((r) => r.action === 'test' && (r.command ? r.command === part : test))
+        ?.value === 'forbid'
     )
       return '此测试已被用户排除。';
   }

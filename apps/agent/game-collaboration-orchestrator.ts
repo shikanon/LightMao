@@ -11,7 +11,6 @@ import type { CollaborationPlan, CollaborationRole, SubAgentTask } from '../../p
 import { CollaborationService, collaborationPlanInput, collaborationWindowLimit } from './collaboration.ts';
 import {
   collaborationIntent,
-  collaborationOptOut,
   defaultGameCollaborationPlan,
 } from './collaboration-policy.ts';
 import type { ProjectService } from './projects.ts';
@@ -25,6 +24,7 @@ import {
   type GameSourceDependency,
   type GameSourceDependencyInstaller,
 } from './game-source-dependencies.ts';
+import { gameRequirement } from '../../packages/shared/game-task-scope.ts';
 import { visualCriteria } from '../../packages/shared/perception.ts';
 import {
   gameAssessmentReferenceScope,
@@ -266,6 +266,7 @@ export interface GameRemainingWorkEvidence {
     score: number;
     evidenceIds: string[];
     reason: string;
+    motionGap?: boolean;
   }>;
 }
 type RemainingDispatchIntent = DispatchIntent & {
@@ -1993,19 +1994,17 @@ export class GameCollaborationOrchestrator {
       );
     const playtest = assessment && this.o.store.get<PlaytestJob>('playtest', assessment.playtestId, input.owner);
     const art = tasks.filter((task) => task.role.id === 'assets').at(-1);
-    const userText = [goal.objective, ...(goal.userConstraints || []).map(({ text }) => text)].join('\n');
-    const requestedMotion = /动画|角色动作|战斗动作|动作图集|序列帧|\banimations?\b|\bmotion\s+sprites?\b/iu.test(userText);
-    const observedMotionGap = deferredArt && assessment?.criteria.some(({ criterion, reason, score, evidenceIds }) =>
-      criterion === 'feedback' && score < assessment.threshold &&
-      evidenceIds.some((id) => assessment.inputImages.some((image) => image.id === id && image.kind === 'reference')) &&
-      /动画|动作|特效|出招|光束|光效|爆炸|法球|\b(?:animation|motion|effects?|projectiles?)\b/iu.test(reason) &&
-      /不足|简化|缺少|缺乏|过少|较弱|稀疏|\b(?:missing|simplified|weak|sparse|lacks?)\b/iu.test(reason),
+    const motion = gameRequirement({
+      constraints: this.o.store.get<Run>('run', input.parentRun, input.owner)?.requirements?.constraints,
+    }, 'gameMotion');
+    const observedMotionGap = deferredArt && assessment?.criteria.some(({ criterion, motionGap, score, evidenceIds }) =>
+      criterion === 'feedback' && motionGap === true && score < assessment.threshold &&
+      evidenceIds.some((id) => assessment.inputImages.some((image) => image.id === id && image.kind === 'reference')),
     );
     const focusMotion =
-      !prior.some((intent) => intent.assetHandoffRequirement === 'motion') &&
-      (deferredArt ? requestedMotion || observedMotionGap : requestedMotion && art?.status === 'merged' &&
-        art.changes.some((change) => change.after && isGameAssetHandoffManifest(change.path))) &&
-      !/(?:不要|无需|不需要|不要求|省略|禁止)[^，。；\n]{0,12}(?:动画|角色动作|战斗动作|序列帧|特效)|\b(?:no|omit|skip)\s+(?:the\s+)?(?:animations?|effects?)\b/iu.test(userText);
+      motion !== 'forbid' && !prior.some((intent) => intent.assetHandoffRequirement === 'motion') &&
+      (deferredArt ? motion === 'require' || observedMotionGap : motion === 'require' && art?.status === 'merged' &&
+        art.changes.some((change) => change.after && isGameAssetHandoffManifest(change.path)));
     let work = assessment && remainingGameWork(
       assessment, input, goal, source.sha256, parsed.plan,
       (firstArtRetry || deferredArt) && eligibleRoleIds.has('assets') ? new Set(['assets']) : eligibleRoleIds,
@@ -2725,13 +2724,9 @@ export class GameCollaborationOrchestrator {
     } catch (error) {
       return { status: 'skipped', reason: (error as Error).message };
     }
-    const userTexts = [goal.objective, ...(goal.userConstraints || []).map((c) => c.text)];
-    if (
-      !collaborationIntent(goal.objective, { goal: true, autoOnly: true }) ||
-      userTexts.some(collaborationOptOut)
-    )
-      return { status: 'skipped', reason: 'simple_task_or_user_disabled' };
     const run = this.o.store.get<Run>('run', input.parentRun, input.owner)!;
+    if (!collaborationIntent(run.requirements?.constraints, { goal: true, autoOnly: true }))
+      return { status: 'skipped', reason: 'simple_task_or_user_disabled' };
     if (input.referenceIds.some((id) => !run.referenceIds?.includes(id)))
       return { status: 'skipped', reason: 'references_not_selected_by_parent' };
     const id = dispatchId(input);

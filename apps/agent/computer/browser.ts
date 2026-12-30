@@ -1,6 +1,6 @@
 import type { BrowserChannel } from './platform.ts';
 import { request } from 'node:https';
-import { randomUUID } from 'node:crypto';
+import { DownloadBatches, type DownloadIdentity } from '../../desktop/browser-downloads.mjs';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { Download, Page, Route, Frame, Locator } from 'playwright-core';
@@ -268,20 +268,26 @@ export class BrowserPage implements Target {
   private uploadFields: Locator[] = [];
   private readonly frameIds = new WeakMap<Frame | Page, number>();
   private frameSerial = 0;
-  private job?: { batch: string; expected: number; received: number; until: number };
+  private readonly batches = new DownloadBatches();
+  private readonly identities = new WeakMap<Download, DownloadIdentity>();
+  private lastBatch?: string;
   private transfers: Download[] = [];
-  private wake?: () => void;
+  private wake?: (identity: DownloadIdentity) => void;
   get downloading() {
-    return !!this.job && this.job.until > Date.now();
+    return this.batches.pending();
+  }
+  downloadBatches() {
+    return this.batches.status();
+  }
+  downloadIdentity(file: Download) {
+    return this.identities.get(file);
   }
   downloadStatus() {
-    const job = this.job;
-    if (!job || !(job.expected || this.transfers.length)) return;
-    return { batch: job.batch, expected: job.expected, missing: Math.max(0, job.expected - job.received),
-      queued: this.transfers.length };
-  }
-  private startDownloads(expected = 0) {
-    this.job = { batch: randomUUID(), expected, received: 0, until: Date.now() + 120000 };
+    const jobs = this.downloadBatches();
+    const job = jobs.find(j => j.missing) ?? jobs.at(-1);
+    const batch = job?.batch ?? this.identities.get(this.transfers[0])?.batch;
+    if (!batch) return;
+    return { batch, expected: job?.expected ?? 0, missing: job?.missing ?? 0, queued: this.transfers.length };
   }
   constructor(
     private page: Page,
@@ -299,14 +305,14 @@ export class BrowserPage implements Target {
     const previous = this.page;
     let parent = previous;
     void page.opener?.().then(opener => { if (opener) parent = opener; }).catch(() => {});
-    this.listen(page);
+    this.listen(page, () => parent);
     this.page = page;
     page.once('close', () => {
       if (page === this.page) this.page = !parent.isClosed() ? parent : page.context().pages().at(-1) ?? page;
     });
   }
   private failures = new Map<string, string>();
-  private listen(page: Page) {
+  private listen(page: Page, opener?: () => Page) {
     const report = (url: string, resource: string, raw = '') => {
       const origin = URL.parse(url)?.origin;
       if (!origin || origin === 'null' || raw === 'net::ERR_ABORTED') return;
@@ -322,36 +328,30 @@ export class BrowserPage implements Target {
     });
     page.on('websocket', socket => socket.on('socketerror', () => report(socket.url(), 'websocket')));
     page.on('download', (download) => {
-      if (!this.downloading || !this.job) {
+      if (!this.batches.started(page, opener?.())) {
         void download.cancel().then(() => download.delete()).catch(() => {});
         return;
       }
-      this.job.received++;
+      const identity = this.batches.receive(page, [download.url()], download.suggestedFilename?.(), opener?.());
+      this.identities.set(download, identity);
       this.transfers.push(download);
-      this.wake?.();
+      this.wake?.(identity);
     });
   }
   async download(ref: string, signal: AbortSignal, dispatch?: Dispatch,
       options: { expectedDownloads?: number; downloadWaitMs?: number } = {}) {
     this.check(signal);
-    const prior = this.downloadStatus();
-    if (prior && (prior.queued || (prior.missing && this.downloading)))
-      throw new ComputerError('上次下载仍在等待。先用 computer_observe 的 downloads=true 收取，不要重复触发。', 'DOWNLOAD_PENDING');
-    this.startDownloads(options.expectedDownloads ?? 1);
-    try {
-      await this.act({ action: 'click', ref }, signal, dispatch);
-    } catch (error) {
-      // If a file has already arrived, allow recovery without replay.
-      if (!this.transfers.length && error instanceof ComputerError) this.job = undefined;
-      throw error;
-    }
-    const file = await this.takeDownload(signal, options.downloadWaitMs ?? 30000);
+    await this.act({ action: 'click', ref, expectedDownloads: options.expectedDownloads ?? 1 }, signal, dispatch);
+    const file = await this.takeDownload(signal, options.downloadWaitMs ?? 30000, this.lastBatch);
     if (!file) throw new ComputerError('仍在等待文件生成。用 computer_observe 传 downloads=true 和 downloadWaitMs 等待，不要重复提交。', 'DOWNLOAD_PENDING');
     return file;
   }
-  async takeDownload(signal: AbortSignal, waitMs: number) {
+  async takeDownload(signal: AbortSignal, waitMs: number, batch?: string) {
     this.check(signal);
-    if (!this.transfers.length && this.downloading && waitMs > 0) {
+    const matches = (identity?: DownloadIdentity) =>
+      !batch || identity?.batch === batch || !!identity?.candidateBatches?.includes(batch);
+    const index = () => this.transfers.findIndex(file => matches(this.identities.get(file)));
+    if (index() < 0 && (this.downloading || this.batches.started(this.page)) && waitMs > 0) {
       await new Promise<void>(resolve => {
         const stop = () => {
           clearTimeout(timer);
@@ -360,13 +360,14 @@ export class BrowserPage implements Target {
           resolve();
         };
         const timer = setTimeout(stop, waitMs);
-        this.wake = stop;
+        this.wake = identity => { if (matches(identity)) stop(); };
         signal.addEventListener('abort', stop, { once: true });
       });
     }
     this.check(signal);
-    const file = this.transfers.shift();
-    if (!file) return;
+    const found = index();
+    if (found < 0) return;
+    const [file] = this.transfers.splice(found, 1);
     const source = new URL(file.url());
     if ((!this.fullAccess && source.origin !== this.label) ||
         !['https:', 'blob:', ...(this.fullAccess ? ['http:', 'data:'] : [])].includes(source.protocol) ||
@@ -511,21 +512,26 @@ export class BrowserPage implements Target {
   async act(a: Action, signal: AbortSignal, dispatch?: Dispatch) {
     if (a.ref?.startsWith('u')) throw new ComputerError('选择文件请使用 upload。');
     this.check(signal);
-    if (this.fullAccess && ['click', 'press'].includes(a.action) && !this.downloading && !this.transfers.length)
-      this.startDownloads();
     if (a.action === 'click' && !a.ref) {
+      if (this.fullAccess) this.lastBatch = this.batches.start(this.page, a.expectedDownloads);
       dispatch?.('input');
       return this.page.mouse.click(a.x!, a.y!);
     }
     const element = this.page.locator('aria-ref=' + a.ref);
     if ((await element.count()) !== 1) throw stale();
-    if (
-      await element.evaluate((node) =>
-        node.matches('input[type=password],input[type=file],input[autocomplete=one-time-code]'),
-      )
-    )
+    const link = await element.evaluate(node => {
+      if (node.matches('input[type=password],input[type=file],input[autocomplete=one-time-code]')) return true;
+      const anchor = node.closest<HTMLAnchorElement>('a[href]');
+      return anchor ? { href: anchor.href, name: anchor.download } : undefined;
+    });
+    if (link === true)
       throw new ComputerError('请由用户处理敏感字段。');
     this.check(signal);
+    if ((this.fullAccess || a.expectedDownloads) && ['click', 'press'].includes(a.action)) {
+      if (a.expectedDownloads && this.batches.outstanding(this.page, a.ref, link))
+        throw new ComputerError('此下载仍在等待。用 computer_observe 的 downloads=true 收取，不要重复触发。', 'DOWNLOAD_PENDING');
+      this.lastBatch = this.batches.start(this.page, a.expectedDownloads, link, a.ref);
+    }
     dispatch?.('input');
     switch (a.action) {
       case 'click':

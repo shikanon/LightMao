@@ -56,19 +56,18 @@ export function preservesHistoryScope(text: string, original: string) {
 export function matchesHistoryScope(body: string, prompt: string) {
   const scope = body.split(/\n(?:核验方法|验证方法|撤回条件)[：:]/u)[0];
   const text = prompt.normalize('NFKC').toLowerCase();
-  if (/(?:本分支|仅本次|临时改用|切换到|回滚|撤销|不再|revert|rollback|instead)/iu.test(text))
-    return false;
+  // Compare version identifiers only. The model decides whether the quoted
+  // claim applies to a rollback, branch, example or other current request.
   const versions = limitedVersions(scope);
   if (!versions.size) return true;
   const [version] = versions;
-  if (!text.includes(version) || versions.size > 1 || /临时|改用/u.test(text)) return false;
+  if (!text.includes(version) || versions.size > 1) return false;
   if (/^v\d/u.test(version)) {
     const tokens = text.match(/\bv\d+(?:\.\d+)*\b/gu);
     if (!tokens?.length || tokens.some((t) => t !== version)) return false;
-  } else if (
-    /(?:或|或是|以及|和|与|对比|切换|不是|排除|不用)[\p{Script=Han}a-z0-9._-]{1,10}?版/iu.test(text)
-  )
+  } else if (/[\p{Script=Han}a-z0-9._-]版(?!本)/iu.test(text.replaceAll(version, ''))) {
     return false;
+  }
   return true;
 }
 

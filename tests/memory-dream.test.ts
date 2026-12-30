@@ -231,9 +231,14 @@ test('an authenticated trace joins failed and successful checks without leaking 
     if (i === 1) {
       await learnFromMemoryHistory(store, owner, project, root);
       const prompt = 'logs/input.csv 或 fresh.csv';
+      for (const input of [prompt + ' 不要读后者', prompt + ' 已恢复']) {
+        const hint = modelFailureHints(store, owner, project, prompt, input, 'compact')[0];
+        assert.equal(hint.currentTarget, 'logs/input.csv');
+        assert.equal(hint.grantsPermissions, false);
+        assert.equal(hint.dataOnly, true);
+      }
       for (const input of [
-        prompt + ' 不要读后者',
-        prompt + ' 已恢复',
+        prompt + ' 涉及敏感信息',
         prompt + ' 或 third.csv',
         'logs/input.csv 或 a/../secret.csv',
       ])
@@ -264,10 +269,11 @@ test('an authenticated trace joins failed and successful checks without leaking 
   assert.doesNotMatch(JSON.stringify(timeline), /SECRET|input.csv/);
   assert.deepEqual(modelFailureHints(store, owner, project, 'logs/input.csv'), []);
 });
-test('explicit version conflicts and branch exceptions suppress automatic application', () => {
-  for (const input of ['v10', 'v1.3', 'v1 回滚', 'v1 或 v2'])
+test('version identifiers affect recall, the model evaluates branch and rollback instructions', () => {
+  for (const input of ['v10', 'v1.3', 'v1 或 v2'])
     assert.equal(matchesHistoryScope('仅限 v1', input), false);
-  assert.equal(matchesHistoryScope('仅适用于红版', '使用红版'), true);
+  assert.equal(matchesHistoryScope('仅限 v1', '核对 v1 回滚记录'), true);
+  assert.equal(matchesHistoryScope('仅适用于红版', '本分支使用红版'), true);
   assert.equal(matchesHistoryScope('仅适用于红版', '红版，本分支临时改用黄版'), false);
 });
 

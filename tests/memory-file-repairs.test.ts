@@ -56,6 +56,10 @@ async function fixture(t: TestContext) {
       mode: 'ark',
       workMode: 'act',
       prompt: task,
+      requirements: {
+        messageIds:['u'], revision:1,
+        constraints: task === prompt ? [{messageId:'u',quote:task,action:'deliver',value:'require',path}] : [],
+      },
       status: 'running',
       startedAt: stamp(),
       text: '',
@@ -80,6 +84,7 @@ async function fixture(t: TestContext) {
       ...scope,
       store,
       prompt: task,
+      constraints: () => run.requirements?.constraints ?? [],
       revision: 1,
       goal: () => undefined,
     });
@@ -321,7 +326,11 @@ test('ordered structural checks distinguish rows, columns, quoting and module ex
       'module',
     ],
   ]) {
-    const job = start('请写入 ' + target + '，' + requirement + '。');
+    const quote = '请写入 ' + target + '，' + requirement + '。';
+    const job = start(quote, {}, {requirements:{revision:1,messageIds:['u'],constraints:[{
+      messageId:'u', quote, action:'deliver',value:'require',path:target,
+      ...(cause==='column_mismatch'?{columns:2}:cause==='row_mismatch'?{rows:1}:cause==='invalid_table'?{format:'csv'}:{})
+    }]}});
     if (cause === 'module') await job.apply('dep.mjs', 'export const ready = true;');
     await job.apply(target, initial);
     await job.apply(target, fixed);
