@@ -33,6 +33,8 @@ const pkg = JSON.parse(await readFile('package.json', 'utf8')),
   id = randomUUID();
 await mkdir('.lightmao', { recursive: true, mode: 0o700 });
 const projectRoot = resolve('.');
+const { androidPreviewForBuild } = require('../apps/desktop/phone.cjs');
+const androidPreview = androidPreviewForBuild(projectRoot, process.argv.slice(2));
 const developmentLinks = Object.fromEntries(
   await Promise.all(
     Object.keys(pkg.devDependencies).map(async (name) => [
@@ -82,6 +84,7 @@ try {
   delete manifest.scripts;
   delete manifest.devDependencies;
   delete manifest.packageManager;
+  manifest.androidPreview = androidPreview;
   await writeFile(join(source, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   const removedJunk = [];
   async function removeEditorCaches(path) {

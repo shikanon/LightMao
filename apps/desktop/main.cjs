@@ -524,7 +524,7 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
             additionalArguments: [
-              ...androidPreviewArgs(app.isPackaged, root),
+              ...androidPreviewArgs(app.isPackaged, root, require('../../package.json').androidPreview),
               ...(profiles ? ['--lightmao-profiles'] : []),
               ...(apiBase === localDeveloper ? ['--lightmao-developer'] : []),
               ...((storedBackend.url || defaultApiUrl) !== defaultApiUrl ? ['--lightmao-custom-backend'] : []),

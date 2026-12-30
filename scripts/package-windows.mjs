@@ -15,6 +15,8 @@ if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('Require
 const require = createRequire(import.meta.url);
 const run = promisify(execFile);
 const pkg = require('../package.json');
+const { androidPreviewForBuild } = require('../apps/desktop/phone.cjs');
+const androidPreview = androidPreviewForBuild(process.cwd(), process.argv.slice(2));
 const runtime = dirname(require('electron'));
 if ((await readFile(join(runtime, 'version'), 'utf8')).trim() !== pkg.devDependencies.electron)
   throw Error('Unexpected Electron version');
@@ -78,7 +80,7 @@ try {
   const { name, version, type, main, dependencies } = pkg;
   await writeFile(
     join(source, 'package.json'),
-    JSON.stringify({ name, version, type, main, dependencies }),
+    JSON.stringify({ name, version, type, main, dependencies, androidPreview }),
   );
   await checkTerminalPackage(source);
   await checkBrowserPackage(source);
