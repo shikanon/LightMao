@@ -437,16 +437,17 @@ test(
       const absentPosts = uploads,
         absentWrites = storage.writes;
       storage.uncertain = 'none';
-      for (let n = 0; n < 2; n++)
-        assert.equal(
-          unpack(await tool.execute('check-absent-' + n, absentInput)).status,
-          'unknown',
-        );
-      assert.equal(uploads, absentPosts);
-      assert.equal(storage.writes, absentWrites);
+      for (let n = 0; n < 2; n++) {
+        const retry = unpack(await tool.execute('check-absent-' + n, absentInput));
+        assert.equal(retry.status, 'completed', retry.error);
+        assert.equal(retry.asset.id, absent.uploadIntentId);
+        assert.equal(retry.asset.sha256, absent.manifest.outputSha256);
+      }
+      assert.equal(uploads, absentPosts + 1);
+      assert.equal(storage.writes, absentWrites + 1);
       assert.equal(
         isReferenceDerivedAsset(store, owner, project, referenceIds, absent.uploadIntentId),
-        false,
+        true,
       );
       const folder = join(
           root,
@@ -457,7 +458,7 @@ test(
         sourcePath = join(folder, 'original');
       await writeFile(sourcePath, Buffer.concat([original, Buffer.from('changed')]));
       assert.match(unpack(await tool.execute('source-changed', input)).error, /哈希/);
-      assert.equal(uploads, absentPosts);
+      assert.equal(uploads, absentPosts + 1);
       await writeFile(sourcePath, original);
       const framePath = join(folder, frame.id + '.jpg'),
         frameBytes = await readFile(framePath);
@@ -469,7 +470,7 @@ test(
         true,
       );
       await assert.rejects(access(join(projectRoot, 'changed-source.png')));
-      assert.equal(uploads, absentPosts);
+      assert.equal(uploads, absentPosts + 1);
       assert.equal(
         api.store.list('usage').length,
         0,

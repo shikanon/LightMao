@@ -10,6 +10,11 @@ const args = process.argv.slice(2);
 // Keep this list explicit: desktop state and slash commands exercise conversation
 // behavior, while visual checks belong to the opt-in Electron suites.
 const unitTests = new Set([
+  'tests/lifecycle-model.test.ts',
+  'tests/lifecycle-replay.test.ts',
+  'tests/lifecycle-upload-replay.test.ts',
+  'tests/capability-lifecycle.test.ts',
+  'tests/reference-lifecycle.test.ts',
   'tests/terminal-runtime.test.ts',
   'tests/act-recovery.test.ts',
   'tests/task-requirements.test.ts',
@@ -194,7 +199,12 @@ const coreTests = new Set([
   'tests/goal-review-authority.test.ts',
   'tests/goal-review-budget.test.ts',
 ]);
-if (process.platform === 'darwin') coreTests.add('tests/goal-coordinator.test.ts');
+if (process.platform === 'darwin') {
+  coreTests.add('tests/goal-coordinator.test.ts');
+  coreTests.add('tests/task-recovery.test.ts');
+  coreTests.add('tests/generations.test.ts');
+  coreTests.add('tests/reference-frame-tools.test.ts');
+}
 
 const heavyPattern =
   /(?:godot|audio|video|media|browser|playtest|render|three|electron|desktop|asset|reference|perception|capture|image|engine|graphic|pixel|frame|sound|movie|recorder|visual)/i;
@@ -243,7 +253,10 @@ function selectTier(files, tier) {
 function gitLines(...gitArgs) {
   try {
     const output = execFileSync('git', gitArgs, { cwd: root, encoding: 'utf8' });
-    return output.split('\n').map((line) => line.trim()).filter(Boolean);
+    return output
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
   } catch {
     return [];
   }
@@ -268,7 +281,10 @@ function relatedTests(paths, allTests) {
       continue;
     }
 
-    const base = path.split('/').pop()?.replace(/\.[^.]+$/, '');
+    const base = path
+      .split('/')
+      .pop()
+      ?.replace(/\.[^.]+$/, '');
     if (!base) continue;
 
     if (path.startsWith('apps/') || path.startsWith('packages/')) {
@@ -324,15 +340,12 @@ if (files.length === 0) {
   process.exit(0);
 }
 
-const testArgs = [
-  '--import',
-  'tsx',
-  '--test',
-  `--test-concurrency=${concurrency}`,
-];
+const testArgs = ['--import', 'tsx', '--test', `--test-concurrency=${concurrency}`];
 if (namePattern) testArgs.push(`--test-name-pattern=${namePattern}`);
 if (reporter) testArgs.push(`--test-reporter=${reporter}`);
 testArgs.push(...files);
 
-console.log(`Running ${files.length} test files (tier=${tier}, concurrency=${concurrency}${shard ? `, shard=${shard}` : ''})`);
+console.log(
+  `Running ${files.length} test files (tier=${tier}, concurrency=${concurrency}${shard ? `, shard=${shard}` : ''})`,
+);
 execFileSync(process.execPath, testArgs, { cwd: root, stdio: 'inherit', env: process.env });

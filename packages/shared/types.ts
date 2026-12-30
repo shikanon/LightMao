@@ -368,7 +368,11 @@ export interface Session {
   forkSourceTitle?: string;
   forkContext?: 'recorded' | 'reconstructed' | 'sample';
 }
-export type SessionView = Omit<Session, 'transcript'> & { boardPending?: boolean };
+export type SessionView = Omit<Session, 'transcript'> & {
+  boardPending?: boolean;
+  /** Only set by the local Agent for an unbound, unused chat. */
+  canSwitchProject?: boolean;
+};
 export type SessionSummary = Omit<SessionView, 'messages'> & {
   completionId?: string;
   goalPending?: boolean;
@@ -620,6 +624,7 @@ export interface StorageInfo {
   quotaBytes: number;
   fileLimitBytes: number;
   usedBytes?: number;
+  reservedBytes?: number;
 }
 export type GenerationKind = 'image' | 'video' | 'audio';
 export interface GenerationJob {

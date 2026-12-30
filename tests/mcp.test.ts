@@ -520,6 +520,16 @@ test('remote MCP authenticates only with configured headers and rechecks the too
     assert(manager.list('alice')[0].enabled);
     assert.throws(() => mcpPatchSchema.parse({ responseLimitMiB: 0 }));
     assert.throws(() => mcpPatchSchema.parse({ responseLimitMiB: 257 }));
+    // Uninstall after catalog discovery, while probe rechecks directory access.
+    const check = projects.requireAccess.bind(projects);
+    let checks = 0;
+    projects.requireAccess = async (...args) => {
+      const result = await check(...args);
+      if (++checks === 2) await manager.remove('alice', plugin.id);
+      return result;
+    };
+    await assert.rejects(manager.probe('alice', plugin.id), { statusCode: 404 });
+    assert.equal(manager.list('alice').length, 0, 'a delayed probe must not reinstall the plugin');
   } finally {
     await manager.close();
     await executor.close();

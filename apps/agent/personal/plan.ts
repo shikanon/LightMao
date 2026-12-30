@@ -5,11 +5,13 @@ import {
   branchSource,
   containsCredentials,
   displayedContext,
+  mentionsRoot,
   namesProject,
   normalize,
   resolveTarget,
 } from './intent.ts';
 import type { Proposal } from './model.ts';
+import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 
 const separator = '\n\n用户补充\n';
 /** The board prompt contains only bound user quotations and host separators.
@@ -98,7 +100,7 @@ export function preparePlan(
     if (
       (!prior &&
         !namesProject(source, target.projectName) &&
-        !(target.root && source.includes(target.root)) &&
+        !(target.root && mentionsRoot(source, target.root)) &&
         target.projectName !== '临时工作') ||
       (prior?.intent === 'research' && intent === 'execute')
     )
@@ -143,7 +145,14 @@ export function preparePlan(
         (!message.replyTo && m.seq !== message.seq - 1)
       )
         reject(409, '请回复具体的方案消息，或把要采用的部分附在要求里。我没有把其他对话发给项目。');
-      if (projects.some((p) => p.id !== target.projectId && namesProject(m.text, p.name)))
+      if (
+        projects.some(
+          (p) =>
+            p.id !== target.projectId &&
+            namesProject(m.text, p.name) &&
+            (isProjectAvailable(p) || normalize(p.name) !== normalize(target.projectName)),
+        )
+      )
         reject(
           409,
           '这份讨论稿提到了其他项目。请选出允许交给「' + target.projectName + '」的部分。',

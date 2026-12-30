@@ -3,6 +3,7 @@ import { currentAuthUser } from '../api';
 import { createUiStateMirror, type UiStateMirror } from './desktop-ui-persistence';
 import {
   conversationStateKey,
+  projectChanged,
   readConversationPosition,
   writeConversationPosition,
   type ConversationScope,
@@ -26,10 +27,12 @@ export function useConversationViewport({
   const selection = useRef({ start: 0, end: 0 }),
     mirror = useRef<UiStateMirror | undefined>(undefined),
     focusPending = useRef(false),
+    activeScope = useRef(scope),
     activeKey = useRef(key),
     touched = useRef(false),
     loadingPosition = useRef(false);
   activeKey.current = key;
+  activeScope.current = scope;
   const [following, setFollowing] = useState(true);
   const schedule = useRef(0),
     saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -220,7 +223,7 @@ export function useConversationViewport({
       node.removeEventListener('pointerdown', unfocus);
       save();
       revoked = true;
-      mirror.current?.dispose();
+      mirror.current?.dispose(projectChanged(scope, activeScope.current));
       mirror.current = undefined;
       node.style.scrollBehavior = previousScrollBehavior;
     };

@@ -294,6 +294,20 @@ export function ReferencePanel({
             </p>
           </details>
           {selectedRef.error && <p className="inline-error">{selectedRef.error}</p>}
+          {(selectedRef.status === 'failed' || selectedRef.status === 'interrupted') && selectedRef.bytes > 0 && (
+            <button
+              type="button"
+              className="button secondary"
+              disabled={busy}
+              onClick={() => void act(async () => {
+                const result = await post<ReferenceMedia>(`/local/references/${selectedRef.id}/retry`, {});
+                await reload(selectedRef.id);
+                if (result.status === 'failed') throw Error(result.error || '参考媒体重新处理失败');
+              })}
+            >
+              从原件重新处理
+            </button>
+          )}
           {selectedRef.status === 'ready' && (
             <>
               <ReferencePreview key={selectedRef.id} reference={selectedRef} />

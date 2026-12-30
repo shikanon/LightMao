@@ -816,6 +816,25 @@ test('conflicting, archived, and renamed projects require an unambiguous current
   assert.equal((await f.bootstrap()).projects.length, 3);
 });
 
+test('an explicit new assignment can reserve and dispatch a name held only by an archive', async (t) => {
+  const f = await setup(t);
+  const name = '文稿重建';
+  const old = await f.good<Project>('/local/projects', { name });
+  await f.good('/local/projects/' + old.id, { status: 'archived' }, 'PATCH');
+  const draft = await f.submit(
+    '请新建「文稿重建」项目，整理说明。BOARD_RECREATE',
+    plan(assignment(name, { destination: 'new' })),
+  );
+  assert.equal(draft.messages.at(-1)?.kind, 'plan');
+  await f.show(draft.messages.at(-1)!);
+  const result = await f.untilPersonal((s) => !!s.works[0]?.sessionId || s.works[0]?.state === 'blocked');
+  const work = result.works[0];
+  assert.notEqual(work.state, 'blocked', work.detail);
+  assert.ok(work.projectId && work.projectId !== old.id);
+  assert.equal((await f.good<SessionView>('/local/sessions/' + work.sessionId)).projectId, work.projectId);
+  assert.equal((await f.bootstrap()).projects.find(p => p.id === old.id)?.status, 'archived');
+});
+
 test('missing user source following a restart cannot start a managed task', async (t) => {
   const f = await setup(t);
   const sent = await f.submit('帮我新建长河项目整理资料。', plan(assignment('长河')));

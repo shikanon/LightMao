@@ -97,6 +97,11 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
     [configuredProjectId, setConfiguredProjectId] = useState<string>(),
     [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLButtonElement }>(),
     [managedSession, setManagedSession] = useState<SessionSummary>();
+  const currentProject = w.session?.projectId;
+  useEffect(() => {
+    if (currentProject) setCollapsed(ids => ids.includes(currentProject)
+      ? ids.filter(id => id !== currentProject) : ids);
+  }, [currentProject]);
   const accountOpen = accountMode !== null;
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null);

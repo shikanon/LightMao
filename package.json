@@ -75,6 +75,8 @@
     "eval:memory": "node --import tsx evals/agent/memory-sequence.mjs",
     "eval:memory-tasks": "node --import tsx evals/agent/memory-tasks.mjs",
     "test:core": "node scripts/test-suite.mjs --tier core --concurrency=4",
+    "test:formal": "node --import tsx --test --test-concurrency=3 tests/lifecycle-model.test.ts tests/lifecycle-replay.test.ts tests/lifecycle-upload-replay.test.ts tests/capability-lifecycle.test.ts tests/reference-lifecycle.test.ts",
+    "test:formal:ui": "node --import tsx --test scripts/qa-lifecycle.mjs",
     "test:windows-access": "node --import tsx --test --test-concurrency=2 tests/windows-access.test.ts tests/system-permissions.test.ts tests/shell-launcher.test.ts tests/isolation.test.ts tests/full-disk-files-native.test.ts tests/shell-host.test.ts",
     "test:fast": "node scripts/test-suite.mjs --tier fast --concurrency=8",
     "test:native": "node scripts/test-suite.mjs --tier native --concurrency=4",

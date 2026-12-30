@@ -470,6 +470,31 @@ try {
   assert.equal(await app.evaluate(() => globalThis.qaDirectoryConfirmations), 2);
   record('A confirmed pasted path creates the project exactly where requested');
 
+  await writeFile(join(chosen, 'keep.txt'), 'existing file');
+  const oldChats = local.store.list('session', user.id).filter(s => s.projectId === custom.id);
+  assert(oldChats.length > 0);
+  await window.getByRole('button', { name: '管理项目', exact: true }).click();
+  await window.getByRole('button', { name: '更多操作：指定位置', exact: true }).click();
+  await window.getByRole('menuitem', { name: '归档项目', exact: true }).click();
+  await window.getByRole('button', { name: '确认归档', exact: true }).click();
+  await window.getByRole('button', { name: '恢复项目指定位置', exact: true }).waitFor();
+  await addProject.click();
+  await createDialog.getByLabel('项目名称').fill('指定位置');
+  await projectDirectory.fill(chosen);
+  await createButton.click();
+  await createDialog.waitFor({ state: 'hidden' });
+  await window.getByRole('button', { name: '切换项目，当前项目：指定位置', exact: true }).waitFor();
+  const samePath = local.store.list('project', user.id).filter(p => p.root === custom.root);
+  assert.equal(samePath.length, 2);
+  assert.equal(samePath.find(p => p.id === custom.id).status, 'archived');
+  const recreated = samePath.find(p => p.id !== custom.id);
+  assert.equal(recreated.status, 'active');
+  const sessions = local.store.list('session', user.id);
+  assert.deepEqual(sessions.filter(s => s.projectId === custom.id), oldChats);
+  assert.equal(sessions.filter(s => s.projectId === recreated.id).length, 1);
+  assert.equal(await readFile(join(chosen, 'keep.txt'), 'utf8'), 'existing file');
+  record('Recreating a project in its archived folder preserves existing files and keeps prior chats separate');
+
   await window.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '资源', exact: true }).click();
   const library = window.getByRole('region', { name: '资源', exact: true });
   const images = library.getByRole('button', { name: '图片', exact: true });

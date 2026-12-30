@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useVoiceAgent } from './features/useVoiceAgent';
+import { isProjectAvailable } from '../../../packages/shared/project-state';
 import { usePhoneRemote } from './features/PhoneRemote';
 import {
   PanelLeft,
@@ -388,7 +389,7 @@ function WorkspaceApp() {
     setLocal(l);
     const saved = sessionStorage.getItem(`lightmao.active.${c.user.id}`);
     if (selection.current.owner !== c.user.id || !selection.current.id) {
-      const active = new Set(l.projects.filter((p) => p.status !== 'archived').map((p) => p.id));
+      const active = new Set(l.projects.filter(isProjectAvailable).map((p) => p.id));
       const recent = l.sessions.find((s) => !s.archivedAt && active.has(s.projectId));
       const previous = l.sessions.find((s) => s.id === saved);
       select(
@@ -660,6 +661,41 @@ function WorkspaceApp() {
     },
     [local, cloud, activeSessionId, perform, refresh, openSession, creatingSession, notify],
   );
+  const switchSessionProject = useCallback(async (source: SessionView, projectId: string, draft: string) => {
+    if (!local?.runtime.online || !cloud || creatingSession || !source.canSwitchProject ||
+      source.projectId === projectId || selection.current.id !== source.id) return;
+    const owner = cloud.user.id;
+    setCreatingSession(true);
+    try {
+      return await perform(async () => {
+        const moved = await post<SessionView>('/local/sessions/' + source.id + '/project', {
+          fromProjectId: source.projectId, projectId, revision: source.revision ?? 0,
+        });
+        if (currentAuthUser() !== owner) return false;
+        seedConversationDraft({
+          ownerId: owner,
+          backendId: local.runtime.deviceId ? 'device:' + local.runtime.deviceId : window.location.origin,
+          projectId: moved.projectId,
+          sessionId: moved.id,
+        }, draft);
+        // Apply the acknowledged project immediately, even if cloud refresh is offline.
+        acceptSession(owner, moved);
+        setLocal(previous => previous && ({
+          ...previous,
+          sessions: previous.sessions.map(item => item.id === moved.id ? {
+            ...item, projectId: moved.projectId, revision: moved.revision,
+            updatedAt: moved.updatedAt, expertTeamChoice: moved.expertTeamChoice,
+          } : item),
+        }));
+        if (moved.expertTeamChoice !== source.expertTeamChoice)
+          notify('原工作台与目标项目不兼容，已使用项目默认工作台。');
+        return selection.current.id === moved.id;
+      });
+    } finally {
+      setCreatingSession(false);
+      if (currentAuthUser() === owner) void refresh().catch(() => {});
+    }
+  }, [local, cloud, creatingSession, perform, acceptSession, refresh, notify]);
   const logout = useCallback(async () => {
     await api('/local/personal/leave', {
       method: 'POST', body: '{}', signal: AbortSignal.timeout(1800),
@@ -799,6 +835,7 @@ function WorkspaceApp() {
         notify,
         perform,
         newSession,
+        switchSessionProject,
         creatingSession,
         logout,
       }}

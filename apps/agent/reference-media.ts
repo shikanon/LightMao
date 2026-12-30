@@ -14,7 +14,7 @@ import { referenceVideoPageOptions, referenceVideoWindowRow, referenceVideoWindo
 import { continuousVideoWindowSchema, type ContinuousVideoWindow } from '../../packages/shared/video-evidence.ts';
 import type { PlaytestVideoSample, NativePlaytestVideoSample } from '../../packages/shared/playtest-video.ts';
 import { z } from 'zod';
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync, rmSync } from 'node:fs';
 import { link, mkdir, mkdtemp, open, readFile, stat, rename, rm, writeFile, lstat } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -170,6 +170,10 @@ async function decodeReferenceJpeg(
   return { bytes, seconds };
 }
 type Record = ReferenceMedia & { ownerId: string };
+const needsRetry = (r: ReferenceMedia) => r.status === 'failed' || r.status === 'interrupted';
+// Keep the failed receipt addressable by ID without reserving a library slot
+// when the transfer never produced an original.
+const occupiesSlot = (r: ReferenceMedia) => !needsRetry(r) || r.bytes > 0;
 type ReferenceWindowSelection =
   | { purpose: 'vision'; window: VideoObservationWindow }
   | { purpose: 'audio'; window: AudioReferenceWindow };
@@ -395,7 +399,7 @@ export class ReferenceMediaService {
     object,
     { owner: string; context: PerceptionEffectContext; sha256: string }
   >();
-  private uploads = 0;
+  private receiving = new Map<string, number>();
   private active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   private closing = false;
   private imageObservations = new Map<string, { sha256: string; done: Promise<PerceptionJob> }>();
@@ -427,16 +431,32 @@ export class ReferenceMediaService {
     this.readiness = detectFfmpeg(ffmpegPath).then((value) => {
       this.binary = value;
     });
-    for (const item of store.list<Record>('reference-media'))
-      if (item.status === 'preparing')
+    for (const item of store.list<Record>('reference-media')) {
+      if (item.status !== 'preparing' && !needsRetry(item)) continue;
+      // Older failed receipts included bytes already removed with upload.tmp.
+      // A crash can also occur after the atomic rename but before saving the digest.
+      const bytes = this.originalSize(item.ownerId, item.id) ?? item.bytes;
+      if (item.status === 'preparing') {
+        try {
+          rmSync(join(this.folder(item.ownerId, z.uuid().parse(item.id)), 'upload.tmp'), { force: true });
+        } catch { /* An inaccessible temporary file must not prevent startup. */ }
         this.save(item.ownerId, {
-          ...item,
-          status: 'interrupted',
-          error: '资料预处理曾中断；原文件保留，未发送模型请求。',
+          ...item, bytes, status: 'interrupted',
+          error: bytes ? '资料预处理曾中断，可从原件重新处理。' : '资料接收曾中断，请重新添加原文件。',
         });
+      } else if (bytes !== item.bytes) this.save(item.ownerId, { ...item, bytes });
+    }
   }
   private folder(owner: string, id: string) {
     return join(this.dataDir, 'reference-media', hash(owner), id);
+  }
+  private originalSize(owner: string, id: string) {
+    try {
+      const info = lstatSync(join(this.folder(owner, z.uuid().parse(id)), 'original'), { throwIfNoEntry: false });
+      if (!info) return 0;
+      if (info.isFile() && info.size > 0) return info.size;
+    } catch { /* Only a confirmed absence permits retransmission. */ }
+    return undefined;
   }
   private save(owner: string, item: ReferenceMedia) {
     return this.store.put<Record>('reference-media', owner, { ...item, ownerId: owner });
@@ -450,7 +470,7 @@ export class ReferenceMediaService {
   list(owner: string, project: string) {
     return this.store
       .list<Record>('reference-media', owner)
-      .filter((r) => r.projectId === project)
+      .filter((r) => r.projectId === project && occupiesSlot(r))
       .map((r) => this.get(owner, r.id));
   }
   /** Independent requirement sources, without decoding, repairing historical
@@ -1061,6 +1081,40 @@ export class ReferenceMediaService {
       fail(409, '音轨审阅原始窗口实际PCM或时间戳变化');
     return receipt;
   }
+  private decoder(name: string, mime: string) {
+    if (this.closing) fail(503, '资料服务正在退出');
+    const useWindowsAudio = process.platform === 'win32' &&
+      (/^audio\//i.test(mime) || /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|aiff?|weba)$/i.test(name));
+    if (!useWindowsAudio && !this.binary)
+      fail(503, '当前安装缺少媒体解码器，请配置LIGHTMAO_FFMPEG_PATH');
+    if (this.active.size + this.receiving.size >= 2) fail(429, '最多同时接收或预处理两个参考文件');
+    return useWindowsAudio;
+  }
+  private startPreparation(owner: string, id: string, windows: boolean, retry: boolean) {
+    const controller = new AbortController(),
+      control = { controller, done: Promise.resolve() };
+    this.active.set(id, control);
+    control.done = this.prepare(owner, id, controller.signal, windows, retry).finally(() =>
+      this.active.delete(id),
+    );
+    void control.done.catch(() => {});
+    return this.get(owner, id);
+  }
+  async retry(owner: string, id: string) {
+    await this.readiness;
+    await this.projects.requireAccess(this.get(owner, id).projectId, owner);
+    const item = this.get(owner, id);
+    if (!needsRetry(item) || this.active.has(id)) return item;
+    const bytes = this.originalSize(owner, id);
+    if (bytes === undefined) return fail(409, '暂时无法核实参考原件，请稍后重试。');
+    if (!bytes) {
+      this.save(owner, { ...item, bytes, status: 'failed', error: '参考原件已不存在，请重新上传。' });
+      return this.get(owner, id);
+    }
+    const windows = this.decoder(item.name, item.mime);
+    this.save(owner, { ...item, bytes, status: 'preparing', error: undefined, frames: [], audios: [] });
+    return this.startPreparation(owner, id, windows, true);
+  }
   async upload(
     owner: string,
     project: string,
@@ -1070,44 +1124,33 @@ export class ReferenceMediaService {
     intentId?: string,
   ) {
     await this.readiness;
-    if (this.closing) fail(503, '资料服务正在退出');
-    const useWindowsAudio = process.platform === 'win32' &&
-      (/^audio\//i.test(mime) || /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|aiff?|weba)$/i.test(name));
-    if (!useWindowsAudio && !this.binary)
-      fail(503, '当前安装缺少媒体解码器，请配置LIGHTMAO_FFMPEG_PATH');
     await this.projects.requireAccess(project, owner);
-    if (intentId) {
-      z.uuid().parse(intentId);
-      if (this.store.get('reference-media', intentId))
-        fail(409, '此上传意图已存在，请读取原参考资料核对结果；未重复上传。');
-    }
-    if (this.active.size + this.uploads >= 2) fail(429, '最多同时接收或预处理两个参考文件');
-    if (this.list(owner, project).length >= 16) fail(429, '每个项目最多16份本机参考资料');
-    if (
-      this.store.list<Record>('reference-media', owner).reduce((n, r) => n + r.bytes, 0) >
-      2 * 1024 ** 3
-    )
+    const id = intentId ? z.uuid().parse(intentId) : randomUUID(),
+      label = basename(name).slice(0, 160) || '参考媒体',
+      previous = this.store.get<Record>('reference-media', id);
+    if (previous && (
+      previous.ownerId !== owner || previous.projectId !== project || previous.name !== label ||
+      (!previous.sha256 && previous.mime !== mime) || occupiesSlot(previous) ||
+      this.originalSize(owner, id) !== 0
+    )) fail(409, '此上传意图已存在，请读取原参考资料核对结果；未重复上传。');
+    const windows = this.decoder(name, mime);
+    const rows = this.store.list<Record>('reference-media', owner);
+    if (rows.filter((r) => r.projectId === project && occupiesSlot(r)).length >= 16)
+      fail(429, '每个项目最多16份本机参考资料');
+    const quota = 2 * 1024 ** 3;
+    if (rows.reduce((n, r) => n + (this.receiving.get(r.id) ?? r.bytes), 0) >= quota)
       fail(413, '本机参考资料达到2GiB配额');
-    const id = intentId || randomUUID(),
-      folder = this.folder(owner, id);
-    this.uploads++;
+    const folder = this.folder(owner, id), temp = join(folder, 'upload.tmp');
+    const item: ReferenceMedia = {
+      id, projectId: project, name: label, mime, bytes: 0, sha256: previous?.sha256 ?? '',
+      status: 'preparing', createdAt: previous?.createdAt ?? now(), frames: [], audios: [],
+    };
+    // Reserve the ID and project slot before the first asynchronous write.
+    this.save(owner, item);
+    this.receiving.set(id, 0);
     try {
       await mkdir(folder, { recursive: true, mode: 0o700 });
-      let item: ReferenceMedia = {
-        id,
-        projectId: project,
-        name: basename(name).slice(0, 160) || '参考媒体',
-        mime,
-        bytes: 0,
-        sha256: '',
-        status: 'preparing',
-        createdAt: now(),
-        frames: [],
-        audios: [],
-      };
-      this.save(owner, item);
-      const file = await open(join(folder, 'upload.tmp'), 'wx', 0o600),
-        sha = createHash('sha256');
+      const file = await open(temp, 'wx', 0o600), sha = createHash('sha256');
       try {
         for await (const chunk of source) {
           item.bytes += chunk.byteLength;
@@ -1115,48 +1158,57 @@ export class ReferenceMediaService {
           const others = this.store
             .list<Record>('reference-media', owner)
             .filter((r) => r.id !== id)
-            .reduce((n, r) => n + r.bytes, 0);
-          if (others + item.bytes > 2 * 1024 ** 3) fail(413, '本机参考资料达到2GiB配额');
+            .reduce((n, r) => n + (this.receiving.get(r.id) ?? r.bytes), 0);
+          if (others + item.bytes > quota) fail(413, '本机参考资料达到2GiB配额');
+          this.receiving.set(id, item.bytes);
           sha.update(chunk);
           await file.writeFile(chunk);
         }
+        if ('truncated' in source && source.truncated) fail(413, '参考文件最大256MiB');
         if (!item.bytes) fail(400, '参考文件为空');
         await file.sync();
+      } finally {
         await file.close();
-        await rename(join(folder, 'upload.tmp'), join(folder, 'original'));
-        item.sha256 = sha.digest('hex');
-        this.save(owner, item);
-      } catch (e) {
-        await file.close().catch(() => {});
-        await rm(join(folder, 'upload.tmp'), { force: true });
-        this.save(owner, {
-          ...item,
-          status: 'failed',
-          error: e instanceof Error ? e.message : '参考文件未接收完成',
-        });
-        throw e;
       }
-      const controller = new AbortController(),
-        control = { controller, done: Promise.resolve() };
-      this.active.set(id, control);
-      control.done = this.prepare(owner, id, controller.signal, useWindowsAudio).finally(() =>
-        this.active.delete(id),
-      );
-      void control.done.catch(() => {});
-      return this.get(owner, id);
+      const digest = sha.digest('hex');
+      if (previous?.sha256 && previous.sha256 !== digest)
+        fail(409, '所选文件与原参考资料不一致，请重新添加。');
+      await rename(temp, join(folder, 'original'));
+      item.sha256 = digest;
+      this.save(owner, item);
+    } catch (e) {
+      await rm(temp, { force: true }).catch(() => {});
+      this.save(owner, {
+        ...item, bytes: this.originalSize(owner, id) ?? item.bytes, status: 'failed',
+        error: e instanceof Error ? e.message : '参考文件未接收完成',
+      });
+      throw e;
     } finally {
-      this.uploads--;
+      this.receiving.delete(id);
     }
+    return this.startPreparation(owner, id, windows, false);
   }
   async importSelectedFile(owner: string, project: string, path: string) {
     const s = await stat(path);
     if (!s.isFile() || s.size > 256 * 1024 * 1024) fail(400, '用户选择的参考文件无效');
     return this.upload(owner, project, basename(path), 'video/quicktime', createReadStream(path));
   }
-  private async prepare(owner: string, id: string, signal: AbortSignal, useWindowsAudio: boolean) {
+  private async prepare(owner: string, id: string, signal: AbortSignal, useWindowsAudio: boolean, retry: boolean) {
     let item = this.get(owner, id),
       folder = this.folder(owner, id);
     try {
+      if (retry) {
+        const digest = createHash('sha256');
+        for await (const chunk of createReadStream(join(folder, 'original'), { signal })) digest.update(chunk);
+        const actual = digest.digest('hex');
+        if (item.sha256 && actual !== item.sha256) fail(409, '参考原件内容已变化，请重新添加。');
+        item.sha256 = actual;
+        // The Windows decoder creates these derived files exclusively.
+        if (useWindowsAudio)
+          for (const part of ['preview.mp3', 'audio-0.wav', 'audio-1.wav'])
+            await rm(join(folder, part), { force: true });
+        signal.throwIfAborted();
+      }
       if (useWindowsAudio) {
         const source = await this.readOriginalForWindow(owner, item, signal);
         const { preview, duration, samples } = await transcodeAudio(source, signal);

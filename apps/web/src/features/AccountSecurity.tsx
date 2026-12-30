@@ -230,6 +230,7 @@ export function AccountSecurity({ security }: SecurityProps) {
 export function DevicesAndLogins({ security }: SecurityProps) {
   const w = useWorkspace();
   const { devices, sessions, busy, load, perform } = security;
+  const activeDevices = devices.filter((d) => !d.revokedAt && Date.parse(d.expiresAt) > Date.now());
   const [revoke, setRevoke] = useState<DeviceAuthorization>();
   const closeRevoke = useCallback(() => setRevoke(undefined), []);
   return (
@@ -240,31 +241,29 @@ export function DevicesAndLogins({ security }: SecurityProps) {
           设备与登录
         </summary>
         <h3 className="account-subheading">已授权设备</h3>
-        {devices
-          .filter((d) => !d.revokedAt)
-          .map((d) => (
-            <div className="setting-row" key={d.id}>
-              <Monitor size={21} />
-              <div>
-                <strong>
-                  {d.label}
-                  {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
-                </strong>
-                <p>
-                  最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
-                </p>
-              </div>
-              <button
-                className="button danger-quiet small-button"
-                disabled={busy}
-                aria-label={`撤销设备${d.label}`}
-                onClick={() => setRevoke(d)}
-              >
-                撤销授权
-              </button>
+        {activeDevices.map((d) => (
+          <div className="setting-row" key={d.id}>
+            <Monitor size={21} />
+            <div>
+              <strong>
+                {d.label}
+                {d.deviceId === w.local.runtime.deviceId ? ' · 当前设备' : ''}
+              </strong>
+              <p>
+                最近使用 {formatTime(d.lastUsedAt)} · 到期 {formatTime(d.expiresAt)}
+              </p>
             </div>
-          ))}
-        {!devices.some((d) => !d.revokedAt) && <p className="form-hint">暂无授权设备</p>}
+            <button
+              className="button danger-quiet small-button"
+              disabled={busy}
+              aria-label={`撤销设备${d.label}`}
+              onClick={() => setRevoke(d)}
+            >
+              撤销授权
+            </button>
+          </div>
+        ))}
+        {!activeDevices.length && <p className="form-hint">暂无授权设备</p>}
         <h3 className="account-subheading">网页登录</h3>
         {sessions.map((s) => (
           <div className="setting-row" key={s.id}>

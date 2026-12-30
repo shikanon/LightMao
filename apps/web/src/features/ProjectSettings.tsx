@@ -19,6 +19,13 @@ const tabs = [
 ] as const;
 type ProjectSettingsTab = (typeof tabs)[number]['id'];
 
+export function projectDirectoryLabel(project: Project) {
+  const parts = project.root.split(/[\\/]/);
+  const managed = parts.at(-3) === 'workspaces' && parts.at(-1) === project.id;
+  const directoryLabel = managed ? '默认目录' : parts.slice(-2).join(project.root.includes('\\') ? '\\' : '/');
+  return directoryLabel || project.root;
+}
+
 export function ProjectDirectoryField({
   project, showName = false, worktree,
 }: {
@@ -27,9 +34,6 @@ export function ProjectDirectoryField({
   worktree?: string;
 }) {
   const w = useWorkspace();
-  const parts = project.root.split(/[\\/]/);
-  const managed = parts.at(-3) === 'workspaces' && parts.at(-1) === project.id;
-  const directoryLabel = managed ? '默认目录' : parts.slice(-2).join(project.root.includes('\\') ? '\\' : '/');
   return (
     <div className="project-directory-field">
       <div>
@@ -37,7 +41,7 @@ export function ProjectDirectoryField({
         <details className="project-path-details">
           <summary data-tooltip={project.root}>
             <ChevronRight size={14} aria-hidden="true" />
-            <code>{directoryLabel || project.root}</code>
+            <code>{projectDirectoryLabel(project)}</code>
           </summary>
           <span className="project-full-path">{project.root}</span>
           {worktree && project.access !== 'revoked' && (

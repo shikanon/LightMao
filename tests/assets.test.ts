@@ -250,3 +250,124 @@ test('ambiguous object upload is reconciled by hash without repeating a PUT; quo
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('directory deletion before a receipt and before recovery leaves a readable root asset', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-asset-directory-'));
+  const storage = new TestStorage();
+  const api = await createApi({ dataDir: dir, demo: true, objectStorage: storage });
+  t.after(async () => {
+    await api.app.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const { user, token } = (
+    await api.app.inject({ method: 'POST', url: '/api/auth/demo', payload: {} })
+  ).json();
+  const owner = user.id,
+    headers = { authorization: 'Bearer ' + token };
+  const original = storage.put.bind(storage),
+    initialWrites = storage.writes;
+  for (const lost of [false, true]) {
+    const folder = (
+      await api.app.inject({
+        method: 'POST',
+        url: '/api/asset-folders',
+        headers,
+        payload: { name: 'before-upload' },
+      })
+    ).json();
+    const id = randomUUID(),
+      bytes = Buffer.from('fixture');
+    let start!: () => void, finish!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    storage.put = async (key, data) => {
+      start();
+      await released;
+      await original(key, data);
+    };
+    storage.uncertain = lost;
+    const upload = api.assets.upload(owner, 'test.txt', 'text/plain', bytes, folder.id, id);
+    await started;
+    assert.equal(api.assets.info(owner).reservedBytes, bytes.length);
+    if (lost) {
+      finish();
+      await assert.rejects(upload, { statusCode: 503 });
+    }
+    const deletion = await api.app.inject({
+      method: 'DELETE',
+      url: '/api/asset-folders/' + folder.id,
+      headers,
+    });
+    finish();
+    assert.equal(deletion.statusCode, 200);
+    if (lost) {
+      const result = await api.app.inject({
+        method: 'POST',
+        url: '/api/assets/reconcile',
+        headers,
+        payload: {},
+      });
+      assert.equal(result.json().recoveredToRoot, 1);
+    } else assert.equal((await upload).folderId, undefined);
+    const asset = api.assets.get(owner, id);
+    assert.equal(asset.folderId, undefined);
+    assert.deepEqual(await api.assets.read(asset), bytes);
+    assert.equal(api.assets.info(owner).reservedBytes, 0);
+    // A stale row from the previous release should be repaired once across restarts.
+    api.store.put('asset', owner, { ...asset, folderId: folder.id });
+    for (let i = 0; i < 2; i++) {
+      const recovered = new AssetService(api.store, api.assets.local, storage);
+      assert.equal(recovered.get(owner, id).folderId, undefined);
+    }
+  }
+  assert.equal(storage.writes, initialWrites + 2);
+});
+
+test('only authoritative absence releases reservation and permits a matching, single retry', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'lm-asset-retry-'));
+  const storage = new TestStorage();
+  const api = await createApi({ dataDir: dir, objectStorage: storage, assetQuotaBytes: 5 });
+  t.after(async () => {
+    await api.app.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const id = randomUUID(),
+    owner = randomUUID(),
+    bytes = Buffer.from('hello');
+  const send = (data = bytes, folderId?: string) =>
+    api.assets.upload(owner, 'sample.txt', 'text/plain', data, folderId, id);
+  const get = storage.get.bind(storage);
+  storage.uncertain = true;
+  await assert.rejects(send(), { statusCode: 503 });
+  storage.uncertain = false;
+  storage.objects.clear();
+  storage.get = async () => {
+    throw Object.assign(Error('temporary'), { status: 404 });
+  };
+  await api.assets.reconcile(owner);
+  assert.deepEqual(api.assets.usage(owner), { usedBytes: 0, reservedBytes: 5 });
+  await assert.rejects(send(), { statusCode: 409 });
+  await assert.rejects(api.assets.upload(owner, 'other.txt', 'text/plain', bytes), {
+    statusCode: 413,
+    availableBytes: 0,
+  });
+  assert.equal(storage.writes, 1);
+  storage.get = get;
+  await api.assets.reconcile(owner, id);
+  assert.deepEqual(api.assets.usage(owner), { usedBytes: 0, reservedBytes: 0 });
+  await assert.rejects(send(Buffer.from('other')), { statusCode: 409 });
+  await assert.rejects(send(bytes, randomUUID()), { statusCode: 409 });
+  await assert.rejects(api.assets.upload('bob', 'sample.txt', 'text/plain', bytes, undefined, id), {
+    statusCode: 409,
+  });
+  assert.equal(storage.writes, 1);
+  const [a, b] = await Promise.all([send(), send()]);
+  assert.equal(a.id, id);
+  assert.equal(b.id, id);
+  assert.equal(storage.writes, 2);
+  assert.deepEqual(api.assets.usage(owner), { usedBytes: 5, reservedBytes: 0 });
+});

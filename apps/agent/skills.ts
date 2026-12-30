@@ -449,7 +449,7 @@ export class LocalSkills {
   async remove(owner: string, id: string) {
     return this.exclusive(owner, async () => {
       this.get(owner, id);
-      this.store.remove('local-skill', id, owner);
+      this.projects.uninstallCapability(owner, 'skills', id);
       try {
         await this.collect(owner);
         return { ok: true };

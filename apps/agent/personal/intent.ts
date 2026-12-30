@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Project } from '../../../packages/shared/types.ts';
+import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 import { type Account, type RecordMessage, type Work, type WorkTarget, reject } from './account.ts';
 import type { Assignment } from './model.ts';
 
@@ -28,6 +29,17 @@ export function namesProject(text: string, name: string) {
   );
 }
 const conflict = (message: string) => reject(409, message);
+// Match a directory component or a path below it. /unit-new is not inside /unit.
+export function mentionsRoot(source: string, root: string) {
+  if (!root) return false;
+  for (let i = source.indexOf(root); i !== -1; i = source.indexOf(root, i + 1)) {
+    const next = source[i + root.length];
+    if (!next || /[\/\\\s"'“”‘’「」,，。；;：:！？!?、)\]）】]/u.test(next) || next === '\x60')
+      return true;
+  }
+  return false;
+}
+
 export function resolveTarget(
   a: Account,
   projects: Project[],
@@ -39,18 +51,26 @@ export function resolveTarget(
   if (/[\/\\\n\r\0]/.test(name))
     return conflict('请告诉我项目名称。指定本机目录时，请先通过项目管理选择该目录。');
   const needle = normalize(name);
-  const same = projects.filter((p) => normalize(p.name) === needle);
+  const live = projects.filter(isProjectAvailable);
+  const same = live.filter((p) => normalize(p.name) === needle);
   const ref = item.projectId || prior?.projectId;
   const pointed = ref ? projects.find((p) => p.id === ref) : undefined;
-  const path = projects
-    .filter((p) => p.root && source.includes(p.root))
-    .filter(
+  const path = live.filter((p) => mentionsRoot(source, p.root));
+  // Keep explicit historical references pinned. A new project at the same
+  // address can receive new work, never the old project's existing delegation.
+  const unavailable = (p: Project) =>
+    conflict('「' + p.name + '」已经归档或断开。请先在项目管理中恢复原项目。');
+  if (pointed && !isProjectAvailable(pointed)) return unavailable(pointed);
+  if (!path.length) {
+    const historical = projects.find(
       (p) =>
-        !projects.some(
-          (sub) => sub !== p && sub.root.startsWith(p.root + '/') && source.includes(sub.root),
-        ),
+        !isProjectAvailable(p) &&
+        (mentionsRoot(source, p.root) ||
+          (!same.length && item.destination !== 'new' && normalize(p.name) === needle)),
     );
-  const declared = projects.filter(
+    if (historical) return unavailable(historical);
+  }
+  const declared = live.filter(
     (p) =>
       namesProject(source, p.name) &&
       (source.includes('「' + p.name + '」') ||
@@ -89,15 +109,11 @@ export function resolveTarget(
   if (p) {
     if (item.destination === 'new' && !prior)
       return conflict('已经有同名项目，请核对已有项目或另选新名称。');
-    if (p.status === 'archived' || p.access === 'revoked')
-      return conflict(
-        '「' + p.name + '」已经归档或断开。请先在项目管理中恢复原项目，我不会另建同名副本。',
-      );
     if (p.access === 'read' && item.intent !== 'research')
       return conflict('「' + p.name + '」目前只读。请先恢复读写权限，或者只安排调研。');
     return { projectId: p.id, projectName: p.name, projectRevision: p.revision, root: p.root };
   }
-  const similar = projects.filter(
+  const similar = live.filter(
     (p) =>
       normalize(p.name).length >= 2 &&
       (normalize(p.name).includes(needle) || needle.includes(normalize(p.name))),

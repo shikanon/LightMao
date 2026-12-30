@@ -508,8 +508,8 @@ export function Projects() {
         >
           <p className="form-hint">
             {confirm.action === 'archive'
-              ? '归档后可在“已归档”中恢复。'
-              : '项目仍与原目录绑定。在桌面端重新授权后，Agent 才能继续访问文件。'}
+              ? '归档后，其他项目可以使用此目录。恢复项目前，请确保目录未被其他项目占用。'
+              : '断开后，其他项目可以使用此目录。重新授权时，原目录须处于空闲状态。'}
           </p>
           <footer>
             <button className="button secondary" onClick={closeConfirm}>

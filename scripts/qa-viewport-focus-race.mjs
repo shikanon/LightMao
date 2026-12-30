@@ -122,7 +122,7 @@ try {
   });
   let delayViewport = false;
   local.app.addHook('onSend', async (request, _reply, payload) => {
-    if (delayViewport && request.method === 'GET' && request.url.endsWith('/ui-state/viewport')) {
+    if (delayViewport && request.method === 'GET' && request.url.split('?')[0].endsWith('/ui-state/viewport')) {
       receipt.delayedViewport = true;
       await delay(250);
     }

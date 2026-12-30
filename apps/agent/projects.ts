@@ -11,6 +11,7 @@ import type {
 import { expertTeamMatchesEngine } from '../../packages/shared/expert-teams.ts';
 import { projectPath } from './sandbox.ts';
 import { detectProjectEngine } from './project-engine-detection.ts';
+import { isProjectAvailable as occupiesDirectory } from '../../packages/shared/project-state.ts';
 
 const fail = (statusCode: number, message: string, code: string): never => {
   throw Object.assign(new Error(message), { statusCode, code });
@@ -24,12 +25,18 @@ const contains = (parent: string, child: string) => {
   const path = relative(parent, child);
   return !path || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
 };
+
 type Grant = Omit<ProjectDirectoryGrant, 'grantId'> & {
   id: string;
   rootIdentity: { dev: string; ino: string };
   usedProjectId?: string;
 };
 type Directory = Pick<Grant, 'root' | 'rootIdentity'>;
+type PauseRecord = { id: string; pauses: ProjectCapabilityPauses };
+const pauseRecords = 'project-capability-pauses';
+const localRecords = { mcp: 'mcp-plugin', skills: 'local-skill' } as const;
+const locallyManaged = (kind: ProjectCapabilityKind, id: string) =>
+  kind === 'mcp' || (kind === 'skills' && id.startsWith('local:'));
 
 function assertBinding(project: Project, selected: Directory, expectedRoot?: string) {
   const expected = project.rootIdentity;
@@ -53,7 +60,11 @@ export class ProjectService {
 
   // Tools re-open projects by id. Keep authorization and configuration live while
   // routing all file access in this async call chain to the verified checkout.
-  private static checkout = new AsyncLocalStorage<{ owner: string; project: Project; store: Store }>();
+  private static checkout = new AsyncLocalStorage<{
+    owner: string;
+    project: Project;
+    store: Store;
+  }>();
   withWorktree<T>(owner: string, project: Project, work: () => T): T {
     return ProjectService.checkout.run({ owner, project, store: this.store }, work);
   }
@@ -79,10 +90,53 @@ export class ProjectService {
       .filter((p) => !p.internalTaskId)
       .map((p) => this.get(p.id, userId));
   }
+  private savePauses(userId: string, id: string, pauses: ProjectCapabilityPauses) {
+    if (Object.keys(pauses).length) this.store.put(pauseRecords, userId, { id, pauses });
+    else this.store.remove(pauseRecords, id, userId);
+    return pauses;
+  }
   capabilityPauses(userId: string, id: string): ProjectCapabilityPauses {
-    return this.store.get<{ pauses: ProjectCapabilityPauses }>(
-      'project-capability-pauses', id, userId,
-    )?.pauses ?? {};
+    const pauses = this.store.get<PauseRecord>(pauseRecords, id, userId)?.pauses ?? {};
+    // Repair stale IDs from older versions. A disabled, out-of-scope or offline
+    // capability is still installed. Only the local catalogs are authoritative.
+    let changed = false;
+    for (const kind of ['mcp', 'skills'] as const) {
+      const ids = pauses[kind];
+      if (!ids?.some((key) => locallyManaged(kind, key))) continue;
+      const installed = new Set(
+        this.store.db
+          .prepare(
+            'SELECT id FROM records WHERE owner=? AND kind=? AND id IN (SELECT value FROM json_each(?))',
+          )
+          .all(userId, localRecords[kind], JSON.stringify(ids))
+          .map((row) => row.id),
+      );
+      const retained = ids.filter((key) => !locallyManaged(kind, key) || installed.has(key));
+      if (retained.length === ids.length) continue;
+      changed = true;
+      if (retained.length) pauses[kind] = retained;
+      else delete pauses[kind];
+    }
+    return changed ? this.savePauses(userId, id, pauses) : pauses;
+  }
+  uninstallCapability(userId: string, kind: keyof typeof localRecords, capabilityId: string) {
+    // Shared installations can have pauses in other projects, including archives.
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.store.remove(localRecords[kind], capabilityId, userId);
+      for (const { id, pauses } of this.store.list<PauseRecord>(pauseRecords, userId)) {
+        const ids = pauses[kind];
+        if (!ids?.includes(capabilityId)) continue;
+        const retained = ids.filter((key) => key !== capabilityId);
+        if (retained.length) pauses[kind] = retained;
+        else delete pauses[kind];
+        this.savePauses(userId, id, pauses);
+      }
+      this.store.db.exec('COMMIT');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   setCapabilityPause(
     userId: string,
@@ -94,6 +148,13 @@ export class ProjectService {
     const project = this.get(id, userId);
     if (project.status === 'archived' || project.access === 'revoked')
       return fail(409, '请先恢复项目，再配置技能与工具', 'PROJECT_UNAVAILABLE');
+    if (
+      paused &&
+      kind !== 'plugins' &&
+      locallyManaged(kind, capabilityId) &&
+      !this.store.get(localRecords[kind], capabilityId, userId)
+    )
+      return fail(404, '此技能或连接已卸载，请刷新列表', 'PROJECT_CAPABILITY_NOT_FOUND');
     const pauses = this.capabilityPauses(userId, id);
     const ids = new Set(pauses[kind]);
     if (paused) ids.add(capabilityId);
@@ -101,10 +162,7 @@ export class ProjectService {
     if (ids.size > 500) return fail(400, '此项目停用的能力已达上限', 'PROJECT_CAPABILITY_LIMIT');
     if (ids.size) pauses[kind] = [...ids];
     else delete pauses[kind];
-    if (Object.keys(pauses).length)
-      this.store.put('project-capability-pauses', userId, { id, pauses });
-    else this.store.remove('project-capability-pauses', id, userId);
-    return pauses;
+    return this.savePauses(userId, id, pauses);
   }
   async identity(root: string) {
     const canonical = await realpath(root);
@@ -220,7 +278,11 @@ export class ProjectService {
       assertBinding(bound, current);
       if (bound.revision !== project.revision)
         return fail(409, '项目授权刚刚变更，请重试', 'PROJECT_AUTH_CHANGED');
-      project = { ...bound, rootIdentity: current.rootIdentity, revision: (bound.revision || 0) + 1 };
+      project = {
+        ...bound,
+        rootIdentity: current.rootIdentity,
+        revision: (bound.revision || 0) + 1,
+      };
       this.store.put('project', userId, project);
     }
     if (this.get(id, userId).revision !== project.revision)
@@ -242,15 +304,12 @@ export class ProjectService {
     });
   }
   private assertNoOverlap(root: string, exceptId?: string) {
-    const rows = this.store.db.prepare('SELECT data FROM records WHERE kind=?').all('project') as {
-      data: string;
-    }[];
-    for (const row of rows) {
-      const other = JSON.parse(row.data) as Project;
-      if (other.id !== exceptId && (contains(other.root, root) || contains(root, other.root)))
+    for (const other of this.store.list<Project>('project')) {
+      if (other.id === exceptId || !occupiesDirectory(other)) continue;
+      if (contains(other.root, root) || contains(root, other.root))
         return fail(
           409,
-          '目录与已连接项目重叠，请直接打开已有项目或选择独立目录',
+          '目录与已连接项目重叠。请打开已有项目，或先在项目管理中归档该项目或断开目录。',
           'PROJECT_DIRECTORY_OVERLAP',
         );
     }
@@ -343,7 +402,12 @@ export class ProjectService {
   async connect(
     userId: string,
     token: string,
-    input: { name?: string; description?: string; expertTeamId?: Project['expertTeamId']; createEngine?: string },
+    input: {
+      name?: string;
+      description?: string;
+      expertTeamId?: Project['expertTeamId'];
+      createEngine?: string;
+    },
     projectId?: string,
     busy?: () => boolean,
   ) {
@@ -423,12 +487,17 @@ export class ProjectService {
     if ('root' in patch || 'rootIdentity' in patch || 'id' in patch)
       return fail(400, '项目创建后不能修改目录绑定。', 'PROJECT_DIRECTORY_FIXED');
     assertTeamEngine(patch.expertTeamId, project.engine);
-    return this.store.put<Project>('project', userId, {
+    const updated = {
       ...project,
       ...patch,
       revision: (project.revision || 0) + 1,
       updatedAt: now(),
-    });
+    };
+    // Restoring an archive does not go through grant/connect. Another project
+    // may have claimed this folder or a parent/child in the meantime.
+    if (!occupiesDirectory(project) && occupiesDirectory(updated))
+      this.assertNoOverlap(project.root, project.id);
+    return this.store.put<Project>('project', userId, updated);
   }
   async nativeTarget(userId: string, id: string, path?: string) {
     const project = await this.requireAccess(id, userId);

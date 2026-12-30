@@ -157,6 +157,23 @@ export function mcpScope(plugin: {
   return { kind: 'project', projectId: plugin.projectId };
 }
 
+export const mcpInstallLimit = 20;
+
+export function sameCapabilityScope(a: CapabilityScope, b: CapabilityScope) {
+  if (a.kind === 'project') return b.kind === 'project' && a.projectId === b.projectId;
+  if (a.kind === 'expert-team')
+    return b.kind === 'expert-team' && a.expertTeamId === b.expertTeamId;
+  return b.kind === 'global';
+}
+
+// An installation belongs to one scope even when it is visible in many projects.
+export function mcpInstallCount(
+  plugins: readonly Parameters<typeof mcpScope>[0][],
+  scope: CapabilityScope,
+) {
+  return plugins.filter((plugin) => sameCapabilityScope(mcpScope(plugin), scope)).length;
+}
+
 /** Team capabilities extend the common global + current project set.
  * Visibility alone never grants a tool, installs a plugin or clears a pause. */
 export function capabilityInScope(

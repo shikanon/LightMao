@@ -274,29 +274,33 @@ export class AuthService {
   }
   device(principal: Principal, deviceId: string, label: string) {
     const userId = principal.user.id;
-    const existing = this.store
-      .list<StoredDevice>('auth-device', userId)
-      .find((d) => d.deviceId === deviceId);
-    if (!existing && this.devices(userId).filter((d) => !d.revokedAt).length >= 20)
-      return fail(429, '设备数量已达上限，请先撤销旧设备', 'DEVICE_LIMIT');
-    if (existing) this.store.remove('token', existing.tokenHash, 'system');
-    const token = randomBytes(32).toString('base64url'),
-      expires = this.clock() + this.deviceTtlMs;
-    const grant: StoredDevice = {
-      id: existing?.id || randomUUID(),
-      userId,
-      deviceId,
-      label,
-      createdAt: existing?.createdAt || this.iso(),
-      lastUsedAt: this.iso(),
-      expiresAt: new Date(expires).toISOString(),
-      expires,
-      tokenHash: digest(token),
-      issuerSessionId: principal.token.sessionId,
-      issuerTokenId: principal.token.id,
-    };
-    this.store.db.exec('BEGIN');
+    this.store.db.exec('BEGIN IMMEDIATE');
     try {
+      const now = this.clock();
+      const devices = this.store.list<StoredDevice>('auth-device', userId);
+      const existing = devices.find((d) => d.deviceId === deviceId);
+      // Only a renewal replaces an active slot. Expired and revoked grants may
+      // still exist for history but cannot reserve a slot for a later sign-in.
+      const others = devices.filter(
+        (d) => d.deviceId !== deviceId && !d.revokedAt && d.expires > now,
+      );
+      if (others.length >= 20) return fail(429, '设备数量已达上限，请先撤销旧设备', 'DEVICE_LIMIT');
+      if (existing) this.store.remove('token', existing.tokenHash, 'system');
+      const token = randomBytes(32).toString('base64url'),
+        expires = now + this.deviceTtlMs;
+      const grant: StoredDevice = {
+        id: existing?.id || randomUUID(),
+        userId,
+        deviceId,
+        label,
+        createdAt: existing?.createdAt || this.iso(),
+        lastUsedAt: this.iso(),
+        expiresAt: new Date(expires).toISOString(),
+        expires,
+        tokenHash: digest(token),
+        issuerSessionId: principal.token.sessionId,
+        issuerTokenId: principal.token.id,
+      };
       this.store.put('auth-device', userId, grant);
       this.store.put<StoredToken>('token', 'system', {
         id: grant.tokenHash,
@@ -306,11 +310,11 @@ export class AuthService {
         expires,
       });
       this.store.db.exec('COMMIT');
+      return { token, grant: this.safeDevice(grant) };
     } catch (error) {
       this.store.db.exec('ROLLBACK');
       throw error;
     }
-    return { token, grant: this.safeDevice(grant) };
   }
   private safeDevice({
     tokenHash: _,
@@ -323,7 +327,11 @@ export class AuthService {
     return grant;
   }
   devices(userId: string) {
-    return this.store.list<StoredDevice>('auth-device', userId).map((d) => this.safeDevice(d));
+    const now = this.clock();
+    return this.store
+      .list<StoredDevice>('auth-device', userId)
+      .filter((d) => d.expires > now)
+      .map((d) => this.safeDevice(d));
   }
   revokeDevice(userId: string, id: string) {
     const grant = this.store.get<StoredDevice>('auth-device', id, userId);

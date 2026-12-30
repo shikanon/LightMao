@@ -10,7 +10,13 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { mcpResponseMiB, type McpPlugin, type McpFileGrant } from '../../../../packages/shared/types';
-import { mcpScope, type ExpertTeamId } from '../../../../packages/shared/expert-teams';
+import {
+  mcpInstallCount,
+  mcpInstallLimit,
+  mcpScope,
+  type CapabilityScope,
+  type ExpertTeamId,
+} from '../../../../packages/shared/expert-teams';
 import { CapabilityScopeFields, readCapabilityScope } from './CapabilityScopeFields';
 import {
   CapabilityScopeBadge,
@@ -484,6 +490,7 @@ function McpProjectConnections({
     closeRemove = useCallback(() => setRemove(undefined), []);
   const path = `/local/mcp-plugins?projectId=${encodeURIComponent(projectId)}`;
   const ctx = currentCapabilities(w, projectId);
+  const usage = (scope: CapabilityScope) => `${mcpInstallCount(items, scope)}/${mcpInstallLimit}`;
   const visible = enabledFirst(
     items.filter((plugin) => {
       const scope = mcpScope(plugin);
@@ -587,6 +594,14 @@ function McpProjectConnections({
           添加 MCP 连接
         </button>
       </div>
+      {!loading && !error && (
+        <p className="form-hint">
+          已安装
+          {teamId
+            ? ` · 当前工作台 ${usage(expertScope(teamId))}`
+            : ` · 当前项目 ${usage({ kind: 'project', projectId })} · 全局 ${usage({ kind: 'global' })}`}
+        </p>
+      )}
       {loading ? (
         <div className="mcp-loading" role="status">
           <Spinner />

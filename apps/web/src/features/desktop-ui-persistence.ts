@@ -9,7 +9,7 @@ export interface UiStateMirror {
   ready: Promise<Stored>;
   write: (value: Record<string, unknown>) => void;
   flush: () => void;
-  dispose: () => void;
+  dispose: (discardPending?: boolean) => void;
 }
 /** Serial CAS saves coalesce edits. A conflict keeps both local and server state intact. */
 export function createUiStateMirror(
@@ -21,7 +21,7 @@ export function createUiStateMirror(
   },
 ): UiStateMirror {
   const owner = scope.ownerId,
-    path = `/local/sessions/${encodeURIComponent(scope.sessionId)}/ui-state/${namespace}`;
+    path = `/local/sessions/${encodeURIComponent(scope.sessionId)}/ui-state/${namespace}?projectId=${encodeURIComponent(scope.projectId)}`;
   let revision = 0,
     loaded = false,
     closing = false,
@@ -94,7 +94,12 @@ export function createUiStateMirror(
     ready,
     write,
     flush,
-    dispose: () => {
+    dispose: (discardPending = false) => {
+      if (discardPending) {
+        clearTimeout(timer);
+        disposed = true;
+        return;
+      }
       closing = true;
       flush();
       clearTimeout(timer);

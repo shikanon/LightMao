@@ -1,0 +1,43 @@
+name: Lifecycle model checks
+
+on:
+  # main and pull requests to main already run these checks through test:core.
+  push:
+    branches-ignore: [main]
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lifecycle-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: node scripts/build-runtime.mjs
+      - run: pnpm test:formal
+        env:
+          LIGHTMAO_LIFECYCLE_DEEP: ${{ github.event_name != 'push' && '1' || '0' }}
+      - name: Replay browser interactions during scheduled and manual checks
+        if: github.event_name != 'push'
+        run: |
+          pnpm exec vite build
+          pnpm exec playwright install --with-deps --only-shell chromium
+          pnpm test:formal:ui

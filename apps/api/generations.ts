@@ -17,6 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Store } from '../../packages/shared/store.ts';
 import {
   now,
+  type Asset,
   type GenerationJob,
   type GenerationKind,
   type User,
@@ -843,8 +844,9 @@ export class GenerationService {
         ),
         '媒体生成请求正在等待下一时隙，本请求尚未创建任务',
       );
-    if ((this.assets.info(owner).usedBytes || 0) >= this.assets.quotaBytes)
-      fail(413, '资料空间已满，请先整理空间');
+    const { usedBytes, reservedBytes } = this.assets.usage(owner);
+    if (usedBytes + reservedBytes >= this.assets.quotaBytes)
+      fail(413, reservedBytes ? '资料空间已满，请先核对待确认的上传或整理空间' : '资料空间已满，请先整理空间');
     let layerSourceSha256: string | undefined;
     if (input.referenceAssetId) {
       const asset = this.assets.get(owner, input.referenceAssetId);
@@ -984,6 +986,21 @@ export class GenerationService {
     if (hash(bytes) !== asset.sha256 || bytes.length !== asset.size)
       throw Error('参考资料哈希或长度不符');
     return { asset, bytes };
+  }
+  // A reference may be trashed or replaced while other frames are loading.
+  // Check the complete set synchronously immediately before the provider POST.
+  private checkReferences(job: Job) {
+    const check = (id?: string, expectedHash?: string) => {
+      if (!id) return;
+      const current = this.store.get<Asset>('asset', id, job.ownerId);
+      if (!current || current.deletedAt || current.sha256 !== expectedHash)
+        throw Object.assign(Error('云端参考附件已移除或版本已变化，请恢复或重新选择，未提交生成'), {
+          preSubmit: true,
+        });
+    };
+    check(job.input.referenceAssetId, job.sourceReferenceSha256);
+    check(job.input.lastFrameAssetId, job.lastFrameSha256);
+    for (const ref of job.additionalReferences ?? []) check(ref.assetId, ref.sha256);
   }
   private async multipleImageReferences(job: Job) {
     const frames: string[] = [];
@@ -1372,7 +1389,8 @@ export class GenerationService {
         deletedAt?: string;
       }>('asset', result.assetId, job.ownerId);
       if (!asset) {
-        if (result.uploadAttempted || this.store.get('asset-transfer', result.assetId, job.ownerId))
+        const transfer = this.store.get<{ status: string }>('asset-transfer', result.assetId, job.ownerId);
+        if ((result.uploadAttempted || transfer) && transfer?.status !== 'failed')
           throw Error('图层上传意图仍待核对，未重复写入');
         result.uploadAttempted = true;
         job = this.save({ ...job, layerResults: job.layerResults });
@@ -1468,6 +1486,9 @@ export class GenerationService {
           ? await this.multipleImageReferences(job)
           : await this.reference(job);
         job = this.owned(job.ownerId, job.id);
+        const last = job.input.lastFrameAssetId ? await this.reference(job, true) : undefined;
+        if (last) job = this.owned(job.ownerId, job.id);
+        this.checkReferences(job);
         if (job.kind === 'image') {
           const raw = await this.request(
             'image',
@@ -1593,10 +1614,8 @@ export class GenerationService {
           const content: unknown[] = [{ type: 'text', text: job.input.prompt }];
           if (reference)
             content.push({ type: 'image_url', image_url: { url: reference }, role: 'first_frame' });
-          if (job.input.lastFrameAssetId) {
-            const last = await this.reference(job, true);
+          if (last) {
             content.push({ type: 'image_url', image_url: { url: last }, role: 'last_frame' });
-            job = this.owned(job.ownerId, job.id);
           }
           const raw = await this.request(
             'video',
@@ -1875,6 +1894,13 @@ export class GenerationService {
     }
     if (job.status !== 'unknown' || !job.resultPath) return this.present(job);
     await this.assets.reconcile(owner, job.assetId);
+    const concurrent = this.active.get(id);
+    if (concurrent) {
+      await concurrent.catch(() => {});
+      return this.get(owner, id);
+    }
+    job = this.owned(owner, id);
+    if (job.status !== 'unknown') return this.present(job);
     const asset = this.store.get<{ id: string; sha256: string }>('asset', job.assetId, owner);
     if (asset && asset.sha256 === job.resultSha256)
       job = this.save({
@@ -1887,7 +1913,8 @@ export class GenerationService {
     else if (
       !asset &&
       !this.store.get('asset', job.assetId) &&
-      !this.store.get('asset-transfer', job.assetId)
+      (!this.store.get('asset-transfer', job.assetId) ||
+        this.store.get<{ status: string }>('asset-transfer', job.assetId, owner)?.status === 'failed')
     ) {
       // The provider already returned immutable cached bytes. Resume only their
       // original asset upload; never call work()/the provider to recreate them.

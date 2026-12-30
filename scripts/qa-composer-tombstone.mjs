@@ -95,7 +95,7 @@ try {
       dropEmptyPersistence &&
       !allowTombstoneSave &&
       request.method === 'PUT' &&
-      request.url.endsWith('/ui-state/conversation') &&
+      request.url.split('?')[0].endsWith('/ui-state/conversation') &&
       input?.value?.text === '' &&
       input.value.attachments?.length === 0
     ) {
@@ -172,7 +172,7 @@ try {
   dropEmptyPersistence = true;
   // Simulate losing the final navigation save as well as beating the 220ms debounce.
   // Recovery must honor the newer local empty tombstone instead of reviving old media.
-  await context.route('**/ui-state/conversation', async (route) => {
+  await context.route('**/ui-state/conversation*', async (route) => {
     if (reloaded && route.request().method() === 'GET' && !allowTombstoneSave) {
       const response = await route.fetch(),
         body = await response.json();
@@ -224,7 +224,7 @@ try {
   receipt.completed.push(
     'A newer empty tombstone survives reload under 220ms even when the navigation save is lost',
   );
-  await context.unroute('**/ui-state/conversation');
+  await context.unroute('**/ui-state/conversation*');
   responseKind = 'failure';
   await editor().fill('发送失败必须保留的正文');
   await attach('retry-draft.txt');

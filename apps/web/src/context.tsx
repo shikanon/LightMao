@@ -47,6 +47,7 @@ export interface WorkspaceContext {
     browserMode?: SessionView['browserMode'],
     draft?: string | SkillTrial,
   ) => Promise<boolean | undefined>;
+  switchSessionProject: (session: SessionView, projectId: string, draft: string) => Promise<boolean | undefined>;
   creatingSession: boolean;
   logout: () => void;
 }

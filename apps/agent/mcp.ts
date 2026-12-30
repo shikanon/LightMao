@@ -17,7 +17,8 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
 import {
-  capabilityPaused, mcpScope, runCapabilityInScope, type ExpertTeamId, type ProjectCapabilityPauses,
+  capabilityPaused, mcpInstallCount, mcpInstallLimit, mcpScope, runCapabilityInScope,
+  sameCapabilityScope, type CapabilityScope, type ExpertTeamId, type ProjectCapabilityPauses,
 } from '../../packages/shared/expert-teams.ts';
 import { capabilityScopeSchema } from '../../packages/shared/capability-scope-schema.ts';
 import {
@@ -172,6 +173,12 @@ export class McpManager {
       })
       .map((p) => this.public(p));
   }
+  private checkInstallLimit(owner: string, scope: CapabilityScope) {
+    const installed = this.options.store.list<Config>('mcp-plugin', owner);
+    if (mcpInstallCount(installed, scope) < mcpInstallLimit) return;
+    const label = scope.kind === 'project' ? '此项目' : scope.kind === 'global' ? '全局范围' : '此工作台';
+    fail(400, `${label}最多安装 ${mcpInstallLimit} 个 MCP 插件`);
+  }
   private secret(config: Config) {
     return JSON.parse(this.options.decrypt(config.encrypted)) as Secret;
   }
@@ -306,8 +313,6 @@ export class McpManager {
       owner,
       input.access === 'write',
     );
-    if (this.list(owner, input.projectId).length >= 20)
-      fail(400, '每个项目最多安装 20 个 MCP 插件');
     const secret = { env: input.env || {}, headers: input.headers || {} };
     this.validate(input, secret);
     const config: Config = {
@@ -334,6 +339,7 @@ export class McpManager {
         return fail(403, '请通过桌面端选择要导入的插件文件');
       if (grant.pluginId) return this.public(this.get(grant.pluginId, owner));
       if (Date.parse(grant.expiresAt) <= Date.now()) fail(409, '插件文件选择已过期，请重新选择');
+      this.checkInstallLimit(owner, mcpScope({ ...config, filename: grant.filename }));
       const file = await open(grant.path, constants.O_RDONLY | constants.O_NOFOLLOW);
       let source: Buffer;
       try {
@@ -371,16 +377,19 @@ export class McpManager {
       input.access === 'write',
     );
     if (fresh.revision !== project.revision) fail(409, '导入期间项目授权已改变，请重新导入');
-    if (this.list(owner, input.projectId).length >= 20)
-      fail(400, '每个项目最多安装 20 个 MCP 插件');
-    if (grant) {
-      const current = this.options.store.get<Grant>('mcp-grant', grant.id, owner);
-      if (!current || Date.parse(current.expiresAt) <= Date.now())
-        fail(409, '插件文件选择已过期，请重新选择');
-      if (current?.pluginId) return this.public(this.get(current.pluginId, owner));
-    }
-    this.options.store.db.exec('BEGIN');
+    this.options.store.db.exec('BEGIN IMMEDIATE');
     try {
+      if (grant) {
+        const current = this.options.store.get<Grant>('mcp-grant', grant.id, owner);
+        if (!current || Date.parse(current.expiresAt) <= Date.now())
+          fail(409, '插件文件选择已过期，请重新选择');
+        if (current?.pluginId) {
+          const prior = this.public(this.get(current.pluginId, owner));
+          this.options.store.db.exec('COMMIT');
+          return prior;
+        }
+      }
+      this.checkInstallLimit(owner, mcpScope(config));
       this.options.store.put('mcp-plugin', owner, config);
       if (grant) this.options.store.put('mcp-grant', owner, { ...grant, pluginId: config.id });
       this.options.store.db.exec('COMMIT');
@@ -395,11 +404,10 @@ export class McpManager {
       secret = this.secret(config);
     if (input.env) secret.env = input.env;
     if (input.headers) secret.headers = input.headers;
-    const scopeChanged = !!input.scope && JSON.stringify(input.scope) !== JSON.stringify(mcpScope(config));
+    const scopeChanged = !!input.scope && !sameCapabilityScope(input.scope, mcpScope(config));
     const changing = scopeChanged || Object.keys(input).some((key) => !['enabled', 'name', 'scope'].includes(key));
     if (scopeChanged && input.scope?.kind === 'project')
       await this.options.projects.requireAccess(input.scope.projectId, owner, (input.access ?? config.access) === 'write');
-    if (this.get(id, owner).revision !== config.revision) fail(409, '插件配置已更改，请重新打开编辑');
     const updated: Config = {
       ...config,
       ...input,
@@ -416,13 +424,22 @@ export class McpManager {
       updated.approvedTools = [];
       updated.lastProbe = undefined;
     }
-    this.options.store.put('mcp-plugin', owner, updated);
+    this.options.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.get(id, owner).revision !== config.revision) fail(409, '插件配置已更改，请重新打开编辑');
+      if (scopeChanged) this.checkInstallLimit(owner, mcpScope(updated));
+      this.options.store.put('mcp-plugin', owner, updated);
+      this.options.store.db.exec('COMMIT');
+    } catch (error) {
+      this.options.store.db.exec('ROLLBACK');
+      throw error;
+    }
     await this.invalidate(owner, config.projectId, id);
     return this.public(updated);
   }
   async remove(owner: string, id: string) {
     const config = this.get(id, owner);
-    this.options.store.remove('mcp-plugin', id, owner);
+    this.options.projects.uninstallCapability(owner, 'mcp', id);
     await this.invalidate(owner, config.projectId, id);
     return { ok: true };
   }
@@ -550,14 +567,15 @@ export class McpManager {
     );
     try {
       const { tools, skipped } = await this.catalog(connection, config);
-      const current = this.get(id, owner);
-      if (current.revision !== config.revision) fail(409, '探测期间插件配置已更改');
       const project = await this.options.projects.requireAccess(
         projectId,
         owner,
         config.access === 'write',
       );
       if (project.revision !== connection.project.revision) fail(409, '探测期间项目授权已更改');
+      // Uninstall and scope changes can finish while the directory is being checked.
+      const current = this.get(id, owner);
+      if (current.revision !== config.revision) fail(409, '探测期间插件配置已更改');
       const catalogHash = hash(JSON.stringify(tools));
       const approvedTools = retainedTools(current, tools);
       const updated: Config = {

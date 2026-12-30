@@ -14,6 +14,7 @@ import type { Asset } from '../../../../packages/shared/types';
 import type { ReferenceMedia } from '../../../../packages/shared/perception';
 import {
   conversationStateKey,
+  projectChanged,
   readConversationDraft,
   writeConversationDraft,
   serializeConversationDraft,
@@ -204,7 +205,10 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
       .catch(() => {});
     return () => {
       mirrorUsers.set(key, Math.max(0, (mirrorUsers.get(key) || 1) - 1));
-      releaseMirror(key);
+      if (projectChanged(scope, latest.current.scope)) {
+        mirror.dispose(true);
+        mirrors.delete(key);
+      } else releaseMirror(key);
     };
   }, [key, options.persistent, scope.sessionId, scope.ownerId]);
   const prepareAttachment = useCallback(
@@ -251,6 +255,20 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
             }
           }
         }
+        // A restored draft only probes. On an explicit retry, prefer the
+        // retained original and retransmit solely after a confirmed absence.
+        if (!probeOnly && reference && (reference.status === 'failed' || reference.status === 'interrupted')) {
+          if (reference.projectId !== targetScope.projectId) throw Error('参考资料不属于当前项目');
+          if (reference.bytes > 0) {
+            patch({ status: 'processing', error: undefined });
+            reference = await api<ReferenceMedia>(`/local/references/${reference.id}/retry`, {
+              method: 'POST',
+              signal: control.signal,
+            });
+          }
+          if (reference.bytes === 0 && (reference.status === 'failed' || reference.status === 'interrupted'))
+            reference = undefined;
+        }
         if (target.kind === 'asset' && (target.status === 'unknown' || probeOnly)) {
           try {
             const previous = await api<{ asset: Asset }>(
@@ -273,7 +291,7 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
               : await api<{ id: string; status: string }[]>('/api/assets/transfers', {
                   signal: control.signal,
                 });
-            if (transfers.some((t) => t.id === id)) {
+            if (transfers.some((t) => t.id === id && t.status !== 'failed')) {
               patch({
                 status: 'unknown',
                 error: '上传结果尚待核对，未重复上传；可稍后重试或在资料空间核查。',
@@ -327,7 +345,10 @@ export function useDesktopComposer(options: DesktopComposerOptions) {
             signal: control.signal,
           });
         }
-        if (reference.status !== 'ready') throw Error(reference.error || '参考媒体尚未处理完成');
+        if (reference.status !== 'ready') {
+          patch({ status: 'error', error: reference.error || '参考媒体尚未处理完成' });
+          return;
+        }
         patch({
           referenceId: reference.id,
           sha256: reference.sha256,

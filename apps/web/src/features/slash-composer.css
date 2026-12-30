@@ -1,10 +1,19 @@
-.composer-examples {
+.composer-starters {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
   margin: 0 0 9px;
 }
-.composer-examples > button {
+.composer-starters:empty {
+  display: none;
+}
+.composer-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: inherit;
+  min-width: 0;
+}
+:is(.composer-examples button, .composer-project-trigger) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17,7 +26,7 @@
   font-size: var(--type-caption);
   white-space: nowrap;
 }
-.composer-examples > button:is(:hover, :focus-visible) {
+:is(.composer-examples button, .composer-project-trigger):is(:hover, :focus-visible) {
   background: var(--page-subtle);
   color: var(--text);
 }
@@ -173,34 +182,97 @@
   min-height: 0;
   padding-block: 0;
 }
-.conversation.is-start .composer-examples {
+.conversation.is-start .composer-starters {
   gap: 8px;
   margin-bottom: 12px;
 }
-.conversation.is-start .composer-examples button {
+.conversation.is-start :is(.composer-examples button, .composer-project-trigger) {
   padding-inline: 12px;
   font-size: var(--type-ui);
   min-height: 33px;
 }
-.composer-examples button {
+:is(.composer-examples button, .composer-project-trigger) {
   min-width: 0;
   max-width: 100%;
 }
-.composer-examples button span {
+:is(.composer-examples button, .composer-project-trigger) span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
   max-width: 20ch;
 }
-.composer-examples button svg {
+:is(.composer-examples button, .composer-project-trigger) svg {
   flex-shrink: 0;
 }
 @media (max-width: 720px), (max-height: 580px) {
   .conversation.is-start::after {
     display: none;
   }
-  .conversation.is-start .composer-examples button {
+  .conversation.is-start :is(.composer-examples button, .composer-project-trigger) {
     font-size: var(--type-caption);
     padding-inline: 8px;
   }
+}
+
+.composer-starters .composer-project-trigger {
+  color: var(--text);
+}
+.composer-project-trigger:has(+ :popover-open) {
+  background: var(--page-subtle);
+}
+.composer-project-picker {
+  position: fixed;
+  inset: auto;
+  position-area: top span-right;
+  position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  justify-self: start;
+  margin: 7px 0;
+  width: min(312px, 100vw - 24px);
+  max-height: min(350px, 60dvh, 100%);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--page-surface);
+  color: var(--text);
+  box-shadow: 0 6px 20px #00000012, 0 1px 4px #00000006;
+}
+@supports not (position-area: top) {
+  .composer-project-picker {
+    inset: 0;
+    margin: auto;
+  }
+}
+.composer-project-picker p {
+  margin: 6px 10px 8px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.composer-project-picker button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 16px;
+  width: 100%;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  border-radius: 9px;
+  padding: 8px 10px;
+  font-size: var(--type-ui);
+}
+.composer-project-picker button:is(:hover, :focus-visible, [aria-selected='true']) {
+  background: var(--page-subtle);
+}
+.composer-project-picker :is(span, small) {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-project-picker small {
+  direction: rtl;
+  text-align: left;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--type-caption);
 }

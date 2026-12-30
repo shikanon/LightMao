@@ -10,6 +10,7 @@ import { createMockApi } from './mock-model.ts';
 import { Store } from '../packages/shared/store.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import desktop from '../apps/desktop/proxy.cjs';
+import { desktopEntry } from './qa-desktop-launch.mjs';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 // Browser plugin not available. Use installed Playwright and isolated profiles.
@@ -87,7 +88,7 @@ try {
     delete env.ELECTRON_RUN_AS_NODE;
     app = await _electron.launch({
       executablePath: require('electron'),
-      args: ['scripts/qa-desktop-entry.cjs'],
+      args: desktopEntry,
       cwd: resolve('.'),
       env,
     });
@@ -118,6 +119,12 @@ try {
   if (native) assert.equal(page.url(), "https://desktop.lightmao.invalid/");
   else assert.match(page.url(), /^http:\/\/127\.0\.0\.1:/);
   const user = api.store.list('user').find((user) => user.email === 'demo@lightmao.local');
+  const switcher = page.getByRole('button', { name: /^切换项目，当前项目：/ });
+  await page.getByRole('button', { name: '新建项目', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('input[name="name"]').fill('测试');
+  await dialog.getByRole('button', { name: '创建项目', exact: true }).click();
+  await page.getByRole('button', { name: '切换项目，当前项目：测试' }).waitFor();
   const created = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === '/local/sessions' &&
@@ -129,7 +136,61 @@ try {
     ({ id, owner }) => sessionStorage.getItem(`lightmao.active.${owner}`) === id,
     { id: source.id, owner: user.id },
   );
-  await send(source.id, '检查移动系统方案，保存第一阶段记录。');
+  const beforeMove = local.store.list('session', user.id).length;
+  const target = local.store.list('project', user.id).find(p => p.name === '我的工作区');
+  const editor = page.getByRole('textbox', { name: '发送消息', exact: true });
+  const menu = page.getByRole('listbox', { name: '选择项目' });
+  await page.locator('.composer-examples').waitFor();
+  assert.equal(await switcher.innerText(), '测试');
+  await page.getByText('项目已创建', { exact: true }).waitFor({ state: 'hidden' });
+  await screenshot('new-session-project');
+  await switcher.click();
+  await menu.waitFor();
+  assert.equal(await menu.getByRole('option', { selected: true }).count(), 1);
+  assert.equal(await menu.getByRole('option').filter({ hasText: target.name }).getAttribute('title'), target.root);
+  assert((await menu.innerText()).includes('默认目录'));
+  await screenshot('new-session-project-open');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  if (!native) {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await switcher.click();
+    const box = await menu.boundingBox();
+    assert(box && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 800);
+    await screenshot('new-session-project-mobile');
+    await page.keyboard.press('Escape');
+    await page.setViewportSize({ width: 1280, height: 900 });
+  }
+  await page.locator('.project-name').filter({ hasText: target.name }).click();
+  const firstPrompt = '检查移动系统方案，保存第一阶段记录。';
+  await editor.fill(firstPrompt);
+  await switcher.click();
+  await menu.getByRole('option').filter({ hasText: target.name }).click();
+  await page.getByRole('button', { name: '切换项目，当前项目：我的工作区' }).waitFor();
+  await page.locator('.breadcrumb').filter({ hasText: target.name }).waitFor();
+  await until(() => editor.isEnabled(), 'Draft not ready');
+  assert.equal(await editor.inputValue(), firstPrompt);
+  await page.locator('.project-group[data-current] .session-row.selected').waitFor();
+  assert.equal(await page.locator('.project-group[data-current] .project-name').innerText(), target.name);
+  assert.equal(local.store.list('session', user.id).length, beforeMove);
+  assert.equal(local.store.get('session', source.id, user.id).projectId, target.id);
+  await switcher.click();
+  await menu.locator('[aria-selected=true]:focus').waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: '切换项目，当前项目：测试' }).waitFor();
+  await until(() => editor.isEnabled(), 'Draft not ready after switching back');
+  assert.equal(await editor.inputValue(), firstPrompt);
+  await switcher.click();
+  await menu.getByRole('option').filter({ hasText: target.name }).click();
+  await page.getByRole('button', { name: '切换项目，当前项目：我的工作区' }).waitFor();
+  await until(() => editor.isEnabled(), 'Draft not ready after reselecting project');
+  assert.equal(await editor.inputValue(), firstPrompt);
+  assert.equal(local.store.list('session', user.id).length, beforeMove);
+  await send(source.id, firstPrompt);
+  assert.equal(await switcher.count(), 0);
+  assert.equal(local.store.list('run', user.id).find(r => r.sessionId === source.id).projectId, target.id);
+  record('New chat moves once with its draft, starts in the selected project and then hides the picker');
   await send(source.id, 'FUTURE_UI_ONLY 后续再考虑战斗系统，先检查项目。');
   await until(
     async () => (await page.locator('.message.assistant').count()) === 2,
@@ -262,7 +323,7 @@ try {
     await page.locator('.session-history-row').getAttribute('data-session-id'),
     source.id,
   );
-  const project = local.store.get('project', source.projectId, user.id);
+  const project = local.store.get('project', sourceView.projectId, user.id);
   for (let i = 0; i < 60; i++)
     local.store.put('session', user.id, {
       id: randomUUID(),

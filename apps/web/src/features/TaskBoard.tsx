@@ -222,7 +222,7 @@ function LaneRow({
           <IconAction
             icon={lane.paused ? Play : Pause}
             label={lane.paused ? '继续分发' : '暂停分发'}
-            disabled={busy}
+            disabled={busy || (lane.paused && lane.unavailable)}
             onClick={() => update('/lanes/' + lane.id, { paused: !lane.paused })}
           />
           <IconAction
@@ -230,7 +230,7 @@ function LaneRow({
             label="管理泳道"
             onClick={() => show({ kind: 'manage', laneId: lane.id })}
           />
-          <button className="tb-quiet tb-add" onClick={append}>
+          <button className="tb-quiet tb-add" onClick={append} disabled={lane.unavailable}>
             <Plus size={15} />
             添加任务
           </button>
@@ -254,7 +254,7 @@ function LaneRow({
                   {title} · {items.length}
                 </div>
                 {!items.length &&
-                  (status === 'pending' && !lane.personalWorkId ? (
+                  (status === 'pending' && !lane.personalWorkId && !lane.unavailable ? (
                     <button className="tb-blank tb-quiet" onClick={append}>
                       <Plus size={14} />
                       添加任务
@@ -322,7 +322,7 @@ function LaneRow({
                         ) : blocked && !lane.personalWorkId ? (
                           <button
                             className="tb-quiet"
-                            disabled={busy}
+                            disabled={busy || lane.unavailable}
                             onClick={() => update(path, { action: 'retry' })}
                           >
                             <RotateCcw size={13} />
@@ -577,7 +577,7 @@ function ProjectBoard({
     dialog && ((dialog.laneId && !lane) || ('taskId' in dialog && dialog.taskId && !task));
   const hasUnfinished = lane?.tasks.some((t) => t.status !== 'completed');
   const newTask = () =>
-    show({ kind: 'compose', laneId: board?.lanes.find((l) => !l.personalWorkId)?.id });
+    show({ kind: 'compose', laneId: board?.lanes.find((l) => !l.personalWorkId && !l.unavailable)?.id });
   const issue = error && (
     <p className="tb-failure" role="alert">
       {error}

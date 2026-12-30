@@ -23,6 +23,7 @@ import {
 import type { PersonalFiles } from './attachments.ts';
 import { guidance, publish, userSources } from './plan.ts';
 import { normalize } from './intent.ts';
+import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 import { desktopObservations } from '../desktop-runtime.ts';
 
 // Filter discovery and validate at dispatch. New capabilities must explicitly opt in.
@@ -306,7 +307,11 @@ export class PersonalWork {
         if (!id) {
           const reserved = w.reservedId ?? reject(409, '缺少新项目预留信息。');
           const matching = () =>
-            projects.list(a.owner).filter((p) => normalize(p.name) === normalize(w.projectName));
+            projects
+              .list(a.owner)
+              .filter(
+                (p) => isProjectAvailable(p) && normalize(p.name) === normalize(w.projectName),
+              );
           const found = matching();
           if (found.some((p) => p.id !== reserved))
             reject(409, '现在已经有同名项目，请确认要使用的目录。');

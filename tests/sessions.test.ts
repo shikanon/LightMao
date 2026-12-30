@@ -483,6 +483,43 @@ test('selected-round forks preserve immutable model context, lineage and receipt
         );
       },
     );
+    await t.test('only an untouched session can switch projects and the first run uses the chosen root', async () => {
+      const destination = await good<{ id: string; root: string }>('/local/projects', { name: '新目录' });
+      const blank = await good<SessionView>('/local/sessions', { projectId: project.id, browserMode: 'shared' });
+      const path = '/local/sessions/' + blank.id;
+      const change = { fromProjectId: project.id, projectId: destination.id, revision: blank.revision };
+      assert.equal((await good<SessionView>(path)).canSwitchProject, true);
+      assert.equal((await call(path + '/project', change, 'POST', other.token)).statusCode, 404);
+      const lane = { id: randomUUID(), sessionId: blank.id, paused: true };
+      local.store.put('board-lane', login.user.id, lane);
+      try {
+        assert(!(await good<SessionView>(path)).canSwitchProject);
+        assert.equal((await call(path + '/project', change)).statusCode, 409);
+      } finally {
+        local.store.remove('board-lane', lane.id, login.user.id);
+      }
+      const moved = await good<SessionView>(path + '/project', change);
+      assert.equal(moved.id, blank.id);
+      assert.equal(moved.projectId, destination.id);
+      assert.equal(moved.browserMode, 'shared');
+      assert.equal(moved.revision, blank.revision! + 1);
+      assert.equal((await call(path + '/project', change)).statusCode, 409);
+      assert.equal((await call(path + '/ui-state/conversation?projectId=' + project.id)).statusCode, 409);
+      assert.equal((await call(path + '/runs', {
+        mode: 'ark', prompt: '旧窗口', expectedProjectId: project.id,
+      })).statusCode, 409);
+      const run = await good<Run>(path + '/runs', {
+        mode: 'ark', prompt: 'FIRST_REQUEST 请创建 state.txt，内容 FIRST_TOOL_BODY。', expectedProjectId: destination.id,
+      });
+      assert.equal((await wait(run.id)).status, 'completed');
+      assert.equal(await readFile(join(destination.root, 'state.txt'), 'utf8'), 'FIRST_TOOL_BODY');
+      const started = await good<SessionView>(path);
+      assert(!started.canSwitchProject);
+      assert.equal((await call(path + '/project', {
+        fromProjectId: destination.id, projectId: project.id, revision: started.revision,
+      })).statusCode, 409);
+      assert.equal((await good<SessionView>(path)).projectId, destination.id);
+    });
     await t.test('archive expiry follows the latest archive transition on wake and startup', async () => {
       const bootstrap = await good<LocalBootstrap>('/local/bootstrap');
       assert.equal(bootstrap.archivedSessionHours, 24);

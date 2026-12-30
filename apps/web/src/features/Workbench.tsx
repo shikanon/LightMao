@@ -90,6 +90,7 @@ import {
 } from './ExecutionTrace';
 import { toolLabels as labels } from './trace-timeline';
 import { archiveNotice, ForkSessionDialog, ManageSessionDialog } from './SessionActions';
+import { SessionProjectPicker } from './SessionProjectPicker';
 import { AgentModelSelect } from './AgentModelSelect';
 import { ProjectSettings } from './ProjectSettings';
 import { agentRequestMode } from '../../../../packages/shared/agent-request-mode';
@@ -435,8 +436,11 @@ export function Workbench({
     sessionId: s?.id || w.activeSessionId,
   };
   const scopeKey = conversationStateKey(conversationScope);
-  const [skillIds, setSkillIds] = useComposerSelection(scopeKey);
-  const [selectedAssetIds, setAssetIds] = useComposerSelection(scopeKey);
+  // The unsent mode and account-wide selections follow the draft. Project
+  // skills are rechecked against the destination, local files stay scoped.
+  const selectionKey = JSON.stringify([backendId, conversationScope.ownerId, conversationScope.sessionId]);
+  const [skillIds, setSkillIds] = useComposerSelection(selectionKey);
+  const [selectedAssetIds, setAssetIds] = useComposerSelection(selectionKey);
   const assetIds = selectedAssetIds.filter((id) => w.cloud.assets.some((asset) => asset.id === id));
   const input = useDesktopComposer({
     scope: conversationScope,
@@ -570,7 +574,7 @@ export function Workbench({
     assetIds,
     onSkills: setSkillIds,
     onAssets: setAssetIds,
-    scopeKey,
+    scopeKey: selectionKey,
     prompt,
     setPrompt,
     composerRef: composer,
@@ -820,6 +824,7 @@ export function Workbench({
     await w.perform(async () => {
       const run = await post<Run>(`/local/sessions/${s.id}/runs`, {
         prompt: text,
+        expectedProjectId: s.projectId,
         browserPreference: choice.mode,
         mode,
         ...(explicitMode !== undefined
@@ -1569,7 +1574,23 @@ export function Workbench({
               ))}
             </div>
           )}
-          {taskSuggestions}
+          {emptySession && (
+            <div className="composer-starters">
+              {taskSuggestions}
+              {s.canSwitchProject && project && !s.boardPending && !busy && (
+                <SessionProjectPicker
+                  key={scopeKey}
+                  current={project}
+                  disabled={w.creatingSession || input.restoring || !w.local.runtime.online}
+                  hasAttachments={input.attachments.length > 0}
+                  onSelect={async id => {
+                    if (await w.switchSessionProject(s, id, prompt))
+                      requestAnimationFrame(() => composer.current?.focus({ preventScroll: true }));
+                  }}
+                />
+              )}
+            </div>
+          )}
           <ComposerFrame openFiles={openFiles}>
             <ConversationAttachments composer={input} />
             <div className="slash-composer-input">

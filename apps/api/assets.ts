@@ -12,6 +12,13 @@ import {
 import type { ObjectRef, ObjectStorage } from './object-storage.ts';
 
 export type StoredAsset = Asset & { object?: ObjectRef };
+type Transfer = {
+  id: string;
+  ownerId: string;
+  status: 'uploading' | 'unknown' | 'failed';
+  asset: StoredAsset;
+  at: string;
+};
 const fail = (statusCode: number, message: string): never => {
   throw Object.assign(new Error(message), { statusCode });
 };
@@ -44,23 +51,37 @@ export class AssetService {
   ) {
     if (!Number.isSafeInteger(quotaBytes) || quotaBytes <= 0 || quotaBytes > 100 * 1024 ** 3)
       throw Error('Invalid asset storage quota');
-    for (const transfer of store.list<{ id: string; ownerId: string; status: string }>(
-      'asset-transfer',
-    )) {
+    // Older clients could delete an empty folder while an upload was still in flight.
+    // Repair metadata only, including trashed items so a restore remains discoverable.
+    store.db.exec(`UPDATE records AS a SET data=json_remove(a.data,'$.folderId')
+      WHERE a.kind='asset' AND json_extract(a.data,'$.folderId') IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM records AS f WHERE f.kind='asset-folder'
+        AND f.id=json_extract(a.data,'$.folderId') AND f.owner=a.owner)`);
+    for (const transfer of store.list<Transfer>('asset-transfer')) {
+      const saved = store.get<StoredAsset>('asset', transfer.id, transfer.ownerId);
+      if (saved && saved.sha256 === transfer.asset.sha256) {
+        store.remove('asset-transfer', transfer.id, transfer.ownerId);
+        continue;
+      }
       if (transfer.status === 'uploading')
         store.put('asset-transfer', transfer.ownerId, { ...transfer, status: 'unknown' });
     }
   }
   readonly fileLimitBytes = 20 * 1024 * 1024;
+  usage(userId: string) {
+    const usedBytes = this.store.list<Asset>('asset', userId).reduce((n, a) => n + a.size, 0);
+    const reservedBytes = this.store
+      .list<Transfer>('asset-transfer', userId)
+      .reduce((n, t) => n + (t.status === 'failed' ? 0 : (t.asset.size ?? 0)), 0);
+    return { usedBytes, reservedBytes };
+  }
   info(userId?: string): StorageInfo {
     return {
       driver: this.primary.driver,
       label: this.primary.driver === 'oss' ? '阿里云 OSS' : '本地存储',
       quotaBytes: this.quotaBytes,
       fileLimitBytes: this.fileLimitBytes,
-      usedBytes: userId
-        ? this.store.list<Asset>('asset', userId).reduce((n, a) => n + a.size, 0)
-        : undefined,
+      ...(userId && this.usage(userId)),
     };
   }
   list(userId: string, deleted = false) {
@@ -96,6 +117,32 @@ export class AssetService {
     const { driver, ref } = this.storage(asset);
     return driver.stream(ref.key);
   }
+  private publish(userId: string, asset: StoredAsset) {
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Both a normal PUT and a delayed reconciliation can outlive the folder.
+      if (asset.folderId && !this.store.get('asset-folder', asset.folderId, userId))
+        asset = { ...asset, folderId: undefined };
+      this.store.put('asset', userId, asset);
+      this.store.remove('asset-transfer', asset.id, userId);
+      this.store.db.exec('COMMIT');
+      return safeAsset(asset);
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  private async serialized<T>(userId: string, run: () => Promise<T>) {
+    // A delayed probe for an older PUT must not overwrite a newer receipt.
+    const previous = this.locks.get(userId) || Promise.resolve();
+    const work = previous.catch(() => {}).then(run);
+    this.locks.set(userId, work);
+    try {
+      return await work;
+    } finally {
+      if (this.locks.get(userId) === work) this.locks.delete(userId);
+    }
+  }
   async upload(
     userId: string,
     name: string,
@@ -104,118 +151,122 @@ export class AssetService {
     folderId?: string,
     intentId?: string,
   ) {
-    const previous = this.locks.get(userId) || Promise.resolve();
-    const work = previous
-      .catch(() => {})
-      .then(async () => {
-        if (intentId) {
-          z.uuid().parse(intentId);
-          const existing = this.store.get<StoredAsset>('asset', intentId, userId);
-          if (existing) {
-            if (
-              existing.deletedAt ||
-              existing.sha256 !== createHash('sha256').update(data).digest('hex') ||
-              existing.name !==
-                (name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180) || '未命名文件') ||
-              existing.mime !== mime
-            )
-              return fail(409, '该上传意图对应的文件名、类型、内容或删除状态已变化');
-            return safeAsset(existing);
-          }
-          if (
-            this.store.get('asset', intentId) ||
-            (this.store.get('asset-transfer', intentId) &&
-              !this.store.get('asset-transfer', intentId, userId))
-          )
-            return fail(409, '上传意图已被使用，请重新选择文件');
-          if (this.store.get('asset-transfer', intentId, userId))
-            return fail(409, '产物上传结果尚未核对，未重复提交');
-        }
-        this.folder(userId, folderId);
-        if (data.length > this.fileLimitBytes)
-          throw Object.assign(Error('单个文件最多 20 MB'), {
-            statusCode: 413,
-            code: 'ASSET_FILE_TOO_LARGE',
-            notStarted: true,
-          });
-        const used =
-          this.store.list<Asset>('asset', userId).reduce((n, a) => n + a.size, 0) +
-          this.store
-            .list<{ asset: Asset; status: string }>('asset-transfer', userId)
-            .filter((t) => t.status !== 'failed')
-            .reduce((n, t) => n + t.asset.size, 0);
-        if (used + data.length > this.quotaBytes)
-          throw Object.assign(Error('资料空间容量不足，上传尚未开始'), {
-            statusCode: 413,
-            code: 'ASSET_QUOTA_EXCEEDED',
-            notStarted: true,
-            requiredBytes: data.length,
-            availableBytes: Math.max(0, this.quotaBytes - used),
-          });
-        const id = intentId || randomUUID();
-        const asset: StoredAsset = {
-          id,
-          name: name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180) || '未命名文件',
-          mime,
-          size: data.length,
-          sha256: createHash('sha256').update(data).digest('hex'),
-          createdAt: now(),
-          folderId,
-          object: { driver: this.primary.driver, key: `${userId}/${id}` },
-        };
-        // Keep the intended object key even if a network failure leaves the PUT outcome unknown.
+    return this.serialized(userId, async () => {
+      const filename = name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180) || '未命名文件';
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      if (intentId) {
+        z.uuid().parse(intentId);
+        const existing = this.store.get<StoredAsset>('asset', intentId, userId);
+        const prior = this.store.get<Transfer>('asset-transfer', intentId, userId);
+        if (
+          (!existing && this.store.get('asset', intentId)) ||
+          (!prior && this.store.get('asset-transfer', intentId))
+        )
+          return fail(409, '上传意图已被使用，请重新选择文件');
+        const original = existing ?? prior?.asset;
+        if (
+          original &&
+          (original.deletedAt ||
+            original.sha256 !== sha256 ||
+            original.name !== filename ||
+            original.mime !== mime ||
+            original.size !== data.length)
+        )
+          return fail(409, '该上传意图对应的文件名、类型、内容或删除状态已变化');
+        if (existing) return safeAsset(existing);
+        if (prior && prior.status !== 'failed')
+          return fail(409, '产物上传结果尚未核对，未重复提交');
+        if (
+          prior &&
+          (prior.asset.folderId !== folderId ||
+            prior.asset.id !== intentId ||
+            prior.asset.object?.key !== userId + '/' + intentId ||
+            prior.asset.object.driver !== this.primary.driver)
+        )
+          return fail(409, '原上传目标已变化，请重新选择文件');
+      }
+      this.folder(userId, folderId);
+      if (data.length > this.fileLimitBytes)
+        throw Object.assign(Error('单个文件最多 20 MB'), {
+          statusCode: 413,
+          code: 'ASSET_FILE_TOO_LARGE',
+          notStarted: true,
+        });
+      const { usedBytes, reservedBytes } = this.usage(userId);
+      const used = usedBytes + reservedBytes;
+      if (used + data.length > this.quotaBytes)
+        throw Object.assign(Error('资料空间容量不足，上传尚未开始'), {
+          statusCode: 413,
+          code: 'ASSET_QUOTA_EXCEEDED',
+          notStarted: true,
+          requiredBytes: data.length,
+          availableBytes: Math.max(0, this.quotaBytes - used),
+        });
+      const id = intentId || randomUUID();
+      const asset: StoredAsset = {
+        id,
+        name: filename,
+        mime,
+        size: data.length,
+        sha256,
+        createdAt: now(),
+        folderId,
+        object: { driver: this.primary.driver, key: `${userId}/${id}` },
+      };
+      // Keep the intended object key even if a network failure leaves the PUT outcome unknown.
+      this.store.put('asset-transfer', userId, {
+        id,
+        ownerId: userId,
+        asset,
+        status: 'uploading',
+        at: now(),
+      });
+      try {
+        await this.primary.put(asset.object!.key, data, mime);
+      } catch {
         this.store.put('asset-transfer', userId, {
           id,
           ownerId: userId,
           asset,
-          status: 'uploading',
+          status: 'unknown',
           at: now(),
         });
-        try {
-          await this.primary.put(asset.object!.key, data, mime);
-        } catch {
-          this.store.put('asset-transfer', userId, {
-            id,
-            ownerId: userId,
-            asset,
-            status: 'unknown',
-            at: now(),
-          });
-          return fail(503, '上传结果待核对，请刷新资料空间后查看；不要重复提交同一文件');
-        }
-        this.store.put('asset', userId, asset);
-        this.store.remove('asset-transfer', id, userId);
-        return safeAsset(asset);
-      });
-    this.locks.set(userId, work);
-    try {
-      return await work;
-    } finally {
-      if (this.locks.get(userId) === work) this.locks.delete(userId);
-    }
+        return fail(503, '上传结果待核对，请刷新资料空间后查看；不要重复提交同一文件');
+      }
+      return this.publish(userId, asset);
+    });
   }
   async reconcile(userId: string, onlyId?: string) {
-    for (const transfer of this.store.list<{ id: string; asset: StoredAsset; status: string }>(
-      'asset-transfer',
-      userId,
-    )) {
-      if (transfer.status !== 'unknown' || (onlyId && transfer.id !== onlyId)) continue;
-      try {
-        const data = await this.read(transfer.asset);
+    return this.serialized(userId, async () => {
+      let recoveredToRoot = 0;
+      for (const transfer of this.store.list<Transfer>('asset-transfer', userId)) {
+        if (transfer.status !== 'unknown' || (onlyId && transfer.id !== onlyId)) continue;
+        if (
+          transfer.id !== transfer.asset.id ||
+          (transfer.asset.object && transfer.asset.object.key !== userId + '/' + transfer.id) ||
+          this.store.get('asset', transfer.id)
+        )
+          continue;
+        let data: Buffer;
+        try {
+          data = await this.read(transfer.asset);
+        } catch (error) {
+          // A proxy 404, permission failure, or temporary outage cannot prove absence.
+          const { code } = error as { code?: string };
+          if (code === (transfer.asset.object?.driver === 'oss' ? 'NoSuchKey' : 'ENOENT'))
+            this.store.put('asset-transfer', userId, { ...transfer, status: 'failed' });
+          continue;
+        }
         if (
           data.length !== transfer.asset.size ||
           createHash('sha256').update(data).digest('hex') !== transfer.asset.sha256
         )
           continue;
-        this.store.put('asset', userId, transfer.asset);
-        this.store.remove('asset-transfer', transfer.id, userId);
-      } catch (error) {
-        const e = error as { status?: number; code?: string };
-        if (e.status === 404 || e.code === 'NoSuchKey' || e.code === 'ENOENT')
-          this.store.put('asset-transfer', userId, { ...transfer, status: 'failed' });
-        /* Other unverified transfers stay visible; refreshing never repeats a PUT. */
+        const asset = this.publish(userId, transfer.asset);
+        if (transfer.asset.folderId && !asset.folderId) recoveredToRoot++;
       }
-    }
+      return recoveredToRoot;
+    });
   }
 }
 
@@ -265,8 +316,19 @@ export function registerAssetRoutes(
       })),
   );
   app.post('/api/assets/reconcile', async (req) => {
-    await service.reconcile(actor(req).id);
-    return { ok: true };
+    const owner = actor(req).id;
+    const { id } = z.object({ id: z.uuid().optional() }).parse(req.body ?? {});
+    const recoveredToRoot = await service.reconcile(owner, id);
+    if (!id) return { ok: true, recoveredToRoot };
+    const asset = store.get<StoredAsset>('asset', id, owner);
+    if (asset)
+      return asset.deletedAt
+        ? { ok: true, status: 'trashed' }
+        : { ok: true, status: 'ready', asset: safeAsset(asset) };
+    return {
+      ok: true,
+      status: store.get<Transfer>('asset-transfer', id, owner)?.status ?? 'missing',
+    };
   });
   app.delete<{ Params: { id: string } }>('/api/assets/transfers/:id', async (req) => {
     const userId = actor(req).id,

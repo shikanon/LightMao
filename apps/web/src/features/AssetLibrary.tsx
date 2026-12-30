@@ -67,12 +67,17 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     [removing, setRemoving] = useState<Asset>(),
     [purging, setPurging] = useState<Asset>(),
     [folderEdit, setFolderEdit] = useState<AssetFolder | 'new'>(),
-    [transfers, setTransfers] = useState<{ id: string; name: string; status: string }[]>([]);
+    [transfers, setTransfers] = useState<
+      { id: string; name: string; status: string; size: number }[]
+    >([]);
   const input = useRef<HTMLInputElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLowerCase();
   const folders = w.cloud.folders || [],
     current = folders.find((f) => f.id === folderId);
+  useEffect(() => {
+    if (folderId && !current) setFolderId(undefined);
+  }, [folderId, current]);
   const closePreview = useCallback(() => setPreview(undefined), []),
     closeEdit = useCallback(() => setEdit(undefined), []),
     closeRemove = useCallback(() => setRemoving(undefined), []),
@@ -86,7 +91,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     void api<typeof transfers>('/api/assets/transfers')
       .then(setTransfers)
       .catch(() => {});
-  }, [w.cloud.assets.length]);
+  }, [w.cloud.assets.length, w.cloud.storage?.reservedBytes]);
   const refresh = async () => {
     await w.refresh();
     if (trash) await loadTrash();
@@ -108,11 +113,12 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
       const body = new FormData();
       if (folderId) body.append('folderId', folderId);
       body.append('file', file);
-      await api('/api/assets', { method: 'POST', body });
+      const saved = await api<Asset>('/api/assets', { method: 'POST', body });
       await refresh();
       if (filter !== '全部文件' && filter !== category(file.name)) setFilter('全部文件');
       if (needle && !file.name.toLowerCase().includes(needle)) setQuery('');
-    }, '资料已上传');
+      w.notify(folderId && !saved.folderId ? '原文件夹已删除，资料已保存到根目录' : '资料已上传');
+    });
     setBusy(false);
     if (input.current) input.current.value = '';
     void api<typeof transfers>('/api/assets/transfers')
@@ -138,6 +144,9 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
   const hasOtherFiles = filtered && files.some((f) => trash || f.folderId === folderId);
   const used = w.cloud.storage?.usedBytes ?? w.cloud.assets.reduce((n, a) => n + a.size, 0);
   const quota = w.cloud.storage?.quotaBytes ?? 1024 ** 3;
+  const reserved = transfers.length
+    ? transfers.reduce((sum, t) => sum + (t.status === 'failed' ? 0 : (t.size ?? 0)), 0)
+    : (w.cloud.storage?.reservedBytes ?? 0);
   return (
     <div
       className={`page-scroll ${dragging ? 'dragging' : ''}`}
@@ -164,6 +173,9 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
               {trash
                 ? '永久删除后释放空间'
                 : `${w.cloud.assets.length} 份 · ${storageSize(used)} / ${storageSize(quota)}`}
+              {!trash &&
+                reserved > 0 &&
+                ` · 上传预留 ${storageSize(reserved)} · 可用 ${storageSize(Math.max(0, quota - used - reserved))}`}
             </p>
           </div>
           <div className="library-actions">
@@ -221,9 +233,16 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
               className="text-button"
               onClick={() =>
                 void w.perform(async () => {
-                  await post('/api/assets/reconcile');
+                  const { recoveredToRoot } = await post<{ recoveredToRoot?: number }>(
+                    '/api/assets/reconcile',
+                  );
                   await refresh();
-                }, '已核查上传记录')
+                  w.notify(
+                    recoveredToRoot
+                      ? `原文件夹已删除，${recoveredToRoot} 份资料已保存到根目录`
+                      : '已核查上传记录',
+                  );
+                })
               }
             >
               核查结果

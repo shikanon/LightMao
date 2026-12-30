@@ -118,6 +118,8 @@ export class TaskJournal {
       !occurrence ||
       occurrence.status !== 'queued' ||
       !task ||
+      occurrence.projectId !== task.projectId ||
+      run.projectId !== occurrence.projectId ||
       (occurrence.source === 'scheduled' && !task.enabled)
     )
       fail(409, '触发记录已取消或已被执行', 'TASK_DISPATCH_CANCELLED');

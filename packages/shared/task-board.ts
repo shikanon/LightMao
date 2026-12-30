@@ -51,6 +51,8 @@ export interface BoardLane {
   worktree?: { branch: string; path: string };
   tasks: BoardTask[];
   waitingReason?: string;
+  /** Derived from the current binding. Never persisted with the queue. */
+  unavailable?: boolean;
 }
 
 export interface TaskBoardData {
