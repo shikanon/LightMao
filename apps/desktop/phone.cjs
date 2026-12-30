@@ -10,7 +10,9 @@ function androidPreviewArgs(packaged, root) {
   if (packaged) return [];
   try {
     const path = readFileSync(join(root, '.lightmao', 'android-preview.txt'), 'utf8').trim();
-    if (/^\d{1,8}\.\d{1,8}\.\d{1,8}\/[a-f0-9]{32}$/.test(path))
+    const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path);
+    // A checkout may still have the local opt-in file after an APK goes public.
+    if (preview && preview[1].localeCompare('0.2.4', 'en', { numeric: true }) > 0)
       return ['--lightmao-android-preview=' + path];
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('Cannot read Android preview configuration');

@@ -1,6 +1,5 @@
 // End-to-end desktop smoke for the Android protocol, using only a loopback listener.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -54,11 +53,12 @@ try {
     delete navigator.clipboard;
     return window.copiedDownload;
   });
-  const path = await readFile('.lightmao/android-preview.txt', 'utf8').catch(() => '');
-  const preview = /^(\d{1,8}\.\d{1,8}\.\d{1,8})\/[a-f0-9]{32}$/.exec(path.trim());
+  const { androidPreviewArgs } = createRequire(import.meta.url)('../apps/desktop/phone.cjs');
+  const preview = androidPreviewArgs(false, process.cwd())[0]?.split('=')[1];
   const base = 'https://lightmao.tensorbytes.com/downloads/android/';
-  assert.ok(copied === base + (preview ? preview[0] + '/' : '') + 'LightMao.apk');
-  if (preview) await page.getByText('Android ' + preview[1] + ' 预览版').waitFor();
+  assert.equal(copied, base + (preview ? preview + '/' : '') + 'LightMao.apk');
+  const label = preview ? 'Android ' + preview.split('/')[0] + ' 预览版' : 'Android 正式版';
+  await page.getByText(label, { exact: true }).waitFor();
   await page.getByLabel('电脑网络地址').selectOption('127.0.0.1');
   await page.getByRole('button', { name: '开启配对' }).click();
   await page.getByRole('img', { name: '手机配对二维码' }).waitFor();
