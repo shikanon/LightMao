@@ -34,12 +34,14 @@ import { defaultUrlTransform } from 'react-markdown';
 import { Markdown } from '../components/MarkdownContent';
 import { UserBubble, AgentHeading, ComposerFrame, SendButton } from './ConversationParts';
 import { useWorkspace } from '../context';
+import { RenderedVersion } from './session-workspace-client';
 import { api, post, watchRun } from '../api';
 import { copyText } from '../clipboard';
 import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { liveRunResults } from '../../../../packages/shared/run-results';
+import { canInspectDrafts } from '../../../../packages/shared/types';
 import { ProjectFileLink, ResultProse, reviewIncomplete, copyResults, type ProjectFileAction } from './RunResults';
 import type {
   GamePreview,
@@ -64,6 +66,7 @@ import { addCanvasItems, itemKey, MAX_CANVAS_ITEMS, projectMedia, type CanvasInp
 import { ConversationMedia, assetCanvasInput, linkedProjectMedia, useConversationMedia } from './ConversationMedia';
 import { conversationPaths, restorePreviewPaths, verifiedAliases } from './conversation-paths';
 import { linkedProjectFile } from './project-preview-paths';
+import type { SessionVersion } from './message-files';
 import { canvasItemFile, forestImage, forestImageUrl, hasImageEdit, hasVideoEdit } from './media-canvas-io';
 import './media-canvas.css';
 import { useBrowserProfiles } from './BrowserProfiles';
@@ -80,10 +83,13 @@ import { MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, conversationStateKey } from './deskt
 import { useComposerSelection, useSlashComposer, SlashModePill } from './useSlashComposer';
 import { ReferencePanel } from './ReferencePanel';
 import { WorkspaceStart } from './WorkspaceStart';
+import { SessionWorkspace } from './SessionWorkspace';
+import type { WorkspaceRef } from '../../../../packages/shared/session-workspace';
 import { TracePanel } from './TracePanel';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
   ExecutionTrace,
+  UnverifiedDrafts,
   isQuotaError,
   SampleExecution,
   visibleAnswer,
@@ -207,15 +213,19 @@ const readSavedPreviewWidth = () => {
 // and click when the composer loses focus or a run refreshes the workbench.
 const ProjectLinkContext = createContext<{
   root: string;
-  open: (path: string) => void;
+  open: (path: string, version?: SessionVersion) => void;
   fileAction?: ProjectFileAction;
 } | null>(null);
-function MessageLink({ href, children }: { href?: string; children?: ReactNode }) {
+function MessageLink({ href, children, 'data-session-file': file }: {
+  href?: string; children?: ReactNode; 'data-session-file'?: string;
+}) {
   const project = useContext(ProjectLinkContext);
   const path = href && project && linkedProjectFile(href, project.root);
+  const version = file === 'current' || file === undefined ? file : Number(file);
   return path
-    ? <ProjectFileLink path={path} title={`打开项目文件：${path}`}
-        onOpen={() => project.open(path)} onFileAction={project.fileAction} />
+    ? <ProjectFileLink path={path} title={(file ? '预览会话文件：' : '打开项目文件：') + path}
+        onOpen={() => project.open(path, version)}
+        onFileAction={file ? undefined : project.fileAction} />
     : <a href={href}>{children}</a>;
 }
 
@@ -250,6 +260,14 @@ export function Workbench({
     return () => window.removeEventListener('lightmao:file-change-undone', refresh);
   }, []);
   const liveResults = useMemo(() => liveRunResults(runEvents, s?.activeRunId), [s?.activeRunId, runEvents]);
+  const liveDraft = useMemo(() => {
+    const event = runEvents.findLast((e) => e.runId === s?.activeRunId && e.type === 'workspace.draft');
+    if (!event) return;
+    const { id, version, outcome, count } = event.data;
+    if (typeof id !== 'string' || typeof version !== 'number') return;
+    return { file: { id, version }, seq: event.seq,
+      status: outcome === 'retry' ? (count ? `${count} 项待复核` : '待复核') : '正在核验' };
+  }, [s?.activeRunId, runEvents]);
   const fileScope = s?.worktree ? s.id : (project?.id ?? '');
   const [location, setLocation] = useState({ fileScope: '', path: '.' });
   const directory = location.fileScope === fileScope ? location.path : '.';
@@ -308,6 +326,7 @@ export function Workbench({
     : storedTab;
   const compact = hasDesktopActions();
   const [startKey, setStartKey] = useState('');
+  const [workspaceTarget, setWorkspaceTarget] = useState<{ key: string; file: WorkspaceRef }>();
   const [expandedStart, setExpandedStart] = useState(false);
   const startOpen = compact && preview && startKey === artifactTabs.key;
   const browsingFiles = preview && (startOpen ? w.local.runtime.isolation?.available !== false : tab === 'files');
@@ -372,8 +391,14 @@ export function Workbench({
   }, [compact, preview, webPage, setPreview, artifactTabs.key]);
   const setTab = (value: WorkspaceSection) => {
     pages.select('');
+    setWorkspaceTarget(undefined);
     setStartKey('');
     artifactTabs.update((previous) => ({ ...previous, section: value }));
+  };
+  const openSessionFile = (file: WorkspaceRef) => {
+    pages.select('');
+    setWorkspaceTarget({ key: artifactTabs.key, file: { ...file } });
+    setPreview(true, (state) => ({ ...state, section: 'session-files' }));
   };
   useEffect(() => {
     window.addEventListener('lightmao:toggle-preview', togglePreview);
@@ -934,6 +959,12 @@ export function Workbench({
       const live = pages.tabs.find(t => t.target?.entry === name && (!resultRunId || t.target.run === resultRunId));
       if (live) return pages.select(live.token);
     }
+    showFilePreview(name, { refresh, resultRunId: isWebDocument(name) ? resultRunId : null });
+  };
+  const showFilePreview = (name: string, { refresh, resultRunId, sessionVersion }: {
+    refresh?: boolean; resultRunId?: string | null; sessionVersion?: SessionVersion;
+  }) => {
+    if (!project || unavailable) return;
     if (artifactTabs.restoring) {
       w.notify('正在恢复这个会话的工作区，请稍后打开文件。');
       return;
@@ -947,7 +978,7 @@ export function Workbench({
     }
     pages.select('');
     setPreview(true, (previous) => ({
-      ...openArtifact(previous, name, refresh, isWebDocument(name) ? resultRunId : undefined),
+      ...openArtifact(previous, name, refresh, resultRunId, sessionVersion),
       section: 'preview',
     }));
   };
@@ -1022,6 +1053,25 @@ export function Workbench({
     (w.catFood?.checkedFor !== quotaRun || w.catFood.remaining === 0);
   const lastReply = lastMessage?.role === 'assistant' ? lastMessage : undefined;
   const lastActivity = lastReply?.runId ? activities[lastReply.runId] : undefined;
+  // A personal delivery belongs to its original chat. Wait for the scoped
+  // layout to hydrate before opening it so restoration cannot replace the tab.
+  const handledPreview = useRef<typeof w.pendingPreview>(undefined);
+  useEffect(() => {
+    const target = w.pendingPreview;
+    if (!target || handledPreview.current === target || w.sessionLoading ||
+        !s || s.id !== w.activeSessionId || artifactTabs.restoring) return;
+    handledPreview.current = target;
+    w.consumePreview();
+    if (unavailable || !project || project.id !== target.projectId || s.projectId !== target.projectId) {
+      w.notify('原项目或会话已不可用，无法预览。');
+      return;
+    }
+    if ('url' in target) return openUrl(target.url);
+    if (target.sessionVersion !== undefined)
+      return showFilePreview(target.path, { sessionVersion: target.sessionVersion });
+    const source = s.messages.find(m => m.id === w.focusMessageId && m.role === 'assistant');
+    openFile(target.path, true, source?.runId);
+  });
   // Baseline the latest turn when entering a session. Delayed activity fetches,
   // history hydration and subsequent rerenders must not reopen a dismissed page.
   const delivered = useRef<{ scope: string; run?: string } | null>(null);
@@ -1328,6 +1378,7 @@ export function Workbench({
                           <ExecutionTrace
                             runId={m.runId}
                             activity={activities[m.runId]}
+                            errorShown={!reviewOnly(m) && answerText(m) === activities[m.runId]?.error}
                             open={expandedRuns.has(m.runId)}
                             onToggle={() => toggleRun(m.runId!)}
                           />
@@ -1343,9 +1394,11 @@ export function Workbench({
                       {!reviewOnly(m) && <ProjectLinkContext.Provider value={project && !unavailable ? {
                         root: project.root,
                         fileAction,
-                        open: path => openFile(path, false,
-                          m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
-                            ? m.runId : undefined),
+                        open: (path, sessionVersion) => sessionVersion !== undefined
+                          ? showFilePreview(path, { sessionVersion })
+                          : openFile(path, false,
+                            m.runId && activities[m.runId]?.results?.files.some(file => file.path === path)
+                              ? m.runId : undefined),
                       } : null}>
                       <Markdown projectFiles={project && !unavailable
                         ? filePaths.contexts.get(m.id) ?? { root: project.root }
@@ -1361,7 +1414,12 @@ export function Workbench({
                         },
                         a: MessageLink,
                       }}>{answerText(m)}</Markdown></ProjectLinkContext.Provider>}
+                      {m.runId && !s.archivedAt && activities[m.runId]?.workspaceDelivery && !reviewOnly(m) &&
+                        activities[m.runId].sessionId === s.id && answerText(m) === m.text &&
+                        <RenderedVersion sessionId={s.id} file={activities[m.runId].workspaceDelivery!} />}
                       {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
+                      {m.runId && canInspectDrafts(activities[m.runId]) &&
+                        <UnverifiedDrafts key={m.runId} runId={m.runId} openFile={openSessionFile} />}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
                       {m.sample && (
@@ -1449,6 +1507,14 @@ export function Workbench({
                   liveText={streamText}
                   waitingForPreference={!!visual.request || !!decision}
                 />
+                {liveDraft && (
+                  <button type="button" className="text-button session-live-draft"
+                    onClick={() => openSessionFile(liveDraft.file)}>
+                    <FileText size={14} />
+                    <span aria-live="polite">草稿第 {liveDraft.file.version} 版已保存 · {liveDraft.status}</span>
+                    <ChevronRight size={14} />
+                  </button>
+                )}
                 {liveResults && <ResultProse results={liveResults} onOpen={previewResult(s.activeRunId)} onFileAction={fileAction} />}
                 {project && <ConversationMedia items={conversationMedia.get(`active:${s.activeRunId}`)}
                   projectId={project.id} sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
@@ -1715,6 +1781,7 @@ export function Workbench({
             <WorkspaceStart
               key={artifactTabs.key}
               session={s}
+              sessionFiles={filePaths.sessionFiles}
               project={unavailable ? undefined : project}
               state={artifactTabs.value}
               directory={directory}
@@ -1723,7 +1790,8 @@ export function Workbench({
               select={setTab}
               openUrl={embedded ? openUrl : undefined}
               systemBrowser={choice.mode === 'system'}
-              openFile={(path) => openFile(path, false, null)}
+              openFile={(path, sessionVersion) => sessionVersion !== undefined
+                ? showFilePreview(path, { sessionVersion }) : openFile(path, false, null)}
               openFolder={(path) => {
                 if (project) setLocation({ fileScope, path });
                 setTab('files');
@@ -1743,7 +1811,8 @@ export function Workbench({
             <button className={tab === 'preview' ? 'active' : ''} aria-pressed={tab === 'preview'}
               onClick={() => setTab('preview')}>预览</button>
           )}
-          <button className={tab === 'files' ? 'active' : ''} aria-pressed={tab === 'files'}
+          <button className={tab === 'files' || tab === 'session-files' ? 'active' : ''}
+            aria-pressed={tab === 'files' || tab === 'session-files'} data-tooltip="项目文件、会话文件"
             onClick={() => setTab('files')}>
             文件
             {browsingFiles && files.length > 0 && <small>{files.length}</small>}
@@ -1789,6 +1858,12 @@ export function Workbench({
         </header>
         )}
         {!startOpen && browserOptions.actions}
+        {!pages.selected && !startOpen && (tab === 'files' || tab === 'session-files') && (
+          <div className="workspace-sections" role="group" aria-label="文件位置">
+            <button aria-pressed={tab === 'files'} onClick={() => setTab('files')}>项目文件</button>
+            <button aria-pressed={tab === 'session-files'} onClick={() => setTab('session-files')}>会话文件</button>
+          </div>
+        )}
         {!pages.selected && !startOpen && activeGroup && activeGroup.items.length > 1 && (
           <div className="workspace-sections" role="group" aria-label={activeGroup.label}>
             {activeGroup.items.map((item) => (
@@ -1835,6 +1910,8 @@ export function Workbench({
             <div className="artifact-keepalive" hidden={tab !== 'preview'}>
               <ArtifactTabs
                 key={artifactTabs.key}
+                sessionFiles={filePaths.sessionFiles}
+                openSessionFile={openSessionFile}
                 projectId={project.id}
                 sessionId={s.id}
                 state={artifactTabs.value}
@@ -1897,6 +1974,18 @@ export function Workbench({
                 <h3>在「文件」中选择预览内容</h3>
               </div>
             )
+          ) : tab === 'session-files' ? (
+            <SessionWorkspace
+              key={artifactTabs.key}
+              sessionId={s.id}
+              active={preview && !startOpen && !pages.selected}
+              target={workspaceTarget?.key === artifactTabs.key ? workspaceTarget.file : undefined}
+              readOnly={!!s.archivedAt || !!w.sessionError}
+              canExport={project?.access === 'write' && project.status !== 'archived' && !w.sessionError}
+              revision={s.revision}
+              draftSeq={liveDraft?.seq}
+              running={!!s.activeRunId}
+            />
           ) : tab === 'files' ? (
             <div className="file-browser">
               <div className="file-browser-heading">

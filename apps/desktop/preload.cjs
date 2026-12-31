@@ -41,10 +41,6 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('lightmao:phone-command', listener);
       return () => ipcRenderer.removeListener('lightmao:phone-command', listener);
     },
-    productionLabel: process.argv.includes('--lightmao-custom-backend') ? '自定义环境' : '生产环境',
-    profile: process.argv.includes('--lightmao-developer') ? 'developer' : 'personal',
-    switchProfile: process.argv.includes('--lightmao-profiles')
-      ? (profile) => ipcRenderer.invoke('lightmao:switch-profile', profile) : undefined,
     updateState: () => ipcRenderer.invoke('lightmao:update-state'),
     updateInfo: () => ipcRenderer.invoke('lightmao:update-info'),
     checkForUpdates: () => ipcRenderer.invoke('lightmao:update-check'),
@@ -68,8 +64,10 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('lightmao:desktop-shortcut', handler);
       return () => ipcRenderer.removeListener('lightmao:desktop-shortcut', handler);
     },
+    managedEnvironment: process.argv.includes('--lightmao-managed-environment'),
+    editEnvironment: (input) => ipcRenderer.invoke('lightmao:edit-environment', input),
     backendStatus: () => ipcRenderer.invoke('lightmao:backend-status'),
-    probeBackend: (url) => ipcRenderer.invoke('lightmao:probe-backend', url),
+    probeBackend: (url, localOnly) => ipcRenderer.invoke('lightmao:probe-backend', url, localOnly),
     setBackend: (request) => ipcRenderer.invoke('lightmao:set-backend', request),
     systemPermissions: ['darwin', 'win32'].includes(process.platform)
       ? Object.freeze({

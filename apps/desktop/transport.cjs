@@ -98,8 +98,10 @@ function installTransport({ session, webRoot, apiBase, agentRequest, rendererFil
       result.set('content-security-policy', "default-src 'none'; sandbox");
       result.set('x-content-type-options', 'nosniff');
       return new Response(response.body, { status: response.status, headers: result });
-    } catch {
-      return error(502, local ? '本地 Agent 暂时不可用' : '无法连接云端服务，请检查网络后重试');
+    } catch (cause) {
+      if (!local && cause.message?.includes('ERR_CERT_COMMON_NAME_INVALID'))
+        return error(502, '服务证书与环境地址不匹配，请核对地址或联系管理员。');
+      return error(502, local ? '本地 Agent 暂时不可用' : '无法连接当前环境，请检查网络或切换环境。');
     }
   });
   return () => {

@@ -1,7 +1,7 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import { remarkTables } from '../components/MarkdownContent';
-import { messageFiles, type FileContext } from './message-files';
+import { messageFiles, type FileContext, type SessionVersion } from './message-files';
 import type { ArtifactTabState } from './workspace-tabs';
 import { canvasItemKey, itemKey, projectMedia } from './media-canvas-state';
 
@@ -14,6 +14,7 @@ export function conversationPaths(
   const contexts = new Map<string, FileContext>();
   const media = new Map<string, string[]>();
   const aliases = new Map<string, string>();
+  const sessionFiles = new Map<string, SessionVersion>();
   const remember = (original: string, path: string) => {
     // An empty mapping records ambiguity, including explicit project links.
     aliases.set(original, aliases.has(original) && aliases.get(original) !== path ? '' : path);
@@ -22,7 +23,8 @@ export function conversationPaths(
   for (const { id, text, files } of replies) {
     const context = { root, files, previous: /上一版|上次|之前|此前/.test(text) ? new Map(prior) : undefined };
     contexts.set(id, context);
-    const { links, legacyLinks } = messageFiles(parser.parse(text), context);
+    const { links, legacyLinks, sessionFiles: documents } = messageFiles(parser.parse(text), context);
+    for (const [path, version] of documents) sessionFiles.set(path, version);
     const paths = new Set<string>();
     for (const [original, targets] of links) {
       for (const path of targets) {
@@ -36,8 +38,9 @@ export function conversationPaths(
       for (const path of targets) remember(old, path);
     if (paths.size) media.set(id, [...paths]);
   }
-  for (const [name, path] of aliases) if (!path || name === path) aliases.delete(name);
-  return { contexts, media, aliases };
+  for (const [name, path] of aliases)
+    if (!path || name === path || sessionFiles.has(name)) aliases.delete(name);
+  return { contexts, media, aliases, sessionFiles };
 }
 
 type Entry = { name: string; type: string };

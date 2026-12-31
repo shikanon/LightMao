@@ -1,5 +1,5 @@
 import { useState, useRef, type FormEvent } from 'react';
-import { Archive, ArchiveRestore, Pin, PinOff, GitBranch } from 'lucide-react';
+import { Archive, ArchiveRestore, Pin, PinOff, GitBranch, Trash2 } from 'lucide-react';
 import type { SessionView, SessionSummary } from '../../../../packages/shared/types';
 import { useWorkspace } from '../context';
 import { api, post, patch } from '../api';
@@ -25,7 +25,8 @@ export function ForkSessionDialog({
 }) {
   const w = useWorkspace(),
     points = session.messages.filter((message) => message.role === 'assistant');
-  const [point, setPoint] = useState(messageId || points.at(-1)?.id || ''),
+  const includeCurrent = !session.activeRunId && session.messages.at(-1)?.role === 'assistant';
+  const [point, setPoint] = useState(messageId ?? (includeCurrent ? '' : points.at(-1)?.id ?? '')),
     [busy, setBusy] = useState(false);
   const operation = useRef({ id: crypto.randomUUID(), body: '' });
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -39,7 +40,7 @@ export function ForkSessionDialog({
     try {
       const result = await w.perform(async () => {
         const value = await post<SessionView>(`/local/sessions/${session.id}/fork`, {
-          messageId: point,
+          messageId: point || undefined,
           title,
           requestId: operation.current.id,
         });
@@ -66,6 +67,7 @@ export function ForkSessionDialog({
             onChange={(event) => setPoint(event.target.value)}
             disabled={busy}
           >
+            {includeCurrent && <option value="">当前会话（含最新会话文件）</option>}
             {points.map((message, index) => (
               <option key={message.id} value={message.id}>
                 {message.sample ? '示例回答' : `第 ${index + 1} 轮回答`} ·{' '}
@@ -84,12 +86,15 @@ export function ForkSessionDialog({
             disabled={busy}
           />
         </label>
-        <p className="form-hint">复制至所选轮次，共享当前文件，不回滚或重跑。</p>
+        <p className="form-hint">
+          {point ? '保留所选轮次结束时的对话和会话文件。' : '保留当前对话和最新会话文件，包括手动修订。'}
+          分支共用项目目录，不会回滚或重跑。
+        </p>
         <footer>
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button className="button primary" disabled={busy || !point}>
+          <button className="button primary" disabled={busy || (!point && !includeCurrent)}>
             {busy ? <Spinner /> : <GitBranch size={16} />}创建分支
           </button>
         </footer>
@@ -111,6 +116,8 @@ export function ManageSessionDialog({
     [value, setValue] = useState(session),
     [name, setName] = useState(session.title),
     [fork, setFork] = useState<SessionView>(),
+    [deleting, setDeleting] = useState(false),
+    [deletionError, setDeletionError] = useState(''),
     [busy, setBusy] = useState(false);
   const current = w.session?.id === value.id ? w.session : undefined;
   const view = current ?? ('messages' in value ? value : undefined);
@@ -157,7 +164,37 @@ export function ManageSessionDialog({
     if (busy || running || !name.trim() || name.trim() === value.title) return;
     void update({ title: name.trim() }, '会话名称已保存');
   }
+  async function remove() {
+    if (busy || running || !value.archivedAt || value.pinned) return;
+    setBusy(true);
+    setDeletionError('');
+    try {
+      const result = await api<{ deleted: boolean }>(`/local/sessions/${encodeURIComponent(value.id)}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ archivedAt: value.archivedAt, revision: value.revision ?? 0 }),
+      });
+      if (!result.deleted) throw Error('未确认会话已删除，请刷新后核对。');
+      onClose();
+      await w.perform(async () => Promise.all([w.refresh(), onChanged?.()]), '会话已删除，独占文件将由系统清理');
+    } catch (e) {
+      setDeletionError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   if (fork) return <ForkSessionDialog session={fork} onClose={onClose} />;
+  if (deleting) return (
+    <Modal title="彻底删除会话？" onClose={() => !busy && setDeleting(false)}>
+      <p className="session-delete-note">「{value.title}」的对话、独占的会话文件和历史版本将无法恢复。项目目录中的文件和已另存的副本会保留。</p>
+      {deletionError && <p className="inline-error" role="alert">{deletionError}</p>}
+      <footer>
+        <button className="button secondary" data-initial-focus disabled={busy} onClick={() => setDeleting(false)}>取消</button>
+        <button className="button danger" disabled={busy} onClick={() => void remove()}>
+          {busy ? <Spinner /> : <Trash2 size={15} />}确认彻底删除
+        </button>
+      </footer>
+    </Modal>
+  );
   return (
     <Modal title="管理会话" onClose={onClose}>
       <form className="session-rename" onSubmit={rename}>
@@ -218,6 +255,15 @@ export function ManageSessionDialog({
           {value.archivedAt ? '恢复' : '归档'}
           <small>{value.archivedAt ? '可继续对话' : archiveNotice(value, w.local.archivedSessionHours)}</small>
         </button>
+        {value.archivedAt && (
+          <button className="session-manage-action session-delete" type="button"
+            disabled={busy || running || !!value.pinned}
+            onClick={() => { setDeletionError(''); setDeleting(true); }}>
+            <Trash2 size={16} />
+            彻底删除
+            <small>{value.pinned ? '请先取消置顶' : '无法恢复'}</small>
+          </button>
+        )}
       </div>
       {running && (
         <p className="form-hint">运行结束后可修改</p>
@@ -225,7 +271,7 @@ export function ManageSessionDialog({
       {!running && !!w.local.archivedSessionHours && !value.pinned && (
         <p className="form-hint">
           {value.archivedAt ? archiveNotice(value, w.local.archivedSessionHours) + '。' : ''}
-          归档后可在「已归档」中恢复。清理后无法恢复，项目文件会保留。
+          到期清理会同时移除会话独占的文件和版本。需要长期保存的成果请先另存到项目。
         </p>
       )}
     </Modal>

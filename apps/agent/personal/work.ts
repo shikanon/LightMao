@@ -25,6 +25,7 @@ import { guidance, publish, userSources } from './plan.ts';
 import { normalize } from './intent.ts';
 import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 import { desktopObservations } from '../desktop-runtime.ts';
+import { reportReceipt } from './reports.ts';
 
 // Filter discovery and validate at dispatch. New capabilities must explicitly opt in.
 const readTools = new Set([
@@ -126,6 +127,14 @@ export type WorkHost = {
 export const diagnostic = (error: unknown) =>
   safeDiagnosticText(error instanceof Error ? error.message : '操作未完成，请重试。', 550) ||
   '操作未完成，请重试。';
+function waitsForResult(all: Work[], work: Work) {
+  return all.some(
+    (next) =>
+      activeWork(next) &&
+      next.dependsOn?.some((dep) => dep.id === work.id && dep.revision === work.revision),
+  );
+}
+
 export function view(w: Work): PersonalWorkView {
   const {
     id,
@@ -201,6 +210,19 @@ export class PersonalWork {
       return reject(409, '原要求或计划无法核对，已暂停派发。');
   }
 
+  // Older versions also used review for text-only or unverified deliveries.
+  // Clear only the artificial gate. Never record acceptance or release a dependency.
+  restoreDeliveries(a: Account) {
+    if (!a.overviewRows().some((w) => w.state === 'review')) return;
+    a.transaction(() => {
+      const all = a.works();
+      for (const w of all) {
+        if (w.state !== 'review' || w.review || !w.binding || waitsForResult(all, w)) continue;
+        a.put<Work>('work', { ...w, state: 'reported', version: w.version + 1 });
+      }
+    });
+  }
+
   overview(a: Account): PersonalOverview {
     const all = a.overviewRows();
     return {
@@ -211,7 +233,7 @@ export class PersonalWork {
         : 0,
       active: all.filter(activeWork).length,
       lastSeq: a.seq,
-      sessions: all.flatMap((w) => (w.sessionId ? [w.sessionId] : [])),
+      sessions: [...new Set(all.flatMap((w) => (w.sessionId ? [w.sessionId] : [])))],
     };
   }
   session(a: Account, sessionId: string) {
@@ -605,6 +627,7 @@ export class PersonalWork {
     if (!w) return;
     if (w.state === 'stopping') return reject(409, '正在停止上一项工作，请稍后再接管。');
     await this.interrupt(a, w, 'taken');
+    if (!activeWork(w)) return;
     a.say('你已在项目中接管「' + w.title + '」，我不会继续派发。', {
       kind: 'note',
       workIds: [w.id],
@@ -664,27 +687,9 @@ export class PersonalWork {
             throw Error('会话结束了，但交付回执不完整，请打开原会话核对。');
           const full = result.text.trim();
           if (!full) throw Error('没有可核对的结果，请检查原会话。');
-          // Keep the outcome and verification notes visible, even when the
-          // project session pasted an entire source file before the outcome.
-          const condensed = full.replace(/^([`]{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, (block) =>
-            block.length > 360 ? '（完整代码见项目会话）' : block,
-          );
-          const report =
-            condensed.length > 1000
-              ? condensed.slice(0, 690).trimEnd() +
-                '\n\n…（详见项目会话）…\n\n' +
-                condensed.slice(-260).trimStart()
-              : condensed;
+          const { text, ...fields } = reportReceipt(full);
           const missingFile = !result.files.length && !!w.expectFiles;
-          // A completed Run is not proof of every acceptance criterion. Require
-          // review before resolving unknowns or unlocking dependent work.
-          const upstream = a
-            .works()
-            .some(
-              (next) =>
-                activeWork(next) &&
-                next.dependsOn?.some((dep) => dep.id === w.id && dep.revision === w.revision),
-            );
+          const upstream = waitsForResult(a.works(), w);
           const explicit = w.review;
           const inspected =
             w.intent !== 'research' || researchEvidence(a, run, full, result.runIds);
@@ -695,32 +700,29 @@ export class PersonalWork {
               (result.files.length > 0 || (w.intent === 'research' && inspected)));
           const incomplete =
             !inspected || missingFile || !!run.delivery || !executed || !!run.stopReason;
+          // Reporting an outcome (even a partial one) is distinct from
+          // accepting it or confirming that all requirements were met.
           const state =
-            upstream || explicit || incomplete
+            upstream || explicit
               ? 'review'
-              : w.intent === 'research'
+              : w.intent === 'research' && !incomplete
                 ? 'completed'
-                : result.files.length
-                  ? 'reported'
-                  : 'review';
-          const detail = !executed
-            ? '会话有回复，但没有实际执行记录。请核对后再决定。'
+                : 'reported';
+          const evidence = !executed
+            ? '已收到回复，未记录到实际执行。'
             : !inspected
-              ? '报告缺少对应本次来源的成功回执，请核对报告。'
+              ? '报告中的部分来源未能核实。'
               : missingFile
-                ? '会话有回复，但没有记录到交付文件。请先核对实际产出。'
+                ? '未找到要求交付的项目文件。'
                 : incomplete
-                  ? '存在失败或未核实的步骤，请核对会话记录。'
+                  ? '部分步骤失败或尚未核实。'
                   : state === 'completed'
                     ? '已返回调研报告。'
-                    : (result.files.length
-                        ? '已记录 ' + result.files.length + ' 个产出文件。'
-                        : '会话已返回结果。') +
-                      (upstream
-                        ? '下游工作会等你验收。'
-                        : explicit
-                          ? '等你验收。'
-                          : '实际效果尚未独立验证。');
+                    : result.files.length
+                      ? '已交回 ' + result.files.length + ' 个文件，实际效果尚未独立验证。'
+                      : '已收到回复。';
+          const detail =
+            evidence + (upstream ? '下游工作会等你验收。' : explicit ? '请按约定确认结果。' : '');
           const delivery = {
             taskId: task.id,
             projectId: task.projectId,
@@ -729,7 +731,8 @@ export class PersonalWork {
           };
           a.transaction(() => {
             a.update(w, { state, detail, decision: undefined });
-            a.say('「' + w.title + '」' + detail + '\n\n' + report, {
+            a.say('「' + w.title + '」' + detail + '\n\n' + text, {
+              ...fields,
               kind: 'result',
               workIds: [w.id],
               delivery,

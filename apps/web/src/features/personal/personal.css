@@ -13,6 +13,7 @@
 }
 .personal-agent .conversation {
   min-width: 0;
+  container-type: inline-size;
   --conversation-width: 736px;
 }
 .personal-header {
@@ -58,15 +59,43 @@
   position-area: bottom span-left;
   justify-self: end;
 }
+.personal-header.in-chat {
+  min-height: 54px;
+  align-items: center;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent);
+  padding: 6px 14px;
+}
+.personal-header.in-chat .personal-profile {
+  flex-direction: row;
+  padding: 4px 8px;
+  border-radius: 9px;
+  gap: 6px;
+}
+.personal-header.in-chat .personal-profile:hover {
+  background: var(--page-subtle);
+}
+.personal-header.in-chat .logo-mark {
+  width: 30px;
+  height: 30px;
+}
+.personal-header.in-chat .personal-profile span {
+  padding: 0;
+  border: 0;
+  gap: 3px;
+  background: transparent;
+}
+.personal-header.in-chat .personal-tools {
+  top: auto;
+}
 .personal-agent .conversation > .messages {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, var(--conversation-width));
-  justify-content: center;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
+  scroll-padding-top: 12px;
   scroll-behavior: auto;
   overflow-anchor: none;
-  padding: 24px 10px 12px;
+  padding-block: 18px 12px;
 }
 .personal-agent .conversation > .composer-region {
   background: transparent;
@@ -77,7 +106,7 @@
   text-align: center;
   color: var(--muted);
   font-size: var(--type-caption);
-  margin: 24px auto 12px;
+  margin: 10px auto 12px;
 }
 .personal-time:first-child {
   margin-top: 0;
@@ -86,14 +115,15 @@
   margin: 0 auto 22px;
   display: flex;
 }
-.personal-agent .messages .message {
+#root .personal-agent .messages > .message {
   position: relative;
   width: fit-content;
-  max-width: calc(100% - 88px);
+  min-width: 0;
+  max-width: calc(100% - 76px);
   margin-block: 0 14px;
   padding: 0;
 }
-.personal-agent .messages .message:last-child {
+#root .personal-agent .messages > .message:last-child {
   margin-bottom: 0;
 }
 .personal-agent .message.user {
@@ -104,7 +134,7 @@
   background: color-mix(in srgb, var(--text) 5%, var(--page-surface));
   border-radius: 20px;
   padding: 10px 16px;
-  line-height: 1.5;
+  line-height: 1.6;
   color: var(--text);
 }
 .personal-agent .messages .user-bubble {
@@ -113,10 +143,19 @@
 .personal-agent .assistant-body > :first-child {
   margin-top: 0;
 }
+.personal-agent .assistant-body .personal-web-link {
+  color: #1767c6;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.personal-agent .personal-web-link:is(:hover, :focus-visible) {
+  background: #2677d512;
+}
 .personal-agent .messages .assistant-body > :last-child {
   margin-bottom: 0;
 }
-.personal-agent .message .message-actions {
+.personal-agent .messages .message > .message-actions {
   position: absolute;
   top: 50%;
   left: 100%;
@@ -124,7 +163,7 @@
   padding: 0 6px;
   gap: 0;
 }
-.personal-agent .message.user .message-actions {
+.personal-agent .messages .message.user .message-actions {
   left: auto;
   right: 100%;
 }
@@ -177,6 +216,23 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.personal-plan {
+  display: grid;
+  gap: 9px;
+}
+.personal-plan-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+}
+.personal-plan-row > strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.personal-plan-row + .personal-plan-row {
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
 .personal-receipt {
   display: block;
   position: relative;
@@ -184,8 +240,24 @@
   height: 2px;
 }
 .personal-work {
-  margin: 8px 0 2px;
+  margin: 12px 0 2px;
   font-size: var(--type-ui);
+  overflow-wrap: anywhere;
+}
+.personal-work:not(:first-child) {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.personal-work-heading {
+  font-weight: 550;
+}
+.personal-work .personal-prose {
+  margin-top: 5px;
+  font-size: var(--type-body);
+}
+.personal-work .personal-controls {
+  margin-top: 10px;
+  gap: 6px 8px;
 }
 .personal-inline,
 .personal-reply,
@@ -216,6 +288,17 @@
   font-size: var(--type-caption);
   padding: 3px 0;
 }
+.personal-report {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.personal-report .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+}
 .personal-agent .personal-inline .personal-project {
   display: inline-flex;
   color: var(--accent);
@@ -226,6 +309,10 @@
   text-align: left;
 }
 .personal-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 400;
   font-size: var(--type-caption);
   color: var(--muted);
 }
@@ -233,9 +320,35 @@
   color: var(--text);
   font-weight: 600;
 }
-.personal-agent .personal-action:is(.accept, .confirm) {
-  font-weight: 600;
-  color: var(--accent);
+.personal-agent .personal-controls .personal-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--page-border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--page-surface);
+  text-decoration: none;
+}
+.personal-agent .personal-controls .personal-action:is(:hover, :focus-visible) {
+  border-color: var(--accent);
+}
+.personal-agent .personal-controls .personal-action:is(.confirm, .authorize) {
+  color: var(--page-on-accent);
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.personal-agent .personal-controls .personal-action.cancel {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.personal-agent .personal-controls .personal-action.cancel:hover {
+  color: var(--danger);
+  background: var(--page-surface);
 }
 .personal-agent :is(.personal-choice, .personal-choice form) {
   margin-top: 8px;
@@ -369,10 +482,19 @@
   .personal-settings .personal-row > svg {
     display: none;
   }
-  .personal-agent .messages .message {
+}
+@container (max-width: 540px) {
+  .personal-header.in-chat {
+    justify-content: space-between;
+    padding-inline: 6px;
+  }
+  .personal-header.in-chat .personal-tools {
+    position: static;
+  }
+  #root .personal-agent .messages > .message {
     max-width: 94%;
   }
-  .personal-agent .message .message-actions {
+  .personal-agent .messages .message > .message-actions {
     position: static;
     transform: none;
     padding: 0;
@@ -399,16 +521,6 @@
 .personal-choice input:focus {
   outline: 2px solid color-mix(in srgb, var(--accent) 26%, transparent);
   border-color: var(--accent);
-}
-.personal-agent .personal-action:is(.confirm, .accept) {
-  padding: 3px 9px;
-  border: 1px solid var(--page-border);
-  border-radius: 6px;
-  text-decoration: none;
-}
-.personal-agent .personal-action.confirm {
-  color: var(--page-on-accent);
-  background: var(--accent);
 }
 .personal-agent button.personal-files {
   display: inline-flex;

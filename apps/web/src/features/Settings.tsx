@@ -259,10 +259,11 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
             <SystemPermissionCheck />
           </div>
         </section>
-        {(hasPhone || hasBackground || window.lightmaoDesktop?.browserPanel) && (
+        {(hasBackendSettings() || hasPhone || hasBackground || window.lightmaoDesktop?.browserPanel) && (
           <section className="settings-group">
             <h2>设备与运行</h2>
             <div className="settings-block">
+              {hasBackendSettings() && <BackendConnection />}
               {hasPhone && <PhoneRemote onActiveChange={setPhoneActive} />}
               {window.lightmaoDesktop?.browserPanel && <BrowserPreference />}
               {hasBackground && <DesktopBackground />}
@@ -288,7 +289,6 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
                 <Settings2 size={17} />
                 高级设置
               </summary>
-              {hasBackendSettings() && <BackendConnection />}
               <section className="settings-section">
                 <h2>本地运行环境</h2>
                 <div className="setting-row">

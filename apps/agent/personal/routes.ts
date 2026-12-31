@@ -5,6 +5,7 @@ import { type Account, type Note, type RecordMessage, reject, activeWork } from 
 import { PersonalSoulStore, soulLimit } from './soul.ts';
 import { forget, remember, sensitiveNote, suggest } from './context.ts';
 import { searchPersonal, locateMessage } from './history.ts';
+import { personalReport, reportPaths } from './reports.ts';
 import type { PersonalAgent } from './service.ts';
 import type { PersonalSettings } from '../../../packages/shared/personal-agent.ts';
 
@@ -89,6 +90,15 @@ export function registerPersonal(
     const a = account(req);
     reply.header('cache-control', 'no-store');
     return service.snapshot(a, before, limit, after);
+  });
+  app.get(base + '/messages/:id/report', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const a = account(req);
+    const { id } = z.object({ id: z.uuid() }).parse(req.params);
+    const message = a.get<RecordMessage>('message', id);
+    const text = message?.id === id && personalReport(a, message);
+    if (!message || !text) return reject(404, '找不到报告原文，请确认项目与会话仍可访问。');
+    return { text, sessionPaths: reportPaths(a, message, text) };
   });
   app.get(base + '/overview', async (req, reply) => {
     const a = account(req);

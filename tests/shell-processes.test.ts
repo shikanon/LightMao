@@ -95,16 +95,58 @@ test('a finished background command blocks acceptance until its exit result is r
   const ctx = { ...scope, goal: 'shell-goal' };
   const next = { ...ctx, run: 'verification' };
   for (const exit of [0, 1]) {
-    const job = await manager.start(ctx, { command: 'process.exitCode=' + exit, background: true });
+    const job = await manager.start(ctx, { command: "process.stdout.write('done');process.exitCode=" + exit, background: true });
     const ref = { process_id: job.process_id };
     const deadline = Date.now() + 5000;
     while (manager.list(ctx).processes[0].exit_code === null && Date.now() < deadline) await delay(10);
     assert.equal(manager.list(ctx).processes[0].exit_code, exit);
+    const pending = manager.pendingReceipts(next);
+    assert.equal(manager.list(next).processes[0].pending, true);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].process_id, job.process_id);
+    assert.equal(pending[0].purpose, 'command');
+    assert.equal(pending[0].status, exit ? 'failed' : 'exited');
+    assert.equal(pending[0].exit_code, exit);
+    assert.equal(pending[0].total_chars, 4);
+    assert.doesNotMatch(JSON.stringify(pending), /stdout|done/);
+    assert.deepEqual(manager.pendingReceipts({ ...next, goal: 'other' }), []);
     assert.deepEqual((await manager.acceptance(next)).blocked, [job.process_id]);
     assert.deepEqual((await manager.acceptance({ ...next, goal: 'other' })).blocked, []);
-    assert.equal((await manager.read(next, ref)).exit_code, exit);
+    const receipt = await manager.read(next, ref);
+    assert.equal(receipt.exit_code, exit);
+    assert.equal(receipt.output, 'done');
+    assert.equal(manager.list(next).processes[0].pending, false);
+    assert.deepEqual(manager.pendingReceipts(next), []);
     assert.deepEqual((await manager.acceptance(next)).blocked, []);
   }
+});
+
+test('invalid process IDs offer scoped candidates without guessing a target or repeating a command', async t => {
+  const { manager, children } = fixture(t);
+  const call = toolCaller(manager);
+  const active = await manager.start(scope, {
+    command: "process.stdout.write('private-output');process.stdin.pipe(process.stdout)", interactive: true,
+  });
+  const older = await manager.start({ ...scope, run: 'older' }, { command: "console.log('command-canary')" });
+  const other = await manager.start({ ...scope, session: 'other' }, { command: "console.log('other-session')" });
+  const invalid = { process_id: active.process_id.slice(0, 8) + '-placeholder' };
+  for (const name of ['process_read', 'process_write', 'process_stop']) {
+    const { value } = await call(name, name === 'process_write' ? { ...invalid, input: 'no-input' } : invalid);
+    assert.equal(value.code, 'PROCESS_NOT_FOUND');
+    assert.equal(value.notExecuted, true);
+    assert.match(value.error, /process_list.*process_id.*process_read/);
+    assert.deepEqual(value.candidates.map((c: { process_id: string }) => c.process_id),
+      [active.process_id, older.process_id]);
+    assert.equal(value.candidates[0].pending, true);
+    assert.equal(value.candidates[1].pending, false);
+    assert.doesNotMatch(JSON.stringify(value), /stdout|private-output|command-canary|other-session|no-input/);
+    assert.ok(!JSON.stringify(value).includes(other.process_id));
+  }
+  assert.equal(children.length, 3);
+  assert.equal(manager.pendingReceipts(scope)[0].status, 'running');
+  const read = await call('process_read', { process_id: active.process_id, cursor: 0 });
+  assert.equal(read.value.output, 'private-output');
+  assert.equal(read.value.status, 'running');
 });
 
 test('foreground shell reports real nonzero status, drains both streams and coalesces previews', async t => {

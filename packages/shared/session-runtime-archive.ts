@@ -35,6 +35,8 @@ const historyLocks = `
     BEGIN SELECT RAISE(ABORT,'immutable session runtime history'); END;
   CREATE TRIGGER IF NOT EXISTS immutable_session_runtime_history_delete
     BEFORE DELETE ON records WHEN OLD.kind='session-runtime-history'
+      AND EXISTS (SELECT 1 FROM records WHERE kind='session' AND owner=OLD.owner
+                  AND id=json_extract(OLD.data,'$.sessionId'))
     BEGIN SELECT RAISE(ABORT,'immutable session runtime history'); END;`;
 const chunkSchema = `
   CREATE TABLE IF NOT EXISTS session_runtime_archive_chunks (
@@ -46,7 +48,19 @@ const chunkSchema = `
     BEGIN SELECT RAISE(ABORT,'immutable session runtime chunk'); END;
   CREATE TRIGGER IF NOT EXISTS immutable_session_runtime_chunk_delete
     BEFORE DELETE ON session_runtime_archive_chunks
+    WHEN EXISTS (SELECT 1 FROM records WHERE kind='session' AND owner=OLD.owner AND id=OLD.session_id)
     BEGIN SELECT RAISE(ABORT,'immutable session runtime chunk'); END;`;
+
+/** The archive remains immutable while its owning session exists. Its
+ * chunks are scoped to this exact session, never shared between forks. */
+export function purgeRuntimeSessionArchive(db: DatabaseSync, owner: string, sessionId: string) {
+  if (!db.isTransaction || db.prepare("SELECT 1 FROM records WHERE kind='session' AND owner=? AND id=?").get(owner, sessionId))
+    throw Error('需要在会话删除事务中释放上下文。');
+  db.prepare(`DELETE FROM records WHERE kind='session-runtime-history'
+              AND owner=? AND json_extract(data,'$.sessionId')=?`).run(owner, sessionId);
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_runtime_archive_chunks'").get())
+    db.prepare('DELETE FROM session_runtime_archive_chunks WHERE owner=? AND session_id=?').run(owner, sessionId);
+}
 
 // A fixed gear hash lets repeated regions reuse chunks even when a message is
 // inserted earlier in the JSON. Chunk hashes and the full source hash are SHA-256.

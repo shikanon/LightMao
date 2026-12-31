@@ -76,6 +76,8 @@ export interface AgentPlan {
 export interface GoalEvidence {
   /** Host-created, content-addressed audit report. Never accepted from model evidence. */
   goalReport?: 'project' | 'local';
+  /** Exact session file version captured by the host for goal review. */
+  reportVersion?: import('./session-workspace.ts').WorkspaceRef;
   kind: 'file' | 'engine-job' | 'playtest' | 'media-job' | 'visual-assessment' | 'audio-assessment' | 'motion-assessment' | 'event-observation';
   ref: string;
   summary: string;
@@ -393,6 +395,9 @@ export interface Run {
   browserPreference?: 'system'|'panel';
   /** Domain result held separately from the execution lifecycle. */
   delivery?: { status: 'failed'|'partial'|'unverified'|'blocked'|'awaiting_user'; refs:string[] };
+  hasReportDraft?: boolean;
+  /** Exact session version delivered with this reply. Does not imply a read receipt. */
+  workspaceDelivery?: import('./session-workspace.ts').WorkspaceRef;
   assetIds?: string[];
   referenceIds?: string[];
   id: string;
@@ -416,6 +421,9 @@ export interface Run {
   toolErrorCount?: number;
   toolContext?: { originalChars: number; retainedChars: number };
   historyContext?: HistoryContextStats;
+}
+export function canInspectDrafts(run?: Pick<Run,'goalId'|'status'|'delivery'|'hasReportDraft'>) {
+  return !!run?.hasReportDraft && run.status !== 'completed';
 }
 export interface HistoryContextStats {
   estimatedTokens: number;

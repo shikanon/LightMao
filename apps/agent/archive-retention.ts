@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { collectWorkspaceGarbage, purgeWorkspace } from './workspace-storage.ts';
+import { collectSessionAttachments, purgeSessionState } from './session-lifecycle.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { RECORD_CONTEXT_JSON } from '../../packages/shared/store.ts';
 
@@ -15,11 +17,10 @@ import { RECORD_CONTEXT_JSON } from '../../packages/shared/store.ts';
  *     earlier auto-cleanup design);
  *   - preview (dry run) before any destructive operation;
  *   - bounded batches and a persisted report for every apply;
- *   - opt-in sweeps for general history, independent of the short recovery
- *     window for sessions explicitly archived by their owner;
+ *   - separate opt-in sweeps for general history and explicitly archived chats;
  *   - FTS index rows are removed by the records DELETE triggers.
  *
- * Memory notes / goals / experience records are never touched.
+ * Project memory and independent audit records are not session-owned.
  */
 
 export const RETENTION_CONFIG_KIND = 'archive-retention-config-v1';
@@ -49,7 +50,7 @@ export type RetentionConfig = {
 
 export const DEFAULT_RETENTION = Object.freeze({
   enabled: false,
-  archivedSessionHours: 24,
+  archivedSessionHours: 0,
   payloadDays: 120,
   sessionDays: 365,
   minAgeDays: 14,
@@ -138,40 +139,57 @@ function isoCutoff(days: number, minAgeDays: number, nowMs: number): string {
   return new Date(nowMs - effectiveDays * 86_400_000).toISOString();
 }
 
+// A standalone payload can expire only if neither a live consumer nor a
+// retained workspace version needs it. All three session-deletion paths
+// share the stronger checks below, including idle or archived children.
+const LIVE_LINK = `EXISTS (
+  SELECT 1 FROM records link INDEXED BY records_session_links_v1 WHERE link.owner=s.owner
+    AND link.kind IN ('board-lane','run','agent-goal')
+    AND ${RECORD_CONTEXT_JSON.sessionId}=s.id
+    AND (link.kind='board-lane' OR json_extract(link.data,'$.status')
+         IN ('running','queued','active','reviewing','waiting_permission'))
+)`;
 const PROTECTED_SESSION = `(
   COALESCE(json_extract(s.data,'$.pinned'),0)=1
   OR COALESCE(json_extract(s.data,'$.status'),'idle') IN ('running','queued')
   OR json_extract(s.data,'$.activeRunId') IS NOT NULL
+  OR ${LIVE_LINK}
+  OR (s.owner,s.id) IN (
+    SELECT owner, ${RECORD_CONTEXT_JSON.sessionId} FROM records
+    WHERE kind IN ('subagent-task','task-occurrence','playtest') AND ${RECORD_CONTEXT_JSON.sessionId} IS NOT NULL
+      AND json_extract(data,'$.status') IN ('queued','running','preparing')
+  )
+)`;
+const HAS_CHILD = `EXISTS (
+  SELECT 1 FROM records child INDEXED BY records_session_parent_v1
+  WHERE child.kind='session' AND child.owner=s.owner
+    AND ${RECORD_CONTEXT_JSON.parentId} IS NOT NULL AND ${RECORD_CONTEXT_JSON.parentId}=s.id
+    AND json_extract(child.data,'$.projectId') IS json_extract(s.data,'$.projectId')
 )`;
 
-// Forks copy the visible message prefix, but inherited tool archives still
-// belong to their original sessions. Only visible run IDs protect payloads.
-// Prefix and citation verification also needs every ancestor session, even
-// with no tool calls. UNION deduplicates visited IDs to terminate cycles.
-const FORK_RUNS = `WITH RECURSIVE protected_fork_runs AS MATERIALIZED (
-  SELECT DISTINCT s.owner, json_extract(s.data,'$.parentId') AS parentId,
-         json_extract(s.data,'$.projectId') AS projectId,
+// The CLI can also preview an untouched database in read-only mode. Do not
+// install a schema from a preview or silently ignore a broken evidence table.
+function evidenceView(db: DatabaseSync) {
+  const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_evidence'").get();
+  return `WITH evidence(owner,session_id,run_id,ref) AS (
+    ${table ? 'SELECT owner,session_id,run_id,ref FROM workspace_evidence' : 'SELECT NULL,NULL,NULL,NULL WHERE 0'}
+  )`;
+}
+
+const FORK_RUNS = `, protected_fork_runs AS MATERIALIZED (
+  SELECT DISTINCT s.id AS childId, json_extract(s.data,'$.projectId') AS projectId,
          json_extract(m.value,'$.runId') AS runId
   FROM records s CROSS JOIN json_each(s.data,'$.messages') m
   WHERE s.kind='session' AND s.owner=? AND json_extract(s.data,'$.parentId') IS NOT NULL
-    AND ${PROTECTED_SESSION}
-    AND ((json_extract(s.data,'$.forkRunId') IS NOT NULL AND json_extract(m.value,'$.runId') IS NOT NULL)
-      OR (json_extract(m.value,'$.sample')=1 AND json_extract(m.value,'$.id')=json_extract(s.data,'$.forkPoint')))
-), protected_ancestors(owner,projectId,id) AS MATERIALIZED (
-  SELECT owner,projectId,parentId FROM protected_fork_runs
-  UNION
-  SELECT a.owner, a.projectId, json_extract(p.data,'$.parentId')
-  FROM protected_ancestors a CROSS JOIN records p
-    ON p.kind='session' AND p.owner=a.owner AND p.id=a.id
-  WHERE json_extract(p.data,'$.projectId')=a.projectId
-    AND json_extract(p.data,'$.parentId') IS NOT NULL
-    AND (json_extract(p.data,'$.forkRunId') IS NOT NULL OR json_extract(p.data,'$.forkPoint') IS NOT NULL)
+    AND json_extract(s.data,'$.forkRunId') IS NOT NULL AND json_extract(m.value,'$.runId') IS NOT NULL
 )`;
-const FORK_PROTECTS_DETAIL = `EXISTS (
-  SELECT 1 FROM protected_fork_runs f
-  WHERE f.projectId=json_extract(d.data,'$.projectId') AND f.runId=json_extract(d.data,'$.runId')
+const EVIDENCE_MATCH = `e.owner=d.owner AND e.ref=d.id AND e.run_id=json_extract(d.data,'$.runId')`;
+const EXTERNAL_REFERENCE = `EXISTS (
+  SELECT 1 FROM records d JOIN evidence e ON ${EVIDENCE_MATCH}
+  WHERE d.kind='tool-detail' AND d.owner=s.owner AND json_extract(d.data,'$.sessionId')=s.id
+    AND e.session_id<>s.id
 )`;
-
+const CAN_PURGE = `NOT ${PROTECTED_SESSION} AND NOT ${HAS_CHILD} AND NOT ${EXTERNAL_REFERENCE}`;
 const PROTECTED_SESSION_NOT_EXISTS = `
   AND NOT EXISTS (
     SELECT 1 FROM records s
@@ -179,20 +197,21 @@ const PROTECTED_SESSION_NOT_EXISTS = `
       AND s.id = json_extract(d.data,'$.sessionId')
       AND ${PROTECTED_SESSION}
   )
-  AND NOT ${FORK_PROTECTS_DETAIL}`;
+  AND NOT EXISTS (SELECT 1 FROM evidence e WHERE ${EVIDENCE_MATCH})
+  AND NOT EXISTS (
+    SELECT 1 FROM protected_fork_runs f
+    WHERE f.projectId=json_extract(d.data,'$.projectId') AND f.runId=json_extract(d.data,'$.runId')
+      AND f.childId<>json_extract(d.data,'$.sessionId')
+  )`;
 
 const OLD_SESSION = `
   COALESCE(json_extract(s.data,'$.updatedAt'), json_extract(s.data,'$.createdAt')) < ?
   AND json_extract(s.data,'$.archivedAt') IS NULL
-  AND NOT ${PROTECTED_SESSION}
-  AND NOT EXISTS (
-    SELECT 1 FROM protected_ancestors a
-    WHERE a.id=s.id AND a.owner=s.owner AND a.projectId=json_extract(s.data,'$.projectId')
-  )
+  AND ${CAN_PURGE}
   AND NOT EXISTS (
     SELECT 1 FROM records d
     WHERE d.kind='tool-detail' AND d.owner=s.owner AND json_extract(d.data,'$.sessionId')=s.id
-      AND (json_extract(d.data,'$.at') IS NULL OR json_extract(d.data,'$.at') >= ? OR ${FORK_PROTECTS_DETAIL})
+      AND (json_extract(d.data,'$.at') IS NULL OR json_extract(d.data,'$.at') >= ?)
   )`;
 
 export type RetentionPlan = {
@@ -224,7 +243,7 @@ export function planRetention(
 
   const payloadRow = db
     .prepare(
-      `${FORK_RUNS}
+      `${evidenceView(db)}${FORK_RUNS}
        SELECT count(*) AS n, COALESCE(sum(octet_length(p.data)),0) AS bytes
        FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
        WHERE p.kind='tool-payload' AND p.owner=?
@@ -236,18 +255,18 @@ export function planRetention(
 
   const sessionAgg = cfg.purgeSessions ? db
     .prepare(
-      `${FORK_RUNS}
-       SELECT count(*) AS n, COALESCE(sum(length(s.data)),0) AS bytes
+      `${evidenceView(db)}
+       SELECT count(*) AS n, COALESCE(sum(octet_length(s.data)),0) AS bytes
        FROM records s
        WHERE s.kind='session' AND s.owner=?
          AND ${OLD_SESSION}`,
     )
-    .get(owner, owner, sessionCutoff, archiveProtectionCutoff) as { n: number; bytes: number } : undefined;
+    .get(owner, sessionCutoff, archiveProtectionCutoff) as { n: number; bytes: number } : undefined;
 
   // Tool archives belonging to those sessions (for accurate space preview).
   const sessionArchive = cfg.purgeSessions ? db
     .prepare(
-      `${FORK_RUNS}, old_sessions AS (
+      `${evidenceView(db)}, old_sessions AS (
          SELECT id FROM records s
          WHERE s.kind='session' AND s.owner=?
            AND ${OLD_SESSION}
@@ -255,12 +274,12 @@ export function planRetention(
        SELECT count(DISTINCT d.id) AS details,
               count(DISTINCT p.id) AS payloads,
               COALESCE(sum(octet_length(p.data)),0) AS payloadBytes,
-              COALESCE(sum(CASE WHEN json_extract(d.data,'$.at') >= ? THEN octet_length(p.data) END),0) AS additionalPayloadBytes
+              COALESCE(sum(CASE WHEN json_extract(d.data,'$.at') >= ? OR EXISTS (SELECT 1 FROM evidence e WHERE ${EVIDENCE_MATCH}) THEN octet_length(p.data) END),0) AS additionalPayloadBytes
        FROM old_sessions os
        LEFT JOIN records d ON d.kind='tool-detail' AND d.owner=? AND json_extract(d.data,'$.sessionId')=os.id
        LEFT JOIN records p ON p.kind='tool-payload' AND p.owner=d.owner AND p.id=d.id`,
     )
-    .get(owner, owner, sessionCutoff, archiveProtectionCutoff, payloadCutoff, owner) as
+    .get(owner, sessionCutoff, archiveProtectionCutoff, payloadCutoff, owner) as
       { details: number; payloads: number; payloadBytes: number; additionalPayloadBytes: number } : undefined;
 
   const payloadCandidates = Number(payloadRow.n ?? 0);
@@ -293,7 +312,7 @@ export type GcReport = {
   id: string;
   owner: string;
   at: string;
-  mode: 'apply' | 'archived';
+  mode: 'apply' | 'archived' | 'delete';
   cutoff: { payload: string; session: string };
   deletedPayloads: number;
   freedPayloadBytes: number;
@@ -342,8 +361,13 @@ function saveReport(db: DatabaseSync, report: GcReport) {
 
 type SessionRow = { id: string; bytes: number };
 
-// Both policies use the same owner-scoped cascade, in the transaction that
-// selected the sessions. Project files, memory, and immutable audit records stay intact.
+// Files are reclaimed only after the transaction commits. Retry queued
+// deletions on subsequent idle ticks, even when no expiry policy is enabled.
+function collectGarbage(db: DatabaseSync) {
+  collectWorkspaceGarbage(db);
+  collectSessionAttachments(db);
+}
+
 function sessionCleanup(db: DatabaseSync, report: GcReport) {
   const { owner } = report;
   const details = db.prepare(
@@ -354,6 +378,7 @@ function sessionCleanup(db: DatabaseSync, report: GcReport) {
   );
   const remove = db.prepare('DELETE FROM records WHERE kind=? AND owner=? AND id=?');
   return (session: SessionRow) => {
+    purgeWorkspace(db, owner, session.id);
     for (const detail of details.all(owner, session.id)) {
       const deleted = payload.get(owner, detail.id);
       if (deleted) {
@@ -363,7 +388,7 @@ function sessionCleanup(db: DatabaseSync, report: GcReport) {
       remove.run('tool-detail', owner, detail.id);
       report.deletedToolDetails++;
     }
-    remove.run('session', owner, session.id);
+    purgeSessionState(db, owner, session.id);
     report.deletedSessions++;
     report.deletedSessionBytes += session.bytes;
   };
@@ -372,34 +397,58 @@ function sessionCleanup(db: DatabaseSync, report: GcReport) {
 const archivedAt = RECORD_CONTEXT_JSON.archivedAt;
 const HOUR = 3_600_000;
 
-/** Explicitly archived chats have their own clock, including for accounts
- * without a maintenance config. Only read the partial index on idle ticks. */
+/** Explicit user deletion requires the exact archived revision the user saw.
+ * A concurrent restore, re-archive, or new dependency wins over a stale dialog. */
+export function deleteArchivedSession(
+  db: DatabaseSync, owner: string, id: string, input: { archivedAt: string; revision: number },
+) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db.prepare(`${evidenceView(db)}
+      SELECT s.id, octet_length(s.data) AS bytes, ${archivedAt} AS archivedAt,
+             COALESCE(json_extract(s.data,'$.revision'),0) AS revision,
+             ${CAN_PURGE} AS allowed,
+             json_extract(s.data,'$.pinned') AS pinned, ${HAS_CHILD} AS hasChild
+      FROM records s WHERE s.kind='session' AND s.owner=? AND s.id=?`).get(owner, id);
+    if (!row) throw Object.assign(Error('会话不存在。'), { statusCode: 404, code: 'SESSION_NOT_FOUND' });
+    if (!row.archivedAt || row.archivedAt !== input.archivedAt || row.revision !== input.revision)
+      throw Object.assign(Error('会话已变化或已恢复，请刷新后再确认删除。'), { statusCode: 409, code: 'SESSION_CHANGED' });
+    if (!row.allowed)
+      throw Object.assign(Error(row.pinned ? '请先取消置顶再删除。'
+        : row.hasChild ? '仍有会话分支依赖此会话，请先处理分支。'
+        : '仍有任务、看板或其他会话引用此会话，请先解除关联。'),
+        { statusCode: 409, code: 'SESSION_IN_USE' });
+    const report = newReport(owner, Date.now(), 'delete', { payload: '', session: input.archivedAt });
+    sessionCleanup(db, report)(row as SessionRow);
+    report.batches = 1;
+    saveReport(db, report);
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+  collectGarbage(db);
+  return { deleted: true };
+}
+
+/** Archive expiry is opt-in, independent of the general maintenance policy. */
 export function sweepArchivedSessions(db: DatabaseSync, nowMs = Date.now()): GcReport[] {
   const owners = db.prepare(
-    `SELECT DISTINCT owner FROM records INDEXED BY records_archived_sessions_v1
-     WHERE kind='session' AND ${archivedAt} IS NOT NULL AND ${archivedAt} <= ?`,
-  ).all(new Date(nowMs - HOUR).toISOString());
-  if (!owners.length) return [];
+    `SELECT owner FROM records WHERE kind=? AND
+       CASE WHEN json_valid(data) THEN json_extract(data,'$.archivedSessionHours') > 0 END`,
+  ).all(RETENTION_CONFIG_KIND);
+  if (!owners.length) {
+    collectGarbage(db);
+    return [];
+  }
   const reports: GcReport[] = [];
   // A surviving child needs the original session to validate its inherited
   // history. Removing leaves first also handles a whole archived fork tree.
-  const candidates = db.prepare(`
+  const candidates = db.prepare(`${evidenceView(db)}
     SELECT s.id, octet_length(s.data) AS bytes FROM records s INDEXED BY records_archived_sessions_v1
     WHERE s.kind='session' AND s.owner=? AND ${archivedAt} IS NOT NULL AND ${archivedAt} <= ?
       AND strftime('%Y-%m-%dT%H:%M:%fZ',${archivedAt}) = ${archivedAt}
-      AND NOT ${PROTECTED_SESSION}
-      AND NOT EXISTS (
-        SELECT 1 FROM records child INDEXED BY records_session_parent_v1
-        WHERE child.kind='session' AND child.owner=s.owner
-          AND ${RECORD_CONTEXT_JSON.parentId} IS NOT NULL AND ${RECORD_CONTEXT_JSON.parentId}=s.id
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM records link INDEXED BY records_session_links_v1 WHERE link.owner=s.owner
-          AND link.kind IN ('board-lane','run','agent-goal')
-          AND ${RECORD_CONTEXT_JSON.sessionId}=s.id
-          AND (link.kind='board-lane' OR json_extract(link.data,'$.status')
-               IN ('running','queued','active','reviewing','waiting_permission'))
-      )
+      AND ${CAN_PURGE}
     ORDER BY ${archivedAt}, s.id LIMIT ?`);
   for (const row of owners) {
     const owner = String(row.owner);
@@ -423,6 +472,7 @@ export function sweepArchivedSessions(db: DatabaseSync, nowMs = Date.now()): GcR
       throw error;
     }
   }
+  collectGarbage(db);
   return reports;
 }
 
@@ -446,7 +496,7 @@ export function applyRetention(
 
   // ---- 1) Expired standalone tool-payload blobs -------------------------
   const selectPayloadIds = db.prepare(
-    `${FORK_RUNS}
+    `${evidenceView(db)}${FORK_RUNS}
      SELECT p.rowid AS rid, octet_length(p.data) AS bytes
      FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
      WHERE p.kind='tool-payload' AND p.owner=?
@@ -480,22 +530,23 @@ export function applyRetention(
 
   // ---- 2) Optional whole old-session cascade ----------------------------
   if (cfg.purgeSessions) {
-    const selectSessions = db.prepare(
-      `${FORK_RUNS}
-       SELECT id, length(data) AS bytes FROM records s
+    const selection = `${evidenceView(db)}
+       SELECT id, octet_length(data) AS bytes FROM records s
        WHERE s.kind='session' AND s.owner=?
-         AND ${OLD_SESSION}
-       ORDER BY rowid LIMIT ?`,
-    );
+         AND ${OLD_SESSION}`;
+    // A newly unblocked parent wasn't in the preview. Defer it until
+    // the next sweep and recheck every queued candidate inside its batch.
+    const candidates = db.prepare(selection + ' ORDER BY rowid LIMIT ?')
+      .all(owner, sessionCutoff, archiveProtectionCutoff, maxRows).map(row => row.id);
+    const selectSessions = db.prepare(selection + ' AND s.id IN (SELECT value FROM json_each(?))');
     const removeSession = sessionCleanup(db, report);
-    let sessionGuard = 0;
-    while (report.deletedSessions < maxRows && sessionGuard++ < 1000) {
+    for (const ids of chunk(candidates, 200)) {
       opts.signal?.throwIfAborted();
       let sessions: SessionRow[];
       db.exec('BEGIN IMMEDIATE');
       try {
         sessions = selectSessions.all(
-          owner, owner, sessionCutoff, archiveProtectionCutoff, Math.min(200, maxRows - report.deletedSessions),
+          owner, sessionCutoff, archiveProtectionCutoff, JSON.stringify(ids),
         ) as typeof sessions;
         for (const session of sessions) removeSession(session);
         db.exec('COMMIT');
@@ -503,16 +554,14 @@ export function applyRetention(
         db.exec('ROLLBACK');
         throw error;
       }
-      if (!sessions.length) break;
-      report.batches++;
-      if (sessions.length < 200) break;
+      if (sessions.length) report.batches++;
     }
   }
 
   report.remainingPayloadCandidates = Number(
     db
       .prepare(
-        `${FORK_RUNS}
+        `${evidenceView(db)}${FORK_RUNS}
          SELECT count(*) AS n FROM records p JOIN records d ON d.kind='tool-detail' AND d.id=p.id AND d.owner=p.owner
          WHERE p.kind='tool-payload' AND p.owner=? AND json_extract(d.data,'$.at') < ?
          ${PROTECTED_SESSION_NOT_EXISTS}`,
@@ -521,6 +570,7 @@ export function applyRetention(
   );
 
   saveReport(db, report);
+  if (cfg.purgeSessions) collectGarbage(db);
   return report;
 }
 

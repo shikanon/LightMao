@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { SessionVersion } from './features/message-files';
 import type { ExpertTeamChoice } from '../../../packages/shared/expert-teams';
 import type {
   CloudBootstrap,
@@ -19,6 +20,10 @@ export type Page =
   | 'schedules'
   | 'settings';
 export type SkillTrial = { skillId: string; task?: string; sharedProfileId?: string };
+export type SessionPreview = { projectId: string } & (
+  | { url: string }
+  | { path: string; sessionVersion?: SessionVersion }
+);
 export interface WorkspaceContext {
   cloud: CloudBootstrap;
   catFood?: CatFoodBalance;
@@ -34,7 +39,11 @@ export interface WorkspaceContext {
   openBilling: () => void;
   openPersonalSettings?: () => void;
   openPersonalMessage?: (location: import('../../../packages/shared/personal-agent').PersonalLocation) => void;
-  openSession: (id: string, messageId?: string, draft?: string) => void;
+  openSession: (id: string, messageId?: string, draft?: string, options?: {
+    skillId?: string; preview?: SessionPreview;
+  }) => void;
+  pendingPreview?: SessionPreview;
+  consumePreview: () => void;
   pendingDraft?: string;
   pendingSkillId?: string;
   consumeDraft: () => void;

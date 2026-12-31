@@ -134,7 +134,7 @@ test('maintenance retention apply requires explicit confirm and reports', async 
     assert.equal(cfgRes.statusCode, 200);
     const cfg = JSON.parse(cfgRes.body);
     assert.equal(cfg.enabled, false);
-    assert.equal(cfg.archivedSessionHours, 24);
+    assert.equal(cfg.archivedSessionHours, 0);
 
     await app.inject({
       method: 'PUT', url: '/local/maintenance/archive/retention',

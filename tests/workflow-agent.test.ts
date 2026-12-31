@@ -473,6 +473,8 @@ test(
       assert.equal(goal.evidence[0].kind, 'file');
       const audit = goal.evidence.find(item => item.goalReport)!;
       assert.equal(audit.goalReport, 'project');
+      assert.ok(audit.reportVersion?.version);
+      assert.ok(audit.reportVersion?.id);
       assert.match(audit.ref, /^\.lightmao\/reports\/goal-/);
       const report = await readFile(join(project.root, audit.ref), 'utf8');
       assert.match(report, /goal.txt/);

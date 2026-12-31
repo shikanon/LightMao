@@ -16,6 +16,7 @@ type Ticket = {
   approvalId?: string;
 };
 export type PlanApproval = {
+  sessionId?: string;
   id: string;
   planRevision: number;
   definition: string;

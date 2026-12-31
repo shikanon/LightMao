@@ -6,6 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { join, sep } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
 import { Account } from '../apps/agent/personal/account.ts';
+import { personalDisplayText } from '../apps/agent/personal/display.ts';
 import { fixture, board } from './helpers/task-board.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type {
@@ -142,7 +143,9 @@ test('single global conversation does not create a project for a discussion, pro
     ['review', 'reported', 'completed', 'blocked'].includes(s.works[0].state),
   );
   const work = outcome.works[0];
-  assert.notEqual(work.state, 'blocked', JSON.stringify(outcome.messages.slice(-3)));
+  assert.equal(work.state, 'reported', JSON.stringify(outcome.messages.slice(-3)));
+  assert.equal(outcome.pending, 0);
+  assert.deepEqual(work.allowed, []);
   const created = (await f.bootstrap()).projects.filter((p) => p.name === '空白文稿');
   assert.equal(created.length, 1);
   assert.equal(await readFile(join(created[0].root, '说明.md'), 'utf8'), '# 委托交付');
@@ -162,10 +165,47 @@ test('single global conversation does not create a project for a discussion, pro
   assert.equal(after.works[0].sessionId, work.sessionId);
 });
 
+test('plain replies need no acceptance and never claim verified execution', async (t) => {
+  const f = await setup(t);
+  const initial = await f.submit(
+    '请在「' + f.project.name + '」整理说明。',
+    plan(assignment(f.project.name)),
+  );
+  await f.show(initial.messages.at(-1)!);
+  const done = await f.untilPersonal(s => s.messages.some(m => m.kind === 'result'));
+  const [work] = done.works;
+  assert.equal(work.state, 'reported');
+  assert.equal(done.pending, 0);
+  assert.deepEqual(work.allowed, []);
+  assert.match(work.detail!, /未记录到实际执行/);
+  assert.equal((await f.call(base + '/control', {
+    id: work.id, version: work.version, action: 'accept',
+  })).statusCode, 409);
+  // Before this change, a plain text reply created a review gate. Reopen
+  // such a database and verify that no acceptance or new run is recorded.
+  const { Store } = await import('../packages/shared/store.ts');
+  const store = new Store(join(f.dir, 'local.sqlite'));
+  try {
+    const changes = store.db.prepare(
+      "UPDATE records SET data=json_set(data,'$.state','review') WHERE kind='personal-work' AND id=?",
+    ).run(work.id);
+    assert.equal(changes.changes, 1);
+  } finally {
+    store.close();
+  }
+  await f.restart();
+  await f.bootstrap();
+  const restored = await f.state();
+  assert.equal(restored.pending, 0);
+  assert.equal(restored.works[0].state, 'reported');
+  assert.equal(restored.next, done.next);
+  assert.equal(restored.works[0].sessionId, work.sessionId);
+});
+
 test('explicit approval must be newer than the displayed plan and cannot be repeated', async (t) => {
   const f = await setup(t);
-  const prompt = '请给「' + f.project.name + '」增加导出功能，等我确认后再开始。';
-  const state = await f.submit(prompt, approvedPlan(assignment(f.project.name)));
+  const prompt = '请给「' + f.project.name + '」增加导出功能，等我确认后再开始，交付后由我验收。';
+  const state = await f.submit(prompt, approvedPlan(assignment(f.project.name, { review: true })));
   const work = state.works[0];
   assert.equal(work?.state, 'planned', JSON.stringify(state.messages.at(-1)));
   assert.equal(
@@ -200,6 +240,9 @@ test('explicit approval must be newer than the displayed plan and cannot be repe
   assert.ok(dispatch);
   assert.match(dispatch.history, /明确确认了本版开工计划/);
   assert.match(dispatch.history, /不能替代对具体内容/);
+  await f.restart();
+  await f.bootstrap();
+  assert.equal((await f.state()).works[0].state, 'review');
   const accepted = await f.control(end.works[0], 'accept');
   assert.equal(accepted.works[0].state, 'completed');
 });
@@ -347,7 +390,7 @@ test('model cannot turn a read-only research delegation into a write', async (t)
   const status = await f.show(s.messages.at(-1)!);
   assert.notEqual(status.works[0].state, 'confirm');
   const end = await f.untilPersonal((state) =>
-    ['completed', 'review', 'blocked'].includes(state.works[0].state),
+    ['reported', 'blocked'].includes(state.works[0].state),
   );
   assert.ok(end.works[0].sessionId);
   await assert.rejects(readFile(join(f.project.root, '说明.md')), { code: 'ENOENT' });
@@ -470,7 +513,7 @@ test('draft, sent attachment and delivered copy have independent lifetimes. Clea
   });
   assert.equal(upload.statusCode, 200, upload.body);
   const input = {
-    ...request('请在「' + f.project.name + '」按附件整理文稿'),
+    ...request('请在「' + f.project.name + '」按附件整理文稿，交付后由我验收。'),
     attachmentIds: [attachment],
     draftRevision: 1,
   };
@@ -481,7 +524,7 @@ test('draft, sent attachment and delivered copy have independent lifetimes. Clea
   const asset = base + '/attachments/' + attachment;
   await f.good(asset, undefined, 'DELETE');
   assert.equal((await f.call(asset)).statusCode, 200);
-  const proposal = await f.submit(input, plan(assignment(f.project.name)));
+  const proposal = await f.submit(input, plan(assignment(f.project.name, { review: true })));
   await f.good(asset, undefined, 'DELETE');
   assert.equal((await f.call(asset)).statusCode, 200);
   await f.show(proposal.messages.at(-1)!);
@@ -540,7 +583,7 @@ test('amendments preserve constraints and approval boundaries. A stale approval 
   assert.equal(stale.works[0].state, 'confirm');
   assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
   await f.control(stale.works[0], 'confirm');
-  const end = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const end = await f.untilPersonal((s) => s.works[0].state === 'reported');
   const session = await f.good<SessionView>('/local/sessions/' + end.works[0].sessionId);
   assert.equal(session.messages.filter((m) => m.role === 'user').length, 1);
   assert.match(session.messages[0].text, /禁止发布/);
@@ -721,6 +764,9 @@ test('explicit downstream work stays unstarted until the exact upstream revision
   assert.equal(later.sessionId, undefined);
   assert.ok(!(await f.bootstrap()).projects.some((p) => p.name === '临港'));
   assert.match(first.detail!, /等你验收/);
+  await f.restart();
+  await f.bootstrap();
+  assert.equal((await f.state()).works.find(w => w.id === first.id)?.state, 'review');
   await f.control(first, 'accept');
   const final = await f.untilPersonal(
     (s) => s.works.find((w) => w.id === later.id)?.state === 'reported',
@@ -758,7 +804,7 @@ test('plan-only discussion can be adopted explicitly. Only the referenced design
   assert.equal(shown.works[0].state, 'confirm');
   assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
   await f.control(shown.works[0], 'confirm');
-  const result = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const result = await f.untilPersonal((s) => s.works[0].state === 'reported');
   const session = await f.good<SessionView>('/local/sessions/' + result.works[0].sessionId);
   const user = session.messages[0];
   assert.equal(user.text, prompt);
@@ -811,7 +857,7 @@ test('conflicting, archived, and renamed projects require an unambiguous current
   const confirm = await f.show(newPlan);
   assert.equal(confirm.works[0].state, 'confirm');
   await f.control(confirm.works[0], 'confirm');
-  const end = await f.untilPersonal((s) => s.works[0].state === 'review');
+  const end = await f.untilPersonal((s) => s.works[0].state === 'reported');
   assert.equal(end.works[0].projectId, b.id);
   assert.equal((await f.bootstrap()).projects.length, 3);
 });
@@ -951,6 +997,41 @@ test('a typed choice only resolves the visible question, with a single structure
     f.toolResults.some((value) => value.includes('完整版') && value.includes('selection')),
     JSON.stringify(f.toolResults).slice(0, 350),
   );
+});
+
+test('personal display preserves ordinary questions and quoted text around credential fields', () => {
+  const explanation = '登录密码是什么？请解释 password reset 的流程。';
+  assert.equal(personalDisplayText(explanation), explanation);
+  assert.equal(
+    personalDisplayText('样例（密码 "Example Only!"），保留原稿。\nAPI_KEY=sample123'),
+    '样例（密码 ••••••），保留原稿。\nAPI_KEY=••••••',
+  );
+});
+
+test('personal chat masks credentials in messages, plans, search and quotes without changing a plan receipt', async (t) => {
+  const f = await setup(t);
+  const example = 'Example-Only*42&9';
+  const original = '新建白桦项目整理演示稿。BOARD_CREATE\n样例密码：' + example;
+  const page = await f.submit(
+    original,
+    approvedPlan(assignment('白桦', { constraints: ['样例密码 ' + example + '，保留原稿'] })),
+  );
+  const [source, proposal] = page.messages;
+  assert.equal(proposal.kind, 'plan');
+  assert.ok(!JSON.stringify(page).includes(example));
+  assert.match(source.text, /样例密码：••••••/);
+  assert.match(proposal.text, /样例密码 ••••••，保留原稿/);
+  const hits = await f.good<{ preview: string }[]>(base + '/search', { query: '样例密码' });
+  assert.equal(hits.length, 2);
+  assert.ok(hits.every((hit) => !hit.preview.includes(example)));
+  await f.good(
+    base + '/draft',
+    { revision: 0, text: '', attachmentIds: [], replyTo: source.id },
+    'PUT',
+  );
+  assert.equal((await f.state()).draft?.replyPreview, source.text);
+  assert.equal((await f.show(proposal)).works[0].state, 'confirm');
+  assert.ok(f.prompts.some((text) => text.includes(example)));
 });
 
 test('local search locates old messages and dates but cannot read personal notes. Draft citations survive restart and cannot be swapped at send time', async (t) => {

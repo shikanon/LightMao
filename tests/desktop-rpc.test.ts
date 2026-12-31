@@ -101,7 +101,7 @@ test('desktop transport isolates cloud and native credentials and rejects foreig
       unhandle() {},
     },
     async fetch(url: string, options: RequestInit) {
-      assert.equal(url, 'https://lightmao.tensorbytes.com/api/health?check=1');
+      assert.equal(url, 'https://api.lightmao.tensorbytes.com/api/health?check=1');
       assert.equal(new Headers(options.headers).has('cookie'), false);
       return Response.json({ cloud: true });
     },

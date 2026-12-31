@@ -101,32 +101,55 @@ test('compound requests, substantive plans and multi-source execution can enable
 
 test('model-authored Markdown is lazy, scoped, paged, idempotent and detects tampering', async t => {
   const { ActStageFile } = await import('../apps/agent/act-stage-file.ts');
+  const { SessionWorkspace } = await import('../apps/agent/session-workspace.ts');
+  const { Store } = await import('../packages/shared/store.ts');
   const fs = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = await fs.mkdtemp(join(tmpdir(), 'lm-note-'));
-  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const db = join(dir, 'local.sqlite');
+  let store = new Store(db);
+  t.after(() => { store.close(); return fs.rm(dir, {recursive:true, force:true}); });
   const scope = {ownerId:'o',sessionId:'s',projectId:'p',runId:'r'};
-  const file = new ActStageFile(dir,scope);
+  const open = (runId: string, resumeFromRunId?: string) => {
+    const current = { ...scope, runId, resumeFromRunId };
+    return new ActStageFile(new SessionWorkspace(store, dir, current), current);
+  };
+  const file = open(scope.runId);
   const note = { ...scope, id:'1', summary:'**stage one**', gaps:['verify'], unknowns:[], evidenceRefs:[] };
   assert(!file.available);
   assert.throws(() => file.append({...note,sessionId:'foreign'}));
   assert.throws(() => file.append({...note,goalId:'other'}));
-  assert.deepEqual(await fs.readdir(dir), []);
+  await assert.rejects(fs.stat(join(dir, 'workspaces')), { code: 'ENOENT' });
   assert.equal(file.append(note).entries,1);
   assert.equal(file.append(note).entries,1);
   assert.equal(file.append({...note,id:'2',summary:'✅'.repeat(1200)}).entries,2);
   const first = file.read();
   assert(first.previousEnd);
   assert.match(file.read(first.previousEnd).text,/stage one/);
-  const path = join(dir,(await fs.readdir(dir))[0],'progress.md');
+  store.close();
+  store = new Store(db);
+  const reopened = open(scope.runId);
+  assert.deepEqual(reopened.read(), first);
+  assert.equal(reopened.append(note).entries, 2);
+  assert.throws(() => reopened.append({...note,summary:'changed'}));
+  assert.throws(() => open('r2').read());
+  store.put('run',scope.ownerId,{...scope,id:'resuming',resumeFromRunId:scope.runId});
+  const resumed = open('r3','resuming');
+  assert.deepEqual(resumed.read(), first);
+  const extended = resumed.append({...note,id:'3',summary:'摘要'.repeat(50000)});
+  assert.equal(extended.entries, 3);
+  assert.equal(extended.id, first.id);
+  assert.throws(() => reopened.append(note));
+  assert.match(open('r3').read().text,/摘要/);
+  const blob = store.db.prepare('SELECT blob FROM workspace_versions WHERE id=? AND version=?')
+    .get(extended.id, extended.version)!.blob;
+  const path = join(dir, 'workspaces', String(blob) + '.md');
   assert.match(await fs.readFile(path,'utf8'), /verify/);
   if (process.platform !== 'win32') assert.equal((await fs.stat(path)).mode & 0o777, 0o600);
-  const other = new ActStageFile(dir,{...scope,runId:'r2'});
-  assert.throws(() => other.read());
   await fs.writeFile(path,'unexpected');
-  assert.throws(() => file.read());
-  assert.throws(() => file.append(note));
+  assert.throws(() => resumed.read());
+  assert.throws(() => resumed.append(note));
 });
 
 test('replay allowance requires measured savings and never expands small or busy windows', async () => {

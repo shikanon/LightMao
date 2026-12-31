@@ -1,0 +1,190 @@
+.session-live-draft {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 0;
+}
+.session-docs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 3px 5px 12px;
+  color: var(--text);
+  font-size: var(--type-ui);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.session-docs :is(.session-doc-header, .session-doc-pages, .session-doc-search, .session-doc-meta,
+    .session-doc-tools, .session-doc-filters, .text-button, .session-doc-filters button, .session-doc-tools button),
+.session-doc-storage summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.session-doc-header h3 {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--type-section);
+  font-weight: 600;
+}
+.session-docs :is(small, .session-doc-meta, .session-doc-pages, .session-doc-storage, .session-doc-source) {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.session-doc-search {
+  border-radius: 8px;
+  border: 1px solid var(--page-border);
+  padding: 7px 10px;
+  color: var(--muted);
+  background: var(--page-surface);
+}
+.session-doc-search:focus-within {
+  border-color: var(--accent);
+}
+.session-doc-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  color: var(--text);
+  background: transparent;
+}
+.session-docs :is(.session-doc-meta, .session-doc-filters, .session-doc-tools, .session-doc-pages) {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.session-docs :is(.session-doc-tools, .session-doc-filters) button {
+  justify-content: center;
+  border-radius: 6px;
+  padding: 5px 8px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.session-docs .session-doc-tools button {
+  background: var(--page-surface);
+  border: 1px solid var(--page-border);
+  color: var(--text);
+}
+.session-docs :is(.session-doc-tools, .session-doc-filters) button:is(:enabled:hover, [aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.session-doc-filters button[aria-pressed='true'] {
+  font-weight: 600;
+}
+.session-doc-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  border-bottom: 1px solid var(--line);
+  padding: 10px 5px;
+  text-align: left;
+}
+.session-doc-row:is(:hover, :focus-visible) {
+  background: var(--page-subtle);
+  color: var(--accent);
+}
+.session-doc-row > svg {
+  color: var(--muted);
+}
+.session-doc-row > span {
+  display: grid;
+  gap: 3px;
+}
+.session-doc-row bdi {
+  font-weight: 550;
+}
+.session-doc-hit {
+  white-space: pre-wrap;
+}
+.session-docs .session-doc-damaged {
+  color: var(--danger, #b5483f);
+  font-size: var(--type-caption);
+}
+.session-doc-empty {
+  color: var(--muted);
+  padding: 24px 0;
+  text-align: center;
+}
+.session-doc-pages {
+  justify-content: space-between;
+}
+.session-docs :is(summary, .text-button) {
+  cursor: pointer;
+  text-align: left;
+  padding: 3px 0;
+}
+.session-docs .text-button:disabled {
+  cursor: default;
+}
+.session-doc-storage {
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.session-doc-storage summary {
+  margin-top: 4px;
+  list-style: none;
+}
+.session-doc-storage details[open] summary svg:last-child {
+  transform: rotate(90deg);
+}
+.session-doc-storage .button {
+  margin-top: 6px;
+}
+.session-docs .session-doc-storage .session-doc-auto-save {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0 6px;
+  color: var(--text);
+  font-size: var(--type-ui);
+}
+.session-doc-storage p + p {
+  margin-top: 8px;
+}
+.session-doc-text,
+.session-doc-reviews article {
+  border-radius: 8px;
+  background: var(--page-surface);
+  border: 1px solid var(--page-border);
+  padding: 12px;
+  user-select: text;
+}
+.session-doc-text {
+  max-height: 52vh;
+  overflow: auto;
+  scrollbar-width: thin;
+  white-space: pre-wrap;
+  margin: 0;
+  font: var(--type-ui)/1.8 var(--system-font);
+}
+.session-doc-reviews article + article {
+  margin-top: 8px;
+}
+.session-docs select {
+  max-width: 100%;
+  padding: 4px 6px;
+  color: inherit;
+  border: 1px solid var(--line);
+  background: var(--page-surface);
+  border-radius: 6px;
+}
+.session-docs details > div {
+  padding: 3px 0;
+  user-select: text;
+}
+.modal .session-file-editor label > textarea {
+  min-height: min(380px, 44dvh);
+  font: var(--type-body)/1.7 var(--system-font);
+  color: var(--text);
+}
+.session-file-editor footer {
+  flex-wrap: wrap;
+}
+.modal:has(.session-file-editor) {
+  overflow-wrap: anywhere;
+}

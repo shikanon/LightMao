@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Project, SessionView } from '../../../../packages/shared/types';
 import { linkedProjectFile } from './project-preview-paths';
+import type { SessionVersion } from './message-files';
 import type { ArtifactTabState, WorkspaceSection } from './workspace-tabs';
 import './workspace-start.css';
 
@@ -28,6 +29,7 @@ type Choice = {
 
 export function WorkspaceStart({
   session,
+  sessionFiles,
   project,
   state,
   files,
@@ -41,13 +43,14 @@ export function WorkspaceStart({
   systemBrowser,
 }: {
   session: SessionView;
+  sessionFiles: ReadonlyMap<string, SessionVersion>;
   project?: Project;
   state: ArtifactTabState;
   files: { name: string; type: string }[];
   directory: string;
   sections: { id: WorkspaceSection; label: string }[];
   select: (tab: WorkspaceSection) => void;
-  openFile: (path: string) => void;
+  openFile: (path: string, sessionVersion?: SessionVersion) => void;
   openFolder: (path: string) => void;
   openTab: (path: string) => void;
   openUrl?: (url: string) => void;
@@ -77,6 +80,7 @@ export function WorkspaceStart({
     run,
     ...(material ? [action(material.id, '素材', Images, material.label)] : []),
     action('files', '文件', Folder),
+    action('session-files', '会话文件', FileText),
     action('preview', '预览', PanelTop),
     ...sections
       .filter(({ id }) => id !== 'activity' && id !== material?.id)
@@ -93,6 +97,16 @@ export function WorkspaceStart({
         detail: '已打开',
         icon: FileText,
         open: () => openTab(tab.path),
+      });
+    }
+    for (const [path, version] of sessionFiles) {
+      if (entries.has(path)) continue;
+      entries.set(path, {
+        id: path,
+        title: path.split('/').at(-1)!,
+        detail: version === 'current' ? '会话文件' : '会话文件 · 第 ' + version + ' 版',
+        icon: FileText,
+        open: () => openFile(path, version),
       });
     }
     const addPath = (path: string, folder = false) => {

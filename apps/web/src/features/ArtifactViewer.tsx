@@ -1,6 +1,9 @@
 import { BrowserLinks, BrowserPage } from './BrowserPanel';
 import { lazy, useContext, Suspense, useEffect, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, RefreshCw } from 'lucide-react';
+import type { WorkspaceRef } from '../../../../packages/shared/session-workspace';
+import type { SessionVersion } from './message-files';
+import { resolveSessionFile, workspaceText } from './session-workspace-client';
 import { api, post } from '../api';
 import { copyText } from '../clipboard';
 import { previewMarkdown } from '../desktop';
@@ -289,7 +292,47 @@ function FileBody({
   );
 }
 
-function MarkdownPreview({ text }: { text: string }) {
+export function SessionFilePreview({ sessionId, path, version, open, refresh }: {
+  sessionId: string; path: string; version: SessionVersion;
+  open: (file: WorkspaceRef) => void; refresh: () => void;
+}) {
+  const [document, setDocument] = useState<{ file: WorkspaceRef; text: string }>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      const file = await resolveSessionFile(sessionId, path, version, signal);
+      if (signal.aborted) return;
+      if (!file) {
+        setError(version === 'current' ? '此会话中找不到该文件。' : '此会话中找不到该文件的第 ' + version + ' 版。');
+        return;
+      }
+      const text = await workspaceText(sessionId, file, signal);
+      if (!signal.aborted) setDocument({ file, text });
+    }
+    void load().catch(() => {
+      if (!signal.aborted) setError('暂时无法读取会话文件，请刷新重试。');
+    });
+    return () => controller.abort();
+  }, [sessionId, path, version]);
+  return <>
+    <div className="preview-file-name">
+      <span className="artifact-path" data-tooltip={path}>{path}</span>
+      {document && <button className="text-button" onClick={() => open(document.file)}
+        data-tooltip="在会话文件中查看版本或另存到项目">
+        会话文件 · 第 {document.file.version} 版
+      </button>}
+      <button className="icon-button" aria-label="更新预览" onClick={refresh}><RefreshCw size={14} /></button>
+    </div>
+    {error ? <p className="inline-error" role="alert">{error}</p> :
+      !document ? <p className="form-hint">正在读取会话文件…</p> :
+        /\.(md|markdown)$/i.test(path) ? <MarkdownPreview text={document.text} sessionFile /> :
+          <pre className="project-code-preview">{document.text}</pre>}
+  </>;
+}
+
+function MarkdownPreview({ text, sessionFile }: { text: string; sessionFile?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="preview-document markdown-file">
@@ -309,15 +352,17 @@ function MarkdownPreview({ text }: { text: string }) {
           {copied ? '已复制' : '复制全文'}
         </button>
       </div>
-      {text ? <MarkdownContent>{text}</MarkdownContent> : <p>文件内容为空</p>}
+      {text ? <MarkdownContent textOnly={sessionFile}>{text}</MarkdownContent> : <p>文件内容为空</p>}
     </div>
   );
 }
 function PreviewError({ error, onShowAnswer }: { error: string; onShowAnswer?: () => void }) {
-  if (!onShowAnswer) return <p className="inline-error" role="alert">{error}</p>;
+  const missing = /ENOENT|ENOTDIR|不存在|找不到|已删除|已移[动除]/i.test(error);
+  const message = missing ? '找不到文件，可能已移动或删除。' : '暂时无法预览文件。';
+  if (!onShowAnswer) return <p className="inline-error" role="alert">{missing ? message : error}</p>;
   return (
     <div role="alert">
-      <p>{/ENOENT|不存在|找不到|已删除|已移[动除]/i.test(error) ? '找不到文件，可能已移动或删除。' : '暂时无法预览文件。'}</p>
+      <p>{message}</p>
       <button className="text-button" onClick={onShowAnswer}>查看原回答</button>
     </div>
   );

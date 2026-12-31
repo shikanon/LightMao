@@ -7,7 +7,6 @@ import {
   PanelLeftClose,
   ArrowRight,
   X,
-  Settings2,
   Search,
   Eye,
   EyeOff,
@@ -34,7 +33,7 @@ import {
   displayError,
   ApiError,
 } from './api';
-import { Workspace, type CatFoodBalance, type Page, type SkillTrial } from './context';
+import { Workspace, type CatFoodBalance, type Page, type SessionPreview, type SkillTrial } from './context';
 import type { AccountUsage, BillingOverview } from '../../../packages/shared/account';
 import { Logo, LogoMark, Toast, Spinner } from './components/UI';
 import { Sidebar } from './components/Sidebar';
@@ -59,14 +58,11 @@ import { TaskBoard } from './features/TaskBoard';
 import { Sessions, type HistoryFilter } from './features/Sessions';
 import {
   hasBackendSettings,
-  switchDesktopProfile,
   hasDesktopActions,
   hasDesktopPet,
   hasDesktopSkin,
-  desktopBackendStatus,
   signalDesktopPet,
   signalDesktopPetOnce,
-  type BackendConnectionStatus,
 } from './desktop';
 import { BackendConnection } from './features/BackendConnection';
 let initialLogin: Promise<void> | undefined;
@@ -86,45 +82,6 @@ async function initialize() {
   return initialLogin;
 }
 
-export function App() {
-  const [backend, setBackend] = useState<BackendConnectionStatus>(),
-    [editing, setEditing] = useState(false),
-    [error, setError] = useState('');
-  const native = hasBackendSettings();
-  useEffect(() => {
-    if (!native) return;
-    let active = true;
-    void desktopBackendStatus()
-      .then((value) => {
-        if (active) setBackend(value);
-      })
-      .catch((e) => {
-        if (active) setError(e.message);
-      });
-    const configure = () => setEditing(true);
-    window.addEventListener('lightmao:configure-backend', configure);
-    return () => {
-      active = false;
-      window.removeEventListener('lightmao:configure-backend', configure);
-    };
-  }, [native]);
-  if (native && (!backend || !backend.configured || editing)) {
-    if (!backend && !error)
-      return (
-        <div className="loading-screen">
-          <Logo />
-          <Spinner />
-        </div>
-      );
-    return (
-      <BackendConnection
-        setup
-        onCancel={backend?.configured ? () => setEditing(false) : undefined}
-      />
-    );
-  }
-  return <WorkspaceApp />;
-}
 function useCatFood(owner: string | undefined, activeRuns: string, checkedFor?: string) {
   const estimate = useRef<{
     owner: string;
@@ -200,7 +157,7 @@ function useCatFood(owner: string | undefined, activeRuns: string, checkedFor?: 
   return balance?.owner === owner ? balance : undefined;
 }
 
-function WorkspaceApp() {
+export function App() {
   const [cloud, setCloud] = useState<CloudBootstrap>(),
     [local, setLocal] = useState<LocalBootstrap>(),
     [loading, setLoading] = useState(true),
@@ -247,7 +204,9 @@ function WorkspaceApp() {
     setSettingsCollapsed(false);
   }, [page]);
   const [creatingSession, setCreatingSession] = useState(false);
-  const [focus, setFocus] = useState<{ sessionId: string; messageId?: string; owner: string; draft?: string; skillId?: string }>();
+  const [focus, setFocus] = useState<{
+    sessionId: string; messageId?: string; owner: string; draft?: string; skillId?: string; preview?: SessionPreview;
+  }>();
   const [personalFocus, setPersonalFocus] = useState<{ owner: string; location: PersonalLocation }>();
   useEffect(() => {
     if (page !== 'personal' || !cloud) setPersonalFocus(undefined);
@@ -255,9 +214,14 @@ function WorkspaceApp() {
   const consumeDraft = useCallback(() => {
     setFocus(value => value?.draft || value?.skillId ? { ...value, draft: undefined, skillId: undefined } : value);
   }, []);
+  const consumePreview = useCallback(() => {
+    setFocus(value => value?.preview ? { ...value, preview: undefined } : value);
+  }, []);
   useEffect(() => {
     if (page !== 'workspace') consumeDraft();
-  }, [page, consumeDraft]);
+    if (page !== 'workspace' || focus?.sessionId !== activeSessionId || focus?.owner !== cloud?.user.id)
+      consumePreview();
+  }, [page, consumeDraft, consumePreview, activeSessionId, focus?.sessionId, focus?.owner, cloud?.user.id]);
   const mobileNavTrigger = useRef<HTMLButtonElement>(null);
   const closeNav = () => {
     if (!navOpen) return;
@@ -581,9 +545,9 @@ function WorkspaceApp() {
       .finally(() => setLoading(false));
   }, [refresh]);
   const openSession = useCallback(
-    (id: string, messageId?: string, draft?: string, skillId?: string) => {
+    (id: string, messageId?: string, draft?: string, options?: { skillId?: string; preview?: SessionPreview }) => {
       setPaletteOpen(false);
-      setFocus({ sessionId: id, messageId, draft, skillId, owner: currentAuthUser() });
+      setFocus({ sessionId: id, messageId, draft, ...options, owner: currentAuthUser() });
       if (selection.current.id === id && selection.current.owner === currentAuthUser()) {
         setPage('workspace');
         void refresh().catch((error) => setSessionError(error.message));
@@ -650,7 +614,7 @@ function WorkspaceApp() {
           if (typeof draft === 'object') {
             if (draft.sharedProfileId && browserMode === 'shared')
               seedBrowserProfile(cloud.user.id, selected.id, s.id, draft.sharedProfileId);
-            openSession(s.id, undefined, draft.task, draft.skillId);
+            openSession(s.id, undefined, draft.task, { skillId: draft.skillId });
           }
           else openSession(s.id);
           return true;
@@ -763,7 +727,7 @@ function WorkspaceApp() {
       <div className="loading-screen">
         <Logo />
         <Spinner />
-        <p>正在打开你的工作空间…</p>
+        <p>正在打开 LightMao…</p>
       </div>
     );
   if (!cloud || !local) return <Login error={error} onLogin={finishLogin} />;
@@ -813,6 +777,8 @@ function WorkspaceApp() {
         focusMessageId: focus?.sessionId === activeSessionId ? focus.messageId : undefined,
         pendingDraft: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.draft : undefined,
         pendingSkillId: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.skillId : undefined,
+        pendingPreview: focus?.sessionId === activeSessionId && focus.owner === cloud.user.id ? focus.preview : undefined,
+        consumePreview,
         consumeDraft,
         activeSessionId,
         page,
@@ -987,7 +953,6 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
     [message, setMessage] = useState(error),
     [visible, setVisible] = useState(false);
   const form = useRef<HTMLFormElement>(null);
-  const developer = window.lightmaoDesktop?.profile === 'developer';
   return (
     <main className="login-page">
       <section className="login-intro">
@@ -1005,22 +970,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
       </section>
       <section className="login-form" aria-labelledby="login-title">
         <div>
-          <div className="login-heading">
-            <h2 id="login-title">
-              {register ? '创建 LightMao 账号' : developer ? '登录开发环境' : '欢迎回到 LightMao'}
-            </h2>
-            {(!developer || !window.lightmaoDesktop?.switchProfile) && hasBackendSettings() && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="后端连接设置"
-                data-tooltip="后端连接设置"
-                onClick={() => window.dispatchEvent(new Event('lightmao:configure-backend'))}
-              >
-                <Settings2 size={18} aria-hidden="true" />
-              </button>
-            )}
-          </div>
+          <h2 id="login-title">{register ? '创建 LightMao 账号' : '欢迎回到 LightMao'}</h2>
           <p>{register ? '注册后即可开始你的第一个项目' : '登录以继续你的项目与对话'}</p>
           <form
             ref={form}
@@ -1125,13 +1075,7 @@ function Login({ onLogin, error }: { onLogin: () => Promise<void>; error: string
               )}
             </button>
           </form>
-          {window.lightmaoDesktop?.switchProfile && (
-            <button className="text-button" type="button" disabled={busy}
-              onClick={() => void switchDesktopProfile(developer ? 'personal' : 'developer')
-                .catch((e) => setMessage(e.message))}>
-              切换到{developer ? window.lightmaoDesktop.productionLabel : '开发环境'}
-            </button>
-          )}
+          {hasBackendSettings() && <BackendConnection login disabled={busy} />}
           <button
             className="text-button"
             type="button"

@@ -125,7 +125,7 @@ function tail(s: string, size: number) {
 const json = (value: unknown) => JSON.stringify(value, null, 2) ?? 'null';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const shortReceipt = (id: string) => 'r_' + id.slice(0, 12);
-const shortReceiptPattern = /^r_[a-f0-9]{12}$/;
+const shortReceiptPattern = /^(?:r_)?([a-f0-9]{12})$/;
 const textOf = (result: AgentToolResult<unknown> | ToolResultMessage) =>
   result.content
     .filter((c) => c.type === 'text')
@@ -2448,6 +2448,9 @@ export class ToolContextArchive {
       godotPage !== undefined ||
       [
         'read_tool_result',
+        'report_draft',
+        'session_files',
+        'read_progress',
         'search_video_materials',
         'prepare_video_source',
         'inspect_video_material',
@@ -3226,26 +3229,28 @@ export class ToolContextArchive {
     return pages;
   }
 
-  // Short references are a wire convenience only. Match an explicit prefix in
-  // the same authorized runs as a full read, never an arbitrary path, digest or
-  // provider call ID. A collision must not choose the most recent receipt.
+  visibleReceipt(scope: Scope, runIds: ReadonlySet<string>, id: string) {
+    const detail = this.store.get<ToolDetail>('tool-detail', id, scope.ownerId);
+    if (detail?.id === id && detail.ownerId === scope.ownerId &&
+        detail.projectId === scope.projectId && runIds.has(detail.runId)) return detail;
+  }
+
+  // A missing r_ is recoverable only for the exact 12 hex digits we emit.
+  // Resolve in the same visible runs as a full read, never by recency.
   private resolveReceipt(scope: Scope, runIds: Set<string>, ref: string): ToolDetail {
-    const short = shortReceiptPattern.test(ref);
+    const short = shortReceiptPattern.exec(ref)?.[1];
     const valid = /^[a-f0-9]{64}$/.test(ref);
     const candidates = short ? this.store.db.prepare(
       `SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND id GLOB ?
        AND json_valid(data)=1 AND ${TOOL_CONTEXT_JSON.projectId}=?
        AND ${TOOL_CONTEXT_JSON.runId} IN (SELECT value FROM json_each(?)) LIMIT 2`,
-    ).all(scope.ownerId, ref.slice(2) + '*', scope.projectId, JSON.stringify([...runIds])) : [];
+    ).all(scope.ownerId, short + '*', scope.projectId, JSON.stringify([...runIds])) : [];
     const id = short && candidates.length === 1 ? String(candidates[0].id) : valid ? ref : undefined;
-    if (id) {
-      const detail = this.store.get<ToolDetail>('tool-detail', id, scope.ownerId);
-      if (detail?.id === id && detail.ownerId === scope.ownerId &&
-          detail.projectId === scope.projectId && runIds.has(detail.runId)) return detail;
-    }
+    const detail = id && this.visibleReceipt(scope, runIds, id);
+    if (detail) return detail;
     const reason = candidates.length > 1 ? '短引用有多个匹配，请使用完整 ref。'
       : short || valid ? '执行详情不存在或不属于当前项目及本次可读范围。请核对详情引用，避免误用内容 SHA-256。'
-      : 'ref 请使用工具末尾的详情引用或 r_ 短引用。路径、调用 ID 和 SHA-256 校验值均不能代替 ref。';
+      : 'ref 请使用工具末尾的详情引用或 12 位十六进制短引用（可带 r_ 前缀）。路径、调用 ID 和 SHA-256 校验值均不能代替 ref。';
     const recent = this.store.db.prepare(
       `SELECT id,${TOOL_CONTEXT_JSON.name} AS name FROM records INDEXED BY ${TOOL_CONTEXT_INDEX}
        WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1 AND ${TOOL_CONTEXT_JSON.projectId}=?
@@ -3276,7 +3281,7 @@ export class ToolContextArchive {
   searcher(scope: Scope, runIds: Set<string>): AgentTool {
     return { name: 'search_tool_result', label: '搜索执行原文',
       prepareArguments: raw => this.prepareReceipt(raw, scope, runIds),
-      description: 'Find up to four literal or regex matches in a visible archive by full ref or r_ short ref. Read the same ref/view at a match offset with read_tool_result. nextOffset continues the search.',
+      description: 'Find up to four literal or regex matches by full ref or unique 12-hex short ref (r_ optional). Read the same ref/view at a match offset with read_tool_result. nextOffset continues the search.',
       parameters: Type.Object({ref:Type.String(), query:Type.String({minLength:1,maxLength:200}),
         isRegex:Type.Optional(Type.Boolean()), view:Type.Optional(Type.Enum(['archive','result'])),
         offset:Type.Optional(Type.Integer({minimum:0}))}),
@@ -3336,7 +3341,7 @@ export class ToolContextArchive {
       prepareArguments: raw => this.prepareReceipt(textPageLimit.prepareArguments(raw), scope, runIds),
       label: '回读执行详情',
       description:
-        'Use the r_ short ref or full detail ref (64 hex), never SHA-256 or a tool call ID. Omit ref for recent originals. failuresOnly=true pages failed receipts using nextOffset. view:result=unescaped body, view:archive=original args. Follow pagination. query=within view. Archive paths≠project files. Readonly, no replay.',
+        'Use a unique 12-hex short ref (r_ optional) or full detail ref (64 hex), never SHA-256 or a tool call ID. Omit ref for recent originals. failuresOnly=true pages failed receipts using nextOffset. view:result=unescaped body, view:archive=original args. Follow pagination. query=within view. Archive paths≠project files. Readonly, no replay.',
       parameters: Type.Object({
         ref: Type.Optional(Type.String()),
         failuresOnly: Type.Optional(Type.Boolean()),

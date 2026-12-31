@@ -1,0 +1,209 @@
+.login-form .login-environment {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+.login-form .login-environment .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-ui);
+}
+.login-form .login-environment + .text-button {
+  margin-top: 8px;
+}
+.modal:has(> .environment) {
+  width: 520px;
+  padding: clamp(18px, 4vw, 28px);
+}
+.modal:has(> .environment) > header {
+  margin-bottom: 20px;
+}
+.modal:has(> .environment) > header p {
+  margin-top: 5px;
+  font-size: var(--type-ui);
+}
+.environment {
+  color: var(--text);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.environment-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  max-height: min(40dvh, 380px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.environment-row {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding-right: 10px;
+}
+.environment-row:has(input:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--page-surface));
+}
+.environment-row:hover:not(:has(input:disabled)) {
+  background: var(--page-subtle);
+}
+.environment-row:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.environment .environment-row label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 14px 5px 14px 16px;
+  margin: 0;
+  cursor: pointer;
+}
+.environment-row label:has(input:disabled) {
+  cursor: default;
+}
+.environment-radio {
+  display: flex;
+  align-items: center;
+}
+.environment-radio input {
+  box-shadow: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: inherit;
+  margin: 0;
+}
+.environment-row label > svg {
+  flex: none;
+  color: var(--muted);
+}
+.environment-details {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  line-height: 1.5;
+}
+.environment-details > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--heading);
+  font-size: var(--type-body);
+  font-weight: 550;
+}
+.environment-details small {
+  flex: none;
+  font-size: var(--type-compact);
+  font-weight: 500;
+  border-radius: 5px;
+  padding: 2px 6px;
+  color: var(--text);
+  background: var(--accent-soft);
+}
+.environment-details bdi {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-weight: 400;
+  user-select: text;
+}
+.environment .text-button {
+  min-height: 32px;
+  gap: 6px;
+  font-size: var(--type-ui);
+  font-weight: 500;
+}
+.environment .environment-add {
+  margin-top: 10px;
+  padding: 0 4px;
+}
+.environment form label {
+  font-size: var(--type-ui);
+  color: var(--text);
+  font-weight: 500;
+  margin-bottom: 16px;
+}
+.environment form label > input {
+  color: var(--text);
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-size: var(--type-body);
+  font-weight: 400;
+  line-height: 1.6;
+}
+.environment form label > input:read-only {
+  color: var(--muted);
+  background: var(--page-subtle);
+}
+.environment form .form-hint {
+  margin-top: -7px;
+}
+.environment .form-hint button {
+  font-size: inherit;
+  min-height: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.environment-tools,
+.environment footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.environment .environment-check {
+  margin-right: auto;
+  color: var(--muted);
+}
+.environment .environment-remove {
+  color: color-mix(in srgb, #cd4158 77%, var(--text));
+}
+.environment-tools {
+  margin-top: 12px;
+}
+.environment footer {
+  margin-top: 18px;
+}
+.environment-error,
+.environment-success {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: var(--type-ui);
+}
+.environment-error {
+  background: color-mix(in srgb, #d94444 8%, var(--page-surface));
+  color: color-mix(in srgb, #d94444 58%, var(--text));
+}
+.environment-success {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  color: color-mix(in srgb, var(--green) 64%, var(--text));
+  background: color-mix(in srgb, var(--green) 8%, var(--page-surface));
+}
+@media (max-width: 460px) {
+  .environment .environment-row label {
+    padding-left: 12px;
+    gap: 9px;
+  }
+  .environment-row label > svg {
+    display: none;
+  }
+  .environment footer .button {
+    padding: 0 12px;
+  }
+}

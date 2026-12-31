@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -9,6 +9,8 @@ import { chromium, _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
 import { Store } from '../packages/shared/store.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
+import { SessionWorkspace } from '../apps/agent/session-workspace.ts';
+import { ReportDraft } from '../apps/agent/report-draft.ts';
 import desktop from '../apps/desktop/proxy.cjs';
 import { desktopEntry } from './qa-desktop-launch.mjs';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -95,7 +97,9 @@ try {
     page = await app.firstWindow();
   } else {
     const agentBase = await local.app.listen({ host: '127.0.0.1', port: 0 });
-    proxy = desktop.createDesktopServer({ webRoot: resolve('dist/web'), apiBase, agentBase });
+    proxy = desktop.createDesktopServer({
+      webRoot: resolve(process.env.LIGHTMAO_QA_WEB_ROOT || 'dist/web'), apiBase, agentBase,
+    });
     await new Promise((done) => proxy.listen(0, '127.0.0.1', done));
     browser = await chromium.launch({ headless: true });
     context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -197,6 +201,12 @@ try {
     'Expected two final replies',
   );
   assert.equal(await page.locator('.execution-toggle[aria-expanded="false"]').count(), 2);
+  if (!native || await page.evaluate(() => document.visibilityState === 'visible')) {
+    await until(() => local.store.db.prepare(`SELECT count(*) n FROM workspace_delivery
+    WHERE owner=? AND session_id=? AND rendered IS NOT NULL`).get(user.id,source.id).n >= 2,
+    'Expected render receipts for the two committed responses');
+    record('Delivered answers receive separate client render receipts');
+  }
   const sourceView = local.store.get('session', source.id, user.id),
     point = sourceView.messages[1].id,
     runCount = local.store.list('run', user.id).length,
@@ -280,17 +290,18 @@ try {
   await palette.getByRole('button', { name: '查看全部会话' }).click();
   await page.getByRole('button', { name: '已归档', exact: true }).waitFor();
   const retention = page.getByRole('combobox', { name: '归档保留时间' });
-  assert.equal(await retention.inputValue(), '24');
-  await page.getByText('置顶期间保留', { exact: true }).first().waitFor();
+  assert.equal(await retention.inputValue(), '0');
+  await page.locator('.session-history-meta').getByText('不自动清理', { exact: true }).first().waitFor();
   await screenshot('archived-sessions');
-  for (const value of ['0', '72', '24']) {
+  for (const value of ['24', '72', '0']) {
     await retention.selectOption(value);
     const save = page.locator('.session-archive-policy button');
     await save.click();
     await save.waitFor({ state: 'hidden' });
     assert.equal(await retention.inputValue(), value);
+    if (value !== '0') await page.getByText('置顶期间保留', { exact: true }).first().waitFor();
   }
-  record('Archived session retention defaults to 24 hours, supports disabling and preserves pinned sessions');
+  record('Archived sessions default to indefinite retention, support expiry and preserve pinned sessions');
   await page
     .getByRole('button', { name: '打开会话移动系统 · 方案B（已编辑）', exact: true })
     .click();
@@ -311,6 +322,107 @@ try {
   record(
     'History search, rename, pin, archive, reload, restore and independent branch continuation persist correctly; restore does not auto-run',
   );
+  const workspace = page.getByRole('region', { name: '会话文件', exact: true });
+  const fileAction = (name) => workspace.getByRole('button', { name, exact: true });
+  if (await page.getByRole('button', { name: '切换预览面板' }).isVisible())
+    await page.getByRole('button', { name: '切换预览面板' }).click();
+  if (native) {
+    await page.locator('.workspace-open-trigger').click();
+  } else {
+    await page.locator('.preview-tabs').getByRole('button', { name: /^文件/ }).click();
+  }
+  await page.getByRole('button', { name: '会话文件', exact: true }).click();
+  const autoSave = workspace.getByRole('switch', { name: '自动保存工作副本' });
+  const storage = workspace.locator('.session-doc-storage summary');
+  await storage.click();
+  assert(await autoSave.isChecked());
+  await autoSave.click();
+  await until(async () => !(await autoSave.isChecked()), 'Auto-save did not turn off');
+  await screenshot('session-file-storage');
+  await fileAction('新建会话文件').click();
+  const original = '初始版\n' + ('长文测试'.repeat(20) + '\n').repeat(408) + '🌿关键结论';
+  await dialog.getByLabel('会话文件名').fill('研究/计划.md');
+  await dialog.getByLabel('正文').fill(original);
+  await dialog.getByRole('button', { name: '创建文件' }).click();
+  const body = workspace.locator('.session-doc-text');
+  await body.filter({ hasText: '初始版' }).waitFor();
+  assert(!(await body.textContent()).includes('关键结论'));
+  await fileAction('下一页').click();
+  await until(async () => !(await body.textContent()).includes('初始版'), 'Did not advance to page 2');
+  await fileAction('编辑').click();
+  const draft = dialog.getByLabel('正文');
+  assert.equal(await draft.inputValue(), original);
+  await draft.fill('修订版\n新结论');
+  await dialog.getByRole('button', { name: '保存新版本' }).click();
+  await body.filter({ hasText: '修订版' }).waitFor();
+  await fileAction('固定文件').click();
+  await fileAction('取消固定').waitFor();
+  await fileAction('对比上一版').click();
+  await workspace.locator('.change-code').waitFor();
+  await screenshot('session-file-diff');
+  await fileAction('返回会话文件').click();
+  await storage.click();
+  assert.equal(await autoSave.isChecked(), false);
+  await autoSave.click();
+  await until(() => autoSave.isChecked(), 'Auto-save did not turn back on');
+  record('Auto-save starts enabled and remains off across manual file creation, revision and reopening until re-enabled');
+  await fileAction('历史').click();
+  await workspace.getByRole('searchbox').fill('结论');
+  await workspace.locator('.session-doc-hit').filter({ hasText: '关键结论' }).click();
+  await body.filter({ hasText: '结论' }).waitFor();
+  await fileAction('恢复此版').click();
+  await dialog.getByRole('button', { name: '恢复为新版本' }).click();
+  await body.filter({ hasText: '初始版' }).waitFor();
+  await fileAction('另存到项目').click();
+  await dialog.getByLabel('项目相对路径').fill('导出.md');
+  await dialog.getByRole('button', { name: '另存到项目' }).click();
+  await workspace.getByText('已另存至 导出.md').waitFor();
+  assert.equal(await readFile(join(branch.worktree?.path ?? target.root, '导出.md'), 'utf8'), original);
+  await fileAction('版本').click();
+  await until(async () => await workspace.locator('.session-doc-row').count() === 3, 'Restore lost versions');
+  await screenshot('session-file-revisions');
+  if (!native) {
+    const workspaceStore = new SessionWorkspace(local.store, dataDir, {
+      ownerId: user.id, projectId: branch.projectId, sessionId: branch.id,
+    });
+    const saved = workspaceStore.execute({ action: 'list', query: '研究/计划.md' }).items[0];
+    assert.equal(saved.version, 3);
+    const reviewRun = local.store.list('run', user.id).find((r) => r.sessionId === branch.id);
+    const review = new ReportDraft(new SessionWorkspace(local.store, dataDir, {
+      ...workspaceStore.scope, runId: reviewRun.id,
+    }));
+    const extra = workspaceStore.execute({ action: 'create', path: '清单.md', text: '提交时的清单' }).item;
+    review.select(saved, [extra]);
+    review.review(reviewRun, 'retry', ['需要复核清单']);
+    workspaceStore.execute({ action: 'replace', id: extra.id, version: 1, text: '后来的清单' });
+    const batch = workspace.getByText('同批提交（2 份文件）', { exact: true });
+    await fileAction('验收').click();
+    await batch.click();
+    await workspace.getByRole('button', { name: /^附加文件 1/ }).click();
+    await body.filter({ hasText: '提交时的清单' }).waitFor();
+    await fileAction('验收').click();
+    await batch.click();
+    await workspace.getByRole('button', { name: /^主文件/ }).click();
+    await body.filter({ hasText: '初始版' }).waitFor();
+    record('Submission links in both directions open the exact reviewed version despite newer edits');
+    await fileAction('编辑').click();
+    await draft.fill('我的修改');
+    workspaceStore.execute({ action: 'replace', id: saved.id, version: 3, text: '后台修改' });
+    await dialog.getByRole('button', { name: '保存新版本' }).click();
+    await workspace.getByText(/原文件未被覆盖/).waitFor();
+    assert.equal(await body.textContent(), '我的修改');
+    assert.equal(workspaceStore.execute({ action: 'read', id: saved.id }).text, '后台修改');
+    await screenshot('session-file-conflict');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: '切换预览面板' }).click();
+    await workspace.getByText(/原文件未被覆盖/).waitFor();
+    assert(await workspace.evaluate((node) => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth));
+    await screenshot('session-file-mobile');
+    await page.setViewportSize({ width: 1280, height: 900 });
+    record('A concurrent save retains the editor text as a separate candidate without overwriting the new head');
+  }
+  await page.getByRole('button', { name: '关闭预览面板' }).click();
+  record('Session files page and edit complete text, pin, diff, search historical Chinese text, restore as v3 and export');
   await history();
   await page
     .getByRole('textbox', { name: '搜索会话名称或消息…', exact: true })
@@ -388,6 +500,25 @@ try {
   await palette.getByRole('combobox').press('Enter');
   assert.equal(await page.getByLabel('筛选会话项目').inputValue(), project.id);
   record('Unified search supports commands, message previews, archive actions and project filters');
+  const disposableId = randomUUID();
+  const archivedAt = new Date().toISOString();
+  local.store.put('session', user.id, {
+    id: disposableId, projectId: project.id, title: '待彻底删除的归档会话',
+    messages: [], transcript: [], status: 'idle', revision: 1,
+    createdAt: archivedAt, updatedAt: archivedAt, archivedAt,
+  });
+  await page.getByRole('button', { name: '已归档', exact: true }).click();
+  const manageDisposable = page.getByRole('button', { name: '管理会话待彻底删除的归档会话' });
+  await manageDisposable.click();
+  await dialog.getByRole('button', { name: /^彻底删除/ }).click();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert(local.store.get('session', disposableId, user.id));
+  await dialog.getByRole('button', { name: /^彻底删除/ }).click();
+  await dialog.getByRole('button', { name: '确认彻底删除', exact: true }).click();
+  await manageDisposable.waitFor({ state: 'detached' });
+  assert(!local.store.get('session', disposableId, user.id));
+  await page.getByRole('button', { name: '最近会话', exact: true }).click();
+  record('Permanent deletion requires explicit confirmation and can be cancelled');
   if (!native) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(

@@ -359,6 +359,33 @@ test('a valid reviewer cannot authorize stale current-source validation or drop 
     assert.equal(service.goal(owner, session)?.completion, undefined);
   }));
 
+test('an audit candidate cannot substitute another session file version with identical bytes', () =>
+  fixture(({ service, create, store }) => {
+    const report: GoalEvidence = {
+      ...proof('file'), goalReport: 'local', reportVersion: { id: 'f_abcdef', version: 2 },
+    };
+    const { intent, candidate } = submit(service, create({ evidencePolicy: 'artifact' }), [report]);
+    service.recordReview(owner, session, intent.id, {
+      action: 'completion_candidate',
+      candidateId: candidate.id,
+      summary: '可进入实际重验',
+    });
+    for (const reportVersion of [undefined, { id: 'f_abcdef', version: 1 }, { id: 'f_abcdef01', version: 2 }]) {
+      assert.throws(() => service.finalizeCandidate(owner, session, intent.id, {
+        ...validation(service),
+        evidence: [{ ...report, reportVersion }],
+      }), /不一致/);
+    }
+    assert.throws(() => service.finalizeCandidate(owner, session, intent.id, validation(service), () => {
+      store.put('test-goal-decision', owner, { id: 'test' });
+      throw Error('receipt write failed');
+    }), /receipt write failed/);
+    assert.equal(store.get('test-goal-decision', 'test', owner), undefined);
+    assert.equal(service.goal(owner, session)?.status, 'reviewing');
+    const finished = service.finalizeCandidate(owner, session, intent.id, validation(service));
+    assert.deepEqual(finished.evidence[0].reportVersion, report.reportVersion);
+  }));
+
 test('final evidence guards still veto runtime errors after a reviewer approval', () =>
   fixture(({ service, create, store }) => {
     const goal = create(),

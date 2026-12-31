@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Aperture, Bot, FileText, Files, Film, Folder, Globe, Image, RefreshCw, SquarePen, X } from 'lucide-react';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
-import { ArtifactViewer } from './ArtifactViewer';
+import { ArtifactViewer, SessionFilePreview } from './ArtifactViewer';
+import type { SessionVersion } from './message-files';
+import type { WorkspaceRef } from '../../../../packages/shared/session-workspace';
 import { api, currentAuthUser } from '../api';
 import { hasDesktopActions, openProjectDocument, revealProjectPath } from '../desktop';
 import { projectMediaKind, type CanvasInput, type CanvasItem } from './media-canvas-state';
@@ -300,6 +302,8 @@ export function ArtifactTabStrip({ state, update, visible, pages, onSelect, onLa
 export function ArtifactTabs({
   projectId,
   sessionId,
+  sessionFiles,
+  openSessionFile,
   state,
   update,
   perform,
@@ -312,6 +316,8 @@ export function ArtifactTabs({
 }: {
   projectId: string;
   sessionId: string;
+  sessionFiles: ReadonlyMap<string, SessionVersion>;
+  openSessionFile: (file: WorkspaceRef) => void;
   state: ArtifactTabState;
   update: (change: (state: ArtifactTabState) => ArtifactTabState) => void;
   perform: <T>(work: () => Promise<T>, success?: string) => Promise<T | undefined>;
@@ -367,6 +373,8 @@ export function ArtifactTabs({
             key={projectId + ':' + tab.path}
             projectId={projectId}
             sessionId={sessionId}
+            sessionVersion={tab.sessionVersion ?? (tab.resultRunId === undefined ? sessionFiles.get(tab.path) : undefined)}
+            openSessionFile={openSessionFile}
             tab={tab}
             cover={cover?.path === tab.path ? cover.content : undefined}
             active={visible && state.active === tab.path}
@@ -395,6 +403,8 @@ function ArtifactPane({
   cover,
   projectId,
   sessionId,
+  sessionVersion,
+  openSessionFile,
   tab,
   active,
   changeView,
@@ -406,6 +416,8 @@ function ArtifactPane({
 }: {
   projectId: string;
   sessionId: string;
+  sessionVersion?: SessionVersion;
+  openSessionFile: (file: WorkspaceRef) => void;
   tab: ArtifactTabState['tabs'][number];
   cover?: ReactNode;
   active: boolean;
@@ -444,50 +456,55 @@ function ArtifactPane({
       }}
     >
       <article className="artifact-document">
-        <div className="preview-file-name" hidden={!!window.lightmaoDesktop?.browserPanel && isWebDocument(tab.path)}>
-          <span className="artifact-path" data-tooltip={tab.path}>
-            {tab.path}
-          </span>
-          {openCanvas && projectMediaKind(tab.path) && (
-            <button className="text-button canvas-attachment-action" onClick={() => openCanvas(tab.path)}>
-              <SquarePen size={14} /> 在画布中编辑
+        {sessionVersion !== undefined ? (
+          <SessionFilePreview key={sessionVersion + ':' + tab.revision} sessionId={sessionId}
+            path={tab.path} version={sessionVersion} refresh={refresh} open={openSessionFile} />
+        ) : <>
+          <div className="preview-file-name" hidden={!!window.lightmaoDesktop?.browserPanel && isWebDocument(tab.path)}>
+            <span className="artifact-path" data-tooltip={tab.path}>
+              {tab.path}
+            </span>
+            {openCanvas && projectMediaKind(tab.path) && (
+              <button className="text-button canvas-attachment-action" onClick={() => openCanvas(tab.path)}>
+                <SquarePen size={14} /> 在画布中编辑
+              </button>
+            )}
+            {hasDesktopActions() && /\.(txt|md|markdown|json|csv)$/i.test(tab.path) && (
+              <button
+                className="text-button"
+                onClick={() => void perform(() => openProjectDocument(projectId, tab.path, sessionId))}
+              >
+                外部打开
+              </button>
+            )}
+            {hasDesktopActions() && (
+              <button
+                className="icon-button"
+                aria-label="在文件管理器中显示文件"
+                onClick={() => void perform(() => revealProjectPath(projectId, tab.path, sessionId))}
+              >
+                <Folder size={14} />
+              </button>
+            )}
+            <button className="icon-button" aria-label="更新预览" data-tooltip="更新预览" onClick={refresh}>
+              <RefreshCw size={14} />
             </button>
-          )}
-          {hasDesktopActions() && /\.(txt|md|markdown|json|csv)$/i.test(tab.path) && (
-            <button
-              className="text-button"
-              onClick={() => void perform(() => openProjectDocument(projectId, tab.path, sessionId))}
-            >
-              外部打开
-            </button>
-          )}
-          {hasDesktopActions() && (
-            <button
-              className="icon-button"
-              aria-label="在文件管理器中显示文件"
-              onClick={() => void perform(() => revealProjectPath(projectId, tab.path, sessionId))}
-            >
-              <Folder size={14} />
-            </button>
-          )}
-          <button className="icon-button" aria-label="更新预览" data-tooltip="更新预览" onClick={refresh}>
-            <RefreshCw size={14} />
-          </button>
-        </div>
-        {cover}
-        <ArtifactViewer
-          key={projectId + tab.path + tab.revision}
-          projectId={projectId}
-          sessionId={sessionId}
-          path={tab.path}
-          resultRunId={tab.resultRunId}
-          openOriginal={openOriginal}
-          reference={reference}
-          refresh={refresh}
-          active={active}
-          viewState={tab.view}
-          onViewStateChange={onViewStateChange}
-        />
+          </div>
+          {cover}
+          <ArtifactViewer
+            key={projectId + tab.path + tab.revision}
+            projectId={projectId}
+            sessionId={sessionId}
+            path={tab.path}
+            resultRunId={tab.resultRunId}
+            openOriginal={openOriginal}
+            reference={reference}
+            refresh={refresh}
+            active={active}
+            viewState={tab.view}
+            onViewStateChange={onViewStateChange}
+          />
+        </>}
       </article>
     </div>
   );

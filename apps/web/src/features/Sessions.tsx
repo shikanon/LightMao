@@ -10,7 +10,7 @@ function ArchivePolicy({ hours }: { hours: number }) {
   const w = useWorkspace();
   const [draft, setDraft] = useState(hours);
   const [saving, setSaving] = useState(false);
-  const options = new Map([[24, '24 小时'], [72, '3 天'], [168, '7 天'], [720, '30 天'], [0, '不自动清理']]);
+  const options = new Map([[0, '不自动清理'], [24, '24 小时'], [72, '3 天'], [168, '7 天'], [720, '30 天']]);
   if (!options.has(hours)) options.set(hours, hours + ' 小时');
   async function save() {
     setSaving(true);
@@ -41,8 +41,8 @@ function ArchivePolicy({ hours }: { hours: number }) {
       )}
       <span>
         {hours !== draft
-          ? draft ? '适用于本机当前账号的所有项目，已到期的会话将在保存后清理。' : '保存后，本机当前账号的所有项目将停止自动清理归档会话。'
-          : hours ? '到期后自动清理。置顶、运行中或仍被分支和任务依赖的会话暂时保留。' : '已关闭归档自动清理。'}
+          ? draft ? '适用于本机当前账号的所有项目。保存后，到期会话和独占文件将自动删除，无法恢复。请先另存重要成果。' : '保存后，本机当前账号的所有项目将停止自动清理归档会话。'
+          : hours ? '到期后自动清理会话和独占文件。置顶、运行中或仍被分支和任务依赖的会话暂时保留。' : '归档会话和会话文件长期保留，可随时恢复。'}
       </span>
     </div>
   );

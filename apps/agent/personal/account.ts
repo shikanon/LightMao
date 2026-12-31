@@ -8,6 +8,7 @@ import {
   type PersonalPreferences,
 } from '../../../packages/shared/personal-agent.ts';
 import type { Store } from '../../../packages/shared/store.ts';
+import { personalDisplayText } from './display.ts';
 
 export function reject(statusCode: number, message: string): never {
   throw Object.assign(Error(message), { statusCode });
@@ -17,6 +18,7 @@ export const hash = (value: unknown) =>
     .update(Buffer.isBuffer(value) ? value : JSON.stringify(value))
     .digest('hex');
 export type RecordMessage = PersonalMessage & {
+  reportHash?: string;
   revisions?: Record<string, number>;
   requestId?: string;
   requestDigest?: string;
@@ -72,6 +74,7 @@ export type Work = WorkTarget &
     binding?: Binding;
     previous?: Binding[];
     sessionId?: string;
+    sessionTitle?: string;
     detail?: string;
     decision?: import('../../../packages/shared/personal-agent.ts').WorkDecision;
     stopAs?: 'paused' | 'stopped' | 'taken';
@@ -179,7 +182,9 @@ export class Account {
       replyPreview:
         !source || source.hidden
           ? '引用已失效'
-          : source.text.slice(0, 180) || source.attachments?.[0]?.name || '原消息',
+          : personalDisplayText(source.text).slice(0, 180) ||
+            source.attachments?.[0]?.name ||
+            '原消息',
     };
   }
   saveDraft(input: PersonalDraft) {
@@ -290,7 +295,8 @@ export class Account {
     const row = this.store.db
       .prepare(
         `SELECT data FROM records WHERE kind='personal-work' AND owner=?
-      AND json_extract(data,'$.sessionId')=? AND json_extract(data,'$.state') NOT IN ('taken','stopped') LIMIT 1`,
+      AND json_extract(data,'$.sessionId')=? AND json_extract(data,'$.state') NOT IN ('taken','stopped')
+      ORDER BY json_extract(data,'$.state') IN ('completed','reported'), rowid DESC LIMIT 1`,
       )
       .get(this.key, sessionId);
     return row ? (JSON.parse(String(row.data)) as Work) : undefined;

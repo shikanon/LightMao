@@ -37,6 +37,8 @@ type Host = {
   dispatch: (owner: string, task: BoardTask) => Promise<void>;
   stop: (owner: string, runId: string) => Promise<unknown>;
   personal?: {
+    starting: (sessionId: string) => boolean;
+    released: (lane: Lane) => boolean;
     check: (owner: string, task: BoardTask) => void;
     started: (owner: string, task: BoardTask, run: Run) => void;
   };
@@ -159,7 +161,37 @@ export class TaskBoard {
     return fail(404, '任务不存在');
   }
   private manual(lane: Lane) {
-    if (lane.personalWorkId) fail(409, '由个人助手安排，请在个人助手里调整委托或接管会话。');
+    if (lane.personalWorkId) fail(409, '由个人助手安排。可在个人助手里调整，也可以到任务会话直接发消息。');
+  }
+  /** Existing assignments continue through their own binding. A new one
+   * can use an idle chat, including a previous handoff with no manual tasks. */
+  canDelegateSession(owner: string, projectId: string, sessionId: string) {
+    if (!this.host.personal || this.host.personal.starting(sessionId)) return false;
+    const project = this.host.store.get<Project>('project', projectId, owner);
+    if (!project || !isProjectAvailable(project) || (project.access ?? 'write') !== 'write') return false;
+    // Check the stored identity without loading transcripts.
+    const eligible = this.host.store.db.prepare(`
+      SELECT 1 FROM records WHERE owner=? AND kind='session' AND id=?
+        AND json_extract(data,'$.projectId')=?
+        AND json_extract(data,'$.archivedAt') IS NULL
+        AND json_extract(data,'$.activeRunId') IS NULL
+        AND json_extract(data,'$.status') != 'running'
+        AND json_extract(data,'$.browserParentId') IS NULL
+        AND json_extract(data,'$.worktree') IS NULL
+        AND NOT EXISTS (SELECT 1 FROM records WHERE owner=? AND kind='board-checkout' AND id=?)
+    `).get(owner, sessionId, projectId, owner, sessionId);
+    if (!eligible) return false;
+    const goal = this.host.goal(owner, sessionId);
+    if (goal && goal.status !== 'completed') return false;
+    const lanes = this.host.store.db.prepare(`
+      SELECT id FROM records WHERE owner=? AND kind='board-lane' AND json_extract(data,'$.sessionId')=?
+    `).all(owner, sessionId);
+    if (!lanes.length) return true;
+    if (lanes.length !== 1) return false;
+    const lane = this.lane(owner, String(lanes[0].id));
+    return lane.ownerId === owner && lane.projectId === projectId && !lane.personalWorkId &&
+      !lane.worktree && !lane.paused && !this.starting.has(lane.id) &&
+      lane.tasks.length > 0 && !head(lane) && this.host.personal.released(lane);
   }
   /** Authorization and file preparation happen before this synchronous commit.
    * Publish the lane, session and coordinator binding as a single DB change. */
@@ -187,23 +219,25 @@ export class TaskBoard {
       if (session.projectId !== projectId || session.archivedAt || session.activeRunId)
         return fail(409, '原会话正在执行或已归档，请先核对会话。');
       const previous = this.lanes(owner, projectId).find((l) => l.sessionId === session.id);
-      if (
-        previous &&
-        (previous.personalWorkId !== args.work.id ||
-          head(previous) ||
-          this.starting.has(previous.id))
-      )
-        return fail(409, '原会话还有其他任务或已接管。');
+      // Revalidate after async model selection, authorization and file preparation,
+      // inside the same transaction that publishes the new lane.
+      if (previous?.personalWorkId) {
+        if (previous.personalWorkId !== args.work.id || head(previous) ||
+            this.starting.has(previous.id) || this.host.personal.starting(session.id))
+          return fail(409, '原会话还有其他任务或已接管。');
+      } else if (sessionId && !this.canDelegateSession(owner, projectId, sessionId)) {
+        return fail(409, '原会话还有其他任务或不可用，本次未派发。');
+      }
       const lane: Lane = previous ?? {
         id: randomUUID(),
         ownerId: owner,
         projectId,
         sessionId: session.id,
         name: args.name,
-        personalWorkId: args.work.id,
         paused: false,
         tasks: [],
       };
+      lane.personalWorkId = args.work.id;
       lane.paused = false;
       this.requireAvailable(lane);
       this.append(lane, [item]);

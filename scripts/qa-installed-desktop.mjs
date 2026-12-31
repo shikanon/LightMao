@@ -294,13 +294,24 @@ async function attachAfterRestart(oldPid, oldOrigin) {
     previousOrigin: oldOrigin,
   });
 }
-async function saveConnection(base) {
-  await page.getByLabel('后端服务地址', { exact: true }).fill(base);
+async function addEnvironment(base) {
+  const address = page.getByLabel('环境地址', { exact: true });
+  if (!(await address.isVisible()))
+    await page.getByRole('button', { name: '添加环境', exact: true }).click();
+  await address.fill(base);
   await page.getByRole('button', { name: '检查连接', exact: true }).click();
-  await page.getByText(/连接可用 · LightMao API/).waitFor();
+  await page.getByText(/连接可用 · \d+ ms/).waitFor();
+  await page.getByRole('button', { name: '保存环境', exact: true }).click();
+  await page.getByRole('radiogroup', { name: '环境列表' }).waitFor();
+  const saved = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
+  assert.notEqual(saved.value.url, base, 'Saving should not activate the new environment');
+  assert(saved.value.environments.some((item) => item.url === base));
+}
+async function saveConnection(base) {
+  await page.getByRole('radiogroup', { name: '环境列表' }).getByText(base, { exact: true }).click();
   const oldPid = currentPid;
   const oldOrigin = new URL(page.url()).origin;
-  await page.getByRole('button', { name: '保存并重新打开', exact: true }).click();
+  await page.getByRole('button', { name: '切换并重新打开', exact: true }).click();
   await attachAfterRestart(oldPid, oldOrigin);
 }
 async function login() {
@@ -349,8 +360,8 @@ async function settings() {
   await page.getByRole('dialog', { name: '快速命令面板' }).getByRole('button', { name: '命令', exact: true }).click();
   await page.getByRole('option', { name: /设置.*账号与环境/ }).click();
   await page.getByRole('heading', { name: '账号与安全' }).waitFor();
-  await page.getByText('高级设置', { exact: true }).click();
-  await page.getByLabel('后端服务地址', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '切换环境', exact: true }).click();
+  await page.getByRole('radiogroup', { name: '环境列表' }).waitFor();
 }
 async function shot(name) {
   await page.screenshot({
@@ -757,12 +768,12 @@ try {
   assert(!rendererEnv.includes('MUST_NOT_REACH_RENDERER_'));
   await page.getByRole('button', { name: '登录', exact: true }).waitFor();
   assert.equal(await page.getByRole('dialog', { name: '系统权限检查' }).count(), 0);
-  assert.equal(await page.getByLabel('后端服务地址', { exact: true }).count(), 0);
+  assert.equal(await page.getByLabel('环境地址', { exact: true }).count(), 0);
   const initial = await page.evaluate(() => window.lightmaoDesktop.backendStatus());
-  assert.equal(initial.value.url, 'https://lightmao.tensorbytes.com');
+  assert.equal(initial.value.url, 'https://api.lightmao.tensorbytes.com');
   await shot('installed-default-login.jpg');
-  await page.getByRole('button', { name: '后端连接设置' }).click();
-  await page.getByRole('heading', { name: '连接你的工作空间', exact: true }).waitFor();
+  await page.getByRole('button', { name: '切换环境', exact: true }).click();
+  await page.getByRole('heading', { name: '环境配置', exact: true }).waitFor();
   assert.match(await page.title(), /LightMao/);
   assert.equal(await page.locator('vite-error-overlay').count(), 0);
   assert.equal(received[0].length + received[1].length, 0);
@@ -770,7 +781,14 @@ try {
     width: innerWidth,
     height: innerHeight,
   }));
-  const address = page.getByLabel('后端服务地址', { exact: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.getByRole('radiogroup', { name: '环境列表' }).evaluate(
+    (list) => list.scrollWidth <= list.clientWidth,
+  ), 'Environment list overflows the narrow viewport');
+  await page.setViewportSize(desktopViewport);
+  await page.getByRole('button', { name: '添加环境', exact: true }).click();
+  const address = page.getByLabel('环境地址', { exact: true });
+  await address.waitFor();
   assert((await address.boundingBox()).width > 450);
   await shot('installed-first-connection.jpg');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -786,10 +804,11 @@ try {
   record(
     'Signed local app starts from a read-only DMG outside the source tree, without system Node/pnpm or inherited server keys',
   );
-  await page.getByLabel('后端服务地址', { exact: true }).fill('http://remote.example.test');
+  await page.getByLabel('环境地址', { exact: true }).fill('http://remote.example.test');
   await page.getByRole('button', { name: '检查连接', exact: true }).click();
-  await page.getByRole('alert').filter({ hasText: '远程后端需要 HTTPS' }).waitFor();
+  await page.getByRole('alert').filter({ hasText: '远程环境需要 HTTPS' }).waitFor();
   assert.equal(received[0].length + received[1].length, 0);
+  await addEnvironment(baseA);
   await saveConnection(baseA);
   await login();
   await shot('installed-workspace-a.jpg');
@@ -960,10 +979,8 @@ try {
   const busyRun = await (await pending).json();
   await until(() => holdCalls === 1, 'Hold fixture was not reached');
   await settings();
-  await page.getByLabel('后端服务地址', { exact: true }).fill(baseB);
-  await page.getByRole('button', { name: '检查连接', exact: true }).click();
-  await page.getByText(/连接可用 · LightMao API/).waitFor();
-  await page.getByRole('button', { name: '保存并重新打开', exact: true }).click();
+  await addEnvironment(baseB);
+  await page.getByRole('button', { name: '切换并重新打开', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: '当前有运行或等待中的任务' }).waitFor();
   assert.equal((await json('/local/runs/' + busyRun.id)).data.status, 'running');
   assert.equal((await json('/local/runs/' + busyRun.id + '/stop', {}, 'POST')).status, 200);
@@ -974,6 +991,7 @@ try {
   record(
     'Switching refuses an actual live model run and preserves it; explicit stop settles the run before retry',
   );
+  await page.getByRole('dialog', { name: '环境配置' }).getByRole('button', { name: '关闭对话框' }).click();
   await prepareNativeState(projectA, historySession.id);
   const callsBeforeSwitch = providerCalls;
   await saveConnection(baseB);

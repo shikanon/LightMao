@@ -11,14 +11,122 @@ import {
   type Work,
 } from './account.ts';
 import { type SessionService } from '../sessions.ts';
-import { safeDiagnosticText } from '../../../packages/shared/provider-error.ts';
+import type { TaskBoard } from '../task-board.ts';
+import { safeDiagnosticText, safeReviewText } from '../../../packages/shared/provider-error.ts';
 import { namesProject, normalize } from './intent.ts';
+import { personalDisplayText } from './display.ts';
+import { personalReport } from './reports.ts';
 import { view } from './work.ts';
 import { isProjectAvailable as available } from '../../../packages/shared/project-state.ts';
 
 const day = 86400000;
 export { available };
-const clip = (s: string, length = 400) => safeDiagnosticText(s, length) ?? '';
+const clip = (s: string, length = 400) => safeDiagnosticText(personalDisplayText(s), length) ?? '';
+
+export type SessionCandidate = {
+  sessionId: string;
+  projectId: string;
+  title: string;
+  updatedAt: string;
+  related?: boolean;
+};
+
+// Only offer titles for the requested project or explicit history hits. Other
+// delegations must be continued by workId so they keep their original brief.
+export function sessionCandidates(
+  a: Account,
+  projects: Project[],
+  message: RecordMessage,
+  reference: RecordMessage | undefined,
+  board: Pick<TaskBoard, 'canDelegateSession'>,
+  hits: string[] = [],
+) {
+  const { excludedProjects } = a.preferences();
+  const allowed = projects.filter((p) => available(p) && !excludedProjects.includes(p.id));
+  const named = allowed.filter((p) => namesProject(message.text, p.name)).map((p) => p.id);
+  const pinned = reference?.projectSessionId ?? reference?.delivery?.sessionId;
+  const ids = pinned ? [pinned, ...hits] : hits;
+  if (!named.length && !ids.length) return [];
+  const rows = a.store.db
+    .prepare(
+      `
+    SELECT id AS sessionId, json_extract(data,'$.projectId') AS projectId,
+      json_extract(data,'$.title') AS title, json_extract(data,'$.updatedAt') AS updatedAt
+    FROM records WHERE kind='session' AND owner=? AND json_extract(data,'$.archivedAt') IS NULL
+      AND (id IN (SELECT value FROM json_each(?))
+        OR json_extract(data,'$.projectId') IN (SELECT value FROM json_each(?)))
+    ORDER BY id IN (SELECT value FROM json_each(?)) DESC, updatedAt DESC LIMIT 24
+  `,
+    )
+    .all(
+      a.owner,
+      JSON.stringify(ids),
+      JSON.stringify(named),
+      JSON.stringify(ids),
+    ) as Omit<SessionCandidate, 'related'>[];
+  const choices: SessionCandidate[] = [];
+  for (const row of rows) {
+    const related = pinned === row.sessionId;
+    if (
+      (related && reference?.delivery && row.projectId !== reference.delivery.projectId) ||
+      !allowed.some((p) => p.id === row.projectId) ||
+      a.bound(row.sessionId) ||
+      !board.canDelegateSession(a.owner, row.projectId, row.sessionId)
+    )
+      continue;
+    choices.push({ ...row, title: clip(row.title ?? '', 100), related: related || undefined });
+    if (choices.length === 8) break;
+  }
+  return choices;
+}
+
+// Read a single visible handoff on demand. A keyword in a long report may
+// fall well past the first screen; leave the rest out of the model prompt.
+export function recallReport(
+  a: Account,
+  workId: string,
+  query: string,
+  visible: Map<string, number>,
+  reference?: RecordMessage,
+  projectId?: string,
+) {
+  if (!visible.has(workId)) return;
+  const w = a.work(workId);
+  if (
+    w.version !== visible.get(workId) ||
+    !w.projectId ||
+    (projectId && projectId !== w.projectId) ||
+    a.preferences().excludedProjects.includes(w.projectId)
+  )
+    return;
+  const row = a.store.db
+    .prepare(
+      `
+    SELECT data FROM records WHERE kind='personal-message' AND owner=?
+      AND json_extract(data,'$.kind')='result' AND json_extract(data,'$.hidden') IS NOT 1
+      AND json_extract(data,'$.localOnly') IS NOT 1 AND json_extract(data,'$.delivery.projectId')=?
+      AND EXISTS(SELECT 1 FROM json_each(records.data,'$.workIds') WHERE value=?)
+    ORDER BY id=? DESC, json_extract(data,'$.seq') DESC LIMIT 1
+  `,
+    )
+    .get(a.key, w.projectId, workId, reference?.id ?? '');
+  if (!row) return;
+  const receipt = JSON.parse(String(row.data)) as RecordMessage;
+  const report = personalReport(a, receipt);
+  if (!report) return;
+  const hit = report.toLowerCase().indexOf(query.toLowerCase());
+  // A follow-up can paraphrase a heading. For an ordinary report, let the
+  // model resolve that reference from the one requested, redacted delivery.
+  const whole = hit < 0 && report.length <= 8000;
+  const start = Math.max(0, hit - 250);
+  return {
+    workId,
+    sessionId: receipt.delivery?.sessionId,
+    matched: hit >= 0,
+    text: whole ? safeReviewText(report) : clip(report.slice(start), 1200),
+    partial: !whole && (start > 0 || report.length > 1200),
+  };
+}
 export function preferWork(a: Account, items: Work[]) {
   const focus = a.preferences().focus;
   const relevant = (w: Work) =>
@@ -72,7 +180,7 @@ export function recall(
           id: s.id,
           projectId: project.id,
           project: project.name,
-          title: s.title,
+          title: clip(s.title, 100),
           messages: messages
             .slice(start, start + 3)
             .map((m) => ({ role: m.origin || m.role, text: clip(m.text), at: m.at })),
@@ -132,7 +240,16 @@ export function materials(
     a,
     all.filter((w) => !w.projectId || accessible.has(w.projectId)),
   );
+  // A lookup answer has an origin but its excerpt must not become ordinary
+  // chat history. Surface only the matching assignment for a follow-up.
+  const origin = reference?.projectSessionId
+    ? work.find(
+        (w) =>
+          w.sessionId === reference.projectSessionId && !['taken', 'stopped'].includes(w.state),
+      )
+    : undefined;
   const shown = [
+    ...(origin ? [origin] : []),
     ...work.filter(
       (w) => reference?.workIds?.includes(w.id) || normalize(text).includes(normalize(w.title)),
     ),
@@ -157,10 +274,10 @@ export function materials(
       }));
   const history = reversed(a.page(message.seq, 60).messages).filter(usable);
   let budget = 10000;
-  const recent: { role: string; text: string; at: string; workIds?: string[] }[] = [];
+  const recent: { role: string; kind: string; text: string; at: string; workIds?: string[] }[] = [];
   for (const m of history) {
     const excerpt = clip(m.text, Math.min(1200, budget));
-    recent.push({ role: m.role, text: excerpt, at: m.at, workIds: m.workIds });
+    recent.push({ role: m.role, kind: m.kind, text: excerpt, at: m.at, workIds: m.workIds });
     budget -= Math.max(excerpt.length, 48);
     if (budget <= 0 || recent.length >= 20) break;
   }
@@ -188,24 +305,26 @@ export function materials(
         const { id, title, projectId, projectName, state, revision, detail } = view(w);
         return {
           id,
-          title,
+          title: clip(title, 90),
           projectId,
           projectName,
           state,
           revision,
           intent: w.intent,
           allowed: view(w).allowed,
-          question: w.decision?.question,
-          options: w.decision?.options,
+          question: w.decision && personalDisplayText(w.decision.question),
+          options: w.decision?.options.map(personalDisplayText),
           detail: clip(detail ?? '', 150),
-          constraints: w.constraints,
+          constraints: w.constraints.map(personalDisplayText),
           objective: clip(w.objective),
         };
       }),
       replyTo:
         reference && usable(reference)
           ? { text: clip(reference.text), workIds: reference.workIds }
-          : undefined,
+          : origin
+            ? { workIds: [origin.id] }
+            : undefined,
       recent: recent.reverse(),
     },
   };

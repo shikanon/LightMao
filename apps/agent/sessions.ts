@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import { checkpointWorkspace, forkWorkspace, initWorkspace } from './workspace-storage.ts';
 import { persistRuntimeSession, runtimeSession } from './session-runtime.ts';
 import { Store, RECORD_CONTEXT_JSON, SESSION_CONTEXT_INDEX } from '../../packages/shared/store.ts';
 import {
@@ -76,6 +77,7 @@ export class SessionService {
     return runtimeSession(this.options.store, owner, id);
   }
   persist(owner: string, session: Session) {
+    this.requireWritable(owner, session);
     return persistRuntimeSession(this.options.store, owner, session);
   }
   /** Keep transcript decoding out of request identity checks. The original get
@@ -434,11 +436,26 @@ export class SessionService {
       commit?.();
       this.options.store.put('run', owner, run);
       this.persist(owner, session);
+      if (run.endedAt) checkpointWorkspace(this.options.store.db, owner, session.id, run.id);
       this.options.store.db.exec('COMMIT');
     } catch (error) {
       this.options.store.db.exec('ROLLBACK');
       throw error;
     }
+  }
+  private requireWritable(owner: string, session: Session) {
+    const db = this.options.store.db;
+    initWorkspace(db);
+    const row = this.options.store.db.prepare(
+      `SELECT ${RECORD_CONTEXT_JSON.projectId} AS projectId, ${RECORD_CONTEXT_JSON.archivedAt} AS archivedAt
+       FROM records WHERE kind='session' AND owner=? AND id=?`,
+    ).get(owner, session.id);
+    // Schedules can create their session atomically with the first run.
+    // A deletion marker distinguishes an obsolete writer from a new chat.
+    if ((row && row.projectId !== session.projectId) ||
+        db.prepare('SELECT 1 FROM workspace_deleted WHERE owner=? AND session_id=?').get(owner, session.id))
+      fail(409, '会话已删除或所属项目已变化。', 'SESSION_CHANGED');
+    if (row?.archivedAt) fail(409, '会话已归档，请先恢复会话。', 'SESSION_ARCHIVED');
   }
   finish(owner: string, session: Session, run: Run, commit?: () => void) {
     session.transcript = this.preserveAttempt(session.transcript as AgentMessage[], run);
@@ -449,6 +466,7 @@ export class SessionService {
       this.options.store.put('run', owner, run);
       this.persist(owner, session);
       this.checkpoint(owner, session, run, 'recorded');
+      checkpointWorkspace(this.options.store.db, owner, session.id, run.id);
       this.options.store.db.exec('COMMIT');
     } catch (error) {
       this.options.store.db.exec('ROLLBACK');
@@ -626,6 +644,12 @@ export class SessionService {
     this.options.store.db.exec('BEGIN');
     try {
       this.options.store.put('session', owner, branch);
+      // Only the selected, completed prefix is inherited. Never use the
+      // current parent workspace head when forking an earlier answer.
+      const runs = new Set(messages.flatMap(m => m.runId && m.runId !== point?.runId ? [m.runId] : []));
+      if (point?.runId) runs.add(point.runId);
+      forkWorkspace(this.options.store.db, owner, source.projectId, source.id, branch.id,
+        runs, !input.messageId);
       if (operation)
         this.options.store.put('session-fork-operation', owner, {
           id: operation,

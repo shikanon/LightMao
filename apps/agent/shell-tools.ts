@@ -9,7 +9,10 @@ import type { GeneralAcceptance } from './general-acceptance.ts';
 import { shellProcessNames } from '../../packages/shared/shell-tools.ts';
 import type { CloudBootstrap } from '../../packages/shared/types.ts';
 
-const pid = Type.String({ minLength: 1, maxLength: 64 });
+const pid = Type.String({
+  minLength: 1, maxLength: 64,
+  description: 'Copy the full process_id from this session. Use process_list if unsure. Never use a prefix or placeholder.',
+});
 const wait = Type.Optional(Type.Integer({ minimum: 0, maximum: 30000 }));
 const strict = { additionalProperties: false };
 const commandSchema = Type.Object({
@@ -67,7 +70,7 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
     },
     {
       name: 'process_list', label: '列出会话进程',
-      description: 'List current and recent commands in this session. Recover process IDs across turns.',
+      description: 'List current and recent commands in this session. Recover process IDs across turns. Use process_read for each pending=true receipt, even after exit.',
       parameters: Type.Object({}, strict),
       execute: async () => ({
         content: [{ type: 'text', text: JSON.stringify(manager.list(scope)) }], details: {},
