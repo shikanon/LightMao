@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Account, type RecordMessage } from '../apps/agent/personal/account.ts';
 import { personalReport, reportPresenter, reportReceipt } from '../apps/agent/personal/reports.ts';
+import { personalActivities, personalFiles } from '../apps/agent/personal/sidebar.ts';
+import type { Run } from '../packages/shared/types.ts';
 import type { PersonalSnapshot } from '../packages/shared/personal-agent.ts';
 import { Store } from '../packages/shared/store.ts';
 import { SessionWorkspace } from '../apps/agent/session-workspace.ts';
@@ -149,6 +151,102 @@ test('large pages defer excess content to explicit reads', async (t) => {
   assert.equal(page[0].report?.more, false);
   assert.equal(page.at(-1)?.report?.more, true);
   assert.ok(page.reduce((n, item) => n + item.text.length - m.text.length, 0) <= 96000);
+});
+
+test('personal activity pages prioritize ongoing work and link the latest visible notice per session', async (t) => {
+  const a = await setup(t);
+  seed(a, '活动');
+  const put = (id: string, state: string, updatedAt: string, sessionId?: string) => {
+    if (sessionId) a.store.put('session', a.owner, { id: sessionId, projectId: project.id });
+    a.put('work', {
+      id,
+      title: id,
+      projectId: project.id,
+      projectName: '项目',
+      sessionId,
+      updatedAt,
+      state,
+      detail: '密码：synthetic-value',
+      revision: 1,
+    });
+    return a.say(id, { workIds: [id] });
+  };
+  put('first', 'completed', '01', 'same');
+  put('running', 'running', '02', 'other');
+  const last = put('second', 'reported', '03', 'same');
+  put('pending', 'confirm', '00');
+  a.say('hidden', { workIds: ['second'], hidden: true });
+  for (let i = 0; i < 65; i++) a.say('unrelated');
+  const first = personalActivities(a, 0, 2);
+  assert.deepEqual(
+    first.items.map((item) => item.id),
+    ['pending', 'running'],
+  );
+  assert.equal(first.nextOffset, 2);
+  const page = personalActivities(a, first.nextOffset, 2);
+  assert.deepEqual(
+    page.items.map((item) => item.messageId),
+    [last.id],
+  );
+  assert.equal(page.nextOffset, undefined);
+  assert.doesNotMatch(JSON.stringify(page), /synthetic-value/);
+  a.store.put('session', a.owner, { id: 'same', projectId: project.id, archivedAt: 'now' });
+  assert.deepEqual(personalActivities(a, 2, 2).items, []);
+  a.configure({ excludedProjects: [project.id] }, 0);
+  assert.deepEqual(personalActivities(a, 0, 2).items, []);
+});
+
+test('personal files page through historical project receipts and exact delivered session versions', async (t) => {
+  const a = await setup(t);
+  const body = '成果已生成。';
+  const session = seed(a, body);
+  a.store.put('session', a.owner, { ...session, worktree: { path: '/tree' } });
+  const docs = new SessionWorkspace(a.store, a.globalDir, {
+    ownerId: a.owner,
+    projectId: project.id,
+    sessionId: session.id,
+    runId: run.id,
+  });
+  const file = docs.capture('file', '分镜.md', '交付');
+  docs.recordReview(run as Run, file, 'accepted', []);
+  docs.markDelivered(file);
+  docs.capture('file', file.path, '下一版未交付草稿', file);
+  docs.capture('file', '私人草稿.md', '不在清单中');
+  const names = Array.from({ length: 12 }, (_, i) => '视频/' + i + '.mp4');
+  const old = a.say(body, { ...fields, files: names });
+  const newer = a.say(body, {
+    ...fields,
+    files: ['../bad', names[5], names[5]],
+    delivery: { ...delivery, runId: run.id },
+  });
+  a.say(body, { ...fields, hidden: true });
+  a.say(body, { ...fields, localOnly: true });
+  a.say(body, { ...fields, delivery: { ...delivery, runId: 'changed' } });
+  for (let i = 0; i < 65; i++) a.say('unrelated');
+  const first = personalFiles(a, 0, 2);
+  assert.equal(first.nextOffset, 2);
+  assert.deepEqual(
+    first.items.map((item) => item.messageId),
+    [newer.id, newer.id],
+  );
+  const page = personalFiles(a, first.nextOffset, 20);
+  const all = [...first.items, ...page.items];
+  assert.deepEqual(
+    all.map((item) => item.path),
+    [names[5], file.path, ...names.filter((path) => path !== names[5])],
+  );
+  assert.equal(all[1].sessionVersion, 1);
+  assert.deepEqual(all[1].workspace, { id: file.id, version: 1 });
+  assert.ok(all.every((item) => item.worktree && item.runId === run.id));
+  assert.ok(page.items.every((item) => item.messageId === old.id));
+  assert.equal(page.nextOffset, undefined);
+  const other = new Account(a.store, 'other', a.globalDir, 'fixture');
+  assert.deepEqual(personalFiles(other, 0, 2).items, []);
+  a.store.put('session', a.owner, { ...session, archivedAt: 'now' });
+  assert.deepEqual(personalFiles(a, 0, 2).items, []);
+  a.store.put('session', a.owner, session);
+  a.store.put('project', a.owner, { ...project, access: 'revoked' });
+  assert.deepEqual(personalFiles(a, 0, 2).items, []);
 });
 
 test('the private report endpoint expands a large report, rechecking access on every read', async (t) => {

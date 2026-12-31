@@ -1,4 +1,5 @@
 import type { SkillMarketEntry, SkillMarketPackage } from '../shared/types.ts';
+import { curated, curatedPackage } from './curated.ts';
 import { naturalWriting } from './natural-writing.ts';
 import { shortVideoStoryboard } from './short-video-storyboard.ts';
 import { musicSearch } from './music-search.ts';
@@ -182,6 +183,6 @@ const publications = [
   }),
 ];
 
-export const skillMarket = publications.map(({ entry }) => entry);
+export const skillMarket = [...publications, ...curated].map(({ entry }) => entry);
 export const marketPackage = (id: string, version: string) =>
-  publications.find(({ entry }) => entry.id === id && entry.version === version)?.bundle;
+  publications.find(({ entry }) => entry.id === id && entry.version === version)?.bundle ?? curatedPackage(id, version);

@@ -52,14 +52,53 @@ test('command guidance distinguishes OS diagnostics from unrelated or successful
     systemPermissionIssue(name, JSON.stringify({ output }), failed, true);
   assert.equal(check('powershell', '请求的操作需要提升。'), 'command');
   assert.equal(check('powershell', 'System.UnauthorizedAccessException'), 'command');
-  assert.equal(check('bash', 'bash: /private/test: Permission denied'), 'command');
-  assert.equal(check('process_read', 'EPERM: operation not permitted'), 'command');
+  assert.equal(check('bash', 'bash: /private/test: Permission denied'), undefined);
+  assert.equal(check('process_read', 'EPERM: operation not permitted'), process.platform === 'win32' ? 'command' : undefined);
   assert.equal(check('bash', 'git@example.org: Permission denied (publickey).'), undefined);
   assert.equal(check('powershell', 'HTTP 403 Forbidden'), undefined);
   assert.equal(check('computer_session', 'EACCES'), undefined);
   assert.equal(systemPermissionIssue('powershell', '{"output":"EPERM"}', {}, false), undefined);
   assert.equal(systemPermissionIssue('bash', '{"command":"echo EPERM"}', failed, true), undefined);
   assert.equal(systemPermissionIssue('bash', 'EPERM', failed, true), undefined);
+});
+
+test('macOS execution errors stay actionable for the model without suggesting folder authorization',
+  { skip: process.platform !== 'darwin' }, () => {
+  const meta = { status: 'failed', failed: true, shellAccess: 'full', exit_code: 1 };
+  const receipt = JSON.stringify({
+    output: 'frame 450/900\n/bin/bash: /bin/ps: Operation not permitted\n0\n',
+    exit_code: 1,
+  });
+  for (const name of ['bash', 'process_read', 'process_write']) {
+    assert.equal(systemPermissionIssue(name, receipt, meta, true), undefined);
+    assert.equal(systemPermissionIssue(name, '{}', { ...meta, code: 'EPERM' }, true), undefined);
+    const feedback = toolFeedback(name, receipt, meta, true)!;
+    assert.equal(feedback.task, 'failed');
+    assert.match(feedback.hint, /程序执行.*process_list.*process_read/);
+    assert.doesNotMatch(feedback.hint, /目录|系统设置|文件夹/);
+  }
+  assert.equal(systemPermissionIssue('read_file', '', { systemError: 'EPERM', failed: true }, true), 'files');
+});
+
+test('missing executables take precedence over unrelated permission warnings in shell receipts', () => {
+  const meta = { status: 'failed', failed: true, shellAccess: 'full', exit_code: 127 };
+  const output = [
+    'sandbox_extension_issue_file failed for /usr/bin: 1 (Operation not permitted)',
+    'EPERM: operation not permitted',
+    '/bin/bash: line 4: ffprobe: command not found',
+  ].join('\n');
+  for (const tool of ['bash', 'process_read']) {
+    const text = JSON.stringify({ output, exit_code: 127 });
+    const feedback = toolFeedback(tool, text, meta, true);
+    assert.equal(feedback?.task, 'failed');
+    assert.match(feedback!.hint, /ffprobe.*command -v.*PATH/);
+    assert.doesNotMatch(feedback!.hint, /权限|网络|端口/);
+    assert.equal(systemPermissionIssue(tool, text, meta, true), undefined);
+  }
+  const denied = JSON.stringify({ output: '/path/input: Operation not permitted' });
+  const hint = toolFeedback('bash', denied, { ...meta, exit_code: 1 }, true)!.hint;
+  assert.match(hint, /访问权限/);
+  assert.doesNotMatch(hint, /网络|端口|代理/);
 });
 
 test('shell diagnostics distinguish network policy, OS errors and conflicts without granting access', () => {
@@ -80,7 +119,7 @@ test('shell diagnostics distinguish network policy, OS errors and conflicts with
   }
   assert.doesNotMatch(hint('native', 'Permission denied (publickey).'), /系统用户终端/);
   assert.equal(systemPermissionIssue('bash', receipt, failed, true), undefined);
-  assert.equal(systemPermissionIssue('bash', receipt, { ...failed, code: 'EACCES' }, true), 'command');
+  assert.equal(systemPermissionIssue('bash', receipt, { ...failed, code: 'EACCES' }, true), undefined);
   assert.equal(toolFeedback('bash', receipt, { shellAccess: 'full' }, false), undefined);
   assert.doesNotMatch(toolFeedback('bash', receipt, { ...failed, shellAccess: 'full', outcome: 'unknown' }, true)!.hint, /已用全部权限/);
 });

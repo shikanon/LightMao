@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Project } from '../../../packages/shared/types.ts';
 import { now } from '../../../packages/shared/types.ts';
+import { isQuotaError } from '../../../packages/shared/quota-error.ts';
 import {
   type Account,
   activeWork,
@@ -12,16 +13,15 @@ import {
 } from './account.ts';
 import { type SessionService } from '../sessions.ts';
 import type { TaskBoard } from '../task-board.ts';
-import { safeDiagnosticText, safeReviewText } from '../../../packages/shared/provider-error.ts';
 import { namesProject, normalize } from './intent.ts';
-import { personalDisplayText } from './display.ts';
+import { personalContextText, personalDisplayText } from './display.ts';
 import { personalReport } from './reports.ts';
 import { view } from './work.ts';
 import { isProjectAvailable as available } from '../../../packages/shared/project-state.ts';
 
 const day = 86400000;
 export { available };
-const clip = (s: string, length = 400) => safeDiagnosticText(personalDisplayText(s), length) ?? '';
+const clip = (s: string, length = 400) => personalContextText(s).slice(0, length);
 
 export type SessionCandidate = {
   sessionId: string;
@@ -114,17 +114,18 @@ export function recallReport(
   const receipt = JSON.parse(String(row.data)) as RecordMessage;
   const report = personalReport(a, receipt);
   if (!report) return;
-  const hit = report.toLowerCase().indexOf(query.toLowerCase());
+  const body = personalContextText(report);
+  const hit = body.toLowerCase().indexOf(query.toLowerCase());
   // A follow-up can paraphrase a heading. For an ordinary report, let the
   // model resolve that reference from the one requested, redacted delivery.
-  const whole = hit < 0 && report.length <= 8000;
+  const whole = hit < 0 && body.length <= 8000;
   const start = Math.max(0, hit - 250);
   return {
     workId,
     sessionId: receipt.delivery?.sessionId,
     matched: hit >= 0,
-    text: whole ? safeReviewText(report) : clip(report.slice(start), 1200),
-    partial: !whole && (start > 0 || report.length > 1200),
+    text: whole ? body : body.slice(start, start + 1200),
+    partial: !whole && (start > 0 || body.length > 1200),
   };
 }
 export function preferWork(a: Account, items: Work[]) {
@@ -215,10 +216,57 @@ export function personalRecall(a: Account, query: string, before: number) {
     .flatMap((row) => {
       const m = JSON.parse(String(row.data)) as RecordMessage;
       if (privateSources.has(m.id) || sensitiveNote(m.text)) return [];
-      const offset = Math.max(0, m.text.toLowerCase().indexOf(term.toLowerCase()) - 160);
-      return [{ seq: m.seq, at: m.at, text: clip(m.text.slice(offset), 540) }];
+      const text = personalContextText(m.text);
+      const hit = text.toLowerCase().indexOf(term.toLowerCase());
+      if (hit < 0) return [];
+      const offset = Math.max(0, hit - 160);
+      return [{ seq: m.seq, at: m.at, text: text.slice(offset, offset + 540) }];
     })
     .slice(0, 4);
+}
+
+// The planner can only select an unassigned user message whose request
+// failed before dispatch. Keep the diagnostic itself out of the prompt.
+function retrySource(
+  a: Account,
+  message: RecordMessage,
+  reference: RecordMessage | undefined,
+  page: RecordMessage[],
+  usable: (m: RecordMessage) => boolean,
+  all: Work[],
+  shown: Work[],
+) {
+  const rows =
+    message.replyTo && reference?.role === 'user' && !page.some((m) => m.id === reference.id)
+      ? a.page(Math.min(message.seq, reference.seq + 3), 3, reference.seq - 1).messages
+      : page;
+  for (const error of rows) {
+    if (error.kind !== 'error' || error.localOnly || error.dismissed) continue;
+    // Older quota errors had no explicit link to the failed request.
+    if (!error.replyTo && !isQuotaError(error.text)) continue;
+    const original = rows.find((m) =>
+      error.replyTo ? m.id === error.replyTo : m.seq === error.seq - 1,
+    );
+    if (
+      !original ||
+      original.role !== 'user' ||
+      original.kind !== 'chat' ||
+      !original.text ||
+      !usable(original) ||
+      all.some((w) => w.sourceIds.includes(original.id))
+    )
+      continue;
+    if (message.replyTo && message.replyTo !== original.id && message.replyTo !== error.id)
+      continue;
+    if (error.seq === message.seq - 1 || (error.replyTo && message.replyTo)) return { original };
+    if (error.replyTo) continue;
+    // An old paused plan may have captured just the follow-up. Only offer
+    // revision of that exact work, never copy it to an unrelated project.
+    const next = rows.find((m) => m.seq === error.seq + 1 && m.role === 'user' && usable(m));
+    const paused = next && shown.filter((w) => w.state === 'paused' && w.sourceIds[0] === next.id);
+    if (paused?.length === 1) return { original, workId: paused[0].id };
+    if (message.replyTo) return { original };
+  }
 }
 
 export function materials(
@@ -272,7 +320,9 @@ export function materials(
         const w = byId.get(id);
         return w && (!w.projectId || accessible.has(w.projectId));
       }));
-  const history = reversed(a.page(message.seq, 60).messages).filter(usable);
+  const page = reversed(a.page(message.seq, 60).messages);
+  const history = page.filter(usable);
+  const retry = retrySource(a, message, reference, page, usable, all, shown);
   let budget = 10000;
   const recent: { role: string; kind: string; text: string; at: string; workIds?: string[] }[] = [];
   for (const m of history) {
@@ -291,9 +341,16 @@ export function materials(
     .filter((p, i, all) => all.findIndex((x) => x.id === p.id) === i)
     .map(({ id, name, access, status }) => ({ id, name, access, status }));
   return {
+    retry,
     visible: new Map(shown.map((w) => [w.id, w.version])),
     context: {
       date: now(),
+      failedRequest: retry && {
+        seq: retry.original.seq,
+        text: personalContextText(retry.original.text),
+        attachments: retry.original.attachments?.map((f) => f.name),
+        workId: retry.workId,
+      },
       focus: prefs.focus || undefined,
       preferences: a
         .memory()
@@ -315,7 +372,7 @@ export function materials(
           question: w.decision && personalDisplayText(w.decision.question),
           options: w.decision?.options.map(personalDisplayText),
           detail: clip(detail ?? '', 150),
-          constraints: w.constraints.map(personalDisplayText),
+          constraints: w.constraints.map(personalContextText),
           objective: clip(w.objective),
         };
       }),

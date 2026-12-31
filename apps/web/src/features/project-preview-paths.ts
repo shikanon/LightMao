@@ -1,5 +1,5 @@
-import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
-import { projectMediaKind, validProjectPath } from './media-canvas-state';
+import { outputKind } from '../../../../packages/shared/run-results';
+import { validProjectPath } from './media-canvas-state';
 
 export function linkedProjectPath(target: string, root: string) {
   let path = target.trim().replace(/#L\d+(?:-L?\d+)?$/, '');
@@ -28,7 +28,6 @@ export function linkedProjectPath(target: string, root: string) {
 export function linkedProjectFile(target: string, root: string) {
   const path = linkedProjectPath(target, root);
   if (!path) return;
-  if (projectMediaKind(path) || isCanvasDocument(path) || isWebDocument(path) ||
-    /\.(pdf|docx|md|markdown|txt|json|csv|tsv|ya?ml|log|js|tsx?|jsx|css|py|rs|go|mp3|wav|m4a|aac|ogg|glb|gltf|obj)$/i.test(path))
+  if (outputKind(path) || /\.(json|ya?ml|log|js|tsx?|jsx|css|py|rs|go|glb|gltf|obj)$/i.test(path))
     return path;
 }

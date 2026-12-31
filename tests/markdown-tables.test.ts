@@ -33,6 +33,25 @@ test('personal summaries link URLs and original document versions without activa
   assert.equal(chat.match(/<a /g)?.length, 4);
 });
 
+test('delivery tables link subtitle files to the same scoped paths as other outputs', () => {
+  const children = [
+    '文件 | 说明',
+    '--- | ---',
+    ' `magi2-subtitles-v2.srt` | 字幕',
+    ' English.VTT | 英文字幕',
+    ' [字幕](./字幕/替代.srt) | 另一版',
+    ' `../outside.srt` | 不属于项目',
+    ' 未知.vtt | 无文件回执',
+  ].join('\n');
+  const files = [{ path: '交付/magi2-subtitles-v2.srt' }, { path: '交付/English.VTT' }];
+  const html = renderToStaticMarkup(createElement(Markdown, {
+    children, autoLinks: true, projectFiles: { root: '/project', files },
+  }));
+  assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map(m => decodeURI(m[1])), [
+    files[0].path, files[1].path, '字幕/替代.srt',
+  ]);
+});
+
 test('assistant inline file references become project links only outside links and fenced code', () => {
   const children = [
     '**📄 项目里的 `qingmei.html`**。打开 `作品/第一 章.md`。',

@@ -1,3 +1,4 @@
+import { isQuotaError } from '../../../../packages/shared/quota-error';
 import { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo, Component, type ReactNode } from 'react';
 import { copyProjectPath, hasDesktopActions, revealProjectPath, signalDesktopPet, signalDesktopPetOnce } from '../desktop';
 import {
@@ -41,7 +42,6 @@ import { ComposerAddMenu, SlashCommandMenu } from './ComposerAddMenu';
 import { LogoMark, Spinner, formatTime } from '../components/UI';
 import { isCanvasDocument, isWebDocument } from '../../../../packages/shared/artifacts';
 import { liveRunResults } from '../../../../packages/shared/run-results';
-import { canInspectDrafts } from '../../../../packages/shared/types';
 import { ProjectFileLink, ResultProse, reviewIncomplete, copyResults, type ProjectFileAction } from './RunResults';
 import type {
   GamePreview,
@@ -55,7 +55,7 @@ import type {
 import { terminalRequest, TerminalHandoff } from './TerminalHandoff';
 import { pendingDecision, UserDecision } from './UserDecision';
 import { useVisualReviews } from './useVisualReviews';
-import { PermissionDialog, taskPermissionIssue, type PermissionIssue } from './SystemPermissions';
+import { TaskPermissionHelp } from './SystemPermissions';
 import { WorkflowPanel } from './WorkflowPanel';
 import { SubagentsPanel } from './SubagentsPanel';
 import { MediaJobs } from './MediaJobs';
@@ -89,8 +89,7 @@ import { TracePanel } from './TracePanel';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
   ExecutionTrace,
-  UnverifiedDrafts,
-  isQuotaError,
+  SavedOutputs,
   SampleExecution,
   visibleAnswer,
 } from './ExecutionTrace';
@@ -252,7 +251,6 @@ export function Workbench({
     [streamText, setStreamText] = useState(''),
     [files, setFiles] = useState<{ name: string; type: string }[]>([]);
   const [activities, setActivities] = useState<Record<string, RunActivity>>({});
-  const [permissionIssue, setPermissionIssue] = useState<PermissionIssue>();
   const [undoRevision, setUndoRevision] = useState(0);
   useEffect(() => {
     const refresh = () => setUndoRevision((n) => n + 1);
@@ -674,7 +672,6 @@ export function Workbench({
   useEffect(() => setOverlaySession(''), [artifactTabs.key]);
   useEffect(() => {
     setRunEvents([]);
-    setPermissionIssue(undefined);
     setStreamText('');
     setActivities({});
     setFork(undefined);
@@ -733,10 +730,6 @@ export function Workbench({
       s.activeRunId,
       (e) => {
         if (abort.signal.aborted) return;
-        if (e.type === 'tool.finished' || e.type === 'run.finished') {
-          const issue = taskPermissionIssue(e);
-          if (issue) setPermissionIssue(issue);
-        }
         if (e.type !== 'text.delta')
           setRunEvents((old) => (old.some((x) => x.id === e.id) ? old : [...old, e]));
         if (e.type === 'text.started' || e.type === 'progress.message') setStreamText('');
@@ -1067,10 +1060,11 @@ export function Workbench({
       return;
     }
     if ('url' in target) return openUrl(target.url);
+    if ('workspace' in target) return openSessionFile(target.workspace);
     if (target.sessionVersion !== undefined)
       return showFilePreview(target.path, { sessionVersion: target.sessionVersion });
     const source = s.messages.find(m => m.id === w.focusMessageId && m.role === 'assistant');
-    openFile(target.path, true, source?.runId);
+    openFile(target.path, true, target.runId ?? source?.runId);
   });
   // Baseline the latest turn when entering a session. Delayed activity fetches,
   // history hydration and subsequent rerenders must not reopen a dismissed page.
@@ -1384,11 +1378,11 @@ export function Workbench({
                           />
                         )
                       )}
-                      {m.runId && activities[m.runId]?.results && (
-                        <ResultProse results={activities[m.runId].results!} onOpen={previewResult(m.runId)}
+                      {m.runId && activities[m.runId] && (
+                        <SavedOutputs key={m.runId} activity={activities[m.runId]}
+                          openDraft={openSessionFile} onOpen={previewResult(m.runId)}
                           onFileAction={fileAction}
-                          activity={activities[m.runId]}
-                          onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results!.issues.length
+                          onTrace={activities[m.runId].status === 'failed' || activities[m.runId].results?.issues.length
                             ? () => showTrace(m.runId!) : undefined} />
                       )}
                       {!reviewOnly(m) && <ProjectLinkContext.Provider value={project && !unavailable ? {
@@ -1418,8 +1412,10 @@ export function Workbench({
                         activities[m.runId].sessionId === s.id && answerText(m) === m.text &&
                         <RenderedVersion sessionId={s.id} file={activities[m.runId].workspaceDelivery!} />}
                       {m === lastReply && notice && !notice.replace && <p>{notice.line}</p>}
-                      {m.runId && canInspectDrafts(activities[m.runId]) &&
-                        <UnverifiedDrafts key={m.runId} runId={m.runId} openFile={openSessionFile} />}
+                      {m === lastReply && !s.activeRunId && !s.archivedAt &&
+                        lastActivity && lastActivity.sessionId === s.id && (
+                          <TaskPermissionHelp key={lastActivity.id} activity={lastActivity} events={runEvents} />
+                        )}
                       {project && <ConversationMedia items={conversationMedia.get(m.id)} projectId={project.id}
                         sessionId={s.id} openCanvas={openInCanvas} open={openMediaPreview} />}
                       {m.sample && (
@@ -2078,9 +2074,6 @@ export function Workbench({
       </aside>
       </BrowserLinks.Provider>
       {visual.dialog}
-      {permissionIssue && (
-        <PermissionDialog issue={permissionIssue} close={() => setPermissionIssue(undefined)} />
-      )}
       {fork && <ForkSessionDialog session={s} messageId={fork.messageId} onClose={closeFork} />}
       {manage && <ManageSessionDialog session={s} onClose={closeManage} />}
       {showProjectSettings && parentProject && (

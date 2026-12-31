@@ -6,6 +6,7 @@ import { PersonalSoulStore, soulLimit } from './soul.ts';
 import { forget, remember, sensitiveNote, suggest } from './context.ts';
 import { searchPersonal, locateMessage } from './history.ts';
 import { personalReport, reportPaths } from './reports.ts';
+import { personalActivities, personalFiles } from './sidebar.ts';
 import type { PersonalAgent } from './service.ts';
 import type { PersonalSettings } from '../../../packages/shared/personal-agent.ts';
 
@@ -99,6 +100,19 @@ export function registerPersonal(
     const text = message?.id === id && personalReport(a, message);
     if (!message || !text) return reject(404, '找不到报告原文，请确认项目与会话仍可访问。');
     return { text, sessionPaths: reportPaths(a, message, text) };
+  });
+  app.get(base + '/sidebar', async (req, reply) => {
+    const { tab, offset, limit } = z
+      .object({
+        tab: z.enum(['activity', 'files']),
+        offset: z.coerce.number().int().nonnegative().default(0),
+        limit: z.coerce.number().int().min(1).max(120).default(60),
+      })
+      .strict()
+      .parse(req.query);
+    reply.header('cache-control', 'no-store');
+    const a = account(req);
+    return tab === 'activity' ? personalActivities(a, offset, limit) : personalFiles(a, offset, limit);
   });
   app.get(base + '/overview', async (req, reply) => {
     const a = account(req);

@@ -40,3 +40,18 @@
   font-size: var(--type-ui);
   line-height: 1.6;
 }
+
+.skill-market-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skill-market-title > span {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: var(--type-caption);
+  line-height: 1.35;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}

@@ -52,7 +52,7 @@ export function SkillMarket({
   const list = (entries ?? []).filter((entry) => {
     const specialized = skillScope(entry).kind === 'expert-team';
     if (teamId ? !specialized || !skillInScope(entry, '', teamId) : specialized) return false;
-    return [entry.name, entry.description, entry.category, entry.publisher].some((text) =>
+    return [entry.id, entry.name, entry.description, entry.category, entry.publisher, entry.featured ? '精选 优质' : ''].some((text) =>
       text.toLowerCase().includes(needle),
     );
   });
@@ -98,7 +98,10 @@ export function SkillMarket({
               <article className="skill-market-row" key={entry.id} aria-label={entry.name}>
                 <CatalogIcon id={entry.id} />
                 <div className="skill-market-body" data-tooltip={entry.description + '\n' + details}>
-                  <h3 id={`market-title-${entry.id}`}>{entry.name}</h3>
+                  <div className="skill-market-title">
+                    <h3 id={`market-title-${entry.id}`}>{entry.name}</h3>
+                    {entry.featured && <span>精选</span>}
+                  </div>
                   <p>{catalogSummary(entry.id, entry.description)}</p>
                   <small className="catalog-sr">{details}</small>
                 </div>

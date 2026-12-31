@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { join, sep } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { Account } from '../apps/agent/personal/account.ts';
+import { Account, type Work } from '../apps/agent/personal/account.ts';
+import { view } from '../apps/agent/personal/work.ts';
 import { personalDisplayText } from '../apps/agent/personal/display.ts';
 import { fixture, board } from './helpers/task-board.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
@@ -16,6 +17,9 @@ import type {
   PersonalMessage,
   WorkAction,
   PersonalWorkView,
+  PersonalSidebarActivity,
+  PersonalSidebarFile,
+  PersonalSidebarPage,
 } from '../packages/shared/personal-agent.ts';
 import type { SessionView, LocalBootstrap, Project } from '../packages/shared/types.ts';
 
@@ -38,6 +42,22 @@ const request = (text: string): PersonalInput => ({
 });
 const reply = { kind: 'reply', text: '先从你最关心的事情开始。' };
 const file = { name: 'write_file', args: { path: '说明.md', content: '# 委托交付' } };
+
+test('only expose the currently bound failed attempt to the personal assistant', () => {
+  const binding = { projectId: 'project', sessionId: 'session', taskId: 'task', laneId: 'lane', runId: 'latest' };
+  const work: Work = {
+    ...assignment('项目'), intent: 'execute', sourceIds: [], instructions: '', assets: [],
+    projectId: binding.projectId, sessionId: binding.sessionId, id: 'work', requestId: 'request',
+    planId: 'plan', revision: 2, version: 1, createdAt: '', updatedAt: '', state: 'blocked',
+    previous: [{ ...binding, runId: 'prior' }], binding,
+  };
+  assert.equal(view(work).blockedRunId, 'latest');
+  assert.equal(view({ ...work, binding: undefined }).blockedRunId, undefined);
+  assert.equal(view({ ...work, projectId: 'different' }).blockedRunId, undefined);
+  assert.equal(view({ ...work, sessionId: 'different' }).blockedRunId, undefined);
+  assert.equal(view({ ...work, state: 'reported' }).blockedRunId, undefined);
+  assert.equal(view({ ...work, state: 'running' }).blockedRunId, undefined);
+});
 
 // Linux lacks the native launcher. Run the built worker only for this fixed
 // fixture so authorization, file writes and mutation receipts stay real.
@@ -128,6 +148,13 @@ test('single global conversation does not create a project for a discussion, pro
   assert.equal((await f.bootstrap()).projects.length, projects.length);
   const message = proposal.messages.at(-1)!;
   assert.equal(message.kind, 'plan');
+  const activity = () =>
+    f.good<PersonalSidebarPage<PersonalSidebarActivity>>(base + '/sidebar?tab=activity');
+  const prepared = await activity();
+  assert.equal(prepared.items[0].messageId, message.id);
+  assert.equal(prepared.items[0].state, 'planned');
+  assert.equal(prepared.items[0].sessionId, undefined);
+  assert.equal((await f.state()).works[0].state, 'planned', 'listing must not present a plan');
   const duplicate = await f.good<Snapshot>(base + '/messages', input);
   assert.equal(duplicate.next, proposal.next);
   assert.equal((await f.call(base + '/messages', { ...input, text: '其他请求' })).statusCode, 409);
@@ -163,6 +190,54 @@ test('single global conversation does not create a project for a discussion, pro
   const after = await f.show(message);
   assert.equal(after.messages.filter((m) => m.kind === 'result').length, 1);
   assert.equal(after.works[0].sessionId, work.sessionId);
+  const receipt = after.messages.find((m) => m.kind === 'result')!;
+  assert.equal(receipt.delivery?.runId, session.messages.at(-1)?.runId);
+  const done = await activity();
+  assert.deepEqual(done.items.map((w) => [w.state, w.messageId, w.sessionId]), [
+    ['reported', receipt.id, work.sessionId],
+  ]);
+  const response = await f.call(base + '/sidebar?tab=files&limit=1');
+  assert.equal(response.headers['cache-control'], 'no-store');
+  const page = response.json<PersonalSidebarPage<PersonalSidebarFile>>();
+  assert.equal(page.nextOffset, undefined);
+  assert.deepEqual(page.items.map((entry) => [entry.path, entry.messageId, entry.runId]), [
+    ['说明.md', receipt.id, receipt.delivery?.runId],
+  ]);
+  assert.equal((await f.call(base + '/sidebar?tab=files&offset=-1')).statusCode, 400);
+  assert.equal((await f.call(base + '/sidebar?tab=other')).statusCode, 400);
+});
+
+test('after a quota error the planner and delegated session receive the original user link', async (t) => {
+  const f = await setup(t);
+  const owner = f.api.store.list<{ id: string }>('user', 'system').find((u) =>
+    f.api.store.list('billing-grant', u.id).length,
+  )!.id;
+  const [credit] = f.api.store.list<{ id: string }>('billing-grant', owner);
+  f.api.store.put('billing-grant', owner, { ...credit, remaining: 0 });
+  const link = 'https://huggingface.co/sand-ai/MAGI-2';
+  const original = '在「' + f.project.name + '」介绍视频生成模型：\n' + link;
+  const failed = await f.submit(original);
+  assert.equal(failed.messages.at(-1)?.kind, 'error');
+  assert.match(failed.messages.at(-1)!.text, /猫粮已用完/);
+  assert.equal(failed.works.length, 0);
+  assert.equal(f.prompts.length, 0);
+  f.api.store.put('billing-grant', owner, credit);
+  await f.restart();
+  await f.bootstrap();
+  const proposed = plan(assignment(f.project.name));
+  const state = await f.submit('继续', [proposed, { ...proposed, retryOf: failed.messages[0].seq }]);
+  assert.equal(f.prompts.length, 2);
+  for (const prompt of f.prompts) {
+    assert.ok(prompt.includes(link));
+    assert.doesNotMatch(prompt, /<url removed>|猫粮已用完/);
+  }
+  const receipt = state.messages.at(-1)!;
+  assert.equal(receipt.kind, 'plan', receipt.text);
+  assert.ok(receipt.text.includes(link));
+  await f.show(receipt);
+  const done = await f.untilPersonal((s) => s.works[0].state === 'reported');
+  const session = await f.good<SessionView>('/local/sessions/' + done.works[0].sessionId);
+  assert.equal(session.messages[0].text, original + '\n\n用户补充\n继续');
 });
 
 test('plain replies need no acceptance and never claim verified execution', async (t) => {

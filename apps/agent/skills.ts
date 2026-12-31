@@ -9,9 +9,12 @@ import {
   writeFile,
   readFile,
   unlink,
+  rm,
+  rename,
+  mkdtemp,
   realpath,
 } from 'node:fs/promises';
-import { join, basename, resolve, relative, isAbsolute, sep } from 'node:path';
+import { join, dirname, basename, resolve, relative, isAbsolute, sep } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Store } from '../../packages/shared/store.ts';
@@ -147,21 +150,90 @@ export class LocalSkills {
     const file = skill.manifest.find((f) => f.path === normalized) || fail(404, '技能资源不存在');
     return { file, bytes: await this.bytes(owner, file) };
   }
-  // Standalone resources are stored by digest. Resolve the installed version,
-  // never the package author's absolute paths or a mutable project mirror.
-  async scriptPaths(owner: string, id: string, expected: string) {
-    const skill = this.get(owner, id);
-    if (!skill.enabled || skillSummary(skill, 'local').sha256 !== expected)
-      fail(409, '技能已更新或停用，请重新选择后开始下一轮', 'SKILL_CHANGED');
-    const paths: Record<string, string> = {};
-    for (const file of skill.manifest) {
-      if (!/^scripts\/[\w.-]+\.py$/.test(file.path)) continue;
-      if (!skill.content.includes('scriptPaths["' + file.path + '"]')) continue;
-      if (Object.keys(paths).length >= 4) break;
-      await this.bytes(owner, file);
-      paths[file.path] = join(this.root(owner), file.sha256);
+  // Only selected, enabled packages with an explicit directory layout need a
+  // private runtime tree. Never run from a mutable project mirror or link blobs.
+  private runtimeName(skill: LocalSkill) {
+    return 'runtime-' + digest(skill.id + ':' + skill.bundleHash);
+  }
+
+  private async scriptDirectory(owner: string, skill: LocalSkill) {
+    const root = this.root(owner);
+    const target = join(root, this.runtimeName(skill));
+    const files = new Map<string, Buffer>();
+    for (const file of skill.manifest)
+      files.set(resourcePath(file.path), await this.bytes(owner, file));
+
+    // A previous invocation may have created extra modules or bytecode. Reuse
+    // only an exact copy, without following symlinks or accepting hard links.
+    const matches = async (dir: string, prefix = ''): Promise<number> => {
+      const info = await lstat(dir);
+      if (!info.isDirectory() || info.isSymbolicLink()) return -1;
+      let count = 0;
+      for (const child of await readdir(dir, { withFileTypes: true })) {
+        const name = prefix + child.name;
+        const path = join(dir, child.name);
+        if (child.isDirectory()) {
+          if (!Array.from(files.keys()).some((key) => key.startsWith(name + '/'))) return -1;
+          const nested = await matches(path, name + '/');
+          if (nested < 0) return -1;
+          count += nested;
+        } else {
+          const bytes = files.get(name);
+          if (!bytes || !child.isFile()) return -1;
+          const stat = await lstat(path);
+          if (
+            !stat.isFile() ||
+            stat.nlink !== 1 ||
+            stat.size !== bytes.length ||
+            !(await readFile(path)).equals(bytes)
+          )
+            return -1;
+          count++;
+        }
+      }
+      return count;
+    };
+    if ((await matches(target).catch(() => -1)) === files.size) return target;
+    const stage = await mkdtemp(join(root, 'building-'));
+    try {
+      for (const [name, bytes] of files) {
+        const path = join(stage, name);
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+      }
+      await rm(target, { recursive: true, force: true });
+      await rename(stage, target);
+      return target;
+    } finally {
+      await rm(stage, { recursive: true, force: true });
     }
-    return Object.keys(paths).length ? paths : undefined;
+  }
+
+  async scriptPaths(owner: string, id: string, expected: string) {
+    return this.exclusive(owner, async () => {
+      const skill = this.get(owner, id);
+      if (!skill.enabled || skillSummary(skill, 'local').sha256 !== expected)
+        fail(409, '技能已更新或停用，请重新选择后开始下一轮', 'SKILL_CHANGED');
+      const entries = skill.manifest
+        .filter(
+          (file) =>
+            /^scripts\/[\w.-]+\.py$/.test(file.path) &&
+            skill.content.includes('scriptPaths["' + file.path + '"]'),
+        )
+        .slice(0, 4);
+      if (!entries.length) return undefined;
+      const directory = parseSkill(skill.content).scriptDirectory
+        ? await this.scriptDirectory(owner, skill)
+        : undefined;
+      const paths: Record<string, string> = {};
+      for (const file of entries) {
+        if (!directory) await this.bytes(owner, file);
+        paths[file.path] = directory
+          ? join(directory, file.path)
+          : join(this.root(owner), file.sha256);
+      }
+      return paths;
+    });
   }
   async page(
     owner: string,
@@ -387,6 +459,7 @@ export class LocalSkills {
         this.store.db.exec('ROLLBACK');
         throw error;
       }
+      if (previous) await this.cleanup(owner);
       return { skill, duplicate: false };
     });
   }
@@ -426,13 +499,17 @@ export class LocalSkills {
       next.sha256 = digest(
         JSON.stringify([next.name, next.description, next.category, next.bundleHash, ...(next.scope ? [next.scope] : [])]),
       );
-      return this.store.put('local-skill', owner, next);
+      const result = this.store.put('local-skill', owner, next);
+      if (!next.enabled || input.content !== undefined) await this.cleanup(owner);
+      return result;
     });
   }
   private async collect(owner: string) {
     const retained = new Set<string>();
-    for (const skill of this.store.list<LocalSkill>('local-skill', owner))
+    for (const skill of this.store.list<LocalSkill>('local-skill', owner)) {
+      if (skill.enabled) retained.add(this.runtimeName(skill));
       for (const file of skill.manifest) retained.add(file.sha256);
+    }
     for (const stage of this.store
       .list<Stage>('skill-stage', owner)
       .filter((stage) => !stage.importedId && Date.parse(stage.expiresAt) > Date.now()))
@@ -441,23 +518,29 @@ export class LocalSkills {
       if (error.code === 'ENOENT') return [];
       throw error;
     });
-    for (const file of files)
-      if (/^[a-f0-9]{64}$/.test(file) && !retained.has(file))
-        await unlink(join(this.root(owner), file));
+    for (const file of files) {
+      if (retained.has(file)) continue;
+      if (/^[a-f0-9]{64}$/.test(file)) await unlink(join(this.root(owner), file));
+      if (/^(runtime-[a-f0-9]{64}|building-[a-zA-Z0-9]{6})$/.test(file))
+        await rm(join(this.root(owner), file), { recursive: true, force: true, maxRetries: 3 });
+    }
     this.store.remove('skill-cleanup', owner, owner);
   }
   async remove(owner: string, id: string) {
     return this.exclusive(owner, async () => {
       this.get(owner, id);
       this.projects.uninstallCapability(owner, 'skills', id);
-      try {
-        await this.collect(owner);
-        return { ok: true };
-      } catch {
-        this.store.put('skill-cleanup', owner, { id: owner, pendingAt: new Date().toISOString() });
-        return { ok: true, cleanupPending: true };
-      }
+      return this.cleanup(owner);
     });
+  }
+  private async cleanup(owner: string) {
+    try {
+      await this.collect(owner);
+      return { ok: true };
+    } catch {
+      this.store.put('skill-cleanup', owner, { id: owner, pendingAt: new Date().toISOString() });
+      return { ok: true, cleanupPending: true };
+    }
   }
   async discard(owner: string, grantId: string) {
     return this.exclusive(owner, async () => {

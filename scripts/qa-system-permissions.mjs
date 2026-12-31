@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
+import { taskPermissionIssue } from '../apps/web/src/features/task-permission.ts';
 import { createProjectTools } from '../apps/agent/sandbox.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
@@ -115,86 +116,105 @@ try {
     new Date().toISOString(),
   );
   assert.equal(detail.systemPermission, 'files');
+  const issue = (receipt, target, status = 'failed', refs = [receipt.id]) => taskPermissionIssue(
+    { id: receipt.runId, sessionId: receipt.sessionId, projectId: receipt.projectId, status,
+      delivery: { status: 'failed', refs } },
+    [{ runId: receipt.runId, type: 'tool.finished', data: { name: receipt.name,
+      toolCallId: receipt.toolCallId, isError: receipt.isError, detail: receipt } }],
+    target,
+  );
+  for (const status of ['running', 'completed', 'cancelled'])
+    assert.equal(issue(detail, 'darwin-arm64', status), undefined);
+  assert.equal(issue(detail, 'darwin-arm64', 'failed', ['another-failure']), undefined);
+  assert.equal(issue(detail, 'darwin-arm64'), 'files');
+  assert.equal(issue({ ...detail, name: 'bash', systemPermission: 'command' }, 'darwin-arm64'), undefined);
+  for (const [id, outputText, expected] of [
+    ['policy', 'UnauthorizedAccessException PSSecurityException', undefined],
+    ['port', 'EPERM [WinError 10013]', undefined],
+    ['access', '[WinError 5] Access is denied', 'command'],
+    ['elevation', '[WinError 740] The requested operation requires elevation', 'elevation'],
+  ]) {
+    const receipt = new ToolContextArchive(api.store).save(
+      { ownerId: 'qa', projectId: 'qa', sessionId: 'qa', runId: id },
+      { id, name: 'powershell', arguments: {} },
+      { content: [{ type: 'text', text: JSON.stringify({ output: outputText }) }],
+        details: { failed: true, status: 'failed', shellAccess: 'full' } },
+      true, new Date().toISOString(),
+    );
+    assert.equal(receipt.systemPermission, expected);
+    assert.equal(issue(receipt, 'win32-x64'), expected);
+    assert.equal(issue(receipt, 'darwin-arm64'), undefined);
+  }
   await page.locator('button.new-chat').click();
   await page.evaluate((detail) => {
     const original = window.fetch;
+    let run;
     window.fetch = async (path, init) => {
-      const match = String(path).match(/\/local\/runs\/([^/]+)\/stream\?/);
-      if (!match) return original(path, init);
-      const runId = match[1];
-      return new Response(
-        new ReadableStream({
-          start(controller) {
-            let seq = 0;
-            window.sendPermissionEvent = (extra) => {
-              const receipt = extra ?? detail;
-              const data = { name: receipt.name, isError: receipt.isError, detail: receipt };
-              const event = {
-                runId: extra ? runId + '-' + extra.id : runId,
-                seq: ++seq,
-                id: runId + ':' + seq,
-                type: 'tool.finished',
-                at: new Date().toISOString(),
-                data,
-              };
-              controller.enqueue(
-                new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'),
-              );
-            };
-          },
-        }),
-      );
+      const match = String(path).match(/^\/local\/sessions\/([^/]+)\/runs$/);
+      if (match && init?.method === 'POST') {
+        run = {
+          id: crypto.randomUUID(), projectId: JSON.parse(init.body).expectedProjectId, sessionId: match[1],
+          status: 'running', startedAt: new Date().toISOString(), mode: 'ark', workMode: 'act',
+        };
+        return Response.json(run);
+      }
+      if (!run) return original(path, init);
+      const session = '/local/sessions/' + run.sessionId;
+      const current = '/local/runs/' + run.id;
+      if (path === current) return Response.json(run);
+      if (path === session + '/activity') return Response.json([run]);
+      if (path === session) {
+        const base = await (await original(path, init)).json();
+        const active = run.status === 'running';
+        return Response.json({ ...base, activeRunId: active ? run.id : undefined, status: run.status,
+          messages: [{ id: 'ask', role: 'user', text: '查看目录', runId: run.id, at: run.startedAt },
+            ...(active ? [] : [{ id: 'reply', role: 'assistant', text: run.error, runId: run.id, at: run.endedAt }])] });
+      }
+      if (!path.startsWith(current + '/stream?')) return original(path, init);
+      return new Response(new ReadableStream({
+        start(controller) {
+          let seq = 0;
+          function send(type, data) {
+            const event = { runId: run.id, seq: ++seq, id: run.id + ':' + seq,
+              type, at: new Date().toISOString(), data };
+            controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+          }
+          window.sendPermissionEvent = () => {
+            const receipt = { ...detail, runId: run.id, sessionId: run.sessionId, projectId: run.projectId };
+            send('tool.finished', { name: receipt.name, toolCallId: receipt.toolCallId, isError: true, detail: receipt });
+          };
+          window.finishPermissionRun = () => {
+            Object.assign(run, { status: 'failed', endedAt: new Date().toISOString(), error: '查看目录失败',
+              delivery: { status: 'failed', refs: [detail.id] } });
+            send('run.finished', { status: run.status, error: run.error });
+          };
+        },
+      }));
     };
   }, detail);
   await page.getByRole('textbox', { name: '发送消息', exact: true }).fill('查看目录');
   await button('发送消息').click();
   await page.waitForFunction(() => !!window.sendPermissionEvent);
-  await page.evaluate(() => window.sendPermissionEvent());
-  await dialog()
-    .getByText(/任务访问文件或文件夹时被拒绝/)
-    .waitFor();
+  await page.evaluate(() => {
+    window.sendPermissionEvent();
+    window.sendPermissionEvent();
+    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  assert.equal(await dialog().count(), 0);
+  assert.equal(await button('查看文件访问指引').count(), 0);
+  await page.evaluate(() => window.finishPermissionRun());
+  await button('查看文件访问指引').waitFor();
+  assert.equal(await dialog().count(), 0);
+  await button('查看文件访问指引').click();
+  await dialog().getByText(/任务访问文件或文件夹时被拒绝/).waitFor();
   await dialog().locator('.os-item').first().waitFor();
+  if (process.platform === 'darwin') {
+    assert.equal(await dialog().locator('.os-item').count(), 1);
+    assert.equal(await button('重新检查').count(), 0);
+  }
   await page.screenshot({ path: join(output, 'task-denied.png') });
   await button('返回对话').click();
-  await page.evaluate(() => window.sendPermissionEvent());
-  await page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-  );
-  assert.equal(await dialog().count(), 0);
-  if (process.platform === 'darwin') {
-    await desktop.evaluate(({ ipcMain }) => {
-      ipcMain.removeHandler('lightmao:system-permissions');
-      ipcMain.handle('lightmao:system-permissions', () => ({
-        platform: 'win32', main: 'medium', agent: 'medium', installed: true,
-      }));
-    });
-    const cases = [
-      ['policy', 'UnauthorizedAccessException PSSecurityException', undefined],
-      ['port', 'EPERM [WinError 10013]', undefined],
-      ['access', '[WinError 5] Access is denied', 'command'],
-      ['elevation', '[WinError 740] The requested operation requires elevation', 'elevation'],
-    ];
-    for (const [id, outputText, expected] of cases) {
-      const receipt = new ToolContextArchive(api.store).save(
-        { ownerId: 'qa', projectId: 'qa', sessionId: 'qa', runId: id },
-        { id, name: 'powershell', arguments: {} },
-        { content: [{ type: 'text', text: JSON.stringify({ output: outputText }) }],
-          details: { failed: true, status: 'failed', shellAccess: 'full' } },
-        true, new Date().toISOString(),
-      );
-      assert.equal(receipt.systemPermission, expected);
-      await page.evaluate((receipt) => window.sendPermissionEvent(receipt), receipt);
-      if (!expected) {
-        await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
-        assert.equal(await dialog().count(), 0);
-        continue;
-      }
-      await dialog().locator('.os-steps summary').waitFor();
-      assert.equal(await button('定位应用并退出…').isVisible(), expected === 'elevation');
-      await page.screenshot({ path: join(output, 'windows-' + id + '.png') });
-      await button('返回对话').click();
-    }
-  }
+  await dialog().waitFor({ state: 'hidden' });
   await settings();
   await button('重新检查').click();
   await dialog().locator('.os-item').first().waitFor();

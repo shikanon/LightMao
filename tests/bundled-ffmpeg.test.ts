@@ -14,6 +14,7 @@ const skip = !['darwin-arm64', 'linux-x64', 'win32-x64'].includes(platform);
 const windows = process.platform === 'win32';
 const directory = resolve('dist/runtime/media');
 const binary = join(directory, windows ? 'ffmpeg.exe' : 'ffmpeg');
+const probe = join(directory, windows ? 'ffprobe.exe' : 'ffprobe');
 const run = (...args: string[]) =>
   execFileSync(binary, ['-hide_banner', ...args], {
     encoding: 'utf8',
@@ -58,7 +59,7 @@ test(
 );
 
 test(
-  'full access shell can encode, seek and decode an MP4 using the packaged ffmpeg',
+  'full access shell can encode, probe, seek and decode an MP4 using the packaged tools',
   { skip, timeout: 30000 },
   async (t) => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'lm-ffmpeg-')));
@@ -70,8 +71,10 @@ test(
     const output = join(root, 'sample.mp4');
     const command = [
       windows ? '(Get-Command ffmpeg.exe).Source' : 'command -v ffmpeg',
+      windows ? '(Get-Command ffprobe.exe).Source' : 'command -v ffprobe',
       'ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=160x96:rate=10:duration=1 ' +
         '-f lavfi -i anullsrc=d=1 -c:v libx264 -pix_fmt yuv420p -c:a aac sample.mp4',
+      'ffprobe -v error -show_entries format=duration -of csv=p=0 sample.mp4',
     ].join('\n');
     const job = await launchShell(executor, { root, command, fullDisk: true });
     let stdout = '',
@@ -81,7 +84,10 @@ test(
     job.child.stdin.end();
     try {
       assert.equal((await job.done).code, 0, stderr);
-      assert.equal(await realpath(stdout.trim()), await realpath(binary));
+      const [encoderPath, probePath, duration] = stdout.trim().split(/\r?\n/);
+      assert.equal(await realpath(encoderPath), await realpath(binary));
+      assert.equal(await realpath(probePath), await realpath(probe));
+      assert(Math.abs(Number(duration) - 1) < 0.05, stdout);
       run('-v', 'error', '-xerror', '-i', output, '-f', 'null', '-');
       run(
         '-v',

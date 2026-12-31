@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   lstat,
@@ -293,4 +294,109 @@ test('a failed fetch keeps the last valid copy and does not block other skills',
   await sync([{ ...guide, content: 'new' }]);
   assert.equal(await readFile(join(base, 'guide', 'SKILL.md'), 'utf8'), 'new');
   await missing(join(base, 'second'));
+});
+
+test('installed directory skills resolve siblings, reject modified blobs and disappear on removal', async (t) => {
+  const { local, owner } = await fixture(t);
+  const bundled = marketPackage('ui-ux-pro-max', '1.0.0')!;
+  const preview = await local.upload(owner, bundled);
+  const { skill } = await local.import(owner, {
+    grantId: preview.grantId,
+    enabled: true,
+    category: '程序',
+  });
+  const read = async (shell = true) => {
+    const reader = createSkillReader(
+      [skillSummary(skill, 'local')],
+      local,
+      owner,
+      async () => {
+        throw Error('unexpected cloud read');
+      },
+      shell,
+    );
+    const result = await reader.execute('call', { skillId: skill.id });
+    const part = result.content[0];
+    assert(part.type === 'text');
+    if ((result.details as { failed?: boolean }).failed) throw Error(part.text);
+    return JSON.parse(part.text);
+  };
+  assert.equal((await read(false)).scriptIssue.code, 'SHELL_UNAVAILABLE');
+  const key = 'scripts/search.py';
+  const first = (await read()).scriptPaths[key];
+  const root = join(first, '..', '..');
+  const dependency = join(root, 'data/styles.csv');
+  const expected = await readFile(dependency);
+  assert.deepEqual(
+    expected,
+    Buffer.from(bundled.files.find((f) => f.path === 'data/styles.csv')!.base64, 'base64'),
+  );
+  await writeFile(dependency, 'broken');
+  await writeFile(join(root, 'scripts/untracked.py'), 'raise Exception()');
+  assert.equal((await read()).scriptPaths[key], first);
+  await missing(join(root, 'scripts/untracked.py'));
+  assert.deepEqual(await readFile(dependency), expected);
+  await local.patch(owner, skill.id, { enabled: false });
+  await missing(root);
+  await assert.rejects(read(), /停用/);
+  await local.patch(owner, skill.id, { enabled: true });
+  assert.equal((await read()).scriptPaths[key], first);
+  const blob = join(root, '..', preview.files.find((f) => f.path === 'data/styles.csv')!.sha256);
+  await writeFile(blob, 'broken');
+  await assert.rejects(read(), /校验/);
+  await writeFile(blob, expected);
+  assert.deepEqual(await local.remove(owner, skill.id), { ok: true });
+  await assert.rejects(read(), /不存在/);
+  await missing(root);
+  await missing(blob);
+  assert.deepEqual(await readdir(join(root, '..')), []);
+});
+
+test('curated scripts run in the installed layout without fetching account data or posting', async (t) => {
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  if (spawnSync(python, ['-c', 'import sys;sys.exit(sys.version_info < (3, 10))']).status !== 0)
+    return t.skip('requires Python 3.10+');
+  const { local, owner, dir } = await fixture(t);
+  const run = async (id: string, script: string, ...args: string[]) => {
+    const bundle = marketPackage(id, '1.0.0')!;
+    const { grantId } = await local.upload(owner, bundle);
+    const { skill } = await local.import(owner, { grantId, enabled: true, category: '测试' });
+    const paths = await local.scriptPaths(owner, skill.id, skill.sha256!);
+    const path = paths!['scripts/' + script + '.py'];
+    const output = execFileSync(python, ['-B', path, ...args], {
+      encoding: 'utf8',
+      cwd: dir,
+      env: { ...process.env, PYTHONUTF8: '1' },
+      timeout: 15000,
+    });
+    assert.deepEqual(await local.remove(owner, skill.id), { ok: true });
+    await missing(path);
+    return output;
+  };
+  const ux = JSON.parse(
+    await run('ui-ux-pro-max', 'search', 'accessible modal dialog', '--stack', 'react', '--json'),
+  );
+  assert(ux.results.some((r: { Guideline: string }) => r.Guideline.includes('focus')));
+  const preview = JSON.parse(
+    await run(
+      'linkedin-skills',
+      'linkedin',
+      'preview',
+      '--kind',
+      'comment',
+      '--text',
+      'Which signal allowed you to expand the rollout?',
+      '--target',
+      'https://www.linkedin.com/feed/update/urn:li:activity:7320867199693246465/',
+    ),
+  );
+  assert.equal(preview.sent, false);
+  assert.equal(preview.post_urn, 'urn:li:activity:7320867199693246465');
+  const forge = JSON.parse(
+    await run('agent-sprite-forge', 'forge', 'read', 'codeart2d', 'references/pixelspec.md'),
+  );
+  assert.match(forge.text, /PixelSpec/);
+  assert.equal(forge.nextOffset, 4000);
+  assert.match(await run('horizon', 'horizon_ops', '--help'), /run_pipeline/);
+  assert.deepEqual(local.list(owner), []);
 });

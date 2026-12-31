@@ -160,6 +160,8 @@ export function view(w: Work): PersonalWorkView {
     decision,
     sessionId,
     detail,
+    ...(state === 'blocked' && w.binding?.runId && w.binding.sessionId === sessionId &&
+      w.binding.projectId === projectId && { blockedRunId: w.binding.runId }),
     allowed: workActions(state).filter((action) => action !== 'takeover' || !!sessionId),
   };
 }
@@ -725,6 +727,7 @@ export class PersonalWork {
             evidence + (upstream ? '下游工作会等你验收。' : explicit ? '请按约定确认结果。' : '');
           const delivery = {
             taskId: task.id,
+            runId: result.runId,
             projectId: task.projectId,
             sessionId: task.sessionId,
             title: w.title,

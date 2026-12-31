@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useState, lazy, Suspense } from 'react';
+import { isQuotaError } from '../../../../packages/shared/quota-error';
+import { memo, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import {
   ChevronRight,
   Check,
@@ -21,6 +22,8 @@ import type { WorkspaceRef } from '../../../../packages/shared/session-workspace
 import { api } from '../api';
 import { copyText } from '../clipboard';
 import { Spinner } from '../components/UI';
+import { canInspectDrafts } from '../../../../packages/shared/types';
+import { ResultProse, type ProjectFileAction } from './RunResults';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
   traceTimeline,
@@ -55,26 +58,87 @@ function elapsed(start?: string, end?: string) {
   return `用时 ${seconds < 1 ? '不到 1 秒' : seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}`;
 }
 
-export function isQuotaError(text?: string) {
+type DraftProps = { runId: string; openFile: (file: WorkspaceRef) => void; previewOnly?: boolean };
+type SavedOutputProps = {
+  openDraft: DraftProps['openFile'];
+  onOpen?: (path: string) => void;
+  onFileAction?: ProjectFileAction;
+  onTrace?: () => void;
+} & (
+  | { activity: RunActivity; blocked?: never }
+  | { blocked: Pick<RunActivity, 'id' | 'projectId' | 'sessionId'>; activity?: never }
+);
+
+// A blocked delegation can share a session with later, unrelated runs. Only
+// request this attempt's file metadata when visible. The report stays lazy.
+export function SavedOutputs({ activity, blocked, openDraft, ...links }: SavedOutputProps) {
+  const { id, projectId, sessionId } = activity ?? blocked;
+  const anchor = useRef<HTMLDivElement>(null);
+  const [snapshot, setSnapshot] = useState<RunActivity>();
+  const [failed, setFailed] = useState(false);
+  const inspect = !!blocked || (
+    !!activity && activity.status !== 'completed' && activity.status !== 'running' &&
+    (canInspectDrafts(activity) || !!activity.results?.files.length)
+  );
+  useEffect(() => {
+    if (!inspect || !anchor.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting || signal.aborted) return;
+      observer.disconnect();
+      const url = `/local/sessions/${encodeURIComponent(sessionId)}/activity?runId=${encodeURIComponent(id)}`;
+      void api<RunActivity[]>(url, { signal })
+        .then((rows) => {
+          if (signal.aborted) return;
+          const current = rows.find((row) => row.id === id && row.projectId === projectId &&
+            row.sessionId === sessionId);
+          setSnapshot(current?.status === 'completed' || current?.status === 'running' ? undefined : current);
+          setFailed(!current);
+        })
+        .catch(() => { if (!signal.aborted) setFailed(true); });
+    });
+    observer.observe(anchor.current);
+    return () => {
+      observer.disconnect();
+      controller.abort();
+    };
+  }, [inspect, id, projectId, sessionId]);
+  // Historical file receipts alone cannot say a file is still present. Keep
+  // the saved report accessible even if its associated files have disappeared.
+  const checked = snapshot?.id === id && snapshot.sessionId === sessionId &&
+    snapshot.projectId === projectId ? snapshot : undefined;
+  const run = inspect ? checked : activity;
+  const files = run?.results && <ResultProse results={run.results} activity={run} {...links} />;
+  const draft = canInspectDrafts(run ?? activity);
+  if (!inspect && !draft) return files ?? null;
   return (
-    !!text &&
-    /^(?:402\s*[:：]?\s*)?["']?(?:TOKEN_QUOTA_EXHAUSTED|(?:对话)?猫粮(?:已)?(?:用完|用尽|不足)(?:，请前往设置购买套餐)?[。！]?)["']?$/.test(
-      text.trim(),
-    )
+    <div ref={anchor}>
+      {(draft || files) && (
+        <section className="saved-outputs" aria-label="未核验成果">
+          <div className="saved-outputs-heading">
+            <FileText size={15} />
+            <strong>{draft ? (files ? '报告草稿和文件已保存' : '报告草稿已保存') : '文件已保存'}</strong>
+            <span>尚未通过验收</span>
+          </div>
+          {files}
+          {draft && <UnverifiedDrafts runId={id} openFile={openDraft} previewOnly={!!blocked} />}
+        </section>
+      )}
+      {failed && <span>本次保存的文件暂时无法核对。</span>}
+    </div>
   );
 }
 
-type DraftProps = { runId: string; openFile: (file: WorkspaceRef) => void };
-export function UnverifiedDrafts({ runId, openFile }: DraftProps) {
+function UnverifiedDrafts(props: DraftProps) {
   const [open, setOpen] = useState(false);
   return (
     <details className="trace-notes draft-view" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        <FileText size={14} />
         查看未核验草稿
         <ChevronRight size={14} />
       </summary>
-      {open && <DraftPreview key={runId} runId={runId} openFile={openFile} />}
+      {open && <DraftPreview key={props.runId} {...props} />}
     </details>
   );
 }
@@ -82,7 +146,7 @@ export function UnverifiedDrafts({ runId, openFile }: DraftProps) {
 type DraftResponse = { drafts: string[]; workingFile?: string; reasons?: string[]; workspace?: WorkspaceRef };
 
 // A later run may revise the file. Fetch a fresh snapshot each time the user opens it.
-function DraftPreview({ runId, openFile }: DraftProps) {
+function DraftPreview({ runId, openFile, previewOnly }: DraftProps) {
   const [snapshot, setSnapshot] = useState<DraftResponse>();
   const lengths = useMemo(
     () => snapshot?.drafts.map((text) => Array.from(text).length),
@@ -130,7 +194,7 @@ function DraftPreview({ runId, openFile }: DraftProps) {
       <div className="draft-file">
         {workspace && index === 0 && (
           <button type="button" className="text-button" onClick={() => openFile(workspace)}>
-            <Files size={14} />在会话文件中打开第 {workspace.version} 版
+            <Files size={14} />{previewOnly ? '预览草稿' : '在会话文件中打开'}第 {workspace.version} 版
           </button>
         )}
         <button type="button" className="text-button"

@@ -51,8 +51,6 @@ function progress({ type, data }: RunEvent) {
     if (String(data.name).startsWith('browser_')) return '正在操作浏览器';
     return '正在执行任务';
   }
-  if (type === 'tool.finished' && data.isError && (data.detail as { systemPermission?: string })?.systemPermission)
-    return '请在 LightMao 检查系统权限';
 }
 
 type Host = {

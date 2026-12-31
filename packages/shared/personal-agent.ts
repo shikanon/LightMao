@@ -1,4 +1,5 @@
 import type { Asset } from './types.ts';
+import type { WorkspaceRef } from './session-workspace.ts';
 
 export type AttentionLevel = 'quiet' | 'balanced' | 'active';
 export const imNames = {
@@ -127,6 +128,8 @@ export interface PersonalWorkView {
   projectName: string;
   projectId?: string;
   sessionId?: string;
+  /** Exact attempt to inspect. The same session can host newer work. */
+  blockedRunId?: string;
   revision: number;
   version: number;
   state: WorkState;
@@ -154,8 +157,30 @@ export interface PersonalMessage {
   files?: string[];
   report?: { more: boolean; length: number };
   sessionPaths?: string[];
-  delivery?: { taskId: string; sessionId: string; projectId: string; title: string };
+  delivery?: { taskId: string; sessionId: string; projectId: string; title: string; runId?: string };
 }
+export type PersonalSidebarPage<T> = { items: T[]; nextOffset?: number };
+export type PersonalSidebarActivity = Pick<
+  PersonalWorkView,
+  'id' | 'title' | 'state' | 'projectName' | 'projectId' | 'sessionId' | 'detail'
+> & {
+  messageId: string;
+  at: string;
+};
+export type PersonalSidebarFile = {
+  messageId: string;
+  path: string;
+  projectId: string;
+  projectName: string;
+  sessionId: string;
+  title: string;
+  at: string;
+  runId?: string;
+  worktree?: boolean;
+  /** Versioned session document. Absent for files in the project directory. */
+  sessionVersion?: number | 'current';
+  workspace?: WorkspaceRef;
+};
 export type PersonalSnapshot = {
   messages: PersonalMessage[];
   historyRevision: number;

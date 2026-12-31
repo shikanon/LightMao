@@ -1,0 +1,176 @@
+.workbench.personal-agent {
+  position: relative;
+}
+.personal-agent > .conversation[inert] {
+  isolation: isolate;
+}
+.personal-agent .personal-header:not(:has(.personal-profile)) {
+  min-height: 50px;
+  border-bottom: none;
+}
+.personal-sidebar {
+  position: relative;
+  display: flex;
+  flex: 0 0 clamp(288px, 30%, 340px);
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  border-left: 1px solid var(--line);
+  color: var(--text);
+  background: var(--page-surface);
+  font-size: var(--type-ui);
+}
+.personal-sidebar.narrow {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 6;
+  width: min(320px, 94%);
+  box-shadow: -10px 0 25px #00000008;
+}
+.personal-side-backdrop {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  background: #0002;
+  cursor: default;
+}
+.personal-sidebar > .personal-sidebar-toggle {
+  position: absolute;
+  top: 11px;
+  right: 13px;
+  border-radius: 50%;
+  background: var(--page-subtle);
+}
+.personal-sidebar > .personal-profile {
+  margin: 28px 0 17px;
+  gap: 7px;
+}
+.personal-sidebar > .personal-profile span {
+  position: relative;
+  padding: 0;
+  border: none;
+  font-weight: 650;
+  font-size: 20px;
+  line-height: 28px;
+  background: none;
+}
+.personal-sidebar > .personal-profile span svg {
+  position: absolute;
+  left: calc(100% + 3px);
+  opacity: 0;
+}
+.personal-sidebar > .personal-profile:is(:hover, :focus-visible) svg {
+  opacity: 1;
+}
+.personal-side-tabs {
+  display: flex;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+.personal-side-tabs button {
+  min-height: 32px;
+  padding: 5px 14px;
+  border-radius: 18px;
+  color: var(--muted);
+  font-size: var(--type-body);
+  font-weight: 500;
+}
+.personal-side-tabs button:is([aria-selected='true'], :hover) {
+  color: var(--text);
+  background: var(--page-subtle);
+}
+.personal-side-tabs button[aria-selected='true'] {
+  font-weight: 600;
+}
+.personal-side-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  width: 100%;
+  min-height: 0;
+  padding: 0 10px 18px;
+  scrollbar-gutter: stable both-edges;
+}
+.personal-sidebar .personal-side-list h3 {
+  margin: 10px 10px 5px;
+  color: var(--muted);
+  font-size: var(--type-ui);
+  font-weight: 500;
+}
+.personal-side-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 10px;
+}
+.personal-side-row:is(:hover, :focus-within) {
+  background: var(--page-subtle);
+}
+.personal-side-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: inherit;
+  text-align: left;
+  line-height: 20px;
+}
+.personal-side-row > .icon-button {
+  flex: none;
+  margin-right: 5px;
+  color: var(--muted);
+}
+.personal-side-row > .icon-button:hover {
+  color: var(--text);
+  background: var(--page-surface);
+}
+.personal-side-item svg {
+  margin-top: 2px;
+  flex: none;
+}
+.personal-side-item span {
+  min-width: 0;
+}
+.personal-side-item > svg[data-complete] {
+  color: color-mix(in srgb, var(--muted) 68%, var(--page-surface));
+}
+.personal-side-item :is(strong, small) {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.personal-side-item strong {
+  font-weight: 500;
+  font-size: var(--type-ui);
+}
+.personal-side-item small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.personal-side-info {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  padding: 42px 14px;
+  text-align: center;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+@media (max-height: 560px) {
+  .personal-sidebar > .personal-profile {
+    margin: 14px 0;
+    flex-direction: row;
+  }
+  .personal-sidebar .personal-profile .logo-mark {
+    width: 30px;
+    height: 30px;
+  }
+  .personal-sidebar > .personal-profile span {
+    font-size: var(--type-body);
+  }
+}

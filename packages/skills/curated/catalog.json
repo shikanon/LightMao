@@ -1,0 +1,66 @@
+[
+  {
+    "entry": {
+      "id": "horizon",
+      "name": "Horizon 资讯雷达",
+      "description": "用 Horizon 搭建个人资讯雷达，按兴趣配置 RSS、GitHub 等来源和评分规则，生成带原文链接的多语言日报，复用历史结果调节筛选条件，排查漏抓、摘要和定时投递问题。",
+      "category": "内容创作",
+      "version": "1.0.0",
+      "publisher": "LightMao",
+      "featured": true,
+      "sha256": "46dd00a839a046e0187a368feab9158c6c89b29898d14cfaaeb0d748fabac3ca",
+      "fileCount": 7,
+      "totalBytes": 42347
+    },
+    "archiveBytes": 24425,
+    "archiveSha256": "d930236fc2ed89ff741017ba2bf887ce7868b636f0f6f41cf956f758507ed29a"
+  },
+  {
+    "entry": {
+      "id": "agent-sprite-forge",
+      "name": "Agent Sprite Forge",
+      "description": "制作和检查 2D 游戏精灵图、透明动画和地图，支持媒体路由诊断、视频抠像、逐帧对齐、像素绘制、碰撞与跳跃可达性检查和引擎导出。",
+      "category": "美术",
+      "version": "1.0.0",
+      "publisher": "LightMao",
+      "featured": true,
+      "sha256": "22fc45ebeff092ce10f9f1b8be03864cae1378091d6f850bb1cdca379ad2635c",
+      "fileCount": 18,
+      "totalBytes": 2863575
+    },
+    "archiveBytes": 2813729,
+    "archiveSha256": "8fcc05eeb4c2e75ebf5e5a0b01fc67696f61ed000da629b7a4df3112d18f5315"
+  },
+  {
+    "entry": {
+      "id": "ui-ux-pro-max",
+      "name": "UI/UX Pro Max",
+      "description": "为网页、移动端和桌面应用设计或评审界面。检索风格、配色、字体、图表、交互和技术栈建议，生成设计系统、页面规范、CSS 或 DTCG 令牌与本地预览。",
+      "category": "程序",
+      "version": "1.0.0",
+      "publisher": "LightMao",
+      "featured": true,
+      "sha256": "eb11cd96a940ecb9610f4e13ff60bcc7df84c0fb26763e34b2e803bc3258ab91",
+      "fileCount": 51,
+      "totalBytes": 3492824
+    },
+    "archiveBytes": 890235,
+    "archiveSha256": "793cb4f3cf45a39da9bee6e840bd9e48e2bd4b5b5a3db681dd38d027fa5564cc"
+  },
+  {
+    "entry": {
+      "id": "linkedin-skills",
+      "name": "LinkedIn 运营工具箱",
+      "description": "LinkedIn 运营工具箱。采访作者、拆解开头、撰写和改编帖子、润色审稿、规划选题、优化主页、起草评论和回复、跟进讨论、分析互动人群、制定员工分享计划。支持离线草稿和经确认的发布。",
+      "category": "内容创作",
+      "version": "1.0.0",
+      "publisher": "LightMao",
+      "featured": true,
+      "sha256": "067203500ad791a01285c94899022c8ad12023d575f0645e26116ca012bd157b",
+      "fileCount": 102,
+      "totalBytes": 655175
+    },
+    "archiveBytes": 336403,
+    "archiveSha256": "c1e39a64453b180e09660641aae53c2e92c365fea18c5e6c567277128f359d66"
+  }
+]

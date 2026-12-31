@@ -576,6 +576,7 @@ export interface Skill {
 export type SkillSummary = Omit<Skill, 'content'> & { bundleSha256?: string };
 export const skillCategories = ['策划', '程序', '美术', '测试', '内容创作', '自定义'] as const;
 export interface SkillMarketEntry {
+  featured?: boolean;
   id: string;
   name: string;
   description: string;

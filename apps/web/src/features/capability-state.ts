@@ -132,6 +132,7 @@ export function pluginBlockReason(
   project: Pick<Project, 'access' | 'status'> | undefined,
   runtime: Pick<LocalBootstrap['runtime'], 'online' | 'isolation' | 'computer'>,
   dependencies: { plugin: Plugin; state: { active: boolean } }[],
+  fullAccess = false,
 ) {
   if (!runtime.online) return '本地服务离线';
   if (project?.status === 'archived' || project?.access === 'revoked') return '项目不可用';
@@ -141,7 +142,7 @@ export function pluginBlockReason(
   }
   if (plugin.id === 'native-shell') {
     const { isolation } = runtime;
-    if (isolation?.platform === 'darwin' && !isolation.available) return '本机不可用';
+    if (isolation?.platform === 'darwin' && !isolation.available && !fullAccess) return '本机不可用';
     if (isolation && !plugin.tools.includes(isolation.platform === 'win32' ? 'powershell' : 'bash'))
       return '本机不可用';
     for (const [id, tool, name] of [['workspace', 'read_file', '项目文件'], ['writer', 'write_file', '文件创作']]) {

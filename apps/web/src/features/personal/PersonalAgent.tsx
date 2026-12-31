@@ -41,11 +41,17 @@ import { BoardResultPanel } from '../BoardResult';
 import { webTarget } from '../browser-routing';
 import { linkedProjectFile } from '../project-preview-paths';
 import { ProjectFileLink } from '../RunResults';
+import { SavedOutputs } from '../ExecutionTrace';
+import { isProjectAvailable } from '../../../../../packages/shared/project-state';
 import { AgentModelSelect } from '../AgentModelSelect';
+import { isQuotaError } from '../../../../../packages/shared/quota-error';
 import { base, usePersonalDraft } from './usePersonalDraft';
+import { PersonalFilePreview, type PersonalPreviewTarget } from './PersonalFilePreview';
+import { PersonalSidebar, SidebarToggle, usePersonalSidebar } from './PersonalSidebar';
 import './personal.css';
 
 type Request = (url: string, data: unknown) => Promise<boolean>;
+type Preview = (target: PersonalPreviewTarget) => void;
 const windowId = crypto.randomUUID();
 const messageGroupGap = 15 * 60 * 1000;
 const messageDay = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai' });
@@ -159,10 +165,12 @@ function PlanReceipt({ message, request }: { message: PersonalMessage; request: 
 function WorkLine({
   work,
   request,
+  preview,
   showReason,
 }: {
   work: PersonalWorkView;
   request: Request;
+  preview: Preview;
   showReason?: boolean;
 }) {
   const w = useWorkspace();
@@ -177,6 +185,9 @@ function WorkLine({
   }
   const decision = work.decision;
   const actions = work.allowed.filter((action) => action !== 'takeover');
+  const { blockedRunId, sessionId, projectId } = work;
+  const project = blockedRunId && w.local.projects.find((p) => p.id === projectId);
+  const session = blockedRunId && w.local.sessions.find((s) => s.id === sessionId);
   const needsAuthorization =
     work.state === 'blocked' && /^本机授权已(?:撤销|过期)/.test(work.detail ?? '');
   return (
@@ -199,6 +210,15 @@ function WorkLine({
           {workLabels[work.state]}
         </span>
       </div>
+      {work.state === 'blocked' && blockedRunId && sessionId && projectId &&
+        project && isProjectAvailable(project) && (!session || (!session.archivedAt && session.projectId === projectId)) && (
+          <SavedOutputs
+            key={blockedRunId}
+            blocked={{ id: blockedRunId, sessionId, projectId }}
+            openDraft={(workspace) => preview({ projectId, sessionId, path: '报告草稿.md', workspace })}
+            onOpen={(path) => preview({ projectId, sessionId, path, runId: blockedRunId })}
+          />
+        )}
       {showReason && <div className="personal-prose">{work.detail}</div>}
       {actions.length > 0 && (
         <div className="personal-inline personal-controls">
@@ -264,16 +284,16 @@ function WorkLine({
 // Polls return fresh objects. Typing or receiving a text delta should not
 // reparse every report or replace the links under the reader's cursor.
 const Answer = memo(
-  function Answer({ message: m }: { message: PersonalMessage }) {
+  function Answer({ message: m, preview }: { message: PersonalMessage; preview: Preview }) {
     const w = useWorkspace();
     // Leave plans and private excerpts literal. Never fetch images on display.
     if (m.kind === 'plan')
       return (
         <div className="personal-prose personal-plan">
           {m.text
-            .split(/\n\n(?=\d+\. |等你确认后我再安排。)|\n(?=约束　|验收　|会把你)/)
+            .split(/\n\n(?=\d+\. |等你确认后我再安排。)|\n(?=链接　|约束　|验收　|会把你)/)
             .map((part, index) => {
-              const label = /^(约束|验收)　/.exec(part);
+              const label = /^(链接|约束|验收)　/.exec(part);
               if (index && !label && !/^\d+\. /.test(part)) return <div key={index}>{part}</div>;
               return (
                 <div className="personal-plan-row" key={index}>
@@ -282,6 +302,17 @@ const Answer = memo(
                 </div>
               );
             })}
+        </div>
+      );
+    if (m.kind === 'error' && isQuotaError(m.text))
+      return (
+        <div className="quota-stop" role="alert">
+          <CircleAlert size={19} aria-hidden="true" />
+          <div>
+            <strong>猫粮已用完，这次请求未完成</strong>
+            <span>原消息已保留。补充猫粮后，可以回复原消息继续。</span>
+          </div>
+          <button type="button" onClick={w.openBilling}>查看套餐</button>
         </div>
       );
     if (m.localOnly || m.kind === 'error') return <div className="personal-prose">{m.text}</div>;
@@ -294,8 +325,7 @@ const Answer = memo(
     const context =
       project &&
       sessionId &&
-      project.status !== 'archived' &&
-      project.access !== 'revoked' &&
+      isProjectAvailable(project) &&
       (!session || (!session.archivedAt && session.projectId === project.id))
         ? {
             root: session?.worktree?.path || project.root,
@@ -319,12 +349,11 @@ const Answer = memo(
         return (
           <ProjectFileLink
             path={path}
-            title={'在原会话中预览 ' + path}
-            onOpen={() =>
-              w.openSession(sessionId, m.source, undefined, {
-                preview: { projectId, path, sessionVersion },
-              })
-            }
+            title={'预览 ' + path}
+            onOpen={() => preview({
+              projectId, sessionId, path, sessionVersion,
+              runId: m.delivery?.runId, sourceId: m.delivery && m.source,
+            })}
           />
         );
       }
@@ -364,8 +393,8 @@ const Answer = memo(
       </Markdown>
     );
   },
-  ({ message: a }, { message: b }) =>
-    a === b ||
+  ({ message: a, preview: openA }, { message: b, preview: openB }) =>
+    openA === openB && (a === b ||
     (a.id === b.id &&
       a.text === b.text &&
       a.kind === b.kind &&
@@ -374,8 +403,9 @@ const Answer = memo(
       a.projectSessionId === b.projectSessionId &&
       a.delivery?.projectId === b.delivery?.projectId &&
       a.delivery?.sessionId === b.delivery?.sessionId &&
+      a.delivery?.runId === b.delivery?.runId &&
       a.sessionPaths?.join('\0') === b.sessionPaths?.join('\0') &&
-      a.files?.join('\0') === b.files?.join('\0')),
+      a.files?.join('\0') === b.files?.join('\0'))),
 );
 
 type ReportContent = Pick<PersonalMessage, 'text' | 'sessionPaths'>;
@@ -384,7 +414,7 @@ async function reportContent(m: PersonalMessage, signal?: AbortSignal): Promise<
   return api<ReportContent>(base + '/messages/' + encodeURIComponent(m.id) + '/report', { signal });
 }
 
-function LongReport({ message }: { message: PersonalMessage }) {
+function LongReport({ message, preview }: { message: PersonalMessage; preview: Preview }) {
   const [full, setFull] = useState<ReportContent>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -417,7 +447,7 @@ function LongReport({ message }: { message: PersonalMessage }) {
   }
   return (
     <>
-      <Answer message={full ? { ...message, ...full } : message} />
+      <Answer message={full ? { ...message, ...full } : message} preview={preview} />
       <div className="personal-inline personal-report">
         {!full && <span>以上为节选，全文共 {message.report?.length.toLocaleString()} 字。</span>}
         {!full && (
@@ -480,6 +510,9 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
     if (location) navigate({ target: location });
   }, [location]);
   const [delivery, openDelivery] = useState<PersonalMessage['delivery']>();
+  const [file, preview] = useState<PersonalPreviewTarget>();
+  const closePreview = useCallback(() => preview(undefined), []);
+  const sidebar = usePersonalSidebar(owner);
   const [follow, setFollow] = useState(true);
   const input = useRef<HTMLTextAreaElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -620,7 +653,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
     if (!field) return;
     field.style.height = 'auto';
     field.style.height = Math.min(200, field.scrollHeight) + 'px';
-  }, [draft.text]);
+  }, [draft.text, sidebar.open, sidebar.compact]);
   useEffect(() => {
     if (draft.ready) input.current?.focus({ preventScroll: true });
   }, [draft.ready]);
@@ -780,8 +813,23 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
   const last = new Map<string, string>();
   for (const m of messages) for (const id of m.workIds ?? []) last.set(id, m.id);
   const openVoice = window.lightmaoDesktop?.openVoice;
+  const profile = (
+    <button
+      className="personal-profile"
+      aria-label="轻喵，个人助手设置"
+      data-tooltip="个人助手设置"
+      onClick={w.openPersonalSettings}
+    >
+      <LogoMark size={50} />
+      <span>
+        轻喵
+        <ChevronRight size={14} />
+      </span>
+    </button>
+  );
   return (
     <div
+      ref={sidebar.container}
       className="workbench personal-agent"
       data-skin-view="conversation"
       onDragOver={(e) => {
@@ -799,20 +847,9 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
         composer.addFiles(e.dataTransfer.files);
       }}
     >
-      <section className="conversation" aria-label="个人助手">
+      <section className="conversation" aria-label="个人助手" inert={sidebar.open && sidebar.compact}>
         <header className={'personal-header' + (messages.length || state?.turn ? ' in-chat' : '')}>
-          <button
-            className="personal-profile"
-            aria-label="轻喵，个人助手设置"
-            data-tooltip="个人助手设置"
-            onClick={w.openPersonalSettings}
-          >
-            <LogoMark size={50} />
-            <span>
-              轻喵
-              <ChevronRight size={14} />
-            </span>
-          </button>
+          {(!sidebar.open || sidebar.compact) && profile}
           <div className="personal-tools">
             {!!state?.pending && pending.length > 0 && (
               <button
@@ -825,6 +862,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
               </button>
             )}
             <AgentModelSelect running={!!state?.turn} compact />
+            {!sidebar.open && <SidebarToggle sidebar={sidebar} />}
           </div>
         </header>
         <div
@@ -912,7 +950,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                     <>
                       <div className="assistant-body">
                         {!blockedNotice &&
-                          (m.report?.more ? <LongReport message={m} /> : <Answer message={m} />)}
+                          (m.report?.more ? <LongReport message={m} preview={preview} /> : <Answer message={m} preview={preview} />)}
                         {wait && !destination && <PlanReceipt message={m} request={request} />}
                         {m.source === 'im-offer' && m.provider && (
                           <div className="personal-inline">
@@ -982,6 +1020,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                               key={work.id}
                               work={work}
                               request={request}
+                              preview={preview}
                               showReason={blockedNotice}
                             />
                           ))
@@ -991,12 +1030,14 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                         <button
                           className="text-button personal-files"
                           aria-haspopup="dialog"
-                          onClick={() => openDelivery(m.delivery)}
+                          onClick={() => m.files?.length === 1 && m.delivery
+                            ? preview({ ...m.delivery, path: m.files[0], sourceId: m.source })
+                            : openDelivery(m.delivery)}
                         >
                           <Paperclip size={13} />
                           {m.files.length === 1
                             ? m.files[0]
-                            : '查看文件 · ' + m.files.length + (m.files.length === 8 ? '+' : '')}
+                            : '查看文件 · ' + m.files.length}
                           <ArrowUpRight size={13} />
                         </button>
                       ) : null}
@@ -1139,6 +1180,11 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
           </ComposerFrame>
         </div>
       </section>
+      {sidebar.open && (
+        <PersonalSidebar sidebar={sidebar} state={state} profile={profile} preview={preview}
+          locate={(id) => navigate({ target: { id } })} />
+      )}
+      {file && <PersonalFilePreview target={file} close={closePreview} />}
       {delivery && (
         <BoardResultPanel
           task={{ id: delivery.taskId, prompt: delivery.title }}

@@ -78,7 +78,10 @@ export function parseSkill(source: string, rootName?: string) {
   )
     skillError(400, '技能 metadata 需要字符串字段映射');
   if (!text.slice(front[0].length).trim()) skillError(400, 'SKILL.md 需要正文指引');
-  return { name, description: description.trim(), content: source };
+  return {
+    name, description: description.trim(), content: source,
+    ...(metadata?.get('script-layout') === 'directory' ? { scriptDirectory: true } : {}),
+  };
 }
 export function resourceMime(path: string) {
   const extension = path.toLowerCase().split('.').at(-1);

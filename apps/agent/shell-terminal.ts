@@ -5,9 +5,8 @@ import type { IsolatedProcess } from './isolation.ts';
 
 export type TerminalSize = { cols: number; rows: number };
 
-// The macOS caller passes the prepared sandbox command, never the original
-// command. Loading the native addon lazily also keeps ordinary pipes usable
-// on distributions without a matching node-pty build.
+// Use the executable selected by the caller for both native and sandboxed
+// launches. Loading the addon lazily keeps ordinary pipes usable without it.
 export async function launchTerminal(command: string, args: string[], cwd: string,
   env: NodeJS.ProcessEnv, scratch: string, size: TerminalSize): Promise<IsolatedProcess> {
   const windows = process.platform === 'win32';

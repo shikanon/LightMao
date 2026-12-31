@@ -293,8 +293,8 @@ function FileBody({
 }
 
 export function SessionFilePreview({ sessionId, path, version, open, refresh }: {
-  sessionId: string; path: string; version: SessionVersion;
-  open: (file: WorkspaceRef) => void; refresh: () => void;
+  sessionId: string; path: string; version: SessionVersion | WorkspaceRef;
+  open?: (file: WorkspaceRef) => void; refresh: () => void;
 }) {
   const [document, setDocument] = useState<{ file: WorkspaceRef; text: string }>();
   const [error, setError] = useState('');
@@ -302,7 +302,8 @@ export function SessionFilePreview({ sessionId, path, version, open, refresh }: 
     const controller = new AbortController();
     const { signal } = controller;
     async function load() {
-      const file = await resolveSessionFile(sessionId, path, version, signal);
+      // Saved drafts have a stable id and version even if the file was renamed.
+      const file = typeof version === 'object' ? version : await resolveSessionFile(sessionId, path, version, signal);
       if (signal.aborted) return;
       if (!file) {
         setError(version === 'current' ? '此会话中找不到该文件。' : '此会话中找不到该文件的第 ' + version + ' 版。');
@@ -318,8 +319,9 @@ export function SessionFilePreview({ sessionId, path, version, open, refresh }: 
   }, [sessionId, path, version]);
   return <>
     <div className="preview-file-name">
-      <span className="artifact-path" data-tooltip={path}>{path}</span>
-      {document && <button className="text-button" onClick={() => open(document.file)}
+      {open && <span className="artifact-path" data-tooltip={path}>{path}</span>}
+      {document && !open && <span>会话文件 · 第 {document.file.version} 版</span>}
+      {document && open && <button className="text-button" onClick={() => open(document.file)}
         data-tooltip="在会话文件中查看版本或另存到项目">
         会话文件 · 第 {document.file.version} 版
       </button>}

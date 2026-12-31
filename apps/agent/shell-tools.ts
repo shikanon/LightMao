@@ -19,7 +19,9 @@ const commandSchema = Type.Object({
   command: Type.String({ minLength: 1, maxLength: 32768 }),
   cwd: Type.Optional(Type.String({ maxLength: 2048, description: 'Defaults to project root. LIGHTMAO_PROJECT_ROOT stays fixed even when cwd changes. Full access also accepts external absolute directories.' })),
   outputs: Type.Optional(Type.Array(Type.String({minLength:1}),{description:'List expected deliverables relative to the project root so the host can verify changed files and include them in results.'})),
-  background: Type.Optional(Type.Boolean({ description: 'Return immediately with a process_id.' })),
+  probe: Type.Optional(Type.Boolean({description:'Optional exploration only. A failed probe stays in history but is not a required outcome. Never use for requested commands, tests, writes, services or submission.'})),
+  replaces: Type.Optional(Type.String({description:'For a corrected or alternative local command, give the single failed command ref (r_…). Only successful exit and verified declared outputs can replace it. Do not replay external writes.'})),
+  background: Type.Optional(Type.Boolean({ description: 'For long jobs run the foreground command with background=true. Return immediately with process_id. Do not use nohup or trailing &: the process group is cleaned up when the shell exits.' })),
   interactive: Type.Optional(Type.Boolean({ description: 'Keep pipe stdin open for process_write. For a real terminal use tty.' })),
   tty: Type.Optional(Type.Boolean({ description: 'Allocate a PTY with stdin for menus, TTY-only commands and user handoff. Send Enter as \r.' })),
   cols: Type.Optional(Type.Integer({ minimum: 20, maximum: 300 })),
@@ -33,7 +35,7 @@ export function availableShellTools(bootstrap: CloudBootstrap, writable: boolean
   const has = (id: string, tool: string) => bootstrap.plugins.some(p =>
     p.id === id && p.installed && p.enabled && p.tools.includes(tool));
   if (!writable || !has('workspace', 'read_file') || !has('writer', 'write_file') ||
-      !has('native-shell', shellName) || (process.platform === 'darwin' && !sandboxReady) ||
+      !has('native-shell', shellName) || (process.platform === 'darwin' && !sandboxReady && bootstrap.permissions?.mode !== 'full') ||
       !['darwin', 'win32', 'linux'].includes(process.platform)) return [];
   return [shellName, ...shellProcessNames.filter(name => has('native-shell', name))];
 }
@@ -62,7 +64,7 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
       execute: async (_id, args, signal, update) => {
         const input = args as ShellCommand;
         const record = acceptance?.prepareCommand(input);
-        const result = await manager.start(scope, input,
+        const result = await manager.start(scope, record && input.probe ? { ...input, probe: false } : input,
           signal ? AbortSignal.any([signal, runSignal]) : runSignal,
           update && ((text) => update({ content: [{ type: 'text', text }], details: {} })));
         return observed(result, () => record?.(result));

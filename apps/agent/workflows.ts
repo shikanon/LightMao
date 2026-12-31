@@ -3735,10 +3735,15 @@ export class WorkflowService {
         refs.set(`${expected.kind}:${ref}`, { kind: expected.kind, ref: ref! });
       }
     }
-    if (!refs.size) return this.plan(owner, session, project, raw, planning, undefined, originRunId);
+    const save = (evidence: GoalEvidence[], token?: object) => {
+      const commit = !goal && !planning ? actFiles?.prepareUpdate(previous, input, evidence) : undefined;
+      const saved = this.plan(owner, session, project, raw, planning, token, originRunId);
+      commit?.();
+      return saved;
+    };
+    if (!refs.size) return save([]);
     if (planning) fail(400, 'Plan 模式不能将尚未执行的步骤标为已完成');
     const evidence = await verify([...refs.values()], { purpose: 'plan-step' });
-    if (!goal && actFiles) for (const step of input.steps) actFiles.assertCompletion(step, evidence);
     const latest = this.goal(owner, session);
     const current = latest?.status === 'active' ? latest : undefined;
     if (current?.id !== goal?.id || current?.contractHash !== goal?.contractHash ||
@@ -3748,7 +3753,7 @@ export class WorkflowService {
       fail(409, '阶段校验期间 Goal、源码或环境已变化，请刷新状态后重新校准');
     const token = {};
     this.planProofs.set(token, { revision: previous?.revision, evidence });
-    try { return this.plan(owner, session, project, raw, planning, token, originRunId); }
+    try { return save(evidence, token); }
     finally { this.planProofs.delete(token); }
   }
   plan(owner: string, session: string, project: string, raw: unknown, planning = false, proofToken?: object, originRunId?: string) {
