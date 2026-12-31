@@ -14,7 +14,7 @@ type RequestBody = {
   tools: { function: { name: string } }[];
 };
 type Call = { name: string; args: Record<string, unknown> };
-type Reply = (body: RequestBody) => Call | void | Promise<Call | void>;
+type Reply = (body: RequestBody) => Call | string | void | Promise<Call | string | void>;
 const names = (body: RequestBody) => body.tools.map(t => t.function.name);
 function receipt(body: RequestBody, name: string) {
   const text = body.messages.findLast(m => m.role === 'tool')?.content ?? '';
@@ -36,7 +36,8 @@ async function host(t: TestContext) {
       const body = JSON.parse(raw) as RequestBody;
       const reply = replies.shift();
       assert.ok(reply, 'unexpected provider request');
-      const call = await reply(body);
+      const answer = await reply(body);
+      const call = typeof answer === 'string' ? undefined : answer;
       const id = 'shell-fixture-' + ++sequence;
       const delta = call ? {
         role: 'assistant',
@@ -44,7 +45,7 @@ async function host(t: TestContext) {
           index: 0, id, type: 'function',
           function: { name: call.name, arguments: JSON.stringify(call.args) },
         }],
-      } : { role: 'assistant', content: '已核对。' };
+      } : { role: 'assistant', content: typeof answer === 'string' ? answer : '已核对。' };
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const end of [false, true]) {
         res.write('data: ' + JSON.stringify({
@@ -254,6 +255,118 @@ test('a project-only read sends the path restriction and recovery to the next mo
     assert.equal(receipt.result.details.fileScope, 'project');
   });
 
+test('Act collects missed terminal receipts once, marks the withheld answer and sends only the revised report',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async (t) => {
+    const {run, local, headers, login} = await host(t);
+    let pid = '';
+    const suffix = '分段正文'.repeat(1550) + '报告末尾';
+    const draft = 'FIRST_UNDELIVERED_REPORT' + suffix;
+    let firstPage = '';
+    const result = await run('执行后台命令，等执行完再汇报。',
+      () => ({ name:'bash', args:{command:'printf "ONLY_IN_COMMAND_OUTPUT"', background:true} }),
+      async body => {
+        pid = receipt(body, 'bash').process_id;
+        assert.ok(pid);
+        assert.ok(body.messages[0].content.includes(pid));
+        await delay(300);
+        return { name: 'process_read', args:{process_id:'5ffc7c00-placeholder'} };
+      },
+      body => {
+        const error = body.messages.findLast(m => m.role === 'tool')!.content;
+        assert.match(error, /PROCESS_NOT_FOUND/);
+        assert.ok(error.includes(pid));
+        return draft;
+      },
+      body => {
+        const system = body.messages[0].content;
+        assert.match(system, /未交付草稿/);
+        assert.match(system, /自动收取/);
+        assert.ok(system.includes(pid));
+        assert.match(system, /"exit_code":0/);
+        assert.doesNotMatch(system, /ONLY_IN_COMMAND_OUTPUT|5ffc7c00-placeholder/);
+        assert.ok(names(body).includes('report_draft'));
+        assert.ok(body.messages.some(m => m.role === 'assistant' && m.content?.includes('未交付草稿')));
+        assert.ok(!body.messages.some(m => m.role === 'assistant' && m.content?.includes(draft)));
+        const ref = /"ref":"r_([a-f0-9]{12})"/.exec(system)?.[1];
+        assert.ok(ref);
+        return { name:'read_tool_result', args:{ ref } };
+      },
+      body => {
+        assert.match(body.messages.findLast(m => m.role === 'tool')!.content, /ONLY_IN_COMMAND_OUTPUT/);
+        return {name:'report_draft', args:{action:'read'}};
+      },
+      body => {
+        const page = receipt(body,'report_draft');
+        assert.ok(page.nextOffset > 0);
+        firstPage = page.text;
+        return {name:'report_draft',args:{action:'read',version:page.version,offset:page.nextOffset}};
+      },
+      body => {
+        const page = receipt(body,'report_draft');
+        assert.equal(page.nextOffset,null);
+        assert.equal(firstPage + page.text,draft);
+        return {name:'report_draft', args:{action:'edit', version:page.version,
+          oldText:'FIRST_UNDELIVERED', text:'REVISED'}};
+      },
+      body => {
+        const version = receipt(body,'report_draft').version;
+        assert.equal(version,2);
+        return {name:'report_draft', args:{action:'submit', version}};
+      });
+    assert.equal(result.text,'REVISED_REPORT'+suffix);
+    const events = local.store.list<RunEvent>('event', login.user.id).filter(e=>e.runId===result.id);
+    assert.equal(events.filter(e=>e.type==='tool.started' && e.data.name==='bash').length,1);
+    assert.equal(events.filter(e=>e.type==='tool.finished' && e.data.origin==='host.process_receipt').length,1);
+    assert.equal(result.toolErrorCount,1);
+    assert.ok(!events.some(e=>e.type==='text.delta' && String(e.data.delta).includes(draft)));
+    const session = local.store.get<{messages:{text:string}[], transcript:{role:string,content:unknown}[]}>('session',result.sessionId,login.user.id)!;
+    assert.equal(session.messages.at(-1)?.text,'REVISED_REPORT'+suffix);
+    assert.ok(!session.transcript.some(m=>m.role==='assistant' && JSON.stringify(m.content).includes(draft)));
+    assert.match(JSON.stringify(session.transcript.at(-1)),/REVISED_REPORT/);
+    const reviews = local.store.db.prepare('SELECT data FROM workspace_reviews WHERE run_id=? ORDER BY seq').all(result.id).map(r=>JSON.parse(String(r.data)));
+    assert.deepEqual(reviews.map(r=>[r.version,r.outcome]),[[1,'retry'],[2,'accepted']]);
+    assert.ok(local.store.db.prepare("SELECT 1 FROM workspace_evidence e JOIN records r ON e.ref=r.id AND r.kind='tool-detail' WHERE e.run_id=? AND json_extract(r.data,'$.name')='process_read'").get(result.id));
+    assert.equal((await local.app.inject({url:'/local/runs/'+result.id+'/drafts',headers})).statusCode,404);
+  });
+
+test('Act cannot turn a failing background process into a successful delivery by missing its final read',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async (t) => {
+    const {failed, local, headers} = await host(t);
+    const result = await failed('执行一条后台命令，结束后再汇报。',
+      () => ({name:'bash', args:{ command:'exit 23', background:true }}),
+      async () => { await delay(300); return 'premature-success'; },
+      body => {
+        assert.match(body.messages[0].content, /"exit_code":23/);
+        return {name:'report_draft',args:{action:'submit',version:1}};
+      },
+      () => ({name:'report_draft',args:{action:'submit',version:1}}));
+    assert.equal(result.delivery?.status,'failed');
+    assert.equal(result.text,'');
+    assert.equal(result.toolErrorCount,1);
+    const draft = await local.app.inject({url:'/local/runs/'+result.id+'/drafts',headers});
+    assert.deepEqual(draft.json().drafts,['premature-success']);
+  });
+
+test('a report cannot stand in for a required file, even on explicit continuation', async t => {
+  const {failed,local,headers} = await host(t);
+  const quote = '交付 evidence.csv，2 行数据。';
+  const submit = () => ({name:'report_draft',args:{action:'submit',version:1}});
+  const first = await failed(quote,
+    () => ({name:'load_capabilities',args:{requirements:[{
+      quote,action:'deliver',value:'require',path:'evidence.csv',rows:2,format:'csv',
+    }]}}),
+    () => 'FULL_REPORT_WITHOUT_CSV', submit, submit);
+  const response = await local.app.inject({url:'/local/runs/'+first.id+'/drafts',headers});
+  assert.equal(response.statusCode,200);
+  assert.equal(await readFile(response.json().workingFile,'utf8'),'FULL_REPORT_WITHOUT_CSV');
+  assert.match(response.json().reasons.join(' '),/交付文件/);
+  const resumed = await failed('继续上次的报告。',
+    () => ({name:'load_capabilities',args:{resumePrevious:'继续上次的报告'}}),
+    submit, submit, submit);
+  assert.equal(resumed.text,'');
+  assert.match(resumed.error!,/交付文件/);
+});
+
 test('Act exposes only native Bash, continues an interactive job between runs and honors project pauses',
   { skip: process.platform !== 'darwin', timeout: 90_000 }, async (t) => {
     const { run, interrupted, project, login, headers, local } = await host(t);
@@ -282,14 +395,21 @@ test('Act exposes only native Bash, continues an interactive job between runs an
         assert.ok(['starting', 'running'].includes(result.status));
         assert.ok(result.process_id);
         processId = result.process_id;
+        return 'DRAFT_WAITING_FOR_INPUT';
       },
       body => {
         assert.match(JSON.stringify(body.messages), /process_read/);
         assert.ok(JSON.stringify(body.messages).includes(processId));
+        return 'DRAFT_FOLLOWUP';
       });
     assert.equal(first.delivery?.status, 'unverified');
     assert.deepEqual(first.delivery?.refs, [processId]);
     assert.equal(first.text, '');
+    const drafts = await local.app.inject({url:'/local/runs/'+first.id+'/drafts',headers});
+    assert.equal(drafts.statusCode,200);
+    assert.deepEqual(drafts.json().drafts,['DRAFT_WAITING_FOR_INPUT','DRAFT_FOLLOWUP']);
+    assert.equal(await readFile(drafts.json().workingFile,'utf8'),'DRAFT_WAITING_FOR_INPUT');
+    assert.deepEqual(drafts.json().reasons,[first.error]);
     assert.equal(await readFile(join(project.root, 'result.txt'), 'utf8'), 'alpha\n');
     const events = local.store.list<RunEvent>('event', login.user.id)
       .filter(e => e.runId === first.id).sort((a, b) => a.seq - b.seq);
@@ -302,7 +422,15 @@ test('Act exposes only native Bash, continues an interactive job between runs an
     assert.ok(finished && progress.every(e => foreground.seq < e.seq && e.seq < finished.seq));
     const input = 'private-input-canary\n';
     const second = await run('查看上轮交互任务的输出，发送一行，确认收到后停止。',
-      () => ({ name: 'process_list', args: {} }),
+      body => {
+        assert.ok(!names(body).includes('report_draft'));
+        return {name:'load_capabilities', args:{resumePrevious:'查看上轮交互任务的输出'}};
+      },
+      body => {
+        assert.ok(names(body).includes('report_draft'));
+        assert.ok(body.messages[0].content.includes(processId));
+        return { name: 'process_list', args: {} };
+      },
       body => {
         const list = receipt(body, 'process_list');
         assert.ok(list.processes.some((job: { process_id: string }) => job.process_id === processId));
@@ -320,7 +448,20 @@ test('Act exposes only native Bash, continues an interactive job between runs an
         const result = receipt(body, 'process_stop');
         assert.equal(result.process_id, processId);
         assert.equal(result.status, 'stopped');
+        return { name:'report_draft', args:{action:'read'} };
+      },
+      body => {
+        const page = receipt(body,'report_draft');
+        assert.equal(page.text,'DRAFT_WAITING_FOR_INPUT');
+        return {name:'report_draft',args:{ action:'edit', version:page.version,
+          oldText:'WAITING_FOR_INPUT', text:'RESUMED' }};
+      },
+      body => {
+        const {version} = receipt(body,'report_draft');
+        return {name:'report_draft',args:{action:'submit',version}};
       });
+    assert.equal(second.text,'DRAFT_RESUMED');
+    assert.equal(await readFile(drafts.json().workingFile,'utf8'),'DRAFT_WAITING_FOR_INPUT');
     const write = local.store.list<ToolDetail>('tool-detail', login.user.id)
       .find(d => d.runId === second.id && d.name === 'process_write');
     assert.ok(write);

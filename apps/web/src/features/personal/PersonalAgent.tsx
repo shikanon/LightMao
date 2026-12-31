@@ -1,9 +1,20 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   ArrowDown,
   ArrowUpRight,
   ChevronRight,
+  CircleAlert,
   Copy,
+  Download,
   Mic,
   Paperclip,
   Plus,
@@ -27,6 +38,9 @@ import { LogoMark, Spinner, formatTime } from '../../components/UI';
 import { UserBubble, ComposerFrame, SendButton } from '../ConversationParts';
 import { ConversationAttachments } from '../ConversationAttachments';
 import { BoardResultPanel } from '../BoardResult';
+import { webTarget } from '../browser-routing';
+import { linkedProjectFile } from '../project-preview-paths';
+import { ProjectFileLink } from '../RunResults';
 import { AgentModelSelect } from '../AgentModelSelect';
 import { base, usePersonalDraft } from './usePersonalDraft';
 import './personal.css';
@@ -35,6 +49,9 @@ type Request = (url: string, data: unknown) => Promise<boolean>;
 const windowId = crypto.randomUUID();
 const messageGroupGap = 15 * 60 * 1000;
 const messageDay = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai' });
+// A search hit can be a single line above the end. Only follow the tail
+// when actually at the bottom, allowing for fractional CSS pixels.
+const atEnd = (pane: HTMLElement) => pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 2;
 
 function PlanReceipt({ message, request }: { message: PersonalMessage; request: Request }) {
   const anchor = useRef<HTMLSpanElement>(null);
@@ -139,7 +156,15 @@ function PlanReceipt({ message, request }: { message: PersonalMessage; request: 
   );
 }
 
-function WorkLine({ work, request }: { work: PersonalWorkView; request: Request }) {
+function WorkLine({
+  work,
+  request,
+  showReason,
+}: {
+  work: PersonalWorkView;
+  request: Request;
+  showReason?: boolean;
+}) {
   const w = useWorkspace();
   const [choice, setChoice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -151,14 +176,17 @@ function WorkLine({ work, request }: { work: PersonalWorkView; request: Request 
     setBusy(false);
   }
   const decision = work.decision;
+  const actions = work.allowed.filter((action) => action !== 'takeover');
+  const needsAuthorization =
+    work.state === 'blocked' && /^本机授权已(?:撤销|过期)/.test(work.detail ?? '');
   return (
     <div className="personal-work" data-state={work.state}>
-      <div className="personal-inline">
+      <div className="personal-inline personal-work-heading">
         {work.sessionId ? (
           <button
             className="text-button personal-project"
             onClick={() => w.openSession(work.sessionId!)}
-            data-tooltip="打开项目会话"
+            data-tooltip="进入原会话继续聊"
           >
             {work.projectName} · {work.title}
             <ArrowUpRight size={13} />
@@ -166,18 +194,34 @@ function WorkLine({ work, request }: { work: PersonalWorkView; request: Request 
         ) : (
           <span>{work.title}</span>
         )}
-        <span className="personal-status">{workLabels[work.state]}</span>
-        {work.allowed.map((action) => (
-          <button
-            key={action}
-            className={'text-button personal-action ' + action}
-            disabled={busy}
-            onClick={() => void act('control', { action })}
-          >
-            {workActionText[action]}
-          </button>
-        ))}
+        <span className="personal-status">
+          {work.state === 'blocked' && <CircleAlert size={14} aria-hidden="true" />}
+          {workLabels[work.state]}
+        </span>
       </div>
+      {showReason && <div className="personal-prose">{work.detail}</div>}
+      {actions.length > 0 && (
+        <div className="personal-inline personal-controls">
+          {needsAuthorization && (
+            <button
+              className="text-button personal-action authorize"
+              onClick={() => w.setPage('settings')}
+            >
+              前往设置 <ArrowUpRight size={13} aria-hidden="true" />
+            </button>
+          )}
+          {actions.map((action) => (
+            <button
+              key={action}
+              className={'text-button personal-action ' + action}
+              disabled={busy}
+              onClick={() => void act('control', { action })}
+            >
+              {work.state === 'review' && action === 'cancel' ? '结束委托' : workActionText[action]}
+            </button>
+          ))}
+        </div>
+      )}
       {decision && (
         <div className="personal-choice">
           <div className="personal-inline">
@@ -217,38 +261,177 @@ function WorkLine({ work, request }: { work: PersonalWorkView; request: Request 
   );
 }
 
-function Answer({ message: m }: { message: PersonalMessage }) {
-  // Untrusted local excerpts and generated handoffs are always rendered as
-  // literal text. A remote image in Markdown must never trigger a request.
-  if (m.localOnly || m.kind === 'plan' || m.kind === 'error')
-    return <div className="personal-prose">{m.text}</div>;
+// Polls return fresh objects. Typing or receiving a text delta should not
+// reparse every report or replace the links under the reader's cursor.
+const Answer = memo(
+  function Answer({ message: m }: { message: PersonalMessage }) {
+    const w = useWorkspace();
+    // Leave plans and private excerpts literal. Never fetch images on display.
+    if (m.kind === 'plan')
+      return (
+        <div className="personal-prose personal-plan">
+          {m.text
+            .split(/\n\n(?=\d+\. |等你确认后我再安排。)|\n(?=约束　|验收　|会把你)/)
+            .map((part, index) => {
+              const label = /^(约束|验收)　/.exec(part);
+              if (index && !label && !/^\d+\. /.test(part)) return <div key={index}>{part}</div>;
+              return (
+                <div className="personal-plan-row" key={index}>
+                  <strong>{label?.[1] ?? '计划'}</strong>
+                  <div>{label ? part.slice(label[0].length) : part}</div>
+                </div>
+              );
+            })}
+        </div>
+      );
+    if (m.localOnly || m.kind === 'error') return <div className="personal-prose">{m.text}</div>;
+    // Bind the action to the recorded handoff, never the last project visited
+    // or a more recent attempt of the same delegated task.
+    const sessionId = m.delivery?.sessionId ?? m.projectSessionId;
+    const session = sessionId ? w.local.sessions.find((s) => s.id === sessionId) : undefined;
+    const projectId = m.delivery?.projectId ?? session?.projectId;
+    const project = projectId && w.local.projects.find((p) => p.id === projectId);
+    const context =
+      project &&
+      sessionId &&
+      project.status !== 'archived' &&
+      project.access !== 'revoked' &&
+      (!session || (!session.archivedAt && session.projectId === project.id))
+        ? {
+            root: session?.worktree?.path || project.root,
+            files: m.files?.map((path) => ({ path })),
+            sessionPaths: m.sessionPaths,
+          }
+        : undefined;
+    const link = ({
+      href,
+      children,
+      'data-session-file': version,
+    }: {
+      href?: string;
+      children?: ReactNode;
+      'data-session-file'?: string;
+    }) => {
+      const path = href && context && linkedProjectFile(href, context.root);
+      if (path && projectId && sessionId) {
+        const sessionVersion =
+          version === 'current' || version === undefined ? version : Number(version);
+        return (
+          <ProjectFileLink
+            path={path}
+            title={'在原会话中预览 ' + path}
+            onOpen={() =>
+              w.openSession(sessionId, m.source, undefined, {
+                preview: { projectId, path, sessionVersion },
+              })
+            }
+          />
+        );
+      }
+      const url = href && !href.includes('••••') && webTarget(href);
+      if (!url) return <span>{children}</span>;
+      return (
+        <a
+          className="personal-web-link"
+          target="_blank"
+          rel="noopener noreferrer"
+          href={url}
+          onClick={(event) => {
+            const desktop = window.lightmaoDesktop;
+            if (context && projectId && sessionId && desktop?.browserPanel) {
+              event.preventDefault();
+              w.openSession(sessionId, m.source, undefined, { preview: { projectId, url } });
+            } else if (desktop?.openWebUrl) {
+              event.preventDefault();
+              void w.perform(() => desktop.openWebUrl!(url));
+            }
+          }}
+        >
+          {children}
+        </a>
+      );
+    };
+    return (
+      <Markdown
+        autoLinks
+        projectFiles={context}
+        components={{
+          img: ({ alt }) => <span>{alt}</span>,
+          a: link,
+        }}
+      >
+        {m.text}
+      </Markdown>
+    );
+  },
+  ({ message: a }, { message: b }) =>
+    a === b ||
+    (a.id === b.id &&
+      a.text === b.text &&
+      a.kind === b.kind &&
+      a.localOnly === b.localOnly &&
+      a.source === b.source &&
+      a.projectSessionId === b.projectSessionId &&
+      a.delivery?.projectId === b.delivery?.projectId &&
+      a.delivery?.sessionId === b.delivery?.sessionId &&
+      a.sessionPaths?.join('\0') === b.sessionPaths?.join('\0') &&
+      a.files?.join('\0') === b.files?.join('\0')),
+);
+
+type ReportContent = Pick<PersonalMessage, 'text' | 'sessionPaths'>;
+async function reportContent(m: PersonalMessage, signal?: AbortSignal): Promise<ReportContent> {
+  if (!m.report?.more) return m;
+  return api<ReportContent>(base + '/messages/' + encodeURIComponent(m.id) + '/report', { signal });
+}
+
+function LongReport({ message }: { message: PersonalMessage }) {
+  const [full, setFull] = useState<ReportContent>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => request.current?.abort(), []);
+  async function read(download: boolean) {
+    if (busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setFailed(false);
+    setBusy(true);
+    try {
+      const content = await reportContent(message, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!download) {
+        setFull(content);
+        return;
+      }
+      const file = new Blob([content.text], { type: 'text/markdown;charset=utf-8' });
+      const link = document.createElement('a');
+      link.download = (message.delivery?.title || '完整报告').replace(/[\\/:*?"<>|]/g, '-') + '.md';
+      link.href = URL.createObjectURL(file);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
   return (
-    <Markdown
-      components={{
-        img: ({ alt }) => <span>{alt}</span>,
-        a: ({ href, children }) =>
-          href && /^https?:\/\//i.test(href) ? (
-            <a
-              target="_blank"
-              rel="noopener noreferrer"
-              href={href}
-              onClick={(e) => {
-                const open = window.lightmaoDesktop?.openWebUrl;
-                if (open) {
-                  e.preventDefault();
-                  void open(href);
-                }
-              }}
-            >
-              {children}
-            </a>
-          ) : (
-            <span>{children}</span>
-          ),
-      }}
-    >
-      {m.text}
-    </Markdown>
+    <>
+      <Answer message={full ? { ...message, ...full } : message} />
+      <div className="personal-inline personal-report">
+        {!full && <span>以上为节选，全文共 {message.report?.length.toLocaleString()} 字。</span>}
+        {!full && (
+          <button className="text-button" disabled={busy} onClick={() => void read(false)}>
+            展开完整报告
+          </button>
+        )}
+        <button className="text-button" disabled={busy} onClick={() => void read(true)}>
+          <Download size={13} /> 下载完整报告 (.md)
+        </button>
+        {busy && <span role="status">正在读取报告…</span>}
+        {failed && <span role="alert">暂时无法读取完整报告，请重试或检查原会话是否可用。</span>}
+      </div>
+    </>
   );
 }
 
@@ -419,9 +602,19 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
   }, []);
   const tail = state?.messages.at(-1);
   const status = state?.works.map((x) => x.version).join();
+  const lastDelivery = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (followRef.current) goToEnd();
-  }, [tail?.id, state?.turn?.text, status, goToEnd]);
+    const incoming = tail?.kind === 'result' && lastDelivery.current !== tail.id;
+    lastDelivery.current = tail?.id;
+    if (!followRef.current || destination) return;
+    const pane = scroll.current;
+    const report = incoming && document.getElementById('personal-' + tail.id);
+    if (pane && report && report.offsetHeight > pane.clientHeight) {
+      pane.scrollTop += report.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
+      followRef.current = false;
+      setFollow(false);
+    } else goToEnd();
+  }, [tail?.id, tail?.kind, state?.turn?.text, status, goToEnd]);
   useLayoutEffect(() => {
     const field = input.current;
     if (!field) return;
@@ -441,7 +634,12 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
       visibleSeq =
         current.current?.messages.findLast((m) => {
           const bounds = document.getElementById('personal-' + m.id)?.getBoundingClientRect();
-          return !!bounds && bounds.bottom <= viewport.bottom + 1 && bounds.bottom > viewport.top;
+          return (
+            !!bounds &&
+            bounds.bottom > viewport.top &&
+            (bounds.bottom <= viewport.bottom + 1 ||
+              (m.kind === 'result' && bounds.top < viewport.top + viewport.height / 2))
+          );
         })?.seq ?? 0;
     }
     const result = await draft.send(visibleSeq);
@@ -518,7 +716,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
         el.getBoundingClientRect().top -
         pane.getBoundingClientRect().top -
         (destination.offset ?? 22);
-      followRef.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 55;
+      followRef.current = atEnd(pane);
       setFollow(followRef.current);
       if (destination.offset === undefined) setHighlight(existing.id);
       navigate(undefined);
@@ -602,7 +800,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
       }}
     >
       <section className="conversation" aria-label="个人助手">
-        <header className="personal-header">
+        <header className={'personal-header' + (messages.length || state?.turn ? ' in-chat' : '')}>
           <button
             className="personal-profile"
             aria-label="轻喵，个人助手设置"
@@ -633,8 +831,7 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
           className="messages"
           ref={scroll}
           onScroll={(e) => {
-            const el = e.currentTarget;
-            followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 55;
+            followRef.current = atEnd(e.currentTarget);
             setFollow(followRef.current);
           }}
         >
@@ -664,6 +861,18 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
               messageDay.format(Date.parse(m.at)) !==
                 messageDay.format(Date.parse(previousMessage.at));
             const related = state!.works.filter((work) => m.workIds?.includes(work.id));
+            const currentWorks = related.filter((work) => last.get(work.id) === m.id);
+            // Older notices stay in the timeline. Only combine the exact current
+            // blocked notice with its controls, never a free-form reply.
+            const [work] = currentWorks;
+            const delivery = m.kind === 'result' && m.delivery;
+            const showSource = delivery && !currentWorks.some((item) => item.state === 'review');
+            const blockedNotice =
+              m.kind === 'question' &&
+              currentWorks.length === 1 &&
+              work.state === 'blocked' &&
+              !!work.detail &&
+              m.text === '「' + work.title + '」需要处理。' + work.detail;
             const wait =
               m.planDigest &&
               (m.source === 'im-offer' ||
@@ -702,8 +911,8 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                   ) : (
                     <>
                       <div className="assistant-body">
-                        {m.kind === 'plan' && <span className="mode-label">计划</span>}
-                        <Answer message={m} />
+                        {!blockedNotice &&
+                          (m.report?.more ? <LongReport message={m} /> : <Answer message={m} />)}
                         {wait && !destination && <PlanReceipt message={m} request={request} />}
                         {m.source === 'im-offer' && m.provider && (
                           <div className="personal-inline">
@@ -754,11 +963,29 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                             查看原会话 <ArrowUpRight size={14} />
                           </button>
                         )}
-                        {related
-                          .filter((work) => last.get(work.id) === m.id)
-                          .map((work) => (
-                            <WorkLine key={work.id} work={work} request={request} />
-                          ))}
+                        {showSource && delivery ? (
+                          <div className="personal-work" data-state={work?.state ?? 'reported'}>
+                            <div className="personal-inline personal-work-heading">
+                              <button
+                                className="text-button personal-project"
+                                onClick={() => w.openSession(delivery.sessionId, m.source)}
+                                data-tooltip="进入原会话继续聊"
+                              >
+                                {related[0]?.projectName && related[0].projectName + ' · '}
+                                {delivery.title} <ArrowUpRight size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          currentWorks.map((work) => (
+                            <WorkLine
+                              key={work.id}
+                              work={work}
+                              request={request}
+                              showReason={blockedNotice}
+                            />
+                          ))
+                        )}
                       </div>
                       {m.files?.length && m.delivery ? (
                         <button
@@ -781,7 +1008,8 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                       aria-label="复制消息"
                       data-tooltip="复制"
                       onClick={() =>
-                        void copyText(m.text)
+                        void reportContent(m)
+                          .then(({ text }) => copyText(text))
                           .then(() => w.notify('已复制'))
                           .catch(() => w.notify('未能复制'))
                       }

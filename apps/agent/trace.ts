@@ -256,7 +256,11 @@ export class TraceService {
       .get(owner, id, ref) as { data: string } | undefined;
     if (!row) throw Object.assign(Error('载荷不属于该轨迹'), { statusCode: 404 });
     const event = JSON.parse(row.data) as TraceEvent;
-    const payload = this.store.get<{ text: string; sha256: string }>('trace-payload', ref, owner);
+    return this.verifiedValue(owner, event);
+  }
+  private verifiedValue(owner: string, event: TraceEvent): unknown {
+    const payload = event.payloadRef &&
+      this.store.get<{ text: string; sha256: string }>('trace-payload', event.payloadRef, owner);
     if (!payload || hash(payload.text) !== payload.sha256 || payload.sha256 !== event.payloadSha256)
       throw Object.assign(Error('轨迹载荷哈希不符'), { statusCode: 409 });
     return JSON.parse(payload.text);

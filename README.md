@@ -46,9 +46,11 @@ pnpm build
 pnpm desktop
 ```
 
-桌面端默认连接 `https://lightmao.tensorbytes.com`，首次启动直接进入登录页。Electron 通过私有 IPC / JSON-RPC 管理本机 Agent，界面和 Agent 均无需监听本地 HTTP 端口。关窗默认收起到托盘，明确退出会停止本机 Agent。macOS 沙箱会启动独立的回环网络代理，项目预览也会按需使用回环端口。
+桌面端新安装后默认连接官方环境 `https://api.lightmao.tensorbytes.com`，首次启动直接进入登录页。Electron 通过私有 IPC / JSON-RPC 管理本机 Agent，界面和 Agent 均无需监听本地 HTTP 端口。关窗默认收起到托盘，明确退出会停止本机 Agent。macOS 沙箱会启动独立的回环网络代理，项目预览也会按需使用回环端口。
 
-如需自托管，可在登录页或高级设置中切换服务。启动时 `LIGHTMAO_API_URL` 优先于已保存的地址，其次使用内置地址。不同后端的登录状态和工作区按地址隔离。调试本地 API 时，单独启动 `pnpm dev:api`，再执行 `LIGHTMAO_API_URL=http://127.0.0.1:4318 pnpm desktop`。开发用 Web 工作区仍保存在 `.lightmao/`。
+在登录页或「设置 → 常规 → 设备与运行」中点击「切换环境」。官方环境地址固定，本地环境预填 `http://127.0.0.1:4318`，可修改并恢复默认地址。「添加环境」可保存多个自托管服务，远程地址使用 HTTPS。保存后选中目标，点击「切换并重新打开」。应用会先检查连接和运行中的任务，检查失败时仍留在原环境。
+
+登录状态、项目和会话按服务地址隔离。移除自定义环境只会从本机列表中移除地址，重新添加相同地址即可继续使用原有数据。升级时沿用已保存的地址，若旧版在默认域名下已有本机数据，则保留为「原有环境」。通过 `LIGHTMAO_API_URL` 或 `LIGHTMAO_DATA_DIR` 指定启动配置时，界面只提供查看和检查连接。调试本地 API 时，单独启动 `pnpm dev:api`，再执行 `LIGHTMAO_API_URL=http://127.0.0.1:4318 pnpm desktop`。开发用 Web 工作区仍保存在 `.lightmao/`。
 
 ### 安卓手机遥控
 

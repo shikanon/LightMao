@@ -22,6 +22,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec install-electron
       - run: pnpm package:desktop
+      - name: Verify native session workspace delegation
+        run: node --import tsx --test tests/session-workspace-host.test.ts
         env:
           NODE_OPTIONS: --max-old-space-size=4096
       - name: Verify the packaged workbench against an isolated backend

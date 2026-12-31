@@ -5,7 +5,7 @@ import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
 import type {} from 'remark-parse';
 import type { Plugin } from 'unified';
 import { Check, Copy } from 'lucide-react';
-import { remarkProjectFiles, type FileContext } from '../features/message-files';
+import { remarkMessageLinks, remarkProjectFiles, type FileContext } from '../features/message-files';
 import { copyText } from '../clipboard';
 
 // Enable just tables so ordinary text and project links keep their existing semantics.
@@ -25,19 +25,22 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
 
 type MarkdownProps = Omit<Options, 'remarkPlugins'> & {
   projectFiles?: FileContext;
+  autoLinks?: boolean;
 };
 
 export const Markdown = memo(function Markdown({
   components,
   projectFiles,
+  autoLinks,
   ...props
 }: MarkdownProps) {
+  const remarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkTables];
+  if (autoLinks) remarkPlugins.push([remarkMessageLinks, projectFiles]);
+  if (projectFiles) remarkPlugins.push([remarkProjectFiles, projectFiles]);
   return (
     <ReactMarkdown
       {...props}
-      remarkPlugins={
-        projectFiles ? [remarkTables, [remarkProjectFiles, projectFiles]] : [remarkTables]
-      }
+      remarkPlugins={remarkPlugins}
       components={{ table: MarkdownTable, ...components }}
     />
   );
@@ -83,12 +86,18 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ children }: { children: string }) {
+export const MarkdownContent = memo(function MarkdownContent({ children, textOnly }: {
+  children: string; textOnly?: boolean;
+}) {
   return (
     <div className="md-content">
       <Markdown
         components={{
           pre: ({ children: node }) => <CodeBlock>{node}</CodeBlock>,
+          ...(textOnly && {
+            img: ({ alt }) => <span>{alt}</span>,
+            a: ({ children: label }) => <span>{label}</span>,
+          }),
         }}
       >
         {children}

@@ -107,8 +107,8 @@ export const workLabels: Record<WorkState, string> = {
   running: '执行中',
   decision: '等你选择',
   blocked: '需要处理',
-  reported: '已交回',
-  review: '待你验收',
+  reported: '已回复',
+  review: '待确认结果',
   paused: '已暂停',
   stopping: '正在停止',
   stopped: '已停止',
@@ -152,6 +152,8 @@ export interface PersonalMessage {
   provider?: ImProvider;
   localOnly?: boolean;
   files?: string[];
+  report?: { more: boolean; length: number };
+  sessionPaths?: string[];
   delivery?: { taskId: string; sessionId: string; projectId: string; title: string };
 }
 export type PersonalSnapshot = {
@@ -298,9 +300,9 @@ export function workActions(state: WorkState): WorkAction[] {
     case 'blocked':
       return ['retry', 'cancel', 'takeover'];
     case 'review':
-      return ['accept', 'cancel', 'takeover'];
+      return ['accept', 'cancel'];
     case 'reported':
-      return ['accept', 'takeover'];
+      return [];
     default:
       return [];
   }
@@ -311,6 +313,6 @@ export const workActionText: Record<WorkAction, string> = {
   pause: '暂停',
   resume: '继续',
   takeover: '我来接管',
-  accept: '验收通过',
+  accept: '确认结果',
   retry: '重新安排',
 };

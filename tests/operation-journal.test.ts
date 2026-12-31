@@ -287,6 +287,136 @@ test('a successful sibling does not hide a failed query with different arguments
   assert(!journal.required);
 });
 
+async function lookupFixture(t: TestContext) {
+  const { store, archive } = await fixture(t);
+  const current = { ...scope, goalId: undefined };
+  const journal = new OperationJournal(store, current);
+  let seq = 0;
+  const call = (name: string, args: Record<string, unknown>, details: Record<string, unknown>, unavailable = false) => {
+    const id = String(++seq);
+    assert.equal(journal.start(id, name, args), undefined);
+    const receipt = archive.save(
+      current,
+      { id, name, arguments: args },
+      { content: [{ type: 'text', text: 'lookup test' }], details },
+      !!details.failed,
+      new Date().toISOString(),
+    );
+    journal.observe(receipt, details, unavailable);
+    return receipt.id;
+  };
+  const resolve = async (status: string, ids: string[], evidence: string) => {
+    const r = await journal.tool.execute('resolve', { status, ids, evidence, finding: 'checked' });
+    return (r.content[0] as { text: string }).text;
+  };
+  const record = (id: string) =>
+    store.get<{
+      id: string;
+      lookupOnly?: boolean;
+      state: string;
+      evidence?: string;
+    }>('operation-failure-v1', id, current.ownerId)!;
+  return { current, store, journal, call, resolve, record };
+}
+
+test('archive page corrections are linked to their receipt without blocking delivery or appearing in the verification queue', async (t) => {
+  const { current, store, journal, call, record } = await lookupFixture(t);
+  const ref = call('read_file', { path: 'a' }, {});
+  const other = call('read_file', { path: 'b' }, {});
+  const failure = call('read_tool_result', { ref, offset: 999 }, { failed: true });
+  assert(!journal.required);
+  assert.equal(journal.finish(), undefined);
+  assert.equal(journal.hint(), '');
+  const list = await journal.tool.execute('list', { status: 'list' });
+  assert.deepEqual(JSON.parse((list.content[0] as { text: string }).text).operations, []);
+  call('read_tool_result', {}, {});
+  call('read_tool_result', { ref: other }, {});
+  assert.equal(record(failure).state, 'failed');
+  const corrected = call('read_tool_result', { ref, offset: 0, limit: 10 }, {});
+  assert.equal(record(failure).state, 'superseded');
+  assert.equal(record(failure).evidence, corrected);
+  assert(!new OperationJournal(store, current).required);
+});
+
+test('unavailable originals survive resume and cannot be cleared by a read of a different receipt', async (t) => {
+  const { current, store, journal, call, record } = await lookupFixture(t);
+  const ref = 'a'.repeat(64);
+  const denied = call('read_tool_result', { ref }, { failed: true }, true);
+  call('read_tool_result', { ref: 'b'.repeat(64) }, {});
+  assert(journal.required);
+  assert.equal(record(denied).lookupOnly, false);
+  assert(new OperationJournal(store, current).required);
+  const restored = call('read_tool_result', { ref, limit: 10 }, {});
+  assert.equal(record(denied).evidence, restored);
+  assert(!journal.required);
+  assert(!new OperationJournal(store, current).required);
+});
+
+test('a successful archive lookup can repair an invalid ref but cannot verify a command or an external submission', async (t) => {
+  const { journal, call, resolve, record } = await lookupFixture(t);
+  const command = call(
+    'bash',
+    { command: 'fixture' },
+    { failed: true, status: 'failed', exit_code: 1 },
+  );
+  const sent = call('browser_action', click, { dispatched: true });
+  const failure = call('read_tool_result', { ref: 'invalid' }, { failed: true });
+  const listed = call('read_tool_result', {}, {});
+  const proof = call('read_tool_result', { ref: sent }, { observed: true });
+  assert(!journal.hint().includes('read_tool_result'));
+  assert.match(await resolve('superseded', [failure], listed), /一条有效成功回执/);
+  assert.match(await resolve('superseded', [failure], proof + '、' + listed), /多份证据/);
+  assert.match(await resolve('confirmed', [sent], proof), /不能证明/);
+  assert.match(await resolve('superseded', [command], proof), /不能证明/);
+  assert.match(await resolve('diagnosed', [failure], proof), /单条失败回执/);
+  assert.match(await resolve('diagnosed', [failure, command], failure), /每次只诊断一个/);
+  await journal.tool.execute('blocked', { status: 'blocked', finding: 'waiting for confirmation' });
+  assert.equal(JSON.parse(await resolve('superseded', [failure.slice(0, 12)], proof.slice(0, 12))).remaining, 2);
+  assert.equal(record(failure).evidence, proof);
+  const invalid = call('read_tool_result', { ref: 'invalid-2' }, { failed: true });
+  assert.match(await resolve('superseded', [invalid], proof), /操作前/);
+  assert.equal(JSON.parse(await resolve('diagnosed', [invalid], invalid.slice(0, 12))).remaining, 2);
+  assert.equal(record(command).state, 'failed');
+  assert(journal.required);
+  assert.equal(journal.finish(), 'blocked');
+});
+
+test('missing process IDs and old archive errors do not block a resumed run, but real exit failures do', async (t) => {
+  const { current, store, journal, call, record } = await lookupFixture(t);
+  const missing = call(
+    'process_read',
+    { process_id: 'placeholder' },
+    { failed: true, code: 'PROCESS_NOT_FOUND', notExecuted: true },
+  );
+  const invalid = call('read_tool_result', { ref: 'invalid' }, { failed: true });
+  assert(!journal.required);
+  assert.equal(journal.hint(), '');
+  const restart = () =>
+    new OperationJournal(store, { ...current, runId: 'next' }, [], [current.runId]);
+  assert(!restart().required);
+  // Legacy records only have the structured host code on the original tool detail.
+  for (const id of [missing, invalid]) {
+    const legacy = record(id);
+    delete legacy.lookupOnly;
+    store.put('operation-failure-v1', current.ownerId, legacy);
+  }
+  assert(!restart().required);
+  call(
+    'process_read',
+    { process_id: 'real' },
+    { failed: true, process_id: 'real', status: 'failed', exit_code: 42 },
+  );
+  call(
+    'process_read',
+    { process_id: 'other' },
+    { process_id: 'other', status: 'exited', exit_code: 0 },
+  );
+  assert(journal.required);
+  assert(restart().required);
+  assert.equal(journal.finish(), 'retry');
+  assert.equal(journal.finish(), 'failed');
+});
+
 test('a structured job ID can confirm a write receipt, arbitrary response text cannot', async (t) => {
   const { run } = await fixture(t);
   const { journal, observe, resolve } = run();

@@ -18,7 +18,7 @@ import { collaborationToolNames } from './collaboration-tools.ts';
 import { workbenchCapabilities } from './workbench-capabilities.ts';
 
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
-const reserved = new Set(['request_user_choice','resolve_operation', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
+const reserved = new Set(['request_user_choice','resolve_operation','report_draft','session_files', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
   'request_capability', 'read_session_history', 'read_skill_resource', 'read_progress']);
 
@@ -277,11 +277,12 @@ export function capabilityLoader(
       ...(options.resumePrevious && {resumePrevious: Type.Optional(Type.String({minLength:1,description:'用户要求继续上次任务的原句，首次操作前恢复回执'}))}),
       ...(options.declareRequirements && { requirements: Type.Optional(Type.Array(
         options.compactTerminal
-          ? Type.Object({quote:Type.String(),action:Type.Enum(actions),value:Type.Enum(['require','forbid']),command:Type.Optional(Type.String()),path:Type.Optional(Type.String()),
-            format:Type.Optional(Type.Enum(['json','csv','tsv','raw'])),rows:Type.Optional(Type.Integer()),
-            columns:Type.Optional(Type.Integer()),consistent:Type.Optional(Type.Boolean()),
-            derive:Type.Optional(Type.Object({field:Type.String(),listField:Type.Optional(Type.String()),
-              counts:Type.Optional(Type.Array(Type.Integer())),codePath:Type.Optional(Type.String()),constantOnly:Type.Optional(Type.Boolean())}))})
+          // Describe optional input shapes once. The same declaration schema
+          // below parses nested requirements for every context window.
+          ? Type.Object({
+              quote: Type.String(), action: Type.Enum(actions), value: Type.Enum(['require','forbid']),
+            }, { additionalProperties: true, description:
+              'Optional: command, path, format(json/csv/tsv/raw), rows, columns, consistent, derive{field,listField,counts,codePath,constantOnly}.' })
           : Type.Unsafe(z.toJSONSchema(declaration)), {minItems:1, maxItems:32})) }),
       ...(options.declareFilePolicy ? { filePolicy: Type.Optional(Type.Object({
         quote: Type.String({ minLength: 1, maxLength: 2000 }),
@@ -423,6 +424,16 @@ export function capabilityLoader(
     if (!options.compactTerminal) return tools;
     return tools.map(tool => {
       const description = compactDescriptions.get(tool.name);
+      if (tool.name === 'session_files') {
+        // The small-window projection keeps the verbs and validates the full payload locally.
+        const action = (tool.parameters as { properties: { action: unknown } }).properties.action;
+        return { ...tool, description: '会话文件。list(query,scope,cursor) read(id,version,offset) create(path,text) edit(id,version,oldText,text) submit(id,version) rebuild(sources)。',
+          parameters: Type.Unsafe({type:'object',properties:{action},required:['action'],additionalProperties:true}),
+          async execute(id,args,signal,onUpdate){
+            return tool.execute(id,validateToolArguments(tool,{type:'toolCall',id,name:tool.name,arguments:args as JsonObject}),signal,onUpdate);
+          },
+        } satisfies AgentTool;
+      }
       if (tool.name === 'project_memory' || tool.name === 'read_session_history') {
         // Both read tools take optional scalar fields. Keep every available field
         // on the wire and enforce the full constraints again before dispatch.

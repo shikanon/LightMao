@@ -6,6 +6,13 @@ import { ActStageFile } from './act-stage-file.ts';
 import { shellCommandNames, shellMutationNames, shellToolNames } from '../../packages/shared/shell-tools.ts';
 import { launchShell, shellName } from './shell-launcher.ts';
 import { ShellProcesses } from './shell-processes.ts';
+import { ActProcessRecovery } from './act-process-recovery.ts';
+import { initWorkspace, maintainWorkspaces, SessionWorkspace } from './session-workspace.ts';
+import { workspaceRoutes } from './workspace-routes.ts';
+import { WorkspaceExchange, recoverExchanges } from './workspace-exchange.ts';
+import { WorkspaceOutput, recoverOutputs } from './workspace-output.ts';
+import { SessionWorkspaceTools, createCandidateTool } from './session-workspace-tools.ts';
+import { ReportDraft } from './report-draft.ts';
 import { availableShellTools, createShellTools } from './shell-tools.ts';
 import { gameChildGuidance } from '../../packages/skills/game-collaboration.ts';
 import { ActContinuation, ActProgress, actTruncation } from './act-progress.ts';
@@ -16,7 +23,7 @@ import { patchPaths } from './project-patch.ts';
 import { BuiltinBrowser, BrowserWindows } from './builtin-browser.ts';
 import { planExecution } from './plan-execution.ts';
 import { ActPlanFiles } from './act-plan-files.ts';
-import { readGoalReport, saveGoalReport } from './goal-report.ts';
+import { readGoalReport, saveGoalReport, recordGoalReportReview } from './goal-report.ts';
 import { systemBrowserTool } from './system-browser.ts';
 import { browserNames } from '../../packages/shared/builtin-browser.ts';
 import { currentPluginCatalog, legacyVerificationPluginId } from '../../packages/shared/builtin-plugins.ts';
@@ -107,6 +114,7 @@ import {
   type Skill,
   type ToolDetail,
   type RunActivity,
+  canInspectDrafts,
   type DeviceAuthorization,
   type LocalAuthorization,
   type WorkMode,
@@ -548,6 +556,9 @@ export async function createLocalAgent(options: AgentOptions) {
     limits: { files: 1, fields: 0, parts: 1, fileSize: 256 * 1024 * 1024 },
   });
   const store = new Store(join(options.dataDir, 'local.sqlite'));
+  initWorkspace(store.db, options.dataDir);
+  if (recoverOutputs(store, options.dataDir)) app.log.warn('部分会话仍有待恢复的分段输出。');
+  recoverExchanges(store, options.dataDir);
   // Initialize derived FTS and live triggers. Historical catch-up runs in
   // resumable idle batches; search also scans bounded unindexed ranges.
   try {
@@ -2396,6 +2407,12 @@ export async function createLocalAgent(options: AgentOptions) {
         ...scope, revision:project.revision, goalId:task.id,
       }) : undefined;
       const pool = [
+        createCandidateTool({
+          assertLive: () => child.assertLive(),
+          save: (request,callId) => new SessionWorkspace(store,options.dataDir,{
+            ownerId:owner,sessionId:parentSession.id,projectId:task.projectId,runId:activeParentRun!.id,
+          }).execute({...request,operationId:attemptId+'-'+callId}),
+        }),
         ...(childOperations ? [childOperations.tool] : []),
         ...childDesktop.tools.map(tool=>childOperations!.bind(tool)),
         ...(allowed.includes('check_private_workspace') ? [workspaceCheckTool(executor, project.root, async () => {
@@ -3021,7 +3038,7 @@ export async function createLocalAgent(options: AgentOptions) {
             if (!isPathAllowedByWritePaths(path, task.writePaths))
               return { block: true, reason: '写入或删除超出角色或子任务路径范围' };
           }
-          if (!['read_tool_result', 'search_tool_result', 'search_archive', 'read_skill_resource', 'resolve_operation'].includes(toolCall.name))
+          if (!['read_tool_result', 'search_tool_result', 'search_archive', 'read_skill_resource', 'resolve_operation', 'session_files'].includes(toolCall.name))
             await authorize(toolCall.name);
           const duplicate=childOperations?.start(toolCall.id,toolCall.name,args);
           return duplicate ? {block:true,reason:duplicate} : undefined;
@@ -3691,11 +3708,21 @@ export async function createLocalAgent(options: AgentOptions) {
       control.promise = (async () => {
         let stoppedForFeedback: string | undefined;
         let awaitingProcesses: string[] = [];
-        let pendingProcessReminder = '';
         let stoppedForTruncation = false;
         let stoppedForVisualCheck: string | undefined;
         let stoppedForLoop: ActLoopCheckpoint | undefined;
         let reportFailureDiagnostic: string | undefined;
+        const contextRunIds = new Set([run.id]);
+        const workspace = new SessionWorkspace(store,options.dataDir,{
+          ownerId:userId,projectId:project.id,sessionId:s.id,runId:run.id,visibleRun:id=>contextRunIds.has(id),
+        });
+        const autoSave = workspace.autoSave;
+        const output = new WorkspaceOutput(workspace);
+        let exchange: WorkspaceExchange | undefined;
+        const draft = new ReportDraft(workspace);
+        let deliverDraft = false;
+        let textToPublish: string | undefined;
+        let beforePublication: Session['transcript'] | undefined;
         try {
           const agentToken = admittedSkillToken ?? decrypt((await deviceCredential(userId, token)).encrypted);
           const backendBootstrap = await cloud<CloudBootstrap>('/api/bootstrap', agentToken);
@@ -3818,6 +3845,14 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const shellTools = workMode === 'plan' ? []
             : availableShellTools(bootstrap, project.access === 'write', executor.status.available);
+          const processRecovery = !goal && shellTools.length
+            ? new ActProcessRecovery(shellProcesses, shellScope) : undefined;
+          const shellAuthorized = async (name: string, current: CloudBootstrap) => {
+            const fresh = await projects.requireAccess(project.id, userId, true, project.root);
+            return fresh.revision === project.revision && fresh.root === project.root &&
+              (current.permissions?.mode === 'full') === shellScope.fullDisk &&
+              availableShellTools(current, fresh.access === 'write', executor.status.available).includes(name);
+          };
           const allowed = bootstrap.plugins
             .filter((p) => p.installed && p.enabled)
             .flatMap((p) => p.tools)
@@ -4174,10 +4209,10 @@ export async function createLocalAgent(options: AgentOptions) {
           const historyRuns = [...new Set(s.messages.flatMap((message) => message.runId ? [message.runId] : []))]
             .flatMap((id) => store.get<Run>('run', id, userId) ?? []);
           const availableSkillIds = new Set(enabledSkills.map((skill) => skill.id));
-          const contextRunIds = new Set(historyRuns
+          historyRuns
             .filter((previous) => previous.expertTeamId === expertTeamId &&
               !previous.discoveredSkillIds?.some((id) => !availableSkillIds.has(id)))
-            .map((previous) => previous.id));
+            .forEach(previous => contextRunIds.add(previous.id));
           // Do not load earlier results from capabilities now paused here or
           // connections whose installation scope no longer matches this run.
           const hiddenMcpPrefixes = mcp.list(userId)
@@ -4205,6 +4240,44 @@ export async function createLocalAgent(options: AgentOptions) {
             for (const entry of hiddenRuns) contextRunIds.delete(String(entry.runId));
           }
           contextRunIds.add(run.id);
+          if (shellScope.fullDisk && shellTools.includes(shellName) && !fileToolBlocked(filePolicy, shellName))
+            exchange = new WorkspaceExchange(workspace, options.dataDir);
+          const workspaceTools = new SessionWorkspaceTools(workspace,{
+            exchange,
+            runId:run.id, requirements:()=>requirements, messages:()=>s.messages,
+            pending:()=>[processRecovery?.hint(),operations.hint()].filter(Boolean).join('\n'),
+            submit:(ref,deliverables)=>{draft.select(ref,deliverables);run.hasReportDraft=true;},
+          });
+          const resumeDraft = (id: string) => {
+            if (!contextRunIds.has(id)) return;
+            const source = store.get<Run>('run', id, userId);
+            if (!source || source.projectId !== project.id || source.sessionId !== s.id ||
+                source.goalId || source.status === 'completed' || source.status === 'running') return;
+            draft.resume(source);
+            if (!draft.available) return;
+            run.hasReportDraft = true;
+            shellProcesses.resumePending(shellScope, id);
+            // A model-declared continuation must not silently drop registered
+            // deliverables or required checks. Newer instructions keep priority.
+            if (!resumed && source.requirements) {
+              const prior = source.requirements;
+              const checks = prior.constraints.filter(c => ['deliver', 'test', 'retry'].includes(c.action) &&
+                !requirements.constraints.some(n => n.action === c.action && n.command === c.command && n.path === c.path));
+              requirements.messageIds = [...new Set([...prior.messageIds, ...requirements.messageIds])];
+              requirements.constraints.unshift(...checks);
+              requirements.revision += prior.revision;
+            }
+          };
+          if (resumed) resumeDraft(resumed.id);
+          const observeOperation = (detail: ToolDetail, details: unknown, args: unknown) => {
+            const ref = (args as {ref?: unknown} | undefined)?.ref;
+            // Missing and out-of-scope originals are indistinguishable. A
+            // failed attempt to access either is not just a paging error.
+            const unavailable = detail.isError && detail.name === 'read_tool_result' &&
+              typeof ref === 'string' && /^[a-f0-9]{64}$/.test(ref) &&
+              !toolArchive.visibleReceipt(scope, contextRunIds, ref);
+            operations.observe(detail, details, unavailable);
+          };
           const projectHistory = expertTeamHistory(historyRuns, contextRunIds);
           const progressCache = new Map<string, string>();
           let recoveryWorkingSet: GoalWorkingSet | undefined;
@@ -5005,7 +5078,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   const writable = project.access === 'write' && filePolicy === 'normal' && allowed.includes('write_file');
                   const signal = control.controller.signal;
                   checked.push(await saveGoalReport({
-                    root: project.root, dataDir: options.dataDir, goalId: currentGoal.id,
+                    root: project.root, workspace, goalId: currentGoal.id,
                     contractHash: currentGoal.contractHash, report: verificationContext.report,
                     files: checked, projectWritable: writable, signal,
                     authorize: async () => {
@@ -5041,11 +5114,10 @@ export async function createLocalAgent(options: AgentOptions) {
           const planProgress = goalInScope && workMode !== 'plan'
             ? workflows.planProgress(userId, s.id, project.id, run.id) : undefined;
           if (executionPlan) planProgress?.remember(executionPlan);
-          const stageFile = actProgress && goalInScope && filePolicy !== 'read-only' && project.access === 'write'
-            ? new ActStageFile(options.dataDir, { ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id })
+          const stageFile = actProgress && goalInScope
+            ? new ActStageFile(workspace, { ...scope, resumeFromRunId: resumed?.id })
             : undefined;
-          const activeStageFile = () => actProgress?.staged && !goal && !progressReport &&
-            filePolicy !== 'read-only' ? stageFile : undefined;
+          const activeStageFile = () => !goal && !progressReport ? stageFile : undefined;
           const actFiles = !goal && workMode === 'act' && planProgress
             ? new ActPlanFiles() : undefined;
           // Derive patch availability from the existing plugins, including older API catalogs.
@@ -5159,6 +5231,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const pool: AgentTool[] = [
             ...bindHostTools([
             operations.tool,
+            workspaceTools.tool, draft.tool,
             ...createShellTools(shellProcesses, shellScope, shellTools, control.controller.signal, acceptance, {
               emit: (type, data) => emit(run.id, userId, type, data),
               authorize: async () => {
@@ -5621,7 +5694,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ]),
           ];
           function bindHostTools(tools: AgentTool[]): AgentTool[] {
-            return tools.filter(tool => !research || tool.name === 'resolve_operation' || researchTool(tool.name)).filter(tool =>
+            return tools.filter(tool => !research || tool.name === 'resolve_operation' || tool.name === 'report_draft' || tool.name === 'session_files' || researchTool(tool.name)).filter(tool =>
             !observeOnly || !['computer_action', 'browser_action'].includes(tool.name)).map(tool => {
             const captured = captureSourceMutationTool(operations.bind(tool), executor, project.root, scope);
             return { ...captured, execute: async (id: string, args: unknown,
@@ -5685,7 +5758,9 @@ export async function createLocalAgent(options: AgentOptions) {
               }),
               ...(previousAct && {resumePrevious: (quote: string) => {
                 if (!originalInstructions().some(text => text.includes(quote))) throw Error('请引用本次用户要求接续的原句。');
-                return operations.resume(previousAct);
+                const status = operations.resume(previousAct);
+                resumeDraft(previousAct);
+                return { ...status, ...(draft.available && { report: draft.reference?.id, version: draft.version }) };
               }}),
               declareRequirements: entries => {
                 assertRequestGoal();
@@ -5716,7 +5791,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 saveFilePolicy(store, userId, run, next);
                 filePolicy = next;
               },
-              ...(actProgress && { stagedAct: () => !!activeStageFile() }),
+              ...(actProgress && { stagedAct: () => !!activeStageFile() && !!(actProgress?.staged || stageFile?.available) }),
               // At 32K the cold request budget is only ~19 KiB, including history.
               compactTerminal: (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768 &&
                 !shellProcesses.list(shellScope).processes.length,
@@ -5736,6 +5811,7 @@ export async function createLocalAgent(options: AgentOptions) {
               browserConnected: () => !!browser?.connected || !!browser?.resumable,
               ready: name => (!['plan_subagents', 'delegate_subagent'].includes(name) || !collaborationOptOut(requirements.constraints)) &&
                 (name !== 'resolve_operation' || operations.available) &&
+                (name !== 'report_draft' || !!draft.available) &&
                 (!['browser_action', 'computer_action'].includes(name) ||
                   !observeDesktopOnly(workMode === 'plan', research, project.access === 'write', filePolicy)) &&
                 (name !== 'inspect_visual_frame' || control.agent?.state.model.input.includes('image') !== false) &&
@@ -5914,6 +5990,45 @@ export async function createLocalAgent(options: AgentOptions) {
                 focus.key !== ignoreClaimKey && hasGameAssetHandoffFocus(store, userId, focus),
               executionClaimed: (key: string) => key !== ignoreClaimKey && hasExecutionFocus(store, userId, key),
             } };
+          };
+          // Harvest only the terminal receipts of this run. Use the bound reader
+          // so command verification, the operation ledger and the UI see the
+          // same exit code. Never send raw subprocess output as instructions.
+          const collectExits: Parameters<ActProcessRecovery['check']>[1] = async jobs => {
+            const name = 'process_read';
+            const reader = pool.find(tool => tool.name === name);
+            if (!reader || !allowed.includes(name) || fileToolBlocked(filePolicy, name)) return [];
+            const signal = control.controller.signal;
+            const current = scopeBootstrap(await cloud<CloudBootstrap>('/api/bootstrap', agentToken, signal));
+            if (!await shellAuthorized(name, current)) return [];
+            const collected = [];
+            for (const {process_id, status, exit_code, total_chars} of jobs) {
+              signal.throwIfAborted();
+              const id = 'host-exit-' + randomUUID();
+              const args = {process_id, yield_time_ms: 0};
+              const call = {id, name, arguments: args};
+              const origin = 'host.process_receipt';
+              operations.start(id, name, args);
+              emit(run.id, userId, 'tool.started', {
+                toolCallId: id, name, args, origin, detail: toolArchive.begin(scope, call, now()),
+              });
+              const result = await reader.execute(id, args, signal);
+              const meta = result.details as {failed?: boolean; has_more?: boolean};
+              const detail = toolArchive.save(scope, call, result, !!meta.failed, now(), args);
+              operations.observe(detail, result.details);
+              await recordFeedback({callId:id, name, args, result, failed:detail.isError, ref:detail.id, dispatched:true});
+              run.toolCount = (run.toolCount || 0) + 1;
+              run.toolErrorCount = (run.toolErrorCount || 0) + Number(detail.isError);
+              run.toolContext!.originalChars += detail.originalChars;
+              run.toolContext!.retainedChars += detail.retainedChars;
+              store.put('run', userId, run);
+              emit(run.id, userId, 'tool.finished', {
+                toolCallId: id, name, origin, result: toolArchive.result(detail), detail, isError:detail.isError,
+              });
+              collected.push({process_id, status, exit_code, total_chars,
+                ref: 'r_' + detail.id.slice(0,12), failed:detail.isError, has_more:!!meta.has_more});
+            }
+            return collected;
           };
           const availableRequestFocus = (): MainRequestFocusCandidates => {
             const { prepared, scope } = requestActionState();
@@ -7539,6 +7654,13 @@ export async function createLocalAgent(options: AgentOptions) {
             },
             transformContext: async (messages) => {
               await yieldForControlRequests();
+              if (heldReplies.size) {
+                messages = messages.map(m => m.role === 'assistant' && heldReplies.has(m)
+                  ? {...m, content: draft.available
+                    ? [{type: 'text' as const, text: '【未交付草稿，可供预览】请用 report_draft 读取当前版本。'}]
+                    : [{type: 'text' as const, text: '【未交付草稿，可供预览】\n'}, ...m.content]}
+                  : m);
+              }
               if (progressReport && goal) {
                 history.skipMeasurement();
                 handoffGoal = workflows.goal(userId, s.id)!;
@@ -7688,7 +7810,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 !workbenchDefaults && budgetTools.some(t => t.name === 'plan_subagents') &&
                   collaborationInstructions({ constraints: requirements.constraints, gameTeamActive: false, selected: true, objective: input.prompt }),
                 filePolicy === 'normal' && memoryCheckpoints.hint(budgetTools.map(t => t.name)),
-                recoveryHint, pendingProcessReminder, operations.hint(), feedback?.hint(), attachmentRecovery.hint(), actLoop?.advice, acceptance?.hint(),
+                recoveryHint,
+                !progressReport && budgetTools.some(t=>t.name==='session_files') && workspaceTools.hint(),
+                draft.hint() || (heldReplies.size && '此前被暂存的答复是未交付草稿，用户尚未看到。先处理以下待核验事项，根据结果修订并完整答复，不要只补充说明或假定已经交付。'),
+                processRecovery?.hint(), operations.hint(), feedback?.hint(), attachmentRecovery.hint(), actLoop?.advice, acceptance?.hint(),
                 actProgress?.guidance(!!activeStageFile() && budgetTools.some(t => t.name === 'record_progress'),
                   (requestModelConfig.contextWindowTokens ?? 0) < 96000),
                 (truncatedOutputs !== 1 || !actProgress?.continuationHint) && continuation?.hint(truncatedOutputs),
@@ -7760,6 +7885,7 @@ export async function createLocalAgent(options: AgentOptions) {
               });
               const prepared = projectHistoricalMemoryCalls(liveBrowserInputs.project(await history.prepare(messages, requestModelConfig, {
                 tools: budgetTools,
+                workspace: budgetTools.some(t=>t.name==='session_files') ? workspaceTools.context() : undefined,
                 actReplayId: actReplay?.id,
                 retainedContext: toolArchive.currentContext(messages),
               })), run.id);
@@ -7860,6 +7986,7 @@ export async function createLocalAgent(options: AgentOptions) {
               arkStream(agentToken, {
                 onAttempt: () => impact.attempt(),
                 onRequestResult: (body, status) => {
+                  if (!progressReport) workspaceTools.observed(body,status);
                   if (!imageCount || progressReport) return;
                   emit(run.id, userId, 'model.image_input', {
                     modelId: requestModelConfig.modelId,
@@ -7953,7 +8080,10 @@ export async function createLocalAgent(options: AgentOptions) {
                 await browser?.release(true);
                 desktop.end(run.id);
               }
-              if (research && toolCall.name !== 'resolve_operation' && !researchTool(toolCall.name))
+              if (assistantMessage.content.some(c=>c.type==='toolCall' && ['report_draft','session_files'].includes(c.name) && c.arguments.action==='submit') &&
+                  assistantMessage.content.filter(c=>c.type==='toolCall').length !== 1)
+                return {block:true,reason:'请单独提交报告复验，本批操作未执行。'};
+              if (research && toolCall.name !== 'resolve_operation' && toolCall.name !== 'report_draft' && toolCall.name !== 'session_files' && !researchTool(toolCall.name))
                 return { block: true, reason: '本次委托只允许查询与调研。' };
               if (observeDesktopOnly(workMode === 'plan', research, project.access === 'write', filePolicy) &&
                 (['browser_action', 'computer_action'].includes(toolCall.name) ||
@@ -8351,6 +8481,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 };
               const runtimeTools = [
                 'resolve_operation',
+                'report_draft', 'session_files',
                 'request_user_choice',
                 'verify_project',
                 'update_plan',
@@ -8366,6 +8497,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 ![
                   ...desktopObservations,
                   'resolve_operation',
+                  'report_draft', 'session_files',
                   'update_plan',
                   'discover_capabilities',
                   'request_capability',
@@ -8485,10 +8617,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     skillAvailable(skill, project.id, expertTeamId, projects.capabilityPauses(userId, project.id)))))
                 return { block: true, reason: '视频素材搜索技能已停用或更新，请重新发起任务。' };
               if (shellToolNames.includes(toolCall.name)) {
-                const fresh = await projects.requireAccess(project.id, userId, true, project.root);
-                if (fresh.revision !== project.revision || fresh.root !== project.root ||
-                    (current.permissions?.mode === 'full') !== shellScope.fullDisk ||
-                    !availableShellTools(current, fresh.access === 'write', executor.status.available).includes(toolCall.name)) {
+                if (!await shellAuthorized(toolCall.name, current)) {
                   await shellProcesses.stopProject(userId, project.id);
                   return { block: true, reason: '项目目录或系统命令权限已改变，已停止相关进程。' };
                 }
@@ -8726,7 +8855,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
               );
               isError = detail.isError;
-              operations.observe(detail,result.details);
+              observeOperation(detail, result.details, args);
               if (operations.isWrite(toolCall.name,args) && (result.details as {dispatched?:boolean})?.dispatched !== false)
                 feedback?.externalDispatched();
               if (!mcpNames.has(toolCall.name)) attachmentRecovery.observe(toolCall.name, args, result.details);
@@ -8926,6 +9055,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   message.stopReason !== 'error' && message.stopReason !== 'aborted') {
                 turns++;
                 actLoopEvidence.clear();
+                if (heldReply && draft.available) return retryDraft('用户追加了要求，需按最新指令复核。');
                 return { action: 'continue' };
               }
               if (!progressReport && message.stopReason === 'stop' && goal && requestGoalHash &&
@@ -9016,6 +9146,18 @@ export async function createLocalAgent(options: AgentOptions) {
                 return { action: 'continue' };
               }
               turns++;
+              // A successful submit requests the same acceptance path as a
+              // normal stop. The tool receipt itself proves no business result.
+              const submitted = draft.available && toolResults.length === 1 &&
+                !toolResults[0].isError && message.content.some(c => c.type === 'toolCall' &&
+                  ['report_draft','session_files'].includes(c.name) && c.id === toolResults[0].toolCallId &&
+                  c.arguments.action === 'submit');
+              if (submitted) {
+                const text = draft.begin(undefined,run);
+                message = { ...message, stopReason: 'stop', content: [{type: 'text', text}] };
+                heldReply = { message, text };
+              }
+              if (heldReply && draft.available) draft.check(run);
               const progress = actProgress?.finishTurn();
               if (actProgress?.staged) {
                 const visible = message.content.filter(p => p.type !== 'thinking');
@@ -9047,9 +9189,9 @@ export async function createLocalAgent(options: AgentOptions) {
               }
               if (!actLoop && message.stopReason === 'stop' && !control.controller.signal.aborted &&
                   !message.content.some(c=>c.type==='toolCall') && !pendingEffects.size && operations.finish()==='retry') {
-                run.text = '';
-                return { action:'continue' };
+                return retryDraft(operations.hint());
               }
+              if (submitted && !actLoop) return {action:'end'};
               if (!actLoop || message.stopReason === 'error' || message.stopReason === 'aborted' ||
                   control.controller.signal.aborted) return;
               const results = new Map(toolResults.map((result) => [result.toolCallId, result]));
@@ -9079,8 +9221,7 @@ export async function createLocalAgent(options: AgentOptions) {
               engineReuses.clear();
               if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size &&
                   attachmentRecovery.retry()) {
-                run.text = '';
-                return { action: 'continue' };
+                return retryDraft(attachmentRecovery.hint() || '附件仍需核对。');
               }
               const correction = await feedback?.finishAct(message.stopReason === 'stop' &&
                 !stamps.length && !pendingEffects.size, feedbackRead);
@@ -9091,51 +9232,49 @@ export async function createLocalAgent(options: AgentOptions) {
                   payload: {...correction, grantsAcceptance: false, progressGranted: false},
                 });
                 run.text = '';
-                if (correction.action === 'continue') return { action: 'continue' };
+                if (correction.action === 'continue') return retryProjectCorrection(correction.reason);
                 stoppedForFeedback = correction.reason;
                 return { action: 'end' };
               }
               if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size) {
-                if (!goal && shellTools.length) {
-                  const { blocked } = await shellProcesses.acceptance(shellScope);
-                  if (blocked.length) {
-                    const reminder = '命令尚未取得终态回执或服务未就绪。用 process_read 继续核对，不要重新提交。' + blocked.join(', ');
+                if (processRecovery && shellProcesses.hasPending(shellScope)) {
+                  const decision = await processRecovery.check(
+                    control.controller.signal, collectExits, () => agent.hasQueuedMessages(),
+                  );
+                  if (decision) {
                     run.text = '';
-                    if (reminder === pendingProcessReminder) {
-                      awaitingProcesses = blocked;
-                      return { action: 'end' };
-                    }
-                    pendingProcessReminder = reminder;
-                    return { action: 'continue' };
+                    if (decision.action === 'continue') return retryDraft(
+                      '需要核对命令终态与报告结论。', processRecovery.hint());
+                    if (decision.action === 'end') awaitingProcesses = decision.blocked;
+                    return { action: decision.action };
                   }
-                  pendingProcessReminder = '';
                 }
                 const technical = await acceptance?.finish();
                 if (technical) {
                   run.text = '';
-                  if (technical === 'retry') return { action:'continue' };
+                  if (technical === 'retry') return retryProjectCorrection(acceptance?.hint() || '项目文件或命令尚未核验。');
                   stoppedForFeedback = technical;
                   return { action:'end' };
                 }
                 const review = visualRun ? await visualRun.finish() : visualRequired() ? unavailableReview : undefined;
                 if (review) {
                   run.text = '';
-                  if (review === 'retry') return { action: 'continue' };
+                  if (review === 'retry') return retryDraft(visualRun?.hint() || '需要重新检查视觉结果。');
                   stoppedForVisualCheck = review;
                   return { action: 'end' };
                 }
               }
               const decision = recovery?.finish(message.stopReason === 'stop' && !stamps.length);
-              if (decision === 'retry') return { action: 'continue' };
+              if (decision === 'retry') return retryDraft(recovery?.hint || '需要重新检查项目。');
               if (decision) {
                 stoppedForVisualCheck = decision;
                 return { action: 'end' };
               }
               if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size &&
                   operations.finish()==='retry') {
-                run.text='';
-                return {action:'continue'};
+                return retryDraft(operations.hint());
               }
+              if (submitted) return {action:'end'};
               const normal = actLoop.finishTurn(stamps);
               const checkpoint = early?.decision === 'stop' ? early : normal ?? early;
               if (!checkpoint) return;
@@ -9179,15 +9318,31 @@ export async function createLocalAgent(options: AgentOptions) {
           // deliverable. Keep its text off the live UI and out of subsequent
           // runs until verified. Tool calls, raw traces and effects stay intact.
           const withholdResult = () => !progressReport &&
-            (operations.required || (!goal && shellProcesses.hasPending(shellScope)) || !!feedback?.awaitingVerification || !!attachmentRecovery.hint() || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
+            (draft.available || recovery?.needsReview || operations.required || (!goal && shellProcesses.hasPending(shellScope)) || !!feedback?.awaitingVerification || !!attachmentRecovery.hint() || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
           const heldReplies = new Set<AgentMessage>();
           let withholdDeltas = false;
           let heldReply: {message: AgentMessage; text: string} | undefined;
+          const retryDraft = (...reasons: string[]) => {
+            if (heldReply && draft.available) {
+              draft.review(run, 'retry', reasons);
+              emit(run.id,userId,'workspace.draft',{...draft.reference,outcome:'retry',count:reasons.length});
+            }
+            heldReply = undefined;
+            run.text = '';
+            return {action: 'continue' as const};
+          };
+          const retryProjectCorrection = (reason: string) => {
+            const decision = retryDraft(reason);
+            if (draft.available) draft.expectProjectCorrection(run);
+            return decision;
+          };
           let assembledReply: string | undefined;
-          const verifiedTranscript = () => normalizeMainContext(
-            agent.state.messages.filter(message => !heldReplies.has(message) &&
-              (message.role !== 'user' || !pendingInstructions.has((message as {lightmaoMessageId?:string}).lightmaoMessageId ?? ''))),
-          );
+          const verifiedTranscript = (approved?: AgentMessage) => {
+            const messages = agent.state.messages.filter(message => !heldReplies.has(message) &&
+              (message.role !== 'user' || !pendingInstructions.has((message as {lightmaoMessageId?:string}).lightmaoMessageId ?? '')));
+            if (approved) messages.push(approved);
+            return normalizeMainContext(messages);
+          };
           const bindMainCalls = createToolCallIdentity({
             priorIds: toolArchive.priorCallIds(scope),
             onDuplicate: id => dispatchedEdits.add(id),
@@ -9291,6 +9446,11 @@ export async function createLocalAgent(options: AgentOptions) {
                   !event.message.content.some(part => part.type === 'toolCall')) {
                 heldReply = {message: event.message, text};
                 heldReplies.add(event.message);
+                if ((autoSave && text.trim()) || draft.available) {
+                  heldReply.text = draft.begin(text,run);
+                  emit(run.id,userId,'workspace.draft',{...draft.reference,outcome:'saved',count:0});
+                  run.hasReportDraft = true;
+                }
               } else if (text.trim())
                 store.put('main-progress', userId, {
                   id: randomUUID(),
@@ -9299,6 +9459,11 @@ export async function createLocalAgent(options: AgentOptions) {
                   text,
                   at: now(),
                 });
+              if (!progressReport) {
+                const final = event.message.stopReason === 'stop' && !event.message.content.some(c=>c.type==='toolCall');
+                if (autoSave && !heldReply && final && text.trim() && !agent.hasQueuedMessages()) draft.begin(text,run,true);
+                output.end(['error','aborted','length'].includes(event.message.stopReason)?rawText:undefined);
+              }
             }
             if (event.type === 'message_start' && event.message.role === 'assistant') {
               contractFailuresInResponse.clear();
@@ -9313,6 +9478,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ) {
               // Handoff JSON is transport data. Publish only its validated
               // summary at message_end, never a flash of JSON or tool markup.
+              if (!progressReport) output.append(event.assistantMessageEvent.delta);
               if (progressReport || withholdDeltas) return;
               const delta = event.assistantMessageEvent.delta;
               run.text += delta;
@@ -9341,7 +9507,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 if (text) emit(run.id, userId, 'text.delta', { delta: text });
               }
               if (agent.hasQueuedMessages() || event.message.content.some((c) => c.type === 'toolCall')) {
-                if (text) emit(run.id, userId, 'progress.message', { text });
+                if (text && !heldReply) emit(run.id, userId, 'progress.message', { text });
                 run.text = '';
               } else run.text = heldReply ? '' : text;
               store.put('run', userId, run);
@@ -9488,7 +9654,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // are not failed deliverables of the current request.
               if (event.isError && !sameBatchDuplicate &&
                   !['MAIN_REQUEST_GOAL_CHANGED','USER_REQUEST_CHANGED','PLAN_TOOL_UNAVAILABLE'].includes(event.result.details?.code)) {
-                operations.observe(detail,event.result.details);
+                observeOperation(detail, event.result.details, inputs.get(event.toolCallId));
                 await recordFeedback({callId: event.toolCallId, name: event.toolName,
                   args: inputs.get(event.toolCallId), result: event.result, failed: true,
                   ref: detail.id, dispatched: false});
@@ -10447,7 +10613,7 @@ export async function createLocalAgent(options: AgentOptions) {
           } else if (awaitingProcesses.length) {
             run.status = 'interrupted';
             run.delivery = {status:'unverified',refs:awaitingProcesses};
-            run.error = pendingProcessReminder;
+            run.error = '还有 ' + awaitingProcesses.length + ' 个进程未取得终态回执或服务未就绪。已保留进程，可继续核对，无需重复提交命令。';
             run.text = '';
           } else if (stoppedForFeedback) {
             run.status = 'failed';
@@ -10508,15 +10674,19 @@ export async function createLocalAgent(options: AgentOptions) {
           }
           if (heldReply && !operations.required && run.status === 'completed' && !reportFailureDiagnostic &&
               !control.controller.signal.aborted) {
-            heldReplies.delete(heldReply.message);
-            s.transcript = verifiedTranscript();
-            run.text = heldReply.text;
-            if (run.text.trim()) {
-              store.put('main-progress', userId, {
-                id: randomUUID(), sessionId: s.id, runId: run.id, text: run.text, at: now(),
-              });
-              emit(run.id, userId, 'text.delta', {delta: run.text});
-            }
+            const text = draft.review(run, 'accepted', []) ?? heldReply.text;
+            deliverDraft = draft.available;
+            const approved = heldReply.message;
+            beforePublication = verifiedTranscript();
+            s.transcript = verifiedTranscript(approved.role === 'assistant' ?
+              {...approved, content: [{type:'text',text}]} : approved);
+            run.text = text;
+            if (run.text.trim()) textToPublish=run.text;
+          } else if (!heldReply && draft.available && run.status === 'completed' &&
+            !reportFailureDiagnostic && !operations.required && !control.controller.signal.aborted &&
+            run.text && workspace.text(draft.reference!) === run.text) {
+            draft.review(run,'accepted',[]);
+            deliverDraft=true;
           }
         } catch (error) {
           run.status =
@@ -10539,7 +10709,28 @@ export async function createLocalAgent(options: AgentOptions) {
           }
         } finally {
           control.steer = undefined;
+          try {
+            output.interrupt();
+          } catch (error) {
+            app.log.warn(error, '分段输出将在重启后重试保存');
+            run.error = (run.error ?? '') + ' 未写完的内容仍在等待恢复。';
+          }
+          if (draft.available && run.status !== 'completed') {
+            run.hasReportDraft = true;
+            try {
+              draft.review(run, 'held', [run.error || '任务尚未完成。'], run.delivery?.refs);
+            } catch (error) {
+              app.log.warn(error, '报告核验记录未能完整保存');
+              run.error = (run.error ?? '') + ' 报告工作文件异常，原始回复已保留在运行轨迹中。';
+            }
+          }
           if (run.status !== 'completed' && !(run.delivery?.status === 'unverified' && awaitingProcesses.length)) await shellProcesses.stopRun({ owner: userId, run: run.id });
+          try {
+            exchange?.close();
+          } catch (error) {
+            app.log.warn(error, '会话临时文件收集未完成');
+            run.error = (run.error ?? '') + ' 会话临时文件收集未完成。';
+          }
           await attachmentService.local.release(attachmentPaths);
           // A pending confirmation can resume on the same page, including
           // after the user returns from a login or a window handoff.
@@ -10582,6 +10773,24 @@ export async function createLocalAgent(options: AgentOptions) {
                 s.messages.at(-1)!.text=run.text;
               }
             }
+            if (deliverDraft && run.status==='completed') {
+              try {
+                if(control.controller.signal.aborted) throw Error('已停止，草稿已保存。');
+                draft.deliver(run);
+                run.workspaceDelivery = draft.reference;
+              } catch (error) {
+                s.status=run.status=control.controller.signal.aborted?'cancelled':'interrupted';
+                if (beforePublication) s.transcript=beforePublication;
+                run.hasReportDraft=true;
+                s.messages.at(-1)!.origin='host-diagnostic';
+                s.messages.at(-1)!.text=run.error=error instanceof Error ? error.message : '交付前版本已变化，请重新核验。';
+                run.text='';
+                draft.review(run,'held',[run.error]);
+              }
+            }
+            if (textToPublish && run.status==='completed') {
+              store.put('main-progress',userId,{id:randomUUID(),sessionId:s.id,runId:run.id,text:textToPublish,at:now()});
+            }
             journal.finished(userId, run);
             workflows.finishRun(userId, run, goalFailureFromRun(run, closing));
             if (run.status === 'completed')
@@ -10589,6 +10798,7 @@ export async function createLocalAgent(options: AgentOptions) {
             try { impact.finish(); }
             catch (error) { app.log.warn(error, '经验反馈未保存'); }
           });
+          if (textToPublish && run.status==='completed') emit(run.id,userId,'text.delta',{delta:textToPublish});
           if (filePolicy === 'normal' && workMode !== 'plan' && project.access === 'write' && ![...running.values()].some((control) =>
             control.run.id !== run.id && control.run.projectId === project.id))
             void settleProjectMemory(userId, project.id, run.id).catch((error) => app.log.warn(error));
@@ -10698,10 +10908,11 @@ export async function createLocalAgent(options: AgentOptions) {
           await currentAudioCoverageHost(owner, sessionId, project.id, token, signal),
           selectedAudioReferences, candidate.evidence, requiresAudio,
         ) : new Map();
+      const auditReports: GoalEvidence[] = [];
       for (const evidence of candidate.evidence) {
         signal.throwIfAborted();
         if (evidence.kind === 'file' && evidence.goalReport) {
-          await readGoalReport({ root: project.root, dataDir: options.dataDir, goalId: goal.id }, evidence, signal);
+          auditReports.push(evidence);
         } else if (evidence.kind === 'file') {
           const file = await executor.file<{ sha256: string }>(
             project.root,
@@ -10816,6 +11027,14 @@ export async function createLocalAgent(options: AgentOptions) {
         finalEnvironment !== candidate.environmentVersion
       )
         fail(409, '最终核验期间源码、模型或权限发生变化；旧候选不能完成');
+      // Neither the workspace nor .lightmao/reports participates in the source
+      // fingerprint. Check both at the last asynchronous acceptance boundary.
+      for (const evidence of auditReports) {
+        await readGoalReport({
+          root: finalProject.root, goalId: goal.id, contractHash: goal.contractHash, requireCurrent: true,
+          workspace: new SessionWorkspace(store, options.dataDir, { ownerId: owner, projectId: finalProject.id, sessionId }),
+        }, evidence, signal);
+      }
       // Revalidate synchronous human choices at the last possible boundary,
       // after all other awaited filesystem, review and permission checks.
       if (goal.evidencePolicy === 'artifact') {
@@ -10840,6 +11059,7 @@ export async function createLocalAgent(options: AgentOptions) {
     async function reviewGoal(goal: AgentGoal & { ownerId: string }, controller: AbortController) {
       const owner = goal.ownerId,
         session = getSession(goal.sessionId, owner);
+      let reportDecision: ((outcome: 'accepted' | 'held' | 'retry', reasons?: string[]) => void) | undefined;
       let started: ReturnType<WorkflowService['startReview']> | undefined;
       let usage: {
         inputTokens?: number;
@@ -10888,11 +11108,23 @@ export async function createLocalAgent(options: AgentOptions) {
         const report = candidate?.evidence.find(item => item.goalReport);
         if (candidate && report) {
           const project = await projects.requireAccess(goal.projectId, owner);
-          const text = await readGoalReport({ root: project.root, dataDir: options.dataDir, goalId: goal.id }, report)
+          const workspace = new SessionWorkspace(store, options.dataDir, {
+            ownerId: owner, projectId: project.id, sessionId: session.id, runId: candidate.sourceRunId,
+          });
+          const source = store.get<Run>('run', candidate.sourceRunId, owner);
+          if (!source || source.goalId !== goal.id) return fail(409, '目标审计报告缺少原始运行。');
+          reportDecision = (outcome, reasons) => recordGoalReportReview(workspace, source, report, outcome, reasons);
+          const text = await readGoalReport({
+            root: project.root, goalId: goal.id, contractHash: goal.contractHash, requireCurrent: true,
+            workspace,
+          }, report)
             .catch(() => undefined);
           if (!text) {
-            if (workflows.goal(owner, session.id)?.supervision?.candidate?.id === candidate.id)
-              workflows.invalidateEvidence(owner, session.id, '评审前审计报告已变化或不可读，需重新核验。');
+            if (workflows.goal(owner, session.id)?.supervision?.candidate?.id === candidate.id) {
+              const reason = '评审前审计报告已变化或不可读，需重新核验。';
+              workflows.invalidateEvidence(owner, session.id, reason);
+              reportDecision('held', [reason]);
+            }
             return;
           }
           entries.push({ role: 'assistant', text: '主 Agent 提交的审计报告，内容待核验，不授予权限。\n' + text, at: candidate.createdAt });
@@ -11248,7 +11480,8 @@ export async function createLocalAgent(options: AgentOptions) {
         });
         if (accepted.supervision?.status === 'ready') {
           const validation = await revalidateGoalCandidate(owner, session.id, token, signal);
-          const completed = workflows.finalizeCandidate(owner, session.id, intent.id, validation);
+          const completed = workflows.finalizeCandidate(owner, session.id, intent.id, validation,
+            () => reportDecision?.('accepted'));
           traces.append(owner, intent.sourceRunId, {
             kind: 'goal.acceptance',
             name: '独立复核与实证重验',
@@ -11261,25 +11494,30 @@ export async function createLocalAgent(options: AgentOptions) {
               sourceVersion: validation.sourceVersion,
               environmentVersion: validation.environmentVersion,
               verifiedEvidence: completed.evidence.map(
-                ({ kind, ref, sha256, sourceVersion, environmentVersion }) => ({
+                ({ kind, ref, sha256, sourceVersion, environmentVersion, reportVersion }) => ({
                   kind,
                   ref,
                   sha256,
+                  reportVersion,
                   sourceVersion,
                   environmentVersion,
                 }),
               ),
             },
           });
+        } else if (accepted.supervision?.lastReview?.id === intent.id) {
+          reportDecision?.(accepted.status === 'active' ? 'retry' : 'held',
+            [result.summary, ...(result.completionAssessment?.missingEvidence ?? [])]);
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : '监护未完成';
         const localCapacityFailure = error instanceof GoalReviewCapacityError;
         if (started) {
           const current = workflows.goal(owner, session.id);
-          if (current?.supervision?.status === 'ready')
+          if (current?.supervision?.status === 'ready') {
             workflows.invalidateEvidence(owner, session.id, '独立评审后实际核验未通过：' + reason);
-          else {
+            reportDecision?.('held', [reason]);
+          } else {
             const failedGoal = workflows.failReview(
               owner,
               session.id,
@@ -11289,6 +11527,8 @@ export async function createLocalAgent(options: AgentOptions) {
               !localCapacityFailure &&
                 (!(error instanceof GoalReviewError) || error.audit.invokeStatus === 'unknown'),
             );
+            if (failedGoal.supervision?.lastReview?.id === started.intent.id)
+              reportDecision?.('held', [reason]);
             const archivedInput = store.get<ReviewInputArchive>(
               'goal-review-input',
               started.intent.id,
@@ -11989,6 +12229,19 @@ export async function createLocalAgent(options: AgentOptions) {
     const board: TaskBoard = new TaskBoard({
       runWithModel: (owner, fixed, work) => personal.run(owner, fixed, work),
       personal: {
+        starting: (sessionId) => incomingRuns.has(sessionId) || reviewJobs.has(sessionId) ||
+          interruptedActs.has(sessionId),
+        // A released lane becomes editable. Never take it back if the user
+        // appended even one task of their own, including a completed task.
+        released: lane => {
+          const history = assistant.account(lane.ownerId).works()
+            .filter(w => (w.state === 'taken' || w.state === 'stopped') &&
+              w.projectId === lane.projectId && w.sessionId === lane.sessionId)
+            .flatMap(w => w.previous ?? []);
+          const ids = new Set(history.filter(b => b.laneId === lane.id &&
+            b.projectId === lane.projectId && b.sessionId === lane.sessionId).map(b => b.taskId));
+          return lane.tasks.every(task => ids.has(task.id));
+        },
         check: (owner, task) => {
           if (assistant.activeOwner !== owner) fail(409, '等待原账号登录。');
           assistant.work.check(assistant.account(owner), task);
@@ -12066,6 +12319,7 @@ export async function createLocalAgent(options: AgentOptions) {
       memoryReview=reconcileAllProjectMemory(store)
         .then(() => memoryIntake.drainIdle())
         .then(() => {
+          maintainWorkspaces(store.db);
           runRetentionSweep(store.db);
           archiveMaintenance.startIdleBackfill();
         })
@@ -12116,7 +12370,7 @@ export async function createLocalAgent(options: AgentOptions) {
             )
             .get())
       )
-        fail(409, '当前有运行或等待中的任务，请停止后再切换后端');
+        fail(409, '当前有运行或等待中的任务，请等待任务结束或停止任务后再切换环境。');
       await prepareShutdown();
       return { ok: true };
     });
@@ -12644,6 +12898,7 @@ export async function createLocalAgent(options: AgentOptions) {
     function canSwitchProject(owner: string, session: Session) {
       if (session.status !== 'idle' || session.activeRunId || incomingRuns.has(session.id) ||
           session.messages.length || session.transcript.length || session.archivedAt ||
+          store.db.prepare('SELECT 1 FROM workspace_heads WHERE owner=? AND session_id=? LIMIT 1').get(owner,session.id) ||
           session.parentId || session.worktree || session.browserParentId || session.projectRevision != null)
         return false;
       return !store.db.prepare(
@@ -12653,6 +12908,8 @@ export async function createLocalAgent(options: AgentOptions) {
         ) LIMIT 1`,
       ).get(owner, session.id, session.id);
     }
+    workspaceRoutes(app,store,options.dataDir,req=>actor(req).id,getSession,
+      async(id,owner,root)=>(await projects.requireAccess(id,owner,true,root)).root);
     app.get<{ Params: { id: string } }>('/local/sessions/:id', async (req) => {
       const owner = actor(req).id;
       const session = getSession(req.params.id, owner);
@@ -12911,7 +13168,10 @@ export async function createLocalAgent(options: AgentOptions) {
       const report = goal?.evidence.find(item => item.goalReport && item.sha256 === req.params.hash);
       if (!report || !goal || goal.projectId !== session.projectId) return fail(404, '没有对应的已验收报告。');
       const project = await projects.requireAccess(session.projectId, owner, false, session.worktree?.path);
-      return { text: await readGoalReport({ root: project.root, dataDir: options.dataDir, goalId: goal.id }, report) };
+      return { text: await readGoalReport({
+        root: project.root, goalId: goal.id, contractHash: goal.contractHash,
+        workspace: new SessionWorkspace(store, options.dataDir, { ownerId: owner, projectId: project.id, sessionId: session.id }),
+      }, report) };
     });
     app.post<{ Params: { id: string } }>('/local/sessions/:id/plan/approve', async (req) => {
       const owner = actor(req).id;
@@ -12959,7 +13219,7 @@ export async function createLocalAgent(options: AgentOptions) {
           : store.list<Run>('run',owner), session, sourceId);
         const plan = approval ? current : workflows.approvePlan(owner, session.id, revision);
         if (!approval) {
-          approval = { id, definition, planRevision: plan.revision };
+          approval = { id, sessionId:session.id, definition, planRevision: plan.revision };
           store.put('plan-execution', owner, approval);
         }
 
@@ -13122,14 +13382,31 @@ export async function createLocalAgent(options: AgentOptions) {
         return decision ? { ...run, decision } : run;
       },
     );
+    app.get<{ Params: { id: string } }>('/local/runs/:id/drafts', (req, reply) => {
+      reply.header('Cache-Control', 'no-store');
+      const owner = actor(req).id;
+      const run = store.get<Run>('run', req.params.id, owner);
+      if (!run || !canInspectDrafts(run) || sessions.header(run.sessionId,owner).projectId !== run.projectId)
+        return fail(404, '没有可查看的未核验草稿');
+      const draft = new ReportDraft(new SessionWorkspace(store,options.dataDir,{
+        ownerId: owner, projectId: run.projectId, sessionId: run.sessionId, runId: run.id,
+      }));
+      return draft.available ? draft.inspect() : { drafts: [] };
+    });
     app.get<{ Params: { id: string } }>('/local/sessions/:id/activity', async (req) => {
       const session = getSession(req.params.id, actor(req).id);
       const ids = new Set(session.messages.map((m) => m.runId).filter((id): id is string => !!id));
+      const undisplayed = new Set(store.db.prepare(`SELECT id,version FROM workspace_delivery
+        WHERE owner=? AND session_id=? AND at IS NOT NULL AND rendered IS NULL`)
+        .all(actor(req).id,session.id).map(row=>row.id+'@'+row.version));
       if (session.activeRunId) ids.add(session.activeRunId);
       return [...ids].flatMap((id) => {
         const run = store.get<Run>('run', id, actor(req).id);
         if (!run || run.projectId !== session.projectId) return [];
         const { prompt: _, text: __, ...activity } = run;
+        const delivery = activity.workspaceDelivery;
+        if (delivery && (session.archivedAt || !undisplayed.has(delivery.id+'@'+delivery.version)))
+          delete activity.workspaceDelivery;
         if (activity.toolCount === undefined) {
           const saved = store
             .list<RunEvent>('event', actor(req).id)

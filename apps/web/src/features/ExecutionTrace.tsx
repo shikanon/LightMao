@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState, lazy, Suspense } from 'react';
 import {
   ChevronRight,
   Check,
+  Copy,
   X,
   Clock3,
   History,
@@ -16,7 +17,9 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { Markdown } from '../components/MarkdownContent';
+import type { WorkspaceRef } from '../../../../packages/shared/session-workspace';
 import { api } from '../api';
+import { copyText } from '../clipboard';
 import { Spinner } from '../components/UI';
 import { promptCacheLabel } from './prompt-cache-label';
 import {
@@ -61,6 +64,123 @@ export function isQuotaError(text?: string) {
   );
 }
 
+type DraftProps = { runId: string; openFile: (file: WorkspaceRef) => void };
+export function UnverifiedDrafts({ runId, openFile }: DraftProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="trace-notes draft-view" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <FileText size={14} />
+        查看未核验草稿
+        <ChevronRight size={14} />
+      </summary>
+      {open && <DraftPreview key={runId} runId={runId} openFile={openFile} />}
+    </details>
+  );
+}
+
+type DraftResponse = { drafts: string[]; workingFile?: string; reasons?: string[]; workspace?: WorkspaceRef };
+
+// A later run may revise the file. Fetch a fresh snapshot each time the user opens it.
+function DraftPreview({ runId, openFile }: DraftProps) {
+  const [snapshot, setSnapshot] = useState<DraftResponse>();
+  const lengths = useMemo(
+    () => snapshot?.drafts.map((text) => Array.from(text).length),
+    [snapshot],
+  );
+  const [index, setIndex] = useState(0);
+  const [feedback, setFeedback] = useState('');
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    api<DraftResponse>(`/local/runs/${encodeURIComponent(runId)}/drafts`, { signal })
+      .then((result) => {
+        if (!signal.aborted) setSnapshot(result);
+      })
+      .catch(() => {
+        if (!signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [runId]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+  if (failed) return <p role="alert">草稿读取失败，可收起后重试。</p>;
+  if (!snapshot) return <Spinner />;
+  const { drafts, workingFile, reasons, workspace } = snapshot;
+  if (!drafts.length) return <p>没有可恢复的草稿。</p>;
+  return (
+    <div className="draft-preview">
+      <div className="draft-notice">
+        以下草稿尚未通过验收，可能不完整。请以最终交付为准。
+        {!!reasons?.length && (
+          <>
+            <strong>最近验收记录</strong>
+            <ul aria-label="最近未通过验收的原因">
+              {reasons.map((reason, i) => (
+                <li key={i}>{reason}</li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+      <div className="draft-file">
+        {workspace && index === 0 && (
+          <button type="button" className="text-button" onClick={() => openFile(workspace)}>
+            <Files size={14} />在会话文件中打开第 {workspace.version} 版
+          </button>
+        )}
+        <button type="button" className="text-button"
+          onClick={() => void copyText(drafts[index]).then(
+            () => setFeedback('已复制正文'), () => setFeedback('正文复制失败'))}>
+          <Copy size={13} />复制正文
+        </button>
+        <span aria-live="polite">{feedback}</span>
+      </div>
+      {workingFile && !workspace && (
+        <div className="draft-file">
+          <span>当前文件</span>
+          <code>{workingFile}</code>
+          <button
+            type="button"
+            className="text-button"
+            aria-label="复制草稿文件路径"
+            onClick={() =>
+              void copyText(workingFile).then(
+                () => setFeedback('已复制'),
+                () => setFeedback('复制失败'),
+              )
+            }
+          >
+            {feedback === '已复制' ? <Check size={13} /> : <Copy size={13} />}
+            复制路径
+          </button>
+        </div>
+      )}
+      {lengths && lengths.length > 1 && (
+        <select
+          aria-label="选择草稿版本"
+          value={index}
+          onChange={(e) => setIndex(Number(e.target.value))}
+        >
+          {lengths.map((length, i) => (
+            <option key={i} value={i}>
+              {workspace ? (i === 0 ? '本次验收稿' : `先前记录 ${i}（只读）`)
+                : workingFile ? (i === 0 ? '当前文件' : `历史草稿 ${i}（只读）`) : `草稿 ${i + 1}`}
+              {' · '}
+              {length} 字符
+            </option>
+          ))}
+        </select>
+      )}
+      <pre key={index}>{drafts[index]}</pre>
+    </div>
+  );
+}
+
 export function ExecutionTrace({
   runId,
   activity,
@@ -70,6 +190,7 @@ export function ExecutionTrace({
   liveResults,
   liveText = '',
   waitingForPreference = false,
+  errorShown = false,
 }: {
   runId: string;
   activity?: RunActivity;
@@ -79,6 +200,7 @@ export function ExecutionTrace({
   liveResults?: RunActivity['results'];
   liveText?: string;
   waitingForPreference?: boolean;
+  errorShown?: boolean;
 }) {
   const [saved, setSaved] = useState<RunEvent[]>([]),
     [error, setError] = useState(''),
@@ -249,7 +371,7 @@ export function ExecutionTrace({
                 ) : null;
               })()}
               {!events.length && !running && <p className="muted">这次运行没有工具记录。</p>}
-              {activity?.error && !isQuotaError(activity.error) && (
+              {!errorShown && activity?.error && !isQuotaError(activity.error) && (
                 <p className="execution-warning">{activity.error}</p>
               )}
             </>
@@ -419,7 +541,7 @@ function ToolStep({ step, state }: { step: TraceStep; state: keyof typeof stateL
 
 export function ToolArchive({ detail }: { detail: ToolDetail }) {
   const path = fileChangePath(detail);
-  const archive = <ArchiveContents detail={detail} />;
+  const archive = <ArchiveContents id={detail.id} initial={detail} />;
   return (
     <div className="trace-tool-detail">
       {path ? (
@@ -435,7 +557,7 @@ export function ToolArchive({ detail }: { detail: ToolDetail }) {
   );
 }
 
-function ArchiveContents({ detail }: { detail: ToolDetail }) {
+export function ArchiveContents({ id, initial }: { id: string; initial?: ToolDetail }) {
   const [page, setPage] = useState<ToolDetailPage>();
   const [file, setFile] = useState<TraceFile>();
   const [raw, setRaw] = useState(false);
@@ -446,7 +568,7 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
     const controller = new AbortController();
     const { signal } = controller;
     const read = (offset: number, limit = 4000) =>
-      api<ToolDetailPage>(`/local/tool-results/${detail.id}?offset=${offset}&limit=${limit}`, {
+      api<ToolDetailPage>(`/local/tool-results/${encodeURIComponent(id)}?offset=${offset}&limit=${limit}`, {
         signal,
       });
     setLoading(true);
@@ -466,7 +588,14 @@ function ArchiveContents({ detail }: { detail: ToolDetail }) {
         if (!signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [request, detail.id]);
+  }, [request, id]);
+  const detail = initial ?? page?.detail;
+  if (!detail) return loading ? <Spinner /> : (
+    <p role="alert" className="execution-warning">
+      {error || '无法读取该回执。'}
+      <button className="text-button" onClick={() => load({ ...request })}>重试</button>
+    </p>
+  );
   const preview = file && !raw;
   // Successful computer receipts repeat the JSON already in the raw archive.
   const showSummary = !page || detail.state !== 'completed' || !detail.name.startsWith('computer_');

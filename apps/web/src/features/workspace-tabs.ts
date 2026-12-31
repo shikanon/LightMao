@@ -1,9 +1,10 @@
 import { emptyCanvas, itemKey, normalizeCanvas, normalizeCanvasInput, validProjectPath,
   type CanvasInput, type CanvasState } from './media-canvas-state';
+import type { SessionVersion } from './message-files';
 
 export const MAX_ARTIFACT_TABS = 8;
 export type WorkspaceSection =
-  'preview' | 'canvas' | 'files' | 'reference' | 'activity' | 'media' | 'trace' | 'collaboration';
+  'preview' | 'canvas' | 'files' | 'session-files' | 'reference' | 'activity' | 'media' | 'trace' | 'collaboration';
 export interface ArtifactViewState {
   mediaTime?: number;
   image?: { zoom: number; x: number; y: number };
@@ -13,6 +14,7 @@ export interface ArtifactTab {
   path: string;
   // Missing on legacy tabs (resolve from session). Null opens the project file.
   resultRunId?: string | null;
+  sessionVersion?: SessionVersion;
   media?: CanvasInput;
   revision: number;
   view: ArtifactViewState;
@@ -75,6 +77,8 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
       tabs: ArtifactTab[] = [];
     for (const item of value.tabs.slice(0, MAX_ARTIFACT_TABS * 2)) {
       if (!item || !validProjectPath(item.path) || seen.has(item.path)) continue;
+      // Older replies turned wildcard examples into broken project tabs.
+      if (!item.media && item.resultRunId === undefined && item.path.includes('*')) continue;
       const media = item.media && normalizeCanvasInput(item.media);
       if (item.media && (!media || media.source.type === 'project' || mediaTabKey(media) !== item.path)) continue;
       seen.add(item.path);
@@ -82,6 +86,9 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
         path: item.path,
         ...(item.resultRunId === null || (typeof item.resultRunId === 'string' && /^[\da-f-]{36}$/i.test(item.resultRunId))
           ? { resultRunId: item.resultRunId } : {}),
+        ...(item.resultRunId === undefined && !media && (item.sessionVersion === 'current' ||
+            (Number.isSafeInteger(item.sessionVersion) && item.sessionVersion > 0))
+          ? { sessionVersion: item.sessionVersion } : {}),
         ...(media ? { media } : {}),
         revision: Number.isInteger(item.revision)
           ? Math.max(0, Math.min(1_000_000, item.revision))
@@ -94,6 +101,7 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
       'preview',
       'canvas',
       'files',
+      'session-files',
       'reference',
       'activity',
       'media',
@@ -123,16 +131,18 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
   }
 }
 export function openArtifact(state: ArtifactTabState, path: string, refresh = false,
-  resultRunId?: string | null): ArtifactTabState {
+  resultRunId?: string | null, sessionVersion?: SessionVersion): ArtifactTabState {
   if (!validProjectPath(path)) return state;
+  const source = sessionVersion !== undefined ? { sessionVersion } :
+    resultRunId !== undefined ? { resultRunId } : {};
   if (state.tabs.some((tab) => tab.path === path)) {
     const tabs = state.tabs.map((tab) =>
-      tab.path === path && (refresh || tab.resultRunId !== resultRunId)
-        ? { ...tab, resultRunId, revision: tab.revision + 1, view: {} } : tab);
+      tab.path === path && (refresh || tab.resultRunId !== resultRunId || tab.sessionVersion !== sessionVersion)
+        ? { path, ...source, revision: tab.revision + 1, view: {} } : tab);
     return { ...state, tabs, active: path };
   }
   if (state.tabs.length >= MAX_ARTIFACT_TABS) return state;
-  const tabs = [...state.tabs, { path, ...(resultRunId !== undefined ? {resultRunId} : {}), revision: 0, view: {} }];
+  const tabs = [...state.tabs, { path, ...source, revision: 0, view: {} }];
   return { ...state, tabs, active: path };
 }
 export const mediaTabKey = (media: CanvasInput) => `@media:${itemKey(media.source)}`;

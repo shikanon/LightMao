@@ -115,6 +115,28 @@ test('short tool refs are resolved before validation and archived with both wire
   });
 });
 
+test('a unique bare 12-digit tool ref resolves to the same receipt before dispatch and on direct reads', async (t) => {
+  const { save, archive } = await fixture(t);
+  const original = save('initial');
+  const ref = original.id.slice(0, 12);
+  const runs = new Set([scope.runId]);
+  const reader = archive.reader(scope, runs);
+  const searcher = archive.searcher(scope, runs);
+  for (const tool of [reader, searcher]) {
+    const args = { ref, query: 'evidence' };
+    const canonical = { ...args, ref: original.id };
+    assert.deepEqual(tool.prepareArguments?.(args), canonical);
+    assert.equal(args.ref, ref);
+    assert.deepEqual(await tool.execute('bare', args), await tool.execute('full', canonical));
+  }
+  runs.clear();
+  for (const tool of [reader, searcher]) {
+    const args = { ref, query: 'evidence' };
+    assert.throws(() => tool.prepareArguments?.(args), { statusCode: 404 });
+    await assert.rejects(tool.execute('revoked', args), { statusCode: 404 });
+  }
+});
+
 test('invalid refs recover only from authorized records, ambiguous aliases and changed payloads fail closed', async (t) => {
   const { archive, save, store } = await fixture(t);
   const visible = save('visible');
@@ -139,18 +161,29 @@ test('invalid refs recover only from authorized records, ambiguous aliases and c
   for (const d of foreign) {
     assert.equal(await failure(d.id), unknown);
     assert.equal(await failure('r_' + d.id.slice(0, 12)), unknown);
+    assert.equal(await failure(d.id.slice(0, 12)), unknown);
   }
   assert.equal(await failure(visible.sha256), unknown);
-  for (const bad of [visible.toolCallId, visible.id.slice(0, 10), './path/file.txt'])
+  for (const bad of [
+    visible.toolCallId,
+    visible.id.slice(0, 11),
+    visible.id.slice(0, 13),
+    './path/file.txt',
+  ])
     assert.match(await failure(bad), /短引用/);
   const alias = 'r_' + visible.id.slice(0, 12);
   const id = visible.id.slice(0, 12) + 'a'.repeat(52);
   store.put('tool-detail', scope.ownerId, { ...visible, id });
   assert.match(await failure(alias), /多个匹配/);
+  assert.match(await failure(alias.slice(2)), /多个匹配/);
+  assert.throws(() => reader.prepareArguments?.({ ref: alias.slice(2) }), /多个匹配/);
+  await reader.execute('disambiguated', { ref: visible.id });
   store.put('tool-detail', scope.ownerId, { ...visible, id, runId: 'other' });
   await reader.execute('ok', { ref: alias });
+  await reader.execute('ok', { ref: alias.slice(2) });
   store.put('tool-payload', scope.ownerId, { id: visible.id, text: 'altered' });
   await assert.rejects(reader.execute('tampered', { ref: alias }), { statusCode: 404 });
+  await assert.rejects(reader.execute('tampered', { ref: alias.slice(2) }), { statusCode: 404 });
 });
 
 test('recent receipt recovery stays valid JSON under escaping and only loads visible tool details', async (t) => {

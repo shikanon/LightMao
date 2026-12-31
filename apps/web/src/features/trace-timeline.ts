@@ -43,6 +43,8 @@ export const toolLabels: Record<string, string> = {
   asset_inventory: '整理素材清单',
   read_tool_result: '回读执行详情',
   resolve_operation: '核对操作结果',
+  report_draft: '修订待核验报告',
+  session_files: '管理会话文件',
   read_skill_resource: '按需读取技能资源',
   update_plan: '更新实施计划',
   discover_capabilities: '发现可用能力',

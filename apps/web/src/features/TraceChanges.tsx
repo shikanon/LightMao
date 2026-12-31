@@ -16,7 +16,7 @@ function Counts({ added, removed }: { added: number; removed: number }) {
   );
 }
 
-const FilePanel = memo(function FilePanel({
+export const FilePanel = memo(function FilePanel({
   file,
   initial,
   wrap,

@@ -114,7 +114,7 @@ test('selected-round forks preserve immutable model context, lineage and receipt
   async function call(
     path: string,
     body?: unknown,
-    method?: 'POST' | 'PATCH',
+    method?: 'POST' | 'PATCH' | 'DELETE' | 'PUT',
     token = login.token,
   ) {
     return local.app.inject({
@@ -124,7 +124,7 @@ test('selected-round forks preserve immutable model context, lineage and receipt
       ...(body ? { payload: body } : {}),
     });
   }
-  async function good<T>(path: string, body?: unknown, method?: 'POST' | 'PATCH') {
+  async function good<T>(path: string, body?: unknown, method?: 'POST' | 'PATCH' | 'DELETE' | 'PUT') {
     const r = await call(path, body, method);
     assert(r.statusCode < 300, r.body);
     return r.json<T>();
@@ -522,7 +522,8 @@ test('selected-round forks preserve immutable model context, lineage and receipt
     });
     await t.test('archive expiry follows the latest archive transition on wake and startup', async () => {
       const bootstrap = await good<LocalBootstrap>('/local/bootstrap');
-      assert.equal(bootstrap.archivedSessionHours, 24);
+      assert.equal(bootstrap.archivedSessionHours, 0);
+      await good('/local/maintenance/archive/retention', { archivedSessionHours: 24 }, 'PUT');
       const owner = login.user.id;
       const past = new Date(Date.now() - 25 * 3_600_000).toISOString();
       async function expired() {
@@ -548,6 +549,12 @@ test('selected-round forks preserve immutable model context, lineage and receipt
       const rearchived = await good<SessionView>(restored, { archived: true }, 'PATCH');
       assert(rearchived.archivedAt && rearchived.archivedAt > past);
       const missed = await expired();
+      const removeManually = await expired();
+      const archived = await good<SessionView>(removeManually);
+      const confirmation = { archivedAt: archived.archivedAt, revision: archived.revision };
+      assert.equal((await call(removeManually, { ...confirmation, revision: 0 }, 'DELETE')).statusCode, 409);
+      assert.deepEqual(await good(removeManually, confirmation, 'DELETE'), { deleted: true });
+      assert.equal((await call(removeManually)).statusCode, 404);
       await local.app.close();
       local = await createLocalAgent({ dataDir: dir, apiUrl: apiBase, tickMs: 3600000 });
       assert.equal((await call(missed)).statusCode, 404);

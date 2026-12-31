@@ -120,7 +120,7 @@ type RetentionPlan = {
 };
 type GcReport = {
   id: string;
-  mode?: 'apply' | 'archived';
+  mode?: 'apply' | 'archived' | 'delete';
   at: string;
   deletedPayloads: number;
   freedPayloadBytes: number;
@@ -1073,7 +1073,7 @@ function ArchiveMaintenance({
     <details style={{ marginTop: 16 }}>
       <summary>归档与清理</summary>
       <p>
-        这里管理工具原文和旧会话的清理，默认关闭，不会删除记忆笔记。手动归档的会话另按「历史会话 → 已归档」中的保留时间自动清理。
+        这里管理工具原文和旧会话的清理，默认关闭，不会删除记忆笔记。手动归档的会话默认长期保留，可在「历史会话 → 已归档」单独设置保留时间。
       </p>
 
       <h4>全文索引</h4>
@@ -1182,7 +1182,7 @@ function ArchiveMaintenance({
               checked={cfg.purgeSessions}
               onChange={(e) => setCfg({ ...cfg, purgeSessions: e.target.checked })}
             />{' '}
-            同时删除超期的未归档会话及其工具记录（默认关闭，置顶和运行中的会话保留）
+            同时删除超期的未归档会话、独占文件和工具记录（默认关闭，置顶和运行中的会话保留）
           </label>
           <div>
             <button disabled={busy} onClick={saveCfg}>
@@ -1219,8 +1219,8 @@ function ArchiveMaintenance({
           <ul>
             {reports.map((r) => (
               <li key={r.id}>
-                {r.mode === 'archived' ? (
-                  <>{new Date(r.at).toLocaleString()} · 自动清理了 {r.deletedSessions} 个已归档会话及 {r.deletedToolDetails} 条工具记录</>
+                {r.mode === 'archived' || r.mode === 'delete' ? (
+                  <>{new Date(r.at).toLocaleString()} · {r.mode === 'delete' ? '手动删除' : '自动清理'}了 {r.deletedSessions} 个已归档会话及 {r.deletedToolDetails} 条工具记录</>
                 ) : (
                   <>
                     {new Date(r.at).toLocaleString()} · 工具原文 -{r.deletedPayloads}（{formatBytes(r.freedPayloadBytes)}）

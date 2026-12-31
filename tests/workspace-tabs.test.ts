@@ -10,6 +10,20 @@ import {
 } from '../apps/web/src/features/workspace-tabs.ts';
 import { addCanvasItems, projectMedia } from '../apps/web/src/features/media-canvas-state.ts';
 
+test('reopening a session document preserves the chosen revision and drops legacy glob tabs', () => {
+  const path = '报告/文档.md';
+  const first = openArtifact(emptyArtifactTabs(), path, false, undefined, 3);
+  const legacy = openArtifact(first, 'vpl-*.py');
+  assert.deepEqual(readArtifactTabs(JSON.stringify(legacy)), first);
+  const latest = openArtifact(first, path, false, undefined, 'current');
+  assert.equal(latest.tabs.length, 1);
+  assert.equal(latest.tabs[0].revision, 1);
+  assert.equal(readArtifactTabs(JSON.stringify(latest)).tabs[0].sessionVersion, 'current');
+  const project = openArtifact(latest, path, false, null);
+  assert.equal(project.tabs[0].resultRunId, null);
+  assert.equal(project.tabs[0].sessionVersion, undefined);
+});
+
 test('artifact navigation keeps a bounded ordered workspace and selects a neighbor after close', () => {
   let state = emptyArtifactTabs();
   for (const name of ['design.md', 'hero.png', 'battle.mp4', 'level.html', 'hero.glb'])

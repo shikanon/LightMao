@@ -1,5 +1,6 @@
 import type { PersonalMatch, PersonalLocation } from '../../../packages/shared/personal-agent.ts';
 import { type Account, type RecordMessage, reject } from './account.ts';
+import { personalDisplayText } from './display.ts';
 
 // Used only from the personal scope of the local command palette. Search
 // message text and filenames, not staged bytes or transient IM/activity data.
@@ -26,7 +27,11 @@ export function searchPersonal(a: Account, term: string): PersonalMatch[] {
     .all(a.key, needle, Number(date), term, needle, needle);
   return rows.map((row) => {
     const m = JSON.parse(String(row.data)) as RecordMessage;
-    const text = [m.text, ...(m.files ?? []), ...(m.attachments ?? []).map((f) => f.name)]
+    const text = [
+      personalDisplayText(m.text),
+      ...(m.files ?? []),
+      ...(m.attachments ?? []).map((f) => f.name),
+    ]
       .filter(Boolean)
       .join(' · ')
       .replace(/\s+/g, ' ');
@@ -47,18 +52,20 @@ export function locateMessage(a: Account, target: PersonalLocation) {
     return m?.seq === target.seq ? m : failure();
   }
   if ('sessionId' in target) {
-    const work = a.works().find((w) => w.sessionId === target.sessionId);
-    if (!work) return failure();
+    const works = a.works().filter((w) => w.sessionId === target.sessionId);
     const row = a.store.db
       .prepare(
         `SELECT id FROM records r
       WHERE kind='personal-message' AND owner=?
         AND json_extract(data,'$.hidden') IS NOT 1
-        AND EXISTS(SELECT 1 FROM json_each(r.data,'$.workIds') link WHERE link.value=?)
+        AND (json_extract(data,'$.delivery.sessionId')=? OR
+          (json_extract(data,'$.delivery') IS NULL AND EXISTS(
+            SELECT 1 FROM json_each(r.data,'$.workIds') link WHERE link.value IN
+            (SELECT value FROM json_each(?)))))
       ORDER BY json_extract(data,'$.seq') DESC LIMIT 1`,
       )
-      .get(a.key, work.id);
-    id = row?.id ? String(row.id) : work.planId;
+      .get(a.key, target.sessionId, JSON.stringify(works.map((w) => w.id)));
+    id = row?.id ? String(row.id) : (works.at(-1)?.planId ?? failure());
   } else id = target.id;
   const message = a.get<RecordMessage>('message', id);
   return message && !message.hidden ? message : failure();

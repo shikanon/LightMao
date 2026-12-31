@@ -269,17 +269,27 @@ class Job {
     else stdin.write(input);
   }
 
+  // Only host-generated values. A lookup failure should not reveal command
+  // lines, paths or output, and looking up a handle must not consume a receipt.
+  receiptSummary() {
+    return {
+      process_id: this.id, purpose: this.request.service_url ? 'service' : 'command',
+      status: this.status, exit_code: this.exit.code, interactive: !!this.request.interactive,
+      elapsed_ms: (this.finished ?? Date.now()) - this.started,
+    } as const;
+  }
+
   summary() {
     return {
-      process_id: this.id, command: this.request.command.slice(0, 240).replace(/[\ud800-\udbff]$/, ''),
+      ...this.receiptSummary(),
+      command: this.request.command.slice(0, 240).replace(/[\ud800-\udbff]$/, ''),
       cwd: this.request.cwd ?? '.',
       ...(this.request.command.length > 240 && { command_truncated: true }),
-      run_id: this.scope.run, goal_id: this.scope.goal, purpose: this.request.service_url ? 'service' : 'command',
+      run_id: this.scope.run, goal_id: this.scope.goal,
       tty: !!this.request.tty,
       ...(this.request.service_url && { service: { url: this.request.service_url,
         ...this.health, ready: this.ready, stop: 'process_stop', timeout_ms: this.timeout } }),
-      status: this.status, exit_code: this.exit.code, signal: this.exit.signal,
-      interactive: !!this.request.interactive, elapsed_ms: (this.finished ?? Date.now()) - this.started,
+      signal: this.exit.signal,
       ...(this.code && { code: this.code }),
       ...(this.statusCode !== undefined && { statusCode: this.statusCode }),
       ...(this.stdinCode && { stdin_code: this.stdinCode }),
@@ -311,8 +321,18 @@ export class ShellProcesses {
 
   private get(scope: ShellScope, id: string) {
     const job = this.jobs.get(id);
-    if (!job?.matches(scope) || (job.finished && Date.now() - job.finished > hour))
-      throw new ShellRequestError('PROCESS_NOT_FOUND', '当前会话没有该进程或输出已过期，请使用 process_list');
+    const cutoff = Date.now() - hour;
+    if (!job?.matches(scope) || (job.finished && job.finished <= cutoff)) {
+      const candidates = [...this.jobs.values()]
+        .filter(j => j.matches(scope) && (!j.finished || j.finished > cutoff))
+        .reverse()
+        .map(j => ({ ...j.receiptSummary(), pending: j.related(scope) && j.blocks }))
+        .sort((a, b) => Number(b.pending) - Number(a.pending));
+      throw new ShellRequestError('PROCESS_NOT_FOUND',
+        '当前会话没有该进程或输出已过期。用 process_list 核实目标，复制完整 process_id。' +
+        '用 process_read 读取待核验进程（pending=true），不要猜测编号或重跑命令。',
+        { notExecuted: true, candidates });
+    }
     return job;
   }
 
@@ -376,6 +396,15 @@ export class ShellProcesses {
   hasPending(scope: ShellScope) {
     return [...this.jobs.values()].some(job => job.related(scope) && job.blocks);
   }
+  resumePending(scope: ShellScope, previousRun: string) {
+    for (const job of this.jobs.values())
+      if (job.blocks && job.related({ ...scope, run: previousRun })) job.attach(scope);
+  }
+  pendingReceipts(scope: ShellScope) {
+    return [...this.jobs.values()]
+      .filter(job => job.related(scope) && job.blocks)
+      .map(job => ({ ...job.receiptSummary(), total_chars: job.output.end }));
+  }
   async acceptance(scope: ShellScope) {
     const tasks = [...this.jobs.values()].filter(job => job.related(scope));
     await Promise.all(tasks.map(job => job.probe()));
@@ -390,7 +419,9 @@ export class ShellProcesses {
   }
   list(scope: ShellScope) {
     this.prune();
-    return { processes: [...this.jobs.values()].filter(j => j.matches(scope)).reverse().map(j => j.summary()) };
+    const processes = [...this.jobs.values()].filter(j => j.matches(scope)).reverse()
+      .map(j => ({ ...j.summary(), pending: j.related(scope) && j.blocks }));
+    return { processes };
   }
 
   async read(scope: ShellScope, input: ReadRequest, signal?: AbortSignal) {

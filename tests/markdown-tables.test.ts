@@ -5,6 +5,34 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Markdown, MarkdownContent } from '../apps/web/src/components/MarkdownContent.tsx';
 import { linkedProjectFile } from '../apps/web/src/features/project-preview-paths.ts';
 
+test('personal summaries link URLs and original document versions without activating examples or images', () => {
+  const path = '报告/12345678-abcd-4567-89ab-000000000000.md';
+  const children = [
+    '已保存为本会话文件：`' + path + '`（v3，校验通过）。',
+    '会话文件：' + path + '（第 2 版）。',
+    '项目产物：提纲.md，`*.py`，`/remote/example.py`。',
+    '证据：`GET https://example.test:9000/new/`，参考 https://example.test/a?q=1&v=2。',
+    '[网站](https://example.test/label) 和 `https://example.test/inline`',
+    '![图片](https://example.test/tracker) https://alice:secret@example.test/',
+    '~~~\nhttps://example.test/fenced\n' + path + '\n~~~',
+  ].join('\n\n');
+  const html = renderToStaticMarkup(createElement(Markdown, {
+    children, autoLinks: true, projectFiles: { root: '/project', files: [{ path: '输出/提纲.md' }] },
+    components: { img: () => null },
+  }));
+  assert.match(html, /data-session-file="3"/);
+  assert.match(html, /data-session-file="2"/);
+  assert.ok(decodeURI(html).includes('href="输出/提纲.md"'));
+  assert.match(html, /href="https:\/\/example.test:9000\/new\/"/);
+  assert.match(html, /href="https:\/\/example.test\/a\?q=1&amp;v=2"/);
+  assert.match(html, /href="https:\/\/example.test\/label">网站<\/a>/);
+  assert.match(html, /href="https:\/\/example.test\/inline"/);
+  assert.equal(html.match(/<a /g)?.length, 7);
+  assert.doesNotMatch(html, /<img|tracker/);
+  const chat = renderToStaticMarkup(createElement(Markdown, { children, autoLinks: true }));
+  assert.equal(chat.match(/<a /g)?.length, 4);
+});
+
 test('assistant inline file references become project links only outside links and fenced code', () => {
   const children = [
     '**📄 项目里的 `qingmei.html`**。打开 `作品/第一 章.md`。',

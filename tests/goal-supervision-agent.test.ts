@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApi } from '../apps/api/server.ts';
+import { blobPath } from '../apps/agent/workspace-storage.ts';
+import { SessionWorkspace } from '../apps/agent/session-workspace.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
@@ -1589,10 +1591,12 @@ for (const tamper of [true, false]) test(
       const [report] = candidate.evidence;
       assert.equal(report.goalReport, 'local');
       await assert.rejects(access(join(project.root, '.lightmao', 'reports')));
-      if (tamper) {
-        const base = local.store.db.location()!;
-        await writeFile(join(dirname(base), report.ref), 'tampered report');
-      }
+      assert.ok(report.reportVersion);
+      const row = local.store.db.prepare(
+        'SELECT blob FROM workspace_versions WHERE owner=? AND session_id=? AND id=? AND version=?',
+      ).get(owner, session.id, report.reportVersion.id, report.reportVersion.version);
+      assert.ok(row);
+      if (tamper) await writeFile(blobPath(local.store.db, String(row.blob)), 'tampered report');
       held.release();
       await until(() => {
         const goal = local.workflows.goal(owner, session.id);
@@ -1601,6 +1605,22 @@ for (const tamper of [true, false]) test(
       const goal = local.workflows.goal(owner, session.id)!;
       assert.equal(goal.status === 'completed', !tamper);
       assert.equal(goal.evidence.length, tamper ? 0 : 1);
+      const files = new SessionWorkspace(local.store, dirname(local.store.db.location()!), {
+        ownerId: owner, projectId: project.id, sessionId: session.id,
+      });
+      const item = files.get(report.reportVersion);
+      assert.equal(item.review?.outcome, tamper ? 'held' : 'accepted');
+      assert.equal(item.review?.sha256, report.sha256);
+      assert.equal(item.review?.version, report.reportVersion.version);
+      assert.equal(item.review?.runId, candidate.sourceRunId);
+      assert.equal(!!item.deliveredAt, !tamper);
+      assert.ok(item.review?.evidenceCount);
+      if (tamper) assert.match(item.review!.reasons.join(' '), /变化|损坏/);
+      const response = await local.app.inject({
+        method: 'GET', url: '/local/sessions/' + session.id + '/goal/report/' + report.sha256, headers,
+      });
+      assert.equal(response.statusCode, tamper ? 404 : 200, response.body);
+      if (!tamper) assert.match(response.json().text, /核对当前项目根目录/);
     });
   },
 );

@@ -1,5 +1,6 @@
 import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { goalReport, type GoalReport } from './goal-report.ts';
+import { atomic } from './workspace-storage.ts';
 import type { ActStageFile } from './act-stage-file.ts';
 import type { ActPlanFiles } from './act-plan-files.ts';
 import { goalAlignmentPolicy } from './goal-alignment.ts';
@@ -2755,6 +2756,7 @@ export class WorkflowService {
     session: string,
     reviewId: string,
     validation: GoalCandidateValidation,
+    saveReportReview?: () => void,
   ) {
     const g = this.canonical(owner, this.goal(owner, session) || fail(404, '目标不存在'));
     const result =
@@ -2785,13 +2787,16 @@ export class WorkflowService {
       this.overBudget(g)
     )
       fail(409, '候选、评审或当前目标版本已变化，不能完成');
+    const evidenceDigest = (evidence: GoalEvidence[]) =>
+      goalDigest(evidence.map(({ kind, ref, sha256, goalReport, reportVersion }) => ({
+        kind, ref, sha256, goalReport, fileId: reportVersion?.id, version: reportVersion?.version,
+      })));
     if (
       validation.contractHash !== g.contractHash ||
       validation.sourceRunId !== candidate!.sourceRunId ||
       validation.sourceVersion !== candidate!.sourceVersion ||
       validation.environmentVersion !== candidate!.environmentVersion ||
-      goalDigest(validation.evidence.map(({ kind, ref, sha256 }) => ({ kind, ref, sha256 }))) !==
-        goalDigest(candidate!.evidence.map(({ kind, ref, sha256 }) => ({ kind, ref, sha256 })))
+      evidenceDigest(validation.evidence) !== evidenceDigest(candidate!.evidence)
     )
       fail(409, '宿主当前源码、环境或实际证据与完成候选不一致');
     if (this.reviewOverBudget(g)) {
@@ -2806,7 +2811,7 @@ export class WorkflowService {
       fail(409, '最终核验时后端明确确认积分耗尽，目标未完成');
     }
     this.assertCompletion(owner, g, validation.evidence, validation.contractHash, true);
-    return this.save(owner, {
+    const completed: AgentGoal = {
       ...g,
       activeElapsedMs: this.elapsed(g),
       status: 'completed',
@@ -2825,6 +2830,10 @@ export class WorkflowService {
         environmentVersion: g.runtime?.environmentVersion,
       },
       reason: '独立主干审阅与当前实际证据核验均通过。',
+    };
+    return atomic(this.store.db, () => {
+      saveReportReview?.();
+      return this.save(owner, completed);
     });
   }
   /** Host-only verifier input; never include this evidence record in the reviewer's prompt. */
@@ -4871,7 +4880,7 @@ export function workflowTools(
       executionMode: 'sequential',
       description: !gameTeamActive
         ? requireReport
-          ? '提交完成候选。report 必填，逐项说明分析、测试或浏览器观察的依据和局限，不含凭据。宿主保存并回读 .lightmao/reports/ 下的审计报告，只读时存轻喵本地。evidence 列出需核对的项目交付文件，无其他文件时传 []。报告不能替代实际验收。'
+          ? '提交完成候选。report 必填，逐项说明分析、测试或浏览器观察的依据和局限，不含凭据。宿主按目标保存并回读会话文件中的审计报告，可写时另存到 .lightmao/reports/。修订后重新提交 report。evidence 列出需核对的项目交付文件，无其他文件时传 []。报告不能替代实际验收。'
           : 'Submit a file in the current project as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
         :
         '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为当前项目内文件路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',

@@ -34,6 +34,7 @@ type Operation = Scope & {
   targets?: string[];
   uploadPaths?: string[];
   requestKey?: string;
+  lookupOnly?: boolean;
   initialFingerprint?: string;
   state:
     | 'dispatching'
@@ -69,6 +70,10 @@ const kind = 'external-operation-v1';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const idOf = (s: Scope, call: string) => hash(s.projectId + '\0' + s.runId + '\0' + call);
 const short = (id: string) => 'r_' + id.slice(0, 12);
+// Compare against the eligible set for the operation. Callers require one
+// match, so a colliding prefix can never select an arbitrary receipt.
+const matchesReceipt = (id: string, ref: unknown) =>
+  ref === id || ref === short(id) || ref === id.slice(0, 12);
 const open = (op: Operation) => ['dispatching', 'dispatched', 'unknown'].includes(op.state);
 const external = (name: string) =>
   name.startsWith('browser_') || name.startsWith('computer_') || name.startsWith('mcp_');
@@ -110,6 +115,14 @@ function mentions(text: string, value: string) {
   return new RegExp('(?<![\\w.-])' + escaped + '(?![\\w-]|\\.\\w)', 'u').test(text);
 }
 function targets(name: string, input: Record<string, unknown>, action?: string) {
+  // The archive resolves short aliases before dispatch. Do not guess the
+  // target of a malformed or ambiguous prefix, or treat a listing as a read.
+  if (
+    name === 'read_tool_result' &&
+    typeof input.ref === 'string' &&
+    /^[a-f0-9]{64}$/.test(input.ref)
+  )
+    return [hash(input.ref)];
   if (shellCommand(name) && typeof input.command === 'string')
     return [hash(body([name, input.cwd ?? '.', input.command.trim()]))];
   if (
@@ -158,6 +171,10 @@ export class OperationJournal {
   private diagnostic?: string;
   private disposition?: (typeof dispositions)[number];
   private failures = new Map<string, Operation>();
+  // Failed attempts to retrieve an existing receipt are diagnostic. They
+  // cannot change the underlying command, its exit status or a pending write.
+  private readonly lookupFailures = new Map<string, Operation>();
+  private readonly archiveReads = new Map<string, Observation>();
   private readonly reads: Set<string>;
   private readonly views = new Map<string, OperationView>();
   private readonly uploadLabels = new Map<string, string[]>();
@@ -270,8 +287,19 @@ export class OperationJournal {
           this.rememberConfirmed(op);
       } else if (!open(op)) {
         if (!same) continue;
-        this.failures.set(op.id, op);
         const d = store.get<ToolDetail>('tool-detail', op.id, scope.ownerId);
+        // Older records predate lookupOnly. Recover their host error codes
+        // from the tool detail, never from command output.
+        if (
+          !op.fingerprint &&
+          ((op.name === 'read_tool_result' && op.lookupOnly !== false) ||
+            (op.name === 'process_read' &&
+              (op.lookupOnly ?? d?.diagnostic?.code === 'PROCESS_NOT_FOUND')))
+        ) {
+          this.lookupFailures.set(op.id, op);
+          continue;
+        }
+        this.failures.set(op.id, op);
         const reason = d?.diagnostic?.reason ?? d?.feedback?.hint;
         if (reason) this.errors.set(op.id, reason.slice(0, 180));
       } else if (same) {
@@ -284,7 +312,7 @@ export class OperationJournal {
     return !!(this.pending.size || this.failures.size);
   }
   get available() {
-    return this.required || !!this.prior.size;
+    return this.required || !!this.prior.size || !!this.lookupFailures.size;
   }
   isWrite(name: string, args: unknown) {
     return !!currentAction(name, args) || (name.startsWith('mcp_') && !this.reads.has(name));
@@ -366,6 +394,9 @@ export class OperationJournal {
   // Synchronous with handing the call to the executor. On a hard exit a
   // dispatching operation stays unresolved, even without a tool-end event.
   start(callId: string, name: string, args: unknown): string | undefined {
+    // Private draft errors belong to the file workflow. They do not leave
+    // an unresolved external operation, including when the call is rejected.
+    if (name === 'session_files') return;
     const id = idOf(this.scope, callId);
     const action = currentAction(name, args);
     const input = { ...dictionary(args) };
@@ -386,9 +417,7 @@ export class OperationJournal {
       action &&
       !intent &&
       (action === 'click' || action === 'press') &&
-      [...this.pending.values()].some(
-        (o) => input.lightmaoLookup === short(o.id) || input.lightmaoLookup === o.id,
-      );
+      [...this.pending.values()].filter((o) => matchesReceipt(o.id, input.lightmaoLookup)).length === 1;
     if (action) {
       for (const field of [
         'view',
@@ -495,9 +524,9 @@ export class OperationJournal {
     this.persist(op);
     this.pending.set(id, op);
   }
-  observe(d: ToolDetail, details: unknown) {
+  observe(d: ToolDetail, details: unknown, archiveUnavailable = false) {
     if (
-      d.name === 'resolve_operation' ||
+      d.name === 'resolve_operation' || d.name === 'report_draft' || d.name === 'session_files' ||
       d.runId !== this.scope.runId ||
       d.ownerId !== this.scope.ownerId ||
       d.projectId !== this.scope.projectId ||
@@ -574,9 +603,33 @@ export class OperationJournal {
           ref: d.id,
           updatedAt: d.at,
         };
+        if (!op && d.name === 'process_read')
+          failure.lookupOnly =
+            meta.code === 'PROCESS_NOT_FOUND' && meta.status == null && meta.exit_code == null;
+        if (!op && d.name === 'read_tool_result') failure.lookupOnly = !archiveUnavailable;
+        if (failure.lookupOnly) {
+          this.lookupFailures.set(d.id, failure);
+        } else this.failures.set(d.id, failure);
         if (!op) this.persist(failure);
-        this.failures.set(d.id, failure);
       }
+      return;
+    }
+    if (d.name === 'read_tool_result') {
+      const targets = this.objectIds.get(d.id);
+      if (!targets?.length) return;
+      // Different page arguments can repair a lookup for the same receipt.
+      // Keep this evidence out of the live observation pool.
+      for (const prior of [...this.lookupFailures.values(), ...this.failures.values()])
+        if (prior.name === d.name && prior.targets?.[0] === targets[0]) this.supersede(prior, d.id);
+      this.archiveReads.set(d.id, {
+        ref: d.id,
+        name: d.name,
+        call: d.toolCallId,
+        order,
+        external: false,
+        source: hash(provider(d.name)),
+        targets,
+      });
       return;
     }
     const commandPassed = command && meta.status === 'exited' && meta.exit_code === 0;
@@ -605,7 +658,6 @@ export class OperationJournal {
     }
     if (
       [
-        'read_tool_result',
         'search_tool_result',
         'search_archive',
         'load_capabilities',
@@ -643,6 +695,7 @@ export class OperationJournal {
   private supersede(op: Operation, evidence: string) {
     this.persist({ ...op, state: 'superseded', evidence });
     this.failures.delete(op.id);
+    this.lookupFailures.delete(op.id);
   }
   private entries() {
     return [...this.pending.values(), ...this.failures.values(), ...this.prior.values()];
@@ -657,7 +710,7 @@ export class OperationJournal {
     };
   }
   hint() {
-    if (!this.available) return '';
+    if (!this.required && !this.prior.size) return '';
     const entries = this.entries();
     return (
       '按用户目标核验结果。已派发不等于成功，未知先查原单，勿重发。仅诊断失败时用 diagnosed 引用失败回执。用 resolve_operation 结合真实证据登记结果或报告阻塞。上轮事项仅在相关时处理。' +
@@ -763,13 +816,24 @@ export class OperationJournal {
       return { status, remaining: this.pending.size + this.failures.size };
     }
     if (status === 'diagnosed') {
-      const matches = [...this.failures.values()].filter(
-        (op) => op.id === args.evidence || short(op.id) === args.evidence,
+      const matches = [...this.failures.values(), ...this.lookupFailures.values()].filter(
+        (op) => matchesReceipt(op.id, args.evidence),
       );
       const op = matches[0];
+      if (matches.length !== 1)
+        throw Error(
+          'diagnosed 的 evidence 必须是单条失败回执，不能填成功回执。已修正的辅助回读无需核销。',
+        );
       if (
-        matches.length !== 1 ||
-        !String(args.finding ?? '').trim() ||
+        Array.isArray(args.ids) &&
+        args.ids.length &&
+        (args.ids.length !== 1 || !matchesReceipt(op.id, args.ids[0]))
+      )
+        throw Error(
+          'diagnosed 每次只诊断一个失败。请省略 ids 或仅填写与 evidence 相同的失败编号。',
+        );
+      if (!String(args.finding ?? '').trim()) throw Error('请在 finding 中说明失败原因。');
+      if (
         op.fingerprint ||
         !(
           this.reads.has(op.name) ||
@@ -778,6 +842,7 @@ export class OperationJournal {
             'bash',
             'powershell',
             'process_read',
+            'read_tool_result',
             'read_file',
             'list_files',
             'search_project',
@@ -790,9 +855,7 @@ export class OperationJournal {
           ].includes(op.name)
         )
       )
-        throw Error(
-          '仅在用户要求诊断时，引用失败的查询、命令或执行前已拒绝的文件操作回执并说明原因。',
-        );
+        throw Error('该操作不支持 diagnosed。请使用实际核验结果或报告阻塞。');
       this.supersede(op, op.id);
       return { status, remaining: this.pending.size + this.failures.size };
     }
@@ -803,17 +866,23 @@ export class OperationJournal {
       !String(args.finding ?? '').trim()
     )
       throw Error('请提供操作编号、核验发现及证据回执。');
-    const refs = [...this.observations.values()].filter(
-      (o) => args.evidence === o.ref || args.evidence === short(o.ref),
+    const refs = [...this.observations.values(), ...this.archiveReads.values()].filter(
+      (o) => matchesReceipt(o.ref, args.evidence),
     );
-    if (refs.length !== 1) throw Error('请提供本轮实际复查成功的回执，不能使用旧快照或历史摘要。');
+    if (refs.length !== 1) throw Error('evidence 只接受本轮一条有效成功回执。多份证据请分次提交。');
     const proof = refs[0];
     const used = new Set(this.used.get(proof.ref));
     const text = proof.external ? this.proofText(proof) : '';
     const ops = [...new Set(args.ids)].map((id) => {
-      const matches = this.entries().filter((o) => o.id === id || short(o.id) === id);
+      const matches = [...this.entries(), ...this.lookupFailures.values()].filter(
+        (o) => matchesReceipt(o.id, id),
+      );
       if (matches.length !== 1) throw Error('操作编号无效或已经处理。');
       const op = matches[0];
+      if (proof.name === 'read_tool_result' && (op.name !== proof.name || status !== 'superseded'))
+        throw Error('回读只可核销回读失败，不能证明命令或外部操作已完成。');
+      if (this.lookupFailures.has(op.id) && proof.name !== op.name)
+        throw Error('辅助读取错误无需核销。如需关联修正，只能引用同一读取工具的回执。');
       if (
         (op.runId === this.scope.runId && op.state === 'dispatching') ||
         (this.order.get(op.id) !== undefined && proof.order < this.order.get(op.id)!)
@@ -870,7 +939,10 @@ export class OperationJournal {
         throw Error('请提供不含凭据的结果网页链接。');
       link = url.origin + url.pathname;
     }
-    this.used.set(proof.ref, used);
+    // A diagnostic correction cannot consume the receipt needed by a real
+    // operation, or reset the user's outstanding delivery decision.
+    const affectsDelivery = ops.some((op) => !this.lookupFailures.has(op.id));
+    if (affectsDelivery) this.used.set(proof.ref, used);
     for (const op of ops) {
       const resolved = {
         ...op,
@@ -893,10 +965,13 @@ export class OperationJournal {
       this.pending.delete(op.id);
       this.prior.delete(op.id);
       this.failures.delete(op.id);
+      this.lookupFailures.delete(op.id);
       if (status === 'not_applied') this.failures.set(op.id, resolved);
     }
-    this.disposition = undefined;
-    this.diagnostic = undefined;
+    if (affectsDelivery) {
+      this.disposition = undefined;
+      this.diagnostic = undefined;
+    }
     return { status, remaining: this.pending.size + this.failures.size };
   }
   readonly tool: AgentTool = {
@@ -916,7 +991,12 @@ export class OperationJournal {
           ...dispositions,
         ]),
         ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 32 })),
-        evidence: Type.Optional(Type.String()),
+        evidence: Type.Optional(
+          Type.String({
+            description:
+              '单条回执。diagnosed 填该失败本身，superseded 填替代成功回执。辅助回读和未找到进程编号可直接纠正，无需核销。',
+          }),
+        ),
         objects: Type.Optional(
           Type.Array(field, {
             description: '回执实际包含的原始对象编号或文件名。核对多项时逐项列出。',

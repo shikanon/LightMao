@@ -51,7 +51,18 @@ export type UpdateState = { latest?: string; checkedAt?: number; version?: strin
   {phase:'idle'|'check'|'verify'|'install'|'ready'|'installed'} |
   {phase:'hot';version:string} |
   {phase:'failed';message:string} | {phase:'download';percent:number});
+export interface DesktopEnvironment {
+  kind: 'official' | 'local' | 'custom';
+  name: string;
+  url: string;
+}
+export type EnvironmentEdit = { revision: number } & (
+  | { action: 'save'; previousUrl?: string; url: string; name: string }
+  | { action: 'remove'; previousUrl: string }
+);
 export interface BackendConnectionStatus {
+  environments: DesktopEnvironment[];
+  defaultLocalUrl: string;
   url: string;
   configured: boolean;
   revision: number;
@@ -88,15 +99,17 @@ declare global {
       prepareUpdate?: () => Promise<void>;
       rendererReady?: (version:string) => void;
       onUpdateProgress?: (callback:(state:UpdateState)=>void) => () => void;
-      productionLabel?: '自定义环境' | '生产环境';
-      profile?: 'developer' | 'personal';
-      switchProfile?: (name: 'developer' | 'personal') => Promise<Result<void>>;
       showWindowMenu?: (label: string, left: number, bottom: number) => Promise<void>;
       onDesktopShortcut?: (
         listener: (action: 'focus-composer' | 'new-session') => void,
       ) => () => void;
+      managedEnvironment?: boolean;
+      editEnvironment?: (input: EnvironmentEdit) => Promise<Result<{
+        selectedUrl: string;
+        status: BackendConnectionStatus;
+      }>>;
       backendStatus?: () => Promise<Result<BackendConnectionStatus>>;
-      probeBackend?: (url: string) => Promise<Result<BackendProbe>>;
+      probeBackend?: (url: string, localOnly?: boolean) => Promise<Result<BackendProbe>>;
       setBackend?: (input: {
         url: string;
         revision: number;
@@ -230,11 +243,11 @@ async function backendResult<T>(work: Promise<Result<T>>) {
   if (!result.ok) throw new ApiError(result.error, result.status, result.code);
   return result.value;
 }
-export const switchDesktopProfile = (name: 'developer' | 'personal') =>
-  backendResult(window.lightmaoDesktop!.switchProfile!(name));
+export const editDesktopEnvironment = (input: EnvironmentEdit) =>
+  backendResult(window.lightmaoDesktop!.editEnvironment!(input));
 export const desktopBackendStatus = () => backendResult(window.lightmaoDesktop!.backendStatus!());
-export const probeDesktopBackend = (url: string) =>
-  backendResult(window.lightmaoDesktop!.probeBackend!(url));
+export const probeDesktopBackend = (url: string, localOnly = false) =>
+  backendResult(window.lightmaoDesktop!.probeBackend!(url, localOnly));
 export const setDesktopBackend = (url: string, revision: number) =>
   backendResult(window.lightmaoDesktop!.setBackend!({ url, revision }));
 async function invoke<T>(work: (token: string) => Promise<Result<T>>) {

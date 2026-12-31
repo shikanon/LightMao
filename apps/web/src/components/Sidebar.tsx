@@ -1,7 +1,6 @@
 import { useState, useCallback, useRef, useEffect, type ReactElement } from 'react';
 import {
   type LucideIcon,
-  ArrowLeftRight,
   Archive,
   Kanban,
   Cat,
@@ -28,7 +27,6 @@ import { desktopShortcutLabels, useDesktopShortcuts } from '../features/useDeskt
 import { isToolPage } from '../features/toolNavigation';
 import type { SessionSummary } from '../../../../packages/shared/types';
 import { ProjectContextMenu } from './ProjectContextMenu';
-import { switchDesktopProfile } from '../desktop';
 import { DesktopUpdate } from './DesktopUpdate';
 import { expertTeamById } from '../../../../packages/shared/expert-teams';
 import { workbenchLabels } from '../features/workbench-labels';
@@ -106,21 +104,12 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
   const accountButton = useRef<HTMLButtonElement>(null),
     accountRoot = useRef<HTMLDivElement>(null);
   const nativeFileMenu = !!window.lightmaoDesktop?.onFileMenuAction;
-  const canSwitch = !!window.lightmaoDesktop?.switchProfile;
-  const developer = window.lightmaoDesktop?.profile === 'developer';
-  const [switching, setSwitching] = useState(false);
-  const [selectingEnvironment, setSelectingEnvironment] = useState(false);
-  useEffect(() => {
-    if (!accountOpen) setSelectingEnvironment(false);
-  }, [accountOpen]);
-  const production = window.lightmaoDesktop?.productionLabel ?? '生产环境';
   const identity = (
     <>
       <span className="avatar" aria-hidden="true">
         {w.cloud.user.name.slice(0, 1)}
       </span>
       <strong className="sidebar-account-text">{w.cloud.user.name}</strong>
-      {developer && <span className="environment-dev" data-tooltip="开发环境">DEV</span>}
     </>
   );
   const configuredProject = w.local.projects.find((project) => project.id === configuredProjectId);
@@ -406,7 +395,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
             if (!event.currentTarget.contains(event.relatedTarget)) setAccountMode(null);
           }}
         >
-          {nativeFileMenu && !canSwitch ? (
+          {nativeFileMenu && window.lightmaoDesktop?.managedEnvironment ? (
             <div className="account" data-tooltip={w.cloud.user.name}>
               {identity}
             </div>
@@ -435,35 +424,6 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                 role="group"
                 aria-label="账户操作"
               >
-                {canSwitch && (
-                  <>
-                    <button className="nav-item" type="button" aria-expanded={selectingEnvironment}
-                      onClick={() => setSelectingEnvironment(!selectingEnvironment)}>
-                      <ArrowLeftRight size={16} aria-hidden="true" />
-                      {switching ? '正在切换…' : '当前环境'}
-                      <small>{developer ? '开发环境' : production}</small>
-                    </button>
-                    {selectingEnvironment && [false, true].map((local) => (
-                      <button key={String(local)} type="button" className="environment-choice"
-                        aria-pressed={local === developer} disabled={switching}
-                        onClick={async () => {
-                          if (local === developer) return setSelectingEnvironment(false);
-                          setSwitching(true);
-                          try {
-                            await switchDesktopProfile(local ? 'developer' : 'personal');
-                          } catch (e) {
-                            w.notify(e instanceof Error ? e.message : '切换环境失败');
-                            setSwitching(false);
-                          }
-                        }}>
-                        <span>{local ? '开发环境' : production}</span>
-                        {local === developer && <span aria-hidden="true">✓</span>}
-                        <small>{local ? '127.0.0.1:4318' : production === '生产环境'
-                          ? 'lightmao.tensorbytes.com' : '已保存的服务地址'}</small>
-                      </button>
-                    ))}
-                  </>
-                )}
                 <button
                   type="button"
                   className={`nav-item${w.page === 'settings' ? ' active' : ''}`}

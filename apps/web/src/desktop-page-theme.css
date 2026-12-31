@@ -4,8 +4,7 @@
       .tool-center,
       .page-scroll,
       .loading-screen,
-      .login-page,
-      .backend-setup
+      .login-page
     ) {
     background-color: var(--page-background);
     color: var(--text);
@@ -37,8 +36,7 @@
       .tool-center,
       .modal,
       .command-palette,
-      .login-page,
-      .backend-setup
+      .login-page
     ) {
     &
       :is(
@@ -188,8 +186,7 @@
         .account-stats > div,
         .media-job-card,
         .asset-slot-panel,
-        .skill-resource-preview,
-        .backend-setup > section
+        .skill-resource-preview
       ) {
       background-color: var(--page-surface);
       border-color: var(--page-border);
@@ -215,7 +212,6 @@
         .project-root-path,
         .project-selected-directory,
         .mcp-permissions span,
-        .backend-probe,
         .code-editor,
         .skill-instructions pre,
         .skill-resource-preview pre,

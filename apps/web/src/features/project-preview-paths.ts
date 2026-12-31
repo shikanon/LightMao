@@ -21,7 +21,7 @@ export function linkedProjectPath(target: string, root: string) {
     path = relative;
   else if (absolute) return;
   path = path.replace(/^\.\//, '');
-  if (/^[a-z][\w+.-]*:|[?#]/i.test(path) || !validProjectPath(path)) return;
+  if (/^[a-z][\w+.-]*:|[?#*]/i.test(path) || !validProjectPath(path)) return;
   return path;
 }
 

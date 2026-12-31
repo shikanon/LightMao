@@ -17,6 +17,9 @@ export class GameActRecovery {
   get skipPlan() {
     return this.planErrors >= 2;
   }
+  get needsReview() {
+    return !!this.pending;
+  }
   get hint() {
     return [
       this.pending &&

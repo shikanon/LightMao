@@ -18,7 +18,9 @@ const path = '演示提纲.md';
 const api = await createMockApi({ dataDir, demo: true }, undefined, {
   path,
   content: '# 演示提纲\n\n1. 用户场景\n2. 交互演示\n3. 收集反馈',
-  personalDelivery: () => '提纲分成了三部分，依次是用户场景、交互演示和收集反馈。',
+  personalDelivery: () => '提纲分成了三部分，依次是用户场景、交互演示和收集反馈。见 `演示提纲.md`。参考 https://example.com/。' +
+    '\n\n' + '演示中使用同一份素材，方便对照各个步骤。'.repeat(48) +
+    '\n\n## 中段交付核对\n\n' + '记录参与者遇到的问题和建议。'.repeat(32),
   personalReply(message) {
     if (message.includes('communicationExcerpts')) {
       assert.ok(message.includes('交付时间改为周三下午'));
@@ -154,16 +156,30 @@ try {
     });
   }
   await button('按计划开始').waitFor();
+  assert.deepEqual(await chat.locator('.personal-plan-row > strong').allTextContents(), [
+    '计划',
+    '约束',
+    '验收',
+  ]);
+  assert.equal(
+    await chat.locator('.messages').evaluate((el) => getComputedStyle(el).maskImage),
+    'none',
+  );
   await screenshot('03-plan');
   const list = async () => Array.fromAsync(glob('workspaces/*/*/' + path, { cwd: dataDir }));
   assert.equal((await list()).length, 0);
   await button('按计划开始').click();
   await chat
-    .locator('[data-state=review], [data-state=completed], [data-state=reported]')
+    .locator('[data-state=reported]')
     .waitFor({ timeout: 30000 });
   const results = await list();
   assert.equal(results.length, 1);
   assert.match(await readFile(join(dataDir, results[0]), 'utf8'), /用户场景/);
+  const receipt = chat.locator('.message.assistant').filter({ hasText: '中段交付核对' });
+  await receipt.getByRole('heading', { name: '中段交付核对' }).waitFor();
+  assert.equal(await receipt.locator('.personal-controls').count(), 0);
+  assert.equal(await receipt.locator('.personal-project').count(), 1);
+  assert.doesNotMatch(await receipt.innerText(), /详见项目会话|待你验收|验收通过|停止委托|我来接管/);
   await screenshot('04-delivery');
   await chat.locator('.personal-files').first().click();
   const result = page.getByRole('dialog');
@@ -174,15 +190,18 @@ try {
   await screenshot('08-result-preview');
   await page.keyboard.press('Escape');
   await result.waitFor({ state: 'hidden' });
-  await chat.locator('.personal-project').last().click();
   const back = button('个人助手委托 · 返回对话');
+  await chat.getByRole('link', { name: 'https://example.com/' }).waitFor();
+  await chat.locator('.project-file-link').filter({ hasText: path }).click();
+  await page.locator('.artifact-tab-pane:visible .markdown-file').filter({ hasText: '用户场景' }).waitFor();
+  await back.click();
+  await chat.locator('.personal-project').last().click();
   await back.waitFor();
   await screenshot('05-delegated-session');
   await back.click();
   await chat.locator('.personal-project').last().waitFor();
   await chat.locator('.focused-message').filter({ hasText: '整理演示提纲' }).waitFor();
-  if (await button('验收通过').isVisible()) await button('验收通过').click();
-  await chat.locator('[data-state=completed]').waitFor();
+  await chat.locator('[data-state=reported]').waitFor();
   await button('打开命令面板').first().click();
   const search = page.getByRole('dialog', { name: '快速命令面板' });
   await search.getByRole('button', { name: '个人助手', exact: true }).click();
@@ -219,7 +238,7 @@ try {
   assert.equal(await composer.locator('option').filter({ hasText: '整理演示提纲' }).count(), 0);
   await composer.getByRole('button', { name: '取消', exact: true }).click();
   await managed.getByRole('button', { name: '个人助手委托', exact: true }).click();
-  await chat.locator('.focused-message').filter({ hasText: '验收' }).waitFor();
+  await chat.locator('.focused-message').filter({ hasText: '中段交付核对' }).waitFor();
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu().getMenuItemById('settings').click(),
   );
@@ -288,7 +307,7 @@ try {
   await qq.getByText(/已载入群聊的 1 条/).waitFor();
   await screenshot('11-qq-local');
   await button('返回应用').click();
-  await chat.locator('[data-state=completed]').waitFor();
+  await chat.locator('[data-state=reported]').waitFor();
   await send('查一下 QQ 群里的交付时间');
   await chat.getByText(/交付时间改为周三下午/).waitFor();
   assert.equal(await chat.getByText(/987654/).count(), 0);
@@ -307,10 +326,11 @@ try {
   await page.reload();
   await nav.waitFor();
   await assistant.click();
-  await chat.locator('[data-state=completed]').waitFor();
+  await chat.locator('[data-state=reported]').waitFor();
   assert.equal((await list()).length, 1);
   await send('在海湾演示项目中整理长计划。请等我确认。');
   await chat.locator('[data-state=planned]').waitFor();
+  assert.ok(await chat.locator('.messages').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   if (hidden)
     await desktop.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0].webContents.send('lightmao:window-active', true),

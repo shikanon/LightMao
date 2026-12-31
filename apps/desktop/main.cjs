@@ -23,6 +23,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const { registerDesktopActions } = require('./actions.cjs');
   const {
     defaultApiUrl,
+    defaultLocalUrl,
+    legacyUrl,
+    environments,
     BackendSettings,
     backendURL,
     namespace,
@@ -50,23 +53,24 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
   const repository = windowsIcon?.repositoryInfo(app);
   if (windowsIcon) app.setAppUserModelId(repository?.appId || windowsIcon.appId);
   const backendSettings = new BackendSettings(app.getPath('userData'));
-  let storedBackend = { url: '', revision: 0 },
-    configurationError = '';
-  try {
-    storedBackend = backendSettings.read();
-  } catch (error) {
-    configurationError = error.message;
-  }
   const managedBackend = !!process.env.LIGHTMAO_API_URL;
-  const localDeveloper = 'http://127.0.0.1:4318';
-  const profiles = !managedBackend && !process.env.LIGHTMAO_DATA_DIR &&
-    storedBackend.url !== localDeveloper;
-  const developer = profiles && process.argv.includes('--lightmao-developer');
-  const apiBase = developer ? localDeveloper : managedBackend
+  const managed = managedBackend || !!process.env.LIGHTMAO_DATA_DIR;
+  function readBackend() {
+    try {
+      return backendSettings.read();
+    } catch (error) {
+      return { url: defaultApiUrl, revision: 0, localUrl: defaultLocalUrl, custom: [], error: error.message };
+    }
+  }
+  const storedBackend = readBackend();
+  const apiBase = managedBackend
     ? backendURL(process.env.LIGHTMAO_API_URL)
-    : storedBackend.url || defaultApiUrl;
-  const automatic = app.isPackaged && apiBase === defaultApiUrl && !managedBackend &&
-    !developer && !process.env.LIGHTMAO_QA_PROFILE && !process.env.LIGHTMAO_DATA_DIR;
+    : !managed && process.argv.includes('--lightmao-developer')
+      ? storedBackend.localUrl
+      : storedBackend.url;
+  // Existing installations on the original service must still receive signed upgrades.
+  const automatic = app.isPackaged && [defaultApiUrl, legacyUrl].includes(apiBase) &&
+    !managed && !process.env.LIGHTMAO_QA_PROFILE;
   const portable = automatic && process.platform === 'win32' && process.arch === 'x64'
     ? require('./portable-update.cjs').portableUpdates(
         join(app.getPath('userData'), 'stable-updates'), require('../../package.json').version)
@@ -333,42 +337,35 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
     };
   }
   function backendStatus() {
-    let revision = storedBackend.revision;
-    try {
-      revision = backendSettings.read().revision;
-    } catch {}
+    const settings = readBackend();
     return {
       url: apiBase,
       configured: true,
-      revision,
-      readOnly: developer || managedBackend || !!process.env.LIGHTMAO_DATA_DIR || !agent,
-      managed: managedBackend,
+      revision: settings.revision,
+      environments: environments(settings, apiBase),
+      defaultLocalUrl,
+      readOnly: managed || !agent || !!settings.error,
+      managed,
       packaged: app.isPackaged,
-      error: configurationError,
+      error: settings.error,
     };
   }
-  async function switchProfile(profile) {
-    if (!profiles || !['developer','personal'].includes(profile) || changingBackend)
-      throw Error('当前无法切换环境');
-    if ((profile === 'developer') === developer) return;
-    changingBackend = true;
-    try {
-      if (profile === 'developer') {
-        const res = await fetch(localDeveloper + '/api/health', {
-          redirect: 'error', signal: AbortSignal.timeout(4500),
-        }).catch(() => {throw Error('请先启动本机开发环境服务（端口 4318）');});
-        const health = await res.json();
-        if (!res.ok || health.service !== 'LightMao API' || health.demoAllowed)
-          throw Error('请确认开发环境服务正常并关闭免密演示登录');
-      }
-      await control('/local/native/prepare-shutdown', { requireIdle: true });
-      const args = process.argv.slice(1).filter(arg => arg !== '--lightmao-developer');
-      if (profile === 'developer') args.push('--lightmao-developer');
-      setTimeout(() => { app.relaunch({ args }); app.quit(); }, 100);
-    } catch(e) {
-      changingBackend = false;
-      throw e;
-    }
+  function requireEditable() {
+    if (changingBackend || shuttingDown) throw Error('应用正在退出或切换环境');
+    if (managed) throw Error('此环境由启动配置指定，无法切换');
+    if (!agent) throw Error('本地服务尚未就绪，请稍后重试');
+  }
+  function editEnvironment(input) {
+    requireEditable();
+    const selectedUrl = backendSettings.edit(input, apiBase);
+    return { selectedUrl, status: backendStatus() };
+  }
+  function reopen() {
+    const args = process.argv.slice(1).filter((arg) => arg !== '--lightmao-developer');
+    setTimeout(() => {
+      app.relaunch({ args });
+      app.quit();
+    }, 100);
   }
   async function changeBackend(input) {
     if (
@@ -376,37 +373,25 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
       typeof input !== 'object' ||
       Object.keys(input).some((key) => !['url', 'revision'].includes(key))
     )
-      throw Object.assign(new Error('连接设置参数无效'), { status: 400 });
-    if (backendStatus().readOnly)
-      throw Object.assign(new Error('当前连接由启动配置管理或本地 Agent 尚未就绪'), {
-        status: 409,
-      });
-    if (changingBackend) throw Object.assign(new Error('应用正在切换连接'), { status: 409 });
+      throw Object.assign(new Error('环境配置参数无效'), { status: 400 });
+    requireEditable();
+    const target = backendURL(input.url);
+    if (target === apiBase) return { changed: false, restart: false };
+    backendSettings.current(input.revision);
     changingBackend = true;
     let prepared = false;
     try {
-      const probe = await probeBackend(input.url);
-      if (probe.url === apiBase) {
-        changingBackend = false;
-        return { changed: false, restart: false };
-      }
+      await probeBackend(target);
+      backendSettings.current(input.revision);
       await control('/local/native/prepare-shutdown', { requireIdle: true });
       prepared = true;
-      const saved = backendSettings.save(probe.url, input.revision);
-      if (saved.changed)
-        setTimeout(() => {
-          app.relaunch();
-          app.quit();
-        }, 100);
-      else changingBackend = false;
-      return { ...saved, restart: saved.changed };
+      backendSettings.save(target, input.revision);
+      // The previous launch may have temporarily overridden the saved URL.
+      reopen();
+      return { changed: true, restart: true };
     } catch (error) {
-      changingBackend = false;
-      if (prepared)
-        setTimeout(() => {
-          app.relaunch();
-          app.quit();
-        }, 100);
+      if (prepared) reopen();
+      else changingBackend = false;
       throw error;
     }
   }
@@ -524,10 +509,8 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           webPreferences: {
             preload: resolve(__dirname, 'preload.cjs'),
             additionalArguments: [
+              ...(managed ? ['--lightmao-managed-environment'] : []),
               ...androidPreviewArgs(app.isPackaged, root, require('../../package.json').androidPreview),
-              ...(profiles ? ['--lightmao-profiles'] : []),
-              ...(apiBase === localDeveloper ? ['--lightmao-developer'] : []),
-              ...((storedBackend.url || defaultApiUrl) !== defaultApiUrl ? ['--lightmao-custom-backend'] : []),
             ],
             nodeIntegration: false,
             contextIsolation: true,
@@ -609,18 +592,18 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
             return {
               ok: false,
               status: error.status || 500,
-              error: error.message || '后端连接操作失败',
+              error: error.message || '环境配置操作失败',
             };
           }
         };
-        ipcMain.handle('lightmao:switch-profile', (event, name) =>
-          backendResult(event, () => switchProfile(name)),
+        ipcMain.handle('lightmao:edit-environment', (event, input) =>
+          backendResult(event, () => editEnvironment(input)),
         );
         ipcMain.handle('lightmao:backend-status', (event) =>
           backendResult(event, () => backendStatus()),
         );
-        ipcMain.handle('lightmao:probe-backend', (event, url) =>
-          backendResult(event, () => probeBackend(url)),
+        ipcMain.handle('lightmao:probe-backend', (event, url, localOnly) =>
+          backendResult(event, () => probeBackend(url, localOnly)),
         );
         ipcMain.handle('lightmao:set-backend', (event, value) =>
           backendResult(event, () => changeBackend(value)),

@@ -1,4 +1,5 @@
 @import '../../../packages/ui/base.css';
+@import './features/environment.css';
 
 @font-face {
   font-family: 'Mao Hand';
@@ -446,7 +447,7 @@ kbd {
   }
   /* Fade the scrolling content into the header without tinting the wallpaper. */
   & .settings-sidebar > nav,
-  & .workbench[data-skin-view='conversation'] .messages {
+  & .workbench[data-skin-view='conversation']:where(:not(.personal-agent)) .messages {
     mask-image: linear-gradient(transparent, #0005 8px, #000 var(--scroll-fade));
     scroll-padding-top: var(--scroll-fade);
   }
@@ -797,6 +798,51 @@ kbd {
   transform: rotate(90deg);
 }
 .trace-notes summary:hover {
+  color: var(--text);
+}
+.draft-view {
+  font-size: var(--type-ui);
+  color: var(--muted);
+}
+.draft-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-block: 8px 14px;
+  overflow-wrap: anywhere;
+}
+.draft-notice {
+  background: var(--notice-surface);
+  color: var(--notice-ink);
+  padding: 8px 12px;
+  border-radius: 7px;
+}
+.draft-notice ul {
+  margin: 4px 0 0;
+}
+.draft-notice strong {
+  display: block;
+  margin-top: 6px;
+}
+.draft-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+.draft-file code {
+  flex: 1 1 12em;
+  min-width: 0;
+  user-select: text;
+  white-space: pre-wrap;
+}
+.draft-preview select {
+  max-width: 100%;
+  justify-self: start;
+}
+.draft-preview pre {
+  margin: 0;
+  max-height: 55vh;
   color: var(--text);
 }
 .execution-toggle small {
@@ -3100,12 +3146,6 @@ kbd {
   width: min(100%, 364px);
   min-width: 0;
 }
-.login-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 .login-form h2 {
   font-size: clamp(23px, 2.2vw, 29px);
   letter-spacing: -0.035em;
@@ -3925,6 +3965,13 @@ td {
   font-size: var(--type-caption);
   color: var(--muted);
 }
+.session-manage-action.session-delete {
+  color: var(--danger, #b5483f);
+}
+.session-delete-note {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
 .branch-note {
   flex-wrap: wrap;
   align-items: center;
@@ -4153,86 +4200,6 @@ td {
 }
 
 
-
-.backend-setup {
-  min-height: var(--app-height);
-  display: grid;
-  place-items: center;
-  padding: 38px;
-  background: var(--sidebar);
-}
-.backend-setup > section {
-  width: min(620px, 100%);
-  padding: 36px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--page-surface);
-  box-shadow: 0 16px 60px #33334b08;
-}
-.backend-setup .logo {
-  margin-bottom: 32px;
-}
-.backend-connection h2 {
-  font-size: var(--type-title);
-  color: var(--text);
-  margin-bottom: 12px;
-}
-.backend-description {
-  color: var(--muted);
-  line-height: 1.8;
-  font-size: var(--type-ui);
-  margin-bottom: 24px;
-}
-.backend-connection form > label {
-  display: grid;
-  gap: 10px;
-  font-size: var(--type-ui);
-  font-weight: 600;
-  color: var(--text);
-}
-.backend-connection input {
-  width: 100%;
-  min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--page-surface);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--type-body);
-  font-weight: 400;
-  outline: none;
-}
-.backend-connection input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.backend-connection input:disabled {
-  background: var(--sidebar);
-  color: var(--muted);
-}
-.backend-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin: 20px 0;
-}
-.backend-probe {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--green);
-  font-size: var(--type-ui);
-  margin: 18px 0;
-}
-@media (max-width: 600px) {
-  .backend-setup {
-    padding: 18px;
-  }
-  .backend-setup > section {
-    padding: 24px;
-  }
-}
 
 .history-memory {
   display: grid;

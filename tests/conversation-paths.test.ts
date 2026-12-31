@@ -8,6 +8,78 @@ import { addCanvasItems, projectMedia } from '../apps/web/src/features/media-can
 import { emptyArtifactTabs, openArtifact } from '../apps/web/src/features/workspace-tabs.ts';
 
 const root = 'D:\\轻喵';
+test('session previews resolve exact paths across pages and read only the requested revision', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: { getItem: () => null } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else Reflect.deleteProperty(globalThis, 'sessionStorage');
+  });
+  const { resolveSessionFile, workspaceText } = await import('../apps/web/src/features/session-workspace-client.ts');
+  const path = '报告/示例.md';
+  const file = { id: 'stored-id', path, version: 3, currentVersion: 4 };
+  t.mock.method(globalThis, 'fetch', async (url: string, request: RequestInit) => {
+    assert.equal(url, '/local/sessions/this-session/workspace');
+    const input = JSON.parse(String(request.body));
+    if (input.action === 'read') {
+      assert.equal(input.id, file.id);
+      assert.equal(input.version, 3);
+      return Response.json({ item: file, offset: 0, nextOffset: null, totalChars: 2, text: '原文' });
+    }
+    assert.equal(input.action, 'list');
+    assert.equal(input.path, path);
+    assert.equal(input.scope, 'all');
+    if (!input.cursor) return Response.json({
+      items: [{ ...file, id: 'other', path: path + '.backup' }, { ...file, version: 4 }], nextCursor: '2',
+    });
+    assert.equal(input.cursor, '2');
+    return Response.json({ items: [file], nextCursor: null });
+  });
+  const target = await resolveSessionFile('this-session', path, 3);
+  assert.deepEqual(target, { id: file.id, version: 3 });
+  assert.equal(await workspaceText('this-session', target!), '原文');
+  assert.deepEqual(await resolveSessionFile('this-session', path, 'current'), { id: file.id, version: 4 });
+  assert.equal(await resolveSessionFile('this-session', path, 1), undefined);
+});
+
+test('personal links use known custom session paths and prefer recorded project outputs', () => {
+  const name = '报告/试用记录.md';
+  const render = (children: string, files: { path: string }[] = []) =>
+    renderToStaticMarkup(createElement(Markdown, {
+      children, autoLinks: true, projectFiles: { root, sessionPaths: [name], files },
+    }));
+  assert.match(render('结论见 ' + name + '（v3）。'), /data-session-file="3"/);
+  assert.match(render('见 `' + name + '`（第 2 版）。'), /data-session-file="2"/);
+  assert.doesNotMatch(render('`' + name + '`（v3）', [{path: name}]), /data-session-file/);
+  assert.doesNotMatch(render('`./' + name + '`（v3）'), /data-session-file/);
+});
+
+test('session reports keep exact version links separate from project paths and glob examples', () => {
+  const path = '报告/42424242-1234-4321-beef-123456789abc.md';
+  const children = [
+    '输出目录：`out/`',
+    '报告正文已存为本会话文件：`' + path + '`（v3，校验通过）。',
+    '会话文件：[笔记](笔记.md)（第 2 版）',
+    '`vpl-*.py` `vpl-%2A.py` [示例](vpl-*.py) `vpl-ok.py` [网址](https://example.org/*.py)',
+  ].join('\n\n');
+  const { contexts, aliases, sessionFiles } = conversationPaths(root, [{ id: 'reply', text: children }]);
+  assert.deepEqual([...sessionFiles], [[path, 3], ['笔记.md', 2]]);
+  assert.deepEqual([...aliases], [['vpl-ok.py', 'out/vpl-ok.py']]);
+  const html = renderToStaticMarkup(createElement(Markdown, { children, projectFiles: contexts.get('reply') }));
+  assert.match(html, /data-session-file="3"/);
+  assert.match(html, /data-session-file="2"/);
+  assert.match(html, /<code>vpl-\*\.py<\/code>/);
+  assert.match(html, /href="https:\/\/example.org\/\*\.py"/);
+  assert.equal(html.match(/<a /g)?.length, 4);
+  const unversioned = conversationPaths(root, [{ id: 'report', text: '[原文](' + path + ')' }]);
+  assert.equal(unversioned.sessionFiles.get(path), 'current');
+  for (const reply of [
+    { text: '`' + path + '`', files: [{ path }] },
+    { text: '`./' + path + '`' },
+    { text: '`D:/轻喵/' + path + '`' },
+  ]) assert.equal(conversationPaths(root, [{ id: 'project', ...reply }]).sessionFiles.size, 0);
+});
+
 const replies = [
   { id: 'voice', text: [
     '- `D:\\轻喵\\audio\\voice.mp3`',

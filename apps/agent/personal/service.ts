@@ -28,6 +28,8 @@ import {
   remember,
   materials,
   recall,
+  recallReport,
+  sessionCandidates,
   preferWork,
   sensitiveNote,
   personalRecall,
@@ -36,6 +38,8 @@ import { PersonalIm } from './im.ts';
 import type { ImRuntime } from './im-native.ts';
 import { focusRequest, progress } from './attention.ts';
 import { registerPersonal } from './routes.ts';
+import { personalDisplayText, personalDisplayWork } from './display.ts';
+import { reportPaths, reportPresenter } from './reports.ts';
 
 type Host = WorkHost & {
   store: Store;
@@ -48,8 +52,9 @@ type Host = WorkHost & {
   imRuntime?: ImRuntime;
 };
 type Live = { id: string; controller: AbortController; text: string; done: Promise<void> };
-function publicMessage(m: RecordMessage): PersonalMessage {
+function publicMessage(a: Account, m: RecordMessage): PersonalMessage {
   const {
+    reportHash,
     requestId,
     requestDigest,
     sourceVersion,
@@ -61,7 +66,14 @@ function publicMessage(m: RecordMessage): PersonalMessage {
     revisions,
     ...visible
   } = m;
-  return visible;
+  const { delivery } = visible;
+  const text = personalDisplayText(visible.text);
+  return {
+    ...visible,
+    text,
+    sessionPaths: reportPaths(a, m, text),
+    delivery: delivery && { ...delivery, title: personalDisplayText(delivery.title) },
+  };
 }
 export class PersonalAgent {
   readonly activity: Activity;
@@ -125,6 +137,7 @@ export class PersonalAgent {
       this.activity.select(a);
     }
     if (!this.recovered.has(a.key)) {
+      this.work.restoreDeliveries(a);
       this.recovered.add(a.key);
       const previous = a.get<TurnRecord>('turn');
       if (previous && !this.turns.has(a.key)) {
@@ -165,14 +178,19 @@ export class PersonalAgent {
     const live = this.turns.get(a.key);
     const pending = this.work.overview(a).pending;
     const refs = page.messages.flatMap((m) => m.workIds ?? []);
+    const present = reportPresenter(a);
     return {
       historyRevision: a.historyRevision,
-      messages: page.messages.map((m) => publicMessage(this.im.display(a, m))),
+      // Give the latest delivery priority within the inline report budget.
+      messages: page.messages
+        .reverse()
+        .map((m) => publicMessage(a, present(this.im.display(a, m))))
+        .reverse(),
       hasEarlier: page.hasEarlier,
-      works: preferWork(a, a.timelineWorks(refs)).map(view),
+      works: preferWork(a, a.timelineWorks(refs)).map((work) => personalDisplayWork(view(work))),
       pending,
       next: a.seq,
-      turn: live ? { id: live.id, text: live.text } : undefined,
+      turn: live ? { id: live.id, text: personalDisplayText(live.text) } : undefined,
       ...(!before && !after ? { draft: a.draft() } : {}),
     };
   }
@@ -194,7 +212,11 @@ export class PersonalAgent {
         reject(409, '这条消息的标识已使用，请重新发送。');
       return this.snapshot(a);
     }
-    const reference = displayedContext(a, input.replyTo, input.visibleSeq);
+    const last = !input.replyTo && a.page((input.visibleSeq ?? a.seq) + 1, 1).messages.at(-1);
+    const reference =
+      last && last.kind === 'result' && last.role === 'assistant'
+        ? last
+        : displayedContext(a, input.replyTo, input.visibleSeq);
     const live = this.turns.get(a.key);
     // Only the stop endpoint can interrupt the outstanding model request.
     // A new message may be a query about cancellation rather than a command.
@@ -508,6 +530,7 @@ export class PersonalAgent {
     const projects = this.host.projects.list(a.owner);
     const soul = new PersonalSoulStore(a).read();
     const { context, visible } = materials(a, projects, message, reference);
+    let candidates = sessionCandidates(a, projects, message, reference, this.host.board);
     const { files, images } = await this.host.files.context(a, message.attachments ?? [], signal);
     const prefs = a.preferences();
     let activity: ReturnType<Activity['forModel']> = [];
@@ -524,7 +547,7 @@ export class PersonalAgent {
       check();
       return this.host.ask(a.owner, token, {
         soul: soul.content,
-        context: { ...context, lookup, activity, files },
+        context: { ...context, sessionCandidates: candidates, lookup, activity, files },
         prompt: message.text || '请描述所附图片或文档，不执行操作。',
         signal,
         images,
@@ -537,8 +560,28 @@ export class PersonalAgent {
     check();
     let source: string | undefined;
     let personalSource: number | undefined;
-    if (response.kind === 'lookup') {
+    if (response.kind === 'lookup' && response.workId) {
+      const report = recallReport(
+        a,
+        response.workId,
+        response.query,
+        visible,
+        reference,
+        response.projectId,
+      );
+      source = report?.sessionId;
+      response = await ask({ report: report ?? null });
+      check();
+    } else if (response.kind === 'lookup') {
       const lookup = recall(a, response.query, projects, this.host.sessions, response.projectId);
+      candidates = sessionCandidates(
+        a,
+        projects,
+        message,
+        reference,
+        this.host.board,
+        lookup.map((s) => s.id),
+      );
       const personal = response.projectId ? [] : personalRecall(a, response.query, message.seq);
       source = lookup.length === 1 ? lookup[0].id : undefined;
       personalSource = personal.length && !lookup.length ? personal[0].seq : undefined;
@@ -613,6 +656,25 @@ export class PersonalAgent {
       return;
     }
     if (!message.text) reject(409, '请直接说明要交给哪个项目以及它可以使用哪些材料。');
+    // The model call may outlive an edit, archive, or a new run. Revalidate
+    // only titles that were actually shown in this turn before binding one.
+    const choices = response.items.some((item) => item.sessionId)
+      ? sessionCandidates(
+          a,
+          projects,
+          message,
+          reference,
+          this.host.board,
+          candidates.map((c) => c.sessionId),
+        ).filter((c) =>
+          candidates.some(
+            (shown) =>
+              shown.sessionId === c.sessionId &&
+              shown.projectId === c.projectId &&
+              shown.updatedAt === c.updatedAt,
+          ),
+        )
+      : [];
     const { work, confirm, discussionItems } = preparePlan(
       a,
       projects,
@@ -620,6 +682,7 @@ export class PersonalAgent {
       message,
       visible,
       reference,
+      choices,
     );
     if (discussionItems.length)
       a.say(
