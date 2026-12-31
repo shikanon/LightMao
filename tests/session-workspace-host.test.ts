@@ -236,7 +236,11 @@ test(
 
 test(
   'a real delegated reviewer can hand off a candidate but only the parent sees and merges it',
-  { timeout: 45000 },
+  {
+    // Delegation snapshots the project through the native isolated executor.
+    skip: process.platform !== 'darwin' && 'requires the macOS isolation runner',
+    timeout: 45000,
+  },
   async (t) => {
     let main = 0,
       worker = 0;
@@ -286,8 +290,10 @@ test(
           };
         case 5: {
           const deadline = Date.now() + 15000;
-          while (Date.now() < deadline && tasks()[0]?.status !== 'reported') await delay(35);
-          assert.equal(tasks()[0]?.status, 'reported');
+          while (Date.now() < deadline && !['reported', 'interrupted'].includes(tasks()[0]?.status ?? ''))
+            await delay(35);
+          const task = tasks()[0];
+          assert.equal(task?.status, 'reported', task?.summary);
           assert(candidate);
           return action({ action: 'list' });
         }
