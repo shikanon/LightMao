@@ -12,6 +12,7 @@ import { ActPlanFiles } from '../apps/agent/act-plan-files.ts';
 import { textDigest } from '../apps/agent/file-change-journal.ts';
 import { validPlanCompletion } from '../apps/agent/structured-plan.ts';
 import { planToolSteps } from '../apps/agent/plan-progress.ts';
+import { WorkflowService, workflowTools } from '../apps/agent/workflows.ts';
 
 const at = () => new Date().toISOString();
 const scope = { ownerId: 'owner', projectId: 'project', sessionId: 'session', runId: 'run' };
@@ -199,4 +200,106 @@ test('only unambiguous pending targets can receive a file receipt without an act
   assert.equal(await check(), undefined);
   files.observe(p, page);
   assert.equal((await check())![0].status, 'completed');
+});
+
+test('ordinary Act binds a late file target to a committed creation and a complete review after shell edits', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'plan-late-target-'));
+  const store = new Store(join(dir, 'local.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const files = new ActPlanFiles();
+  const service = new WorkflowService(store);
+  const progress = service.planProgress('owner', 'session', 'project');
+  let current = 'final';
+  const tool = workflowTools(
+    service,
+    'owner',
+    'session',
+    'project',
+    false,
+    [],
+    async (refs) => {
+      assert.deepEqual(refs, [{ kind: 'file', ref: 'data.csv' }]);
+      return [evidence(current)];
+    },
+    { gameTeamActive: false, originRunId: 'run', actFiles: files, planProgress: progress },
+  ).find((t) => t.name === 'update_plan')!;
+  const submit = (steps: PlanStep[]) =>
+    tool.execute('call', { objective: 'Prepare report', steps }, new AbortController().signal);
+  const pending = { ...step, status: 'pending' as const };
+  const first = { ...step, id: 'facts' };
+  assert(!(await submit([first, pending])).details.failed);
+  const original = progress.read()!;
+  const path = 'data.csv';
+  const done = { ...fileStep('create'), status: 'completed' as const };
+  files.observe(original, undefined, {
+    status: 'applied',
+    files: [{ path, before: null, after: 'draft' }],
+  });
+  const review = (text: string, offset: number, end: number, origin = 'project-file') =>
+    files.observe(progress.read(), {
+      path,
+      origin,
+      fileSha256: textDigest(text),
+      offset,
+      end,
+      totalChars: text.length,
+    });
+  review('final', 0, 5, 'tool-archive');
+  review('other', 2, 5);
+  review('final', 0, 2);
+  const partial = await submit([first, done]);
+  assert(partial.details.failed);
+  assert.match(JSON.stringify(partial.content), /read_file.*offset=2/);
+  assert.deepEqual(progress.read(), original);
+  review('final', 2, 5);
+  for (const invalid of [
+    [{ ...done, action: 'edit' as const }],
+    [{ ...done, acceptance: 'Different assignment' }],
+    [done, { ...done, id: 'facts' }],
+    [
+      {
+        ...done,
+        expectedEvidence: [{ ...done.expectedEvidence![0], sha256: textDigest('stale')! }],
+      },
+    ],
+  ]) {
+    assert((await submit(invalid)).details.failed);
+    assert.deepEqual(progress.read(), original);
+  }
+  assert(!(await submit([first, done])).details.failed);
+  const accepted = progress.read()!.steps[1];
+  assert(validPlanCompletion(accepted));
+  assert.equal(accepted.completion!.evidence[0].sha256, textDigest(current));
+  assert((await submit([{ ...done, id: 'facts' }])).details.failed);
+  current = 'changed';
+  assert((await submit([first, done])).details.failed);
+  review(current, 0, current.length);
+  assert(!(await submit([first, done])).details.failed);
+  assert.equal(progress.read()!.steps[1].completion!.evidence[0].sha256, textDigest(current));
+});
+
+test('a read cannot create write evidence, revive a deletion or confirm an edit reverted to its original bytes', async () => {
+  const files = new ActPlanFiles();
+  const edit = plan([fileStep('edit')]);
+  const path = 'data.csv';
+  const review = () =>
+    files.observe(edit, { path, fileSha256: textDigest('old'), offset: 0, end: 3, totalChars: 3 });
+  const check = () => files.reconcile(edit, async () => evidence('old'), at);
+  review();
+  assert.equal(await check(), undefined);
+  files.observe(edit, undefined, {
+    status: 'applied',
+    files: [{ path, before: 'old', after: 'new' }],
+  });
+  review();
+  assert.equal(await check(), undefined);
+  files.observe(edit, undefined, {
+    status: 'applied',
+    files: [{ path, before: 'old', after: null }],
+  });
+  files.observe(edit, { path, fileSha256: textDigest('new'), offset: 0, end: 3, totalChars: 3 });
+  assert.equal(await files.reconcile(edit, async () => evidence('new'), at), undefined);
 });

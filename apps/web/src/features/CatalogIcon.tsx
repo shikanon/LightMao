@@ -59,6 +59,10 @@ const catalog: Record<string, Appearance> = {
   'builtin-browser': { icon: Globe, color: '#428bd8', summary: '打开网页，浏览和操作页面' },
   'computer-use': { icon: MousePointer2, color: '#8b68cf', summary: '操作桌面应用和浏览器' },
   perception: { icon: Eye, color: '#5486bf', summary: '分析图片、录屏和音频' },
+  horizon: { icon: Globe, color: '#2c859e', summary: '筛选订阅源，制作带出处的资讯日报' },
+  'agent-sprite-forge': { icon: Gamepad2, color: '#9161ca', summary: '处理精灵图、视频帧和地图，导出游戏素材' },
+  'ui-ux-pro-max': { icon: LayoutTemplate, color: '#5753c7', summary: '检索界面规范，生成设计系统和预览' },
+  'linkedin-skills': { icon: Users, color: '#166bae', summary: '规划领英内容，起草帖子、评论和回复' },
   'natural-writing': { icon: Feather, color: '#219887', summary: '润色文稿，保留原来的口吻' },
   'music-search': { icon: Music, color: '#ce5079', summary: '搜索歌曲、区分版本，核验本地音频' },
   'short-video-storyboard': {

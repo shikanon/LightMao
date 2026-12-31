@@ -1,5 +1,5 @@
 import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
-import type { Project, Run } from '../../../packages/shared/types.ts';
+import type { Project } from '../../../packages/shared/types.ts';
 import { hash, type Account, type RecordMessage } from './account.ts';
 import { personalDisplayText } from './display.ts';
 
@@ -43,7 +43,20 @@ function legacyExcerpt(body: string) {
     : condensed;
 }
 
-function sourceReport(a: Account, m: RecordMessage) {
+export function personalProject(a: Account, id: string) {
+  const project = a.store.get<Project>('project', id, a.owner);
+  if (
+    project?.id === id &&
+    isProjectAvailable(project) &&
+    !project.workspaceArchived &&
+    !a
+      .get<{ value: { excludedProjects?: string[] } }>('settings')
+      ?.value.excludedProjects?.includes(id)
+  )
+    return project;
+}
+
+function reportSource(a: Account, m: RecordMessage, withText: boolean) {
   if (
     m.role !== 'assistant' ||
     m.kind !== 'result' ||
@@ -57,50 +70,57 @@ function sourceReport(a: Account, m: RecordMessage) {
   )
     return;
   const { projectId, sessionId } = m.delivery;
-  const project = a.store.get<Project>('project', projectId, a.owner);
-  if (
-    !project ||
-    project.id !== projectId ||
-    !isProjectAvailable(project) ||
-    a
-      .get<{ value: { excludedProjects?: string[] } }>('settings')
-      ?.value.excludedProjects?.includes(projectId)
-  )
-    return;
+  const project = personalProject(a, projectId);
+  if (!project) return;
   // Read only the exact assistant message. A lane may have been released, or
   // this chat reused, so neither current work state nor the last reply is a source.
   const source = a.store.db
     .prepare(
-      `SELECT json_extract(msg.value, '$.text') AS body, json_extract(msg.value, '$.runId') AS run,
-            json_extract(msg.value, '$.role') AS role
+      `SELECT CASE WHEN ? THEN json_extract(msg.value, '$.text') END AS body,
+            json_extract(msg.value, '$.runId') AS run,
+            json_extract(msg.value, '$.role') AS role,
+            json_extract(s.data, '$.worktree.path') IS NOT NULL AS worktree
      FROM records s, json_each(s.data, '$.messages') msg
      WHERE s.kind='session' AND s.owner=? AND s.id=? AND json_extract(s.data,'$.id')=s.id
        AND json_extract(s.data,'$.projectId')=? AND json_extract(s.data,'$.archivedAt') IS NULL
        AND json_extract(msg.value,'$.id')=?
      LIMIT 2`,
     )
-    .all(a.owner, sessionId, projectId, m.source);
+    .all(Number(withText), a.owner, sessionId, projectId, m.source);
   if (
     source.length !== 1 ||
     source[0].role !== 'assistant' ||
-    typeof source[0].body !== 'string' ||
-    typeof source[0].run !== 'string'
+    typeof source[0].run !== 'string' ||
+    (m.delivery.runId !== undefined && m.delivery.runId !== source[0].run)
   )
     return;
-  const run = a.store.get<Run>('run', source[0].run, a.owner);
-  if (
-    !run ||
-    run.id !== source[0].run ||
-    run.status !== 'completed' ||
-    run.sessionId !== sessionId ||
-    run.projectId !== projectId
-  )
-    return;
-  const body = source[0].body.trim();
+  // The file list and expanded reports do not need the run's event stream.
+  const run = a.store.db
+    .prepare(
+      `SELECT CASE WHEN ? THEN json_extract(data,'$.text') END AS text
+       FROM records WHERE kind='run' AND owner=? AND id=? AND json_extract(data,'$.id')=id
+         AND json_extract(data,'$.status')='completed' AND json_extract(data,'$.sessionId')=?
+         AND json_extract(data,'$.projectId')=?`,
+    )
+    .get(Number(withText && !m.reportHash), a.owner, source[0].run, sessionId, projectId);
+  if (!run) return;
+  return {
+    body: source[0].body,
+    runText: run.text,
+    runId: source[0].run,
+    worktree: !!source[0].worktree,
+    projectName: personalDisplayText(project.name ?? ''),
+  };
+}
+
+function sourceReport(a: Account, m: RecordMessage) {
+  const source = reportSource(a, m, true);
+  if (typeof source?.body !== 'string') return;
+  const body = source.body.trim();
   if (!body || (m.reportHash && hash(body) !== m.reportHash)) return;
   // The original completed run can also detect edits to the omitted middle
   // of old receipts, which predate report hashes.
-  if (!m.reportHash && run.text && run.text.trim() !== body) return;
+  if (source.runText && String(source.runText).trim() !== body) return;
   const redacted = personalDisplayText(body);
   const stored = m.reportHash
     ? excerpt(redacted)
@@ -109,7 +129,19 @@ function sourceReport(a: Account, m: RecordMessage) {
       : legacyExcerpt(body);
   if (!m.text.endsWith(stored)) return;
   const header = m.text.slice(0, -stored.length);
-  return { header: personalDisplayText(header), body: redacted };
+  return {
+    header: personalDisplayText(header),
+    body: redacted,
+    runId: source.runId,
+    worktree: source.worktree,
+    projectName: source.projectName,
+  };
+}
+
+// New receipts carry the exact run identity, so a sidebar request can skip
+// the report body. For older receipts verify the text before inferring the run.
+export function fileOrigin(a: Account, m: RecordMessage) {
+  return m.delivery?.runId ? reportSource(a, m, false) : sourceReport(a, m);
 }
 
 export function personalReport(a: Account, m: RecordMessage) {
@@ -124,15 +156,7 @@ export function reportPaths(a: Account, m: RecordMessage, text: string) {
   if (!m.delivery || m.kind !== 'result' || m.localOnly || m.dismissed || !text.includes('.'))
     return;
   const { sessionId, projectId } = m.delivery;
-  const project = a.store.get<Project>('project', projectId, a.owner);
-  if (
-    !project ||
-    !isProjectAvailable(project) ||
-    a
-      .get<{ value: { excludedProjects?: string[] } }>('settings')
-      ?.value.excludedProjects?.includes(projectId)
-  )
-    return;
+  if (!personalProject(a, projectId)) return;
   const rows = a.store.db
     .prepare(
       `SELECT DISTINCT path FROM workspace_versions
@@ -163,6 +187,11 @@ export function reportPresenter(a: Account) {
     const more = body.length > limit;
     const text = header + (more ? excerpt(body) : body);
     remaining -= text.length - m.text.length;
-    return { ...m, text, report: { more, length: body.length } };
+    return {
+      ...m,
+      delivery: { ...m.delivery!, runId: result.runId },
+      text,
+      report: { more, length: body.length },
+    };
   };
 }

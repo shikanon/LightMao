@@ -1,0 +1,82 @@
+.modal.wide:has(> .personal-file-preview) {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  height: min(86dvh, 860px);
+  max-height: 100%;
+  padding: 18px 22px 22px;
+  overflow: hidden;
+}
+.modal.wide:has(
+    > .personal-file-preview
+      > :is(.markdown-file, .code-preview-wrap, .project-code-preview, [role='alert'])
+  ) {
+  height: auto;
+  max-height: min(86dvh, 100%);
+}
+.modal:has(> .personal-file-preview) > header {
+  margin: 0 0 4px;
+}
+.modal:has(> .personal-file-preview) > header > div {
+  min-width: 0;
+}
+.modal:has(> .personal-file-preview) > header h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-section);
+}
+.personal-file-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  font-size: var(--type-body);
+  line-height: 1.7;
+}
+.personal-file-preview > .preview-file-name {
+  padding-bottom: 8px;
+  margin-bottom: 12px;
+  border-color: var(--line);
+}
+.personal-file-preview .code-preview-wrap .code-preview-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  margin-bottom: 10px;
+}
+.personal-file-preview .preview-document {
+  min-height: auto;
+}
+.personal-file-preview:has(
+  > :is(.media-player, .image-workspace, .web-workspace, .canvas-document-preview)
+),
+.personal-file-preview .image-workspace {
+  display: flex;
+  flex-direction: column;
+}
+.personal-file-preview
+  > :is(.image-workspace, .media-player, .web-workspace, .canvas-document-preview),
+.personal-file-preview .image-canvas {
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  height: auto;
+}
+.personal-file-preview .media-player {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.personal-file-preview .media-player video {
+  min-height: 0;
+  max-height: 100%;
+  object-fit: contain;
+}
+.personal-file-preview .media-toolbar {
+  margin-top: 0;
+}

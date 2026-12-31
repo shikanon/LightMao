@@ -1,3 +1,4 @@
+import { shellNetworkEnvironment } from './shell-network.ts';
 import { win32 } from 'node:path';
 
 // The GUI process also holds credentials and Electron launch flags. Inherit
@@ -26,28 +27,8 @@ export function windowsShellEnvironment(
     for (const key of [
       'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN',
       'PSModulePath', 'OneDrive', 'OneDriveConsumer', 'OneDriveCommercial',
-      'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE',
-      'CURL_CA_BUNDLE', 'GIT_SSL_CAINFO', 'PIP_CERT',
     ]) copy(key);
-    // Never expose proxy passwords, query tokens or unvalidated settings to
-    // arbitrary subprocesses. Preserve the user's bypass list.
-    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) {
-      const value = get(key);
-      if (!value || /[\s@?#\\]/.test(value)) continue;
-      try {
-        const address = value.includes('://') ? value : 'http://' + value;
-        if (!/^[a-z0-9]+:\/\/[^/]+\/?$/i.test(address)) continue;
-        const url = new URL(address);
-        const supported = ['http:', 'https:'].includes(url.protocol) ||
-          (key === 'ALL_PROXY' && ['socks5:', 'socks5h:'].includes(url.protocol));
-        if (supported && url.hostname && !url.username && !url.password) env[key] = address;
-      } catch { /* Invalid proxy settings must not prevent starting PowerShell. */ }
-    }
-    if (env.HTTP_PROXY || env.HTTPS_PROXY || env.ALL_PROXY) {
-      const bypass = (get('NO_PROXY') ?? '').split(',').map(item => item.trim()).filter(Boolean);
-      env.NO_PROXY = [...new Set([...bypass, 'localhost', '127.0.0.1', '::1', '[::1]'])].join(',');
-    }
-    if (env.HTTP_PROXY || env.HTTPS_PROXY) env.NODE_USE_ENV_PROXY = '1';
+    Object.assign(env, shellNetworkEnvironment(get));
   }
   const path: string[] = [];
   const seen = new Set<string>();

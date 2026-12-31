@@ -11,6 +11,10 @@ await Promise.all(
         ...(name === 'agent' ? ['apps/agent/evaluation-runtime.ts', 'apps/agent/document-worker.ts'] : [])],
       outdir: `dist/${name}`,
       define: name === 'api' ? {
+        __LIGHTMAO_CURATED__: JSON.stringify(Object.fromEntries(await Promise.all(
+          JSON.parse(await readFile('packages/skills/curated/catalog.json', 'utf8')).map(async ({entry}) =>
+            [entry.id, await readFile('packages/skills/curated/' + entry.id + '.json.gz', 'base64')]),
+        ))),
         __LIGHTMAO_MUSIC_SEARCH_PY__: JSON.stringify(await readFile('packages/skills/music_search.py', 'utf8')),
       } : undefined,
       bundle: true,

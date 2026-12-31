@@ -12,6 +12,7 @@ import {
 } from './intent.ts';
 import type { Proposal } from './model.ts';
 import type { SessionCandidate } from './context.ts';
+import { referenceLinks } from './display.ts';
 import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 
 const separator = '\n\n用户补充\n';
@@ -45,8 +46,30 @@ export function preparePlan(
   visible: Map<string, number>,
   reference?: RecordMessage,
   candidates: SessionCandidate[] = [],
+  retry?: { original: RecordMessage; workId?: string },
 ) {
   const { items } = proposal;
+  let recovered: RecordMessage | undefined;
+  if (proposal.retryOf != null) {
+    const saved = retry && a.get<RecordMessage>('message', retry.original.id);
+    if (
+      !saved ||
+      !retry ||
+      saved.seq !== proposal.retryOf ||
+      saved.seq >= message.seq ||
+      saved.role !== 'user' ||
+      saved.hidden ||
+      saved.localOnly ||
+      saved.dismissed ||
+      hash(saved) !== hash(retry.original) ||
+      a.works().some((w) => w.sourceIds.includes(saved.id)) ||
+      items.length !== 1 ||
+      items[0].intent === 'discuss' ||
+      items[0].workId !== retry.workId
+    )
+      reject(409, '无法核对要恢复的原始要求和接收项目，未派发工作。');
+    recovered = saved;
+  }
   const anchor = message.replyTo
     ? displayedContext(a, message.replyTo, message.seq - 1)
     : reference;
@@ -57,7 +80,8 @@ export function preparePlan(
   const sources: string[] = [];
   const discussionItems: string[] = [];
   const assignments = new Map<number, Work>();
-  let confirm = proposal.confirm;
+  // Repairing an existing paused plan changes the source material the user saw.
+  let confirm = proposal.confirm || (!!recovered && !!retry?.workId);
   for (const item of items) {
     const prior = item.workId ? a.work(item.workId) : undefined;
     if (
@@ -68,7 +92,8 @@ export function preparePlan(
       return reject(409, '原委托已经变化或由你接管，我没有继续派发。请核对最新进度。');
     if (prior && work.some((w) => w.id === prior.id))
       return reject(409, '同一个委托有两种改法，请确认要保留哪一种。');
-    const source = branchSource(message.text, item, items.length);
+    const current = branchSource(message.text, item, items.length);
+    const source = recovered ? recovered.text + separator + current : current;
     if (sources.some((s) => s.includes(source) || source.includes(s)))
       reject(409, '两项工作的要求重叠，请按项目分开说明。');
     sources.push(source);
@@ -127,7 +152,12 @@ export function preparePlan(
           (basis.revisions?.[prior.id] === undefined ||
             basis.revisions[prior.id] === prior.revision)) ||
         (basis?.projectSessionId && basis.projectSessionId === prior.sessionId);
-      if (!namesProject(source, prior.projectName) && !source.includes(prior.title) && !continuing)
+      if (
+        !recovered &&
+        !namesProject(source, prior.projectName) &&
+        !source.includes(prior.title) &&
+        !continuing
+      )
         reject(409, '这条补充是给哪项工作的？请回复对应的计划或结果。');
       if (prior.notice === 'confirm') confirm = true;
     }
@@ -168,7 +198,12 @@ export function preparePlan(
       : prior?.dependsOn;
     const duplicate = work.find((w) => normalize(w.projectName) === normalize(target.projectName));
     if (duplicate && !target.projectId) target.reservedId = duplicate.reservedId;
-    const sourceTexts = [...(prior ? userSources(a, prior).map((m) => m.text) : []), source];
+    const originals = [
+      ...(recovered ? [recovered] : []),
+      ...(prior ? userSources(a, prior) : []),
+      { id: message.id, text: current },
+    ];
+    const sourceTexts = originals.map((m) => m.text);
     const instructions = sourceTexts.join(separator);
     if (instructions.length > 16000)
       reject(400, '原要求和补充合计超过会话长度。请把最终的目标和约束一起交给我。');
@@ -176,7 +211,11 @@ export function preparePlan(
     if (prior?.assets.length && prior.sessionId && item.replaceAttachments)
       reject(409, '旧附件已交给原会话。请另开一项工作，只附上这次允许使用的文件。');
     const assets = [
-      ...new Set([...(item.replaceAttachments ? [] : (prior?.assets ?? [])), ...attachmentIds]),
+      ...new Set([
+        ...(item.replaceAttachments ? [] : (recovered?.attachments ?? []).map((f) => f.id)),
+        ...(item.replaceAttachments ? [] : (prior?.assets ?? [])),
+        ...attachmentIds,
+      ]),
     ];
     let discussion = prior?.discussion;
     if (item.adoptDiscussion && !prior) {
@@ -232,7 +271,7 @@ export function preparePlan(
       revision: (prior?.revision ?? 0) + 1,
       state: 'planned',
       intent,
-      sourceIds: [...(prior?.sourceIds ?? []), message.id],
+      sourceIds: originals.map((m) => m.id),
       sourceTexts,
       expectFiles: item.expectFiles ?? prior?.expectFiles,
       review: item.review ?? prior?.review,
@@ -282,6 +321,9 @@ function planLine(w: Work, index: number, all: Work[]) {
       : '';
   const boundary = w.constraints.length ? '\n约束　' + w.constraints.join('，') : '';
   const evidence = w.acceptance.length ? '\n验收　' + w.acceptance.join('，') : '';
+  const links = referenceLinks(w.instructions).filter(
+    (url) => ![w.objective, boundary, evidence].some((s) => s.includes(url)),
+  );
   const attachment = w.assets.length
     ? '\n会把你选定的 ' + w.assets.length + ' 份附件交给这个会话。'
     : '';
@@ -295,6 +337,7 @@ function planLine(w: Work, index: number, all: Work[]) {
     '，' +
     mode +
     w.objective +
+    (links.length ? '\n链接　' + links.join('　') : '') +
     boundary +
     evidence +
     attachment +

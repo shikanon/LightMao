@@ -20,7 +20,14 @@ function safeText(value: unknown, maximum: number, secrets: readonly string[]) {
       Buffer.from(secret).toString('base64url'),
     ]))
       if (variant) text = text.replaceAll(variant, redacted);
-  text = text
+  text = maskCredentials(text);
+  return text ? text.slice(0, maximum) : undefined;
+}
+
+/** Credential fields are private in both diagnostics and conversation excerpts.
+ * Only diagnostics must remove every URL, including public reference links. */
+export function maskCredentials(text: string) {
+  return text
     .replace(/\bBearer\s+[^\s"',;<>]+/gi, redacted)
     .replace(/\b(?:cookie|set-cookie)\s*[:=][^\r\n]*/gi, `cookie=${redacted}`)
     .replace(
@@ -30,7 +37,6 @@ function safeText(value: unknown, maximum: number, secrets: readonly string[]) {
     .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, redacted)
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ')
     .trim();
-  return text ? text.slice(0, maximum) : undefined;
 }
 
 // Redact the entire brief before imposing its own transport limit. A short

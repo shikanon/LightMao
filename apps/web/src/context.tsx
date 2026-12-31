@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { SessionVersion } from './features/message-files';
+import type { WorkspaceRef } from '../../../packages/shared/session-workspace';
 import type { ExpertTeamChoice } from '../../../packages/shared/expert-teams';
 import type {
   CloudBootstrap,
@@ -22,7 +23,8 @@ export type Page =
 export type SkillTrial = { skillId: string; task?: string; sharedProfileId?: string };
 export type SessionPreview = { projectId: string } & (
   | { url: string }
-  | { path: string; sessionVersion?: SessionVersion }
+  | { workspace: WorkspaceRef }
+  | { path: string; sessionVersion?: SessionVersion; runId?: string }
 );
 export interface WorkspaceContext {
   cloud: CloudBootstrap;

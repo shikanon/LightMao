@@ -14,7 +14,14 @@ import {
 } from '../apps/agent/personal/activity.ts';
 import { PersonalSoulStore } from '../apps/agent/personal/soul.ts';
 import { parseSample } from '../apps/agent/personal/sensor.ts';
-import { materials, remember, forget, opportunity } from '../apps/agent/personal/context.ts';
+import {
+  materials,
+  personalRecall,
+  remember,
+  forget,
+  opportunity,
+} from '../apps/agent/personal/context.ts';
+import { safeDiagnosticText } from '../packages/shared/provider-error.ts';
 import type { PersonalPreferences } from '../packages/shared/personal-agent.ts';
 
 async function fixture(t: TestContext) {
@@ -381,6 +388,97 @@ test('research verification binds each supplied ref to an actual source read in 
   assert.equal(researchEvidence(a, run, '演示范围为原型。' + ok + '\n另一个没有来源的结论'), false);
   assert.equal(researchEvidence(a, run, '结论 ' + ok + ' r_aaaaaaaaaaaa'), false);
   assert.equal(researchEvidence(a, run, '演示范围为原型。见 facts.md ' + ok), true);
+});
+
+test('personal history, explicit replies and lookup preserve public URLs but diagnostics and credentials stay private', async (t) => {
+  const { a } = await fixture(t);
+  const url = 'https://huggingface.co/sand-ai/MAGI-2?foo=A%2FB&lang=zh#model';
+  const original = a.say('视频参考：' + url, { role: 'user' });
+  a.say(
+    'https://example.test/?X-Amz-Signature=private-signed&other=secret-suffix\n' +
+      'https://name:private-pass@host.test/admin https://site.test/#access_token=private-fragment\n' +
+      'Cookie: abc=private-cookie\n密码：private-password',
+  );
+  const next = a.say('这里的模型是什么？', { role: 'user', replyTo: original.id });
+  const { context } = materials(a, [], next, original);
+  assert.equal(context.recent[0].text, original.text);
+  assert.equal(context.replyTo?.text, original.text);
+  assert.equal(personalRecall(a, '视频参考', next.seq)[0].text, original.text);
+  assert.doesNotMatch(JSON.stringify(context), /private-|secret-suffix/);
+  assert.doesNotMatch(safeDiagnosticText(original.text)!, /huggingface|MAGI/);
+});
+
+test('recover a paused follow-up by source sequence without silently assigning history to another task', async (t) => {
+  const { a } = await fixture(t);
+  const { preparePlan, publish, userSources } = await import('../apps/agent/personal/plan.ts');
+  const { proposal } = await import('../apps/agent/personal/model.ts');
+  const original = a.say('要求'.repeat(720) + ' https://huggingface.co/sand-ai/MAGI-2', {
+    role: 'user',
+    attachments: [
+      {
+        id: 'asset',
+        name: '资料.md',
+        mime: 'text/markdown',
+        size: 10,
+        sha256: '0'.repeat(64),
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+  a.say('402 "猫粮已用完，请前往设置购买套餐。"', { kind: 'error' });
+  const next = a.say('继续', { role: 'user' });
+  const earlier = materials(a, [], next);
+  assert.equal(earlier.context.failedRequest?.text, original.text);
+  const task = proposal.parse({
+    kind: 'plan',
+    confirm: false,
+    items: [{ intent: 'execute', title: '视频', objective: '整理资料' }],
+  });
+  assert.equal(task.kind, 'plan');
+  const unrelated = preparePlan(
+    a,
+    [],
+    { ...task, retryOf: null },
+    next,
+    earlier.visible,
+    undefined,
+    [],
+    earlier.retry,
+  );
+  assert.equal(unrelated.work[0].instructions, next.text);
+  assert.deepEqual(unrelated.work[0].assets, []);
+  const plan = publish(a, unrelated.work, true);
+  const paused = a.update(a.work(plan.workIds![0]), { state: 'paused' });
+  const revision = a.say('根据最早发的链接修订视频计划', { role: 'user' });
+  const { context, visible, retry } = materials(a, [], revision);
+  assert.equal(context.failedRequest?.workId, paused.id);
+  const resume = (seq: number, workId?: string) =>
+    preparePlan(
+      a,
+      [],
+      {
+        ...task,
+        retryOf: seq,
+        items: [{ ...task.items[0], workId }],
+      },
+      revision,
+      visible,
+      plan,
+      [],
+      retry,
+    );
+  assert.throws(() => resume(original.seq), /无法核对/);
+  assert.throws(() => resume(next.seq, paused.id), /无法核对/);
+  const corrected = resume(original.seq, paused.id);
+  assert.equal(corrected.confirm, true);
+  assert.deepEqual(corrected.work[0].assets, ['asset']);
+  assert.deepEqual(
+    userSources(a, corrected.work[0]),
+    [original, next, revision].map(({ id, text }) => ({ id, text })),
+  );
+  a.put('message', { ...original, localOnly: true });
+  assert.throws(() => resume(original.seq, paused.id), /无法核对/);
+  assert.equal(materials(a, [], revision).context.failedRequest, undefined);
 });
 
 test('a delegated requirement is the original branch quote, including amended text, never the model summary', async (t) => {

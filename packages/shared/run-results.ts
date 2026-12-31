@@ -12,7 +12,7 @@ export function outputKind(path: string) {
   if (media) return media === 'video' ? '视频' : '图片';
   if (/\.(mp3|wav|m4a|aac|ogg)$/i.test(path)) return '音频';
   if (/\.(csv|tsv)$/i.test(path)) return '表格';
-  if (/\.(pdf|docx|md|markdown|txt)$/i.test(path)) return '文档';
+  if (/\.(pdf|docx|md|markdown|txt|srt|vtt)$/i.test(path)) return '文档';
 }
 
 export type RunResults = {

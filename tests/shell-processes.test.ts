@@ -176,6 +176,10 @@ test('foreground yield keeps the job live, coalesces concurrent duplicates and a
   assert.equal(first.reused, false);
   assert.equal(repeat.reused, true);
   assert.equal(children.length, 1);
+  await assert.rejects(manager.start(scope, { ...args, outputs: ['missing.mp4'] }), { code: 'PROCESS_PURPOSE_CONFLICT' });
+  await assert.rejects(manager.start(scope, { ...args, probe: true }), { code: 'PROCESS_PURPOSE_CONFLICT' });
+  await assert.rejects(manager.start(scope, { ...args, probe: true, outputs: ['missing.mp4'] }), { code: 'PROCESS_PURPOSE_CONFLICT' });
+  assert.equal(children.length, 1);
   const next = { ...scope, run: 'next' };
   assert.equal((await manager.start(next, { ...args, cwd: './', background: true })).reused, true);
   await manager.stopRun(next);
@@ -186,6 +190,20 @@ test('foreground yield keeps the job live, coalesces concurrent duplicates and a
   await manager.stopRun(next);
   assert.equal((await manager.read(scope, again)).status, 'stopped');
   assert.equal(children.length, 2);
+});
+
+test('a newly protected path prevents duplicate execution and input through an older native process', async t => {
+  const { manager, children } = fixture(t);
+  const args = { command: hold, interactive: true, yield_time_ms: 20 };
+  const prior = { ...scope, fullDisk: true };
+  const job = await manager.start(prior, args);
+  const restricted = { ...prior, run: 'next', protectedPaths: ['original.txt'] };
+  const ref = { process_id: job.process_id };
+  await assert.rejects(manager.start(restricted, args), { code: 'PROCESS_POLICY_CHANGED' });
+  await assert.rejects(manager.write(restricted, { ...ref, input: 'input' }), { code: 'PROCESS_POLICY_CHANGED' });
+  assert.equal(children.length, 1);
+  assert.equal((await manager.read(restricted, { ...ref, yield_time_ms: 0 })).status, 'running');
+  assert.equal((await manager.stop(restricted, ref)).status, 'stopped');
 });
 
 test('STDIN works across turns and EOF is explicit; process handles are strictly scoped', async t => {

@@ -1,13 +1,15 @@
 // Isolated Electron QA. No IM connection, real desktop observation or paid model.
 import { checkHidden, desktopEntry, hidden } from './qa-desktop-launch.mjs';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm, glob, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, glob, readFile, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { _electron } from 'playwright';
 import { createMockApi } from './mock-model.ts';
+import { detectFfmpeg } from '../apps/agent/media-runtime.ts';
 import { qaArtifactDirectory } from './verification-output.mjs';
 
 const require = createRequire(import.meta.url);
@@ -19,6 +21,7 @@ const api = await createMockApi({ dataDir, demo: true }, undefined, {
   path,
   content: '# 演示提纲\n\n1. 用户场景\n2. 交互演示\n3. 收集反馈',
   personalDelivery: () => '提纲分成了三部分，依次是用户场景、交互演示和收集反馈。见 `演示提纲.md`。参考 https://example.com/。' +
+    '\n\n| 样例 | 内容 |\n|---|---|\n| `片段.mp4` | 视频 |\n| `封面.png` | 图片 |\n| `字幕.srt` | 字幕 |' +
     '\n\n' + '演示中使用同一份素材，方便对照各个步骤。'.repeat(48) +
     '\n\n## 中段交付核对\n\n' + '记录参与者遇到的问题和建议。'.repeat(32),
   personalReply(message) {
@@ -141,7 +144,8 @@ try {
   await chat.locator('.personal-reply').filter({ hasText: '我会先听你说完' }).waitFor();
   await screenshot('02-draft');
   await button('取消引用').click();
-  await send('帮我新建海湾演示项目，把提纲分为三个部分，写入演示提纲.md。请等我确认后再开始。');
+  const link = 'https://huggingface.co/sand-ai/MAGI-2';
+  await send('帮我新建海湾演示项目，把提纲分为三个部分，写入演示提纲.md。请等我确认后再开始。参考链接：' + link);
   await chat.locator('.personal-receipt').waitFor();
   if (hidden) {
     await delay(500);
@@ -158,9 +162,11 @@ try {
   await button('按计划开始').waitFor();
   assert.deepEqual(await chat.locator('.personal-plan-row > strong').allTextContents(), [
     '计划',
+    '链接',
     '约束',
     '验收',
   ]);
+  assert.equal(await chat.locator('.personal-plan-row').getByText(link, { exact: true }).count(), 1);
   assert.equal(
     await chat.locator('.messages').evaluate((el) => getComputedStyle(el).maskImage),
     'none',
@@ -176,6 +182,15 @@ try {
   assert.equal(results.length, 1);
   assert.match(await readFile(join(dataDir, results[0]), 'utf8'), /用户场景/);
   const receipt = chat.locator('.message.assistant').filter({ hasText: '中段交付核对' });
+  const root = dirname(join(dataDir, results[0]));
+  const ffmpeg = await detectFfmpeg();
+  assert(ffmpeg);
+  execFileSync(ffmpeg.path, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'color=c=teal:s=320x180:r=8:d=1',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(root, '片段.mp4'),
+    '-frames:v', '1', join(root, '封面.png'),
+  ]);
+  await writeFile(join(root, '字幕.srt'), '1\n00:00:00,000 --> 00:00:01,000\n演示字幕');
   await receipt.getByRole('heading', { name: '中段交付核对' }).waitFor();
   assert.equal(await receipt.locator('.personal-controls').count(), 0);
   assert.equal(await receipt.locator('.personal-project').count(), 1);
@@ -192,9 +207,59 @@ try {
   await result.waitFor({ state: 'hidden' });
   const back = button('个人助手委托 · 返回对话');
   await chat.getByRole('link', { name: 'https://example.com/' }).waitFor();
-  await chat.locator('.project-file-link').filter({ hasText: path }).click();
-  await page.locator('.artifact-tab-pane:visible .markdown-file').filter({ hasText: '用户场景' }).waitFor();
-  await back.click();
+  await field.fill('预览后继续编辑');
+  const sidebar = chat.getByRole('complementary', { name: '活动会话和文件' });
+  const show = button('展开活动会话和文件');
+  if (await show.isVisible()) await show.click();
+  const activity = sidebar.getByRole('tab', { name: '活动会话' });
+  await activity.click();
+  const row = sidebar.getByRole('button', { name: /^整理演示提纲/ });
+  await row.waitFor();
+  await screenshot('10-activity');
+  await row.click();
+  await receipt.and(page.locator('.focused-message')).waitFor();
+  if (await show.isVisible()) await show.click();
+  await sidebar.getByRole('tab', { name: '文件' }).click();
+  const sideFile = sidebar.getByRole('button', { name: new RegExp(path) });
+  await sideFile.waitFor();
+  await screenshot('11-files');
+  async function preview(trigger, name, selector) {
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name, exact: true });
+    await dialog.locator(selector).waitFor();
+    assert(await chat.isVisible());
+    assert.equal(await back.count(), 0);
+    if (name === '片段.mp4') {
+      const video = dialog.locator('video');
+      await video.evaluate(async (v) => { v.muted = true; await v.play(); });
+      await page.waitForFunction(() => document.querySelector('.personal-file-preview video')?.ended);
+      await screenshot('12-video');
+    }
+    if (name === '封面.png')
+      await dialog.locator('img').evaluate((img) => img.decode());
+    if (name === '字幕.srt') assert.match(await dialog.innerText(), /演示字幕/);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await field.inputValue(), '预览后继续编辑');
+    assert(await trigger.evaluate((el) => el === document.activeElement));
+  }
+  await preview(sideFile, path, '.markdown-file');
+  await button('收起活动会话和文件').click();
+  for (const [name, selector] of [
+    [path, '.markdown-file'], ['封面.png', '.image-canvas img'],
+    ['片段.mp4', 'video'], ['字幕.srt', '.project-code-preview'],
+  ]) await preview(receipt.locator('.project-file-link').filter({ hasText: name }), name, selector);
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  await page.setViewportSize({ width: 690, height: 680 });
+  await show.click();
+  await sidebar.locator('[aria-selected=true]').waitFor();
+  await preview(sideFile, path, '.markdown-file');
+  assert(await chat.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await screenshot('13-compact');
+  await page.keyboard.press('Escape');
+  await show.waitFor();
+  await page.setViewportSize(size);
+  await field.fill('');
   await chat.locator('.personal-project').last().click();
   await back.waitFor();
   await screenshot('05-delegated-session');
@@ -350,7 +415,7 @@ try {
   assert.deepEqual(errors, []);
   await checkHidden(desktop);
   console.log(
-    'Verified personal chat, draft and reply restoration, attachment, visible plan, approval, project file and preview, session return, local search, reading position, board isolation, settings, local QQ import/search/consented summary/removal, reload and long-plan gating.',
+    'Verified personal chat, draft and reply restoration, attachment, visible plan, approval, sidebar activity and files, in-place Markdown, video, image and subtitle previews, compact overlay, session return, local search, reading position, board isolation, settings, local QQ import/search/consented summary/removal, reload and long-plan gating.',
     { hidden, output },
   );
 } catch (error) {

@@ -732,3 +732,168 @@ test('driver-provided identity binds controls across refresh and allows navigati
     /private order|Find order|Confirm|creator\.example/,
   );
 });
+
+test('ordinary Act separates optional work from requested actions, including after resume', async t => {
+  const { current, store, journal, call } = await lookupFixture(t);
+  const failed = { failed: true };
+  call('record_progress', {}, failed);
+  call('load_capabilities', { memory: { action: 'observe' } }, failed);
+  call('bash', { command: 'check', probe: true }, {
+    failed: true, probe: true, purpose: 'command', status: 'failed', exit_code: 1,
+  });
+  assert.equal(journal.required, false);
+  assert.equal(new OperationJournal(store, current).required, false);
+  assert.equal(store.list('tool-detail', current.ownerId).length, 3);
+  call('update_plan', { steps: [] }, failed);
+  assert(journal.required);
+  assert(new OperationJournal(store, current).required);
+  call('update_plan', { steps: [{ id: 'first', status: 'pending' }] }, {});
+  assert(!journal.required);
+  assert(!new OperationJournal(store, current).required);
+  call('load_capabilities', { requirements: [{}] }, failed);
+  call('load_capabilities', { memory: { action: 'remember' } }, failed);
+  call('load_capabilities', { memory: { action: 'observe' }, filePolicy: {} }, failed);
+  call('bash', { command: 'check' }, { failed: true, status: 'failed', exit_code: 1 });
+  const run = {} as Run;
+  new OperationJournal(store, current).hold(run);
+  assert.equal(run.delivery?.refs.length, 4);
+  assert.equal(journal.finish(false), 'failed');
+});
+
+test('a corrected capture must pass applicable checks on the same path and page', async t => {
+  const { call, journal, record } = await lookupFixture(t);
+  const target = { path: 'build/frame.png' };
+  const bad = call('capture_visual_output',
+    { ...target, checks: { maxLoadMs: 6000, solidColor: false } }, { failed: true });
+  const good = { basicCheck: { passed: true } };
+  call('capture_visual_output', { path: 'build/other.png' }, good);
+  call('capture_visual_output', target, { basicCheck: { passed: false } });
+  assert(journal.required);
+  const proof = call('capture_visual_output', target, good);
+  assert.equal(record(bad).evidence, proof);
+  assert(!journal.required);
+  call('capture_visual_output', { path: 'a.pdf', page: 2, checks: { maxLoadMs: 6000 } }, { failed: true });
+  call('capture_visual_output', { path: 'a.pdf', page: 1 }, good);
+  assert(journal.required);
+  call('capture_visual_output', { path: 'a.pdf', page: 2 }, good);
+  assert(!journal.required);
+  call('capture_visual_output', { path: 'a.html', checks: { maxLoadMs: 6000 } }, { failed: true });
+  call('capture_visual_output', { path: 'a.html' }, good);
+  assert(journal.required);
+});
+
+test('resume reconciles only later corrections archived in the original run before a journal update', async t => {
+  const { store, archive } = await fixture(t);
+  const current = { ...scope, goalId: undefined };
+  const journal = new OperationJournal(store, current);
+  const resume = () => new OperationJournal(store, { ...current, runId: 'next' }, [], [current.runId]);
+  let step = 0;
+  function save(name: string, args: object, failed: boolean, runId = current.runId) {
+    const id = String(++step);
+    const details = { failed, basicCheck: { passed: !failed } };
+    if (failed) journal.start(id, name, args);
+    const d = archive.save({ ...current, runId }, { id, name, arguments: args },
+      { content: [{ type: 'text', text: 'archived' }], details }, failed, new Date(step * 1000).toISOString());
+    if (failed) journal.observe(d, details);
+  }
+  save('update_plan', {}, false);
+  save('update_plan', {}, true);
+  save('update_plan', {}, false, 'other-run');
+  assert(resume().required);
+  save('update_plan', {}, false);
+  assert(!resume().required);
+  save('capture_visual_output', { path: 'preview.png', checks: { maxLoadMs: 1000 } }, true);
+  save('capture_visual_output', { path: 'other.png' }, false);
+  assert(resume().required);
+  save('capture_visual_output', { path: 'preview.png' }, false);
+  assert(!resume().required);
+  assert.equal(store.list('tool-detail', current.ownerId).length, 7);
+});
+
+test('replacement commands need a specific failure or the full set of verified outputs, including async receipts', async t => {
+  const { call, journal, record, resolve, store, current } = await lookupFixture(t);
+  const exit = { status: 'exited', exit_code: 0 };
+  const fail = { failed: true, status: 'failed', exit_code: 1 };
+  const outputs = ['audio.wav', 'clip.mp4'];
+  const one = call('bash', { command: 'original', outputs }, fail);
+  const two = call('bash', { command: 'measure' }, fail);
+  const unrelated = call('bash', { command: 'pwd' }, exit);
+  assert.match(await resolve('superseded', [two], unrelated), /未关联/);
+  call('bash', { command: 'corrected', replaces: 'r_' + two.slice(0, 12) },
+    { status: 'running', process_id: 'job' });
+  assert.equal(record(two).state, 'failed');
+  const terminal = call('process_read', { process_id: 'job' }, { ...exit, process_id: 'job' });
+  assert.equal(record(two).evidence, terminal);
+  call('bash', { command: 'original' }, exit);
+  call('bash', { command: 'partial', replaces: one, outputs: ['audio.wav'] }, { ...exit, outputs: ['audio.wav'] });
+  assert.equal(record(one).state, 'failed');
+  const final = call('bash', { command: 'alternative', outputs }, { ...exit, outputs });
+  assert.equal(record(one).evidence, final);
+  assert(!journal.required);
+  assert(!new OperationJournal(store, current).required);
+});
+
+test('successful alternatives can be linked retrospectively only to real output receipts', async t => {
+  const { journal, call, record } = await lookupFixture(t);
+  const id = call('bash', { command: 'first' }, { failed: true, status: 'failed', exit_code: 1 });
+  const evidence = call('bash', { command: 'alternate', outputs: ['result.wav'] },
+    { status: 'exited', exit_code: 0, outputs: ['result.wav'] });
+  const link = (path:string) => journal.tool.execute('resolve', {
+    status:'superseded', ids:[id], evidence, objects:[path], finding:'已换用另一工具合成并核实了音轨',
+  });
+  await link('missing.wav');
+  assert(journal.required);
+  await link('result.wav');
+  assert(!journal.required);
+  assert.equal(record(id).evidence, evidence);
+});
+
+test('a terminal process has one outcome and rereads, probes and older jobs cannot mask a failure', async t => {
+  const { journal, call, record, resolve } = await lookupFixture(t);
+  const exit = { status: 'exited', exit_code: 0 };
+  const running = { process_id: 'earlier', status: 'running' };
+  call('bash', { command: 'build' }, running);
+  const fail = { failed: true, status: 'failed', exit_code: 1, process_id: 'failed' };
+  const id = call('bash', { command: 'build' }, fail);
+  const page = call('process_read', { process_id: 'failed' }, fail);
+  const prior = call('process_read', { process_id: 'earlier' }, { ...exit, process_id: 'earlier' });
+  assert.match(await resolve('superseded', [id], prior), /操作前/);
+  call('bash', { command: 'build', probe: true }, { ...exit, probe: true });
+  call('bash', { command: 'build' }, { ...exit, run_id: 'another-run' });
+  assert.equal(record(id).state, 'failed');
+  assert.match(journal.start('bad', 'bash', { command: 'test', replaces: 'missing' })!, /命令未执行/);
+  const fixed = call('bash', { command: 'retry', replaces: page }, exit);
+  assert.equal(record(id).evidence, fixed);
+  call('process_read', { process_id: 'failed' }, fail);
+  assert(!journal.required);
+});
+
+test('only missing outputs need repair after a partial delivery', async t => {
+  const { journal, call, record } = await lookupFixture(t);
+  const exit = { status: 'exited', exit_code: 0 };
+  const id = call('bash', { command: 'render', outputs: ['script.md', 'clip.mp4'] }, {
+    ...exit, failed: true, outputs: ['script.md'], unverified_outputs: ['clip.mp4'],
+  });
+  const fixed = call('bash', { command: 'finish', outputs: ['clip.mp4'] }, { ...exit, outputs: ['clip.mp4'] });
+  assert.equal(record(id).evidence, fixed);
+  assert(!journal.required);
+});
+
+test('recovery can continue with progress but stops on repeated reports and unrelated reads', async t => {
+  const { journal, call, resolve } = await lookupFixture(t);
+  const failed = { failed: true, status: 'failed', exit_code: 1 };
+  const failures = ['a','b','c','d','e'].map(command => call('bash',{ command },failed));
+  const run = {} as Run;
+  journal.hold(run);
+  assert.equal(run.delivery?.refs.length, 5);
+  assert.match(run.error!, /5 项/);
+  assert.equal(journal.finish(),'retry');
+  for (const id of failures.slice(0,3)) {
+    await resolve('diagnosed',[],id);
+    assert.equal(journal.finish(),'retry');
+  }
+  call('read_file',{path:'first'},{});
+  assert.equal(journal.finish(),'retry');
+  call('read_file',{path:'second'},{});
+  assert.equal(journal.finish(),'failed');
+});

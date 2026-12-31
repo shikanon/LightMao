@@ -3,7 +3,7 @@ import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
 import { operationView, type OperationView } from './operation-view.ts';
 import { notDelivered } from './tool-feedback.ts';
-import type { Store } from '../../packages/shared/store.ts';
+import { TOOL_CONTEXT_JSON as fieldName, type Store } from '../../packages/shared/store.ts';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
 
 type Scope = Pick<ToolDetail, 'ownerId' | 'projectId' | 'sessionId' | 'runId'> & {
@@ -32,6 +32,7 @@ type Operation = Scope & {
   // Driver/provider identity and user-visible object IDs are stored as hashes.
   source?: string;
   targets?: string[];
+  expectedOutputs?: string[];
   uploadPaths?: string[];
   requestKey?: string;
   lookupOnly?: boolean;
@@ -59,6 +60,7 @@ type Observation = {
   source?: string;
   targets?: string[];
   commandPassed?: boolean;
+  verifiedOutputs?: string[];
 };
 type Lineage = Pick<Scope, 'ownerId' | 'projectId' | 'sessionId' | 'revision'> & {
   id: string;
@@ -93,6 +95,18 @@ const body = (args: unknown) =>
 const fileMutation = (name: string) =>
   ['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name);
 const shellCommand = (name: string) => ['bash', 'powershell', 'process_read'].includes(name);
+// Private progress and observations stay in the archive. Requirements,
+// plan submissions, permissions and user memory edits still need a receipt.
+function bookkeeping(name: string, input: Record<string, unknown>) {
+  return name === 'record_progress' ||
+    (name === 'load_capabilities' && Object.keys(input).length === 1 &&
+      dictionary(input.memory).action === 'observe');
+}
+function outputKeys(paths: unknown) {
+  return Array.isArray(paths) && paths.length && paths.every(p => typeof p === 'string' && p)
+    ? [...new Set(paths.map(hash))] : undefined;
+}
+type CommandContext = { started: number; expectedOutputs?: string[]; replaces?: string };
 const provider = (name: string) =>
   shellCommand(name)
     ? 'shell'
@@ -125,6 +139,17 @@ function targets(name: string, input: Record<string, unknown>, action?: string) 
     return [hash(input.ref)];
   if (shellCommand(name) && typeof input.command === 'string')
     return [hash(body([name, input.cwd ?? '.', input.command.trim()]))];
+  if (name === 'capture_visual_output' && typeof input.path === 'string') {
+    // Invalid HTML-only options on a static file cannot change what is
+    // captured. Keep page, viewport and every applicable check in the key.
+    const { checks, ...target } = input;
+    const options = { ...dictionary(checks) };
+    if (!/\.html?$/i.test(input.path)) {
+      for (const key of ['maxLoadMs', 'responsive', 'visibleChange', 'interaction']) delete options[key];
+    }
+    if (options.solidColor === false) delete options.solidColor;
+    return [hash(body([name, target, options]))];
+  }
   if (
     ['read_file', 'write_file', 'edit_file', 'delete_file'].includes(name) &&
     typeof input.path === 'string'
@@ -167,7 +192,7 @@ export class OperationJournal {
   private readonly observations = new Map<string, Observation>();
   private readonly order = new Map<string, number>();
   private serial = 0;
-  private correction = false;
+  private correction?: { remaining: number; evidence: number; stalled: number };
   private diagnostic?: string;
   private disposition?: (typeof dispositions)[number];
   private failures = new Map<string, Operation>();
@@ -180,6 +205,11 @@ export class OperationJournal {
   private readonly uploadLabels = new Map<string, string[]>();
   private readonly objectIds = new Map<string, string[]>();
   private readonly processes = new Map<string, string[]>();
+  private readonly commands = new Map<string, CommandContext>();
+  private readonly processCommands = new Map<string, CommandContext>();
+  private readonly terminalReceipts = new Map<string, string>();
+  private readonly terminalPages = new Map<string, string>();
+  private readonly auxiliary = new Set<string>();
   private readonly resumedRunIds = new Set<string>();
   private readonly used = new Map<string, Set<string>>();
   private dispatched = false;
@@ -287,7 +317,12 @@ export class OperationJournal {
           this.rememberConfirmed(op);
       } else if (!open(op)) {
         if (!same) continue;
+        if (!op.fingerprint && bookkeeping(op.name, op.name === 'load_capabilities'
+          ? dictionary(this.archivedCall(op.id)?.arguments) : {})) continue;
+        if (op.name === 'capture_visual_output' && !op.targets)
+          op.targets = targets(op.name, dictionary(this.archivedCall(op.id)?.arguments));
         const d = store.get<ToolDetail>('tool-detail', op.id, scope.ownerId);
+        if (d && !op.fingerprint && this.recordedCorrection(op, d)) continue;
         // Older records predate lookupOnly. Recover their host error codes
         // from the tool detail, never from command output.
         if (
@@ -307,6 +342,31 @@ export class OperationJournal {
         this.pending.set(op.id, op);
       } else this.prior.set(op.id, op);
     }
+  }
+  private archivedCall(id: string) {
+    const row = this.store.get<{ text: string }>('tool-payload', id, this.scope.ownerId);
+    try { return row ? dictionary(JSON.parse(row.text)) : undefined; }
+    catch { return undefined; }
+  }
+  // A crash can leave a successful tool receipt in the archive before its
+  // journal update. Reconcile only deterministic local corrections in the
+  // original run. Never replay an operation or edit the original transcript.
+  private recordedCorrection(op: Operation, failed: ToolDetail) {
+    if (op.name !== 'update_plan' && op.name !== 'capture_visual_output') return false;
+    const later = this.store.db.prepare(`
+      SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1
+        AND ${fieldName.projectId}=? AND ${fieldName.runId}=? AND ${fieldName.sessionId}=?
+        AND ${fieldName.name}=? AND ${fieldName.at}>? AND ${fieldName.state}='completed'
+        AND ${fieldName.isError}=0 AND json_extract(data,'$.deliveryError') IS NULL
+    `).all(op.ownerId, op.projectId, op.runId, op.sessionId, op.name, failed.at);
+    if (op.name === 'update_plan') return later.length > 0;
+    return later.some(({ id }) => {
+      const call = this.archivedCall(String(id));
+      const meta = dictionary(dictionary(call?.result).details);
+      if (dictionary(meta.basicCheck).passed !== true) return false;
+      const keys = targets(op.name, dictionary(call?.arguments));
+      return op.targets?.length && op.targets.every(key => keys?.includes(key));
+    });
   }
   get required() {
     return !!(this.pending.size || this.failures.size);
@@ -391,6 +451,13 @@ export class OperationJournal {
       updatedAt: new Date().toISOString(),
     });
   }
+  private matchesFailure(op: Operation, ref: unknown) {
+    if (matchesReceipt(op.id, ref)) return true;
+    if (shellCommand(op.name))
+      for (const [page, first] of this.terminalPages)
+        if (first === op.id && matchesReceipt(page, ref)) return true;
+    return false;
+  }
   // Synchronous with handing the call to the executor. On a hard exit a
   // dispatching operation stays unresolved, even without a tool-end event.
   start(callId: string, name: string, args: unknown): string | undefined {
@@ -408,6 +475,21 @@ export class OperationJournal {
     const view = this.views.get(name)?.(typeof input.ref === 'string' ? input.ref : undefined);
     const source = hash(view?.source ?? provider(name));
     const ids = targets(name, input, action);
+    if (bookkeeping(name, input)) this.auxiliary.add(id);
+    if (name === 'bash' || name === 'powershell') {
+      const matches = typeof input.replaces === 'string'
+        ? [...this.failures.values()].filter(prior => shellCommand(prior.name) &&
+            !prior.fingerprint && this.matchesFailure(prior, input.replaces)) : [];
+      if (input.replaces !== undefined && matches.length !== 1) {
+        this.skipped.add(id);
+        return '命令未执行。replaces 必须指向一条仍待处理的失败命令，请先核对 resolve_operation 的 list。';
+      }
+      this.commands.set(id, {
+        started: ++this.serial,
+        expectedOutputs: outputKeys(input.outputs),
+        replaces: matches[0]?.id,
+      });
+    }
     const original = { ...input };
     for (const field of ['view', 'screenshot', 'waitMs', 'lightmaoLookup']) delete original[field];
     const initialFingerprint = action ? hash(body([name, original])) : undefined;
@@ -524,7 +606,7 @@ export class OperationJournal {
     this.persist(op);
     this.pending.set(id, op);
   }
-  observe(d: ToolDetail, details: unknown, archiveUnavailable = false) {
+  observe(d: ToolDetail, details: unknown, archiveUnavailable = false, args?: unknown) {
     if (
       d.name === 'resolve_operation' || d.name === 'report_draft' || d.name === 'session_files' ||
       d.runId !== this.scope.runId ||
@@ -541,11 +623,31 @@ export class OperationJournal {
     const op = this.pending.get(d.id);
     const request = this.requests.get(d.id);
     const command = shellCommand(d.name);
+    let terminalPage = false;
+    let context = this.commands.get(d.id);
+    this.commands.delete(d.id);
     if (command && typeof meta.process_id === 'string') {
+      if (context && !meta.reused) this.processCommands.set(meta.process_id, context);
+      else context = this.processCommands.get(meta.process_id);
       const keys = this.objectIds.get(d.id) ?? this.processes.get(meta.process_id);
       if (keys) {
         this.processes.set(meta.process_id, keys);
         this.objectIds.set(d.id, keys);
+      }
+      // Output pages do not represent distinct executions. An old page must
+      // neither reopen a repaired failure nor count as new evidence.
+      if (['exited', 'failed', 'stopped', 'timed_out'].includes(String(meta.status)) &&
+          !d.deliveryError && meta.outcome !== 'unknown') {
+        const first = this.terminalReceipts.get(meta.process_id);
+        if (!first) this.terminalReceipts.set(meta.process_id, d.id);
+        else if (this.failures.has(first)) {
+          this.terminalPages.set(d.id, first);
+          return;
+        } else if (d.name === 'process_read' && d.isError) {
+          // An explicit diagnosis of this page is still allowed, but it does
+          // not require a second diagnosis of an already settled command.
+          terminalPage = true;
+        } else return;
       }
     }
     const failed = d.isError || d.state !== 'completed' || !!d.deliveryError;
@@ -573,7 +675,11 @@ export class OperationJournal {
     // Ordinary read failures are recoverable; goal and role-specific checks
     // retain their own file, review and media acceptance contracts.
     if (!external(d.name) && this.scope.goalId) return;
+    if (this.auxiliary.delete(d.id) || bookkeeping(d.name, dictionary(args))) return;
     if (failed) {
+      if (command && meta.probe === true && meta.purpose === 'command' &&
+          meta.status === 'failed' && !context?.expectedOutputs && !d.deliveryError &&
+          meta.outcome !== 'unknown' && !meta.unverified_outputs) return;
       // An identical one-shot consultation already produced its reports.
       // Keep the duplicate's refusal in the archive, without losing those reports.
       if (
@@ -594,6 +700,7 @@ export class OperationJournal {
           fingerprint: '',
           requestKey: request,
           targets: this.objectIds.get(d.id),
+          expectedOutputs: outputKeys(meta.unverified_outputs) ?? context?.expectedOutputs,
           source: hash(provider(d.name)),
           // Permission and argument refusals bypass start() and never dispatch.
           state:
@@ -605,7 +712,7 @@ export class OperationJournal {
         };
         if (!op && d.name === 'process_read')
           failure.lookupOnly =
-            meta.code === 'PROCESS_NOT_FOUND' && meta.status == null && meta.exit_code == null;
+            terminalPage || (meta.code === 'PROCESS_NOT_FOUND' && meta.status == null && meta.exit_code == null);
         if (!op && d.name === 'read_tool_result') failure.lookupOnly = !archiveUnavailable;
         if (failure.lookupOnly) {
           this.lookupFailures.set(d.id, failure);
@@ -633,17 +740,32 @@ export class OperationJournal {
       return;
     }
     const commandPassed = command && meta.status === 'exited' && meta.exit_code === 0;
-    if (command && !commandPassed) return;
+    if (command && (!commandPassed || meta.probe || !context ||
+        (meta.run_id !== undefined && meta.run_id !== this.scope.runId))) return;
+    if (d.name === 'capture_visual_output' && dictionary(meta.basicCheck).passed !== true) return;
+    const verifiedOutputs = commandPassed ? outputKeys(meta.outputs) : undefined;
     for (const [id, prior] of this.failures) {
+      // An Act run owns a single working plan. A successful resubmission
+      // replaces rejected revisions, without certifying any of their steps.
+      if (d.name === 'update_plan' && prior.name === d.name && prior.runId === this.scope.runId) {
+        this.supersede(prior, d.id);
+        continue;
+      }
       const sameIntent = op?.intentKey && prior.intentKey === op.intentKey;
       const priorKey = prior.fingerprint || prior.requestKey;
-      const sameCommand =
-        commandPassed &&
-        shellCommand(prior.name) &&
-        prior.targets?.length &&
+      const sameTarget = prior.targets?.length &&
         prior.targets.every((key) => this.objectIds.get(d.id)?.includes(key));
+      const sameCommand = commandPassed && context && shellCommand(prior.name) &&
+        context.started > (this.order.get(id) ?? 0) &&
+        (prior.expectedOutputs?.length
+          ? prior.expectedOutputs.every(key => verifiedOutputs?.includes(key))
+          : sameTarget || context.replaces === id);
+      if (shellCommand(prior.name) && !sameCommand) continue;
+      const correctedCapture = d.name === 'capture_visual_output' && prior.name === d.name && sameTarget;
+      if (prior.name === 'capture_visual_output' && !correctedCapture) continue;
       if (
         !sameCommand &&
+        !correctedCapture &&
         !sameIntent &&
         (prior.intentKey ||
           op?.intentKey ||
@@ -684,11 +806,12 @@ export class OperationJournal {
         ref: d.id,
         name: d.name,
         call: d.toolCallId,
-        order,
+        order: context?.started ?? order,
         external: live,
         source: hash(current?.source ?? provider(d.name)),
         targets: this.objectIds.get(d.id),
         commandPassed,
+        verifiedOutputs,
       });
     }
   }
@@ -713,7 +836,9 @@ export class OperationJournal {
     if (!this.required && !this.prior.size) return '';
     const entries = this.entries();
     return (
-      '按用户目标核验结果。已派发不等于成功，未知先查原单，勿重发。仅诊断失败时用 diagnosed 引用失败回执。用 resolve_operation 结合真实证据登记结果或报告阻塞。上轮事项仅在相关时处理。' +
+      '交付前用 resolve_operation 处理下列事项，list 可分页。修改或提交报告不会解除失败。未知先查原单，勿重发。上轮事项仅在相关时处理。' +
+      (entries.some(o => shellCommand(o.name)) ?
+        '非必需探查失败可用 diagnosed 逐条说明。换用命令时用 replaces 指定失败引用，输出文件用 outputs；已换方案可用 superseded 引用成功回执和 objects 中的已验证产物。' : '') +
       JSON.stringify({
         operations: entries.slice(0, 6).map((o) => this.describe(o)),
         total: entries.length,
@@ -789,6 +914,14 @@ export class OperationJournal {
     )
       throw Error('回执来源不同。请查询同一站点、窗口或插件，或提供能逐项对应原对象的独立回执。');
     if (byIntent) return [hash(op.intent!.object)];
+    if (shellCommand(op.name) && proof.commandPassed && sameSource) {
+      if (op.expectedOutputs?.length) {
+        if (op.expectedOutputs.every(key => proof.verifiedOutputs?.includes(key))) return op.expectedOutputs;
+        throw Error('原命令有指定产物，请提供全部产物已核验的成功回执。');
+      }
+      const files = outputKeys(objects);
+      if (files?.every(key => proof.verifiedOutputs?.includes(key))) return files;
+    }
     if (byRequest) return op.targets!;
     if (op.intent || op.targets?.length)
       throw Error(
@@ -817,7 +950,7 @@ export class OperationJournal {
     }
     if (status === 'diagnosed') {
       const matches = [...this.failures.values(), ...this.lookupFailures.values()].filter(
-        (op) => matchesReceipt(op.id, args.evidence),
+        (op) => this.matchesFailure(op, args.evidence),
       );
       const op = matches[0];
       if (matches.length !== 1)
@@ -827,7 +960,7 @@ export class OperationJournal {
       if (
         Array.isArray(args.ids) &&
         args.ids.length &&
-        (args.ids.length !== 1 || !matchesReceipt(op.id, args.ids[0]))
+        (args.ids.length !== 1 || !this.matchesFailure(op, args.ids[0]))
       )
         throw Error(
           'diagnosed 每次只诊断一个失败。请省略 ids 或仅填写与 evidence 相同的失败编号。',
@@ -835,6 +968,7 @@ export class OperationJournal {
       if (!String(args.finding ?? '').trim()) throw Error('请在 finding 中说明失败原因。');
       if (
         op.fingerprint ||
+        op.expectedOutputs?.length ||
         !(
           this.reads.has(op.name) ||
           (op.state === 'not_executed' && !op.requestKey && fileMutation(op.name)) ||
@@ -875,7 +1009,7 @@ export class OperationJournal {
     const text = proof.external ? this.proofText(proof) : '';
     const ops = [...new Set(args.ids)].map((id) => {
       const matches = [...this.entries(), ...this.lookupFailures.values()].filter(
-        (o) => matchesReceipt(o.id, id),
+        (o) => this.matchesFailure(o, id),
       );
       if (matches.length !== 1) throw Error('操作编号无效或已经处理。');
       const op = matches[0];
@@ -979,7 +1113,7 @@ export class OperationJournal {
     label: '核对操作结果',
     executionMode: 'sequential',
     description:
-      'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（声明过 lightmaoIntent 时必填，未生效也要填实查状态）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补。诊断查询、命令或文件权限预检失败时用 diagnosed 和该条失败 evidence，不证明交付成功。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。共用清单须能逐项核对对象，用 objects 列回执中可见的原文件名或编号。不能把按钮点击当作发布成功。',
+      'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（声明过 lightmaoIntent 时必填，未生效也要填实查状态）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补（换命令时 objects 填成功回执中经宿主核对的 outputs）。非必需探查或仅需诊断时用 diagnosed 和单条失败 evidence，说明其不影响交付的原因，不证明任务成功。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。共用清单须能逐项核对对象，用 objects 列回执中可见的原文件名或编号。不能把按钮点击当作发布成功。',
     parameters: Type.Object(
       {
         status: Type.Enum([
@@ -1024,10 +1158,20 @@ export class OperationJournal {
       }
     },
   };
-  finish() {
+  finish(retry = true) {
     if (!this.required) return;
-    if (!this.correction && !this.disposition) {
-      this.correction = true;
+    const remaining = this.pending.size + this.failures.size;
+    const previous = this.correction;
+    // A smaller queue is real progress. Fresh receipts merit a bounded
+    // follow-up, but simply submitting the same draft again is not progress.
+    const improved = !previous || remaining < previous.remaining;
+    const followUp = previous && previous.stalled < 1 && this.observations.size > previous.evidence;
+    if (retry && !this.disposition && (improved || followUp)) {
+      this.correction = {
+        remaining: Math.min(remaining, previous?.remaining ?? remaining),
+        evidence: this.observations.size,
+        stalled: improved ? 0 : previous!.stalled + 1,
+      };
       return 'retry';
     }
     return this.disposition ?? (this.pending.size ? 'unverified' : 'failed');
@@ -1048,16 +1192,13 @@ export class OperationJournal {
       unverified: '结果待核实',
       failed: '任务未完成',
     };
-    run.error =
-      labels[status] +
-      '。' +
-      this.entries()
-        .filter((o) => !this.prior.has(o.id))
-        .slice(0, 4)
-        .map((o) => o.name + ' ' + short(o.id))
-        .join('、') +
-      '。' +
-      (this.pending.size ? blocked : '请核对失败回执后继续。');
+    const summary = this.entries()
+      .filter(op => !this.prior.has(op.id))
+      .map(op => op.name + ' ' + short(op.id))
+      .join('、');
+    run.error = labels[status] + '。还有 ' + run.delivery.refs.length + ' 项待核实（' + summary + '）。' +
+      (this.pending.size ? '外部操作结果尚未确认，继续时请先核对原记录，避免重复提交。' :
+        '请打开执行详情核对已有结果。');
     const reason =
       this.diagnostic ?? [...this.failures.keys()].map((id) => this.errors.get(id)).find(Boolean);
     if (reason) run.error += '\n' + reason;

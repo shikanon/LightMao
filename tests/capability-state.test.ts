@@ -174,4 +174,6 @@ test('plugin readiness reports missing prerequisites independently of global ena
   assert.equal(pluginBlockReason(shell, writable, { online: false }, deps), '本地服务离线');
   runtime.isolation.available = false;
   assert.equal(pluginBlockReason(shell, writable, runtime, deps), '本机不可用');
+  assert.equal(pluginBlockReason(shell, writable, runtime, deps, true), undefined);
+  assert.equal(pluginBlockReason(shell, { access: 'read' }, runtime, deps, true), '需要可写项目');
 });

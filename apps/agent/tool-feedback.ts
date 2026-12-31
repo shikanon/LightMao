@@ -104,6 +104,16 @@ const sharingViolation = /\b(?:EBUSY|ERROR_SHARING_VIOLATION|ERROR_LOCK_VIOLATIO
 const portDenied = /(?:WinError |"winerror":\s*)10013\b|WSAEACCES|forbidden by its access permissions|以一种访问权限不允许的方式/i;
 const portBusy = /\bEADDRINUSE\b|address already in use|地址已被占用|(?:WinError |"winerror":\s*)10048\b/i;
 
+// A multi-command shell can print permission warnings before a missing
+// executable ends the job. Keep the full diagnostics in the original receipt.
+function missingCommandHint(log: string) {
+  if (/CommandNotFoundException|is not recognized as (?:the name of |an internal)|无法将.+识别为|不是内部或外部命令/i.test(log))
+    return '找不到命令。用 Get-Command 核对安装位置与 PATH，必要时指定可信程序的绝对路径。不要反复申请管理员权限。';
+  const missing = /(?:^|: )([\w.+-]{1,100}): command not found\s*$/im.exec(log);
+  if (missing)
+    return `找不到命令 ${missing[1]}。用 command -v 核对安装位置与 PATH，或改用已安装的工具。重试前先检查之前的步骤是否已执行。`;
+}
+
 // A local network diagnostic should not send the user to file privacy settings.
 // The child output can classify a hint, but never establishes the current grant.
 function isNetworkDiagnostic(output: unknown) {
@@ -125,6 +135,8 @@ function shellFailureHint(name: string, meta: Record<string, unknown>, data?: Re
     return '当前系统终端无法保证任务指定文件只读，命令未启动。用已授权的文件工具完成可独立处理的部分，保留保护范围。';
   if (meta.code === 'POWERSHELL_NOT_FOUND')
     return '终端未启动。检查 PowerShell 安装和系统 PATH，先用已授权的文件工具继续。';
+  const missing = missingCommandHint(log);
+  if (missing) return missing;
   if (sharingViolation.test(log))
     return '文件正被占用。先核对已完成的写入和占用程序，等待释放或使用用户允许的另存位置。不要强制关闭其他应用。';
   if (scriptPolicy.test(log))
@@ -135,20 +147,29 @@ function shellFailureHint(name: string, meta: Record<string, unknown>, data?: Re
     return '端口已被占用。核对现有进程或换用空闲端口，无需提权。';
   if (portDenied.test(log))
     return '系统用户终端的套接字访问被拒绝。区分本机监听与外连，核对端口保留范围及网络策略。临时服务可使用回环地址和系统分配的空闲端口。';
-  if (/CommandNotFoundException|is not recognized as (?:the name of |an internal)|无法将.+识别为|不是内部或外部命令/i.test(log))
-    return '找不到命令。用 Get-Command 核对安装位置与 PATH，必要时指定可信程序的绝对路径。不要反复申请管理员权限。';
   if (process.platform === 'darwin' && meta.shellAccess === 'full' && /curl: \(60\).*unable to get local issuer certificate/i.test(log))
     return 'curl 无法验证签发链。保留证书验证，先核对域名、系统时间与代理。仅对安全读取，可用 CURL_SSL_BACKEND=secure-transport /usr/bin/curl 按系统信任链复核，勿重复提交写入。';
   if (/\b(?:CERTIFICATE_VERIFY_FAILED|TLS_ERROR|UNABLE_TO_GET_ISSUER_CERT_LOCALLY)\b|SSL certificate problem/i.test(log))
     return 'TLS 证书或握手失败。核对域名、系统时间、受信任的证书链和代理配置。保留证书验证，必要时用其他已授权的客户端交叉核对。';
   if (!/\b(?:EACCES|EPERM|UnauthorizedAccessException)\b|permission denied(?! \(publickey)|operation not permitted|access is denied|拒绝访问|CONNECT tunnel failed|not on the allow list/i.test(log) &&
       !commandDiagnostics.some(pattern => pattern.test(log))) return;
+  const network = isNetworkDiagnostic(data?.output) || isNetworkDiagnostic(data?.error) ||
+    /CONNECT tunnel failed|not on the allow list/i.test(log);
+  // A failed pipeline may report the last filter's exit code instead of 126.
+  // This diagnoses shell stderr only, never the user's command or intent.
+  if (!network && name !== 'powershell' && (meta.exit_code === 126 ||
+      /^(?:\/\S+\/)?(?:ba)?sh: (?:line \d+: )?\/(?:[^\n:]+\/)?(?:s?bin|libexec)\/[^\n:]+: (?:Permission denied|Operation not permitted)\s*$/im.test(log)))
+    return '程序执行被拒绝。核对可执行权限、当前命令的运行限制和已完成的步骤。查询本会话的任务可用 process_list 和 process_read，勿重复启动。';
   if (meta.shellAccess === 'sandbox')
-    return '当前 macOS 终端限项目文件，限制外连和本机监听。先核对失败的操作。若需要这些能力，可提示用户切换「全部权限」，不要误判为平台拒绝。';
+    return network
+      ? '当前 macOS 终端限制外连和本机监听。先核对失败的网络操作和任务需要的权限。'
+      : '当前 macOS 终端限项目文件。核对失败的步骤、文件路径和读写权限。';
   const scope = meta.shellAccess === 'full' ? '本轮已用全部权限' : '当前为系统用户终端';
-  if (name === 'powershell' || process.platform === 'win32')
-    return scope + '。核对目标路径的系统访问权限、文件占用和目录保护。未明确要求提升权限时先尝试用户可写位置，勿重复提权。';
-  return scope + '，允许网络外连与本机回环监听。先核对失败阶段、路径、端口及系统或代理策略。仅凭权限错误不能断定平台拒绝，不要重复申请同一权限。';
+  if (network)
+    return scope + '。核对失败的网络操作、端口以及系统或代理策略。不要重复申请同一权限。';
+  if (name !== 'powershell' && process.platform !== 'win32')
+    return scope + '。核对失败步骤、程序能否执行以及目标路径的访问权限。仅凭命令错误无法确定需要系统授权。先尝试其他已授权的方法。';
+  return scope + '。核对失败步骤、目标路径的系统访问权限、文件占用和目录保护。先尝试用户可写位置，勿重复提权。';
 }
 
 // Only annotate failed local operations. This is a UI hint, never authorization.
@@ -169,8 +190,11 @@ export function systemPermissionIssue(
       return 'files';
     return;
   }
+  // A Unix child can report EPERM for exec, signals, sockets, or its own
+  // policy. No such output establishes a macOS Files & Folders denial.
+  // Retain the diagnostic for the model without requesting a privacy change.
   if (
-    !['powershell', 'bash', 'process_read', 'process_write'].includes(name) ||
+    !(name === 'powershell' || (process.platform === 'win32' && ['process_read', 'process_write'].includes(name))) ||
     meta?.status !== 'failed' || meta.failed !== true
   ) return;
   // Inspect only process diagnostics, never the command, arguments or model text.
@@ -179,7 +203,7 @@ export function systemPermissionIssue(
     const result = object(JSON.parse(source));
     if (!result?.error && isNetworkDiagnostic(result?.output)) return;
     const log = [result?.error, result?.output].filter(s => typeof s === 'string').join('\n');
-    if (scriptPolicy.test(log) || sharingViolation.test(log)) return;
+    if (missingCommandHint(log) || scriptPolicy.test(log) || sharingViolation.test(log)) return;
     if (meta.shellAccess && elevationRequired.test(log)) return 'elevation';
     if (commandDiagnostics.some(pattern => pattern.test(log))) return 'command';
   } catch {

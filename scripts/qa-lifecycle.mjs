@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
@@ -181,6 +181,9 @@ test(
       await page.reload();
       const toggle = page.getByText('查看未核验草稿', { exact: true });
       await toggle.waitFor();
+      const held = page.getByRole('region', { name: '未核验成果' });
+      await held.getByText('报告草稿已保存', { exact: true }).waitFor();
+      await held.getByText('尚未通过验收', { exact: true }).waitFor();
       assert.equal(reads, 0);
       assert.equal(await page.getByText(current.error, { exact: true }).count(), 1);
       await toggle.click();
@@ -269,6 +272,47 @@ test(
       await preview.getByText('已复制正文', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.copiedDraftPath), '旧版记录的补充');
       assert.equal(reads, 3);
+
+      // A blocked personal delegation should expose the original attempt
+      // before any retry. Only its card and file metadata are simulated here.
+      const projectFile = '本轮结果.md';
+      assert((await realpath(f.project.root)).startsWith((await realpath(f.dir)) + sep));
+      await writeFile(resolve(f.project.root, projectFile), '# 本轮提纲正文');
+      const personal = await f.good('/local/personal');
+      personal.messages = [{
+        id: 'notice', seq: 1, role: 'assistant', kind: 'question', at: new Date().toISOString(),
+        text: '「制作提纲」需要处理。等待检查。', workIds: ['work'],
+      }];
+      personal.works = [{
+        id: 'work', title: '制作提纲', projectName: f.project.name, projectId: f.projectId,
+        sessionId: f.sessionId, blockedRunId: run.id, revision: 1, version: 1, state: 'blocked',
+        detail: '等待检查。', allowed: ['retry'],
+      }];
+      personal.next = 1;
+      await page.route(/\/local\/personal(?:\/return)?$/, (route) => route.fulfill({ json: personal }));
+      await page.route('**/sessions/' + f.sessionId + '/activity?runId=' + run.id, (route) =>
+        route.fulfill({ json: [
+          { ...current, id: 'other-run', results: { files: [{ path: '旧尝试.md' }], issues: [] } },
+          { ...current, results: { files: [{ path: projectFile }], issues: [] } },
+        ] }));
+      const assistant = page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: /^个人助手/ });
+      await assistant.click();
+      const card = page.locator('.personal-work[data-state=blocked]');
+      await card.getByText('报告草稿和文件已保存').waitFor();
+      assert.doesNotMatch(await card.innerText(), /旧尝试|已交付/);
+      assert.equal(reads, 3);
+      await card.getByText('查看未核验草稿').click();
+      await card.locator('.draft-preview pre').filter({ hasText: 'Result of BOARD_DRAFT' }).waitFor();
+      await card.getByRole('button', { name: /预览草稿第/ }).click();
+      const draftDialog = page.getByRole('dialog', { name: '报告草稿.md' });
+      await draftDialog.locator('.markdown-file').filter({ hasText: 'Result of BOARD_DRAFT' }).waitFor();
+      await draftDialog.getByText('会话文件 · 第 ' + saved.workspace.version + ' 版').waitFor();
+      await page.keyboard.press('Escape');
+      await draftDialog.waitFor({ state: 'hidden' });
+      await card.getByRole('button', { name: projectFile }).click();
+      await page.getByRole('dialog', { name: projectFile }).locator('.markdown-file')
+        .filter({ hasText: '本轮提纲正文' }).waitFor();
+      assert(await card.isVisible());
       assert.deepEqual(errors, []);
     }
   },

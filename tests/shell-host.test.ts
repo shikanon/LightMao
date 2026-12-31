@@ -109,6 +109,21 @@ async function host(t: TestContext) {
   return { run, failed, interrupted:execute.bind(null,'interrupted'), project, dir, login, headers, local, api };
 }
 
+test('macOS full access delivers both render progress and a live ps result to the next model call',
+  { skip: process.platform !== 'darwin', timeout: 30000 }, async t => {
+    const { run, project } = await host(t);
+    await writeFile(join(project.root, 'render.log'), 'frame 450/900\n');
+    await run('读取渲染进度并检查当前 Bash 进程。',
+      () => ({ name: 'bash', args: {
+        command: 'set -eo pipefail; tail -1 render.log; /bin/ps -p $$ -o pid= | grep -c "$$"',
+      } }),
+      body => {
+        const result = receipt(body, 'bash');
+        assert.equal(result.exit_code, 0, result.output);
+        assert.equal(result.output.trim(), 'frame 450/900\n1');
+      });
+  });
+
 test('full permissions share external paths across file tools and the native shell and honor revocation during a run',
   { skip: !['win32', 'darwin'].includes(process.platform), timeout: 45_000 }, async (t) => {
     const { run, failed, project, dir, headers, api } = await host(t);
@@ -765,3 +780,64 @@ test('real tty handoff round-trips through the local API without sending the pri
     await active;
     assert.doesNotMatch(JSON.stringify(events()),new RegExp(privateText));
   });
+
+test('Act uses optional probes and explicit alternate commands without hiding a missing output or an unknown result', {skip:process.platform!=='darwin',timeout:30000}, async t => {
+  const {run,project,local,headers,login}=await host(t);
+  let failedRef = '';
+  const result = await run('检查本地工具，生成一份说明文件。',
+    () => ({name:'bash',args:{command:'exit 7',probe:true}}),
+    body => {
+      assert.match(body.messages.at(-1)!.content, /工具失败/);
+      assert(!names(body).includes('resolve_operation'));
+      return {name:'bash',args:{command:'exit 8'}};
+    },
+    body => {
+      assert(names(body).includes('resolve_operation'));
+      failedRef=/ref=(r_[a-f0-9]{12})/.exec(body.messages.at(-1)!.content)![1];
+      return {name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:['proof.txt'],replaces:failedRef}};
+    },
+    body => {
+      assert.deepEqual(receipt(body,'bash').outputs,['proof.txt']);
+      assert(!names(body).includes('resolve_operation'));
+      return '已生成 proof.txt';
+    });
+  assert.equal(result.toolErrorCount,2);
+  assert.equal(await readFile(join(project.root,'proof.txt'),'utf8'),'ok');
+  assert.equal(result.delivery,undefined);
+  assert.equal(local.store.list<ToolDetail>('tool-detail', login.user.id).filter(d=>d.runId===result.id&&d.isError).length,2);
+  const query='/local/sessions/'+result.sessionId+'/activity?runId=';
+  assert.deepEqual((await local.app.inject({url:query+'missing',headers})).json(),[]);
+  assert.deepEqual((await local.app.inject({url:query+result.id,headers})).json().map((r:Run)=>r.id),[result.id]);
+});
+
+test('Act verifies declared deliverables again at finalization and offers a bounded repair', {skip:process.platform!=='darwin',timeout:30000}, async t => {
+  const {run, failed, project} = await host(t);
+  const write = () => ({name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:['proof.txt']}});
+  const remove = () => ({name:'bash',args:{command:'rm proof.txt'}});
+  await run('生成并交付 proof.txt。', write, remove, () => '已经完成。',
+    body => {
+      assert.match(JSON.stringify(body.messages), /无法核实命令声明的交付文件/);
+      return write();
+    }, () => '已补齐 proof.txt。');
+  assert.equal(await readFile(join(project.root,'proof.txt'),'utf8'),'ok');
+  const result = await failed('重新生成并交付 proof.txt。', write, remove, () => '已交付。', () => '已交付。');
+  assert.match(result.error!, /无法核实命令声明的交付文件.*proof.txt/);
+  assert.equal(result.text, '');
+});
+
+test('a held report exposes only current project outputs from its own run, without recording acceptance', {skip:process.platform!=='darwin',timeout:30000}, async t => {
+  const {failed,local,headers,project}=await host(t);
+  await writeFile(join(project.root,'before.md'),'old file');
+  const report = '草稿 `new.md`、`before.md`、`missing.mp4` 和 `../outside.txt`。';
+  const result=await failed('生成说明并做验证。',
+    () => ({name:'bash',args:{command:"printf 'draft' > new.md"}}),
+    () => ({name:'bash',args:{command:"exit 3"}}),
+    () => report, () => report);
+  const url='/local/sessions/'+result.sessionId+'/activity?runId='+result.id;
+  const activity=async ()=>(await local.app.inject({url,headers})).json()[0];
+  assert.equal(result.status,'failed');
+  assert.deepEqual((await activity()).results.files,[{path:'new.md',captured:false}]);
+  assert.equal((await activity()).workspaceDelivery, undefined);
+  await rm(join(project.root,'new.md'));
+  assert.equal((await activity()).results, undefined);
+});

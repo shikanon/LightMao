@@ -141,6 +141,62 @@ test('the project anchor is independent of a custom shell working directory', as
   assert.equal(result.output.trim(), root);
 });
 
+test('macOS full Bash reads render progress and inspects its own process without Seatbelt in pipes and PTYs',
+  { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
+    const { root, executor, run } = await setup(t);
+    await writeFile(join(root, 'render.log'), 'frame 450/900\n');
+    t.mock.method(executor, 'ready', async () => ({ available: false, error: 'sandbox offline' }));
+    const command = 'set -e; tail -1 render.log; /bin/ps -p $$ -o pid=; echo inspected-$$';
+    for (const tty of [false, true]) {
+      const proc = await launchShell(executor, { root, command, fullDisk: true, tty });
+      try {
+        let output = '';
+        for (const stream of [proc.child.stdout, proc.child.stderr])
+          stream.on('data', data => output += data);
+        assert.equal((await proc.done).code, 0, output);
+        assert.match(output, /frame 450\/900\s+(\d+)\s+inspected-\1\b/);
+      } finally { await proc.close(); }
+    }
+    await assert.rejects(run('echo unavailable'), { code: 'SHELL_UNAVAILABLE' });
+    await assert.rejects(launchShell(executor, {
+      root, command, fullDisk: true, protectedPaths: ['render.log'],
+    }), { code: 'SHELL_UNAVAILABLE' });
+    const broker = new IsolatedExecutor(root, { domains: ['example.com'] });
+    t.mock.method(broker, 'ready', async () => ({ available: false, error: 'broker offline' }));
+    await assert.rejects(launchShell(broker, { root, command, fullDisk: true }), { code: 'SHELL_UNAVAILABLE' });
+    await broker.close();
+  });
+
+test('macOS full Bash passes only required environment to descendants and keeps a packaged Node fallback',
+  { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
+    const { dir, run } = await setup(t);
+    const node = join(dir, "LightMao's Node");
+    await symlink(process.execPath, node);
+    const env = {
+      HTTPS_PROXY: 'http://127.0.0.1:18888', HTTP_PROXY: 'http://private:canary@localhost:18080',
+      NO_PROXY: 'corp.example', SSL_CERT_FILE: '/local/ca.pem',
+      LIGHTMAO_SHELL_CREDENTIAL_CANARY: 'private', LIGHTMAO_SANDBOX_NODE: node,
+      LIGHTMAO_SANDBOX_NODE_IS_ELECTRON: 'true',
+    };
+    for (const [key, value] of Object.entries(env)) {
+      const prior = process.env[key];
+      t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+      process.env[key] = value;
+    }
+    const result = await run([
+      'set -e',
+      'test -z "$ELECTRON_RUN_AS_NODE"',
+      'test -z "$LIGHTMAO_SHELL_CREDENTIAL_CANARY$HTTP_PROXY$http_proxy"',
+      'test "$https_proxy" = "$HTTPS_PROXY"',
+      'test "$HTTPS_PROXY" = http://127.0.0.1:18888',
+      'test "$SSL_CERT_FILE" = /local/ca.pem',
+      'echo "$no_proxy"',
+      'PATH="$TMPDIR/bin:/usr/bin:/bin" node -p "process.env.ELECTRON_RUN_AS_NODE"',
+    ].join('\n'), undefined, '', true);
+    assert.equal(result.code, 0, result.error);
+    assert.match(result.output, /corp.example,localhost,127.0.0.1.*\n1\n/);
+  });
+
 test('macOS full access can serve loopback without leaking network access across shell launches',
   { skip: process.platform !== 'darwin', timeout: 20000 }, async t => {
     const { run } = await setup(t);

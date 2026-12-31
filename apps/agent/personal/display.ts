@@ -1,4 +1,5 @@
 import type { PersonalWorkView } from '../../../packages/shared/personal-agent.ts';
+import { maskCredentials } from '../../../packages/shared/provider-error.ts';
 
 // Mask the display copy only. Stored messages, references and plan receipts
 // still need the original text. Apply before truncating search / reply previews.
@@ -16,6 +17,35 @@ export function personalDisplayText(text: string) {
     .replace(labeled, '$1' + hidden)
     .replace(/(\bbearer[ \t]+)[a-z\d._~+/-]+=*/gi, '$1' + hidden)
     .replace(/\bsk-[a-z\d_-]{12,}/gi, hidden);
+}
+
+// Context is working material, not a provider diagnostic. Keep the exact
+// spelling of public links, including escaped paths, query parameters and hashes.
+const webLink = /https?:\/\/[^\s<>"'，。；！？、」』）】]+/gi;
+const privateParameter =
+  /(?:^|[-_])(?:token|key|password|secret|auth|authorization|signature|sig|credential|accesskeyid|apiKey|accessToken|refreshToken|sessionid)$/i;
+export function personalContextText(text: string) {
+  const body = text
+    .replace(
+      /\b(?:s3|oss|tos):\/\/[^\s"'<>]+|\b(?:https?|s3|oss|tos)%3a%2f%2f[^\s"'<>]+/gi,
+      '<url removed>',
+    )
+    .replace(/\bdata(?::|%3a)[^\s"'<>]+/gi, '<data removed>')
+    .replace(webLink, (raw) => {
+      const url = URL.parse(raw);
+      if (!url || url.username || url.password) return '<url removed>';
+      const fragment = new URLSearchParams(url.hash.slice(1).split('?').at(-1));
+      return [...url.searchParams.keys(), ...fragment.keys()].some((key) =>
+        privateParameter.test(key),
+      )
+        ? '<url removed>'
+        : raw;
+    });
+  return maskCredentials(personalDisplayText(body).replace(/\bark-[\w-]{12,}/gi, '<redacted>'));
+}
+
+export function referenceLinks(text: string) {
+  return [...new Set(personalContextText(text).match(webLink) ?? [])];
 }
 
 export function personalDisplayWork(work: PersonalWorkView): PersonalWorkView {

@@ -10,81 +10,148 @@ import {
   validPlanCompletion,
 } from './structured-plan.ts';
 
+// A receipt has a single owner once bound. Until then the model must bind an
+// original, unstructured step to this exact project path and operation.
+type Write = {
+  before: string | null;
+  sha: string;
+  review?: GoalReadCoverage;
+} & ({ owner: string; candidates?: never } | { owner?: never; candidates: Set<string> });
+const plain = (step: PlanStep) => !step.action && !step.editTarget;
+const full = (read: GoalReadCoverage) =>
+  read.totalChars === 0 ||
+  (read.ranges.length === 1 && read.ranges[0][0] === 0 && read.ranges[0][1] === read.totalChars);
+
 // Per ordinary Act run. Store digests and ranges only. An existing file alone
 // cannot demonstrate that the requested read, creation or edit took place.
 export class ActPlanFiles {
-  private readonly observations = new Map<string, { sha: string; read?: GoalReadCoverage }>();
+  private reads = new Map<string, GoalReadCoverage>();
+  private writes = new Map<string, Write>();
 
   observe(plan: AgentPlan | undefined, inspection: unknown, change?: AppliedTextChange) {
     if (!plan || plan.goalId) return;
+    const ready = plan.steps.filter(
+      (s) =>
+        (s.status === 'pending' || s.status === 'in_progress') &&
+        planDependenciesReady(s, plan.steps),
+    );
+    // Do not attribute one change to two steps, but allow an independent
+    // pending target while the model is working on a different step.
+    const matching = (path: string, read: boolean) => {
+      const matches = ready.filter(
+        (s) =>
+          s.target?.path === path &&
+          (read ? s.action === 'read' : s.action === 'create' || s.action === 'edit'),
+      );
+      return matches.length === 1 ? matches[0] : matches.find((s) => s.status === 'in_progress');
+    };
     const page = inspectionSchema.safeParse(inspection);
-    const active = plan.steps.find((s) => s.status === 'in_progress');
-    // Approved drafts may have only pending steps. Attribute an operation
-    // only when it unambiguously matches one ready target.
-    const candidates = active
-      ? [active]
-      : plan.steps.filter(
-          (s) =>
-            s.status === 'pending' &&
-            s.target?.path &&
-            planDependenciesReady(s, plan.steps) &&
-            (s.action === 'read'
-              ? page.success && s.target.path === page.data.path
-              : change?.files.some((f) => s.target?.path === f.path)),
-        );
-    if (candidates.length !== 1) return;
-    const [step] = candidates;
-    if (!step.target?.path) return;
-    const key = planStepDefinitionHash(step);
-    const path = step.target.path;
-    if (step.action === 'read') {
-      if (
-        !page.success ||
-        page.data.path !== path ||
-        (page.data.origin && page.data.origin !== 'project-file')
-      )
-        return;
-      const sha = page.data.fileSha256;
-      const prior = this.observations.get(key);
-      const [read] = mergeReadCoverage(
-        prior?.sha === sha && prior.read ? [prior.read] : [],
-        page.data,
-      ).coverage;
-      this.observations.set(key, { sha, read });
-    } else if (change?.status === 'applied') {
-      const file = change.files.find((f) => f.path === path);
-      if (!file || file.after === null || file.after === file.before) return;
-      const previous = this.observations.get(key);
-      if (
-        step.action === 'create' &&
-        file.before !== null &&
-        previous?.sha !== textDigest(file.before)
-      )
-        return;
-      if (step.action === 'edit' && file.before === null) return;
-      if (step.action !== 'create' && step.action !== 'edit') return;
-      this.observations.set(key, { sha: textDigest(file.after)! });
+    if (page.success && (!page.data.origin || page.data.origin === 'project-file')) {
+      const { path, fileSha256 } = page.data;
+      const merge = (prior?: GoalReadCoverage) =>
+        mergeReadCoverage(prior?.fileSha256 === fileSha256 ? [prior] : [], page.data).coverage[0];
+      const step = matching(path, true);
+      if (step) {
+        const key = planStepDefinitionHash(step);
+        this.reads.set(key, merge(this.reads.get(key)));
+      }
+      // A shell edit may change a file after its journaled creation. Require
+      // complete readback of the new version AND a fresh verifier hash. A
+      // read without a committed change can never establish write provenance.
+      const write = this.writes.get(path);
+      if (write) {
+        write.review = merge(write.review);
+        if (full(write.review)) write.sha = fileSha256;
+      }
     }
-    if (this.observations.size > 64)
-      this.observations.delete(this.observations.keys().next().value!);
+    if (change?.status !== 'applied') return;
+    const unbound = ready.filter(plain).map(planStepDefinitionHash);
+    for (const file of change.files) {
+      if (file.before === file.after) continue;
+      const { path } = file;
+      const prior = this.writes.get(path);
+      this.writes.delete(path);
+      if (file.after === null) continue;
+      const before = textDigest(file.before);
+      const sha = textDigest(file.after)!;
+      const step = matching(path, false);
+      if (step) {
+        const owner = planStepDefinitionHash(step);
+        const original = prior?.owner === owner && prior.sha === before ? prior.before : before;
+        if ((step.action === 'create') === (original === null))
+          this.writes.set(path, { before: original, sha, owner });
+      } else if (
+        unbound.length &&
+        !plan.steps.some((s) => s.target?.path === path || s.editTarget?.path === path)
+      ) {
+        const original = prior?.candidates && prior.sha === before ? prior.before : before;
+        this.writes.set(path, { before: original, sha, candidates: new Set(unbound) });
+      }
+    }
+  }
+
+  // Stage late bindings locally. A failed plan submission must leave both the
+  // stored plan and these receipts intact so the model can correct it.
+  prepareUpdate(
+    previous: AgentPlan | undefined,
+    input: Pick<AgentPlan, 'objective' | 'steps'>,
+    evidence: GoalEvidence[],
+  ) {
+    const next = new ActPlanFiles();
+    if (previous && !previous.goalId && previous.objective === input.objective) {
+      const retained = new Set(input.steps.map(planStepDefinitionHash));
+      for (const [key, read] of this.reads) if (retained.has(key)) next.reads.set(key, read);
+      for (const [path, write] of this.writes) {
+        if (!write.candidates) {
+          if (retained.has(write.owner)) next.writes.set(path, write);
+          continue;
+        }
+        const targets = input.steps.filter(
+          (s) => s.target?.path === path || s.editTarget?.path === path,
+        );
+        if (!targets.length) {
+          const candidates = new Set([...write.candidates].filter((id) => retained.has(id)));
+          if (candidates.size) next.writes.set(path, { ...write, candidates });
+          continue;
+        }
+        const [step] = targets;
+        const old = previous.steps.find((s) => s.id === step.id);
+        if (
+          targets.length !== 1 ||
+          !old ||
+          !plain(old) ||
+          !write.candidates.has(planStepDefinitionHash(old)) ||
+          old.text !== step.text ||
+          old.acceptance !== step.acceptance ||
+          step.action !== (write.before === null ? 'create' : 'edit') ||
+          step.target?.symbol ||
+          step.target?.contextPaths ||
+          step.editTarget ||
+          step.dependsOn?.length
+        )
+          continue;
+        next.writes.set(path, {
+          ...write,
+          owner: planStepDefinitionHash(step),
+          candidates: undefined,
+        });
+      }
+    }
+    for (const step of input.steps) next.assertCompletion(step, evidence);
+    return () => {
+      this.writes = next.writes;
+      this.reads = next.reads;
+    };
   }
 
   private observedDigest(step: PlanStep) {
-    const observed = this.observations.get(planStepDefinitionHash(step));
-    if (!observed) return;
-    const read = observed.read;
-    if (
-      step.action === 'read' &&
-      (!read ||
-        (read.totalChars > 0 &&
-          !(
-            read.ranges.length === 1 &&
-            read.ranges[0][0] === 0 &&
-            read.ranges[0][1] === read.totalChars
-          )))
-    )
-      return;
-    return observed.sha;
+    const key = planStepDefinitionHash(step);
+    if (step.action === 'read') {
+      const read = this.reads.get(key);
+      return read && full(read) ? read.fileSha256 : undefined;
+    }
+    const write = this.writes.get(step.target!.path!);
+    if (write?.owner === key && write.before !== write.sha) return write.sha;
   }
 
   /** Apply the same operation check when update_plan explicitly asks to finish.
@@ -93,13 +160,17 @@ export class ActPlanFiles {
     if (step.status !== 'completed' || !step.target?.path) return;
     const proof = evidence.find((e) => e.kind === 'file' && e.ref === step.target!.path);
     if (proof?.sha256 && this.observedDigest(step) === proof.sha256) return;
-    const read = this.observations.get(planStepDefinitionHash(step))?.read;
+    const key = planStepDefinitionHash(step);
+    const write = this.writes.get(step.target.path);
+    const read = step.action === 'read' ? this.reads.get(key) : write?.review;
     const offset =
       read?.fileSha256 === proof?.sha256 && read?.ranges[0]?.[0] === 0 ? read.ranges[0][1] : 0;
     const reason =
       step.action === 'read'
         ? `尚未完整读取当前版本，下一处未读 offset=${offset}`
-        : '缺少本轮匹配的实际文件变更，请核对目标和操作类型，不要重复写入已有内容';
+        : write?.owner === key && proof?.sha256 !== write.sha
+          ? `写入后文件有变化，请用 read_file 完整回读当前版本，从 offset=${offset} 继续`
+          : '缺少本轮匹配的实际文件变更，请核对目标和操作类型，不要重复写入已有内容';
     throw Error(`步骤 ${step.id} ${reason}。保留原计划，取得证据后再提交 completed。`);
   }
 

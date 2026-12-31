@@ -70,7 +70,10 @@
 }
 .os-permissions footer {
   margin-top: 20px;
-  justify-content: space-between;
+  justify-content: flex-end;
+}
+.os-permissions footer .text-button {
+  margin-right: auto;
 }
 .os-permissions [role='alert'] {
   color: var(--notice-ink);

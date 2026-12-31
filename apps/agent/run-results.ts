@@ -4,10 +4,45 @@ import {
   type Store,
 } from '../../packages/shared/store.ts';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
-import { resultFileTools, summarizeResults } from '../../packages/shared/run-results.ts';
+import { outputKind, resultFileTools, summarizeResults, type RunResults } from '../../packages/shared/run-results.ts';
+import { validProjectPath } from '../../packages/shared/media-canvas-state.ts';
+import { lstat, realpath } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import type { FileChangeJournal } from './file-change-journal.ts';
 
 export type ResultRun = Pick<Run, 'id' | 'projectId' | 'sessionId' | 'outputPaths'>;
+
+// Preview only. A named file in a draft is never a verification receipt.
+// Check only referenced paths, without scanning the project or following links.
+export async function draftResultFiles(
+  root: string,
+  run: Pick<Run, 'startedAt' | 'endedAt'>,
+  known: RunResults | undefined,
+  report: string,
+): Promise<RunResults | undefined> {
+  const base = await realpath(root).catch(() => undefined);
+  if (!base || !run.endedAt) return;
+  const start = Date.parse(run.startedAt), end = Date.parse(run.endedAt);
+  const candidates = new Map(known?.files.map(file => [file.path, file.captured]));
+  for (const match of report.matchAll(/\x60([^\x60\r\n]{1,1024})\x60|\]\(([^()\r\n]{1,1024})\)/gu)) {
+    const path = (match[1] ?? match[2]).replace(/^\.\//, '');
+    if (!candidates.has(path) && outputKind(path)) candidates.set(path, false);
+  }
+  const files: RunResults['files'] = [];
+  for (const [path, captured] of candidates) {
+    if (!validProjectPath(path) || /[:?#]/.test(path) || path.split('/').some(part => part.startsWith('.'))) continue;
+    const filename = resolve(base, path);
+    if (!filename.startsWith(base.endsWith(sep) ? base : base + sep)) continue;
+    try {
+      if (await realpath(filename) !== filename) continue;
+      const stat = await lstat(filename);
+      if (stat.isFile() && stat.size && stat.nlink === 1 &&
+          start <= Math.floor(stat.ctimeMs) && Math.floor(stat.ctimeMs) <= end)
+        files.push({ path, captured });
+    } catch { /* Deleted or no longer readable. */ }
+  }
+  return files.length ? { files, issues: known?.issues ?? [] } : undefined;
+}
 
 // Store.put updates the original row in place. Bound both ends by insertion order
 // so an older attempt or a later continuation cannot change a finished card.

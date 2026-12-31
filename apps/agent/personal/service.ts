@@ -51,7 +51,13 @@ type Host = WorkHost & {
   sensor?: ActivitySensor;
   imRuntime?: ImRuntime;
 };
-type Live = { id: string; controller: AbortController; text: string; done: Promise<void> };
+type Live = {
+  id: string;
+  controller: AbortController;
+  text: string;
+  done: Promise<void>;
+  awaitingPlan?: boolean;
+};
 function publicMessage(a: Account, m: RecordMessage): PersonalMessage {
   const {
     reportHash,
@@ -260,7 +266,10 @@ export class PersonalAgent {
     turn.done = this.respond(a, token, turn, message, reference, input.visibleSeq)
       .catch((error) => {
         if (!turn.controller.signal.aborted && !this.closing)
-          a.say(diagnostic(error), { kind: 'error' });
+          a.say(diagnostic(error), {
+            kind: 'error',
+            replyTo: turn.awaitingPlan ? message.id : undefined,
+          });
       })
       .finally(() => {
         if (this.turns.get(a.key) === turn) {
@@ -529,7 +538,7 @@ export class PersonalAgent {
     this.work.observe(a);
     const projects = this.host.projects.list(a.owner);
     const soul = new PersonalSoulStore(a).read();
-    const { context, visible } = materials(a, projects, message, reference);
+    const { context, visible, retry } = materials(a, projects, message, reference);
     let candidates = sessionCandidates(a, projects, message, reference, this.host.board);
     const { files, images } = await this.host.files.context(a, message.attachments ?? [], signal);
     const prefs = a.preferences();
@@ -543,11 +552,20 @@ export class PersonalAgent {
       if (hash(current.excludedProjects) !== hash(prefs.excludedProjects))
         reject(409, '可查阅的项目刚刚改变，请重新提问。');
     };
-    const ask = (lookup?: unknown) => {
+    let lookupResult: unknown;
+    const ask = (lookup?: unknown, clarification?: string) => {
       check();
+      lookupResult = lookup;
       return this.host.ask(a.owner, token, {
         soul: soul.content,
-        context: { ...context, sessionCandidates: candidates, lookup, activity, files },
+        context: {
+          ...context,
+          sessionCandidates: candidates,
+          lookup,
+          activity,
+          files,
+          clarification,
+        },
         prompt: message.text || '请描述所附图片或文档，不执行操作。',
         signal,
         images,
@@ -556,7 +574,11 @@ export class PersonalAgent {
         },
       });
     };
+    // An interrupted model turn has not dispatched anything. A later
+    // validation or control error must never make the request replayable.
+    turn.awaitingPlan = true;
     let response = await ask();
+    turn.awaitingPlan = false;
     check();
     let source: string | undefined;
     let personalSource: number | undefined;
@@ -587,6 +609,17 @@ export class PersonalAgent {
       personalSource = personal.length && !lookup.length ? personal[0].seq : undefined;
       response = await ask({ sessions: lookup, previousUserMessages: personal });
       check();
+    }
+    if (retry && response.kind === 'plan' && response.retryOf === undefined) {
+      // A plan based on just a follow-up can silently discard the original
+      // brief. Ask the planner to resolve the reference before any dispatch.
+      response = await ask(
+        lookupResult,
+        '请核对当前要求与 failedRequest 的关系。继续原要求时在 plan 顶层返回 retryOf 对应的数字序号，独立计划返回 retryOf:null。',
+      );
+      check();
+      if (response.kind !== 'reply' && (response.kind !== 'plan' || response.retryOf === undefined))
+        reject(409, '上次未完成的要求仍已保存。请回复对应消息，确认要继续的工作。');
     }
     if ('quote' in response && (!message.text || response.quote !== message.text.trim()))
       reject(409, '没有核对到当前完整原话，未改变委托或偏好。');
@@ -683,6 +716,7 @@ export class PersonalAgent {
       visible,
       reference,
       choices,
+      retry,
     );
     if (discussionItems.length)
       a.say(

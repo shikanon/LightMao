@@ -96,7 +96,7 @@ export function Plugins({ teamId }: { teamId?: ExpertTeamId }) {
   const plugins = catalog.map((entry) => ({
     ...entry,
     block: entry.state.active
-      ? pluginBlockReason(entry.plugin, project, w.local.runtime, catalog)
+      ? pluginBlockReason(entry.plugin, project, w.local.runtime, catalog, fullAccess)
       : undefined,
   }));
   const detail = plugins.find(({ plugin }) => plugin.id === detailId);

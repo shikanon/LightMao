@@ -4,7 +4,7 @@ import { ShellLog, ShellRequestError } from './shell-log.ts';
 import { randomUUID } from 'node:crypto';
 import { resolve, sep } from 'node:path';
 import { realpath, lstat } from 'node:fs/promises';
-import { validProjectPath } from '../../packages/shared/media-canvas-state.ts';
+import { projectMediaKind, validProjectPath } from '../../packages/shared/media-canvas-state.ts';
 import type { IsolatedProcess } from './isolation.ts';
 
 export interface ShellScope {
@@ -27,6 +27,8 @@ export interface ShellCommand {
   yield_time_ms?: number;
   background?: boolean;
   outputs?: string[];
+  probe?: boolean;
+  replaces?: string;
   interactive?: boolean;
   tty?: boolean;
   rows?: number;
@@ -57,7 +59,7 @@ function milliseconds(value: number | undefined, fallback: number, min: number, 
 
 // Verify declared terminal deliverables without crawling an arbitrary project
 // root, inferring filenames from shell text or attributing another run's files.
-async function outputVersions(root: string, paths?: string[]) {
+async function outputVersions(root: string, paths?: string[], final = false) {
   const versions = new Map<string,string>();
   if (!paths?.length) return versions;
   const base = await realpath(root);
@@ -68,12 +70,20 @@ async function outputVersions(root: string, paths?: string[]) {
     try {
       if (await realpath(filename) !== filename) continue;
       const stat = await lstat(filename,{bigint:true});
-      if (stat.isFile()) versions.set(path,[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
+      if (stat.isFile() && !(final && stat.size === 0n && projectMediaKind(path)))
+        versions.set(path,[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code==='ENOENT') versions.set(path,'');
     }
   }
   return versions;
+}
+
+// Later tools may move or delete files after a successful shell exit.
+// Check only declared deliverables and allow subsequent edits in place.
+export async function missingShellOutputs(root: string, paths: string[]) {
+  const current = await outputVersions(root, paths, true).catch(() => new Map<string,string>());
+  return paths.filter(path => !current.get(path));
 }
 
 class Job {
@@ -170,6 +180,15 @@ class Job {
     const key = this.scope;
     return key.owner === scope.owner && key.project === scope.project && key.session === scope.session &&
       key.root === scope.root && key.revision === scope.revision && !!key.fullDisk === !!scope.fullDisk;
+  }
+
+  // A process launched under an older policy can still be inspected or
+  // stopped, but new work cannot be sent through it under tighter rules.
+  checkProtection(scope: ShellScope) {
+    if (scope.protectedPaths?.some(path => !this.scope.protectedPaths?.includes(path)))
+      throw new ShellRequestError('PROCESS_POLICY_CHANGED',
+        '原进程启动后文件保护范围已扩大，不能复用或输入。用 process_read 核对原进程，必要时用 process_stop 停止。',
+        { notExecuted: true, process_id: this.id });
   }
 
   attach(scope: ShellScope) {
@@ -282,6 +301,7 @@ class Job {
   summary() {
     return {
       ...this.receiptSummary(),
+      ...(this.request.probe && { probe: true }),
       command: this.request.command.slice(0, 240).replace(/[\ud800-\udbff]$/, ''),
       cwd: this.request.cwd ?? '.',
       ...(this.request.command.length > 240 && { command_truncated: true }),
@@ -352,6 +372,8 @@ export class ShellProcesses {
     if (this.closed) throw new ShellRequestError('SHELL_CLOSED', '命令执行器已关闭');
     if (!input.command.trim() || input.command.includes('\0') || input.command.length > 32768)
       throw new ShellRequestError('SHELL_COMMAND_INVALID', '命令不能为空、包含空字符或超过 32768 字符');
+    if (input.probe && (input.outputs?.length || input.replaces || input.service_url || input.interactive || input.tty))
+      throw new ShellRequestError('PROCESS_PURPOSE_CONFLICT', '探查不能用于交付、替代命令、常驻服务或交互进程。');
     if (input.tty) {
       input = { ...input, interactive: true };
       if (!Number.isInteger(input.cols ?? 100) || !Number.isInteger(input.rows ?? 28) ||
@@ -373,15 +395,20 @@ export class ShellProcesses {
       j.request.command === input.command && resolve(scope.root, j.request.cwd ?? '.') === cwd &&
       !!j.request.interactive === !!input.interactive && !!j.request.tty === !!input.tty);
     if (duplicate) {
-      if (duplicate.request.service_url !== input.service_url)
-        throw new ShellRequestError('PROCESS_PURPOSE_CONFLICT', '相同命令已在执行，不能更改其用途。先核对 process_list。');
+      duplicate.checkProtection(scope);
+      const outputs = new Set(input.outputs);
+      const original = new Set(duplicate.request.outputs);
+      if (duplicate.request.service_url !== input.service_url ||
+          original.size !== outputs.size || [...outputs].some(path => !original.has(path)) ||
+          !!duplicate.request.probe !== !!input.probe || duplicate.request.replaces !== input.replaces)
+        throw new ShellRequestError('PROCESS_PURPOSE_CONFLICT', '相同命令已在执行，不能更改其用途或交付文件。先核对 process_list。');
       duplicate.attach(scope);
       await duplicate.probe();
       return { ...duplicate.result(), reused: true };
     }
     if (live.length >= 32 || local.length >= 8)
       throw new ShellRequestError('PROCESS_CAPACITY', '并发进程已达上限，请用 process_list 检查运行任务');
-    const job = new Job({ ...scope }, { ...input }, this.launch, timeout, signal);
+    const job = new Job({ ...scope, protectedPaths: scope.protectedPaths?.slice() }, { ...input }, this.launch, timeout, signal);
     this.jobs.set(job.id, job);
     void job.done.then(() => {
       this.prune();
@@ -437,9 +464,10 @@ export class ShellProcesses {
     signal?.throwIfAborted();
     const wait = milliseconds(input.yield_time_ms, 1000, 0, 30000);
     const job = this.get(scope, input.process_id);
-    // A background start returns its handle before sandbox startup completes.
+    // A background start returns its handle before startup completes.
     await job.wait(10000, 'startup', signal);
     signal?.throwIfAborted();
+    job.checkProtection(scope);
     job.write(input.input, input.eof);
     await job.wait(wait, job.output.position, signal);
     return job.result();
@@ -448,6 +476,7 @@ export class ShellProcesses {
   async takeover(scope: ShellScope, id: string, signal: AbortSignal, host: TerminalHost) {
     const job = this.get(scope, id);
     await job.wait(10000, 'startup', signal);
+    job.checkProtection(scope);
     await host.authorize();
     const handoff = new TerminalHandoff(scope.owner, scope.run, host, data => job.write(data, false, true));
     this.handoffs.set(handoff.id, handoff);

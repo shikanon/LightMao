@@ -92,6 +92,7 @@ const gameSkills = new Set([
   'batch-game-icons',
   'game-asset-chroma-grid',
   'game-visual-review',
+  'agent-sprite-forge',
   'playtest-observation',
   'game-feature-brief',
   'asset-handoff-sheet',
