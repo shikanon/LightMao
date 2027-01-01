@@ -29,6 +29,7 @@ export interface MainChangeOperation {
     | 'write_file'
     | 'import_generated_asset'
     | 'export_video_clip'
+    | 'import_music'
     | 'import_reference_frame'
     | 'prepare_game_asset'
     | 'apply_subagent_changes';
@@ -63,7 +64,7 @@ export interface MainChangeOperation {
   frameSize?: { width: number; height: number };
   fps?: number;
   qaIssueCounts?: Record<string, number>;
-  sourceKind?: 'model-generated' | 'model-generated-layer' | 'original-video-frame' | 'video-clip';
+  sourceKind?: 'model-generated' | 'model-generated-layer' | 'original-video-frame' | 'video-clip' | 'official-music';
   originalReference?: boolean;
   layerZIndex?: number;
   reference?: {
@@ -354,6 +355,12 @@ function operation(
     };
   }
   if (!path(args.path, secrets) || value.path !== args.path || !integer(value.bytes)) return;
+  if (name === 'import_music') {
+    if (value.sourceKind !== 'official-music' || !sha(value.sha256) ||
+        args.sha256 !== value.sha256 || !identifier(args.id) || args.id !== value.id) return;
+    return { ...base, path: args.path, bytes: value.bytes, sha256: value.sha256,
+      sourceKind: 'official-music', sourceAssetSha256: value.sha256 };
+  }
   if (name === 'export_video_clip') {
     const source = object(value.provenance);
     if (!source || !sha(args.sourceId) || source.sourceId !== args.sourceId ||
@@ -628,7 +635,7 @@ export function readMainChangeReceipt(
     if (run.id === current.id) receipt.current = batch;
     const rows = store.db
       .prepare(
-        "SELECT data FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.name') IN ('edit_file','write_file','import_generated_asset','export_video_clip','import_reference_frame','prepare_game_asset','apply_subagent_changes') ORDER BY json_extract(data,'$.at') DESC",
+        "SELECT data FROM records WHERE kind='tool-detail' AND owner=? AND json_extract(data,'$.runId')=? AND json_extract(data,'$.name') IN ('edit_file','write_file','import_generated_asset','import_music','export_video_clip','import_reference_frame','prepare_game_asset','apply_subagent_changes') ORDER BY json_extract(data,'$.at') DESC",
       )
       .all(scope.ownerId, run.id);
     receipt.omitted += Math.max(0, rows.length - MAIN_CHANGE_RECEIPT_LIMITS.toolsPerRun);

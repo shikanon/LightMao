@@ -157,6 +157,7 @@ const mutations = new Set([
   'promote_visual_candidate',
   'import_generated_asset',
   'export_video_clip',
+  'import_music',
   'import_reference_frame',
   'prepare_game_asset',
   'prepare_frontend_engine',
@@ -179,7 +180,7 @@ export function fileToolBlocked(policy: FilePolicy, name: string, executionMode?
     if (name === 'bash' || name === 'powershell') return !policy.shell;
     return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel' && executionMode !== 'read-only');
   }
-  if (name === 'write_file' || name === 'export_video_clip') return policy !== 'create-only' && policy !== 'no-delete';
+  if (name === 'write_file' || name === 'export_video_clip' || name === 'import_music') return policy !== 'create-only' && policy !== 'no-delete';
   if (name === 'edit_file') return policy !== 'edit-only' && policy !== 'no-delete';
   return mutations.has(name) || (name.startsWith('mcp_') && executionMode !== 'parallel' && executionMode !== 'read-only');
 }
@@ -217,7 +218,7 @@ export function fileExecutionBlock(
     return filePolicyHint(policy);
 }
 
-const writerTools = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch', 'export_video_clip']);
+const writerTools = new Set(['write_file', 'edit_file', 'delete_file', 'apply_patch', 'export_video_clip', 'import_music']);
 
 /** Pi rejects undeclared calls before beforeToolCall. Explain the actual blocker, never replay. */
 export function missingToolReason(

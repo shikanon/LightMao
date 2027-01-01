@@ -52,7 +52,7 @@ export function SkillMarket({
   const list = (entries ?? []).filter((entry) => {
     const specialized = skillScope(entry).kind === 'expert-team';
     if (teamId ? !specialized || !skillInScope(entry, '', teamId) : specialized) return false;
-    return [entry.id, entry.name, entry.description, entry.category, entry.publisher, entry.featured ? '精选 优质' : ''].some((text) =>
+    return [entry.id, entry.name, entry.description, catalogSummary(entry.id) || '', entry.category, entry.publisher, entry.featured ? '精选 优质' : ''].some((text) =>
       text.toLowerCase().includes(needle),
     );
   });

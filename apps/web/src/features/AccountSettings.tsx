@@ -1,3 +1,4 @@
+import { smallAmount } from './ResourceNav';
 import { useState } from 'react';
 import {
   Activity,
@@ -35,7 +36,7 @@ function SpaceSettings({ version }: { version: number }) {
       <div className="account-pair">
         <article className="account-card">
           <h3>
-            <HardDrive size={17} /> 云端素材空间
+            <HardDrive size={17} /> {storage.driver === 'oss' ? '个人云空间' : '本地素材空间'}
           </h3>
           <p className="account-balance">
             {storage.usedBytes === undefined ? '—' : formatSize(storage.usedBytes)}
@@ -56,9 +57,16 @@ function SpaceSettings({ version }: { version: number }) {
               )}
             </p>
           )}
+          {storage.billing?.metered && (
+            <p>
+              {storage.billing.yuanPerGBMonth} 元/GB/月 · 本月{' '}
+              {smallAmount(storage.billing.monthYuan)} 元 · 已扣{' '}
+              {smallAmount(storage.billing.deductedFood)} 猫粮
+            </p>
+          )}
           <p>单文件上限 {formatSize(storage.fileLimitBytes)}</p>
           <button className="text-button" onClick={() => w.setPage('assets', 'user')}>
-            打开用户资源
+            打开我的资源
           </button>
         </article>
         <article className="account-card">

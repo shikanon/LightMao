@@ -29,7 +29,7 @@ type Receipt = Pick<
 
 export const resultFileTools = [
   'write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate',
-  'import_generated_asset', 'import_reference_frame', 'export_video_clip',
+  'import_generated_asset', 'import_reference_frame', 'export_video_clip', 'import_music',
 ];
 
 // Describe failed attempts, never infer a final verdict from their count. Do not

@@ -371,3 +371,154 @@ test('only authoritative absence releases reservation and permits a matching, si
   assert.equal(storage.writes, 2);
   assert.deepEqual(api.assets.usage(owner), { usedBytes: 5, reservedBytes: 0 });
 });
+
+test('personal OSS billing samples only confirmed objects, settles once across restarts and retains fractional costs', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'lm-storage-bill-'));
+  const storage = new TestStorage();
+  const hour = 3600000;
+  let clock = Date.parse('2027-01-01T00:00:00+08:00');
+  const options = {
+    dataDir,
+    objectStorage: storage,
+    billing: { freeMonthlyTokens: 10, clock: () => clock },
+  };
+  let service = await createApi(options);
+  t.after(async () => {
+    await service.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const owner = 'alice';
+  const bill = () => service.assets.info(owner).billing!;
+  const put = (driver: 'oss' | 'local', size: number) => {
+    const id = randomUUID();
+    service.store.put('asset', owner, {
+      id,
+      name: 'old.txt',
+      size,
+      object: { driver, key: owner + '/' + id },
+      createdAt: '2021-01-01',
+    });
+    return id;
+  };
+  const id = put('oss', 1024 ** 3);
+  put('local', 16);
+  await service.app.close();
+  service = await createApi(options);
+  assert.equal(bill().bytes, 1024 ** 3);
+  assert.equal(bill().monthYuan, 0);
+  clock += hour * 720;
+  await service.app.close();
+  service = await createApi(options);
+  assert.equal(bill().monthYuan, 0.12);
+  assert.equal(bill().deductedFood, 2.4);
+  assert.equal(bill().unpaidFood, 0);
+  assert.equal(service.assets.info('other').billing?.deductedFood, 0);
+  const asset = service.assets.get(owner, id);
+  service.store.put('asset', owner, { ...asset, deletedAt: new Date(clock).toISOString() });
+  clock += hour;
+  await service.assets.purge(owner, id);
+  assert.equal(bill().bytes, 0);
+  const final = bill().deductedFood;
+  assert(Math.abs(final - 2.4 - 2.4 / 720) < 1e-12);
+  clock += hour;
+  assert.equal(bill().deductedFood, final);
+  storage.uncertain = true;
+  await assert.rejects(service.assets.upload(owner, 'a.mp3', 'audio/mpeg', Buffer.from('x')), {
+    statusCode: 503,
+  });
+  clock += hour;
+  assert.equal(bill().deductedFood, final);
+  assert.equal(bill().bytes, 0);
+  await service.assets.reconcile(owner);
+  assert.equal(bill().bytes, 1);
+  clock += hour;
+  assert(bill().deductedFood > final);
+  assert.equal(service.assets.info(owner).usedBytes, 17);
+  const prior = bill().deductedFood;
+  assert.equal(bill().deductedFood, prior);
+});
+
+test('storage debt survives purge and is collected exactly once, local and unmetered storage stay free', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'lm-debt-'));
+  const storage = new TestStorage();
+  let clock = Date.parse('2027-03-31T10:00:00+08:00');
+  const owner = 'reader';
+  const options = {
+    dataDir,
+    objectStorage: storage,
+    billing: { clock: () => clock, freeMonthlyTokens: 1 },
+  };
+  const service = await createApi(options);
+  t.after(async () => {
+    await service.app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const { store, assets } = service;
+  const id = randomUUID();
+  // Account with 100 GB of existing storage.
+  store.put('asset', owner, {
+    id,
+    size: 100 * 1024 ** 3,
+    object: { driver: 'oss', key: owner + '/' + id },
+    deletedAt: '2027-01-01',
+  });
+  const { BillingService } = await import('../apps/api/billing.ts');
+  const billing = new BillingService(store, options.billing);
+  const meter = billing.enableStorage();
+  clock += 3600000 * 6;
+  meter.settleAll();
+  assert.equal(assets.info(owner).billing?.unpaidFood, 1);
+  assert.equal(billing.overview(owner).remainingTokens, 0);
+  await assert.rejects(assets.upload(owner, 'x.txt', 'text/plain', Buffer.from('x')), {
+    statusCode: 402,
+  });
+  assert.equal(storage.writes, 0);
+  await assets.purge(owner, id);
+  assert.equal(assets.info(owner).billing?.bytes, 0);
+  store.put('billing-grant', owner, {
+    id: 'recharge',
+    kind: 'recharge',
+    name: '充值',
+    tokens: 2,
+    remaining: 2,
+    startsAt: new Date(clock).toISOString(),
+  });
+  assert.equal(billing.overview(owner).remainingTokens, 1);
+  meter.settleAll();
+  assert.equal(assets.info(owner).billing?.deductedFood, 2);
+  assert.equal(assets.info(owner).billing?.unpaidFood, 0);
+  const a = await assets.upload(
+    owner,
+    'fx.wav',
+    'audio/wav',
+    Buffer.from('audio'),
+    undefined,
+    undefined,
+    { soundKind: 'sfx' },
+  );
+  assert.equal(a.soundKind, 'sfx');
+  clock += 3600000 * 10;
+  meter.settleAll();
+  assert.equal(store.list('storage-month', owner).length, 2);
+  assert.equal(
+    store.get<{ byteHours: string }>('storage-month', owner + ':2027-04-01', owner)?.byteHours,
+    '10',
+  );
+  assert.equal(assets.info(owner).billing!.monthYuan, 120 / (100 * 720 * 1024 ** 3));
+  const local = await createApi({ dataDir: join(dataDir, 'local'), billing: options.billing });
+  const unlimited = await createApi({
+    dataDir: join(dataDir, 'unlimited'),
+    objectStorage: storage,
+  });
+  try {
+    await local.assets.upload(owner, 'x.txt', 'text/plain', Buffer.from('ok'));
+    await unlimited.assets.upload(owner, 'x.txt', 'text/plain', Buffer.from('ok'));
+    clock += 3600000 * 2;
+    assert.equal(local.assets.info(owner).billing, undefined);
+    assert.equal(unlimited.assets.info(owner).billing?.metered, false);
+    assert.equal(unlimited.assets.info(owner).billing?.monthYuan, 0);
+  } finally {
+    await local.app.close();
+    await unlimited.app.close();
+  }
+});

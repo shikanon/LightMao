@@ -44,6 +44,7 @@ const unitTests = new Set([
   'tests/skill-rehearsal.test.ts',
   'tests/skill-narration.test.ts',
   'tests/music-search.test.ts',
+  'tests/official-music.test.ts',
   'tests/capability-state.test.ts',
   'tests/collaboration-team-scope.test.ts',
   'tests/working-memory.test.ts',

@@ -184,6 +184,8 @@ import {
   importSkillSchema,
   patchLocalSkillSchema,
 } from './skills.ts';
+import { musicIntent, musicTools } from './music-tools.ts';
+import { musicPath, type MusicCatalog } from '../../packages/shared/music.ts';
 import { createSkillReader } from './skill-tools.ts';
 import { ProjectSkillFiles } from './project-skill-files.ts';
 import {
@@ -3875,6 +3877,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'promote_visual_candidate',
                   'import_generated_asset',
                   'export_video_clip',
+                  'import_music',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -4003,6 +4006,9 @@ export async function createLocalAgent(options: AgentOptions) {
             ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
             ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
           ].slice(0, 64);
+          const musicSkill = skills.find(sk => sk.origin === 'local' && (sk.slug === 'music-search' || sk.name === 'music-search'));
+          const musicActive = bootstrap.features?.officialMusic && (profile.contentActive ||
+            musicIntent(taskPrompt) || (musicSkill && input.skillIds?.includes(musicSkill.id)));
           const videoGuide = profile.contentActive && enabledSkills.find(
             sk => sk.origin !== 'local' && sk.slug === 'video-material-search',
           );
@@ -4664,6 +4670,7 @@ export async function createLocalAgent(options: AgentOptions) {
             (workMode === 'plan' ? '' : (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768
               ? '用load_capabilities.requirements逐项登记指令约束、必跑命令(test+command)和图像限制。'
               : '用 load_capabilities.requirements 引用用户原句逐项登记限制、重试偏好和必跑测试。测试命令用test+command，command逐字引用原话。发图、预览、评审、咨询分别用sendImages/preview/cloudReview/consult。按最新有效原话更新，忽略示例。') +
+            (musicActive ? '需登记约束时先单独调用 load_capabilities，不能和检索或导入同批。选配乐、找音效、做音乐视频或找歌时先用 search_music 按标题、艺人或场景查 LightMao 官方音乐库，可按 BGM、音乐、音效筛选。参考条目不提供音频。确需使用时用 import_music 导入可用版本，核验回执可直接交付，不把此文件声明为其他命令的 outputs。没有合适的再按 fallback 使用 Music Search 查平台元数据。用户指定本地、离线、特定来源或榜单时直接按要求执行。' : '') +
             (input.skillIds?.length && workMode !== 'plan'
               ? '技能任务需要登记用户约束时先单独调用 load_capabilities，勿与读取技能或执行工具并行。不要从输出目录、离线要求推断用户限制文件写入。需用技能脚本时按 read_skill_resource 返回的 scriptPaths 和实际输入执行，核对退出码与业务结果。test+command 仅登记用户明确要求逐字执行的完整测试命令。技能脚本名、参数示例或需要替换的占位符不登记为项目测试。'
               : '') +
@@ -5654,6 +5661,18 @@ export async function createLocalAgent(options: AgentOptions) {
               connection?.revision,
             ),
             ...mcpTools,
+            ...(musicActive ? musicTools({
+              catalog: signal => cloud<MusicCatalog>(musicPath, agentToken, signal),
+              apiUrl: options.apiUrl, token: agentToken, executor, root: project.root,
+              skillId: musicSkill?.id,
+              authorizeWrite: workMode !== 'plan' && allowed.includes('write_file') ? async () => {
+                const current = await runBootstrap(agentToken);
+                const fresh = await projects.requireAccess(project.id,userId,true,project.root);
+                if (fresh.revision !== project.revision || fresh.root !== project.root ||
+                  !current.features?.officialMusic || !current.plugins.some(p=>p.id==='writer' && p.installed && p.enabled && p.tools.includes('write_file')))
+                  throw Error('项目或写入授权已变化，请重新发起导入。');
+              } : undefined,
+            }) : []),
             ...(skills.length
               ? [
                   createSkillReader(skills, localSkills, userId,
@@ -8141,7 +8160,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // bypass a failed focused dispatch.
               const needsDependencyCalibration = !!activeExecutionFocus ||
                 shellMutationNames.includes(toolCall.name) ||
-                ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'import_generated_asset', 'export_video_clip', 'import_reference_frame',
+                ['write_file', 'edit_file', 'delete_file', 'apply_patch', 'promote_visual_candidate', 'import_generated_asset', 'import_music', 'export_video_clip', 'import_reference_frame',
                   'prepare_game_asset', 'prepare_frontend_engine', 'edit_game_asset_slot',
                   'apply_subagent_changes', 'rollback_shared_changes', 'delegate_subagent',
                   'run_browser_playtest', 'run_godot_playtest', 'run_godot', 'evaluate_game_visuals'].includes(toolCall.name);
@@ -8461,6 +8480,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'propose_project_memory',
                   'import_generated_asset',
                   'export_video_clip',
+                  'import_music',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -8497,6 +8517,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   reason: '目标已按当前版本验收，后续工具不再执行；需要更改时请发送新指令',
                 };
               const runtimeTools = [
+                'search_music', 'import_music',
                 'resolve_operation',
                 'report_draft', 'session_files',
                 'request_user_choice',
@@ -8534,6 +8555,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'search_archive',
                   'project_memory',
                   'read_skill_resource',
+                  'search_music',
                   'read_session_history',
                   'list_references',
                   'analyze_attachment',
@@ -8559,6 +8581,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'propose_project_memory',
                   'import_generated_asset',
                   'export_video_clip',
+                  'import_music',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -8574,6 +8597,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'promote_visual_candidate',
                   'import_generated_asset',
                   'export_video_clip',
+                  'import_music',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -8643,6 +8667,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 [
                   'import_generated_asset',
                   'export_video_clip',
+                  'import_music',
                   'import_reference_frame',
                   'prepare_game_asset',
                   'prepare_frontend_engine',
@@ -11212,6 +11237,7 @@ export async function createLocalAgent(options: AgentOptions) {
                         'edit_file',
                         'import_generated_asset',
                         'export_video_clip',
+                        'import_music',
                         'import_reference_frame',
                         'prepare_game_asset',
                       ].includes(name) ||

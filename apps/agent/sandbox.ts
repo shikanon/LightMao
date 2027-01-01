@@ -278,6 +278,8 @@ const importAssetExtensions = new Map([
   ['image/webp', ['.webp']],
   ['video/mp4', ['.mp4']],
   ['audio/wav', ['.wav']],
+  ['audio/mpeg', ['.mp3']],
+  ['audio/mp4', ['.m4a']],
 ]);
 export const projectAssetImportMaxBytes = 20 * 1024 * 1024;
 

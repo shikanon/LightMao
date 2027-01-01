@@ -11,6 +11,7 @@ import {
   type Catalog,
   type Releases,
 } from '../../../../packages/shared/publications';
+import { MusicPublications } from './MusicPublications';
 import './publications.css';
 
 const files = '/api/admin/official-resources';
@@ -91,6 +92,7 @@ export function Publications({ version }: { version: number }) {
   return (
     <div className="publication-panel">
       {!form && alert}
+      {w.cloud.features?.officialMusic && <MusicPublications version={version} />}
       <section>
         <header>
           <h3>客户端更新</h3>

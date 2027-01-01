@@ -226,7 +226,8 @@ export class AuthService {
     if (principal.token.kind !== 'device') return;
     const allowed =
       (method === 'GET' &&
-        (['/api/me', '/api/bootstrap', '/api/assets/transfers'].includes(path) ||
+        (['/api/me', '/api/bootstrap', '/api/assets/transfers', '/api/official-music'].includes(path) ||
+          /^\/api\/official-music\/[a-z0-9-]+\/audio$/.test(path) ||
           /^\/api\/skills\/[^/]+$/.test(path) ||
           /^\/api\/assets\/[^/]+\/(preview|download|content)$/.test(path) ||
           path === '/api/generations' ||

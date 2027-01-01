@@ -1,3 +1,5 @@
+import { soundKinds, isSoundFile, type SoundKind } from '../../packages/shared/music.ts';
+import type { BillingService } from './billing.ts';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -33,8 +35,12 @@ const mimeForPreview = (name: string) => {
       webp: 'image/webp',
       gif: 'image/gif',
       mp3: 'audio/mpeg',
+      m4a: 'audio/mp4',
       wav: 'audio/wav',
       ogg: 'audio/ogg',
+      flac: 'audio/flac',
+      aac: 'audio/aac',
+      opus: 'audio/ogg',
       mp4: 'video/mp4',
       webm: 'video/webm',
     } as Record<string, string>
@@ -48,6 +54,7 @@ export class AssetService {
     readonly local: ObjectStorage,
     readonly primary: ObjectStorage = local,
     readonly quotaBytes = 1024 * 1024 * 1024,
+    private readonly billing?: BillingService,
   ) {
     if (!Number.isSafeInteger(quotaBytes) || quotaBytes <= 0 || quotaBytes > 100 * 1024 ** 3)
       throw Error('Invalid asset storage quota');
@@ -82,6 +89,7 @@ export class AssetService {
       quotaBytes: this.quotaBytes,
       fileLimitBytes: this.fileLimitBytes,
       ...(userId && this.usage(userId)),
+      ...(userId && this.billing?.storage && { billing: this.billing.storage.info(userId) }),
     };
   }
   list(userId: string, deleted = false) {
@@ -124,6 +132,7 @@ export class AssetService {
       if (asset.folderId && !this.store.get('asset-folder', asset.folderId, userId))
         asset = { ...asset, folderId: undefined };
       this.store.put('asset', userId, asset);
+      this.billing?.storage?.sync(userId);
       this.store.remove('asset-transfer', asset.id, userId);
       this.store.db.exec('COMMIT');
       return safeAsset(asset);
@@ -131,6 +140,29 @@ export class AssetService {
       this.store.db.exec('ROLLBACK');
       throw error;
     }
+  }
+  async restore(userId: string, id: string) {
+    return this.serialized(userId, async () => {
+      const asset = this.get(userId, id, true);
+      return safeAsset(this.store.put('asset', userId, { ...asset, deletedAt: undefined }));
+    });
+  }
+  async purge(userId: string, id: string) {
+    return this.serialized(userId, async () => {
+      const asset = this.get(userId, id, true);
+      const { driver, ref } = this.storage(asset);
+      await driver.remove(ref.key);
+      this.store.db.exec('BEGIN IMMEDIATE');
+      try {
+        this.store.remove('asset', id, userId);
+        this.billing?.storage?.sync(userId);
+        this.store.db.exec('COMMIT');
+      } catch (error) {
+        this.store.db.exec('ROLLBACK');
+        throw error;
+      }
+      return asset;
+    });
   }
   private async serialized<T>(userId: string, run: () => Promise<T>) {
     // A delayed probe for an older PUT must not overwrite a newer receipt.
@@ -150,6 +182,7 @@ export class AssetService {
     data: Buffer,
     folderId?: string,
     intentId?: string,
+    options: { soundKind?: SoundKind; reuseExisting?: boolean } = {},
   ) {
     return this.serialized(userId, async () => {
       const filename = name.replace(/[\\/\u0000-\u001f]/g, '_').slice(0, 180) || '未命名文件';
@@ -185,7 +218,35 @@ export class AssetService {
         )
           return fail(409, '原上传目标已变化，请重新选择文件');
       }
+      const { soundKind, reuseExisting } = options;
+      if (soundKind && !isSoundFile(filename)) return fail(400, '声音分类仅适用于音频文件');
+      if (reuseExisting) {
+        const previous = this.list(userId).find((a) => a.sha256 === sha256);
+        if (previous) return previous;
+        // A second save of a trashed recording reuses the already billed object.
+        const trashed = this.list(userId, true).find((a) => a.sha256 === sha256);
+        if (trashed) {
+          const original = this.get(userId, trashed.id, true);
+          return safeAsset(
+            this.store.put('asset', userId, {
+              ...original,
+              name: filename,
+              deletedAt: undefined,
+              folderId: undefined,
+              soundKind,
+              updatedAt: now(),
+            }),
+          );
+        }
+        if (
+          this.store
+            .list<Transfer>('asset-transfer', userId)
+            .some((t) => t.status !== 'failed' && t.asset.sha256 === sha256)
+        )
+          return fail(409, '转存结果待核对，请在我的资源中核查上传记录');
+      }
       this.folder(userId, folderId);
+      this.billing?.assertQuota(userId);
       if (data.length > this.fileLimitBytes)
         throw Object.assign(Error('单个文件最多 20 MB'), {
           statusCode: 413,
@@ -206,6 +267,7 @@ export class AssetService {
       const asset: StoredAsset = {
         id,
         name: filename,
+        ...(isSoundFile(filename) && { soundKind: soundKind ?? 'music' }),
         mime,
         size: data.length,
         sha256,
@@ -287,6 +349,11 @@ export function registerAssetRoutes(
       field && !Array.isArray(field) && 'value' in field
         ? z.string().max(100).parse(field.value) || undefined
         : undefined;
+    const kind = file.fields.soundKind;
+    const soundKind =
+      kind && !Array.isArray(kind) && 'value' in kind
+        ? z.enum(soundKinds).parse(kind.value)
+        : undefined;
     const header = req.headers['x-lightmao-upload-intent'];
     const intent = header === undefined ? undefined : z.uuid().parse(header);
     const asset = await service.upload(
@@ -296,6 +363,7 @@ export function registerAssetRoutes(
       data,
       folderId,
       intent,
+      { soundKind },
     );
     audit(user.id, 'asset.upload', asset.name);
     return asset;
@@ -395,9 +463,12 @@ export function registerAssetRoutes(
           .refine((s) => !/[\\/\u0000-\u001f]/.test(s))
           .optional(),
         folderId: z.string().nullable().optional(),
+        soundKind: z.enum(soundKinds).optional(),
       })
       .strict()
       .parse(req.body);
+    if (input.soundKind && !isSoundFile(input.name ?? a.name))
+      return fail(400, '声音分类仅适用于音频文件');
     service.folder(userId, input.folderId || undefined);
     const next = {
       ...a,
@@ -448,18 +519,14 @@ export function registerAssetRoutes(
     return { ok: true };
   });
   app.post<{ Params: { id: string } }>('/api/assets/:id/restore', async (req) => {
-    const userId = actor(req).id,
-      a = service.get(userId, req.params.id, true);
-    store.put('asset', userId, { ...a, deletedAt: undefined });
+    const userId = actor(req).id;
+    const a = await service.restore(userId, req.params.id);
     audit(userId, 'asset.restore', a.name);
-    return safeAsset({ ...a, deletedAt: undefined });
+    return a;
   });
   app.delete<{ Params: { id: string } }>('/api/assets/:id/purge', async (req) => {
-    const userId = actor(req).id,
-      a = service.get(userId, req.params.id, true),
-      { driver, ref } = service.storage(a);
-    await driver.remove(ref.key);
-    store.remove('asset', a.id, userId);
+    const userId = actor(req).id;
+    const a = await service.purge(userId, req.params.id);
     audit(userId, 'asset.purge', a.name);
     return { ok: true };
   });

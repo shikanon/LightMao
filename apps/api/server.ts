@@ -25,6 +25,7 @@ import {
   type ObjectStorage,
 } from './object-storage.ts';
 import { AssetService, registerAssetRoutes } from './assets.ts';
+import { registerMusic } from './official-music.ts';
 import { registerPublications } from './publications.ts';
 import { officialCredentials } from './official-credentials.ts';
 import { registerPetVoice } from './pet-voice.ts';
@@ -333,7 +334,21 @@ export async function createApi(options: ApiOptions) {
           options.oss || { region: '', bucket: '', accessKeyId: '', accessKeySecret: '' },
         )
       : localObjects);
-  const assets = new AssetService(store, localObjects, primaryObjects, options.assetQuotaBytes);
+  const storageBilling = primaryObjects.driver === 'oss' ? billing.enableStorage() : undefined;
+  const storageTimer = storageBilling && setInterval(() => {
+    try {
+      storageBilling.settleAll();
+    } catch (err) {
+      app.log.error({ err }, '个人云空间结算失败，下次按原进度重试');
+    }
+  }, 3600000).unref();
+  const assets = new AssetService(
+    store,
+    localObjects,
+    primaryObjects,
+    options.assetQuotaBytes,
+    storageBilling && billing,
+  );
   await app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 3 } });
   const audit = (userId: string, action: string, detail: string) =>
     store.put<Audit>('audit', 'system', {
@@ -1038,6 +1053,7 @@ export async function createApi(options: ApiOptions) {
     features: {
       ...(passwordDeveloper && { passwordDeveloper: true }),
       publications: true,
+      officialMusic: true,
       accountBootstrap: true,
       systemOne: true,
       generations: true,
@@ -1230,6 +1246,7 @@ export async function createApi(options: ApiOptions) {
         assetPromptReview: true,
         assetPromptReviewPolicyVersion: assetPromptReviewVersion,
         publications: true,
+        officialMusic: true,
         capabilityModels: true,
         permissionDefaults: true,
         perception: true,
@@ -1257,6 +1274,7 @@ export async function createApi(options: ApiOptions) {
       permissions: permissions.info(user.id),
       features: {
         publications: true,
+        officialMusic: true,
         systemOne: true,
         generations: true,
         contentGeneration: generations.contentAvailability(),
@@ -1337,6 +1355,7 @@ export async function createApi(options: ApiOptions) {
   registerAssetRoutes(app, assets, actor, audit);
   registerAdminRoutes(app, admin, actor);
   registerPublications(app, store, actor, audit);
+  registerMusic(app, store, assets, actor, audit);
   async function chatCompletions(req: FastifyRequest, reply: FastifyReply, role = false) {
     if (closing) return fail(503, '模型服务正在退出，请稍后明确重试');
     const user = actor(req);
@@ -1677,6 +1696,7 @@ export async function createApi(options: ApiOptions) {
   }
   app.addHook('onClose', async () => {
     clearInterval(authMaintenance);
+    clearInterval(storageTimer);
     store.close();
   });
   return { app, store, assets, auth, decisions, generations, perception };
