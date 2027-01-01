@@ -64,7 +64,7 @@ const catalog: Record<string, Appearance> = {
   'ui-ux-pro-max': { icon: LayoutTemplate, color: '#5753c7', summary: '检索界面规范，生成设计系统和预览' },
   'linkedin-skills': { icon: Users, color: '#166bae', summary: '规划领英内容，起草帖子、评论和回复' },
   'natural-writing': { icon: Feather, color: '#219887', summary: '润色文稿，保留原来的口吻' },
-  'music-search': { icon: Music, color: '#ce5079', summary: '搜索歌曲、区分版本，核验本地音频' },
+  'music-search': { icon: Music, color: '#ce5079', summary: '按歌名或场景选曲，查官方库与音乐平台' },
   'short-video-storyboard': {
     icon: Clapperboard,
     color: '#cc6688',

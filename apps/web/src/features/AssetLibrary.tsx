@@ -1,8 +1,16 @@
+import { ResourceTitle, SoundFilters, StorageRate } from './ResourceNav';
+import {
+  isSoundFile,
+  soundKinds,
+  soundLabels,
+  type SoundKind,
+} from '../../../../packages/shared/music';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { signalDesktopPet } from '../desktop';
 import {
   Upload,
-  Library,
+  HardDrive,
+  Play,
   Cloud,
   FileText,
   Image,
@@ -28,14 +36,14 @@ import type { Asset, AssetFolder } from '../../../../packages/shared/types';
 const category = (name: string) =>
   /\.(png|jpg|jpeg|webp|gif)$/i.test(name)
     ? '图片'
-    : /\.(mp3|wav|ogg)$/i.test(name)
-      ? '音频'
+    : isSoundFile(name)
+      ? '声音'
       : /\.(mp4|webm)$/i.test(name)
         ? '视频'
         : /\.(md|txt|pdf|docx|json|csv|ts|js|cs|gd|yaml|shader|godot)$/i.test(name)
           ? '文档'
           : '其他';
-const icons = { 图片: Image, 文档: FileText, 音频: Music, 视频: Film, 其他: File };
+const icons = { 图片: Image, 文档: FileText, 声音: Music, 视频: Film, 其他: File };
 function storageSize(bytes: number) {
   return bytes >= 1024 ** 3
     ? `${Number((bytes / 1024 ** 3).toFixed(2))} GB`
@@ -53,7 +61,8 @@ function folderPath(folder: AssetFolder, folders: AssetFolder[]) {
   return names.join(' / ');
 }
 
-export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
+export function AssetLibrary() {
+  const [kind, setKind] = useState<SoundKind>();
   const w = useWorkspace();
   const [query, setQuery] = useState(''),
     [filter, setFilter] = useState('全部文件'),
@@ -112,6 +121,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     await w.perform(async () => {
       const body = new FormData();
       if (folderId) body.append('folderId', folderId);
+      if (filter === '声音' && kind && isSoundFile(file.name)) body.append('soundKind', kind);
       body.append('file', file);
       const saved = await api<Asset>('/api/assets', { method: 'POST', body });
       await refresh();
@@ -130,6 +140,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     (a) =>
       (trash || !!needle || a.folderId === folderId) &&
       (filter === '全部文件' || category(a.name) === filter) &&
+      (filter !== '声音' || !kind || (a.soundKind ?? 'music') === kind) &&
       a.name.toLowerCase().includes(needle),
   );
   const children = !trash && !needle ? folders.filter((f) => f.parentId === folderId) : [];
@@ -167,24 +178,17 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
     >
       <div className="page-content library-page user-library">
         <header className="page-heading">
-          <div>
-            <h1>{trash ? '回收站' : '资源'}</h1>
-            <p data-tooltip={`${w.cloud.storage?.label || '本地存储'} · 含回收站占用`}>
-              {trash
-                ? '永久删除后释放空间'
-                : `${w.cloud.assets.length} 份 · ${storageSize(used)} / ${storageSize(quota)}`}
-              {!trash &&
-                reserved > 0 &&
-                ` · 上传预留 ${storageSize(reserved)} · 可用 ${storageSize(Math.max(0, quota - used - reserved))}`}
-            </p>
-          </div>
+          <ResourceTitle
+            trash={trash}
+            openUser={() => {
+              setTrash(false);
+              setFolderId(undefined);
+              setQuery('');
+              setFilter('全部文件');
+              setKind(undefined);
+            }}
+          />
           <div className="library-actions">
-            {!trash && (
-              <button type="button" className="text-button" onClick={openOfficial}>
-                <Library size={15} />
-                官方资源
-              </button>
-            )}
             <button
               className="text-button"
               onClick={() => {
@@ -215,6 +219,26 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
             )}
           </div>
         </header>
+        <div className="storage-overview">
+          {w.cloud.storage?.driver === 'oss' ? (
+            <>
+              <Cloud size={16} />
+              个人云空间
+            </>
+          ) : (
+            <>
+              <HardDrive size={16} />
+              本地存储
+            </>
+          )}
+          <progress aria-label="已用空间" max={quota} value={Math.min(quota, used + reserved)} />
+          <span data-tooltip="含回收站占用">
+            {storageSize(used)} / {storageSize(quota)}
+          </span>
+          {reserved > 0 && <span>上传预留 {storageSize(reserved)}</span>}
+          {trash && <span>永久删除后释放空间</span>}
+          <StorageRate />
+        </div>
         <input
           type="file"
           ref={input}
@@ -315,7 +339,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
         )}
         <div className="collection-toolbar">
           <div className="tabs">
-            {['全部文件', '文档', '图片', '音频', '视频', '其他'].map((t) => (
+            {['全部文件', '文档', '图片', '声音', '视频', '其他'].map((t) => (
               <button
                 key={t}
                 className={filter === t ? 'selected' : ''}
@@ -333,6 +357,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
             placeholder={trash ? '搜索回收站…' : '搜索全部资料…'}
           />
         </div>
+        {filter === '声音' && <SoundFilters value={kind} onChange={setKind} />}
         <span className="sr-only" role="status">
           {filter}，共 {visible.length} 份资料
         </span>
@@ -364,12 +389,20 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
                           <span
                             className={`file-type-icon ${category(a.name) === '图片' ? 'green' : 'blue'}`}
                           >
-                            <Icon size={20} />
+                            {!trash && isSoundFile(a.name) ? (
+                              <Play size={15} fill="currentColor" />
+                            ) : (
+                              <Icon size={20} />
+                            )}
                           </span>
                           <strong>{a.name}</strong>
                         </button>
                       </td>
-                      <td>{a.name.split('.').at(-1)?.toUpperCase()}</td>
+                      <td>
+                        {isSoundFile(a.name)
+                          ? soundLabels[a.soundKind ?? 'music']
+                          : a.name.split('.').at(-1)?.toUpperCase()}
+                      </td>
                       <td>{formatSize(a.size)}</td>
                       <td>{formatTime(trash ? a.deletedAt! : a.createdAt)}</td>
                       <td>
@@ -490,6 +523,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
                 await patch(`/api/assets/${edit.id}`, {
                   name: values.name,
                   folderId: values.folderId || null,
+                  soundKind: isSoundFile(String(values.name)) ? values.soundKind : undefined,
                 });
                 await refresh();
                 closeEdit();
@@ -506,6 +540,18 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
                 maxLength={180}
               />
             </label>
+            {isSoundFile(edit.name) && (
+              <label>
+                声音分类
+                <select name="soundKind" defaultValue={edit.soundKind ?? 'music'}>
+                  {soundKinds.map((k) => (
+                    <option key={k} value={k}>
+                      {soundLabels[k]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label>
               所在文件夹
               <select name="folderId" aria-label="所在文件夹" defaultValue={edit.folderId || ''}>
@@ -579,7 +625,7 @@ export function AssetLibrary({ openOfficial }: { openOfficial: () => void }) {
       {removing && (
         <Modal
           title="移入回收站？"
-          description={`「${removing.name}」可从回收站恢复。`}
+          description={`「${removing.name}」可从回收站恢复。${w.cloud.storage?.billing?.metered ? '回收站仍占用计费空间。' : ''}`}
           onClose={closeRemove}
         >
           <footer>
@@ -696,7 +742,7 @@ function Preview({ asset, onClose }: { asset: Asset; onClose: () => void }) {
               {content.previewMime.startsWith('image/') ? (
                 <img className="asset-media" src={url} alt={asset.name} />
               ) : content.previewMime.startsWith('audio/') ? (
-                <audio className="asset-media" src={url} controls />
+                <audio className="asset-media" src={url} autoPlay controls />
               ) : (
                 <video className="asset-media" src={url} controls preload="metadata" />
               )}

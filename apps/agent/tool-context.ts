@@ -576,6 +576,7 @@ export function summarizeToolOutput(
       'delete_file',
       'apply_patch',
       'import_generated_asset',
+      'import_music',
       'import_reference_frame',
       'prepare_game_asset',
     ].includes(name) &&
@@ -2451,7 +2452,7 @@ export class ToolContextArchive {
         'report_draft',
         'session_files',
         'read_progress',
-        'search_video_materials',
+        'search_video_materials', 'search_music', 'import_music',
         'prepare_video_source',
         'inspect_video_material',
         'export_video_clip',

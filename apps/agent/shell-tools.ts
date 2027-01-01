@@ -18,7 +18,7 @@ const strict = { additionalProperties: false };
 const commandSchema = Type.Object({
   command: Type.String({ minLength: 1, maxLength: 32768 }),
   cwd: Type.Optional(Type.String({ maxLength: 2048, description: 'Defaults to project root. LIGHTMAO_PROJECT_ROOT stays fixed even when cwd changes. Full access also accepts external absolute directories.' })),
-  outputs: Type.Optional(Type.Array(Type.String({minLength:1}),{description:'List expected deliverables relative to the project root so the host can verify changed files and include them in results.'})),
+  outputs: Type.Optional(Type.Array(Type.String({minLength:1}),{description:'Only list files this command will create or modify, relative to the project root. Omit outputs for read-only checks (ls, file, checksums) and files already delivered by another tool. Unchanged paths fail output verification.'})),
   probe: Type.Optional(Type.Boolean({description:'Optional exploration only. A failed probe stays in history but is not a required outcome. Never use for requested commands, tests, writes, services or submission.'})),
   replaces: Type.Optional(Type.String({description:'For a corrected or alternative local command, give the single failed command ref (r_…). Only successful exit and verified declared outputs can replace it. Do not replay external writes.'})),
   background: Type.Optional(Type.Boolean({ description: 'For long jobs run the foreground command with background=true. Return immediately with process_id. Do not use nohup or trailing &: the process group is cleaned up when the shell exits.' })),

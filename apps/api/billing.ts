@@ -1,3 +1,4 @@
+import { StorageBilling } from './storage-billing.ts';
 import { PriceCatalog, bookInput, publishInput } from './pricing.ts';
 import { scale, amount, quote } from '../../packages/shared/pricing.ts';
 import { randomBytes } from 'node:crypto';
@@ -176,6 +177,18 @@ const publicPlan = ({ name, tokens, remaining, startsAt, endsAt }: TokenPlan): T
 
 export class BillingService {
   readonly prices: PriceCatalog;
+  storage?: StorageBilling;
+  enableStorage() {
+    this.storage = new StorageBilling(
+      this.store,
+      this.clock,
+      (owner) => this.metered(owner),
+      () => this.prices.read().foodPerYuan,
+      (owner, at, units) => this.debit(owner, at, units),
+    );
+    this.storage.initialize();
+    return this.storage;
+  }
   readonly payment?: WechatPay;
   private readonly refunds?: BillingOptions['refunds'];
   private readonly clock: () => number;
@@ -235,6 +248,7 @@ export class BillingService {
         remaining: tokens,
         startsAt: new Date(this.clock()).toISOString(),
       });
+      this.storage?.sync(owner);
     });
   }
 
@@ -306,6 +320,7 @@ export class BillingService {
   }
 
   overview(owner: string): BillingOverview {
+    this.storage?.settle(owner);
     const now = this.clock();
     const { all, date, current, credits, rechargeTokens, testTokens, remainingTokens } =
       this.ledger(owner, now);
@@ -336,9 +351,10 @@ export class BillingService {
       testTokens,
       firstPurchaseAvailable,
       ...(firstOrder && { firstOrder: publicOrder(firstOrder) }),
-      activeFoodTotal: current.tokens === null
-        ? null
-        : current.tokens + credits.reduce((sum, grant) => sum + grant.tokens, 0),
+      activeFoodTotal:
+        current.tokens === null
+          ? null
+          : current.tokens + credits.reduce((sum, grant) => sum + grant.tokens, 0),
       remainingTokens,
       orders: orders.map(({ data }) => publicOrder(JSON.parse(data))),
     };
@@ -346,6 +362,7 @@ export class BillingService {
 
   assertQuota(owner: string) {
     if (!this.metered(owner)) return;
+    this.storage?.settle(owner);
     if (this.ledger(owner, this.clock()).remainingTokens === 0)
       fail(402, '猫粮已用完，请前往设置购买套餐。', 'TOKEN_QUOTA_EXHAUSTED');
   }
@@ -364,6 +381,7 @@ export class BillingService {
   publishPrices(raw: unknown, actor: string) {
     const input = publishInput.parse(raw);
     for (const product of this.products) this.reprice(product, input.book.foodPerYuan);
+    this.storage?.settleAll();
     return this.transaction(() => this.prices.publish(input, actor));
   }
 
@@ -374,6 +392,40 @@ export class BillingService {
     if (this.payment && this.metered(owner) && !book.models.some((row) => row.model === model))
       return fail(503, '当前模型尚未配置人民币价格，请联系管理员。', 'MODEL_PRICE_MISSING');
     return book.revision;
+  }
+
+  private debit(owner: string, at: number, units: bigint) {
+    if (!units) return 0n;
+    const { current, paidPlan, freeId, spent, credits } = this.ledger(owner, at);
+    let left = units;
+    const take = (available: bigint) => {
+      const n = available > left ? left : available > 0n ? available : 0n;
+      left -= n;
+      return n;
+    };
+    const debit = (grant: Grant) => {
+      const balance = unitsOf(grant.remaining, grant.remainingUnits);
+      const remaining = balance - take(balance);
+      this.store.put<Grant>(grantKind, owner, {
+        ...grant,
+        remaining: amount(remaining),
+        remainingUnits: String(remaining),
+      });
+    };
+    if (paidPlan) debit(paidPlan);
+    else if (current.tokens) {
+      const used = spent + take(BigInt(current.tokens) * scale - spent);
+      this.store.put('billing-month', owner, {
+        id: freeId,
+        used: amount(used),
+        usedUnits: String(used),
+      });
+    }
+    for (const grant of credits) {
+      if (!left) break;
+      debit(grant);
+    }
+    return units - left;
   }
 
   /** Persist the provider receipt, immutable price reference and debit atomically. */
@@ -399,39 +451,7 @@ export class BillingService {
       const book = this.prices.read(saved.priceRevision);
       const { charge, units } = quote(book, book.revision, { ...usage, at: saved.at });
       if (units > 0n && this.metered(owner) && Number.isFinite(Date.parse(saved.at))) {
-        const { current, paidPlan, freeId, spent, credits } = this.ledger(
-          owner,
-          Date.parse(saved.at),
-        );
-        let left = units;
-        const take = (available: bigint) => {
-          const n = available > left ? left : available > 0n ? available : 0n;
-          left -= n;
-          return n;
-        };
-        const debit = (grant: Grant) => {
-          const balance = unitsOf(grant.remaining, grant.remainingUnits);
-          const remaining = balance - take(balance);
-          this.store.put<Grant>(grantKind, owner, {
-            ...grant,
-            remaining: amount(remaining),
-            remainingUnits: String(remaining),
-          });
-        };
-        if (paidPlan) debit(paidPlan);
-        else if (current.tokens) {
-          const used = spent + take(BigInt(current.tokens) * scale - spent);
-          this.store.put('billing-month', owner, {
-            id: freeId,
-            used: amount(used),
-            usedUnits: String(used),
-          });
-        }
-        for (const grant of credits) {
-          if (!left) break;
-          debit(grant);
-        }
-        charge.deducted = amount(units - left);
+        charge.deducted = amount(this.debit(owner, Date.parse(saved.at), units));
       }
       this.store.put('usage', 'system', {
         ...usage,

@@ -19,6 +19,7 @@ const writingTools = [
   'edit_file',
   'import_generated_asset',
   'export_video_clip',
+  'import_music',
   'import_reference_frame',
   'prepare_game_asset',
   'apply_subagent_changes',

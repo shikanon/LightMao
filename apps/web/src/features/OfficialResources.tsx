@@ -1,7 +1,8 @@
+import { ResourceTitle, StorageRate } from './ResourceNav';
+import { MusicLibrary } from './MusicLibrary';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
-  ArrowLeft,
   Bookmark,
   Check,
   CodeXml,
@@ -24,39 +25,63 @@ import { boards, topicFile, type Topic } from './official-resources';
 
 const fileIcons = { md: FileText, txt: Text, csv: FileSpreadsheet, ts: CodeXml, json: FileCode2 };
 
-export function OfficialResources({
-  openUser,
-  onBack,
-}: {
-  openUser: () => void;
-  onBack: () => void;
-}) {
-  const remote = useWorkspace().cloud.features?.publications === true;
+export function OfficialResources({ openUser }: { openUser: () => void }) {
+  const features = useWorkspace().cloud.features;
+  const [category, setCategory] = useState('声音');
+  const sounds = features?.officialMusic && category === '声音';
+  const [query, setQuery] = useState('');
+  const remote = !sounds && features?.publications === true;
   const { data, failed, retry } = usePublication<Catalog>('/api/official-resources', remote, 60000);
   const topics = remote ? data?.items : [];
   return (
     <div className="page-scroll">
       <div className="page-content library-page">
         <header className="page-heading">
-          <h1>官方资源</h1>
-          <button className="text-button" onClick={onBack}>
-            <ArrowLeft size={15} />
-            返回用户资源
-          </button>
+          <ResourceTitle official />
+          <StorageRate official />
         </header>
-        {failed && (
-          <button className="text-button" onClick={retry}>
-            资源同步失败，点击重试
-          </button>
-        )}
-        {topics ? (
-          topics.length ? (
-            <BuiltinFiles topics={topics} openUser={openUser} />
-          ) : (
-            <Empty icon={<Folder />} title="暂无官方资源" />
-          )
+        <div className="collection-toolbar">
+          <div className="tabs" role="group" aria-label="官方资源类别">
+            {(features?.officialMusic ? ['声音', '文档'] : ['文档']).map((k) => (
+              <button
+                key={k}
+                aria-pressed={k === (sounds ? '声音' : '文档')}
+                className={k === (sounds ? '声音' : '文档') ? 'selected' : ''}
+                onClick={() => setCategory(k)}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
+          {sounds && (
+            <div className="music-search">
+              <SearchBox
+                value={query}
+                onChange={setQuery}
+                placeholder="搜索标题、艺人、场景或氛围…"
+              />
+            </div>
+          )}
+        </div>
+        {sounds ? (
+          <MusicLibrary query={query} setQuery={setQuery} />
         ) : (
-          !failed && <p role="status">正在加载资源…</p>
+          <>
+            {failed && (
+              <button className="text-button" onClick={retry}>
+                资源同步失败，点击重试
+              </button>
+            )}
+            {topics ? (
+              topics.length ? (
+                <BuiltinFiles topics={topics} openUser={openUser} />
+              ) : (
+                <Empty icon={<Folder />} title="暂无官方文档" />
+              )
+            ) : (
+              !failed && <p role="status">正在加载资源…</p>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -140,7 +165,11 @@ function BuiltinFiles({ topics, openUser }: { topics: Topic[]; openUser: () => v
         const action = marked ? '取消收藏' : '收藏';
         return (
           <div className="builtin-file" key={t.id}>
-            <button className="builtin-open" onClick={() => setTopicId(t.id)} data-tooltip={t.intro}>
+            <button
+              className="builtin-open"
+              onClick={() => setTopicId(t.id)}
+              data-tooltip={t.intro}
+            >
               <Icon size={17} />
               <span>{t.title}</span>
               <small>{t.format.toUpperCase()}</small>
@@ -237,7 +266,7 @@ function TopicDialog({
       });
       setSaved(true);
       await w.refresh();
-      w.notify('已保存到用户资源');
+      w.notify('已转存到我的资源');
     } catch (e) {
       setError(e instanceof Error ? e.message : '保存失败，请重试');
     } finally {
@@ -302,7 +331,7 @@ function TopicDialog({
         {exists ? (
           <button className="button primary" onClick={openUser}>
             <Check size={16} />
-            查看用户资源
+            查看我的资源
           </button>
         ) : (
           <button
@@ -311,7 +340,7 @@ function TopicDialog({
             onClick={() => void save()}
           >
             <FolderPlus size={16} />
-            {saving ? '保存中…' : '保存到用户资源'}
+            {saving ? '保存中…' : '转存到我的资源'}
           </button>
         )}
       </footer>

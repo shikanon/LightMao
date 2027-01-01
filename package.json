@@ -118,6 +118,7 @@
     "mdast-util-gfm-table": "2.0.0",
     "micromark-extension-gfm-table": "2.1.1",
     "modern-web-guidance": "1.0.0",
+    "music-metadata": "^11.16.1",
     "node-forge": "1.4.2",
     "node-pty": "1.1.0",
     "parse5": "8.0.1",

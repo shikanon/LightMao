@@ -610,6 +610,7 @@ export interface SkillImportPreview {
   replaceId?: string;
 }
 export interface Asset {
+  soundKind?: import('./music.ts').SoundKind;
   id: string;
   name: string;
   mime: string;
@@ -628,6 +629,15 @@ export interface AssetFolder {
   createdAt: string;
 }
 export interface StorageInfo {
+  billing?: {
+    metered: boolean;
+    yuanPerGBMonth: number;
+    foodPerYuan: number;
+    bytes: number;
+    monthYuan: number;
+    deductedFood: number;
+    unpaidFood: number;
+  };
   driver: 'local' | 'oss';
   label: string;
   quotaBytes: number;
@@ -1264,6 +1274,7 @@ export interface CloudBootstrap {
     assetPromptReview?: boolean;
     assetPromptReviewPolicyVersion?: 'asset-prompt-fidelity-v1' | 'asset-prompt-fidelity-v2';
     publications?: boolean;
+    officialMusic?: boolean;
     capabilityModels?: boolean;
     permissionDefaults?: boolean;
     perception?: boolean;
