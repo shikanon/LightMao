@@ -8,7 +8,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { Account, type Work } from '../apps/agent/personal/account.ts';
 import { view } from '../apps/agent/personal/work.ts';
 import { personalDisplayText } from '../apps/agent/personal/display.ts';
-import { fixture, board } from './helpers/task-board.ts';
+import { heldGoalSnapshot, fixture, board } from './helpers/task-board.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
 import type {
   PersonalSnapshot as Snapshot,
@@ -1408,6 +1408,7 @@ test('pausing the assistant reviewer discards a late answer and only rechecks th
 
 test('pausing, resuming and cancelling a live Goal use the existing assignment even after a restart', async (t) => {
   const f = await setup(t);
+  heldGoalSnapshot(t, f.project.root);
   const start = await f.submit(
     '请在「' + f.project.name + '」持续整理原提纲 BOARD_HOLD_MAIN',
     plan(assignment(f.project.name, { workMode: 'goal' })),
@@ -1441,6 +1442,7 @@ test('pausing, resuming and cancelling a live Goal use the existing assignment e
 
 test('a correction from the user updates the same paused project Goal before continuation', async (t) => {
   const f = await setup(t);
+  heldGoalSnapshot(t, f.project.root);
   const request1 = await f.submit(
     '请在「' + f.project.name + '」持续整理原提纲 BOARD_HOLD_MAIN',
     plan(assignment(f.project.name, { workMode: 'goal' })),
@@ -1490,6 +1492,7 @@ test('a reviewer result for a replaced local file is ignored and cannot unblock 
 
 test('sequential undispatched amendments keep a single paused goal through another pause', async (t) => {
   const f = await setup(t);
+  heldGoalSnapshot(t, f.project.root);
   const start = await f.submit(
     '请在「' + f.project.name + '」整理原提纲 BOARD_HOLD_MAIN',
     plan(assignment(f.project.name, { workMode: 'goal' })),

@@ -7,7 +7,7 @@ import { WorkflowService } from '../apps/agent/workflows.ts';
 import type { PersonalSnapshot, PersonalWorkView } from '../packages/shared/personal-agent.ts';
 import { Store } from '../packages/shared/store.ts';
 import type { Run } from '../packages/shared/types.ts';
-import { fixture } from './helpers/task-board.ts';
+import { heldGoalSnapshot, fixture } from './helpers/task-board.ts';
 
 const base = '/local/personal';
 async function heldWork(t: TestContext, workMode: 'goal' | 'act' = 'goal') {
@@ -18,6 +18,7 @@ async function heldWork(t: TestContext, workMode: 'goal' | 'act' = 'goal') {
       title: '整理提纲', objective: '完成提纲', constraints: ['保留原有段落'], acceptance: ['核对提纲'],
     }],
   }));
+  if (workMode === 'goal') heldGoalSnapshot(t, f.project.root);
   // Initialize the secondary test connection before any Goal exists. Opening
   // WorkflowService during a live run would invoke host-restart recovery.
   const store = new Store(join(f.dir, 'local.sqlite'));

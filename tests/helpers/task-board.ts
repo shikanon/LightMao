@@ -11,6 +11,25 @@ import { DEFAULT_AGENT_MODEL } from '../../packages/shared/model-budget.ts';
 import type { TaskBoardData } from '../../packages/shared/task-board.ts';
 import type { LocalBootstrap } from '../../packages/shared/types.ts';
 
+import { IsolatedExecutor } from '../../apps/agent/isolation.ts';
+import { snapshotEngineProject } from '../../apps/agent/engine-snapshot.ts';
+
+// A held Goal needs a source fingerprint but never executes project code.
+// On Linux use the same read-only implementation as the native file worker.
+export function heldGoalSnapshot(t: TestContext, root: string) {
+  if (process.platform !== 'linux') return;
+  const original = IsolatedExecutor.prototype.file;
+  t.mock.method(IsolatedExecutor.prototype, 'file', async function (
+    this: IsolatedExecutor, ...args: Parameters<IsolatedExecutor['file']>
+  ) {
+    if (args[0] === root && !args[1] && args[2] === 'fingerprint_project') {
+      args[4]?.throwIfAborted();
+      return snapshotEngineProject(root, false, false);
+    }
+    return original.call(this, ...args);
+  });
+}
+
 export const board = (projectId: string) => '/local/board?projectId=' + projectId;
 type Method = 'POST' | 'PATCH' | 'DELETE' | 'PUT';
 
