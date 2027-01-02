@@ -124,9 +124,16 @@ for (const feedback of (process.platform === 'darwin' ? [false, true] : [true]))
       const page = receipt(yield ['read_skill_resource', { skillId: hit.id, path: 'SKILL.md' }]);
       assert.equal(page.data.version, skill.sha256);
       assert(page.data.data.text.includes(code));
-      yield ['write_file', { path: 'counter.cjs', content: code }];
       pageRef = page.ref;
-      if (feedback) return;
+      if (feedback) {
+        // Session documents are available even on hosts without project file isolation.
+        const created = receipt(yield ['session_files', { action: 'create', path: 'counter.md', text: code }]);
+        const { id, version } = created.data.item;
+        const checked = receipt(yield ['session_files', { action: 'read', id, version }]);
+        assert.equal(checked.data.text, code);
+        return;
+      }
+      yield ['write_file', { path: 'counter.cjs', content: code }];
       yield ['load_capabilities', { tools: ['verify_project', 'propose_project_memory'] }];
       const afterCheck = yield ['verify_project', { check: 'static' }];
       const verified = receipt(afterCheck);
@@ -155,9 +162,10 @@ for (const feedback of (process.platform === 'darwin' ? [false, true] : [true]))
       assert.equal(saved.data.requiresHumanApproval, false, JSON.stringify(saved.data));
       noteId = saved.data.noteId;
     }
-    const first = await turn(project, '创建一个计数为 42 的 CommonJS 模块并检查语法。', learn(), session);
+    const first = await turn(project, feedback ? '在会话资料中写一个计数为 42 的 CommonJS 模块示例。' :
+      '创建一个计数为 42 的 CommonJS 模块并检查语法。', learn(), session);
     if (feedback) await turn(project, quote, respond(), session);
-    assert.equal(await readFile(join(project.root, 'counter.cjs'), 'utf8'), code);
+    else assert.equal(await readFile(join(project.root, 'counter.cjs'), 'utf8'), code);
     assert(noteId);
     // Projection settles asynchronously after the run is terminal.
     const copy = join(project.root, '.lightmao', 'MEMORY.md');
