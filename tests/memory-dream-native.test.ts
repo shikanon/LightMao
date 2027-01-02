@@ -7,6 +7,8 @@ import { memoryTempDir } from './project-memory-fixture.ts';
 import { createApi } from '../apps/api/server.ts';
 import { createLocalAgent } from '../apps/agent/server.ts';
 import { historySnapshots } from '../apps/agent/memory-history-learning.ts';
+import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
+import { memoryContentSha } from '../apps/agent/memory-evidence.ts';
 
 test(
   'idle review goes through the authenticated gateway and accounts for both calls',
@@ -20,7 +22,8 @@ test(
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const body = JSON.parse(Buffer.concat(chunks).toString());
       requests.push(body);
-      const task = JSON.parse(body.messages.at(-1).content);
+      const prompt = body.messages.at(-1).content;
+      const task = prompt.startsWith('【记忆笔记标题】') ? {} : JSON.parse(prompt);
       const answer = task.claims
         ? {
             verdicts: [
@@ -33,7 +36,10 @@ test(
               },
             ],
           }
-        : {
+        : !task.samples ? {
+            candidates: [{ replaceText: '按姓名去重', proposedText: '对账清单仅红版按订单号去重。',
+              evidenceQuote: '对账清单仅红版按订单号去重。' }],
+          } : {
             findings: [
               {
                 title: '对账清单',
@@ -101,10 +107,13 @@ test(
         messages: [{ id: 'm', role: 'user', text: id + '对账清单仅红版按订单号去重。' }],
       });
     const path = '/local/projects/' + project.id + '/memory/idle-review';
+    const personalPulse = '/local/memory/idle-review/tick';
+    assert.equal((await post(personalPulse)).ran, false);
     assert.equal((await post(path + '/tick')).ran, false);
     assert.equal(requests.length, 0);
     await post(path, { dailyRuns: 1 });
-    assert.equal((await post(path + '/tick')).ran, true);
+    assert.equal((await post(personalPulse)).ran, true);
+    assert.equal((await post(personalPulse)).ran, false);
     assert.equal((await post(path + '/tick')).ran, false);
     assert.equal(requests.length, 2);
     assert.ok(requests.every((r) => r.model && !r.tools));
@@ -118,5 +127,30 @@ test(
       snapshot.findings[0].sources.map((s) => s.role),
       ['user', 'user'],
     );
+    const other = await post('/local/projects', { name: 'Idle-correction', engine: 'Web' });
+    const otherPath = '/local/projects/' + other.id + '/memory/idle-review';
+    const quote = '对账清单仅红版按订单号去重。';
+    for (const id of ['third', 'fourth']) local.store.put('session', owner, {
+      id, projectId: other.id, status: 'completed', updatedAt: new Date(Date.now() - 600000).toISOString(),
+      messages: [{ id: 'msg', role: 'user', text: quote }],
+    });
+    const notes = new ProjectMemoryFiles(local.store, other.root);
+    const id = await notes.createIntakeDraft(owner, other.id, 'sample.md', {
+      title: '对账清单', category: 'decisions', body: '按姓名去重',
+      source: { sessionId: 'third', ref: 'msg', quote, sha256: memoryContentSha(quote), kind: 'message' },
+    });
+    await notes.review(owner, other.id, id, 1, 'approved');
+    await post(otherPath, { dailyRuns: 1, reviewNotes: true });
+    assert.equal((await post(otherPath + '/tick')).ran, true);
+    assert.equal(requests.length, 4);
+    assert.equal(notes.listDreamCandidates(owner, other.id, 'pending').length, 1);
+    assert.equal((await notes.entry(owner, other.id, id)).text, '按姓名去重');
+    assert.deepEqual(historySnapshots(local.store, owner, other.id), []);
+    assert.equal(notes.listDreamCandidates(owner, project.id).length, 0);
+    const correction = (await local.app.inject({ method: 'GET', url: otherPath, headers })).json();
+    assert.equal(correction.lastKind, 'notes');
+    assert.equal(correction.calls, 2);
+    assert.equal(correction.tokens, 60);
+    assert.equal((await post(otherPath + '/tick')).ran, false);
   },
 );

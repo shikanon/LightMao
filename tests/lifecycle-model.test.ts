@@ -320,6 +320,9 @@ test('delivery: a draft cannot substitute for terminal receipts from both comman
     );
     const recovery = new ActProcessRecovery(
       {
+        async waitForSettlement() {
+          assert.fail('must not wait on interactive input or already available receipts');
+        },
         async acceptance() {
           return { blocked: [...pending.keys()], services: [] };
         },

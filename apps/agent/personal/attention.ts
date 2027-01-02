@@ -45,7 +45,7 @@ export function progress(
   const limit = filter === 'all' ? 80 : 24;
   const visible = list.slice(0, limit);
   const lines = visible.map((w, i) => {
-    const note = w.decision?.question || w.detail;
+    const note = w.decision?.question || (w.state === 'running' && w.progress?.phase) || w.detail;
     return (
       i +
       1 +

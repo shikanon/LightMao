@@ -12,7 +12,7 @@ import {
 } from '../apps/agent/memory-history-learning.ts';
 import { ProjectMemoryFiles } from '../apps/agent/project-memory-files.ts';
 import { matchesHistoryScope, reviewedDreamModel } from '../apps/agent/dream-evidence.ts';
-import { idleBudget, idleDream } from '../apps/agent/dream-idle.ts';
+import { idleBudget, idleDream, nextIdleProject } from '../apps/agent/dream-idle.ts';
 import { ToolContextArchive } from '../apps/agent/tool-context.ts';
 import { historyTrace } from '../apps/agent/history-traces.ts';
 import { modelFailureHints } from '../apps/agent/memory-failure-hints.ts';
@@ -157,6 +157,84 @@ test('reviewing edits uses the physical model cache key separately from approval
   await mem.decideDreamCandidate(owner, project, edit.id, 'approved');
   assert.equal((await mem.entry(owner, project, id)).text, claim);
 });
+test('personal idle pulses rotate only enabled projects and reserve one visit across windows', async t => {
+  const { store } = await fixture(t);
+  idleBudget(store, owner, project, 0);
+  idleBudget(store, 'another-owner', project, 1);
+  assert.equal(nextIdleProject(store, owner), undefined);
+  idleBudget(store, owner, 'red', 1);
+  idleBudget(store, owner, 'blue', 1);
+  const first = nextIdleProject(store, owner);
+  assert.ok(first === 'red' || first === 'blue');
+  assert.equal(nextIdleProject(store, owner), undefined);
+  const previous = store.list<{ id: string; projectId: string }>('memory-idle-dream', owner)
+    .find(row => row.projectId === first)!;
+  store.put('memory-idle-dream', owner, { ...previous, lastVisit: Date.now() - 190_000 });
+  assert.equal(nextIdleProject(store, owner), first === 'red' ? 'blue' : 'red');
+  assert.equal(nextIdleProject(store, 'another-owner'), project);
+});
+
+test('idle note corrections are opt-in, share the history budget, skip unchanged evidence and require approval', async t => {
+  const { store, root, mem } = await fixture(t);
+  const text = 'one' + claim;
+  const id = await mem.createIntakeDraft(owner, project, 'sample.md', {
+    title, category: 'decisions', body: '按姓名去重',
+    source: { sessionId: 'one', ref: 'msg', quote: text, sha256: memoryContentSha(text), kind: 'message' },
+  });
+  await mem.review(owner, project, id, 1, 'approved');
+  const nextWindow = () => {
+    const [b] = store.list<{ id: string }>('memory-idle-dream', owner);
+    store.put('memory-idle-dream', owner, { ...b, lastAt: Date.now() - 20 * 60_000 });
+  };
+  assert.equal(idleBudget(store, owner, project, 3).reviewNotes, false);
+  const empty = reviewedDreamModel(async () => ({ text: '{"findings":[]}', tokens: 111 }), 'a');
+  await idleDream(store, owner, project, root, () => true, async () => {}, async () => empty);
+  assert.equal(idleBudget(store, owner, project).lastKind, 'history');
+  assert.deepEqual(mem.listDreamCandidates(owner, project), []);
+  nextWindow();
+  idleBudget(store, owner, project, 3, true);
+  let requests = 0;
+  const caller = reviewedDreamModel(async ({ prompt }) => {
+    requests++;
+    return { tokens: 20, text: JSON.stringify(prompt.includes('"claims":')
+      ? { verdicts: [yes] }
+      : { candidates: [{ replaceText: '按姓名去重', proposedText: claim, evidenceQuote: text }] }) };
+  }, 'a');
+  const tick = () => idleDream(store, owner, project, root, () => true, async () => {}, async () => caller);
+  await Promise.all([tick(), tick()]);
+  assert.equal(requests, 2);
+  const budget = idleBudget(store, owner, project);
+  assert.equal(budget.lastKind, 'notes');
+  assert.equal(budget.lastFindings, 1);
+  assert.equal(budget.runs, 2);
+  assert.equal(budget.calls, 3);
+  assert.equal(budget.tokens, 151);
+  assert.equal(mem.listDreamCandidates(owner, project, 'pending').length, 1);
+  assert.equal((await mem.entry(owner, project, id)).text, '按姓名去重');
+  nextWindow();
+  assert.equal(await tick(), undefined);
+  assert.equal(requests, 2);
+  assert.equal(idleBudget(store, owner, project).runs, 2);
+  assert.equal(idleBudget(store, owner, project, 0).reviewNotes, false);
+});
+
+test('foreground work aborts a pending idle model request and prevents publication', async t => {
+  const { store, root } = await fixture(t);
+  idleBudget(store, owner, project, 1);
+  const window = new AbortController();
+  const complete = reviewedDreamModel(async ({ signal }) => {
+    assert.ok(signal);
+    window.abort();
+    signal.throwIfAborted();
+    return { text: JSON.stringify({ findings: [lesson] }) };
+  }, 'foreground');
+  await assert.rejects(idleDream(store, owner, project, root, () => true,
+    async () => {}, async () => complete, window.signal), { name: 'AbortError' });
+  assert.deepEqual(historySnapshots(store, owner, project), []);
+  assert.equal(idleBudget(store, owner, project).lastResult, 'failed');
+  assert.equal(idleBudget(store, owner, project).calls, 1);
+});
+
 test('idle learning defaults off and charges one bounded batch across concurrent clients', async (t) => {
   const { store, root, model, log } = await fixture(t);
   let free = true;

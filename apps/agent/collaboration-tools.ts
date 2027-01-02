@@ -1,3 +1,6 @@
+import { isAbsolute, join } from 'node:path';
+import { projectDeliveryPath } from './delivery-files.ts';
+import { validDeliveryPath } from '../../packages/shared/run-results.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -33,6 +36,7 @@ export function createCollaborationTools(o: {
   service: CollaborationService;
   ground: GroundTruthService;
   changes?: Pick<SubagentChangesService, 'review'>;
+  deliveryRoot?: (task: SubAgentTask) => string | undefined;
   selectLesson?: (taskId: string, checkpointId: string) => {id: string};
   owner: string;
   project: string;
@@ -87,6 +91,23 @@ export function createCollaborationTools(o: {
       }
     },
   });
+  // Only the handoff view changes. The signed branch manifest and write
+  // leases keep their internal keys, so displaying a file cannot grant access.
+  function handoff<T extends SubAgentTask>(task: T) {
+    if (!o.deliveryRoot || !task.changes?.length) return task;
+    try {
+      const root = o.deliveryRoot(task);
+      if (root) {
+        const expand = <F extends {path:string}>(file: F) => {
+          if (!validDeliveryPath(file.path) || isAbsolute(file.path)) throw Error('无效的交付路径。');
+          return { ...file, path: join(root, file.path) };
+        };
+        return { ...task, deliveryRoot: root, changes: task.changes.map(expand),
+          ...(task.deletedFiles && {deletedFiles:task.deletedFiles.map(expand)}) };
+      }
+    } catch { /* Historical branch no longer available. Do not guess a replacement. */ }
+    return { ...task, changes: [], deletedFiles: [], deliveryUnavailable: '原工作目录不可用，需要重新核对。' };
+  }
   function attachSelectedLesson<T extends SubAgentTask>(task: T, select: boolean | undefined) {
     if (!select || !o.selectLesson) return task;
     // The primary operation already committed. Do not report a failed verify
@@ -184,14 +205,14 @@ export function createCollaborationTools(o: {
             input.waitSeconds,
             signal,
           );
-          return { ...task, hostObservation: o.service.observation(o.owner, o.project, task.id) };
+          return { ...handoff(task), hostObservation: o.service.observation(o.owner, o.project, task.id) };
         }
         const view = o.service.view(o.owner, o.session, o.project, o.run);
         return {
           ...view,
           observedAt: new Date().toISOString(),
           tasks: view.tasks.map((task) => ({
-            ...task,
+            ...handoff(task),
             hostObservation: o.service.observation(o.owner, o.project, task.id),
           })),
         };
@@ -205,7 +226,7 @@ export function createCollaborationTools(o: {
       async (args) => {
         const v = idInput.extend({ evidenceId: z.uuid().optional(), selectLesson: z.boolean().optional() }).parse(args);
         currentTask(v.taskId, true);
-        return attachSelectedLesson(await o.service.verify(o.owner, o.project, o.run, v.taskId, v.evidenceId), v.selectLesson);
+        return handoff(attachSelectedLesson(await o.service.verify(o.owner, o.project, o.run, v.taskId, v.evidenceId), v.selectLesson));
       },
       true,
     ),
@@ -219,7 +240,7 @@ export function createCollaborationTools(o: {
           .extend({ evidenceId: z.uuid().optional(), selectLesson: z.boolean().optional() })
           .parse(args);
         currentTask(taskId, true);
-        return attachSelectedLesson(await applySubagentChanges({ ...o, taskId, evidenceId, signal }), selectLesson);
+        return handoff(attachSelectedLesson(await applySubagentChanges({ ...o, taskId, evidenceId, signal }), selectLesson));
       },
       true,
     ),
@@ -258,6 +279,15 @@ export function createCollaborationTools(o: {
             },
             false,
             (args) => {
+              if (o.deliveryRoot && args && typeof args === 'object' && 'taskId' in args && 'path' in args &&
+                  typeof args.taskId === 'string' && typeof args.path === 'string' &&
+                  isAbsolute(args.path) && validDeliveryPath(args.path)) {
+                currentTask(args.taskId);
+                const root = o.deliveryRoot(o.service.get(o.owner, o.project, args.taskId));
+                const path = root && projectDeliveryPath(root, args.path);
+                if (!path) throw Error('请使用本次子任务交付回执中的文件路径。');
+                args = { ...args, path };
+              }
               validateSubagentChangesToolArguments(args);
               return args;
             },

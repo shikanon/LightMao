@@ -203,13 +203,15 @@ export class TaskBoard {
       name: string;
       prompt: string;
       assetIds: string[];
+      workMode?: 'act' | 'goal';
       work: NonNullable<BoardTask['personalWork']>;
     },
     bind: (task: BoardTask) => void,
   ) {
     if (!this.host.personal) return fail(409, '个人助手暂不可用');
     const { projectId, sessionId } = args;
-    const item = input.parse({ prompt: args.prompt, assetIds: args.assetIds });
+    if (args.work.readOnly && args.workMode === 'goal') fail(409, '只读调研不能启动执行目标。');
+    const item = input.parse({ prompt: args.prompt, assetIds: args.assetIds, workMode: args.workMode });
     const db = this.host.store.db;
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -353,7 +355,7 @@ export class TaskBoard {
           goal.sessionId === final.sessionId && goal.projectId === final.projectId &&
           goal.lastRunId === final.id && goal.completion && goal.completion.contractHash === goal.contractHash) {
         for (const proof of goal.evidence) {
-          if (proof.kind === 'file' && proof.goalReport !== 'local' && proof.sha256 && proof.verifiedAt &&
+          if (proof.kind === 'file' && !proof.goalReport && proof.sha256 && proof.verifiedAt &&
               (!proof.runId || runIds.includes(proof.runId)) &&
               (!goal.completion.sourceVersion || proof.sourceVersion === goal.completion.sourceVersion))
             verified.push(proof.ref);

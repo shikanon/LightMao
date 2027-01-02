@@ -89,6 +89,7 @@ export type WorkState =
   | 'preparing'
   | 'queued'
   | 'running'
+  | 'assessing'
   | 'decision'
   | 'blocked'
   | 'reported'
@@ -106,6 +107,7 @@ export const workLabels: Record<WorkState, string> = {
   preparing: '准备派发',
   queued: '排队中',
   running: '执行中',
+  assessing: '轻喵独立验收中',
   decision: '等你选择',
   blocked: '需要处理',
   reported: '已回复',
@@ -123,6 +125,12 @@ export interface WorkDecision {
 }
 export interface PersonalWorkView {
   id: string;
+  workMode?: 'act' | 'goal';
+  goalId?: string;
+  personalGoalId?: string;
+  repairRound?: number;
+  progressSeq?: number;
+  progress?: string;
   planId: string;
   title: string;
   projectName: string;
@@ -156,6 +164,7 @@ export interface PersonalMessage {
   localOnly?: boolean;
   files?: string[];
   report?: { more: boolean; length: number };
+  assessmentSummary?: string;
   sessionPaths?: string[];
   delivery?: { taskId: string; sessionId: string; projectId: string; title: string; runId?: string };
 }
@@ -318,6 +327,7 @@ export function workActions(state: WorkState): WorkAction[] {
       return ['pause', 'cancel'];
     case 'queued':
     case 'running':
+    case 'assessing':
     case 'decision':
       return ['pause', 'cancel', 'takeover'];
     case 'paused':

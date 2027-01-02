@@ -93,7 +93,7 @@ function fixture(t: { after: (fn: () => void) => void }, suppliedText?: string) 
     return run;
   };
   addRun();
-  const file = (run = 'previous', offset = 7, limit = 39, firstLine?: number) => {
+  const file = (run = 'previous', offset = 7, limit = 39, firstLine?: number, requested = path) => {
     const end = Math.min(sourceText.length, offset + limit);
     const text = sourceText.slice(offset, end);
     const header = {
@@ -106,7 +106,7 @@ function fixture(t: { after: (fn: () => void) => void }, suppliedText?: string) 
     return archive.save(
       { ...scope, runId: run },
       { id: 'file-' + count++, name: 'read_file',
-        arguments: { path, limit, ...(firstLine === undefined ? { offset } : { line: firstLine }) } },
+        arguments: { path: requested, limit, ...(firstLine === undefined ? { offset } : { line: firstLine }) } },
       {
         content: [
           {
@@ -182,6 +182,17 @@ function fixture(t: { after: (fn: () => void) => void }, suppliedText?: string) 
     read,
   };
 }
+
+test('absolute file reads are only reusable under the recorded project root', (t) => {
+  const f = fixture(t);
+  const root = join(tmpdir(), 'project-a');
+  f.addRun('bound', { deliveryRoot: root });
+  f.file('previous', 7, 39, undefined, join(root, f.path));
+  f.file('bound', 7, 39, undefined, join(tmpdir(), 'project-b', f.path));
+  assert.equal(f.read().entries.length, 0);
+  f.file('bound', 7, 39, undefined, join(root, f.path));
+  assert.equal(f.read().entries.length, 1);
+});
 
 test('a same-source browser ReferenceError binds an exact line read even when the declaration is missing', (t) => {
   const prefix = 'const uiScale = 1;\n';

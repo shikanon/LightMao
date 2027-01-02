@@ -184,7 +184,7 @@ function classify(
 // Only the model declares what the user asked for. Match the canonical path
 // exactly and compare the corresponding snapshot, never a neighbouring file.
 export function deliveryRequirement(rules: readonly TaskConstraint[] | undefined, path: string) {
-  const rule = rules?.findLast((r) => r.action === 'deliver' && r.path === path);
+  const rule = rules?.findLast((r) => r.action === 'deliver' && (r.path === path || r.projectRef === path));
   return rule?.value === 'require' ? rule : undefined;
 }
 function jsonRequired(rule: TaskConstraint | undefined, path: string) {

@@ -67,8 +67,8 @@ export function messageFiles(tree: Node, { root, files = [], sessionPaths, previ
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(root);
   const same = (a: string, b: string) => (windows ? a.toLowerCase() === b.toLowerCase() : a === b);
   const outputs = files
-    .map((f) => f.path)
-    .filter((p) => linkedProjectFile(encodeURI(p), root) === p);
+    .map((f) => linkedProjectFile(encodeURI(f.path), root))
+    .filter((p): p is string => !!p);
   function directory(value: string, relativeSection = false) {
     const dir = value.trim().replace(/[\\/]+$/, '');
     const path = linkedProjectPath(dir, root);

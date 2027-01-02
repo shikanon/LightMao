@@ -13,6 +13,8 @@ export type ProjectMemoryAuth = { owner: string; root: string };
 
 export type ProjectMemoryRouteDeps = {
   idle?: () => boolean;
+  idleOwner?: (req: FastifyRequest) => string;
+  idleSignal?: () => AbortSignal;
   /** Build the real host-side model caller for an authorized request. */
   dreamComplete?: (
     req: FastifyRequest,

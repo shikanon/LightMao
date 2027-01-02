@@ -1,4 +1,11 @@
-import { now, type Run, type ToolDetail } from '../../../packages/shared/types.ts';
+import { now, type AgentGoal, type Run, type ToolDetail } from '../../../packages/shared/types.ts';
+import {
+  assignedWork,
+  bindPersonalGoal,
+  boundGoal,
+  goalProgress,
+  releasePersonalGoal,
+} from './goals.ts';
 import {
   workActions,
   workLabels,
@@ -25,6 +32,14 @@ import { guidance, publish, userSources } from './plan.ts';
 import { normalize } from './intent.ts';
 import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 import { desktopObservations } from '../desktop-runtime.ts';
+import {
+  assess,
+  InvalidAssessment,
+  reviewMaterial,
+  type Judgment,
+  type ReviewInput,
+} from './evaluation.ts';
+import { personalContextText } from './display.ts';
 import { reportReceipt } from './reports.ts';
 
 // Filter discovery and validate at dispatch. New capabilities must explicitly opt in.
@@ -45,7 +60,8 @@ const readTools = new Set([
   'search_tool_result',
   'search_archive',
   'project_memory',
-  'read_skill_resource', 'search_capabilities',
+  'read_skill_resource',
+  'search_capabilities',
   'read_session_history',
   'list_references',
   'analyze_attachment',
@@ -117,6 +133,28 @@ export function researchEvidence(
 }
 
 export type WorkHost = {
+  pauseGoal: (owner: string, goal: AgentGoal) => Promise<void>;
+  resumeGoal: (owner: string, goal: AgentGoal) => AgentGoal;
+  amendGoal: (
+    owner: string,
+    goal: AgentGoal,
+    text: string,
+    messageId: string,
+    commit: (updated: AgentGoal) => void,
+  ) => AgentGoal;
+  credential: (owner: string) => string;
+  reviewAccess: (
+    owner: string,
+    token: string,
+    projectId: string,
+    signal: AbortSignal,
+  ) => Promise<{ read: boolean; fullDisk: boolean }>;
+  evaluate: (
+    owner: string,
+    token: string,
+    input: ReviewInput,
+    signal: AbortSignal,
+  ) => Promise<Judgment>;
   board: TaskBoard;
   projects: ProjectService;
   decisions: UserDecisions;
@@ -124,9 +162,12 @@ export type WorkHost = {
   authorize: (owner: string, token: string) => Promise<unknown>;
   stop: (owner: string, runId: string) => Promise<unknown>;
 };
-export const diagnostic = (error: unknown) =>
-  safeDiagnosticText(error instanceof Error ? error.message : '操作未完成，请重试。', 550) ||
-  '操作未完成，请重试。';
+export const diagnostic = (error: unknown) => {
+  const text = error instanceof Error ? error.message : '';
+  if (text.includes('completion_candidate requires candidateId'))
+    return '项目评审没有返回对应的交付编号，无法确认验收结果。已保留原文件和会话。';
+  return safeDiagnosticText(text, 550) || '操作未完成，请重试。';
+};
 function waitsForResult(all: Work[], work: Work) {
   return all.some(
     (next) =>
@@ -150,6 +191,12 @@ export function view(w: Work): PersonalWorkView {
   } = w;
   return {
     id,
+    workMode: w.workMode ?? 'act',
+    goalId: w.binding?.goalId,
+    personalGoalId: w.loop?.id,
+    repairRound: w.loop?.rounds.length,
+    progressSeq: w.progress?.seq,
+    progress: state === 'running' ? w.progress?.phase : undefined,
     planId: w.planId,
     projectId,
     projectName,
@@ -160,15 +207,26 @@ export function view(w: Work): PersonalWorkView {
     decision,
     sessionId,
     detail,
-    ...(state === 'blocked' && w.binding?.runId && w.binding.sessionId === sessionId &&
-      w.binding.projectId === projectId && { blockedRunId: w.binding.runId }),
-    allowed: workActions(state).filter((action) => action !== 'takeover' || !!sessionId),
+    ...(state === 'blocked' &&
+      w.binding?.runId &&
+      w.binding.sessionId === sessionId &&
+      w.binding.projectId === projectId && { blockedRunId: w.progress?.runId ?? w.binding.runId }),
+    allowed: workActions(state)
+      .map((action): WorkAction => (action === 'retry' && w.binding?.goalId ? 'resume' : action))
+      .filter((action) => action !== 'takeover' || !!sessionId),
   };
 }
 
 export class PersonalWork {
   private preparing = new Map<string, Promise<void>>();
   private closing = false;
+  private evaluations = new Map<
+    string,
+    { account: string; controller: AbortController; promise: Promise<void> }
+  >();
+  leave(a: Account) {
+    for (const job of this.evaluations.values()) if (job.account === a.key) job.controller.abort();
+  }
   constructor(
     readonly host: WorkHost,
     private active: (a: Account) => Account | undefined,
@@ -203,6 +261,14 @@ export class PersonalWork {
       hash(brief.work.sourceIds) !== hash(w.sourceIds) ||
       hash(brief.work.sourceTexts ?? []) !== hash(w.sourceTexts ?? []) ||
       brief.work.intent !== w.intent ||
+      brief.work.workMode !== w.workMode ||
+      brief.work.externalCount !== w.externalCount ||
+      brief.work.textOnly !== w.textOnly ||
+      brief.work.expectFiles !== w.expectFiles ||
+      brief.work.review !== w.review ||
+      hash(brief.work.externalActions ?? []) !== hash(w.externalActions ?? []) ||
+      hash([brief.work.constraints, brief.work.acceptance, brief.work.objective]) !==
+        hash([w.constraints, w.acceptance, w.objective]) ||
       !w.sourceIds.length ||
       !w.sourceIds.every((id) => {
         const msg = a.get<RecordMessage>('message', id);
@@ -255,6 +321,7 @@ export class PersonalWork {
       !w.seen ||
       (w.notice === 'confirm' && !w.approved) ||
       w.instructions !== task.prompt ||
+      (w.workMode ?? 'act') !== task.workMode ||
       !b ||
       b.taskId !== task.id ||
       b.laneId !== task.laneId ||
@@ -275,15 +342,64 @@ export class PersonalWork {
     if (!this.dependencies(a, w)) reject(409, '上游交付尚未确认。');
     return w;
   }
-  userSources(a: Account, task: BoardTask) {
-    return userSources(a, this.check(a, task));
+  userSources(a: Account, w: Work) {
+    return userSources(a, w);
   }
-  policy(a: Account, task: BoardTask) {
-    return guidance(this.check(a, task));
+  policy(w: Work) {
+    return guidance(w);
+  }
+  follow(a: Account, sessionId: string, goalId: string) {
+    const w = assignedWork(a, goalId);
+    if (!w) return;
+    this.verifySources(a, w);
+    const g = boundGoal(a, w);
+    const b = w.binding!;
+    const project = this.host.projects.get(b.projectId, a.owner);
+    if (
+      this.closing ||
+      !g ||
+      sessionId !== g.sessionId ||
+      w.workMode !== 'goal' ||
+      !w.seen ||
+      (w.notice === 'confirm' && !w.approved) ||
+      !['running', 'blocked', 'paused'].includes(w.state) ||
+      project.revision !== w.projectRevision ||
+      project.root !== w.root ||
+      project.status !== 'active' ||
+      project.access !== 'write' ||
+      !this.dependencies(a, w)
+    )
+      reject(409, '项目、授权或委托已变化，目标暂不继续。');
+    userSources(a, w);
+    return w;
+  }
+  canSchedule(a: Account, goal: AgentGoal) {
+    try {
+      this.follow(a, goal.sessionId, goal.id);
+      return true;
+    } catch {
+      return false;
+    }
   }
   started(a: Account, task: BoardTask, run: Run) {
     const w = this.check(a, task);
-    a.update(w, { state: 'running', binding: { ...w.binding!, runId: run.id } });
+    const binding = { ...w.binding!, runId: run.id };
+    if (w.workMode === 'goal') {
+      const goal = run.goalId && a.store.get<AgentGoal>('agent-goal', run.goalId, a.owner);
+      if (
+        !goal ||
+        !goal.contractHash ||
+        goal.projectId !== w.projectId ||
+        goal.sessionId !== w.sessionId ||
+        !goal.supervision?.enabled ||
+        goal.objective !== w.instructions.trim()
+      )
+        reject(409, '无法确认委托的独立评审目标。');
+      binding.goalId = goal.id;
+      binding.contractHash = goal.contractHash;
+      bindPersonalGoal(a, w, goal.id);
+    }
+    a.update(w, { state: 'running', binding });
   }
 
   private dependencies(a: Account, w: Work) {
@@ -297,6 +413,7 @@ export class PersonalWork {
   }
 
   private blocked(a: Account, w: Work, why: string) {
+    if (w.state === 'blocked' && w.detail === why) return;
     a.transaction(() => {
       a.update(w, { state: 'blocked', decision: undefined, detail: why });
       a.say('「' + w.title + '」需要处理。' + why, { kind: 'question', workIds: [w.id] });
@@ -363,6 +480,57 @@ export class PersonalWork {
         check();
         if (project.revision !== w.projectRevision || project.name !== w.projectName)
           reject(409, '计划展示后项目发生变化，暂未派发，请重新确认。');
+        if (w.pendingGoal?.goalId) {
+          const pending = w.pendingGoal;
+          let g = boundGoal(a, { ...w, binding: pending })!;
+          const old = this.host.board.personalTask(a.owner, w.id, pending);
+          if (
+            !old ||
+            old.task.status !== 'blocked' ||
+            old.task.personalWork?.revision !== pending.revision ||
+            g.currentRunId ||
+            ['completed', 'active', 'reviewing'].includes(g.status)
+          )
+            reject(409, '补充前的目标或会话已变化。');
+          // Commit each genuine, previously undelivered user message with
+          // the exact new contract hash. A retry resumes at the first gap.
+          const sources = userSources(a, w).filter((m) => !pending.appliedSources.includes(m.id));
+          if (!sources.length) reject(409, '没有新的补充要求，原目标保持暂停。');
+          for (const source of sources) {
+            g = this.host.amendGoal(a.owner, g, source.text, source.id, (updated) => {
+              const current = check();
+              const { revision, appliedSources, ...binding } = current.pendingGoal!;
+              binding.contractHash = updated.contractHash;
+              if (source !== sources.at(-1)) {
+                a.update(current, {
+                  pendingGoal: {
+                    ...binding,
+                    revision,
+                    appliedSources: [...appliedSources, source.id],
+                  },
+                });
+                return;
+              }
+              old.task.prompt = w.instructions;
+              old.task.personalWork!.revision = w.revision;
+              a.store.put('board-lane', a.owner, old.lane);
+              bindPersonalGoal(a, w, updated.id);
+              a.update(current, {
+                pendingGoal: undefined,
+                binding,
+                state: 'paused',
+                detail: undefined,
+              });
+            });
+          }
+          try {
+            this.host.resumeGoal(a.owner, g);
+            a.update(a.work(w.id), { state: 'running' });
+          } catch (e) {
+            this.blocked(a, a.work(w.id), diagnostic(e));
+          }
+          return;
+        }
         const discussion = w.discussion
           ? a.get<RecordMessage>('message', w.discussion.id)?.text
           : undefined;
@@ -375,6 +543,7 @@ export class PersonalWork {
               projectId: project.id,
               name: w.title,
               prompt: w.instructions,
+              workMode: w.workMode,
               assetIds: files.ids,
               sessionId: w.sessionId,
               work: { id: w.id, revision: w.revision, readOnly: w.intent === 'research' },
@@ -468,7 +637,17 @@ export class PersonalWork {
   private settleStop(a: Account, w: Work) {
     const target = w.stopAs ?? 'stopped';
     const release = target === 'taken' || target === 'stopped';
-    const binding = w.binding ?? (release ? w.previous?.at(-1) : undefined);
+    if (!release && (w.binding?.goalId || w.loop?.checkOnly || w.pendingGoal))
+      return a.update(w, {
+        state: target,
+        stopAs: undefined,
+        decision: undefined,
+        detail: undefined,
+      });
+    const binding = w.binding ?? w.pendingGoal ?? (release ? w.previous?.at(-1) : undefined);
+    if (w.binding?.goalId) releasePersonalGoal(a, w);
+    if (w.pendingGoal)
+      releasePersonalGoal(a, { ...w, revision: w.pendingGoal.revision, binding: w.pendingGoal });
     const task = binding && this.host.board.retirePersonal(a.owner, w.id, binding, release);
     if (task && !task.runId) {
       const scope = { ownerId: a.owner, projectId: task.projectId };
@@ -480,12 +659,22 @@ export class PersonalWork {
       stopAs: undefined,
       detail: undefined,
       binding: undefined,
+      pendingGoal: undefined,
       previous: w.binding ? [...(w.previous ?? []), w.binding] : w.previous,
     });
   }
   private async interrupt(a: Account, w: Work, target: 'paused' | 'stopped' | 'taken') {
+    const goal = target === 'taken' ? undefined : boundGoal(a, w);
+    this.evaluations.get(w.id)?.controller.abort();
     const current = a.update(w, { state: 'stopping', stopAs: target, decision: undefined });
-    if (w.binding?.runId && target !== 'taken') {
+    if (goal && goal.status !== 'completed') {
+      try {
+        await this.host.pauseGoal(a.owner, goal);
+      } catch (error) {
+        if (a.work(w.id).state === 'stopping') this.blocked(a, current, diagnostic(error));
+        throw error;
+      }
+    } else if (w.binding?.runId && target !== 'taken') {
       const run = a.store.get<Run>('run', w.binding.runId, a.owner);
       if (
         run?.status === 'running' &&
@@ -514,6 +703,34 @@ export class PersonalWork {
       const paused = await this.interrupt(a, old, 'paused');
       if (paused.state !== 'paused') reject(409, '请先核对原委托的最新状态。');
       w.previous = paused.previous;
+      if (paused.pendingGoal) {
+        if (
+          w.workMode !== 'goal' ||
+          hash(w.assets) !== hash(old.assets) ||
+          hash(w.discussion ?? null) !== hash(old.discussion ?? null)
+        )
+          reject(409, '请单独安排新附件或调研，原目标与补充要求已保留。');
+        w.pendingGoal = paused.pendingGoal;
+      }
+      const goal = boundGoal(a, paused);
+      if (paused.binding && (goal || paused.loop?.checkOnly)) {
+        if (goal && goal.status !== 'completed') {
+          if (
+            w.workMode !== 'goal' ||
+            hash(w.assets) !== hash(old.assets) ||
+            hash(w.discussion ?? null) !== hash(old.discussion ?? null)
+          )
+            reject(409, '原目标已暂停。修改附件或改为只读调研时，请单独安排以保留原交付。');
+          w.pendingGoal = {
+            ...paused.binding,
+            revision: paused.revision,
+            appliedSources: paused.sourceIds,
+          };
+        } else {
+          w.previous = [...(paused.previous ?? []), paused.binding];
+          releasePersonalGoal(a, paused);
+        }
+      }
       w.version = paused.version + 1;
     }
   }
@@ -544,6 +761,33 @@ export class PersonalWork {
       return;
     }
     if (action === 'retry' || action === 'resume') {
+      if (w.binding && (w.binding.goalId || w.loop?.checkOnly)) {
+        const activation = this.active(a);
+        await this.host.authorize(a.owner, token);
+        const project = await this.host.projects.requireAccess(
+          w.binding.projectId,
+          a.owner,
+          w.intent === 'execute',
+          w.root,
+        );
+        if (
+          !activation ||
+          this.active(a) !== activation ||
+          a.work(w.id).version !== version ||
+          project.revision !== w.projectRevision ||
+          !this.dependencies(a, w)
+        )
+          reject(409, '原委托或项目已变化。');
+        this.verifySources(a, w);
+        const goal = boundGoal(a, w);
+        if (goal && goal.status !== 'completed') {
+          this.follow(a, goal.sessionId, goal.id);
+          if (!['active', 'reviewing'].includes(goal.status)) this.host.resumeGoal(a.owner, goal);
+        }
+        a.update(w, { state: w.loop?.checkOnly ? 'assessing' : 'running', detail: undefined });
+        this.observe(a);
+        return;
+      }
       const current = await this.interrupt(a, w, 'paused');
       if (current.state !== 'paused') reject(409, '原委托尚未停下。');
       // Re-check the actual project before a retry. A rename or re-authorized
@@ -604,7 +848,7 @@ export class PersonalWork {
     body: { id: string; index: number } | { id: string; customText: string },
   ) {
     const w = a.work(id);
-    const run = w.binding?.runId;
+    const run = boundGoal(a, w)?.currentRunId ?? w.binding?.runId;
     if (
       !run ||
       w.version !== version ||
@@ -639,9 +883,10 @@ export class PersonalWork {
     for (const w of a.watched()) {
       try {
         if (w.state === 'stopping') {
-          const r = w.binding?.runId
-            ? a.store.get<Run>('run', w.binding.runId, a.owner)
-            : undefined;
+          const g = boundGoal(a, w);
+          if (w.stopAs !== 'taken' && g && ['active', 'reviewing'].includes(g.status)) continue;
+          const id = g?.currentRunId ?? w.binding?.runId;
+          const r = id ? a.store.get<Run>('run', id, a.owner) : undefined;
           if (!r || r.status !== 'running') this.settleStop(a, w);
           continue;
         }
@@ -657,10 +902,39 @@ export class PersonalWork {
         )
           throw Error('对应任务已经更改，暂未继续。');
         const task = current.task;
+        const goal = boundGoal(a, w);
+        if (goal) {
+          if (
+            ['paused', 'blocked'].includes(w.state) &&
+            !['active', 'reviewing'].includes(goal.status)
+          )
+            continue;
+          if (goal.status === 'paused') {
+            a.update(w, { state: 'paused', detail: undefined });
+            continue;
+          }
+          if (task.status === 'running' && w.state === 'running') goalProgress(a, w, goal);
+          if (task.status === 'running' && ['paused', 'blocked'].includes(w.state)) {
+            a.update(w, { state: 'running', detail: undefined });
+            continue;
+          }
+        }
         if (task.status === 'blocked') {
-          this.blocked(a, w, diagnostic(Error(task.error || '会话已中断，请检查后再试。')));
+          this.blocked(
+            a,
+            w,
+            diagnostic(
+              Error(
+                (goal?.supervision?.status === 'needs_user' &&
+                  goal.supervision.lastReview?.summary) ||
+                  goal?.reason ||
+                  task.error ||
+                  '会话已中断，请检查后再试。',
+              ),
+            ),
+          );
         } else if (task.status === 'running' && task.runId) {
-          const decision = this.host.decisions.current(a.owner, task.runId);
+          const decision = this.host.decisions.current(a.owner, goal?.currentRunId ?? task.runId);
           if (decision && decision.id !== w.decision?.id)
             a.transaction(() => {
               a.update(w, { state: 'decision', decision });
@@ -673,84 +947,246 @@ export class PersonalWork {
           else if (!decision && w.state === 'decision')
             a.update(w, { state: 'running', decision: undefined });
         } else if (task.status === 'completed') {
-          const result = this.host.board.personalResult(a.owner, task.id);
-          const run = a.store.get<Run>('run', result.runId, a.owner);
-          if (
-            !run ||
-            run.status !== 'completed' ||
-            !result.messageId ||
-            run.sessionId !== task.sessionId ||
-            run.projectId !== task.projectId ||
-            !(
-              run.id === w.binding.runId ||
-              (!!w.binding.runId && result.runIds?.includes(w.binding.runId))
-            )
-          )
-            throw Error('会话结束了，但交付回执不完整，请打开原会话核对。');
-          const full = result.text.trim();
-          if (!full) throw Error('没有可核对的结果，请检查原会话。');
-          const { text, ...fields } = reportReceipt(full);
-          const missingFile = !result.files.length && !!w.expectFiles;
-          const upstream = waitsForResult(a.works(), w);
-          const explicit = w.review;
-          const inspected =
-            w.intent !== 'research' || researchEvidence(a, run, full, result.runIds);
-          const executed =
-            !!run.toolCount ||
-            (result.runIds &&
-              result.runIds.length > 1 &&
-              (result.files.length > 0 || (w.intent === 'research' && inspected)));
-          const incomplete =
-            !inspected || missingFile || !!run.delivery || !executed || !!run.stopReason;
-          // Reporting an outcome (even a partial one) is distinct from
-          // accepting it or confirming that all requirements were met.
-          const state =
-            upstream || explicit
-              ? 'review'
-              : w.intent === 'research' && !incomplete
-                ? 'completed'
-                : 'reported';
-          const evidence = !executed
-            ? '已收到回复，未记录到实际执行。'
-            : !inspected
-              ? '报告中的部分来源未能核实。'
-              : missingFile
-                ? '未找到要求交付的项目文件。'
-                : incomplete
-                  ? '部分步骤失败或尚未核实。'
-                  : state === 'completed'
-                    ? '已返回调研报告。'
-                    : result.files.length
-                      ? '已交回 ' + result.files.length + ' 个文件，实际效果尚未独立验证。'
-                      : '已收到回复。';
-          const detail =
-            evidence + (upstream ? '下游工作会等你验收。' : explicit ? '请按约定确认结果。' : '');
-          const delivery = {
-            taskId: task.id,
-            runId: result.runId,
-            projectId: task.projectId,
-            sessionId: task.sessionId,
-            title: w.title,
-          };
-          a.transaction(() => {
-            a.update(w, { state, detail, decision: undefined });
-            a.say('「' + w.title + '」' + detail + '\n\n' + text, {
-              ...fields,
-              kind: 'result',
-              workIds: [w.id],
-              delivery,
-              files: result.files,
-              source: result.messageId,
-            });
-          });
+          this.startAssessment(a, w, task);
         }
       } catch (e) {
         if (a.work(w.id).version === w.version) this.blocked(a, w, diagnostic(e));
       }
     }
   }
+
+  private startAssessment(a: Account, original: Work, task: BoardTask) {
+    if (this.closing || this.evaluations.has(original.id)) return;
+    const activation = this.active(a);
+    if (!activation) return;
+    const controller = new AbortController();
+    const loop = original.loop ?? { id: hash([a.key, original.id, original.revision]), rounds: [] };
+    const w =
+      original.state === 'assessing'
+        ? original
+        : a.update(original, {
+            state: 'assessing',
+            decision: undefined,
+            loop: { ...loop, checkOnly: true },
+          });
+    const live = () =>
+      !this.closing &&
+      !controller.signal.aborted &&
+      this.active(a) === activation &&
+      a.get<Work>('work', w.id)?.version === w.version;
+    const job = this.assessResult(a, w, task, controller.signal, live)
+      .catch((e) => {
+        if (live()) this.blocked(a, w, diagnostic(e));
+      })
+      .finally(() => this.evaluations.delete(w.id));
+    this.evaluations.set(w.id, { account: a.key, controller, promise: job });
+  }
+
+  private async assessResult(
+    a: Account,
+    w: Work,
+    task: BoardTask,
+    signal: AbortSignal,
+    live: () => boolean,
+  ) {
+    const binding = w.binding!;
+    const loop = w.loop!;
+    const token = this.host.credential(a.owner);
+    const snapshot = async () => {
+      this.verifySources(a, w);
+      userSources(a, w);
+      const project = this.host.projects.get(binding.projectId, a.owner);
+      const current = this.host.board.personalTask(a.owner, w.id, binding)?.task;
+      if (
+        !live() ||
+        !this.dependencies(a, w) ||
+        !current ||
+        current.personalWork?.revision !== w.revision ||
+        current.status !== 'completed' ||
+        current.id !== task.id ||
+        project.root !== w.root ||
+        project.revision !== w.projectRevision ||
+        project.access === 'revoked' ||
+        project.status !== 'active'
+      )
+        reject(409, '原项目或委托已变化，未采纳旧版验收。');
+      const result = this.host.board.personalResult(a.owner, task.id);
+      const run = a.store.get<Run>('run', result.runId, a.owner);
+      const goal = boundGoal(a, w);
+      if (
+        !run ||
+        run.status !== 'completed' ||
+        !result.messageId ||
+        run.sessionId !== task.sessionId ||
+        run.projectId !== task.projectId ||
+        !(run.id === binding.runId || (binding.runId && result.runIds?.includes(binding.runId))) ||
+        run.goalId !== binding.goalId ||
+        (w.workMode === 'goal' && !goal) ||
+        (goal &&
+          (goal.status !== 'completed' ||
+            goal.lastRunId !== result.runId ||
+            !goal.completion ||
+            goal.completion.contractHash !== goal.contractHash))
+      )
+        reject(409, '会话结束了，但交付回执不完整，请打开原会话核对。');
+      const full = result.text.trim();
+      if (!full) reject(409, '没有可核对的结果，请检查原会话。');
+      const inspected = w.intent !== 'research' || researchEvidence(a, run, full, result.runIds);
+      const access = result.files.length
+        ? await this.host.reviewAccess(a.owner, token, run.projectId, signal)
+        : { read: false, fullDisk: false };
+      if (!live()) reject(409, '验收已过期。');
+      const material = await reviewMaterial(a, w, result, run, goal, inspected, access, signal);
+      return { result, material, full, inspected, run };
+    };
+    const { result, material, full, inspected, run } = await snapshot();
+    if (!live()) return;
+    const id = material.id;
+    let decision: Judgment;
+    try {
+      const evaluate = () => this.host.evaluate(a.owner, token, material.input, signal);
+      const evaluation = await evaluate().catch(async (error) => {
+        // Only retry a cleanly finished, malformed response. A transport
+        // failure, disputed reference or changed delivery gets no retry here.
+        if (
+          !(error instanceof InvalidAssessment) ||
+          !live() ||
+          (await snapshot()).material.id !== id ||
+          !live()
+        )
+          throw error;
+        return evaluate();
+      });
+      decision = assess(evaluation, material);
+    } catch {
+      if (!live()) return;
+      reject(409, '独立验收暂时不可用。可以继续核对原交付，不会重复执行。');
+    }
+    if (!live()) return;
+    if ((await snapshot()).material.id !== id)
+      reject(409, '验收期间交付内容或凭据发生了变化，待重新核对。');
+    if (!live()) return;
+    this.verifySources(a, w);
+    const project = this.host.projects.get(binding.projectId, a.owner);
+    if (
+      project.revision !== w.projectRevision ||
+      project.root !== w.root ||
+      project.status !== 'active' ||
+      project.access === 'revoked' ||
+      !this.dependencies(a, w)
+    )
+      reject(409, '验收期间任务范围已变化，未继续派发。');
+    const reason = personalContextText(decision.reason);
+    const fingerprint = hash([reason, hash(full), material.business.digest]);
+    const { confirmed, failed, unknown, pending, omitted } = material.business;
+    const external =
+      !!w.externalActions?.length ||
+      decision.expectedExternalCount !== undefined ||
+      material.expected !== undefined ||
+      !!(confirmed || failed || pending || unknown);
+    // A review can discover a missing external obligation. This does not
+    // authorize replaying an untracked write, even if the reviewer says repair.
+    const knownFailures =
+      !!w.externalActions?.length &&
+      failed > 0 &&
+      !omitted &&
+      (decision.expectedExternalCount === undefined ||
+        decision.expectedExternalCount === confirmed + failed) &&
+      (material.expected === undefined || material.expected === confirmed + failed);
+    const canRepair =
+      decision.verdict === 'repair' &&
+      loop.rounds.length < 2 &&
+      !loop.rounds.includes(fingerprint) &&
+      !run.delivery &&
+      !run.stopReason &&
+      !pending &&
+      !unknown &&
+      (!external || knownFailures);
+    const passed = decision.verdict === 'complete';
+    const explicit = !!w.review;
+    const upstream = waitsForResult(a.works(), w);
+    const summary =
+      decision.verdict === 'needs_user'
+        ? reason
+        : passed
+          ? (w.intent === 'research' ? '已返回调研报告。' : '已按原要求独立验收。') +
+            (explicit ? '请按约定确认结果。' : '')
+          : !inspected
+            ? '报告中的部分来源未能核实。'
+            : material.missing
+              ? '未找到要求交付的项目文件。'
+              : material.noAction
+                ? '已收到回复，未记录到实际执行。'
+                : '未通过独立验收。' + reason;
+    const detail = summary + (!passed && upstream ? '下游工作会等你验收。' : '');
+    a.transaction(() => {
+      const next = { ...loop, assessment: id, verdict: decision.verdict };
+      a.put('assessment', {
+        id,
+        workId: w.id,
+        revision: w.revision,
+        goalId: loop.id,
+        projectGoalId: binding.goalId,
+        runId: run.id,
+        taskId: task.id,
+        decision: { ...decision, reason },
+        at: now(),
+        round: loop.rounds.length,
+        autoRepair: canRepair,
+      });
+      if (canRepair) {
+        releasePersonalGoal(a, w);
+        a.update(w, {
+          state: 'preparing',
+          binding: undefined,
+          previous: [...(w.previous ?? []), binding],
+          progress: undefined,
+          detail: undefined,
+          loop: { ...next, checkOnly: false, rounds: [...loop.rounds, fingerprint], gap: reason },
+        });
+        return;
+      }
+      const state =
+        decision.verdict === 'needs_user'
+          ? 'blocked'
+          : explicit
+            ? 'review'
+            : passed
+              ? 'completed'
+              : upstream
+                ? 'review'
+                : 'reported';
+      a.update(w, { state, detail, decision: undefined, loop: next });
+      const { text, ...fields } = reportReceipt(full);
+      a.say('「' + w.title + '」' + detail + '\n\n' + text, {
+        ...fields,
+        kind: state === 'blocked' ? 'question' : 'result',
+        workIds: [w.id],
+        delivery: {
+          taskId: task.id,
+          runId: result.runId,
+          projectId: task.projectId,
+          sessionId: task.sessionId,
+          title: w.title,
+        },
+        files: result.files,
+        source: result.messageId,
+        ...(passed &&
+          w.workMode === 'goal' &&
+          !explicit &&
+          full.length > 360 && {
+            assessmentSummary: '「' + w.title + '」' + reason,
+          }),
+      });
+    });
+    if ((canRepair || passed) && a.hasPreparing()) await this.ready(a, token);
+  }
   async close() {
     this.closing = true;
-    await Promise.allSettled(this.preparing.values());
+    for (const job of this.evaluations.values()) job.controller.abort();
+    await Promise.allSettled([
+      ...this.preparing.values(),
+      ...[...this.evaluations.values()].map((j) => j.promise),
+    ]);
   }
 }

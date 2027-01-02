@@ -1,5 +1,5 @@
-import { idleBudget, idleDream } from './dream-idle.ts';
-import type { FastifyInstance } from 'fastify';
+import { idleBudget, idleDream, nextIdleProject } from './dream-idle.ts';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Store } from '../../packages/shared/store.ts';
 import { z } from 'zod';
 import {
@@ -42,16 +42,15 @@ export function memoryHistoryRoutes(
   app.post<{ Params: { id: string } }>(budget, async (req) => {
     const { id } = req.params;
     const { owner } = await authorize(req, id, true);
-    const { dailyRuns } = z
-      .object({ dailyRuns: z.number().int().min(0).max(3) })
+    const { dailyRuns, reviewNotes } = z
+      .object({ dailyRuns: z.number().int().min(0).max(3), reviewNotes: z.boolean().optional() })
       .strict()
       .parse(req.body);
-    return idleBudget(store, owner, id, dailyRuns);
+    return idleBudget(store, owner, id, dailyRuns, reviewNotes);
   });
-  app.post<{ Params: { id: string } }>(budget + '/tick', async (req) => {
-    const { id } = req.params;
+  const tick = async (req: FastifyRequest, id: string, owner?: string) => {
     const auth = await authorize(req, id, true);
-    if (!deps.idle || !deps.dreamComplete) return { ran: false };
+    if ((owner && auth.owner !== owner) || !deps.idle || !deps.dreamComplete) return { ran: false };
     const result = await idleDream(
       store,
       auth.owner,
@@ -64,8 +63,17 @@ export function memoryHistoryRoutes(
           throw Object.assign(Error('项目授权已变化'), { statusCode: 409 });
       },
       async () => deps.dreamComplete!(req, auth),
+      deps.idleSignal?.(),
     );
     return { ran: !!result };
+  };
+  app.post<{ Params: { id: string } }>(budget + '/tick', req => tick(req, req.params.id));
+  app.post('/local/memory/idle-review/tick', async req => {
+    z.object({}).strict().parse(req.body ?? {});
+    if (!deps.idleOwner || !deps.idle?.() || !deps.dreamComplete) return { ran: false };
+    const owner = deps.idleOwner(req);
+    const project = nextIdleProject(store, owner);
+    return project ? tick(req, project, owner) : { ran: false };
   });
   const path = '/local/projects/:id/memory/history-snapshots';
   app.get<{ Params: { id: string } }>(path, async (req, reply) => {

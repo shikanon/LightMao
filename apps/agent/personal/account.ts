@@ -37,6 +37,11 @@ export type WorkTarget = {
   reservedId?: string;
 };
 export type Brief = {
+  /** Explicitly chosen during planning. Older briefs always run in Act. */
+  workMode?: 'act' | 'goal';
+  externalActions?: string[];
+  externalCount?: number;
+  textOnly?: boolean;
   objective: string;
   constraints: string[];
   acceptance: string[];
@@ -58,6 +63,8 @@ export type Binding = {
   taskId: string;
   sessionId: string;
   runId?: string;
+  goalId?: string;
+  contractHash?: string;
 };
 export type Work = WorkTarget &
   Brief & {
@@ -72,10 +79,21 @@ export type Work = WorkTarget &
     seen?: boolean;
     approved?: boolean;
     binding?: Binding;
+    pendingGoal?: Binding & { revision: number; appliedSources: string[] };
+    // The assistant's goal survives a change of project run, task or project Goal.
+    loop?: {
+      id: string;
+      rounds: string[];
+      gap?: string;
+      verdict?: 'complete' | 'repair' | 'needs_user' | 'insufficient';
+      assessment?: string;
+      checkOnly?: boolean;
+    };
     previous?: Binding[];
     sessionId?: string;
     sessionTitle?: string;
     detail?: string;
+    progress?: { seq: number; phase: string; runId?: string };
     decision?: import('../../../packages/shared/personal-agent.ts').WorkDecision;
     stopAs?: 'paused' | 'stopped' | 'taken';
     dependsOn?: { id: string; revision: number }[];
@@ -103,6 +121,7 @@ type Kind =
   | 'counter'
   | 'work'
   | 'turn'
+  | 'assessment'
   | 'brief'
   | 'source'
   | 'im'
@@ -278,7 +297,9 @@ export class Account {
     const rows = this.store.db
       .prepare(
         `SELECT data FROM records WHERE kind='personal-work' AND owner=?
-      AND json_extract(data,'$.state') IN ('running','queued','decision','stopping')`,
+      AND (json_extract(data,'$.state') IN ('running','queued','decision','stopping','assessing')
+        OR (json_extract(data,'$.binding.goalId') IS NOT NULL
+          AND json_extract(data,'$.state') IN ('blocked','paused')))`,
       )
       .all(this.key);
     return rows.map((r) => JSON.parse(String(r.data)) as Work);

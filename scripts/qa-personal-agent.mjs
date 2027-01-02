@@ -176,7 +176,7 @@ try {
   assert.equal((await list()).length, 0);
   await button('按计划开始').click();
   await chat
-    .locator('[data-state=reported]')
+    .locator('[data-state=completed]')
     .waitFor({ timeout: 30000 });
   const results = await list();
   assert.equal(results.length, 1);
@@ -266,7 +266,7 @@ try {
   await back.click();
   await chat.locator('.personal-project').last().waitFor();
   await chat.locator('.focused-message').filter({ hasText: '整理演示提纲' }).waitFor();
-  await chat.locator('[data-state=reported]').waitFor();
+  await chat.locator('[data-state=completed]').waitFor();
   await button('打开命令面板').first().click();
   const search = page.getByRole('dialog', { name: '快速命令面板' });
   await search.getByRole('button', { name: '个人助手', exact: true }).click();
@@ -372,7 +372,7 @@ try {
   await qq.getByText(/已载入群聊的 1 条/).waitFor();
   await screenshot('11-qq-local');
   await button('返回应用').click();
-  await chat.locator('[data-state=reported]').waitFor();
+  await chat.locator('[data-state=completed]').waitFor();
   await send('查一下 QQ 群里的交付时间');
   await chat.getByText(/交付时间改为周三下午/).waitFor();
   assert.equal(await chat.getByText(/987654/).count(), 0);
@@ -391,7 +391,7 @@ try {
   await page.reload();
   await nav.waitFor();
   await assistant.click();
-  await chat.locator('[data-state=reported]').waitFor();
+  await chat.locator('[data-state=completed]').waitFor();
   assert.equal((await list()).length, 1);
   await send('在海湾演示项目中整理长计划。请等我确认。');
   await chat.locator('[data-state=planned]').waitFor();

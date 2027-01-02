@@ -1,4 +1,3 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import type { ShellProcesses, ShellScope } from './shell-processes.ts';
 
 type Pending = ReturnType<ShellProcesses['pendingReceipts']>[number];
@@ -18,7 +17,7 @@ export class ActProcessRecovery {
   private receipts = new Map<string, Receipt>();
 
   constructor(
-    private manager: Pick<ShellProcesses, 'pendingReceipts' | 'acceptance'>,
+    private manager: Pick<ShellProcesses, 'pendingReceipts' | 'acceptance' | 'waitForSettlement'>,
     private scope: ShellScope,
   ) {}
 
@@ -28,7 +27,7 @@ export class ActProcessRecovery {
     return [
       pending.length &&
         (this.previous ? '命令尚未取得终态回执或服务未就绪。' : '') +
-          '待核验进程（仅本次任务）。用 process_read 逐一核对，原样复制 process_id，不要重提命令。其他进程退出不能替代。' +
+          '待核验进程（仅本次任务）。独立工作完成后用 process_read 只传完整 process_id，宿主会等待完成。无需轮询或重提命令。其他进程退出不能替代。' +
           JSON.stringify(pending.map(({ elapsed_ms: _, ...job }) => job)),
       receipts.length &&
         '宿主已自动收取以下终态回执。按需用 read_tool_result 读取 ref，或用 process_read 按原编号和 cursor 分页核对。退出码不证明业务结果。' +
@@ -43,17 +42,15 @@ export class ActProcessRecovery {
     collect: (jobs: Pending[]) => Promise<Receipt[]>,
     hasNewInput: () => boolean = () => false,
   ) {
+    signal.throwIfAborted();
     await this.manager.acceptance(this.scope);
+    signal.throwIfAborted();
     let pending = this.manager.pendingReceipts(this.scope);
-    // Give short non-interactive jobs a chance to settle when a response
-    // races exit. Waiting does not consume any process output.
-    const until = Date.now() + (this.previous ? 30_000 : 750);
-    while (
-      Date.now() < until &&
-      !pending.some(terminal) &&
-      pending.some((job) => job.purpose === 'command' && !job.interactive)
-    ) {
-      await wait(150, undefined, { signal });
+    // A draft races ongoing work. Sleep on the scoped completion event, not
+    // stdout changes. Never wait on a process that needs interactive input.
+    if (!hasNewInput() && pending.length && !pending.some(job => terminal(job) || job.interactive)) {
+      await this.manager.waitForSettlement(this.scope, signal);
+      signal.throwIfAborted();
       if (hasNewInput()) return { action: 'continue' as const };
       pending = this.manager.pendingReceipts(this.scope);
     }

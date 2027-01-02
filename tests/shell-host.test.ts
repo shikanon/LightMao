@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -15,6 +16,7 @@ type RequestBody = {
 };
 type Call = { name: string; args: Record<string, unknown> };
 type Reply = (body: RequestBody) => Call | string | void | Promise<Call | string | void>;
+const quietSeconds = process.env.LIGHTMAO_SHELL_SOAK === '1' ? 300 : 10.25;
 const names = (body: RequestBody) => body.tools.map(t => t.function.name);
 function receipt(body: RequestBody, name: string) {
   const text = body.messages.findLast(m => m.role === 'tool')?.content ?? '';
@@ -91,7 +93,7 @@ async function host(t: TestContext) {
     });
     assert.equal(response.statusCode, 200, response.body);
     const id = response.json<Run>().id;
-    const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 20_000 + 1000 * quietSeconds;
     while (Date.now() < deadline) {
       if (errors.length) throw errors[0];
       const current = local.store.get<Run>('run', id, login.user.id);
@@ -106,8 +108,106 @@ async function host(t: TestContext) {
   }
   const run = execute.bind(null, 'completed');
   const failed = execute.bind(null, 'failed');
-  return { run, failed, interrupted:execute.bind(null,'interrupted'), project, dir, login, headers, local, api };
+  return { run, failed, interrupted:execute.bind(null,'interrupted'), cancelled: execute.bind(null, 'cancelled'),
+    project, dir, login, headers, local, api, session };
 }
+
+test('a foreground command crossing the old ten-second yield streams UI progress without another model turn',
+  { skip: process.platform !== 'darwin', timeout: 30_000 + 1000 * quietSeconds }, async t => {
+    const { run, local, login } = await host(t);
+    const result = await run('运行一个有进度的长任务并等它完成。',
+      () => ({ name: 'bash', args: { command: 'echo started; sleep ' + quietSeconds + '; echo finished' } }),
+      body => {
+        const job = receipt(body, 'bash');
+        assert.equal(job.status, 'exited');
+        assert.equal(job.exit_code, 0);
+        assert.equal(job.output, 'started\nfinished\n');
+      });
+    const events = local.store.list<RunEvent>('event', login.user.id).filter(e => e.runId === result.id);
+    assert.ok(events.some(e => e.type === 'process.output' && e.data.text === 'started\n'));
+    assert.equal(events.filter(e => e.type === 'tool.started').length, 1);
+    assert.equal(events.filter(e => e.type === 'tool.finished').length, 1);
+  });
+
+test('parallel work and one process_read wait through intermediate stdout until the command exits',
+  { skip: process.platform !== 'darwin', timeout: 30_000 }, async t => {
+    const { run, local, login } = await host(t);
+    let process_id = '';
+    const result = await run('在并行执行独立检查后读取后台进程最终结果。',
+      () => ({ name: 'bash', args: { background: true,
+        command: 'echo first; sleep 1; echo second; sleep 1; echo last' } }),
+      body => {
+        const job = receipt(body, 'bash');
+        assert.ok(['starting', 'running'].includes(job.status));
+        process_id = job.process_id;
+        return { name: 'bash', args: { command: 'echo independent' } };
+      },
+      body => {
+        assert.equal(receipt(body, 'bash').output, 'independent\n');
+        return { name: 'process_read', args: { process_id, yield_time_ms: 10 } };
+      },
+      body => {
+        const result = receipt(body, 'process_read');
+        assert.equal(result.status, 'exited');
+        assert.equal(result.process_id, process_id);
+        assert.match(result.output, /second\nlast/);
+      });
+    const events = local.store.list<RunEvent>('event', login.user.id).filter(e => e.runId === result.id);
+    const reads = events.filter(e => e.type === 'tool.started' && e.data.name === 'process_read');
+    assert.equal(reads.length, 1);
+    assert.ok(events.some(e => e.type === 'process.output' && e.data.toolCallId === reads[0].data.toolCallId));
+    assert.ok(!events.some(e => e.data.origin === 'host.process_receipt'));
+  });
+
+test('a user stop during a quiet command terminates the process without requesting another model turn',
+  { skip: process.platform !== 'darwin', timeout: 30_000 }, async t => {
+    const { cancelled, local, login, headers } = await host(t);
+    const execution = cancelled('运行一个可停止的前台任务。',
+      () => ({ name: 'bash', args: { command: 'echo $$; sleep 60' } }));
+    const deadline = Date.now() + 5000;
+    const started = () => local.store.list<RunEvent>('event', login.user.id).find(e => e.type === 'process.output');
+    while (!started() && Date.now() < deadline) await delay(25);
+    const first = started();
+    assert.ok(first);
+    const pid = Number(first.data.text);
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    process.kill(pid, 0);
+    const response = await local.app.inject({ method: 'POST', url: '/local/runs/' + first.runId + '/stop',
+      headers, payload: {} });
+    assert.equal(response.statusCode, 200, response.body);
+    await execution;
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  });
+
+test('steering interrupts a foreground wait without killing or replaying the running command',
+  { skip: process.platform !== 'darwin', timeout: 30_000 }, async t => {
+    const { run, local, login, session, headers } = await host(t);
+    let process_id = '';
+    const execution = run('执行长任务，等待结果。',
+      () => ({ name: 'bash', args: { command: 'echo start; sleep 4; echo completed' } }),
+      body => {
+        const job = receipt(body, 'bash');
+        assert.equal(job.status, 'running');
+        assert.ok(body.messages.some(m => m.role === 'user' && m.content.includes('KEEP_SAME_JOB')));
+        process_id = job.process_id;
+        return { name: 'process_read', args: { process_id } };
+      },
+      body => {
+        const result = receipt(body, 'process_read');
+        assert.equal(result.process_id, process_id);
+        assert.equal(result.status, 'exited');
+        assert.equal(result.output, 'completed\n');
+      });
+    const deadline = Date.now() + 5000;
+    const started = () => local.store.list<RunEvent>('event', login.user.id).find(e => e.type === 'process.output');
+    while (!started() && Date.now() < deadline) await delay(25);
+    const first = started();
+    assert.ok(first);
+    const response = await local.app.inject({ method: 'POST', url: '/local/runs/' + first.runId + '/steer',
+      headers, payload: { requestId: randomUUID(), sessionId: session.id, prompt: 'KEEP_SAME_JOB 继续等待这个进程。' } });
+    assert.equal(response.statusCode, 200, response.body);
+    await execution;
+  });
 
 test('macOS full access delivers both render progress and a live ps result to the next model call',
   { skip: process.platform !== 'darwin', timeout: 30000 }, async t => {
@@ -122,6 +222,59 @@ test('macOS full access delivers both render progress and a live ps result to th
         assert.equal(result.exit_code, 0, result.output);
         assert.equal(result.output.trim(), 'frame 450/900\n1');
       });
+  });
+
+test('a relative outputs declaration cannot dispatch the command or silently create a second copy',
+  {skip: process.platform !== 'darwin', timeout:30000}, async t => {
+    const {run,project} = await host(t);
+    const path = join(project.root, 'single.txt');
+    const command = 'echo once >> single.txt';
+    await run('仅执行一次，写入 single.txt。', () => ({name:'bash',args:{command,outputs:['single.txt']}}),
+      async body => {
+        assert.match(JSON.stringify(body.messages), /必须使用完整绝对路径/);
+        await assert.rejects(readFile(path), {code:'ENOENT'});
+        return {name:'bash',args:{command,outputs:[path]}};
+      }, body => {
+        assert.deepEqual(receipt(body,'bash').outputs,[path]);
+        return '文件已写入。';
+      });
+    assert.equal(await readFile(path,'utf8'),'once\n');
+  });
+
+test('absolute output receipts distinguish identical names and fence external preview to a current authorized session',
+  { skip:process.platform !== 'darwin', timeout:30000 }, async t => {
+    const {run, project, dir, local, api, headers, session} = await host(t);
+    const outside = join(dir, 'other-project');
+    await mkdir(outside);
+    const root = await realpath(outside);
+    const localPath = join(project.root, 'result.md');
+    const externalPath = join(root, 'result.md');
+    const completed = await run('核对两个目录的 result.md 并交付。',
+      () => ({ name:'bash', args:{ cwd:outside,
+        command:'echo outside > result.md && echo inside > "$LIGHTMAO_PROJECT_ROOT/result.md"',
+        outputs:[externalPath, localPath] }}),
+      body => {
+        assert.deepEqual(receipt(body,'bash').outputs, [externalPath, localPath]);
+        return '已生成两份文件。';
+      });
+    assert.deepEqual(completed.outputPaths, [externalPath, localPath]);
+    const post = (url:string,payload:object) => local.app.inject({method:'POST',url,headers,payload});
+    const preview = (path:string,sessionId?:string) => post('/local/projects/'+project.id+'/artifacts', {path,sessionId});
+    const sibling = (await post('/local/sessions',{projectId:project.id})).json();
+    assert.equal((await preview(externalPath)).statusCode,403);
+    assert.equal((await preview(externalPath,sibling.id)).statusCode,403);
+    assert.equal((await preview(join(root,'unverified.md'),session.id)).statusCode,403);
+    for (const [path,expected] of [[externalPath,'outside'],[localPath,'inside']]) {
+      const result = await preview(path,session.id);
+      assert.equal(result.statusCode,200,result.body);
+      const data = await local.app.inject({url:'/local/artifacts/'+result.json().id+'/content',headers});
+      assert.equal(data.body.trim(),expected);
+    }
+    await writeFile(externalPath, 'replaced');
+    assert.equal((await preview(externalPath,session.id)).statusCode,409);
+    assert.equal((await api.app.inject({method:'PATCH',url:'/api/permissions',headers,
+      payload:{mode:'custom',revision:0}})).statusCode,200);
+    assert.equal((await preview(externalPath,session.id)).statusCode,403);
   });
 
 test('full permissions share external paths across file tools and the native shell and honor revocation during a run',
@@ -799,10 +952,10 @@ test('Act uses optional probes and explicit alternate commands without hiding a 
     body => {
       assert(names(body).includes('resolve_operation'));
       failedRef=/ref=(r_[a-f0-9]{12})/.exec(body.messages.at(-1)!.content)![1];
-      return {name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:['proof.txt'],replaces:failedRef}};
+      return {name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:[join(project.root, 'proof.txt')],replaces:failedRef}};
     },
     body => {
-      assert.deepEqual(receipt(body,'bash').outputs,['proof.txt']);
+      assert.deepEqual(receipt(body,'bash').outputs,[join(project.root,'proof.txt')]);
       assert(!names(body).includes('resolve_operation'));
       return '已生成 proof.txt';
     });
@@ -817,7 +970,7 @@ test('Act uses optional probes and explicit alternate commands without hiding a 
 
 test('Act verifies declared deliverables again at finalization and offers a bounded repair', {skip:process.platform!=='darwin',timeout:30000}, async t => {
   const {run, failed, project} = await host(t);
-  const write = () => ({name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:['proof.txt']}});
+  const write = () => ({name:'bash',args:{command:"printf 'ok' > proof.txt", outputs:[join(project.root, 'proof.txt')]}});
   const remove = () => ({name:'bash',args:{command:'rm proof.txt'}});
   await run('生成并交付 proof.txt。', write, remove, () => '已经完成。',
     body => {
@@ -841,7 +994,7 @@ test('a held report exposes only current project outputs from its own run, witho
   const url='/local/sessions/'+result.sessionId+'/activity?runId='+result.id;
   const activity=async ()=>(await local.app.inject({url,headers})).json()[0];
   assert.equal(result.status,'failed');
-  assert.deepEqual((await activity()).results.files,[{path:'new.md',captured:false}]);
+  assert.deepEqual((await activity()).results.files,[{path:join(project.root,'new.md'),captured:false}]);
   assert.equal((await activity()).workspaceDelivery, undefined);
   await rm(join(project.root,'new.md'));
   assert.equal((await activity()).results, undefined);

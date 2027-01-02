@@ -230,7 +230,7 @@ function FileList({ items, preview }: { items: PersonalSidebarFile[]; preview: P
             >
               <Icon size={16} aria-hidden="true" />
               <span>
-                <strong>{file.path.split('/').at(-1)}</strong>
+                <strong>{file.path.split(/[\\/]/).at(-1)}</strong>
                 <small>
                   <time dateTime={file.at}>{formatTime(file.at)}</time>
                   {typeof file.sessionVersion === 'number' &&

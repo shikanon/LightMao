@@ -2,9 +2,8 @@ import { TerminalHandoff, type TerminalHost, type TerminalAction } from './termi
 import { serviceAddress, ensureServicePortFree, serviceHealth } from './shell-service.ts';
 import { ShellLog, ShellRequestError } from './shell-log.ts';
 import { randomUUID } from 'node:crypto';
-import { resolve, sep } from 'node:path';
-import { realpath, lstat } from 'node:fs/promises';
-import { projectMediaKind, validProjectPath } from '../../packages/shared/media-canvas-state.ts';
+import { resolve } from 'node:path';
+import { prepareOutputs, outputVersions } from './delivery-files.ts';
 import type { IsolatedProcess } from './isolation.ts';
 
 export interface ShellScope {
@@ -18,7 +17,11 @@ export interface ShellScope {
   fullDisk?: boolean;
   protectedPaths?: readonly string[];
   attachmentPaths?: ReadonlySet<string>;
-  onOutputs?: (paths: string[]) => void;
+  onOutputs?: (paths: string[], versions: ReadonlyMap<string, string>) => void;
+  // New instructions release a wait, not the process or its execution deadline.
+  readonly wakeSignal?: AbortSignal;
+  // The agent host acknowledges an exit only after persisting its tool receipt.
+  archiveExits?: boolean;
 }
 export interface ShellCommand {
   command: string;
@@ -36,7 +39,8 @@ export interface ShellCommand {
   service_url?: string;
 }
 type Launcher = (scope: ShellScope, input: ShellCommand, signal: AbortSignal) => Promise<IsolatedProcess>;
-type ReadRequest = { process_id: string; cursor?: number; limit?: number; yield_time_ms?: number };
+type ReadRequest = { process_id: string; cursor?: number; limit?: number; yield_time_ms?: number;
+  wait_for?: 'completion' | 'output' };
 type WriteRequest = { process_id: string; input: string; eof?: boolean; yield_time_ms?: number };
 type StopReason = 'stopped' | 'timed_out';
 type State = 'starting' | 'running' | 'exited' | 'failed' | StopReason;
@@ -57,32 +61,10 @@ function milliseconds(value: number | undefined, fallback: number, min: number, 
   return value;
 }
 
-// Verify declared terminal deliverables without crawling an arbitrary project
-// root, inferring filenames from shell text or attributing another run's files.
-async function outputVersions(root: string, paths?: string[], final = false) {
-  const versions = new Map<string,string>();
-  if (!paths?.length) return versions;
-  const base = await realpath(root);
-  for (const path of new Set(paths)) {
-    if (!validProjectPath(path)) continue;
-    const filename = resolve(base,path);
-    if (!filename.startsWith(base.endsWith(sep) ? base : base + sep)) continue;
-    try {
-      if (await realpath(filename) !== filename) continue;
-      const stat = await lstat(filename,{bigint:true});
-      if (stat.isFile() && !(final && stat.size === 0n && projectMediaKind(path)))
-        versions.set(path,[stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join(':'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code==='ENOENT') versions.set(path,'');
-    }
-  }
-  return versions;
-}
-
 // Later tools may move or delete files after a successful shell exit.
 // Check only declared deliverables and allow subsequent edits in place.
-export async function missingShellOutputs(root: string, paths: string[]) {
-  const current = await outputVersions(root, paths, true).catch(() => new Map<string,string>());
+export async function missingShellOutputs(root: string, paths: string[], fullDisk = false) {
+  const current = await outputVersions({root, fullDisk}, paths, true).catch(() => new Map<string,string>());
   return paths.filter(path => !current.get(path));
 }
 
@@ -115,6 +97,7 @@ class Job {
     readonly request: ShellCommand,
     launch: Launcher,
     private readonly timeout: number,
+    before: Map<string, string> | undefined,
     signal?: AbortSignal,
   ) {
     this.attach(scope);
@@ -129,8 +112,6 @@ class Job {
           await ensureServicePortFree(request.service_url);
           this.controller.signal.throwIfAborted();
         }
-        const before = request.outputs?.length ? await outputVersions(scope.root,request.outputs) : undefined;
-        if (before) this.controller.signal.throwIfAborted();
         const proc = this.proc = await launch(scope, request, this.controller.signal);
         this.status = 'running';
         for (const pipe of [proc.child.stdout, proc.child.stderr]) {
@@ -151,9 +132,9 @@ class Job {
         this.notify();
         this.exit = await proc.done;
         if (!this.reason && this.exit.code === 0 && before) {
-          const after = await outputVersions(scope.root,request.outputs).catch(() => new Map<string,string>());
+          const after = await outputVersions(scope,[...before.keys()]).catch(() => new Map<string,string>());
           this.outputs = [...after].filter(([path,v])=>v && before.has(path) && before.get(path)!==v).map(([path])=>path);
-          if (this.outputs.length) scope.onOutputs?.(this.outputs);
+          if (this.outputs.length) scope.onOutputs?.(this.outputs, after);
         }
       } catch (error) {
         if (!this.reason) {
@@ -219,17 +200,35 @@ class Job {
     for (const listener of this.listeners) listener();
   }
 
-  // One listener per pending call. Long silent processes must not accumulate
-  // .then() handlers on an unresolved completion promise with every poll.
-  async wait(ms: number, from: number | 'startup' | undefined, signal?: AbortSignal, update?: (text: string) => void) {
+  // An unbounded wait uses the command's existing deadline. Ordinary stdout
+  // feeds the UI only. Service readiness requires a fresh, local health check.
+  async wait(ms: number | undefined, from: number | 'startup' | undefined, signal?: AbortSignal,
+    update?: (text: string) => void, wake?: AbortSignal) {
     signal?.throwIfAborted();
-    const ready = () => this.finished !== undefined ||
+    const ready = () => this.finished !== undefined || wake?.aborted ||
       (from === 'startup' ? !!this.proc : from !== undefined && this.output.end > from);
-    if (!ms || ready()) return;
+    if (ms === 0 || ready()) return;
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => finish(), ms);
+      const service = ms === undefined && !!this.request.service_url;
+      // A service may intentionally stay up all day. Let the agent diagnose
+      // a failed health endpoint instead of waiting for the process to exit.
+      const timeout = ms !== undefined || service ? setTimeout(() => finish(), ms ?? 30_000) : undefined;
+      let complete = false;
+      let probeTimer: NodeJS.Timeout | undefined;
+      let interval = 100;
       let lastUpdate = 0;
       const abort = () => finish(signal?.reason);
+      const interrupt = () => finish();
+      const probe = async () => {
+        if (complete) return;
+        try {
+          await this.probe();
+          if (complete) return;
+          if (this.ready || ready()) return finish();
+          probeTimer = setTimeout(probe, interval);
+          interval = Math.min(2000, interval * 2);
+        } catch (error) { finish(error); }
+      };
       const check = () => {
         if (ready()) return finish();
         if (update && this.output.end && Date.now() - lastUpdate >= 400) {
@@ -239,14 +238,21 @@ class Job {
         }
       };
       const finish = (error?: unknown) => {
+        if (complete) return;
+        complete = true;
         clearTimeout(timeout);
+        clearTimeout(probeTimer);
         signal?.removeEventListener('abort', abort);
+        wake?.removeEventListener('abort', interrupt);
         this.listeners.delete(check);
         if (error !== undefined) reject(error);
         else resolve();
       };
       signal?.addEventListener('abort', abort, { once: true });
+      wake?.addEventListener('abort', interrupt, { once: true });
       this.listeners.add(check);
+      if (ready()) finish();
+      else if (service) void probe();
     });
   }
 
@@ -318,7 +324,10 @@ class Job {
     };
   }
 
-  result(cursor?: number, limit?: number) {
+  acknowledge(status: unknown) {
+    if (this.finished && status === this.status) this.observedExit = true;
+  }
+  result(cursor?: number, limit?: number, archiveExits = false) {
     const unresolved = this.outputs && [...new Set(this.request.outputs)].filter(path => !this.outputs!.includes(path));
     const result = {
       ...this.summary(), ...this.output.read(cursor, limit),
@@ -328,7 +337,7 @@ class Job {
         verification_error: '命令正常退出，但部分声明的交付文件没有可核对的新增或变更。请检查文件，勿重复提交命令。',
       }),
     };
-    if (this.finished) this.observedExit = true;
+    if (!archiveExits) this.acknowledge(result.status);
     return result;
   }
 }
@@ -385,8 +394,15 @@ export class ShellProcesses {
         throw new ShellRequestError('SERVICE_NETWORK_DISABLED', '当前项目沙箱不支持本地网络服务。');
       input = { ...input, service_url: serviceAddress(input.service_url, input.command) };
     }
+    const before = input.outputs?.length ? await prepareOutputs(scope, input.outputs) : undefined;
+    if (before) {
+      signal?.throwIfAborted();
+      if (this.closed) throw new ShellRequestError('SHELL_CLOSED', '命令执行器已关闭');
+      input = { ...input, outputs: [...before.keys()] };
+    }
     const timeout = milliseconds(input.timeout_ms, hour, 1, 24 * hour);
-    const wait = milliseconds(input.yield_time_ms, 10000, 0, 30000);
+    const wait = input.interactive || input.yield_time_ms !== undefined
+      ? milliseconds(input.yield_time_ms, 10000, 0, 30000) : undefined;
     this.prune();
     const live = [...this.jobs.values()].filter(j => !j.finished);
     const local = live.filter(j => j.matches(scope));
@@ -404,20 +420,20 @@ export class ShellProcesses {
         throw new ShellRequestError('PROCESS_PURPOSE_CONFLICT', '相同命令已在执行，不能更改其用途或交付文件。先核对 process_list。');
       duplicate.attach(scope);
       await duplicate.probe();
-      return { ...duplicate.result(), reused: true };
+      return { ...duplicate.result(undefined, undefined, scope.archiveExits), reused: true };
     }
     if (live.length >= 32 || local.length >= 8)
       throw new ShellRequestError('PROCESS_CAPACITY', '并发进程已达上限，请用 process_list 检查运行任务');
-    const job = new Job({ ...scope, protectedPaths: scope.protectedPaths?.slice() }, { ...input }, this.launch, timeout, signal);
+    const job = new Job({ ...scope, protectedPaths: scope.protectedPaths?.slice() }, { ...input }, this.launch, timeout, before, signal);
     this.jobs.set(job.id, job);
     void job.done.then(() => {
       this.prune();
       if (this.jobs.has(job.id)) job.expiry = setTimeout(() => this.forget(job), hour).unref();
     });
-    if (!input.background) await job.wait(wait, input.interactive ? 0 : undefined, signal, onOutput);
+    if (!input.background) await job.wait(wait, input.interactive ? 0 : undefined, signal, onOutput, scope.wakeSignal);
     signal?.throwIfAborted();
-    if (!input.background) await job.probe();
-    return { ...job.result(), reused: false };
+    if (!input.background && wait !== undefined && !scope.wakeSignal?.aborted) await job.probe();
+    return { ...job.result(undefined, undefined, scope.archiveExits), reused: false };
   }
 
   hasPending(scope: ShellScope) {
@@ -431,6 +447,28 @@ export class ShellProcesses {
     return [...this.jobs.values()]
       .filter(job => job.related(scope) && job.blocks)
       .map(job => ({ ...job.receiptSummary(), total_chars: job.output.end }));
+  }
+  acknowledge(scope: ShellScope, details: unknown) {
+    const receipt = details as { process_id?: unknown; status?: unknown; cursor?: unknown } | undefined;
+    // A failed input attempt can include the terminal status but no log page.
+    if (typeof receipt?.process_id !== 'string' || typeof receipt.cursor !== 'number') return;
+    const job = this.jobs.get(receipt.process_id);
+    if (job?.related(scope)) job.acknowledge(receipt.status);
+  }
+  // Subscribe only to current, non-interactive work. The first settlement
+  // releases all listeners; the caller then harvests every available receipt.
+  async waitForSettlement(scope: ShellScope, signal: AbortSignal) {
+    const jobs = [...this.jobs.values()].filter(job => job.related(scope) && job.blocks &&
+      !job.finished && !job.request.interactive);
+    if (!jobs.length) return;
+    const group = new AbortController();
+    const wake = scope.wakeSignal;
+    const release = wake ? AbortSignal.any([group.signal, wake]) : group.signal;
+    try {
+      await Promise.race(jobs.map(job => job.wait(undefined, undefined, signal, undefined, release)));
+    } finally {
+      group.abort();
+    }
   }
   async acceptance(scope: ShellScope) {
     const tasks = [...this.jobs.values()].filter(job => job.related(scope));
@@ -451,13 +489,19 @@ export class ShellProcesses {
     return { processes };
   }
 
-  async read(scope: ShellScope, input: ReadRequest, signal?: AbortSignal) {
+  async read(scope: ShellScope, input: ReadRequest, signal?: AbortSignal, update?: (text: string) => void) {
     signal?.throwIfAborted();
     const job = this.get(scope, input.process_id);
     job.output.validate(input.cursor, input.limit);
-    await job.wait(milliseconds(input.yield_time_ms, 1000, 0, 30000), input.cursor ?? job.output.position, signal);
-    await job.probe();
-    return job.result(input.cursor, input.limit);
+    const wait = milliseconds(input.yield_time_ms, 1000, 0, 30000);
+    const completion = !job.request.interactive && wait !== 0 &&
+      (input.wait_for === 'completion' || (input.wait_for === undefined &&
+        input.cursor === undefined && input.limit === undefined && input.yield_time_ms === undefined));
+    await job.wait(completion ? undefined : wait, completion ? undefined : input.cursor ?? job.output.position,
+      signal, update, scope.wakeSignal);
+    signal?.throwIfAborted();
+    if (!completion && !scope.wakeSignal?.aborted) await job.probe();
+    return job.result(input.cursor, input.limit, scope.archiveExits);
   }
 
   async write(scope: ShellScope, input: WriteRequest, signal?: AbortSignal) {
@@ -469,8 +513,8 @@ export class ShellProcesses {
     signal?.throwIfAborted();
     job.checkProtection(scope);
     job.write(input.input, input.eof);
-    await job.wait(wait, job.output.position, signal);
-    return job.result();
+    await job.wait(wait, job.output.position, signal, undefined, scope.wakeSignal);
+    return job.result(undefined, undefined, scope.archiveExits);
   }
 
   async takeover(scope: ShellScope, id: string, signal: AbortSignal, host: TerminalHost) {
@@ -482,7 +526,7 @@ export class ShellProcesses {
     this.handoffs.set(handoff.id, handoff);
     try {
       await job.takeover(handoff, host.emit, signal);
-      return { ...job.result(), handoff: 'finished' };
+      return { ...job.result(undefined, undefined, scope.archiveExits), handoff: 'finished' };
     } finally {
       this.handoffs.delete(handoff.id);
     }
@@ -497,7 +541,7 @@ export class ShellProcesses {
     const job = this.get(scope, input.process_id);
     job.stop('stopped');
     await job.done;
-    return job.result();
+    return job.result(undefined, undefined, scope.archiveExits);
   }
 
   private async stopMatching(match: (scope: ShellScope) => boolean, forget: boolean) {

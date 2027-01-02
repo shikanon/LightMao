@@ -106,7 +106,7 @@ export function MemoryLearningSettings({
             <fieldset disabled={busy}>
               <legend>空闲时使用模型归纳历史（计费）</legend>
               <p>
-                打开应用并选中本项目时，空闲后可将历史消息、工具结果节选和笔记发给当前审阅模型。每批至多两次请求。经验只作待核验参考，可随时撤回。
+                在本项目或个人助手停留时，空闲后可将历史消息、工具结果节选和笔记发给当前审阅模型。个人助手会轮流检查已开启的项目。每批至多两次请求，经验只作待核验参考，可随时撤回。
               </p>
               <label>
                 每日上限{' '}
@@ -129,13 +129,30 @@ export function MemoryLearningSettings({
                   ))}
                 </select>
               </label>
+              <label>
+                <input
+                  type="checkbox"
+                  disabled={!idle.dailyRuns}
+                  checked={idle.reviewNotes}
+                  onChange={(event) => {
+                    const reviewNotes = event.target.checked;
+                    void act(async () => {
+                      setIdle(await post<IdleReview>(idlePath, { dailyRuns: idle.dailyRuns, reviewNotes }));
+                      window.dispatchEvent(new Event(idleSettingsChanged));
+                      return reviewNotes ? '已启用旧笔记复核。' : '已关闭旧笔记复核。';
+                    });
+                  }}
+                />
+                同时复核旧笔记
+              </label>
+              <p>与历史归纳共用每日上限。审阅模型可读取相关依据和源码节选，修改建议保留在候选列表，需你确认才会应用。</p>
               <p>
                 今日（UTC）已用 {idle.runs} 批，{idle.calls} 次请求，已计量 {idle.tokens} token
                 {idle.unknown > 0 && '，另有 ' + idle.unknown + ' 次用量未知'}。
               </p>
               {idle.lastResult && (
                 <p>
-                  最近一次
+                  最近一次{idle.lastKind === 'notes' ? '旧笔记复核' : '历史归纳'}
                   {idle.lastResult === 'ok'
                     ? '发现 ' +
                       (idle.lastFindings ?? 0) +

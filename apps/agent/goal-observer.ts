@@ -17,6 +17,7 @@ import {
   mergeReadCoverage,
 } from './read-coverage.ts';
 import { requiresExecution } from './long-horizon.ts';
+import { projectDeliveryPath } from './delivery-files.ts';
 import { gameContractDocumentationPath } from './game-contract-gate.ts';
 import { referenceObservationSchema } from './reference-investigation.ts';
 import { videoFrameReadSchema } from './video-frame-coverage.ts';
@@ -387,16 +388,19 @@ export class GoalObserver {
         reason: '工程或模型/权限环境已变化；已保存状态，下一轮重新核对实际文件与计划后继续。',
       };
     }
-    const requestedPath =
+    // Only project-local pages can share coverage. Leave the original call
+    // untouched so the file executor still checks the exact requested path.
+    const localPath =
       name === 'read_file' && typeof (args as { path?: unknown })?.path === 'string'
-        ? normalizeReadPath((args as { path: string }).path)
+        ? projectDeliveryPath(this.o.root, (args as { path: string }).path)
         : undefined;
+    const requestedPath = localPath && normalizeReadPath(localPath);
     const fileSha = next?.files.find((file) => file.path === requestedPath)?.sha256;
     const covered = this.o.workflows.coveredReadPage(
       this.o.owner,
       this.o.session,
       name,
-      args,
+      name === 'read_file' ? { ...(args as object), path: requestedPath || undefined } : args,
       fileSha,
     );
     const searchKey = digest({ args, source: next?.sha256 });
@@ -490,16 +494,19 @@ export class GoalObserver {
       this.snapshot = await this.source();
     let inspection: GoalToolObservation['inspection'];
     const parsedInspection = inspectionSchema.safeParse(hostObservation?.inspection);
+    const inspectedPath = parsedInspection.success &&
+      projectDeliveryPath(this.o.root, parsedInspection.data.path);
     if (
       ['read_file', 'search_project'].includes(name) &&
       succeeded &&
+      inspectedPath &&
       parsedInspection.success &&
       (parsedInspection.data.origin === undefined ||
         parsedInspection.data.origin === 'project-file')
     ) {
       const candidate = {
         ...parsedInspection.data,
-        path: normalizeReadPath(parsedInspection.data.path),
+        path: normalizeReadPath(inspectedPath),
       };
       if (
         this.snapshot?.files.find((file) => file.path === candidate.path)?.sha256 !==
@@ -743,6 +750,7 @@ export class GoalObserver {
       verifiedEvidence: checked.map((e) => ({
         kind: e.kind,
         ref: e.ref,
+        ...(e.projectRef && { projectRef: e.projectRef }),
         sha256: e.sha256!,
         sourceVersion: next.sha256,
         environmentVersion: environment,

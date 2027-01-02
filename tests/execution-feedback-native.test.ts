@@ -20,6 +20,7 @@ test(
     const dir = await mkdtemp(join(tmpdir(), 'lm-feedback-native-'));
     const errors: string[] = [];
     let turns: { system: string; history: string }[] = [];
+    let executionRoot: string;
     let scenario = '';
     let declaration: string | undefined;
     let reviews = 0;
@@ -115,7 +116,7 @@ test(
               name: 'complete_goal',
               args: {
                 report: { findings: '交付 result.json。', verification: '按 JSON 语法和 ready 字段检查。', limitations: '仅验证当前文件。' },
-                evidence: [{ kind: 'file', ref: 'result.json' }],
+                evidence: [{ kind: 'file', ref: join(executionRoot, 'result.json') }],
               },
             };
           if (scenario === 'repeated')
@@ -213,6 +214,7 @@ test(
       }
       const bootstrap = await local.app.inject({ method: 'GET', url: '/local/bootstrap', headers });
       const project = bootstrap.json<{ projects: Project[] }>().projects[0];
+      executionRoot = project.root;
       const session = (
         await local.app.inject({
           method: 'POST',

@@ -76,7 +76,9 @@ export async function readGoalReport(
     throw Error('缺少目标审计报告的文件版本或契约。');
   const path = sessionPath(o.goalId);
   const name = address(o.goalId, sha256);
-  if (evidence.ref !== (goalReport === 'project' ? '.lightmao/reports/' + name : path))
+  if (goalReport === 'project'
+    ? ![join(o.root, '.lightmao', 'reports', name), '.lightmao/reports/' + name].includes(evidence.ref)
+    : evidence.ref !== path)
     throw Error('报告与当前目标不匹配。');
   if (goalReport === 'project') {
     const copy = await readProjectFile(await directory(o.root, false), name, signal, 128000, true);
@@ -158,7 +160,7 @@ export async function saveGoalReport(
   }
   const evidence: GoalEvidence = {
     kind: 'file',
-    ref: project ? '.lightmao/reports/' + name : path,
+    ref: project ? join(o.root, '.lightmao', 'reports', name) : path,
     sha256,
     goalReport: project ? 'project' : 'local',
     reportVersion: { id, version },

@@ -11,6 +11,7 @@ import type {
 import type { WorkspaceExchange } from './workspace-exchange.ts';
 import type { TaskRequirements } from '../../packages/shared/task-requirements.ts';
 import type { ChatMessage } from '../../packages/shared/types.ts';
+import { isAbsolute } from 'node:path';
 import { serializeReadPage, textPageLimit, textPageMessageLimit } from './read-page-limit.ts';
 import { userRequirements } from './task-requirements.ts';
 
@@ -60,7 +61,10 @@ const parameters = (actions: WorkspaceAction[]) =>
     {
       action: Type.Enum(actions),
       ...(actions.includes('submit') && { deliverables: Type.Optional(Type.Array(refSchema)) }),
-      ...(actions.includes('collect') && { outputs: Type.Optional(Type.Array(Type.String())) }),
+      ...(actions.includes('collect') && {
+        outputNames: Type.Optional(Type.Array(Type.String({description:'File name within the new stage; stage only.'}))),
+        outputs: Type.Optional(Type.Array(Type.String({description:'Absolute path returned by this stage; collect only.'}))),
+      }),
       id: Type.Optional(Type.String()),
       version: Type.Optional(Type.Integer({ minimum: 1 })),
       path: Type.Optional(Type.String()),
@@ -198,7 +202,7 @@ export class SessionWorkspaceTools {
       description:
         '会话私有资料，不改项目。list 按 query 查全文，scope=history 加 id 查各版，按 nextCursor 传 cursor。read 读文件、review 查复核和来源，按 nextOffset 传 offset。create 用 path+text。修订带 id+version，edit 用 text 替换唯一 oldText，rename 用 path，pin/archive 用 value，restore 用 fromVersion。cite 关联回执 refs、文件 sources（fixed 固定旧版）和 summary。candidate 提交候选，merge 合入指定候选。import 用 sourceSessionId+id+version+path。rebuild 选 id 或 sources 和可选 summary、offset，下轮重建上下文。' +
         (options.exchange
-          ? 'stage 固定 sources 到临时 inputs/，脚本写 outputs/。用 outputs 相对路径数组声明 UTF-8 输出，collect 或运行结束时收为候选并清理。'
+          ? 'stage 固定 sources 到临时 inputs/，可用 outputNames 预声明 UTF-8 文件名，返回 outputs 绝对路径。脚本按该路径写入，collect 传本次临时 outputs/ 下的绝对路径，或结束时自动收集已声明文件并清理。'
           : '') +
         (options.submit
           ? '单独 submit 提交主稿 id+version 复验，可用 deliverables 一并提交其他文件的 id+version，保存不代表通过。'
@@ -211,9 +215,13 @@ export class SessionWorkspaceTools {
         if (!actions.includes(input.action)) throw Error('当前会话不支持该操作，请核对工具清单。');
         if (reading.has(input.action)) return reply(readPage(files, input));
         if (input.action === 'stage' || input.action === 'collect') {
+          if (input.action === 'stage' && input.outputs)
+            throw Error('stage 需用 outputNames 预声明文件名，宿主分配临时目录后返回 outputs 绝对路径。');
+          if (input.action === 'collect' && (input.outputNames || input.outputs?.some(path => !isAbsolute(path))))
+            throw Error('collect 的 outputs 必须使用本次 stage 的完整绝对路径。');
           const result =
             input.action === 'stage'
-              ? options.exchange!.stage(input.sources ?? [], input.outputs)
+              ? options.exchange!.stage(input.sources ?? [], input.outputNames)
               : options.exchange!.collect(input.outputs);
           const text = JSON.stringify(result);
           if (text.length <= textPageMessageLimit) return reply(text);

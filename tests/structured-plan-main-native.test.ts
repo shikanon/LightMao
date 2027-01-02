@@ -86,7 +86,7 @@ test('ordinary Main checks each structured phase, executes the chosen edit and r
             assert.equal(body.tool_choice, 'required');
             assert.deepEqual(body.tools.map((t: any) => t.function.name).toSorted(), ['edit_file', 'record_progress']);
             assert(JSON.stringify(body.messages).includes('LIGHTMAO_GOAL_EXECUTION_FOCUS_V1'));
-            assert(local.workflows.view(owner, session.id).plan?.steps[0].completion?.evidence.length);
+            assert.equal(local.workflows.view(owner, session.id).plan?.steps[0].completion?.evidence[0].ref, join(project.root, path));
             beforeDrift = structuredClone(local.workflows.view(owner, session.id).plan);
             call = ['edit_file', { oldText: original.trim(), newText: changed.trim() }];
           }
@@ -149,7 +149,7 @@ test('ordinary Main checks each structured phase, executes the chosen edit and r
       const goal = local.workflows.create(owner, session.id, project.id, '按录屏持续完成完整游戏复刻', 'ark', { evidencePolicy: 'artifact' });
       local.workflows.plan(owner, session.id, project.id, { steps });
       initial = local.workflows.view(owner, session.id).plan;
-      started = await inject('POST', `/local/sessions/${session.id}/runs`, { mode: 'ark', workMode: 'goal', prompt: '继续' });
+      started = await inject('POST', `/local/sessions/${session.id}/runs`, { mode: 'ark', workMode: 'goal', goalIntent: 'continue', prompt: '继续' });
       const deadline = Date.now() + 30000;
       while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', started!.id, owner)?.status === 'running')
         await delay(20);

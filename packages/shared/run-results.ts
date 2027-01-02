@@ -2,6 +2,26 @@ import { isCanvasDocument, isWebDocument } from './artifacts.ts';
 import { projectMediaKind, validProjectPath } from './media-canvas-state.ts';
 import type { RunEvent, ToolDetail } from './types.ts';
 
+// Host-issued absolute receipts and legacy project-relative paths only.
+// Project tools and canvas inputs continue to enforce validProjectPath.
+export function validDeliveryPath(path: unknown): path is string {
+  if (typeof path !== 'string' || !path || path.length > 4096) return false;
+  if (validProjectPath(path) && !/[:?#]/.test(path)) return true;
+  const file = path.startsWith('/') && !path.startsWith('//') ? path.slice(1) :
+    /^[A-Za-z]:[\\/]/.test(path) ? path.slice(3).replaceAll('\\', '/') :
+    /^\\\\[^\\/]+\\[^\\/]+\\/.test(path) ? path.slice(2).replaceAll('\\', '/') : '';
+  return !!file && !/[\\:?#\u0000-\u001f]/.test(file) &&
+    file.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function resultPath(path: unknown, root?: string) {
+  if (!validDeliveryPath(path)) return;
+  if (!root || !validProjectPath(path)) return path;
+  const sep = root.includes('\\') ? '\\' : '/';
+  const absolute = root.replace(/[\\/]$/, '') + sep + path.replaceAll('/', sep);
+  return validDeliveryPath(absolute) && !validProjectPath(absolute) ? absolute : undefined;
+}
+
 export const missingReview =
   '最近一次评审尚未取得可用结果，不能沿用之前的评审。请按当前目标继续核对。';
 
@@ -24,6 +44,7 @@ type Receipt = Pick<
   ToolDetail,
   'name' | 'state' | 'isError' | 'argsSummary' | 'summary' | 'sourceMutation'
 > & {
+  deliveryRoot?: string;
   changes?: { path: string; deleted: boolean }[];
 };
 
@@ -52,7 +73,7 @@ function targetPath(receipt: Receipt) {
   }
 }
 
-export function liveRunResults(events: RunEvent[], runId?: string) {
+export function liveRunResults(events: RunEvent[], runId?: string, deliveryRoot?: string) {
   if (!runId) return;
   const receipts: Receipt[] = [];
   for (const event of events) {
@@ -66,24 +87,29 @@ export function liveRunResults(events: RunEvent[], runId?: string) {
       detail.isError !== !!event.data.isError
     )
       continue;
-    receipts.push({ ...detail, changes });
+    receipts.push({ ...detail, changes, deliveryRoot });
   }
   return summarizeResults(receipts);
 }
 
 // Strings are paths verified by the host (shell outputs or completed goal evidence).
 // Replay them alongside receipts so a later deletion also removes earlier rounds' outputs.
-export function summarizeResults(receipts: Iterable<Receipt | string>, includeAllFiles = false): RunResults | undefined {
+export function summarizeResults(receipts: Iterable<Receipt | string | {delivery:string; deleted:boolean}>, includeAllFiles = false): RunResults | undefined {
   const files = new Map<string, boolean>();
   const issues: RunResults['issues'] = [];
-  function record(path: unknown, deleted: boolean) {
-    if (!validProjectPath(path) || /[:?#]/.test(path) || (!includeAllFiles && !outputKind(path))) return;
+  function record(value: unknown, deleted: boolean, root?: string) {
+    const path = resultPath(value, root);
+    if (!path || (!includeAllFiles && !outputKind(path))) return;
     files.delete(path);
     if (!deleted) files.set(path, false);
   }
   for (const receipt of receipts) {
     if (typeof receipt === 'string') {
       if (!files.has(receipt)) record(receipt, false);
+      continue;
+    }
+    if ('delivery' in receipt) {
+      record(receipt.delivery, receipt.deleted);
       continue;
     }
     const { name, state, isError, sourceMutation } = receipt;
@@ -96,8 +122,8 @@ export function summarizeResults(receipts: Iterable<Receipt | string>, includeAl
     }
     if (state !== 'completed') continue;
     if (name === 'capture_visual_output') {
-      const path = targetPath(receipt);
-      if (files.has(path)) files.set(path, true);
+      const path = resultPath(targetPath(receipt), receipt.deliveryRoot);
+      if (path && files.has(path)) files.set(path, true);
       continue;
     }
     if (!resultFileTools.includes(name)) continue;
@@ -114,7 +140,10 @@ export function summarizeResults(receipts: Iterable<Receipt | string>, includeAl
       (name === 'apply_patch'
         ? []
         : targets.map((path) => ({ path, deleted: name === 'delete_file' })));
-    for (const { path, deleted } of changes) record(path, deleted);
+    for (const { path, deleted } of changes) {
+      // Tool arguments are not a host receipt for an absolute path.
+      if (validProjectPath(path) && !/[:?#]/.test(path)) record(path, deleted, receipt.deliveryRoot);
+    }
   }
   if (!files.size) return;
   // Latest write first within each group. A later README must not bury a page.

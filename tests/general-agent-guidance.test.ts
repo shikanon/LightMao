@@ -90,10 +90,11 @@ test('Goal reports are content-bound, isolated from project changes, and never f
   assert.deepEqual(evidence.reportVersion, local.reportVersion);
   assert.deepEqual(await saveGoalReport(write), evidence);
   await assert.rejects(readGoalReport({ ...input, goalId: randomUUID() }, evidence));
-  await writeFile(join(root, evidence.ref), 'unverified');
+  assert.ok(evidence.ref.startsWith(join(root, '.lightmao', 'reports')));
+  await writeFile(evidence.ref, 'unverified');
   await assert.rejects(readGoalReport(input, evidence), /变化/);
   await assert.rejects(saveGoalReport(write), /变化/);
-  assert.equal(await readFile(join(root, evidence.ref), 'utf8'), 'unverified');
+  assert.equal(await readFile(evidence.ref, 'utf8'), 'unverified');
   const other = join(base, 'second');
   await mkdir(other);
   await symlink(root, join(other, '.lightmao'), 'junction');

@@ -25,6 +25,8 @@ export type WorkspaceAction =
 export type WorkspaceRef = { id: string; version: number; fixed?: boolean };
 export type WorkspaceRequest = {
   action: WorkspaceAction;
+  /** New stage names are expanded by the host, collect accepts absolute paths only. */
+  outputNames?: string[];
   outputs?: string[];
   id?: string;
   version?: number;

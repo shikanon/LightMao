@@ -2987,7 +2987,7 @@ export class ProjectMemoryFiles {
     owner: string,
     projectId: string,
     complete: DreamComplete,
-    opts: { limit?: number; signal?: AbortSignal } = {},
+    opts: { limit?: number; signal?: AbortSignal; beforePublish?: () => Promise<void> } = {},
   ): Promise<DreamGenerationSummary> {
     await this.access(owner, projectId);
     await this.sync(owner, projectId);
@@ -3103,6 +3103,20 @@ export class ProjectMemoryFiles {
           opts.signal?.throwIfAborted();
           await this.access(owner, projectId);
           proposals = eligible.filter((_, i) => passed.has(i));
+        }
+        if (opts.beforePublish && proposals.length) {
+          // An idle review can race a user edit or a project change. Retain
+          // only proposals for the exact version and evidence that were read.
+          await this.sync(owner, projectId);
+          const current = this.requireReg(reg.id, owner, projectId);
+          const effective = current.status === 'candidate' ? current : this.projectEffective(current);
+          if (!effective || current.revision !== reg.revision || current.pendingCorrection ||
+              current.pendingLockedEdit || current.locked || current.missing || current.unreadable ||
+              this.verifiedReviewBasis(current) === undefined ||
+              this.reviewFingerprint(effective, await this.observeNoteReview(effective)) !== entry.basis)
+            throw fail(409, '笔记或复核证据已变化', 'DREAM_SOURCE_DRIFT');
+          await opts.beforePublish();
+          opts.signal?.throwIfAborted();
         }
         if (grounded.length > proposals.length)
           summary.rejected = (summary.rejected ?? 0) + grounded.length - proposals.length;

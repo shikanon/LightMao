@@ -18,7 +18,7 @@ import {
   type TurnRecord,
 } from './account.ts';
 import { Activity, type ActivitySensor } from './activity.ts';
-import { type ModelInput, type Proposal } from './model.ts';
+import { InvalidPlan, type ModelInput, type Proposal } from './model.ts';
 import { PersonalSoulStore } from './soul.ts';
 import { displayedContext, namesProject, normalize } from './intent.ts';
 import { PersonalWork, diagnostic, view, type WorkHost } from './work.ts';
@@ -42,6 +42,7 @@ import { personalDisplayText, personalDisplayWork } from './display.ts';
 import { reportPaths, reportPresenter } from './reports.ts';
 
 type Host = WorkHost & {
+  onLeave?: (a:Account)=>void;
   store: Store;
   sessions: SessionService;
   dataDir: string;
@@ -77,6 +78,7 @@ function publicMessage(a: Account, m: RecordMessage): PersonalMessage {
   return {
     ...visible,
     text,
+    assessmentSummary: visible.assessmentSummary && personalDisplayText(visible.assessmentSummary),
     sessionPaths: reportPaths(a, m, text),
     delivery: delivery && { ...delivery, title: personalDisplayText(delivery.title) },
   };
@@ -159,12 +161,14 @@ export class PersonalAgent {
   }
   leave(a: Account) {
     this.turns.get(a.key)?.controller.abort();
+    this.work.leave(a);
     this.im.leave(a);
     if (this.opening === a.owner) {
       this.opening = undefined;
       ++this.generation;
     }
     if (this.selected?.key === a.key) {
+      this.host.onLeave?.(a);
       this.selected = undefined;
       this.activity.select(undefined);
     }
@@ -577,7 +581,13 @@ export class PersonalAgent {
     // An interrupted model turn has not dispatched anything. A later
     // validation or control error must never make the request replayable.
     turn.awaitingPlan = true;
-    let response = await ask();
+    let response = await ask().catch(async error=>{
+      if (!(error instanceof InvalidPlan)) throw error;
+      check();
+      const fixed=await ask(undefined,'上一次计划格式不符合约定。只重写 plan 的 JSON，保留全部原要求及确认边界。请检查 '+error.fields.join('、'));
+      if(fixed.kind!=='plan') throw error;
+      return fixed;
+    });
     turn.awaitingPlan = false;
     check();
     let source: string | undefined;

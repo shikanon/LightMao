@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -59,20 +59,23 @@ test('shell only records declared project files produced or updated by a success
   await writeFile(join(root, 'unchanged.csv'), 'before');
   const deliveries: string[][] = [];
   const ctx = { ...scope, root, onOutputs: (paths: string[]) => deliveries.push(paths) };
-  const outputs = ['list.csv', 'unchanged.csv', 'missing.csv', '../outside.csv', 'list.csv'];
+  const base = await realpath(root), list = join(base, 'list.csv');
+  await assert.rejects(manager.start(ctx, {command:'void 0', outputs:['../outside.csv']}), {code:'OUTPUT_PATH_INVALID'});
+  await assert.rejects(manager.start(ctx, {command:'void 0', outputs:['list.csv']}), {code:'OUTPUT_PATH_INVALID'});
+  const outputs = [list, join(base, 'unchanged.csv'), join(base, 'missing.csv'), list];
   const first = await manager.start(ctx, {
     command: "for(const p of ['list.csv','extra.csv','../outside.csv']) require('node:fs').writeFileSync(p,'new')",
     outputs, yield_time_ms: 5000,
   });
   assert.equal(first.status, 'exited');
-  assert.deepEqual(first.outputs, ['list.csv']);
-  assert.deepEqual(first.unverified_outputs, ['unchanged.csv', 'missing.csv', '../outside.csv']);
+  assert.deepEqual(first.outputs, [list]);
+  assert.deepEqual(first.unverified_outputs, [join(base, 'unchanged.csv'), join(base, 'missing.csv')]);
   const tools = createShellTools(manager, ctx, shellToolNames, new AbortController().signal);
   const receipt = await tools.find(t => t.name === shellName)!.execute('verify_missing',
-    {command:'void 0', outputs:['missing.csv'], yield_time_ms:5000});
+    {command:'void 0', outputs:[join(base, 'missing.csv')], yield_time_ms:5000});
   assert.equal(receipt.isError, true);
   assert.equal(receipt.details.exit_code, 0);
-  assert.deepEqual(receipt.details.unverified_outputs, ['missing.csv']);
+  assert.deepEqual(receipt.details.unverified_outputs, [join(base, 'missing.csv')]);
   const failed = await manager.start(ctx, {
     command: "require('node:fs').writeFileSync('list.csv','partial');process.exitCode=1",
     outputs, yield_time_ms: 5000,
@@ -81,13 +84,13 @@ test('shell only records declared project files produced or updated by a success
   assert.equal(failed.outputs, undefined);
   const unchanged = await manager.start(ctx, { command: 'void 0', outputs, yield_time_ms: 5000 });
   assert.deepEqual(unchanged.outputs, []);
-  assert.deepEqual(deliveries, [['list.csv']]);
+  assert.deepEqual(deliveries, [[list]]);
   const changed = await manager.start(ctx, {
     command: "require('node:fs').writeFileSync('list.csv','updated contents')",
-    outputs: ['list.csv'], yield_time_ms: 5000,
+    outputs: [list], yield_time_ms: 5000,
   });
-  assert.deepEqual(changed.outputs, ['list.csv']);
-  assert.deepEqual(deliveries, [['list.csv'], ['list.csv']]);
+  assert.deepEqual(changed.outputs, [list]);
+  assert.deepEqual(deliveries, [[list], [list]]);
 });
 
 test('a finished background command blocks acceptance until its exit result is retrieved', async t => {
@@ -176,7 +179,7 @@ test('foreground yield keeps the job live, coalesces concurrent duplicates and a
   assert.equal(first.reused, false);
   assert.equal(repeat.reused, true);
   assert.equal(children.length, 1);
-  await assert.rejects(manager.start(scope, { ...args, outputs: ['missing.mp4'] }), { code: 'PROCESS_PURPOSE_CONFLICT' });
+  await assert.rejects(manager.start(scope, { ...args, outputs: [join(scope.root,'missing.mp4')] }), { code: 'PROCESS_PURPOSE_CONFLICT' });
   await assert.rejects(manager.start(scope, { ...args, probe: true }), { code: 'PROCESS_PURPOSE_CONFLICT' });
   await assert.rejects(manager.start(scope, { ...args, probe: true, outputs: ['missing.mp4'] }), { code: 'PROCESS_PURPOSE_CONFLICT' });
   assert.equal(children.length, 1);
@@ -333,6 +336,49 @@ test('a failed verification observer cannot erase a dispatched command receipt',
   assert.doesNotMatch(JSON.stringify(value), /internal-canary/);
   assert.equal(children.length, 1);
 });
+
+test('event waits ignore logs, can be cancelled and keep terminal receipts pending until archived',
+  { timeout: 5000 }, async t => {
+    const { manager } = fixture(t);
+    const ctx = { ...scope, archiveExits: true, goal: 'wait' };
+    const job = await manager.start(ctx, { background: true,
+      command: "console.log('progress');setTimeout(()=>console.log('done'),300)" });
+    const ref = { process_id: job.process_id };
+    const early = await manager.read(ctx, { ...ref, wait_for: 'output', yield_time_ms: 2000 });
+    assert.equal(early.status, 'running');
+    assert.equal(early.output, 'progress\n');
+    const cancel = new AbortController();
+    const waits = [manager.waitForSettlement(ctx, cancel.signal), manager.read(ctx, ref, cancel.signal)];
+    cancel.abort();
+    await Promise.all(waits.map(p => assert.rejects(p, { name: 'AbortError' })));
+    assert.equal(manager.list(ctx).processes[0].status, 'running');
+    const next = { ...ctx, run: 'resume' };
+    await manager.waitForSettlement(next, new AbortController().signal);
+    assert.equal(manager.pendingReceipts(next)[0].status, 'exited');
+    const full = await manager.read(next, ref);
+    assert.equal(full.output, 'done\n');
+    manager.acknowledge(next, early);
+    manager.acknowledge({ ...next, owner: 'bob' }, full);
+    manager.acknowledge({ ...next, goal: 'elsewhere' }, full);
+    manager.acknowledge(next, { process_id: job.process_id, status: 'exited' });
+    assert.equal(manager.pendingReceipts(ctx).length, 1);
+    manager.acknowledge(next, full);
+    assert.deepEqual(manager.pendingReceipts(ctx), []);
+  });
+
+test('steering releases settlement waits for the current scope while other jobs keep running',
+  { timeout: 5000 }, async t => {
+    const { manager } = fixture(t);
+    const wake = new AbortController();
+    const ctx = { ...scope, wakeSignal: wake.signal };
+    const job = await manager.start(ctx, { command: hold, background: true });
+    const signal = new AbortController().signal;
+    const waits = [manager.waitForSettlement(ctx, signal), manager.read(ctx, job, signal)];
+    wake.abort();
+    await Promise.all(waits);
+    assert.equal(manager.hasPending(ctx), true);
+    assert.equal((await manager.stop(ctx, job)).status, 'stopped');
+  });
 
 test('aborting a poll drops the waiter while aborting the launching scope stops the process', async t => {
   const { manager } = fixture(t);

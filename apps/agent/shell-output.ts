@@ -57,7 +57,9 @@ export function shellOutputSummary(name: string, parsed: unknown, limit: number)
     stdin_code, verification_error };
   const recovery = [
     truncated && '部分中间输出已丢失，见 missing_range。',
-    (has_more || status === 'running' || status === 'starting') && '用 process_read 传 process_id 和 cursor 续读。',
+    has_more && '用 process_read 传 process_id 和 cursor 续读。',
+    !has_more && (status === 'running' || status === 'starting') &&
+      '用 process_read 只传 process_id，宿主等待退出、服务就绪或交互输出，无需轮询。',
     archive,
   ].filter(Boolean).join('');
   const error = typeof parsed.error === 'string' ? parsed.error : '';

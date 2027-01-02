@@ -179,7 +179,7 @@ test('actual Main obtains independent native compiler diagnostics and repairs on
           assert.equal(repaired.status, 'completed', JSON.stringify(repaired));
           assert(repaired.phases.every(p => p.errorCount === 0));
           calls[9].args = { contractHash: goal.contractHash, evidence: [
-            { kind: 'file', ref: brokenPath }, { kind: 'engine-job', ref: repaired.id },
+            { kind: 'file', ref: join(project.root, brokenPath) }, { kind: 'engine-job', ref: repaired.id },
           ] };
         }
         if (stage === 11) {

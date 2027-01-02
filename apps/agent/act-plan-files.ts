@@ -158,7 +158,7 @@ export class ActPlanFiles {
    * Hashing an existing file by itself proves neither a read nor a write. */
   assertCompletion(step: PlanStep, evidence: GoalEvidence[]) {
     if (step.status !== 'completed' || !step.target?.path) return;
-    const proof = evidence.find((e) => e.kind === 'file' && e.ref === step.target!.path);
+    const proof = evidence.find((e) => e.kind === 'file' && (e.projectRef ?? e.ref) === step.target!.path);
     if (proof?.sha256 && this.observedDigest(step) === proof.sha256) return;
     const key = planStepDefinitionHash(step);
     const write = this.writes.get(step.target.path);

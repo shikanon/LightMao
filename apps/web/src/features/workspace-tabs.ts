@@ -1,3 +1,4 @@
+import { validDeliveryPath } from '../../../../packages/shared/run-results';
 import { emptyCanvas, itemKey, normalizeCanvas, normalizeCanvasInput, validProjectPath,
   type CanvasInput, type CanvasState } from './media-canvas-state';
 import type { SessionVersion } from './message-files';
@@ -76,7 +77,7 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
     const seen = new Set<string>(),
       tabs: ArtifactTab[] = [];
     for (const item of value.tabs.slice(0, MAX_ARTIFACT_TABS * 2)) {
-      if (!item || !validProjectPath(item.path) || seen.has(item.path)) continue;
+      if (!item || !(validProjectPath(item.path) || validDeliveryPath(item.path)) || seen.has(item.path)) continue;
       // Older replies turned wildcard examples into broken project tabs.
       if (!item.media && item.resultRunId === undefined && item.path.includes('*')) continue;
       const media = item.media && normalizeCanvasInput(item.media);
@@ -132,7 +133,7 @@ export function readArtifactTabs(raw: string | null): ArtifactTabState {
 }
 export function openArtifact(state: ArtifactTabState, path: string, refresh = false,
   resultRunId?: string | null, sessionVersion?: SessionVersion): ArtifactTabState {
-  if (!validProjectPath(path)) return state;
+  if (!validProjectPath(path) && !validDeliveryPath(path)) return state;
   const source = sessionVersion !== undefined ? { sessionVersion } :
     resultRunId !== undefined ? { resultRunId } : {};
   if (state.tabs.some((tab) => tab.path === path)) {

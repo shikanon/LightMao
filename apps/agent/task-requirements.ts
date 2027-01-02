@@ -1,3 +1,6 @@
+import { isAbsolute, resolve } from 'node:path';
+import { validDeliveryPath } from '../../packages/shared/run-results.ts';
+import { projectDeliveryPath, type DeliveryScope } from './delivery-files.ts';
 import { z } from 'zod';
 import {
   taskActions,
@@ -14,7 +17,7 @@ export const requirementSchema = z
     action: z.enum(taskActions),
     value: z.enum(['require', 'forbid']),
     command: z.string().trim().min(1).max(1024).optional(),
-    path: z.string().trim().min(1).max(400).optional(),
+    path: z.string().trim().min(1).max(4096).optional(),
     format: z.enum(['json', 'csv', 'tsv', 'raw']).optional(),
     rows: z.number().int().nonnegative().optional(),
     columns: z.number().int().positive().optional(),
@@ -147,6 +150,7 @@ export function declareRequirements(
   state: TaskRequirements,
   messages: Message[],
   entries: z.infer<typeof requirementSchema>[],
+  scope?: DeliveryScope,
 ) {
   const sources = userRequirements(state, messages);
   const result = [...state.constraints];
@@ -162,10 +166,23 @@ export function declareRequirements(
       throw Error('测试命令必须逐字出自用户原句。');
     const item: TaskConstraint = { ...rule, messageId: message.id };
     if (item.action === 'deliver') {
-      const path = observedDirectoryPath(item.path);
-      if (!path || !containsPath(item.quote, path))
-        throw Error('每个交付项必须引用用户指定的完整项目相对路径。');
-      item.path = path;
+      // A quoted relative name can be expanded only by this host using the
+      // execution root. An external file must be quoted by its full identity.
+      const raw = item.path ?? '';
+      const absolute = isAbsolute(raw);
+      if (scope && !validDeliveryPath(raw.replace(/^\.\//, '')))
+        throw Error('无效的交付文件路径。');
+      const local = absolute && scope && validDeliveryPath(raw)
+        ? projectDeliveryPath(scope.root, raw) : raw;
+      const inside = observedDirectoryPath(local);
+      const external = absolute && scope?.fullDisk && !local && validDeliveryPath(raw);
+      const path = inside || (external ? raw : undefined);
+      const explicit = absolute && containsPath(item.quote, raw);
+      if (!path || (!explicit && !containsPath(item.quote, path)))
+        throw Error('每个交付项必须引用用户指定的完整文件路径。项目外文件需要明确的绝对路径和访问权限。');
+      if (item.derive && external) throw Error('派生校验的目标必须位于本项目。');
+      item.path = scope ? resolve(scope.root, path) : path;
+      if (scope && inside) item.projectRef = inside;
       if (item.derive) item.derive = derivedConstraint(item.quote, path, item.derive);
       if (item.format && item.format !== 'raw' && !path.toLowerCase().endsWith('.' + item.format))
         throw Error('交付格式必须与文件扩展名对应。');
@@ -175,7 +192,7 @@ export function declareRequirements(
         (!/\.(csv|tsv)$/iu.test(path) || item.format === 'raw')
       )
         throw Error('行列校验只适用于 CSV 或 TSV 交付项。');
-      const numbers: string[] = item.quote.replaceAll(path, '').match(/[+-]?\d+(?:\.\d+)?/gu) ?? [];
+      const numbers: string[] = item.quote.replaceAll(explicit ? raw : path, '').match(/[+-]?\d+(?:\.\d+)?/gu) ?? [];
       if (counts.some((n) => !numbers.includes(String(n))))
         throw Error('精确行列数必须逐字引用用户要求中的数字。');
     } else if (

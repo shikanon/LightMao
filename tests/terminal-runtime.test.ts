@@ -121,5 +121,12 @@ test('only a newly started and healthy loopback service may stay alive across Go
   assert.deepEqual((await manager.acceptance(next)).blocked,[service.process_id]);
   await manager.stop(scope,service);
   assert.deepEqual(await manager.acceptance(next),{blocked:[],services:[]});
+  const delayed = await manager.start(scope, { service_url,
+    command: "let healthy=false;setTimeout(()=>{healthy=true},450);require('http').createServer((_,res)=>res.writeHead(healthy?200:503).end()).listen("+port+",'127.0.0.1',()=>console.log('warming up'))" });
+  assert.equal(delayed.status, 'running');
+  assert.equal(delayed.service?.ready, true);
+  assert.equal(delayed.service?.http_status, 200);
+  assert.match(delayed.output, /warming up/);
+  await manager.stop(scope, delayed);
   await manager.stop(scope,old);
 });

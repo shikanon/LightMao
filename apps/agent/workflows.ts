@@ -1,3 +1,4 @@
+import { projectToolPaths } from './delivery-files.ts';
 import { MAX_REQUEST_CHARS } from '../../packages/shared/task-requirements.ts';
 import { goalReport, type GoalReport } from './goal-report.ts';
 import { atomic } from './workspace-storage.ts';
@@ -2673,6 +2674,7 @@ export class WorkflowService {
     session: string,
     reviewId: string,
     expectedRevision: number,
+    reviewCandidateAgain = false,
   ) {
     this.store.db.exec('BEGIN IMMEDIATE');
     try {
@@ -2693,8 +2695,12 @@ export class WorkflowService {
         !state.enabled ||
         state.status !== 'unknown' ||
         state.currentReviewId ||
-        state.candidate ||
-        intent.candidateId ||
+        (reviewCandidateAgain ?
+          !state.candidate || state.candidate.id !== intent.candidateId ||
+          !this.store.get('personal-goal-link',g.id,owner) ||
+          this.store.list<GoalReviewIntent>('goal-review-intent', owner).some(prior =>
+            prior.id !== reviewId && prior.goalId === g.id && prior.candidateId === intent.candidateId)
+          : state.candidate || intent.candidateId) ||
         state.lastReview?.id !== reviewId ||
         state.lastReview.outcome !== 'failed' ||
         record.goalId !== g.id ||
@@ -2730,8 +2736,22 @@ export class WorkflowService {
         plan: this.store.get<AgentPlan>('agent-plan', session, owner),
         input: input ? { owner, value: input } : undefined,
         response: response ? { owner, value: response } : undefined,
-      });
+      },reviewCandidateAgain);
       if (!proof) fail(409, '原输入/回复未绑定或不是已确认的语法/schema失败');
+      if (reviewCandidateAgain) {
+        const candidate=this.completionCandidate(owner,session);
+        if (!candidate || candidate.id!==intent.candidateId || candidate.sourceRunId!==g.lastRunId ||
+            candidate.sourceVersion!==g.runtime?.sourceVersion ||
+            candidate.environmentVersion!==g.runtime?.environmentVersion || this.reviewOverBudget(g,true))
+          fail(409,'本次候选或预算已变化，未新建评审。');
+        const retry=this.save(owner,{
+          ...g,status:'reviewing',nextRunAt:undefined,
+          reason:'独立评审漏填候选编号，未采纳原回复。仅重新核验本次交付。',
+          supervision:{...state,status:'pending',pendingReason:'completion-candidate'},
+        });
+        this.store.db.exec('COMMIT');
+        return retry;
+      }
       const recovered = this.save(owner, {
         ...g,
         status: 'active',
@@ -3806,8 +3826,8 @@ export class WorkflowService {
         return match || fail(409, `步骤 ${step.id} 缺少当前源码/环境的 ${expected.kind} 证据，或实际范围、参考、评分不满足结构化目标，须执行、回读并校准`);
       });
       if (step.action === 'read' && goal) {
-        const file = evidence.find(e => e.kind === 'file' && e.ref === step.target?.path)!;
-        const coverage = checkpoint?.runtime.readCoverage?.find(c => c.path === file.ref && c.fileSha256 === file.sha256);
+        const file = evidence.find(e => e.kind === 'file' && (e.projectRef ?? e.ref) === step.target?.path)!;
+        const coverage = checkpoint?.runtime.readCoverage?.find(c => c.path === (file.projectRef ?? file.ref) && c.fileSha256 === file.sha256);
         if (!coverage || (coverage.totalChars > 0 &&
           coverage.ranges.reduce((n, [start, end]) => n + end - start, 0) < coverage.totalChars))
           fail(409, `步骤 ${step.id} 尚未完整读取当前目标文件，哈希或旧归档不能替代回读`);
@@ -4596,7 +4616,8 @@ export function workflowTools(
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?:
     { purpose: 'plan-step' } | { purpose: 'goal-report'; report: GoalReport }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planDisclosure, planProgress = service.planProgress(owner, session, project) }: {
+  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planDisclosure, planProgress = service.planProgress(owner, session, project), deliveryRoot }: {
+    deliveryRoot?: string;
     requireReport?: boolean;
     actFiles?: ActPlanFiles;
     stageFile?: () => ActStageFile | undefined;
@@ -4637,6 +4658,7 @@ export function workflowTools(
   // Only an active Goal has a contract. Models sometimes copy a file or
   // archive hash here, making a standalone plan fail Goal dependency checks.
   const scopedPlanArgs = (raw: unknown) => {
+    if (deliveryRoot) raw = projectToolPaths(deliveryRoot, raw);
     if (active || !raw || typeof raw !== 'object' || Array.isArray(raw) || !('contractHash' in raw)) return raw;
     const { contractHash: _unused, ...rest } = raw;
     return rest;
@@ -4864,10 +4886,10 @@ export function workflowTools(
       executionMode: 'sequential',
       description: !gameTeamActive
         ? requireReport
-          ? '提交完成候选。report 必填，逐项说明分析、测试或浏览器观察的依据和局限，不含凭据。宿主按目标保存并回读会话文件中的审计报告，可写时另存到 .lightmao/reports/。修订后重新提交 report。evidence 列出需核对的项目交付文件，无其他文件时传 []。报告不能替代实际验收。'
-          : 'Submit a file in the current project as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
+          ? '提交完成候选。report 必填，逐项说明分析、测试或浏览器观察的依据和局限，不含凭据。宿主按目标保存并回读会话文件中的审计报告，可写时另存到 .lightmao/reports/。修订后重新提交 report。evidence 用绝对路径列出需核对的交付文件，无其他文件时传 []。报告不能替代实际验收。'
+          : 'Submit the absolute path of a delivered file as evidence that the goal is complete. The host rechecks the file and acceptance conditions.'
         :
-        '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为当前项目内文件路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',
+        '只有实际产物或运行/试玩证据满足目标验收方式时才可提交完成。录屏复刻声音需要audio-assessment，其ref为list_references({view:"audio_fidelity",referenceId})返回的完整原片覆盖audioAssessmentRef；单次音频jobId、普通转写或短片段faithful不能替代。启用独立监护的目标只建立完成候选，返回reviewing仍未完成，独立主干审阅及宿主最终实证核验通过后才完成。其他ref为文件绝对路径、已完成media-job素材任务ID、实际引擎任务或试玩ID；服务端重新核查归属与当前哈希，不能用最终回复、子任务汇报或自报成功代替。',
       parameters: Type.Object({
         contractHash: Type.Optional(digestField),
         ...(requireReport && { report: Type.Unsafe(reportSchema) }),
@@ -4881,7 +4903,7 @@ export function workflowTools(
               Type.Literal('visual-assessment'),
               Type.Literal('audio-assessment'),
             ]),
-            ref: nonblank(400),
+            ref: nonblank(4096),
           }, { additionalProperties: false }),
           { minItems: minimumFiles, maxItems: 8, ...(required.length ? {
             contains: { type: 'object', properties: { kind: { enum: required } }, required: ['kind'] },
@@ -4908,7 +4930,7 @@ export function workflowTools(
                       'visual-assessment',
                       'audio-assessment',
                     ]),
-                    ref: z.string().trim().min(1).max(400),
+                    ref: z.string().trim().min(1).max(4096),
                   })
                   .strict(),
               )

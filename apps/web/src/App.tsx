@@ -418,6 +418,7 @@ export function App() {
     cloud?.user.id,
     local?.sessions.find(s => s.id === activeSessionId && !s.archivedAt)?.projectId,
     local?.sessions.some(s => !!s.activeRunId),
+    page === 'personal',
   );
   const observedPetRuns = useRef<typeof local>(undefined);
   useEffect(() => {

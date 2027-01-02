@@ -17,7 +17,7 @@ const pathSchema = z
   .string()
   .min(1)
   .max(400)
-  .refine(visualPathAllowed, '须为项目内非敏感文件的相对路径');
+  .refine(visualPathAllowed, '文件必须位于本项目内且非敏感文件');
 const extent = z.number().int().min(240).max(1920);
 const viewport = z.object({ width: extent, height: extent }).strict();
 const documentPath = /\.(?:pdf|pptx)$/i;
@@ -172,6 +172,7 @@ const unknown = () =>
  * bytes, executable, selectors or script is accepted as rendering evidence. */
 export class VisualArtifacts {
   constructor(private readonly options: Options) {}
+  get root() { return this.options.root; }
   private record(id: string) {
     const { store, ownerId, projectId, sessionId, root } = this.options;
     const record = z.uuid().safeParse(id).success && store.get<RecordData>(kind, id, ownerId);
@@ -347,7 +348,7 @@ export class VisualArtifacts {
           !record.renderSha256 ||
           record.renderSha256 !== visualInputDigest(snapshot, artifact.input.path)
         )
-          throw stale(artifact.input);
+          throw stale({ ...artifact.input, path: join(this.root, artifact.input.path) });
       }
       const pixelsFrom = await this.checkFrames(record);
       await this.authorized(false, signal);

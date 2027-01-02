@@ -54,6 +54,7 @@ export function personalDisplayWork(work: PersonalWorkView): PersonalWorkView {
     ...work,
     projectName: personalDisplayText(work.projectName),
     title: personalDisplayText(work.title),
+    progress: work.progress && personalDisplayText(work.progress),
     detail: work.detail && personalDisplayText(work.detail),
     decision: decision && {
       ...decision,

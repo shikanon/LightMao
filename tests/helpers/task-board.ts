@@ -11,6 +11,39 @@ import { DEFAULT_AGENT_MODEL } from '../../packages/shared/model-budget.ts';
 import type { TaskBoardData } from '../../packages/shared/task-board.ts';
 import type { LocalBootstrap } from '../../packages/shared/types.ts';
 
+import { IsolatedExecutor } from '../../apps/agent/isolation.ts';
+import { execFileSync } from 'node:child_process';
+
+// A held Goal needs a source fingerprint but never executes project code.
+// On Linux use the same read-only implementation as the native file worker.
+export function heldGoalSnapshot(t: TestContext, root: string) {
+  if (process.platform !== 'linux') return;
+  const original = IsolatedExecutor.prototype.file;
+  t.mock.method(IsolatedExecutor.prototype, 'file', async function (
+    this: IsolatedExecutor, ...args: Parameters<IsolatedExecutor['file']>
+  ) {
+    if (args[0] === root && !args[1] && args[2] === 'fingerprint_project') {
+      args[4]?.throwIfAborted();
+      const scratch = await mkdtemp(join(tmpdir(), 'lm-goal-snapshot-'));
+      try {
+        const worker = join(import.meta.dirname, '../../dist/runtime/file-worker.cjs');
+        const result = JSON.parse(execFileSync(process.execPath, [worker], {
+          cwd: root,
+          env: { TMPDIR: scratch },
+          input: JSON.stringify({ root, operation: 'fingerprint_project', args: {} }),
+          encoding: 'utf8',
+          timeout: 8000,
+        }));
+        assert.equal(result.ok, true, result.error);
+        return result.value;
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    }
+    return original.call(this, ...args);
+  });
+}
+
 export const board = (projectId: string) => '/local/board?projectId=' + projectId;
 type Method = 'POST' | 'PATCH' | 'DELETE' | 'PUT';
 
@@ -18,9 +51,23 @@ export async function fixture(
   t: TestContext,
   tool?: { name: string; args: object },
   official = true,
-  assistant?: (body: { messages: {role:string;content:unknown}[]; tools?: unknown[]; model:string }) => unknown,
+  assistant?: (body: {
+    messages: { role: string; content: unknown }[];
+    tools?: unknown[];
+    model: string;
+  }) => unknown,
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'lightmao-board-'));
+  const reviews: { messages: unknown[]; tools?: unknown[] }[] = [];
+  const judgments: unknown[] = [];
+  const goalFixture = {
+    active: false,
+    calls: 0,
+    reviews: 0,
+    initialGap: false,
+    holdAssessment: false,
+    missingIds: 0,
+  };
   const requests: { prompt: string; model: string; history: string }[] = [];
   const toolResults: string[] = [];
   const held: (() => void)[] = [];
@@ -34,11 +81,22 @@ export async function fixture(
     const messages = body.messages as { role: string; content: unknown }[];
     const last = messages.findLastIndex((m) => m.role === 'user');
     if (assistant) {
-      for (const m of messages.slice(last+1))
-        if (m.role === 'tool') toolResults.push(typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
+      for (const m of messages.slice(last + 1))
+        if (m.role === 'tool')
+          toolResults.push(typeof m.content === 'string' ? m.content : JSON.stringify(m.content));
     }
-    const personal = assistant && JSON.stringify(messages[last]?.content).includes('currentUser')
-      ? assistant(body) : undefined;
+    const assessment =
+      !!assistant && JSON.stringify(messages[last]?.content).includes('personalGoalReview');
+    if (assessment) reviews.push(body);
+    const personal = assessment
+      ? (judgments.shift() ?? {
+          verdict: 'insufficient',
+          reason: '缺少可验证的交付证据。',
+          refs: [],
+        })
+      : assistant && JSON.stringify(messages[last]?.content).includes('currentUser')
+        ? assistant(body)
+        : undefined;
     const prompt =
       JSON.stringify(messages[last]?.content ?? '')
         .match(/BOARD_[A-Z_]+/g)
@@ -55,7 +113,47 @@ export async function fixture(
       });
       if (res.destroyed) return;
     }
-    if (goalRound && body.stream === false) {
+    if (assessment && goalFixture.holdAssessment) {
+      await new Promise<void>((resolve) => {
+        held.push(resolve);
+        res.once('close', resolve);
+      });
+      if (res.destroyed) return;
+    }
+    if ((goalRound || goalFixture.active) && body.stream === false) {
+      const encoded = JSON.stringify(messages.map((m) => m.content)).includes('review_snapshot')
+        ? messages
+            .map((m) =>
+              Array.isArray(m.content) ? m.content.map((c) => c.text).join('') : String(m.content),
+            )
+            .join(' ')
+            .match(/<review_snapshot untrusted="true">\s*([\s\S]*?)\s*<\/review_snapshot>/)?.[1]
+        : undefined;
+      if (goalFixture.active) goalFixture.reviews++;
+      const candidate = encoded && JSON.parse(encoded).candidate;
+      if (goalFixture.active && candidate) {
+        const content = JSON.stringify({
+          action: 'completion_candidate',
+          candidateId: goalFixture.missingIds-- > 0 ? undefined : candidate.id,
+          summary: '核对本次候选。',
+          newAttempts: [],
+          completionAssessment: {
+            status: 'candidate',
+            explanation: '已提交本次写入的文件。',
+            missingEvidence: [],
+          },
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'project-review',
+            object: 'chat.completion',
+            choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 },
+          }),
+        );
+        return;
+      }
       const content = JSON.stringify({
         action: 'continue',
         summary: 'The requested report has not been verified yet.',
@@ -89,20 +187,48 @@ export async function fixture(
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    const callTool = !personal && tool && !messages.slice(last + 1).some((m) => m.role === 'tool');
-    const reply = personal ? { role:'assistant',content:JSON.stringify(personal) } : callTool
-      ? {
-          role: 'assistant',
-          tool_calls: [
-            {
-              index: 0,
-              id: 'board-' + requests.length,
-              type: 'function',
-              function: { name: tool.name, arguments: JSON.stringify(tool.args) },
-            },
-          ],
-        }
-      : { role: 'assistant', content: 'Result of ' + prompt };
+    let requested = tool;
+    let callTool = !personal && tool && !messages.slice(last + 1).some((m) => m.role === 'tool');
+    if (goalFixture.active && !personal && body.tools?.length) {
+      const n = ++goalFixture.calls - (goalFixture.initialGap ? 1 : 0);
+      requested =
+        n === 1
+          ? { name: 'write_file', args: { path: 'evidence.txt', content: 'verified' } }
+          : n === 2 && goalFixture.initialGap
+            ? { name: 'read_file', args: { path: join(projects[0].root, 'evidence.txt') } }
+            : n === (goalFixture.initialGap ? 3 : 2)
+              ? {
+                  name: 'complete_goal',
+                  args: {
+                    evidence: [{ kind: 'file', ref: join(projects[0].root, 'evidence.txt') }],
+                    report: {
+                      findings: '核对当前项目交付文件，结果符合指定目标。',
+                      verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。',
+                      limitations: '仅核对本次交付。',
+                    },
+                  },
+                }
+              : undefined;
+      callTool = !!requested;
+    }
+    const reply =
+      !personal && goalFixture.active && !body.tools?.length
+        ? { role: 'assistant', content: JSON.stringify({ summary: '已交付指定文件，请核对。' }) }
+        : personal
+          ? { role: 'assistant', content: JSON.stringify(personal) }
+          : callTool
+            ? {
+                role: 'assistant',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'board-' + requests.length,
+                    type: 'function',
+                    function: { name: requested!.name, arguments: JSON.stringify(requested!.args) },
+                  },
+                ],
+              }
+            : { role: 'assistant', content: 'Result of ' + prompt };
     for (const [delta, finish_reason] of [
       [reply, null],
       [{}, callTool ? 'tool_calls' : 'stop'],
@@ -177,6 +303,9 @@ export async function fixture(
     projectId,
     sessionId,
     requests,
+    reviews,
+    judgments,
+    goalFixture,
     toolResults,
     release,
     call,
