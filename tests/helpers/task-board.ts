@@ -12,7 +12,7 @@ import type { TaskBoardData } from '../../packages/shared/task-board.ts';
 import type { LocalBootstrap } from '../../packages/shared/types.ts';
 
 import { IsolatedExecutor } from '../../apps/agent/isolation.ts';
-import { snapshotEngineProject } from '../../apps/agent/engine-snapshot.ts';
+import { execFileSync } from 'node:child_process';
 
 // A held Goal needs a source fingerprint but never executes project code.
 // On Linux use the same read-only implementation as the native file worker.
@@ -24,7 +24,21 @@ export function heldGoalSnapshot(t: TestContext, root: string) {
   ) {
     if (args[0] === root && !args[1] && args[2] === 'fingerprint_project') {
       args[4]?.throwIfAborted();
-      return snapshotEngineProject(root, false, false);
+      const scratch = await mkdtemp(join(tmpdir(), 'lm-goal-snapshot-'));
+      try {
+        const worker = join(import.meta.dirname, '../../dist/runtime/file-worker.cjs');
+        const result = JSON.parse(execFileSync(process.execPath, [worker], {
+          cwd: root,
+          env: { TMPDIR: scratch },
+          input: JSON.stringify({ root, operation: 'fingerprint_project', args: {} }),
+          encoding: 'utf8',
+          timeout: 8000,
+        }));
+        assert.equal(result.ok, true, result.error);
+        return result.value;
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
     }
     return original.call(this, ...args);
   });
