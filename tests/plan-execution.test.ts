@@ -303,3 +303,429 @@ test('a read cannot create write evidence, revive a deletion or confirm an edit 
   files.observe(edit, { path, fileSha256: textDigest('new'), offset: 0, end: 3, totalChars: 3 });
   assert.equal(await files.reconcile(edit, async () => evidence('new'), at), undefined);
 });
+
+test('a batched write and dependent read require all pages after the matching write, even for forward references', async () => {
+  const files = new ActPlanFiles();
+  const read = {
+    ...fileStep('read'),
+    id: 'verify',
+    status: 'pending' as const,
+    dependsOn: ['one'],
+  };
+  const p = plan([read, fileStep('create')]);
+  const page = (offset: number, end: number, origin = 'project-file') =>
+    files.observe(p, {
+      path: 'data.csv',
+      fileSha256: textDigest('data'),
+      origin,
+      offset,
+      end,
+      totalChars: 4,
+    });
+  const input = { ...p, steps: p.steps.map((s) => ({ ...s, status: 'completed' as const })) };
+  const submit = () => files.prepareUpdate(p, input, [evidence('data')]);
+  page(0, 4);
+  files.observe(p, undefined, {
+    status: 'applied',
+    files: [{ path: 'data.csv', before: null, after: 'data' }],
+  });
+  page(0, 4, 'tool-archive');
+  assert.throws(submit, /read_file.*offset=0/);
+  page(0, 2);
+  assert.throws(submit, /read_file.*offset=2/);
+  page(2, 4);
+  assert.throws(() => files.prepareUpdate(p, input, [evidence('new')]));
+  submit()();
+  const done = (await files.reconcile(p, async () => evidence('data'), at))!;
+  assert.deepEqual(
+    done.map((s) => s.id),
+    ['verify', 'one'],
+  );
+  assert(done.every((s) => s.status === 'completed' && validPlanCompletion(s)));
+});
+
+test('a pending predecessor without a matching operation cannot donate a read, even when its bytes match later', () => {
+  const files = new ActPlanFiles();
+  const p = plan([
+    fileStep('create'),
+    { ...fileStep('read'), id: 'verify', dependsOn: ['one'], status: 'pending' },
+  ]);
+  const input = { ...p, steps: p.steps.map((s) => ({ ...s, status: 'completed' as const })) };
+  const submit = () => files.prepareUpdate(p, input, [evidence('data')]);
+  files.observe(p, {
+    path: 'data.csv',
+    fileSha256: textDigest('data'),
+    offset: 0,
+    end: 4,
+    totalChars: 4,
+  });
+  files.observe(p, undefined, {
+    status: 'partial',
+    files: [{ path: 'data.csv', before: null, after: 'data' }],
+  });
+  assert.throws(submit, /缺少本轮匹配/);
+  files.observe(p, undefined, {
+    status: 'applied',
+    files: [{ path: 'data.csv', before: null, after: 'data' }],
+  });
+  assert.throws(submit, /read_file.*offset=0/);
+});
+
+test('approved progress keeps the objective and checks while binding one real write, one review and an added checksum', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'plan-approved-batch-'));
+  const store = new Store(join(dir, 'local.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const path = 'data.csv';
+  const service = new WorkflowService(store);
+  const progress = service.planProgress('owner', 'session', 'project', 'run');
+  const review = {
+    id: 'verify',
+    text: '回读 data.csv 重新核算',
+    acceptance: '值与原操作一致',
+    status: 'pending' as const,
+  };
+  const beginning = plan([fileStep('create'), review]);
+  const files = new ActPlanFiles();
+  const original = store.put<AgentPlan>('agent-plan', 'owner', {
+    ...beginning,
+    approvedAt: at(),
+    originRunId: 'run',
+  });
+  progress.remember(original);
+  const absolute = join(dir, path);
+  const [tool] = workflowTools(
+    service,
+    'owner',
+    'session',
+    'project',
+    false,
+    [],
+    async (refs) => {
+      assert.deepEqual(refs, [{ kind: 'file', ref: path }]);
+      return [{ ...evidence('data'), projectRef: path, ref: absolute }];
+    },
+    {
+      deliveryRoot: dir,
+      gameTeamActive: false,
+      originRunId: 'run',
+      actFiles: files,
+      planProgress: progress,
+    },
+  );
+  const submit = (sha256: string) =>
+    tool.execute(
+      'call',
+      {
+        objective: 'Abbreviated report',
+        steps: [
+          {
+            ...fileStep('create'),
+            status: 'completed',
+            expectedEvidence: [{ kind: 'file', ref: absolute, sha256 }],
+          },
+          {
+            ...review,
+            action: 'read',
+            text: '回读 data.csv 的 SHA',
+            acceptance: '核算',
+            target: { path: absolute },
+            status: 'completed',
+            expectedEvidence: [{ kind: 'file', ref: absolute, sha256 }],
+          },
+        ],
+      },
+      new AbortController().signal,
+    );
+  files.observe(original, undefined, {
+    status: 'applied',
+    files: [{ path, before: null, after: 'data' }],
+  });
+  assert((await submit(textDigest('data')!)).details.failed);
+  files.observe(original, {
+    path,
+    fileSha256: textDigest('data'),
+    offset: 0,
+    end: 4,
+    totalChars: 4,
+  });
+  assert((await submit(textDigest('wrong')!)).details.failed);
+  assert.deepEqual(progress.read(), original);
+  assert(!(await submit(textDigest('data')!)).details.failed);
+  const saved = progress.read()!;
+  assert.equal(saved.objective, original.objective);
+  assert.equal(saved.steps[1].acceptance, review.acceptance);
+  assert(
+    saved.steps.every((s) => validPlanCompletion(s) && s.completion?.evidence[0].ref === absolute),
+  );
+  assert.throws(
+    () =>
+      tool.prepareArguments!({
+        objective: 'Draft',
+        steps: [step, { ...review, dependsOn: ['one'] }],
+      }),
+    /文字步骤.*dependsOn/,
+  );
+});
+
+test('late read and write bindings may share a path, never a stale, ambiguous or unrelated receipt', () => {
+  const files = new ActPlanFiles();
+  const path = 'data.csv';
+  const read = { ...step, id: 'read', text: 'Read back', status: 'pending' as const };
+  const p = plan([step, read, { ...read, id: 'other' }]);
+  const write = { ...fileStep('create'), status: 'completed' as const };
+  const review = {
+    ...fileStep('read'),
+    text: read.text,
+    id: 'read',
+    status: 'completed' as const,
+    dependsOn: ['one'],
+  };
+  const submit = (steps: PlanStep[]) => files.prepareUpdate(p, plan(steps), [evidence('final')]);
+  files.observe(p, undefined, {
+    status: 'applied',
+    files: [{ path, before: null, after: 'original' }],
+  });
+  assert.throws(() => submit([write, review]), /写入后文件有变化.*read_file/);
+  const page = (offset: number, end: number) =>
+    files.observe(p, { path, fileSha256: textDigest('final'), offset, end, totalChars: 5 });
+  page(0, 2);
+  assert.throws(() => submit([write, review]), /offset=2/);
+  page(2, 5);
+  assert.throws(() => submit([write, review, { ...review, id: 'other' }]));
+  assert.throws(() => submit([write, { ...review, acceptance: 'new assignment' }]));
+  assert.throws(() => submit([write, { ...review, dependsOn: ['other'] }]));
+  assert.throws(() => submit([write, { ...write, id: 'other' }, review]));
+  submit([write, review])();
+});
+
+test('deferred Act file checks require the original prerequisite, full post-write readback, and a fresh source check', async () => {
+  const files = new ActPlanFiles();
+  const source = planToolSteps(
+    [{ ...step, id: 'source', action: 'read', target: { path: 'input.txt' } }],
+    undefined,
+  )[0];
+  const writer = { ...fileStep('create'), dependsOn: ['source'], status: 'pending' as const };
+  const readback = {
+    ...fileStep('read'),
+    id: 'review',
+    dependsOn: ['one'],
+    status: 'pending' as const,
+  };
+  const p = plan([source, writer, readback]);
+  const submit = (sourceText = 'source', override: Partial<PlanStep> = {}) =>
+    files.prepareUpdate(
+      p,
+      {
+        ...p,
+        steps: p.steps.map((s) => ({
+          ...s,
+          status: 'completed',
+          ...(s.id === 'source' ? override : {}),
+        })),
+      },
+      [{ ...evidence(sourceText), ref: 'input.txt' }, evidence('data')],
+    );
+  const page = (path: string, text: string, end = text.length) =>
+    files.observe(p, {
+      path,
+      fileSha256: textDigest(text),
+      offset: 0,
+      end,
+      totalChars: text.length,
+    });
+  files.observe(p, undefined, {
+    status: 'applied',
+    files: [{ path: 'data.csv', before: null, after: 'data' }],
+  });
+  assert.throws(() => submit(), /read_file/);
+  page('data.csv', 'data', 2);
+  page('input.txt', 'source');
+  assert.throws(() => submit(), /完整回读产物/);
+  page('data.csv', 'data');
+  assert.throws(() => submit('source', { status: 'pending' }));
+  assert.throws(() => submit('source', { target: { path: 'other.txt' } }));
+  assert.throws(() => submit('old source'));
+  assert.equal(
+    (await files.reconcile(
+      p,
+      async (path) =>
+        path === 'data.csv' ? evidence('data') : { ...evidence('source'), ref: path },
+      at,
+    ))![1].status,
+    'pending',
+  );
+  submit()();
+});
+
+test('a plain named source binds only its own earlier authenticated read and cannot unlock a file dependency as text', async (t) => {
+  const files = new ActPlanFiles();
+  const source = { ...step, text: 'Review input data.csv now' };
+  const p = plan([source]);
+  const done = { ...fileStep('read'), text: source.text, status: 'completed' as const };
+  const bind = () => files.prepareUpdate(p, plan([done]), [evidence('data')]);
+  const page = (path: string, offset: number, end: number) =>
+    files.observe(p, { path, fileSha256: textDigest('data'), offset, end, totalChars: 4 });
+  page('other.csv', 0, 4);
+  assert.throws(bind);
+  page('data.csv', 0, 2);
+  assert.throws(bind, /offset=2/);
+  page('data.csv', 2, 4);
+  bind()();
+  files.observe(plan([done]), undefined, {
+    status: 'applied',
+    files: [{ path: 'data.csv', before: 'data', after: null }],
+  });
+  assert.throws(() => files.assertCompletion(done, [evidence('data')]));
+  const dir = await mkdtemp(join(tmpdir(), 'plan-dependency-'));
+  const store = new Store(join(dir, 'db.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const service = new WorkflowService(store);
+  const [tool] = workflowTools(service, 'owner', 'session', 'project', true, [], async () => [], {
+    gameTeamActive: false,
+  });
+  const write = { ...fileStep('create'), id: 'write', status: 'pending', dependsOn: ['one'] };
+  const submit = (s: PlanStep) =>
+    tool.execute('call', { objective: 'task', steps: [s, write] }, new AbortController().signal);
+  const invalid = await submit(source);
+  assert(invalid.details.failed);
+  assert.match(JSON.stringify(invalid.content), /文字步骤.*前置证据/);
+  assert.equal(service.view('owner', 'session').plan, undefined);
+  assert(
+    !(await submit({ ...source, action: 'read', target: { path: 'input.txt' } })).details.failed,
+  );
+});
+
+test('an applied overwrite is never creation proof and binds only an explicit, matching edit correction', async () => {
+  const files = new ActPlanFiles();
+  const path = 'data.csv';
+  const original = plan([fileStep('create')]);
+  const proposed = { ...fileStep('create'), status: 'completed' as const };
+  const edit = {
+    ...proposed,
+    action: 'edit' as const,
+    expectedEvidence: [{ kind: 'file' as const, ref: path, sha256: textDigest('new')! }],
+  };
+  const submit = (s: PlanStep, result = 'new') =>
+    files.prepareUpdate(original, plan([s]), [evidence(result)]);
+  for (const change of [
+    { status: 'partial' as const, files: [{ path, before: 'old', after: 'new' }] },
+    { status: 'applied' as const, files: [{ path, before: 'old', after: 'old' }] },
+  ]) {
+    files.observe(original, undefined, change);
+    assert.throws(() => submit(edit), /缺少本轮匹配/);
+  }
+  files.observe(original, undefined, {
+    status: 'applied',
+    files: [{ path, before: 'old', after: 'new' }],
+  });
+  assert.equal(await files.reconcile(original, async () => evidence('new'), at), undefined);
+  assert.throws(() => submit(proposed), /不能作为 create.*action=edit.*不要重复写入/);
+  for (const invalid of [
+    { ...edit, id: 'someone-else' },
+    { ...edit, acceptance: 'different work' },
+    { ...edit, target: { path: 'other.csv' } },
+    { ...edit, dependsOn: ['different'] },
+    {
+      ...edit,
+      expectedEvidence: [{ kind: 'file' as const, ref: path, sha256: textDigest('wrong')! }],
+    },
+  ])
+    assert.throws(() => submit(invalid));
+  assert.throws(() => submit(edit, 'stale'));
+  submit(edit)();
+  files.assertCompletion(edit, [evidence('new')]);
+  assert.throws(() => files.assertCompletion(proposed, [evidence('new')]));
+});
+
+test('an input read, dependent rule read, edit and new readback keep separate verified versions', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'plan-versioned-'));
+  const store = new Store(join(dir, 'local.sqlite'));
+  t.after(async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const service = new WorkflowService(store);
+  const progress = service.planProgress('owner', 'session', 'project', 'run');
+  const files = new ActPlanFiles();
+  const path = 'data.csv';
+  const source = 'rules.txt';
+  const steps: PlanStep[] = [
+    {
+      ...fileStep('read'),
+      status: 'pending',
+      expectedEvidence: [{ kind: 'file', ref: path, sha256: textDigest('old')! }],
+    },
+    {
+      ...fileStep('read'),
+      id: 'rules',
+      status: 'pending',
+      target: { path: source },
+      dependsOn: ['one'],
+      expectedEvidence: [{ kind: 'file', ref: source, sha256: textDigest('rule')! }],
+    },
+    { ...fileStep('edit'), id: 'write', status: 'pending', dependsOn: ['rules'] },
+    { ...fileStep('read'), id: 'verify', status: 'pending', dependsOn: ['write'] },
+  ];
+  let actual = 'old';
+  const verify = async (ref: string) => ({
+    ...evidence(ref.endsWith(source) ? 'rule' : actual),
+    projectRef: ref.endsWith(source) ? source : path,
+    ref: join(dir, ref.endsWith(source) ? source : path),
+  });
+  const [tool] = workflowTools(
+    service,
+    'owner',
+    'session',
+    'project',
+    false,
+    [],
+    async (refs) => Promise.all(refs.map((e) => verify(e.ref))),
+    { gameTeamActive: false, originRunId: 'run', actFiles: files, planProgress: progress },
+  );
+  const submit = (count: number) =>
+    tool.execute(
+      'call',
+      {
+        objective: 'Prepare report',
+        steps: steps.map((s, i) => (i < count ? { ...s, status: 'completed' } : s)),
+      },
+      new AbortController().signal,
+    );
+  const read = (path: string, text: string) =>
+    files.observe(progress.read(), {
+      path,
+      fileSha256: textDigest(text),
+      offset: 0,
+      end: text.length,
+      totalChars: text.length,
+    });
+  assert(!(await submit(0)).details.failed);
+  read(path, 'old');
+  assert((await submit(2)).details.failed);
+  read(source, 'rule');
+  assert(!(await submit(2)).details.failed);
+  files.observe(progress.read(), undefined, {
+    status: 'applied',
+    files: [{ path, before: 'old', after: 'new' }],
+  });
+  actual = 'new';
+  assert((await submit(4)).details.failed);
+  read(path, actual);
+  const done = await submit(4);
+  assert(!done.details.failed, JSON.stringify(done.content));
+  const saved = progress.read()!;
+  assert.deepEqual(
+    saved.steps.map((s) => s.completion?.evidence[0].sha256),
+    ['old', 'rule', 'new', 'new'].map(textDigest),
+  );
+  assert.equal(await files.reconcile(saved, verify, at), undefined);
+  actual = 'external';
+  assert((await submit(4)).details.failed);
+  assert((await files.reconcile(saved, verify, at))?.every((s) => s.status === 'pending'));
+});

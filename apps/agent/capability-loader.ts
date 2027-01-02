@@ -2,6 +2,7 @@ import { validateToolArguments, type JsonObject } from '@earendil-works/pi-ai';
 import { inventoryPath } from './system-inventory.ts';
 import { memoryDirectiveSchema, type MemoryDirective } from './memory-directive.ts';
 import { taskActions } from '../../packages/shared/task-requirements.ts';
+import { validDeliveryPath } from '../../packages/shared/run-results.ts';
 import { requirementSchema } from './task-requirements.ts';
 import { videoMaterialNames } from '../../packages/shared/content-creation.ts';
 import { shellToolNames } from '../../packages/shared/shell-tools.ts';
@@ -331,10 +332,33 @@ export function capabilityLoader(
         const result = options.resumePrevious(input.resumePrevious);
         return {content:[{type:'text',text:JSON.stringify(result)}],details:{}};
       }
+      let protectedInputs = 0;
       if (input.requirements) {
         if (!options.declareRequirements || input.query || input.offset !== undefined)
           throw Error('请单独登记用户要求，或同时指定需要的工具。');
-        options.declareRequirements(input.requirements);
+        // A global read-only declaration already forbids file delivery. Some
+        // readers repeat it as a pathless "deliver" ban. Elide only this
+        // exact duplicate, never a path, an expected file, or a scope change.
+        const policy = input.filePolicy;
+        const requirements = input.requirements.filter(rule => !(
+          policy?.mode === 'read-only' && !policy.paths && options.declareFilePolicy &&
+          rule.action === 'deliver' && rule.value === 'forbid' && rule.quote === policy.quote &&
+          Object.keys(rule).every(key => ['action','value','quote'].includes(key))
+        ));
+        // An inferred input name cannot authorize a delivery. A bare prohibition
+        // can instead tighten the file policy for that exact project path.
+        // The policy host checks the user's quote, path containment and links.
+        const declared = [];
+        for (const rule of requirements) {
+          if (!policy && options.declareFilePolicy && rule.action === 'deliver' &&
+              rule.value === 'forbid' && validDeliveryPath(rule.path) &&
+              !rule.quote.includes(rule.path.split(/[\\/]/).at(-1)!) &&
+              Object.keys(rule).every(key => ['action','value','quote','path'].includes(key))) {
+            await options.declareFilePolicy({ quote: rule.quote, mode: 'read-only', paths: [rule.path] });
+            protectedInputs++;
+          } else declared.push(rule);
+        }
+        if (declared.length) options.declareRequirements(declared);
       }
       if (input.filePolicy) {
         if (!options.declareFilePolicy || input.query || input.offset !== undefined)
@@ -396,7 +420,7 @@ export function capabilityLoader(
             text: JSON.stringify({
               loaded: [...loaded],
               ...(input.requirements && {registered:input.requirements.length}),
-              ...(input.filePolicy && { filePolicy: filePolicyHint(filePolicy()) }),
+              ...((input.filePolicy || protectedInputs > 0) && { filePolicy: filePolicyHint(filePolicy()) }),
               ...(Object.keys(unavailable).length ? { unavailable, retryable: false } : {}),
               available,
               ...(guided.length ? { invoke_capability: guided } : {}),

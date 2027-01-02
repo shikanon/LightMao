@@ -197,6 +197,24 @@ test('a past completed Goal cannot block an ordinary verified file plan', async 
   assert.equal(view.plan?.steps[0].completion?.evidence[0].ref, file.ref);
 });
 
+test('original Goal contracts are optional but pin the actual value on both declarations and host checks', async (t) => {
+  const { tools, create, verified } = await setup(t);
+  const goal = create();
+  for (const name of ['update_plan', 'complete_goal']) {
+    const tool = tools().find(t => t.name === name)!;
+    const input = name === 'update_plan' ? { steps: [completed] }
+      : { evidence: [file], report: { findings: '检查当前项目交付文件', verification: '回读完整原件并复核', limitations: '仅本次结果' } };
+    accepts(tool, input, true);
+    accepts(tool, { ...input, contractHash: goal.contractHash }, true);
+    const invalid = { ...input, contractHash: 'a'.repeat(64) };
+    accepts(tool, invalid, false);
+    const response = await send(tool, invalid);
+    assert(response.details.failed);
+    assert.match(JSON.stringify(response.content), /contractHash.*省略/);
+  }
+  assert.equal(verified(), 0);
+});
+
 test('amended goals require current contract on plan and completion before running the verifier', async (t) => {
   const { service, tools, create, verified } = await setup(t);
   const initial = create();

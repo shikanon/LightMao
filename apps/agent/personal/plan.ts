@@ -47,6 +47,7 @@ export function preparePlan(
   reference?: RecordMessage,
   candidates: SessionCandidate[] = [],
   retry?: { original: RecordMessage; workId?: string },
+  dream?: { id: string; revision: number; transferable: boolean }[],
 ) {
   const { items } = proposal;
   let recovered: RecordMessage | undefined;
@@ -266,8 +267,12 @@ export function preparePlan(
         ...item.constraints,
       ]),
     ];
+    const experiences = dream
+      ?.filter((lesson) => lesson.transferable && item.experienceIds?.includes(lesson.id))
+      .map(({ id, revision }) => ({ id, revision }));
     work.push({
       ...target,
+      ...(experiences?.length && { experiences }),
       id: prior?.id ?? randomUUID(),
       requestId: prior?.requestId ?? message.requestId ?? message.id,
       planId: '',

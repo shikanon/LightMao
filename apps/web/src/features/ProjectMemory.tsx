@@ -810,7 +810,7 @@ export function ProjectMemory({ projectId, writable, onClose }: MemoryProps) {
       {writable && (
         <details aria-label="模型离线纠错整合">
           <summary>离线纠错{cands.some((c) => c.status === 'pending') && ' · 待确认'}</summary>
-          <p>模型提出建议并另行复核，每篇至多两次计费请求，确认后写入。</p>
+          <p>模型提出建议并另行复核，按需补充执行轨迹，每篇至多三次计费请求，确认后写入。</p>
           <button className="button secondary small-button" disabled={busy} onClick={runDreamLlm}>
             模型离线整合纠错
           </button>

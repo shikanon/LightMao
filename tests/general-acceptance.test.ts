@@ -334,3 +334,54 @@ test('a non-JS project can use a native receipt only for the exact command and c
   await run.observeProcess({process_id:'2',status:'exited',exit_code:0});
   assert.match((await run.check())!,/语法检查/);
 });
+
+test('a compound invocation explains missing evidence without granting a receipt or dispatching a retry', async t => {
+  const command = 'node verify.mjs';
+  const run = new GeneralAcceptance({
+    ...await setup(t), terminal:'bash',
+    target: () => ({ objective:command, commands:[command] }),
+    currentSource:async()=>assert.fail('no static verifier'), report:()=>{},
+  });
+  const notices: string[] = [];
+  const explain = (reason: string) => notices.push(reason);
+  assert.equal(run.prepareCommand({ command:'cat result.json' }, explain), undefined);
+  assert.equal(notices.length, 0);
+  for (const suffix of ['; echo "exit=$?"; cat result.json', ' || true', ' | tee check.log', ' && echo ok']) {
+    assert.equal(run.prepareCommand({ command:command + suffix }, explain), undefined);
+    assert.match(notices.at(-1)!, /命令不完全匹配.*单独调用 bash.*"command":"node verify.mjs"/);
+  }
+  assert.equal(run.prepareCommand({command, cwd:'child'}, explain), undefined);
+  assert.match(notices.at(-1)!, /项目根目录/);
+  await run.observeProcess({process_id:'compound',status:'exited',exit_code:0});
+  assert.match((await run.check())!, /成功退出回执/);
+  assert.equal(await run.finish(), 'retry');
+  assert.match(run.hint(), /重复提交草稿/);
+  run.prepareCommand({ command }, explain)!({process_id:'exact',reused:false});
+  await run.observeProcess({process_id:'exact',status:'exited',exit_code:0});
+  assert.equal(await run.finish(), undefined);
+  assert.doesNotMatch(run.hint(), /重复提交草稿/);
+});
+
+test('script recovery is bounded and immediately respects a user ban on retry', async t => {
+  const command = 'node verify.mjs';
+  const options = {
+    ...await setup(t), terminal:'bash',
+    tool:{execute:async()=>({content:[],details:{verification:{
+      check:'static',status:'passed',sourceSha256:'v1',
+    }}})} as unknown as AgentTool,
+    currentSource:async()=>'v1', report:()=>{},
+  };
+  const constraints: import('../packages/shared/task-requirements.ts').TaskConstraint[] = [];
+  const target = () => ({ objective:command, commands:[command], constraints });
+  const run = new GeneralAcceptance({...options,target});
+  assert.equal(await run.finish(), 'retry');
+  assert.equal(await run.finish(), 'retry');
+  assert.match((await run.finish())!, /成功退出回执/);
+  constraints.push({messageId:'u',quote:'禁止重试',action:'retry',value:'forbid'});
+  const blocked = new GeneralAcceptance({...options,target});
+  const notices: string[] = [];
+  blocked.prepareCommand({command:command+'; echo ok'}, reason=>notices.push(reason));
+  assert.match(notices[0], /禁止重试/);
+  assert.doesNotMatch(notices[0], /单独调用/);
+  assert.match((await blocked.finish())!, /禁止重试/);
+});

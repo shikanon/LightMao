@@ -240,3 +240,12 @@ test('bounded pages follow visible rows, preserve local results offline, and res
   assert.deepEqual(ids, tools.map(t => t.name));
   await assert.rejects(find({}, AbortSignal.abort()), { name: 'AbortError' });
 });
+
+test('provider-encoded capability scopes are decoded once and checked against the ordinary schema',async()=>{
+ const tool=createCapabilitySearch({skills:[],plugins:[],tools:()=>[]});
+ const args={query:'查找能力',scope:'["all"]'};
+ assert.deepEqual(tool.prepareArguments!(args),{query:args.query,scope:['all']});
+ const malformed={...args,scope:'[invalid'};
+ assert.deepEqual(tool.prepareArguments!(malformed),malformed);
+ await assert.rejects(async()=>tool.execute('invalid',tool.prepareArguments!({...args,scope:'["invalid"]'})));
+});

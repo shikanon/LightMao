@@ -4,6 +4,7 @@ import type { Store } from '../../packages/shared/store.ts';
 import { z } from 'zod';
 import {
   decideHistorySnapshot,
+  discardHistoryFinding,
   historySnapshots,
   learnFromMemoryHistory,
 } from './memory-history-learning.ts';
@@ -42,14 +43,30 @@ export function memoryHistoryRoutes(
   app.post<{ Params: { id: string } }>(budget, async (req) => {
     const { id } = req.params;
     const { owner } = await authorize(req, id, true);
-    const { dailyRuns, reviewNotes } = z
-      .object({ dailyRuns: z.number().int().min(0).max(3), reviewNotes: z.boolean().optional() })
-      .strict()
+    const options = z
+      .union([
+        z
+          .object({
+            dailyRuns: z.number().int().min(0).max(3),
+            reviewNotes: z.boolean().optional(),
+          })
+          .strict(),
+        z
+          .object({
+            intervalHours: z.union([z.literal(0), z.literal(3), z.literal(24)]),
+            reviewNotes: z.boolean().optional(),
+          })
+          .strict(),
+      ])
       .parse(req.body);
-    return idleBudget(store, owner, id, dailyRuns, reviewNotes);
+    return 'dailyRuns' in options
+      ? idleBudget(store, owner, id, options.dailyRuns, options.reviewNotes)
+      : idleBudget(store, owner, id, undefined, options.reviewNotes, options.intervalHours);
   });
   const tick = async (req: FastifyRequest, id: string, owner?: string) => {
     const auth = await authorize(req, id, true);
+    // Interval schedules and the shared daily allowance belong to the host.
+    if (idleBudget(store, auth.owner, id).nextAt) return { ran: false };
     if ((owner && auth.owner !== owner) || !deps.idle || !deps.dreamComplete) return { ran: false };
     const result = await idleDream(
       store,
@@ -67,9 +84,11 @@ export function memoryHistoryRoutes(
     );
     return { ran: !!result };
   };
-  app.post<{ Params: { id: string } }>(budget + '/tick', req => tick(req, req.params.id));
-  app.post('/local/memory/idle-review/tick', async req => {
-    z.object({}).strict().parse(req.body ?? {});
+  app.post<{ Params: { id: string } }>(budget + '/tick', (req) => tick(req, req.params.id));
+  app.post('/local/memory/idle-review/tick', async (req) => {
+    z.object({})
+      .strict()
+      .parse(req.body ?? {});
     if (!deps.idleOwner || !deps.idle?.() || !deps.dreamComplete) return { ran: false };
     const owner = deps.idleOwner(req);
     const project = nextIdleProject(store, owner);
@@ -110,10 +129,16 @@ export function memoryHistoryRoutes(
   app.post<{ Params: { id: string; batch: string } }>(path + '/:batch', async (req) => {
     const { id, batch } = req.params;
     const auth = await authorize(req, id, true);
-    const { decision } = z
-      .object({ decision: z.enum(['accept', 'discard']) })
+    const request = z
+      .object({
+        decision: z.enum(['accept', 'discard']),
+        index: z.number().int().nonnegative().optional(),
+      })
       .strict()
+      .refine((v) => v.index === undefined || v.decision === 'discard')
       .parse(req.body);
-    return decideHistorySnapshot(store, auth.owner, id, auth.root, batch, decision);
+    if (request.index !== undefined)
+      return discardHistoryFinding(store, auth.owner, id, batch, request.index);
+    return decideHistorySnapshot(store, auth.owner, id, auth.root, batch, request.decision);
   });
 }

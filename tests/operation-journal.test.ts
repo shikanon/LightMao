@@ -316,7 +316,7 @@ async function lookupFixture(t: TestContext) {
       state: string;
       evidence?: string;
     }>('operation-failure-v1', id, current.ownerId)!;
-  return { current, store, journal, call, resolve, record };
+  return { current, store, archive, journal, call, resolve, record };
 }
 
 test('archive page corrections are linked to their receipt without blocking delivery or appearing in the verification queue', async (t) => {
@@ -898,4 +898,200 @@ test('recovery can continue with progress but stops on repeated reports and unre
   assert.equal(journal.finish(),'retry');
   call('read_file',{path:'second'},{});
   assert.equal(journal.finish(),'failed');
+});
+
+test('host-deferred memory lookup is diagnostic, re-linked only by the same request after a restart', async t => {
+  const { store, archive } = await fixture(t);
+  const current = { ...scope, goalId: undefined };
+  const journal = new OperationJournal(store, current);
+  const input = { query: '工作区导出' };
+  journal.deferForPolicy('defer', 'project_memory', input);
+  const skipped = archive.save(current, { id: 'defer', name: 'project_memory', arguments: input },
+    { content: [{type:'text', text:'Skipped by policy change'}], details:{} }, true, new Date().toISOString());
+  journal.observe(skipped, {});
+  assert(!journal.required);
+  const restored = new OperationJournal(store, current);
+  assert(!restored.required);
+  const retry = (id: string, args: typeof input) => {
+    restored.start(id, 'project_memory', args);
+    const d=archive.save(current, { id, name: 'project_memory', arguments: args },
+      {content: [{ type:'text',text:'[]' }],details:{}}, false, new Date().toISOString());
+    restored.observe(d, {});
+    return d.id;
+  };
+  const entry = () => store.get<{state:string;evidence?:string}>('operation-failure-v1', skipped.id, current.ownerId)!;
+  retry('other', {query:'报销'});
+  assert.equal(entry().state, 'not_executed');
+  const proof=retry('same', input);
+  assert.equal(entry().state, 'superseded');
+  assert.equal(entry().evidence, proof);
+  assert(!new OperationJournal(store, current).required);
+});
+
+test('policy deferral never excuses a required file or unknown external action', async t => {
+  const { store, archive } = await fixture(t);
+  const current = { ...scope, goalId: undefined };
+  const journal = new OperationJournal(store, current);
+  const input = { path: 'must-read' };
+  journal.deferForPolicy('first','read_file',input);
+  const skipped=archive.save(current,{id:'first',name:'read_file',arguments:input},
+    {content:[],details:{}},true,new Date().toISOString());
+  journal.observe(skipped, {});
+  assert(journal.required);
+  journal.start('again','read_file',input);
+  journal.observe(archive.save(current,{id:'again',name:'read_file',arguments:input},
+    {content:[],details:{}},false,new Date().toISOString()), {});
+  assert(!journal.required);
+  journal.deferForPolicy('remote','mcp_jobs_submit',{});
+  journal.start('remote','mcp_jobs_submit',{});
+  journal.observe(archive.save(current,{id:'remote',name:'mcp_jobs_submit',arguments:{}},
+    {content:[],details:{}},true,new Date().toISOString()), {});
+  assert(journal.required);
+  assert(new OperationJournal(store,current).required);
+});
+
+test('accepted corrections close only the matching constraint declarations and retain the original error', async t => {
+  const {current, store, journal, call, record}=await lookupFixture(t);
+  const filePolicy={mode:'read-only',quote:'不要修改文件'};
+  const prior=call('load_capabilities',{filePolicy,requirements:[{action:'deliver',value:'forbid',quote:filePolicy.quote}]},{failed:true});
+  call('load_capabilities',{filePolicy:{...filePolicy,paths:['elsewhere']}},{});
+  assert(journal.required);
+  const fixed=call('load_capabilities',{filePolicy},{});
+  assert.equal(record(prior).evidence,fixed);
+  assert.equal(record(prior).state,'superseded');
+  assert(!new OperationJournal(store,current).required);
+  const requirement={action:'test',command:'node check.mjs',value:'require',quote:'node check.mjs'};
+  const invalid=call('load_capabilities',{requirements:[requirement,{...requirement,quote:'请检查'}]},{failed:true});
+  call('load_capabilities',{requirements:[{...requirement,command:'node other.mjs'}]},{});
+  assert(journal.required);
+  const good=call('load_capabilities',{requirements:[requirement]},{});
+  assert.equal(record(invalid).evidence, good);
+  assert(!journal.required);
+  call('load_capabilities',{memory:{action:'remember'},filePolicy},{failed:true});
+  call('load_capabilities',{filePolicy},{});
+  assert(journal.required);
+  assert(new OperationJournal(store,current).required);
+});
+
+test('the Act plan tool remains available until the rejected revision is replaced',async t=>{
+ const {journal,current,store,call}=await lookupFixture(t);
+ assert(!journal.needsPlanCorrection);
+ call('update_plan',{steps:[]},{failed:true});
+ call('update_plan',{steps:[{title:'new'}]},{failed:true});
+ assert(journal.needsPlanCorrection);
+ assert(new OperationJournal(store,current).needsPlanCorrection);
+ call('update_plan',{steps:[{title:'new',status:'pending'}]},{});
+ assert(!journal.needsPlanCorrection);
+ assert(!new OperationJournal(store,current).needsPlanCorrection);
+});
+
+test('a rejected CSV count constraint cannot be erased by later omitting the count', async t=>{
+ const {journal,call}=await lookupFixture(t);
+ const rule={action:'deliver',value:'require',quote:'请提交 2 行 prices.csv',path:'prices.csv'};
+ call('load_capabilities',{requirements:[{...rule,rows:2}]},{failed:true});
+ call('load_capabilities',{requirements:[rule]},{});
+ assert(journal.required);
+});
+
+test('a deferral of list_files matches an omitted root but not a different glob',async t=>{
+ const {store,archive}=await fixture(t);
+ const current={...scope,goalId:undefined};
+ const journal=new OperationJournal(store,current);
+ function list(id:string,input:Record<string,unknown>,defer=false){
+   if(defer) journal.deferForPolicy(id,'list_files',input);
+   else journal.start(id,'list_files',input);
+   journal.observe(archive.save(current,{id,name:'list_files',arguments:input},
+     {content:[],details:{}},defer,new Date().toISOString()),{});
+ }
+ list('blocked',{path:'.',glob:'**'},true);
+ list('different',{glob:'*.js'});
+ assert(journal.required);
+ list('same',{glob:'**'});
+ assert(!journal.required);
+ assert(!new OperationJournal(store,current).required);
+});
+
+test('corrections can be split across host-accepted declarations without bypassing any target',async t=>{
+ const {journal,call,record,store,current}=await lookupFixture(t);
+ const test={quote:'请运行 node test.js',action:'test',command:'node test.js',value:'require'};
+ const deliver={quote:'提交 a.json',action:'deliver',path:'a.json',format:'json',value:'require'};
+ const filePolicy={quote:'不要删除',mode:'no-delete'};
+ const bad=call('load_capabilities',{requirements:[test,{...test,quote:'随后复验'},deliver],filePolicy},{failed:true});
+ await new Promise<void>(done=>setTimeout(done,3));
+ call('load_capabilities',{requirements:[test]},{});
+ call('load_capabilities',{requirements:[deliver]},{});
+ assert(journal.required);
+ const last=call('load_capabilities',{filePolicy},{});
+ assert.equal(record(bad).evidence,last);
+ assert(!journal.required);
+ assert(!new OperationJournal(store,current).required);
+ const {value,...withoutValue}=deliver;
+ call('load_capabilities',{requirements:[withoutValue]},{failed:true});
+ call('load_capabilities',{requirements:[{...deliver,path:'b.json'}]},{});
+ assert(journal.required);
+ call('load_capabilities',{requirements:[deliver]},{});
+ assert(!journal.required);
+});
+
+test('rejected writes preempted by policy still require a real matching write',async t=>{
+ const {store,archive}=await fixture(t);
+ const current={...scope,goalId:undefined};
+ const journal=new OperationJournal(store,current);
+ const input={path:'receipt.json',content:'123'};
+ journal.deferForPolicy('blocked','write_file',input);
+ journal.observe(archive.save(current,{id:'blocked',name:'write_file',arguments:input},
+    {content:[],details:{}},true,new Date().toISOString()),{});
+ assert(journal.required);
+ for(const path of ['somewhere.json','receipt.json']){
+   const args={...input,path};
+   journal.start(path,'write_file',args);
+   journal.observe(archive.save(current,{id:path,name:'write_file',arguments:args},
+    {content:[],details:{}},false,new Date().toISOString()),{});
+   assert.equal(journal.required,path!=='receipt.json');
+ }
+ assert(!new OperationJournal(store,current).required);
+});
+
+test('a corrected table row estimate preserves the original filter and match count',async t=>{
+ const {journal,call,record}=await lookupFixture(t);
+ const base={path:'records.tsv',check:{equals:['state=valid'],expectedRows:4,expectedMatched:3}};
+ const failed=call('read_file',base,{failed:true});
+ call('read_file',{path:base.path},{});
+ call('read_file',{...base,check:{...base.check,expectedRows:5,expectedMatched:4}},{});
+ assert(journal.required);
+ const fixed=call('read_file',{...base,check:{...base.check,expectedRows:5}},{});
+ assert.equal(record(failed).evidence,fixed);
+ assert(!journal.required);
+});
+
+test('metadata discovery failures cannot trap a repaired task or hide an attempted action',async t=>{
+ const {journal,call,current,store,archive}=await lookupFixture(t);
+ call('load_capabilities',{tools:['example-plugin']},{failed:true});
+ call('load_capabilities',{groups:['unknown']},{failed:true});
+ const refusal={notExecuted:true,code:'TOOL_UNAVAILABLE'};
+ const skipped=archive.save(current,{id:'absent',name:'invoke_capability',arguments:{tool:'read_file'}},
+    {content:[],details:refusal},true,new Date().toISOString());
+ journal.observe(skipped,refusal);
+ assert(!journal.required);
+ assert(!new OperationJournal(store,current).required);
+ call('load_capabilities',{tools:['example-plugin'],requirements:[{action:'test'}]},{failed:true});
+ call('invoke_capability',{tool:'publish'},{failed:true,dispatched:true});
+ const run={} as Run;
+ new OperationJournal(store,current).hold(run);
+ assert.equal(run.delivery?.refs.length,2);
+});
+
+test('diagnosed can close a failed local guide read but never an installation or an unknown skill request', async (t) => {
+  const { call, resolve } = await lookupFixture(t);
+  for (const [name, args] of [
+    ['search_capabilities', { query: 'shell' }],
+    ['read_skill_resource', { skillId: 'native-shell' }],
+  ] as const) {
+    const id = call(name, args, { failed: true });
+    assert.equal(JSON.parse(await resolve('diagnosed', [id], id)).remaining, 0);
+  }
+  for (const args of [{ skillId: 'market:sample' }, {}]) {
+    const id = call('read_skill_resource', args, { failed: true });
+    assert.match(await resolve('diagnosed', [id], id), /不支持 diagnosed/);
+  }
 });

@@ -9,7 +9,7 @@ import {
   digestField, nonblank, planId, planStepFields, planStepRules,
   requiredEvidence, withWorkflowContract, type gamePlanDisclosure,
 } from './workflow-contract.ts';
-import { planToolSteps, planProgressHint } from './plan-progress.ts';
+import { approvedPlanProgress, planToolSteps, planProgressHint } from './plan-progress.ts';
 import { currentGoalPlan, readHandoff, trackPlan } from './goal-tracking.ts';
 import { randomUUID } from 'node:crypto';
 import { gameStageState } from './game-stage-state.ts';
@@ -2697,7 +2697,6 @@ export class WorkflowService {
         state.currentReviewId ||
         (reviewCandidateAgain ?
           !state.candidate || state.candidate.id !== intent.candidateId ||
-          !this.store.get('personal-goal-link',g.id,owner) ||
           this.store.list<GoalReviewIntent>('goal-review-intent', owner).some(prior =>
             prior.id !== reviewId && prior.goalId === g.id && prior.candidateId === intent.candidateId)
           : state.candidate || intent.candidateId) ||
@@ -2746,7 +2745,7 @@ export class WorkflowService {
           fail(409,'本次候选或预算已变化，未新建评审。');
         const retry=this.save(owner,{
           ...g,status:'reviewing',nextRunAt:undefined,
-          reason:'独立评审漏填候选编号，未采纳原回复。仅重新核验本次交付。',
+          reason:'独立评审缺少必填字段，原回复未采纳。仅对本次交付重新独立评审一次。',
           supervision:{...state,status:'pending',pendingReason:'completion-candidate'},
         });
         this.store.db.exec('COMMIT');
@@ -2756,8 +2755,9 @@ export class WorkflowService {
         ...g,
         status: 'active',
         nextRunAt: this.at(),
-        reason:
-          '独立监护完整回复未通过格式校验；原回复与费用已保留，主Agent继续原目标，未应用坏回复。',
+        reason: proof?.failure === 'unsubmitted_candidate'
+          ? '尚未提交验收候选，独立监护的提前完成建议已拒绝。主 Agent 核对原目标和现有实证，齐备时用 complete_goal 提交验收，不重复写入或发布。'
+          : '独立监护完整回复未通过格式校验；原回复与费用已保留，主Agent继续原目标，未应用坏回复。',
         supervision: {
           ...state,
           status: 'idle',
@@ -3718,7 +3718,9 @@ export class WorkflowService {
       hint: () => planProgressHint(read()),
     };
   }
-  private readonly planProofs = new WeakMap<object, { revision?: number; evidence: GoalEvidence[] }>();
+  private readonly planProofs = new WeakMap<object, {
+    revision?: number; evidence: GoalEvidence[]; inputs?: Map<string, GoalEvidence>;
+  }>();
   /** Only the installed host verifier can supply fresh evidence, never tool arguments. */
   async planWithVerification(
     owner: string, session: string, project: string, raw: unknown, planning: boolean,
@@ -3733,7 +3735,9 @@ export class WorkflowService {
       ? { ...supplied, objective: goal.objective } : raw);
     if (goal && (input.contractHash !== undefined || (goal.contractVersion ?? 1) > 1) &&
         input.contractHash !== goal.contractHash)
-      fail(409, '用户约束版本已更新，请读取当前 contractHash 后重新规划');
+      fail(409, (goal.contractVersion ?? 1) > 1
+        ? '用户约束版本已更新，请使用本轮工具声明的 contractHash 后重新规划'
+        : 'contractHash 与当前原始目标不符。本版本可省略该字段，或使用本轮工具声明的契约值。');
     const previous = this.store.get<AgentPlan>('agent-plan', session, owner);
     const refs = new Map<string, { kind: string; ref: string }>();
     for (const step of input.steps) {
@@ -3760,6 +3764,7 @@ export class WorkflowService {
     }
     const save = (evidence: GoalEvidence[], token?: object) => {
       const commit = !goal && !planning ? actFiles?.prepareUpdate(previous, input, evidence) : undefined;
+      if (commit?.inputs.size && token) this.planProofs.get(token)!.inputs = commit.inputs;
       const saved = this.plan(owner, session, project, raw, planning, token, originRunId);
       commit?.();
       return saved;
@@ -3814,7 +3819,8 @@ export class WorkflowService {
         checkpoint.runtime.sourceVersion !== goal.runtime?.sourceVersion ||
         checkpoint.runtime.environmentVersion !== goal.runtime?.environmentVersion))
         fail(409, `步骤 ${step.id} 缺少当前运行的不可变校验检查点，请先执行和校准`);
-      const available: GoalEvidence[] = proof?.evidence || (checkpoint?.runtime.verifiedEvidence || []).map(e => ({
+      const historicalInput = !goal && proof?.inputs?.get(step.id);
+      const available: GoalEvidence[] = historicalInput ? [historicalInput] : proof?.evidence || (checkpoint?.runtime.verifiedEvidence || []).map(e => ({
         ...e, summary: '宿主核验的当前版本观测',
       }));
       const evidence = step.expectedEvidence!.map(expected => {
@@ -4616,7 +4622,8 @@ export function workflowTools(
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?:
     { purpose: 'plan-step' } | { purpose: 'goal-report'; report: GoalReport }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planDisclosure, planProgress = service.planProgress(owner, session, project), deliveryRoot }: {
+  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planDisclosure, planProgress = service.planProgress(owner, session, project), deliveryRoot, experienceReport }: {
+    experienceReport?: (raw: import('./experience-exploration.ts').ExperienceReport) => unknown;
     deliveryRoot?: string;
     requireReport?: boolean;
     actFiles?: ActPlanFiles;
@@ -4659,6 +4666,13 @@ export function workflowTools(
   // archive hash here, making a standalone plan fail Goal dependency checks.
   const scopedPlanArgs = (raw: unknown) => {
     if (deliveryRoot) raw = projectToolPaths(deliveryRoot, raw);
+    if (!gameTeamActive && raw && typeof raw === 'object' && 'steps' in raw && Array.isArray(raw.steps)) {
+      const textDependency = raw.steps.find(step => !step?.action && Array.isArray(step?.dependsOn) && step.dependsOn.length);
+      const plainIds = new Set(raw.steps.filter(step => !step?.action).map(step => step?.id));
+      if (textDependency || (planning && raw.steps.some(step => Array.isArray(step?.dependsOn) &&
+          step.dependsOn.some((id: unknown) => plainIds.has(id)))))
+        throw Error('文字步骤按数组顺序排列，自报不能解除依赖。请同时移除文字步骤上的 dependsOn 和对文字步骤的依赖。需作为前置证据的文件读取，请声明 action=read 和 target.path。');
+    }
     if (active || !raw || typeof raw !== 'object' || Array.isArray(raw) || !('contractHash' in raw)) return raw;
     const { contractHash: _unused, ...rest } = raw;
     return rest;
@@ -4735,8 +4749,11 @@ export function workflowTools(
       }, { additionalProperties: false }),
       execute: safely(async (raw) => {
         assertCurrentGoal();
-        const args = scopedPlanArgs(raw) as typeof raw;
+        const supplied = scopedPlanArgs(raw) as typeof raw;
         const current = planning ? undefined : planProgress.read();
+        const progress = actFiles && !active && !gameTeamActive &&
+          approvedPlanProgress(current, originRunId, supplied.steps);
+        const args = progress ? { ...supplied, ...progress } : supplied;
         const previous = current && (args.objective === undefined || args.objective.trim() === current.objective) &&
           (!args.contractHash || args.contractHash === current.contractHash) ? current : undefined;
         const steps = planToolSteps(args.steps, previous);
@@ -4783,9 +4800,10 @@ export function workflowTools(
   if (!gameTeamActive) {
     const planTool = tools[0];
     planTool.description =
-      'Multi-step work only. 1–12 unique step IDs, at most one in_progress. Files: action + target.path implies file evidence there. Otherwise omit action, target, dependsOn and expectedEvidence. ' +
+      'Multi-step work only. Each step requires id, text, status, acceptance. 1–12 unique IDs, at most one in_progress. ' +
+      'Use action + target.path for files. dependsOn is only for file steps depending on verified file steps. For text use array order and omit action, target, dependsOn and expectedEvidence. ' +
       objectiveRule + ' ' + progressRule +
-      (!planning && !active ? ' Keep current work in_progress. Report only work performed. File receipts are rechecked.' : '');
+      (!planning && !active ? ' Preserve the approved objective and checks. Use read_file for full readback after writing. File receipts are rechecked.' : '');
     planTool.parameters = Type.Object({
       objective: objectiveField,
       ...(active ? { contractHash: Type.Optional(digestField) } : {}),
@@ -4818,6 +4836,10 @@ export function workflowTools(
           : '保存后续可回读的进度、差距和证据引用。笔记不会修改项目文件，也不更新任务状态或权限。',
       parameters: Type.Object({
         summary: nonblank(4000),
+        ...(experienceReport && { experience: Type.Optional(Type.Object({
+          id: nonblank(128), revision: Type.Integer({ minimum: 1 }),
+          useRef: nonblank(128), checkRef: nonblank(128),
+        }, { additionalProperties: false, description: '可选。已按经验尝试但失败时，附经验 id、版本、本轮实际操作回执和独立失败检查回执。只暂停当前目标的推荐，不要为此重试。' })) }),
         gaps: Type.Optional(
           Type.Array(nonblank(1200), { maxItems: 12 }),
         ),
@@ -4839,7 +4861,8 @@ export function workflowTools(
       }, { additionalProperties: false }),
       execute: safely((raw) => {
         const binding = bound ? { goalId: bound.id, contractHash: bound.contractHash || '' } : null;
-        const note = service.recordProgress(owner, session, project, raw, binding);
+        const { experience, ...progress } = raw;
+        const note = service.recordProgress(owner, session, project, experienceReport ? progress : raw, binding);
         const file = !bound && stageFile?.();
         let journal;
         if (file) {
@@ -4852,6 +4875,7 @@ export function workflowTools(
         }
         return {
           noteId: note.id,
+          ...(experience && experienceReport && { experience: experienceReport(experience) }),
           ...(journal && { journal }),
           sha256: note.sha256,
           createdAt: note.createdAt,
@@ -4948,7 +4972,9 @@ export function workflowTools(
           (args.contractHash && args.contractHash !== expectedHash) ||
           ((goal.contractVersion || 1) > 1 && args.contractHash !== expectedHash)
         )
-          fail(409, '请按当前用户约束重新核对，并提交最新contractHash');
+          fail(409, (goal.contractVersion ?? 1) > 1
+            ? '请按当前用户约束重新核对，并提交本轮工具声明的最新 contractHash'
+            : 'contractHash 与当前原始目标不符。本版本可省略该字段，或使用本轮工具声明的契约值。');
         const evidence = await verify(args.evidence, args.report
           ? { purpose: 'goal-report', report: args.report } : undefined);
         if (requireReport && !evidence.some(item => item.kind === 'file' && item.goalReport))

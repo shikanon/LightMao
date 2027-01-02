@@ -1,6 +1,41 @@
 import type { AgentPlan, PlanStep } from '../../packages/shared/types.ts';
 import { planStepIntent } from './structured-plan.ts';
 
+export function mentionsPlanFile(step: PlanStep, path: string) {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\w./-])${escaped}(?=$|[^\\w./-])`, 'u')
+    .test(step.text + '\n' + step.acceptance);
+}
+
+/**
+ * An approval handed to Act is authoritative. In a status batch for the
+ * original sequence, do not let a paraphrase replace the approved objective
+ * or checks. New operations still need their own target and host evidence.
+ */
+export function approvedPlanProgress(
+  previous: AgentPlan | undefined,
+  runId: string | undefined,
+  steps: PlanStep[],
+) {
+  if (!previous?.approvedAt || !runId || previous.originRunId !== runId || previous.goalId ||
+    !Array.isArray(steps) || steps.length !== previous.steps.length ||
+    !steps.some(step => step.status === 'completed') ||
+    steps.some((step, i) => step.id !== previous.steps[i].id)) return;
+  return {
+    objective: previous.objective,
+    steps: steps.map((step, i) => {
+      const old = previous.steps[i];
+      // A newly-bound operation needs either the unchanged original wording
+      // or an explicit target in the approved step, not an unrelated step ID.
+      if (!old.action && step.action) {
+        const path = step.target?.path;
+        if (step.action !== 'read' || !path || !mentionsPlanFile(old, path)) return step;
+      }
+      return { ...step, text: old.text, acceptance: old.acceptance };
+    }),
+  };
+}
+
 /** A progress update may omit the definition it just submitted.
  * A receipt, even one for the same definition, never comes from this adapter. */
 export function planToolSteps(

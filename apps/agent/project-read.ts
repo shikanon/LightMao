@@ -17,12 +17,11 @@ type PageArgs = {
 };
 export async function readTextPage(root: string, args: PageArgs) {
   if (!args.path) throw Error('需要指定文件路径');
-  if (args.fileSha256 !== undefined) {
+  if (args.fileSha256 !== undefined && args.check === undefined) {
     const { path, offset = 0, limit = defaultReadFilePageChars } = args;
     if (
       !/^[a-f0-9]{64}$/.test(args.fileSha256) ||
       args.line !== undefined ||
-      args.check !== undefined ||
       !Number.isSafeInteger(offset) ||
       offset < 0 ||
       !Number.isInteger(limit) ||
@@ -102,6 +101,10 @@ export async function readTextPage(root: string, args: PageArgs) {
   )
     throw Error('文件分页范围无效');
   const sha256 = createHash('sha256').update(text).digest('hex');
+  // Table validation needs the entire bounded source. Pin the very same
+  // bytes being checked rather than using the larger located-page reader.
+  if (args.fileSha256 !== undefined && args.fileSha256 !== sha256)
+    throw Object.assign(Error('表格版本已变化，请重新核对当前文件'), {code:'SEARCH_SOURCE_CHANGED'});
   const check = args.check !== undefined ? checkTable(args.path, text, args.check) : undefined;
   return fitSourcePage(text, offset, Math.min(text.length, offset + limit), (end) => ({
     path: args.path,

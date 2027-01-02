@@ -9,6 +9,7 @@ import {
   boundedReviewText,
   parseGoalReviewInput,
   parseGoalReviewResult,
+  PrematureCompletionReview,
   reviewHash,
 } from './goal-supervisor-protocol.ts';
 
@@ -42,13 +43,17 @@ export interface ReviewProtocolArchives {
   input?: { owner: string; value: ReviewInputArchive };
   response?: { owner: string; value: ReviewResponseArchive };
 }
-type ProtocolFailure = { failure: 'syntax' | 'schema'; inputHash: string; responseHash: string };
+type ProtocolFailure = {
+  failure: 'syntax' | 'schema' | 'unsubmitted_candidate';
+  inputHash: string;
+  responseHash: string;
+};
 
 /** Mechanical archive/format check. This alone does not establish the outcome of
  * an invocation; Workflow also requires its immutable, applied failed receipt. */
 export function inspectBoundReviewProtocolFailure(
   o: ReviewProtocolArchives,
-  missingCandidateOnly = false,
+  candidateFieldOnly = false,
 ): ProtocolFailure | undefined {
   try {
     const { goal: g, intent: i, plan: originalPlan } = o,
@@ -58,7 +63,7 @@ export function inspectBoundReviewProtocolFailure(
     if (!input || !response || o.input?.owner !== o.owner || o.response?.owner !== o.owner) return;
     const { sha256, ...unsigned } = i;
     if (
-      (missingCandidateOnly
+      (candidateFieldOnly
         ? !i.candidateId ||
           i.reason !== 'completion-candidate' ||
           i.candidateId !== g.supervision?.candidate?.id
@@ -98,7 +103,7 @@ export function inspectBoundReviewProtocolFailure(
     boundedReviewText(response.text, GOAL_REVIEW_LIMITS.responseBytes, 'Archived review response');
     const snapshot = parseGoalReviewInput(JSON.parse(input.text));
     if (
-      (missingCandidateOnly
+      (candidateFieldOnly
         ? snapshot.candidate?.id !== i.candidateId ||
           snapshot.candidate?.sourceRunId !== i.sourceRunId
         : snapshot.candidate) ||
@@ -132,18 +137,39 @@ export function inspectBoundReviewProtocolFailure(
     try {
       parseGoalReviewResult(response.text, snapshot);
     } catch (error) {
-      if (missingCandidateOnly) {
+      // A progress snapshot with verified host identity exposes no completion
+      // action. Discard that response entirely. Never look up its guessed ID,
+      // transfer it to a candidate, or retry a pending external operation.
+      if (error instanceof PrematureCompletionReview && !candidateFieldOnly &&
+          !snapshot.candidate && i.reason !== 'completion-candidate') {
+        const host = snapshot.hostExecution;
+        if (!host || host.projectId !== i.projectId || host.sessionId !== i.sessionId ||
+            host.sourceRunId !== i.sourceRunId || host.pendingCapabilityRequests.length ||
+            host.externalReceipts !== 'none' || host.externalOperations?.pending ||
+            host.externalOperations?.unknown) return;
+        return {
+          failure: 'unsubmitted_candidate',
+          inputHash: input.sha256,
+          responseHash: response.sha256,
+        };
+      }
+      if (candidateFieldOnly) {
         // A mismatched, null or stale ID is never a missing field. Retain
         // the rejected response verbatim. Only a new independent assessment
         // may issue a valid judgment on the still-bound candidate.
-        if (
-          !(error instanceof ZodError) ||
-          error.issues.length !== 1 ||
-          error.issues[0].message !== 'completion_candidate requires candidateId'
-        )
-          return;
+        if (!(error instanceof ZodError) || error.issues.length !== 1) return;
+        const issue = error.issues[0];
         const raw = JSON.parse(response.text);
-        if (raw?.action !== 'completion_candidate' || Object.hasOwn(raw, 'candidateId')) return;
+        const omittedId = raw?.action === 'completion_candidate' &&
+          !Object.hasOwn(raw, 'candidateId') &&
+          issue.message === 'completion_candidate requires candidateId';
+        const omittedAssessment = issue.code === 'invalid_type' &&
+          issue.path.length === 1 && issue.path[0] === 'completionAssessment' &&
+          !Object.hasOwn(raw, 'completionAssessment') &&
+          (raw.action === 'completion_candidate'
+            ? raw.candidateId === i.candidateId
+            : ['continue', 'change_strategy'].includes(raw.action) && !Object.hasOwn(raw, 'candidateId'));
+        if (!omittedId && !omittedAssessment) return;
       }
       if (error instanceof SyntaxError || error instanceof ZodError)
         return {
@@ -163,7 +189,7 @@ export function inspectBoundReviewProtocolFailure(
  * No bad response is repaired/adopted and no request is repeated here. */
 export function classifyReviewProtocolFailure(
   o: ReviewProtocolArchives & { error: unknown },
-  missingCandidateOnly = false,
+  candidateFieldOnly = false,
 ) {
   if (
     !(o.error instanceof GoalReviewError) ||
@@ -174,6 +200,6 @@ export function classifyReviewProtocolFailure(
     o.error.audit.responseHash !== o.response?.value.sha256
   )
     return;
-  const failure = inspectBoundReviewProtocolFailure(o, missingCandidateOnly);
+  const failure = inspectBoundReviewProtocolFailure(o, candidateFieldOnly);
   return failure ? { kind: 'known_protocol_failure' as const, ...failure } : undefined;
 }

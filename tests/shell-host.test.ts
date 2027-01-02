@@ -515,6 +515,67 @@ test('Act cannot turn a failing background process into a successful delivery by
     assert.deepEqual(draft.json().drafts,['premature-success']);
   });
 
+test('Act keeps a submitted draft pending until the exact verification command has its own exit receipt',
+  { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
+    const {run,project,local} = await host(t);
+    const command = 'node verify.mjs';
+    const quote = '最终交付须通过项目自带的 node verify.mjs 检查。';
+    await writeFile(join(project.root,'verify.mjs'), 'console.log("ready")\n');
+    const submit = () => ({name:'report_draft',args:{action:'submit',version:1}});
+    const result = await run(quote,
+      () => ({name:'load_capabilities',args:{requirements:[{quote,action:'test',value:'require',command}]}}),
+      () => ({name:'bash',args:{command: command + '; echo "exit=$?"'}}),
+      body => {
+        const job = receipt(body,'bash');
+        assert.equal(job.exit_code,0);
+        assert.match(job.output,/ready\s+exit=0/);
+        assert.match(job.verification_error,/命令不完全匹配.*单独调用 bash/);
+        return '报告正文';
+      },
+      body => {
+        assert.match(body.messages[0].content,/单独调用 bash.*node verify\.mjs/);
+        return {name:'report_draft',args:{action:'read',version:1}};
+      },
+      submit,
+      body => {
+        assert.match(body.messages[0].content,/重复提交草稿不能补齐回执/);
+        return {name:'bash',args:{command}};
+      },
+      body => {
+        const job = receipt(body,'bash');
+        assert.equal(job.exit_code,0);
+        assert.equal(job.verification_error, undefined);
+        return submit();
+      });
+    assert.equal(result.text,'报告正文');
+    const reviews = local.store.db.prepare('SELECT data FROM workspace_reviews WHERE run_id=? ORDER BY seq')
+      .all(result.id).map(r=>JSON.parse(String(r.data)));
+    assert.deepEqual(reviews.map(r=>[r.version,r.outcome]),[[1,'retry'],[1,'retry'],[1,'accepted']]);
+  });
+
+test('Act holds an unverified draft without a correction turn if the user forbids retry',
+  { skip: process.platform === 'win32', timeout: 30_000 }, async t => {
+    const {failed,project,local} = await host(t);
+    const command = 'node verify.mjs';
+    const quote = '用 node verify.mjs 验证，禁止重试。';
+    await writeFile(join(project.root,'verify.mjs'), 'console.log("ready")\n');
+    const result = await failed(quote,
+      () => ({name:'load_capabilities',args:{requirements:[
+        {quote,action:'test',value:'require',command},
+        {quote:'禁止重试',action:'retry',value:'forbid'},
+      ]}}),
+      () => ({name:'bash',args:{command:command + '; echo ok'}}),
+      body => {
+        assert.match(receipt(body,'bash').verification_error,/禁止重试/);
+        return '不能替代检查的报告';
+      });
+    assert.equal(result.text,'');
+    assert.match(result.error!,/禁止重试/);
+    const reviews = local.store.db.prepare('SELECT data FROM workspace_reviews WHERE run_id=? ORDER BY seq')
+      .all(result.id).map(r=>JSON.parse(String(r.data)));
+    assert.deepEqual(reviews.map(r=>r.outcome),['held']);
+  });
+
 test('a report cannot stand in for a required file, even on explicit continuation', async t => {
   const {failed,local,headers} = await host(t);
   const quote = '交付 evidence.csv，2 行数据。';

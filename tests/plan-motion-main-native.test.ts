@@ -141,6 +141,16 @@ test('ordinary Main calibrates original motion diagnosis and declared sampled ph
       try {
         const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
         const raw = Buffer.concat(chunks).toString(), body = JSON.parse(raw);
+        // The separate image policy check is not a Main turn.
+        if (body.stream && body.response_format?.type === 'json_object' &&
+            text(body.messages[0].content).includes('sendImages')) {
+          const delta = { role: 'assistant', content: JSON.stringify({sendImages:'unspecified'}) };
+          const frame = (delta: object, finish_reason: string | null) =>
+            'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+            .end(frame(delta, null) + frame({}, 'stop') + 'data: [DONE]\n\n');
+          return;
+        }
         if (!body.stream) {
           const prompt = JSON.parse(body.messages.at(-1).content[0].text);
           const review = prompt.videoMotionReview ? motionReply(prompt.videoMotionReview) : undefined;
@@ -279,6 +289,11 @@ test('ordinary Main calibrates original motion diagnosis and declared sampled ph
             default: throw Error('Unexpected extra Main request');
           }
         }
+        // Game and perception tools are now dispatched through the loaded capability.
+        if (call && ['run_browser_playtest', 'analyze_reference', 'evaluate_game_visuals',
+          'inspect_playtest_capture', 'get_perception_result', 'list_references'].includes(call[0]) &&
+          !body.tools.some((t: any) => t.function.name === call![0]))
+          call = ['invoke_capability', { tool: call[0], arguments: call[1] }];
         if (call) assert(body.tools.some((t: any) => t.function.name === call![0]), call[0]);
         const content = '原动作诊断与局部相位保持原范围，完整游戏继续验证。';
         const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: lastCall = 'motion-phase-' + turn,
@@ -333,7 +348,7 @@ test('ordinary Main calibrates original motion diagnosis and declared sampled ph
       session = (await local.app.inject({ method: 'POST', url: '/local/sessions', headers, payload: { projectId: project.id } })).json();
       local.workflows.create(owner, session.id, project.id, '持续验证完整游戏的动作证据', 'ark', { evidencePolicy: 'artifact' });
       const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
-        payload: { mode: 'ark', workMode: 'goal', referenceIds: [reference.id], prompt: '继续' } });
+        payload: { mode: 'ark', workMode: 'goal', goalIntent: 'continue', expertTeamChoice: 'game-development', referenceIds: [reference.id], prompt: '继续' } });
       assert.equal(started.statusCode, 200, started.body); run = started.json();
       const deadline = Date.now() + 110000;
       while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', run.id, owner)?.status === 'running')

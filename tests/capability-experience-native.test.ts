@@ -177,7 +177,9 @@ for (const feedback of (process.platform === 'darwin' ? [false, true] : [true]))
       assert.equal(result.data.metadataOnly, true);
       const hit = result.data.matches.find((m: { id: string }) => m.id === skill.id);
       assert(hit);
-      assert.deepEqual(hit.experience, expected ? { noteId, outcome: 'prefer' } : undefined);
+      const note = local.store.get<{ revision: number }>('project-memory-file-v2', noteId, login.user.id);
+      assert(note && note.revision > 0);
+      assert.deepEqual(hit.experience, expected ? { noteId, revision: note.revision, outcome: 'prefer' } : undefined);
       assert(!JSON.stringify(result.data).includes(claim));
     }
     const prompt = '查一下当前项目有哪些可复用的做法。';
@@ -189,4 +191,43 @@ for (const feedback of (process.platform === 'darwin' ? [false, true] : [true]))
     for (const hidden of [noteId, code, claim]) assert(!initial.includes(hidden), hidden);
     const elsewhere = await post<Project>('/local/projects', { name: 'Other method', engine: 'Web' });
     await turn(elsewhere, prompt, recall(false));
+    if (!feedback) {
+      // Real local checks and actual tool receipts. A failed application
+      // removes this run's preference but does not disable the selected skill,
+      // excuse the failing check, or erase another session's experience.
+      function* explore(): Dialogue {
+        const path = 'alternate.cjs';
+        const hit = receipt(yield find).data.matches.find((m: { id: string }) => m.id === skill.id);
+        assert.equal(hit?.experience?.noteId, noteId);
+        const page = receipt(yield ['read_skill_resource', { skillId: skill.id, path: 'SKILL.md' }]);
+        yield ['write_file', { path, content: 'module.exports = { count: };' }];
+        yield ['load_capabilities', { tools: ['verify_project', 'record_progress'] }];
+        const broken = receipt(yield ['verify_project', { check: 'static' }]);
+        assert.equal(broken.data.status, 'failed');
+        const update = yield ['record_progress', {
+          summary: '套用示例后静态检查未通过。改用独立变量声明，按原检查复验。',
+          experience: { id: noteId, revision: hit.experience.revision, useRef: page.ref, checkRef: broken.ref },
+        }];
+        const progress = receipt(update).data;
+        assert.equal(progress.experience?.paused, true, JSON.stringify(progress));
+        assert.equal(progress.countsAsProgress, false);
+        assert.match(JSON.stringify(update.messages), /当前目标已暂停以下版本的经验推荐/);
+        const owner = login.user.id;
+        const check = local.store.get<{runId: string}>('tool-detail', broken.ref, owner)!;
+        const signal = local.traces.events(owner, check.runId).events.find(e => e.kind === 'memory.exploration');
+        assert(signal?.payloadRef && signal.toolDetailRef === broken.ref);
+        const proof = local.traces.payloadValue(owner, check.runId, signal.payloadRef) as Record<string, unknown>;
+        assert.equal(proof.id, noteId);
+        assert.equal(proof.revision, hit.experience.revision);
+        assert.equal(proof.useRef, page.ref);
+        assert.equal(proof.checkRef, broken.ref);
+        assert.equal(proof.signal, 'reported');
+        yield* recall(false);
+        yield ['edit_file', { path, oldText: 'module.exports = { count: };', newText: 'const count = 42; module.exports = { count };' }];
+        const fixed = receipt(yield ['verify_project', { check: 'static' }]);
+        assert.equal(fixed.data.status, 'passed');
+      }
+      await turn(project, '另建一个计数模块并核对静态语法。', explore());
+      await turn(project, prompt, recall(true));
+    }
   });

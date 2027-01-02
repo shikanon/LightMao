@@ -1,4 +1,4 @@
-import type { AgentGoal, AgentPlan, ChatMessage } from '../../packages/shared/types.ts';
+import type { AgentGoal, AgentPlan, ChatMessage, GoalEvidence } from '../../packages/shared/types.ts';
 import type { TaskConstraint } from '../../packages/shared/task-requirements.ts';
 import { isGameAssetProductionTask } from '../../packages/shared/game-task-scope.ts';
 import {
@@ -282,9 +282,25 @@ export function mainReviewSnapshot(
   messages: Pick<ChatMessage, 'role' | 'text' | 'origin'>[],
   authority?: MainExecutionAuthority,
   capacity: GoalReviewCapacityOptions = {},
+  checked?: {
+    id: string; sourceRunId: string; contractHash: string; sessionId: string;
+    goalId: string; evidence: readonly GoalEvidence[];
+  },
 ): GoalReviewInput {
   if (authority && (!goal.lastRunId || authority.sourceRunId !== goal.lastRunId))
     throw Error('主Agent授权元数据不属于当前目标轮次，未发送监护请求。');
+  // The worker gets only the number of distinct artifacts checked at submission.
+  // Neither the private receipts nor the audit report count as proof of correctness.
+  const current = goal.supervision?.candidate;
+  const fileChecks = checked && current && !authority?.gameTeamActive &&
+    checked.id === current.id && checked.sourceRunId === current.sourceRunId &&
+    checked.sourceRunId === goal.lastRunId && checked.contractHash === goal.contractHash &&
+    checked.goalId === goal.id && checked.sessionId === goal.sessionId
+    ? new Set(checked.evidence.filter(e => e.kind === 'file' && !e.goalReport &&
+        e.runId === checked.sourceRunId && e.fileVersion && e.verifiedAt &&
+        Number.isFinite(Date.parse(e.verifiedAt)) && /^[a-f0-9]{64}$/.test(e.sha256 ?? ''))
+        .map(e => e.ref)).size
+    : 0;
   const base: GoalReviewInput = {
     contract: {
       goalId: goal.id,
@@ -342,6 +358,7 @@ export function mainReviewSnapshot(
             id: goal.supervision.candidate.id,
             sourceRunId: goal.supervision.candidate.sourceRunId,
             createdAt: goal.supervision.candidate.createdAt,
+            ...(fileChecks > 0 && { fileChecks }),
           },
         }
       : {}),

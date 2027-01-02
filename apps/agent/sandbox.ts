@@ -753,7 +753,7 @@ export function createProjectTools(
             return {...result({error:String(error)}),details:{failed:true,outcome:'failed'}};
           }
         }
-        if (args.fileSha256 !== undefined && (args.derive !== undefined || args.check !== undefined ||
+        if (args.fileSha256 !== undefined && (args.derive !== undefined ||
             args.jsonPointer !== undefined || args.line !== undefined))
           return {...result({error:'fileSha256 请与 offset 配合使用'}),details:{failed:true,outcome:'failed'}};
         if (args.derive !== undefined && (!delivery || args.check !== undefined || args.jsonPointer !== undefined))

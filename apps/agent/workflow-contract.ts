@@ -132,7 +132,6 @@ export function withWorkflowContract(tool: AgentTool, goal?: AgentGoal): AgentTo
   if (
     !goal ||
     goal.status !== 'active' ||
-    (goal.contractVersion ?? 1) <= 1 ||
     !goal.contractHash ||
     !['update_plan', 'complete_goal'].includes(tool.name)
   )
@@ -141,12 +140,18 @@ export function withWorkflowContract(tool: AgentTool, goal?: AgentGoal): AgentTo
     properties: Record<string, unknown>;
     required?: string[];
   };
+  const amended = (goal.contractVersion ?? 1) > 1;
+  const current = Type.Literal(goal.contractHash, {
+    description: amended
+      ? '必须使用本轮工具声明中的当前目标契约值。'
+      : '原始目标可省略此字段。提供时只能使用本轮声明中的契约值，不能使用文件哈希。',
+  });
   return {
     ...tool,
     parameters: {
       ...parameters,
-      properties: { ...parameters.properties, contractHash: Type.Literal(goal.contractHash) },
-      required: [...new Set([...(parameters.required ?? []), 'contractHash'])],
+      properties: { ...parameters.properties, contractHash: amended ? current : Type.Optional(current) },
+      ...(amended && { required: [...new Set([...(parameters.required ?? []), 'contractHash'])] }),
     },
   };
 }

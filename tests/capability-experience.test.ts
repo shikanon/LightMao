@@ -90,7 +90,7 @@ test('verified method persists to the project and affects only similar searches 
   assert.deepEqual(await scoped.methodHints(owner, project, query), []);
   const ranked = await search('tools');
   assert.equal(ranked[0].id, 'render_b');
-  assert.deepEqual(ranked[0].experience, { noteId, outcome: 'prefer', tool: 'render_b' });
+  assert.deepEqual(ranked[0].experience, { noteId, revision: entry.revision, outcome: 'prefer', tool: 'render_b' });
   assert.equal((await search('plugins'))[0].id, 'b');
   assert.equal((await search('tools', '表格统计'))[0].id, 'render_a');
   assert.equal((await search('tools', 'render_a'))[0].id, 'render_a');
@@ -172,7 +172,8 @@ test('inapplicable, transient, permission and unrelated failures never change pr
   const { save, propose, memory, observations } = await fixture(t);
   const quote = '某个执行阶段的原始错误';
   const fail = (code: number | string, args = {}) => save('render_a', quote, { failed: true, code }, true, args);
-  for (const code of [401, 403, 429, 503, 'ETIMEDOUT', 'EACCES', 'INVALID_ARGUMENT']) {
+  for (const code of [401, 403, 429, 503, 'ETIMEDOUT', 'EACCES', 'INVALID_ARGUMENT',
+    'FILE_AUTH_CHANGED', 'PROJECT_AUTH_REQUIRED', 'PROJECT_READ_ONLY', 'SANDBOX_UNAVAILABLE']) {
     await assert.rejects(propose(fail(code), fail(code), 'avoid', quote));
     assert.equal(observations.hint(['load_capabilities','project_memory']), '');
   }

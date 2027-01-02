@@ -40,7 +40,6 @@ import { Sidebar } from './components/Sidebar';
 import { UpdateNotice } from './components/DesktopUpdate';
 import { CommandPalette } from './components/CommandPalette';
 import { WorkspaceToolbar } from './components/WindowsCaption';
-import { useIdleDream } from './features/useIdleDream';
 import { useSessionNotifications } from './features/useSessionNotifications';
 import { Workbench } from './features/Workbench';
 import { PersonalAgent } from './features/personal/PersonalAgent';
@@ -414,12 +413,6 @@ export function App() {
     const timer = window.setInterval(tick, 10000);
     return () => { clearInterval(timer); controller.abort(); };
   }, [cloud?.user.id, local?.assistant?.observe]);
-  useIdleDream(
-    cloud?.user.id,
-    local?.sessions.find(s => s.id === activeSessionId && !s.archivedAt)?.projectId,
-    local?.sessions.some(s => !!s.activeRunId),
-    page === 'personal',
-  );
   const observedPetRuns = useRef<typeof local>(undefined);
   useEffect(() => {
     const previous = observedPetRuns.current;

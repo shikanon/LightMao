@@ -74,6 +74,16 @@ for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['sourc
         try {
           const chunks: Buffer[] = []; for await (const b of req) chunks.push(Buffer.from(b));
           const raw = Buffer.concat(chunks).toString(), body = JSON.parse(raw);
+          // The separate image policy check is not a Main turn.
+          if (body.stream && body.response_format?.type === 'json_object' &&
+              text(body.messages[0].content).includes('sendImages')) {
+            const delta = { role: 'assistant', content: JSON.stringify({sendImages:'unspecified'}) };
+            const frame = (delta: object, finish_reason: string | null) =>
+              'data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
+            res.writeHead(200, { 'content-type': 'text/event-stream' })
+              .end(frame(delta, null) + frame({}, 'stop') + 'data: [DONE]\n\n');
+            return;
+          }
           if (!body.stream) {
             const parts = body.messages[1].content, protocol = JSON.parse(parts[0].text).audioFidelityReview;
             assert.equal(parts.filter((p: any) => p.type === 'input_audio').length, 2);
@@ -177,7 +187,9 @@ for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['sourc
                 assert.equal(completed.steps[1].completion!.evidence[0].ref, aggregateRef);
                 assert.deepEqual(completed.steps[1].expectedEvidence, [{ kind: 'audio-assessment' }]);
                 assert(body.tools.some((t: any) => t.function.name === 'read_file'));
-                call = ['read_file', { path: completed.steps[2].target!.path }]; break;
+                assert.equal(focus.target.path, completed.steps[2].target!.path);
+                assert.deepEqual(focus.next, { tool: 'read_file', parameters: {} });
+                call = [focus.next.tool, focus.next.parameters]; break;
               case 13: assert(previous().includes('native dependent input')); break;
               default: assert.fail('Unexpected positive Main request');
             }
@@ -209,6 +221,11 @@ for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['sourc
             assert(system.includes(`"contractHash":"${contractHash}"`));
             call[1].contractHash = contractHash;
           }
+          // Game and perception tools are now dispatched through the loaded capability.
+          if (call && ['run_browser_playtest', 'analyze_reference', 'evaluate_game_visuals',
+            'inspect_playtest_capture', 'get_perception_result', 'list_references'].includes(call[0]) &&
+            !body.tools.some((t: any) => t.function.name === call![0]))
+            call = ['invoke_capability', { tool: call[0], arguments: call[1] }];
           if (call) assert(body.tools.some((t: any) => t.function.name === call![0]), call[0]);
           const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, type: 'function',
             id: lastId = 'native-audio-phase-' + ++serial,
@@ -256,7 +273,7 @@ for (const runtime of process.env.LIGHTMAO_TEST_RUNTIME_MATRIX === '1' ? ['sourc
         const execute = async () => {
           turn = 0; lastId = ''; lastName = ''; negativeProposed = unknownPageRead = omittedProposed = false;
           run = await inject('POST', `/local/sessions/${session.id}/runs`,
-            { mode: 'ark', workMode: 'goal', referenceIds: [reference.id], prompt: '继续' });
+            { mode: 'ark', workMode: 'goal', goalIntent: 'continue', expertTeamChoice: 'game-development', referenceIds: [reference.id], prompt: '继续' });
           const deadline = Date.now() + 65000;
           while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', run.id, owner)?.status === 'running') await delay(25);
           run = local.store.get<Run>('run', run.id, owner)!;

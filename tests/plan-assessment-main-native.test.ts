@@ -341,6 +341,11 @@ test('ordinary Main calibrates actual frame scope, reference/source pins and ori
             default: throw Error('Unexpected additional ordinary Main request');
           }
         }
+        // Game and perception tools are now dispatched through the loaded capability.
+        if (call && ['run_browser_playtest', 'analyze_reference', 'evaluate_game_visuals',
+          'inspect_playtest_capture', 'get_perception_result', 'list_references'].includes(call[0]) &&
+          !body.tools.some((t: any) => t.function.name === call![0]))
+          call = ['invoke_capability', { tool: call[0], arguments: call[1] }];
         if (call) assert(body.tools.some((t: any) => t.function.name === call![0]), call[0]);
         const content = '原观察、范围和低分保持原样；完整游戏目标继续验证。';
         const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: lastCall = 'phase-' + turn,
@@ -382,7 +387,7 @@ test('ordinary Main calibrates actual frame scope, reference/source pins and ori
         payload: { projectId: project.id } })).json();
       const goal = local.workflows.create(owner, session.id, project.id, '持续验证完整游戏目标', 'ark', { evidencePolicy: 'artifact' });
       const started = await local.app.inject({ method: 'POST', url: `/local/sessions/${session.id}/runs`, headers,
-        payload: { mode: 'ark', workMode: 'goal', referenceIds: [reference.id], prompt: '继续' } });
+        payload: { mode: 'ark', workMode: 'goal', goalIntent: 'continue', expertTeamChoice: 'game-development', referenceIds: [reference.id], prompt: '继续' } });
       assert.equal(started.statusCode, 200, started.body); run = started.json();
       const deadline = Date.now() + 75000;
       while (!errors.length && Date.now() < deadline && local.store.get<Run>('run', run.id, owner)?.status === 'running')

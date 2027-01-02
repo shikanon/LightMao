@@ -12,6 +12,8 @@ import { Spinner, Toggle } from '../../components/UI';
 import { copyText } from '../../clipboard';
 import { base } from './usePersonalDraft';
 import { QqHistory } from './QqHistory';
+import { DreamSchedule, DreamStatus, type DreamBudget } from '../DreamSchedule';
+import type { personalDreamList } from '../../../../agent/personal/dream';
 import { Communications } from './Communications';
 
 const when = (time?: string) =>
@@ -44,6 +46,114 @@ function Row({
       </div>
       {children}
     </div>
+  );
+}
+type PersonalDreamView = {
+  budget: DreamBudget;
+  usage: { limit: number; calls: number };
+  items: ReturnType<typeof personalDreamList>;
+};
+const types = {
+  preference: '个人偏好',
+  delegation: '调度',
+  verification: '验收',
+  workflow: '通用方法',
+  warning: '短期警示',
+};
+function PersonalDream({ scope }: { scope: string }) {
+  const path = base + '/dream';
+  const [view, setView] = useState<PersonalDreamView>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const c = new AbortController();
+    void api<PersonalDreamView>(path, { signal: c.signal })
+      .then((next) => {
+        if (!c.signal.aborted) setView(next);
+      })
+      .catch((e) => {
+        if (!c.signal.aborted) setError(e.message);
+      });
+    return () => c.abort();
+  }, [path, scope]);
+  async function change(operation: object) {
+    setBusy(true);
+    setError('');
+    try {
+      setView(await post<PersonalDreamView>(path, operation));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Row
+        icon={<Clock size={18} />}
+        name="个人助手 Dream（计费）"
+        detail="只在有新完成的任务且空闲时复盘。审阅模型会读取未排除项目的相关对话、委托和验收记录，必要时补充执行轨迹。每批至多三次请求。"
+      >
+        {view && (
+          <DreamSchedule
+            budget={view.budget}
+            disabled={busy}
+            save={(intervalHours) => void change({ intervalHours })}
+          />
+        )}
+      </Row>
+      {error && (
+        <p className="personal-error" role="alert">
+          {error}
+        </p>
+      )}
+      {view && (
+        <details className="personal-sub">
+          <summary>个人经验与用量（{view.items.length}）</summary>
+          <div className="personal-stack">
+            <p>
+              偏好、调度和验收经验只供个人助手使用。委托时可向项目提供相关通用方法和短期警示。关闭后停止学习和使用，已保存的经验可逐条撤回。
+            </p>
+            <DreamStatus budget={view.budget} />
+            <div className="personal-inline">
+              <label htmlFor="personal-dream-limit">本账号每日定时复盘请求上限</label>
+              <select
+                id="personal-dream-limit"
+                disabled={busy}
+                value={view.usage.limit}
+                onChange={(e) => void change({ dailyRequestLimit: Number(e.target.value) })}
+              >
+                {[6, 12, 24, 48, 96, 192].map((value) => (
+                  <option key={value} value={value}>
+                    {value} 次
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p>
+              个人助手和各项目共用，今日已请求 {view.usage.calls}{' '}
+              次。额度不足以完成一批时顺延。手动复盘单独计费。
+            </p>
+            {view.items.map((item) => (
+              <div className="personal-inline" key={item.id}>
+                <div>
+                  <strong>
+                    {types[item.kind]} · {item.title}
+                  </strong>
+                  <p>{item.summary}</p>
+                </div>
+                <button
+                  disabled={busy}
+                  onClick={() => void change({ discard: item.id, revision: item.revision })}
+                >
+                  撤回
+                </button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </>
   );
 }
 function Group({ title, children }: { title: string; children: ReactNode }) {
@@ -614,6 +724,7 @@ export function PersonalSettings() {
         }
       />
       <Group title="记忆与来源">
+        <PersonalDream scope={JSON.stringify(p.excludedProjects)} />
         <Row
           icon={<Brain />}
           name="个人记忆"

@@ -37,6 +37,8 @@ export type WorkTarget = {
   reservedId?: string;
 };
 export type Brief = {
+  /** Optional method hints chosen with this plan. Never part of the user prompt. */
+  experiences?: { id: string; revision: number }[];
   /** Explicitly chosen during planning. Older briefs always run in Act. */
   workMode?: 'act' | 'goal';
   externalActions?: string[];
@@ -114,6 +116,7 @@ export interface Note extends PersonalMemory {
 }
 type Kind =
   | 'soul'
+  | 'dream-lesson'
   | 'settings'
   | 'draft'
   | 'memory'

@@ -1,166 +1,165 @@
 import { randomUUID } from 'node:crypto';
 import type { Store } from '../../packages/shared/store.ts';
 import { memoryContentSha } from './memory-evidence.ts';
-import { learnFromMemoryHistory } from './memory-history-learning.ts';
+import { learnFromMemoryHistory, type HistoryCoverage } from './memory-history-learning.ts';
 import { ProjectMemoryFiles } from './project-memory-files.ts';
 import { reviewedDreamModel } from './dream-evidence.ts';
 import type { DreamComplete } from './project-dream-candidates.ts';
 
-const kind = 'memory-idle-dream';
-type Budget = {
-  id: string;
-  projectId: string;
-  dailyRuns: number;
-  reviewNotes?: boolean;
-  lastKind?: 'history' | 'notes';
-  lastVisit?: number;
-  lastScan?: number;
-  day: string;
-  runs: number;
-  calls: number;
-  tokens: number;
-  unknown: number;
-  lastInput?: string;
-  lastAt?: number;
-  lastResult?: 'ok' | 'failed' | 'running';
-  lastFindings?: number;
-  lastRejected?: number;
-  lease?: string;
-};
-function read(store: Store, owner: string, projectId: string): Budget {
-  const id = memoryContentSha(JSON.stringify([kind, owner, projectId]));
-  const saved = store.get<Budget>(kind, id, owner);
-  const day = new Date().toISOString().slice(0, 10);
-  if (saved?.day === day) return saved;
-  return {
-    ...saved,
-    id,
-    projectId,
-    day,
-    lease: undefined,
-    lastResult: saved?.lease ? 'failed' : saved?.lastResult,
-    dailyRuns: saved?.dailyRuns ?? 0,
-    runs: 0,
-    calls: 0,
-    tokens: 0,
-    unknown: 0,
-  };
-}
-// Serialize the short read-modify-write sections across desktop processes.
-// Never hold a transaction while a provider or filesystem request is pending.
-function atomic<T>(store: Store, operation: () => T): T {
-  store.db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = operation();
-    store.db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    store.db.exec('ROLLBACK');
-    throw error;
-  }
-}
-export function idleBudget(store: Store, owner: string, project: string, dailyRuns?: number, reviewNotes?: boolean) {
-  const current =
-    dailyRuns === undefined
-      ? read(store, owner, project)
-      : atomic(store, () => {
-          const current = read(store, owner, project);
-          if (!Number.isInteger(dailyRuns) || dailyRuns < 0 || dailyRuns > 3)
-            throw Error('无效的复盘预算');
-          const notes = dailyRuns > 0 && (reviewNotes ?? current.reviewNotes ?? false);
-          const revoke = !!current.reviewNotes && !notes;
-          current.dailyRuns = dailyRuns;
-          current.reviewNotes = notes;
-          if ((!dailyRuns || revoke) && current.lease) {
-            delete current.lease;
-            current.lastResult = 'failed';
-          }
-          store.put(kind, owner, current);
-          return current;
-        });
-  const { day, runs, calls, tokens, unknown, lastAt, lastResult, lastFindings, lastRejected } =
-    current;
-  return {
-    day,
-    runs,
-    calls,
-    tokens,
-    unknown,
-    dailyRuns: current.dailyRuns,
-    reviewNotes: !!current.reviewNotes,
-    lastKind: current.lastKind,
-    lastAt,
-    lastResult,
-    lastFindings,
-    lastRejected,
-  };
+import type { Account } from './personal/account.ts';
+import { projectCompletions, type Completion } from './dream-completions.ts';
+import { learnPersonalDream, personalDreamInputs } from './personal/dream.ts';
+
+import {
+  read,
+  atomic,
+  kind,
+  hour,
+  personalScope,
+  idleBudget,
+  accountDreamLimit,
+  chargeDreamRequest,
+  type Budget,
+} from './dream-budget.ts';
+export {
+  idleBudget,
+  personalDreamBudget,
+  personalDreamEnabled,
+  nextIdleProject,
+} from './dream-budget.ts';
+const consumed = 'dream-consumed-v2';
+const deferred = 'dream-deferred-v1';
+function revision(store: Store, owner: string, r: Completion) {
+  if (!r.session) return r.stamp;
+  return (
+    store.db
+      .prepare(
+        "SELECT json_extract(data,'$.updatedAt') stamp FROM records WHERE owner=? AND kind='session' AND id=?",
+      )
+      .get(owner, r.session)?.stamp ?? r.stamp
+  );
 }
 
-// A global chat has no project of its own. Reserve one visit across desktop
-// windows, advancing even when the chosen project is stale or inaccessible.
-export function nextIdleProject(store: Store, owner: string) {
-  return atomic(store, () => {
-    const now = Date.now();
-    const all = store.list<Budget>(kind, owner).filter(b => b.dailyRuns > 0);
-    if (all.some(b => now - (b.lastVisit ?? 0) < 180_000)) return;
-    const [next] = all
-      .filter(b => now - Math.max(b.lastAt ?? 0, b.lastScan ?? 0) >= 15 * 60_000 &&
-        (b.day !== new Date(now).toISOString().slice(0, 10) || b.runs < b.dailyRuns))
-      .sort((a, b) => (a.lastVisit ?? 0) - (b.lastVisit ?? 0) || a.id.localeCompare(b.id));
-    if (!next) return;
-    store.put(kind, owner, { ...next, lastVisit: now });
-    return next.projectId;
-  });
+function due(b: Budget, now: number) {
+  return (
+    b.dailyRuns > 0 &&
+    (b.day !== new Date(now).toISOString().slice(0, 10) || b.runs < b.dailyRuns) &&
+    now >= (b.nextAt ?? 0) &&
+    (!b.lease || now - (b.lastAt ?? 0) > 15 * 60_000) &&
+    now - Math.max(b.lastAt ?? 0, b.lastScan ?? 0) >= 15 * 60_000
+  );
 }
 
-function claim(store: Store, owner: string, project: string) {
+export function dueDreamScopes(a: Account) {
+  const now = Date.now();
+  const allowance = accountDreamLimit(a);
+  const room = (b: Budget) => allowance.limit - allowance.calls >= (b.reviewNotes ? 6 : 3);
+  const settings = a.store.list<Budget>(kind, a.owner);
+  // Existing opt-ins get the slower cadence. Don't turn old sessions into
+  // new work when a desktop is upgraded or restored.
+  for (const b of settings)
+    if (b.dailyRuns && b.intervalHours === undefined)
+      idleBudget(a.store, a.owner, b.projectId, undefined, b.reviewNotes, 24);
+  const projects = settings
+    .filter((b) => !!b.intervalHours && room(b) && due(b, now))
+    .sort((x, y) => (x.nextAt ?? 0) - (y.nextAt ?? 0))
+    .map((b) => b.projectId);
+  const personal = read(a.store, a.key, personalScope);
+  return { personal: room(personal) && due(personal, now), projects };
+}
+function key(scope: string, id: string) {
+  return memoryContentSha(JSON.stringify([scope, id]));
+}
+function claim(store: Store, owner: string, project: string, account?: Account, payer?: Account) {
+  const initial = read(store, owner, project);
+  const now = Date.now();
+  if (!due(initial, now)) return;
+  // Discover outside the write transaction. Settings and completion receipts
+  // are checked again atomically before taking the lease.
+  const since = initial.intervalHours ? (initial.since ?? 0) : 0;
+  const inputs: Completion[] = account
+    ? personalDreamInputs(account)
+    : projectCompletions(store, owner, project, since);
+  const eligible = inputs
+    .filter((r) => Date.parse(r.stamp) >= since && Date.parse(r.stamp) <= now - 120_000)
+    .sort((a, b) => Date.parse(a.stamp) - Date.parse(b.stamp) || a.id.localeCompare(b.id));
   return atomic(store, () => {
     const b = read(store, owner, project);
-    if (b.dailyRuns <= b.runs || Date.now() - Math.max(b.lastAt ?? 0, b.lastScan ?? 0) < 15 * 60_000) return;
-    const rows = store.db
-      .prepare(
-        "SELECT id,json_extract(data,'$.updatedAt') AS stamp FROM records WHERE kind='session' AND owner=? " +
-          "AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.parentId') IS NULL " +
-          "AND json_extract(data,'$.activeRunId') IS NULL AND json_extract(data,'$.status') IN ('completed','failed','interrupted') " +
-          'ORDER BY stamp DESC,id LIMIT 16',
-      )
-      .all(owner, project) as { id: string; stamp: string }[];
-    if (rows.length < 2 || !(Date.parse(rows[0].stamp) <= Date.now() - 120_000)) return;
-    const input = memoryContentSha(JSON.stringify(rows));
-    const history = input !== b.lastInput;
-    // Alternate when both sources keep changing. A note scan can fall back
-    // to history only if it made no model requests.
-    const notes = !!b.reviewNotes && (!history || b.lastKind !== 'notes');
-    if (!history && !notes) return;
+    if (!due(b, now) || b.since !== initial.since || b.intervalHours !== initial.intervalHours)
+      return;
+    if (payer) {
+      const limit = accountDreamLimit(payer);
+      if (limit.limit - limit.calls < (b.reviewNotes ? 6 : 3)) return;
+    }
+    const pending: Completion[] = [];
+    const seen = store.db.prepare('SELECT 1 FROM records WHERE kind=? AND owner=? AND id=?');
+    for (const r of eligible) {
+      const id = key(b.id, r.id);
+      if (seen.get(consumed, owner, id)) continue;
+      const held = store.get<{ stamp: string }>(deferred, id, owner);
+      if (held && held.stamp === revision(store, owner, r)) continue;
+      pending.push(r);
+      if (pending.length === 8) break;
+    }
+    const legacy = b.intervalHours === undefined;
+    const history = pending.length > 0;
+    // A legacy explicit opt-in to note repair can scan already reviewed material.
+    const notes = !!b.reviewNotes && (!legacy || !history || b.lastKind !== 'notes');
+    if ((legacy && eligible.length < 2) || (!history && !(legacy && notes && eligible.length))) {
+      const recent = inputs.some(
+        (r) => Date.parse(r.stamp) > now - 120_000 && Date.parse(r.stamp) <= now,
+      );
+      if (!recent)
+        store.put(kind, owner, {
+          ...b,
+          lastScan: now,
+          nextAt: now + (b.intervalHours || 24) * hour,
+        });
+      return;
+    }
     const lease = randomUUID();
     store.put(kind, owner, {
       ...b,
-      lastKind: notes ? 'notes' : 'history',
-      lastAt: Date.now(),
+      lease,
+      lastKind: account ? 'personal' : notes && legacy ? 'notes' : 'history',
+      lastAt: now,
+      nextAt: legacy ? undefined : now + b.intervalHours! * hour,
       runs: b.runs + 1,
       lastResult: 'running',
       lastFindings: undefined,
       lastRejected: undefined,
-      lease,
     });
-    return { lease, input, day: b.day, history, notes, previous: b };
+    const stamps = new Map(pending.map((r) => [r.id, revision(store, owner, r)]));
+    return { lease, day: b.day, history, notes, previous: b, pending, legacy, stamps };
   });
 }
 
-// No credentials at rest. One authenticated client pulse can reserve at most
-// one batch and two provider calls, including the independent review.
+type Authorize = () => Promise<void>;
+type Model = () => Promise<DreamComplete>;
+export async function idlePersonalDream(
+  a: Account,
+  idle: () => boolean,
+  authorize: Authorize,
+  model: Model,
+  signal?: AbortSignal,
+) {
+  return idleDream(a.store, a.key, personalScope, '', idle, authorize, model, signal, a);
+}
+
 export async function idleDream(
   store: Store,
   owner: string,
   project: string,
   root: string,
   idle: () => boolean,
-  authorize: () => Promise<void>,
-  model: () => Promise<DreamComplete>,
+  authorize: Authorize,
+  model: Model,
   signal?: AbortSignal,
+  account?: Account,
+  payer: Account | undefined = account,
 ) {
   if (!idle() || signal?.aborted) return;
-  const job = claim(store, owner, project);
+  const job = claim(store, owner, project, account, payer);
   if (!job) return;
   const active = async () => {
     signal?.throwIfAborted();
@@ -182,21 +181,23 @@ export async function idleDream(
     await active();
     const complete = await model();
     if (!complete.cacheKey) throw Error('复盘模型身份不可用');
-    const files = new ProjectMemoryFiles(store, root);
     let calls = 0;
     const checked = reviewedDreamModel(async (input) => {
       await active();
-      if (++calls > 2) throw Error('超过复盘调用预算');
+      if (++calls > (job.notes && !job.legacy ? 6 : 3)) throw Error('超过复盘调用预算');
       if (
         !update((b) => {
+          if (payer) chargeDreamRequest(payer);
           b.calls++;
           b.unknown++;
         })
       )
         throw Error('空闲复盘已中止');
-      const reply = await complete(signal ? {
-        ...input, signal: input.signal ? AbortSignal.any([signal, input.signal]) : signal,
-      } : input);
+      const reply = await complete(
+        signal
+          ? { ...input, signal: input.signal ? AbortSignal.any([signal, input.signal]) : signal }
+          : input,
+      );
       const tokens = reply.tokens;
       if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0)
         update((b) => {
@@ -207,53 +208,102 @@ export async function idleDream(
       return reply;
     }, complete.cacheKey);
     await active();
-    if (job.notes) {
-      const result = await files.generateDreamCandidates(owner, project, checked, {
-        limit: 1, signal, beforePublish: active,
-      });
-      await active();
-      if (result.errors.length || result.invalid) throw Error('旧笔记复核未完成');
-      if (result.examined) {
-        update(b => {
-          b.lastResult = 'ok';
-          b.lastFindings = result.candidates;
-          b.lastRejected = result.rejected;
-          delete b.lease;
+    let findings = 0,
+      rejected = 0;
+    let skipHistory = false;
+    let coverage: Partial<HistoryCoverage> & { ids: string[] } = { ids: [] };
+    if (account) {
+      const result = await learnPersonalDream(
+        account,
+        job.pending.map((r) => r.id),
+        checked,
+        active,
+      );
+      findings = result.findings;
+      rejected = result.rejected;
+      coverage = { ids: result.covered ?? job.pending.map((r) => r.id) };
+    } else {
+      const files = new ProjectMemoryFiles(store, root);
+      if (job.notes) {
+        const result = await files.generateDreamCandidates(owner, project, checked, {
+          limit: 1,
+          signal,
+          beforePublish: active,
         });
-        return result;
+        await active();
+        // An invalid edit of one old note is not a failure of the independent
+        // task review. Transport errors and the legacy notes-only job retry.
+        if (result.errors.length || (result.invalid && (job.legacy || !job.history)))
+          throw Error('旧笔记复核未完成');
+        rejected += result.invalid;
+        if (result.examined) {
+          findings = result.candidates;
+          rejected += result.rejected ?? 0;
+          skipHistory = job.legacy;
+        } else if (!job.history) {
+          update((b) => {
+            Object.assign(b, job.previous, {
+              lastScan: Date.now(),
+              lastResult: job.previous.lastResult,
+            });
+            delete b.lease;
+          });
+          return;
+        } else
+          update((b) => {
+            b.lastKind = 'history';
+          });
       }
-      if (!job.history) {
-        // Fingerprints (including evidence, source drift and model identity)
-        // already checked. A local scan consumes no batch or provider budget.
-        update(b => {
-          const previous = job.previous;
-          b.runs--;
-          b.lastAt = previous.lastAt;
-          b.lastKind = previous.lastKind;
-          b.lastFindings = previous.lastFindings;
-          b.lastRejected = previous.lastRejected;
-          b.lastResult = previous.lastResult;
-          b.lastScan = Date.now();
-          delete b.lease;
+      if (!skipHistory) {
+        const notes = await files.list(owner, project, '', 0, 40, 'effective');
+        const result = await learnFromMemoryHistory(store, owner, project, root, 16, {
+          complete: checked,
+          notes,
+          beforePublish: active,
+          completions: job.pending,
+          onCoverage: (value) => {
+            coverage = value;
+          },
         });
-        return;
+        await active();
+        const local = await learnFromMemoryHistory(
+          store,
+          owner,
+          project,
+          root,
+          16,
+          undefined,
+          active,
+        );
+        findings += result.findings + local.findings;
+        rejected += result.rejected ?? 0;
       }
-      update(b => { b.lastKind = 'history'; });
     }
-    const notes = await files.list(owner, project, '', 0, 40, 'effective');
-    const result = await learnFromMemoryHistory(store, owner, project, root, 16, {
-      complete: checked,
-      notes,
-      beforePublish: active,
-    });
+    await active();
     update((b) => {
       b.lastResult = 'ok';
-      b.lastInput = job.input;
-      b.lastFindings = result.findings;
-      b.lastRejected = result.rejected;
+      b.lastFindings = findings;
+      b.lastRejected = rejected;
+      if (!skipHistory) {
+        // A batch can contain multiple turns from one chat. Its cache hit
+        // covers only the completion IDs whose original evidence was sent.
+        const { ids, ...receipt } = coverage;
+        for (const r of job.pending) {
+          const id = key(b.id, r.id);
+          if (job.stamps.get(r.id) !== revision(store, owner, r)) continue;
+          if (!ids.includes(r.id)) {
+            // A redacted or missing source must not monopolize the first
+            // eight slots forever. Revisit if its source session changes.
+            store.put(deferred, owner, { id, scope: b.id, stamp: job.stamps.get(r.id) });
+            continue;
+          }
+          store.remove(deferred, id, owner);
+          store.put(consumed, owner, { id, scope: b.id, ...receipt });
+        }
+      }
       delete b.lease;
     });
-    return result;
+    return { findings, rejected };
   } catch (error) {
     update((b) => {
       b.lastResult = 'failed';

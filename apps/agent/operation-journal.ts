@@ -108,12 +108,84 @@ const body = (args: unknown) =>
 const fileMutation = (name: string) =>
   ['write_file', 'edit_file', 'delete_file', 'apply_patch'].includes(name);
 const shellCommand = (name: string) => ['bash', 'powershell', 'process_read'].includes(name);
+// These are host-local lookups. Neither an MCP tool labelled "read" nor an
+// arbitrary shell command has this guarantee. Only a host-side deferral before
+// dispatch can move one of these into the optional lookup queue.
+const optionalLookup = new Set([
+  'project_memory', 'read_session_history', 'read_progress', 'search_archive',
+  'search_tool_result', 'read_tool_result', 'search_subagent_memory', 'read_subagent_memory',
+]);
+const deferredLocal = new Set([...optionalLookup, 'read_file', 'list_files', 'search_project',
+  'write_file','edit_file','delete_file','apply_patch']);
+// The directory reader resolves an omitted path and "." to the same root.
+// Keep identical cursor, glob, filtering and pagination requirements.
+function lookupKey(name: string, input: Record<string, unknown>, root?: string) {
+  if (name === 'list_files' && (input.path === '.' || (root && input.path === root))) {
+    const {path, ...rest} = input;
+    return hash(body([name,rest]));
+  }
+  return hash(body([name,input]));
+}
 // Private progress and observations stay in the archive. Requirements,
 // plan submissions, permissions and user memory edits still need a receipt.
 function bookkeeping(name: string, input: Record<string, unknown>) {
   return name === 'record_progress' ||
+    // Choosing a tool changes the current catalog, it does not execute the
+    // tool. A rejected query remains in the trace but proves no delivery.
+    (name === 'load_capabilities' && Object.keys(input).length > 0 &&
+      Object.keys(input).every(k=>['tools','groups','query','offset'].includes(k))) ||
     (name === 'load_capabilities' && Object.keys(input).length === 1 &&
       dictionary(input.memory).action === 'observe');
+}
+
+// Only a checked row count can replace an erroneous estimate. Never
+// drop a check, change a predicate or clear a failed digest/total this way.
+function correctedTableRead(before:unknown,after:unknown) {
+  const {check:prior,...a}=dictionary(before), {check:current,...b}=dictionary(after);
+  const {expectedRows:first,...priorChecks}=dictionary(prior);
+  const {expectedRows:last,...currentChecks}=dictionary(current);
+  return typeof a.path === 'string' && body(a)===body(b) &&
+    Number.isSafeInteger(first) && Number.isSafeInteger(last) && first!==last &&
+    typeof currentChecks.expectedMatched==='number' && body(priorChecks)===body(currentChecks);
+}
+// A rejected *declaration* is not a failed file write or command. A subsequent
+// accepted declaration may repair its encoding, but cannot excuse an omitted
+// target, a user memory edit or a permission request.
+function correctedDeclaration(before: unknown, receipts: unknown[]) {
+  const previous = dictionary(before);
+  const acceptedCalls = receipts.map(dictionary);
+  const allowed = new Set(['requirements','filePolicy']);
+  if (!Object.keys(previous).length || Object.keys(previous).some(k => !allowed.has(k))) return false;
+  const policy = dictionary(acceptedCalls.find(c => c.filePolicy &&
+    (!previous.filePolicy || body(previous.filePolicy) === body(c.filePolicy)))?.filePolicy);
+  if (previous.filePolicy && (!policy.mode || body(previous.filePolicy) !== body(policy))) return false;
+  if (!previous.requirements) return !!previous.filePolicy;
+  if (!Array.isArray(previous.requirements) || !previous.requirements.length) return false;
+  const accepted = acceptedCalls.flatMap(c => Array.isArray(c.requirements) ? c.requirements.map(dictionary) : []);
+  return previous.requirements.every(raw => {
+    const rule = dictionary(raw);
+    if (!rule.quote || !rule.action) return false;
+    if (rule.value === undefined) return accepted.some(next =>
+      !!next.value && body(next) === body({...rule,value:next.value}));
+    // "Do not write" can be expressed by filePolicy alone. The rejected
+    // annotation must have no separate target. Only the same original,
+    // unscoped policy can repair an invalid pathless declaration.
+    if (rule.action === 'deliver' && !rule.path && policy.mode === 'read-only' &&
+        ((rule.value === 'forbid' && rule.quote === policy.quote) ||
+          (previous.filePolicy && !policy.paths && typeof rule.quote === 'string' &&
+            typeof policy.quote === 'string' && rule.quote.includes(policy.quote))) &&
+        Object.keys(rule).every(k=>['quote','action','value'].includes(k))) return true;
+    return accepted.some(next => {
+      if (rule.action !== next.action || rule.value !== next.value) return false;
+      if (rule.action === 'test' && rule.command) return rule.command === next.command;
+      if (rule.action === 'deliver' && typeof rule.path === 'string' &&
+          (!/\.(csv|tsv)$/iu.test(rule.path) || rule.format === 'raw')) {
+        const {rows,columns,consistent,...identity} = rule;
+        return body(identity) === body(next);
+      }
+      return body(rule) === body(next);
+    });
+  });
 }
 function outputKeys(paths: unknown) {
   return Array.isArray(paths) && paths.length && paths.every(p => typeof p === 'string' && p)
@@ -200,6 +272,7 @@ export class OperationJournal {
   private readonly nativeIntent = new Set<string>();
   private readonly confirmed = new Map<string, Operation>();
   private readonly skipped = new Set<string>();
+  private readonly deferred = new Map<string, string>();
   private readonly requests = new Map<string, string>();
   private readonly errors = new Map<string, string>();
   private readonly prior = new Map<string, Operation>();
@@ -234,6 +307,7 @@ export class OperationJournal {
     private scope: Scope,
     readMcp: Iterable<string> = [],
     resumedRunIds: readonly string[] = [],
+    private readonly root?: string,
   ) {
     this.reads = new Set(readMcp);
     for (const run of resumedRunIds) this.follow(run);
@@ -349,6 +423,7 @@ export class OperationJournal {
         if (
           !op.fingerprint &&
           ((op.name === 'read_tool_result' && op.lookupOnly !== false) ||
+            (op.lookupOnly && (optionalLookup.has(op.name) || op.name === 'list_files') && op.state === 'not_executed') ||
             (op.name === 'process_read' &&
               (op.lookupOnly ?? d?.diagnostic?.code === 'PROCESS_NOT_FOUND')))
         ) {
@@ -372,8 +447,10 @@ export class OperationJournal {
   // A crash can leave a successful tool receipt in the archive before its
   // journal update. Reconcile only deterministic local corrections in the
   // original run. Never replay an operation or edit the original transcript.
-  private recordedCorrection(op: Operation, failed: ToolDetail) {
-    if (op.name !== 'update_plan' && op.name !== 'capture_visual_output') return false;
+  private recordedCorrection(op: Operation, failed: ToolDetail, current?: unknown) {
+    const deferred = op.state === 'not_executed' && deferredLocal.has(op.name) && !!op.requestKey;
+    if (!deferred && op.name !== 'read_file' && op.name !== 'update_plan' && op.name !== 'capture_visual_output' &&
+        op.name !== 'load_capabilities') return false;
     const later = this.store.db.prepare(`
       SELECT id FROM records WHERE kind='tool-detail' AND owner=? AND json_valid(data)=1
         AND ${fieldName.projectId}=? AND ${fieldName.runId}=? AND ${fieldName.sessionId}=?
@@ -381,13 +458,30 @@ export class OperationJournal {
         AND ${fieldName.isError}=0 AND json_extract(data,'$.deliveryError') IS NULL
     `).all(op.ownerId, op.projectId, op.runId, op.sessionId, op.name, failed.at);
     if (op.name === 'update_plan') return later.length > 0;
+    if (op.name === 'load_capabilities')
+      return correctedDeclaration(this.archivedCall(op.id)?.arguments,
+        [...later.map(({id})=>this.archivedCall(String(id))?.arguments),current]);
     return later.some(({ id }) => {
       const call = this.archivedCall(String(id));
+      if (op.name==='read_file' && correctedTableRead(this.archivedCall(op.id)?.arguments,call?.arguments))
+        return true;
+      if (deferred) return !!call && lookupKey(op.name,dictionary(call.arguments),this.root) === op.requestKey;
+      if (op.name==='read_file') return false;
       const meta = dictionary(dictionary(call?.result).details);
       if (dictionary(meta.basicCheck).passed !== true) return false;
       const keys = targets(op.name, dictionary(call?.arguments));
       return op.targets?.length && op.targets.every(key => keys?.includes(key));
     });
+  }
+  private coveredDeclaration(op: Operation, current: unknown) {
+    // A single large invalid declaration may be corrected one constraint
+    // per call. Use only successful host receipts later in this run.
+    if (correctedDeclaration(this.archivedCall(op.id)?.arguments,[current])) return true;
+    const original = this.store.get<ToolDetail>('tool-detail',op.id,op.ownerId);
+    return !!original && this.recordedCorrection(op,original,current);
+  }
+  get needsPlanCorrection() {
+    return [...this.failures.values()].some(op => op.name === 'update_plan' && op.runId === this.scope.runId);
   }
   get required() {
     return !!(this.pending.size || this.failures.size || (this.scope.requireExternal && this.disposition));
@@ -570,6 +664,22 @@ export class OperationJournal {
     }
     if (!lookupOnly) this.batches.set(call, reserved);
   }
+  // Called only by beforeToolCall when a sibling policy update preempts start().
+  // Keep the exact request identity for a safe retry, never a dispatch receipt.
+  deferForPolicy(callId: string, name: string, args: unknown) {
+    const input = dictionary(args);
+    const shell = (name === 'bash' || name === 'powershell') &&
+      !input.lightmaoIntents && !input.lightmaoIntent;
+    if (!deferredLocal.has(name) && !shell) return;
+    const id = idOf(this.scope, callId);
+    if (shell) {
+      const keys = targets(name, input);
+      if (keys) this.objectIds.set(id, keys);
+    }
+    this.deferred.set(id, name);
+    this.requests.set(id, lookupKey(name,input,this.root));
+  }
+
   // Synchronous with handing the call to the executor. On a hard exit a
   // dispatching operation stays unresolved, even without a tool-end event.
   start(callId: string, name: string, args: unknown): string | undefined {
@@ -649,7 +759,7 @@ export class OperationJournal {
           view?.control || (action === 'click' || action === 'press' ? undefined : input.ref);
       }
     }
-    const fingerprint = hash(body(action ? [name, source, input] : [name, input]));
+    const fingerprint = action ? hash(body([name, source, input])) : lookupKey(name,input,this.root);
     this.requests.set(id, fingerprint);
     if ((name === 'bash' || name === 'powershell') && !this.nativeIntent.has(name) && input.lightmaoIntents !== undefined &&
         (this.scope.workId || this.scope.goalId)) {
@@ -813,7 +923,9 @@ export class OperationJournal {
       }
     }
     const failed = d.isError || d.state !== 'completed' || !!d.deliveryError;
-    const notExecuted = notDelivered(meta);
+    const deferred = this.deferred.get(d.id) === d.name;
+    this.deferred.delete(d.id);
+    const notExecuted = deferred || notDelivered(meta);
     const unknown =
       d.state === 'unknown' ||
       (failed && op && meta.dispatched === undefined && !meta.mcp && meta.failed !== true);
@@ -838,6 +950,10 @@ export class OperationJournal {
     // retain their own file, review and media acceptance contracts.
     if (!external(d.name) && this.scope.goalId) return;
     if (this.auxiliary.delete(d.id) || bookkeeping(d.name, dictionary(args))) return;
+    // Only the SDK's refusal of an absent wrapper can take this path. A
+    // dispatched action, a blocked permission or an unconfirmed result cannot.
+    if (d.name === 'invoke_capability' && !op && !request && failed &&
+        meta.code === 'TOOL_UNAVAILABLE' && meta.notExecuted === true && !meta.dispatched) return;
     if (failed) {
       if (command && meta.probe === true && meta.purpose === 'command' &&
           meta.status === 'failed' && !context?.expectedOutputs && !d.deliveryError &&
@@ -876,12 +992,21 @@ export class OperationJournal {
           failure.lookupOnly =
             terminalPage || (meta.code === 'PROCESS_NOT_FOUND' && meta.status == null && meta.exit_code == null);
         if (!op && d.name === 'read_tool_result') failure.lookupOnly = !archiveUnavailable;
+        // A plain orientation listing preempted before execution does not
+        // require a second attempt. A specific query or page still does.
+        if (!op && deferred && !archiveUnavailable && (optionalLookup.has(d.name) ||
+            (d.name === 'list_files' && request === lookupKey(d.name,{},this.root)))) failure.lookupOnly = true;
         if (failure.lookupOnly) {
           this.lookupFailures.set(d.id, failure);
         } else this.failures.set(d.id, failure);
         if (!op) this.persist(failure);
       }
       return;
+    }
+    if (request && (optionalLookup.has(d.name) || d.name === 'list_files')) {
+      for (const prior of this.lookupFailures.values())
+        if (prior.name === d.name && prior.state === 'not_executed' && prior.requestKey === request)
+          this.supersede(prior, d.id);
     }
     if (d.name === 'read_tool_result') {
       const targets = this.objectIds.get(d.id);
@@ -911,6 +1036,18 @@ export class OperationJournal {
       // replaces rejected revisions, without certifying any of their steps.
       if (d.name === 'update_plan' && prior.name === d.name && prior.runId === this.scope.runId) {
         this.supersede(prior, d.id);
+        continue;
+      }
+      if (d.name === 'load_capabilities' && prior.name === d.name &&
+          prior.runId === this.scope.runId && !prior.fingerprint &&
+          this.coveredDeclaration(prior, args ?? this.archivedCall(d.id)?.arguments)) {
+        this.supersede(prior, d.id);
+        continue;
+      }
+      if (prior.runId === this.scope.runId && !prior.fingerprint && prior.name === d.name &&
+          d.name === 'read_file' && correctedTableRead(this.archivedCall(id)?.arguments,
+            args ?? this.archivedCall(d.id)?.arguments)){
+        this.supersede(prior,d.id);
         continue;
       }
       const sameIntent = op?.intentKey && prior.intentKey === op.intentKey;
@@ -1151,11 +1288,18 @@ export class OperationJournal {
           'diagnosed 每次只诊断一个失败。请省略 ids 或仅填写与 evidence 相同的失败编号。',
         );
       if (!String(args.finding ?? '').trim()) throw Error('请在 finding 中说明失败原因。');
+      // Reading a marketplace skill may install it. Unknown or absent arguments
+      // cannot establish that the failed request was a local documentation read.
+      const skillId = op.name === 'read_skill_resource'
+        ? dictionary(this.archivedCall(op.id)?.arguments).skillId : undefined;
+      const localGuide = typeof skillId === 'string' && !!skillId.trim() && !skillId.trim().startsWith('market:');
       if (
         op.fingerprint ||
         op.expectedOutputs?.length ||
         !(
           this.reads.has(op.name) ||
+          optionalLookup.has(op.name) ||
+          op.name === 'search_capabilities' || localGuide ||
           (op.state === 'not_executed' && !op.requestKey && fileMutation(op.name)) ||
           [
             'bash',
