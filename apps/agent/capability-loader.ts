@@ -25,6 +25,8 @@ const reserved = new Set(['request_user_choice','resolve_operation','report_draf
 // At 32K the main request has ~19 KiB for tools, policy, verified history
 // and the live result together. Compact declarations, preserve runtime validation and receipts.
 const compactDescriptions = new Map([
+  ['search_capabilities','按用途搜能力，默认全部，仅摘要。offset 翻页。planningOnly 仅供规划。'],
+  ['load_capabilities','tools 或 groups 按需加载，下轮可用。query 搜索，offset 翻页。memory 提交经验。'],
   ['apply_patch','Read first. Up to 16 paths. Delete only on request. Unique exact lines:\n*** Begin Patch\n*** Update File: path\n@@\n context\n-old\n+new\n*** Add File: path\n+content\n*** End Patch'],
   ['edit_file','Unique exact oldText or atomic edits with expectedSha256. No overlap.'],
   ['list_files','List or search recursively by glob **/fuzzy query. cursor=next.'],
@@ -179,6 +181,12 @@ export function capabilityLoader(
   if (options.compactTerminal && !options.goal) {
     const terminal = shellToolNames.filter(name => availableNames.has(name));
     if (terminal.length) groups.terminal = terminal;
+    // Leave space for the actual history page and avoid recompressing an
+    // unchanged summary. Keep direct receipt reads and capability search.
+    if (!planning && options.guided) {
+      groups.archive = ['search_archive', 'search_tool_result'].filter(n => availableNames.has(n));
+      if (availableNames.has('request_capability')) groups.plugins = ['request_capability'];
+    }
   }
   // Memory is file-first: the read-only project_memory tool stays always
   // available (it is intentionally not in a deferred group). The memory group

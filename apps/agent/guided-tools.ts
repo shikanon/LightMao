@@ -25,7 +25,9 @@ const gateway: AgentTool = {
 
 // Keep the decision in the running model. These instructions survive context
 // compaction without scheduling extra turns or injecting search results.
-export function discoveryPolicy(role: 'plan' | 'main' | 'child') {
+export function discoveryPolicy(role: 'plan' | 'main' | 'child', compact = false) {
+  if (compact && role === 'main')
+    return '用户指定优先。索引不全。按需用 search_capabilities 查能力，project_memory 查经验。read_skill_resource 查章节或参数，不授权。按声明用 invoke_capability({tool,arguments})，其他用 load_capabilities。';
   const memory = role === 'child' ? 'read_subagent_memory 查本任务的经验' : 'project_memory 查项目经验';
   const planning = role === 'plan'
     ? '规划时从交付目标和验收条件推断隐含需求。即使能自行完成，也评估关键步骤借助专业能力或已有经验能否明显提高质量、节省成本或减少试错。值得比较且方案不明时，按子目标查找。'

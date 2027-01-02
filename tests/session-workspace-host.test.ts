@@ -44,7 +44,10 @@ async function host(t: TestContext, reply: Scenario) {
         (m) => m.role === 'system' && m.content.includes('你是 LightMao 的独立子 Agent'),
       );
       const answer = await reply(body, child);
-      const call = typeof answer === 'string' ? undefined : answer;
+      const call = typeof answer === 'string' ? undefined :
+        ['plan_subagents', 'delegate_subagent'].includes(answer.name)
+          ? { name: 'invoke_capability', args: { tool: answer.name, arguments: answer.args } }
+          : answer;
       if (call)
         assert(
           body.tools.some((t) => t.function.name === call.name),

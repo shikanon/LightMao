@@ -78,7 +78,7 @@ test(
                 index: 0,
                 id: 'material-' + step,
                 type: 'function',
-                function: { name, arguments: JSON.stringify(args) },
+                function: { name: 'invoke_capability', arguments: JSON.stringify({ tool: name, arguments: args }) },
               },
             ],
           }
@@ -170,7 +170,8 @@ test(
       assert.equal(requests.length, 5);
       for (const [index, name] of toolNames.entries())
         assert(
-          requests[index].tools?.some((t) => t.function.name === name),
+          requests[index].tools?.some((t) => t.function.name === 'invoke_capability') &&
+          !requests[index].tools?.some((t) => t.function.name === name),
           name,
         );
       const lead = JSON.parse(resultText(0)).candidates[0];

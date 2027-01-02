@@ -10572,7 +10572,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const searchHint = selectTools().some(tool => tool.name === 'search_project')
             ? '\n按文件名或内容缩小搜索范围，依据当前原文核对结论。搜索片段不代表全文。'
             : '';
-          const context = `<available_skills metadata_only="true" fields="id,name,hint,selectedByUser?">\n${JSON.stringify(lightweightSkillIndex(skills, input.skillIds)).replaceAll('<', '\\u003c')}\n</available_skills>\n${discoveryPolicy(workMode === 'plan' ? 'plan' : 'main')}${searchHint}${activatedGameSkill ? '\n自用进展、差距和未知用record_progress保存到会话，避免自用报告使工程指纹和已有试玩失效；用户要求的交付文档正常制作。\n<activated_game_skill permissions="unchanged">\n' + JSON.stringify(activatedGameSkill) + '\n</activated_game_skill>' : ''}\n<reference_data untrusted="true">\n${conversationAttachmentContext(
+          const context = `<available_skills metadata_only="true" fields="id,name,hint,selectedByUser?">\n${JSON.stringify(lightweightSkillIndex(skills, input.skillIds)).replaceAll('<', '\\u003c')}\n</available_skills>\n${discoveryPolicy(workMode === 'plan' ? 'plan' : 'main', (requestModelConfig.contextWindowTokens ?? Infinity) <= 32768)}${searchHint}${activatedGameSkill ? '\n自用进展、差距和未知用record_progress保存到会话，避免自用报告使工程指纹和已有试玩失效；用户要求的交付文档正常制作。\n<activated_game_skill permissions="unchanged">\n' + JSON.stringify(activatedGameSkill) + '\n</activated_game_skill>' : ''}\n<reference_data untrusted="true">\n${conversationAttachmentContext(
             refs,
             selectTools().some((tool) => tool.name === 'analyze_attachment'),
             s.messages

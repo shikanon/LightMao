@@ -33,7 +33,11 @@ function receipt(wire: Wire) {
   return { ref, data: JSON.parse(json) };
 }
 
-test('Main learns a checked skill from actual receipts and discloses its project preference on later discovery',
+// The static verifier requires the macOS isolated executor. Also exercise
+// the independent user feedback path on every desktop and the Linux runner.
+for (const feedback of (process.platform === 'darwin' ? [false, true] : [true])) test(
+  feedback ? 'Main learns a skill from a subsequent user message and recalls it only in this project' :
+    'Main learns a checked skill from actual receipts and discloses its project preference on later discovery',
   { timeout: 45_000 }, async t => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-method-native-'));
     let script: Dialogue;
@@ -76,8 +80,8 @@ test('Main learns a checked skill from actual receipts and discloses its project
       assert.equal(response.statusCode, 200, response.body);
       return response.json<T>();
     }
-    async function turn(project: Project, prompt: string, dialogue: Dialogue) {
-      const session = await post<Session>('/local/sessions', { projectId: project.id });
+    async function turn(project: Project, prompt: string, dialogue: Dialogue, existing?: Session) {
+      const session = existing ?? await post<Session>('/local/sessions', { projectId: project.id });
       const start = requests.length;
       script = dialogue;
       const run = await post<Run>('/local/sessions/' + session.id + '/runs', { prompt, mode: 'ark', workMode: 'act' });
@@ -108,7 +112,10 @@ test('Main learns a checked skill from actual receipts and discloses its project
     });
     const project = await post<Project>('/local/projects', { name: 'Method', engine: 'Web' });
     const find: Call = ['search_capabilities', { scope: 'skills', query: scenario }];
-    const claim = '按计数导出示例一次写入即通过静态检查，模块格式变更后需要重新验证。';
+    const session = await post<Session>('/local/sessions', { projectId: project.id });
+    const quote = '已核对计数模块，导出正确且一次完成，后续同类任务优先参考这个示例。';
+    let pageRef = '';
+    const claim = feedback ? '用户核对了计数模块的导出，示例可复用，格式改变时重新检查。' : '按计数导出示例一次写入即通过静态检查，模块格式变更后需要重新验证。';
     let noteId = '';
     function* learn(): Dialogue {
       const search = receipt(yield find);
@@ -118,6 +125,8 @@ test('Main learns a checked skill from actual receipts and discloses its project
       assert.equal(page.data.version, skill.sha256);
       assert(page.data.data.text.includes(code));
       yield ['write_file', { path: 'counter.cjs', content: code }];
+      pageRef = page.ref;
+      if (feedback) return;
       yield ['load_capabilities', { tools: ['verify_project', 'propose_project_memory'] }];
       const afterCheck = yield ['verify_project', { check: 'static' }];
       const verified = receipt(afterCheck);
@@ -133,7 +142,21 @@ test('Main learns a checked skill from actual receipts and discloses its project
       assert.equal(saved.data.requiresHumanApproval, false, JSON.stringify(saved.data));
       noteId = saved.data.noteId;
     }
-    const first = await turn(project, '创建一个计数为 42 的 CommonJS 模块并检查语法。', learn());
+    function* respond(): Dialogue {
+      yield ['load_capabilities', { tools: ['propose_project_memory'] }];
+      const messages = local.store.get<Session>('session', session.id, login.user.id)!.messages;
+      const message = messages.find(m => m.role === 'user' && m.text === quote);
+      assert(message);
+      const saved = receipt(yield ['propose_project_memory', {
+        title: scenario, category: 'workflows', claim,
+        method: { useRef: pageRef, outcome: 'prefer' },
+        source: { kind: 'message', ref: message.id, quote },
+      }]);
+      assert.equal(saved.data.requiresHumanApproval, false, JSON.stringify(saved.data));
+      noteId = saved.data.noteId;
+    }
+    const first = await turn(project, '创建一个计数为 42 的 CommonJS 模块并检查语法。', learn(), session);
+    if (feedback) await turn(project, quote, respond(), session);
     assert.equal(await readFile(join(project.root, 'counter.cjs'), 'utf8'), code);
     assert(noteId);
     // Projection settles asynchronously after the run is terminal.
