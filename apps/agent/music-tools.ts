@@ -14,11 +14,6 @@ import {
 import type { IsolatedExecutor } from './isolation.ts';
 import { projectAssetImportMaxBytes } from './sandbox.ts';
 
-export function musicIntent(prompt: string) {
-  return /音效|环境音|拟音|音乐|配乐|歌曲|歌手|唱片|找歌|选歌|搜歌|乐曲|曲库|伴奏|纯音|插曲|主题曲|片尾曲|片头曲|音轨|这首歌|一首歌|首曲子|《[^》]+》.{0,6}演唱|\b(mv|bgm|sfx|music|soundtrack|song)\b/i.test(
-    prompt,
-  );
-}
 const result = (data: object, failed = false) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data) }],
   details: failed ? { failed: true, outcome: 'failed' } : {},

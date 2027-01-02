@@ -1,5 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
+import { bindMethod, methodSchema, methodText, type ExperienceContext, type MethodExperience } from './capability-experience.ts';
 import { bindMemoryDirective, localDirective, readMemoryDirective, type MemoryDirective } from './memory-directive.ts';
 import { readHistoryEvidence } from './history-memory-evidence.ts';
 import { activeIntents } from './memory-intent.ts';
@@ -73,6 +74,7 @@ type Proposal = z.infer<typeof proposalSchema>;
 type IntakeTrigger =
   'user-correction' | 'user-observation' | 'summary-dispute' | 'child-verification' | 'agent-proposal';
 type IntakeEvent = Proposal & {
+  method?: MethodExperience;
   id: string;
   projectId: string;
   trigger: IntakeTrigger;
@@ -145,7 +147,7 @@ export class ProjectMemoryIntake {
     private readonly reportError?: (error: unknown) => void,
   ) {}
 
-  private record(owner: string, projectId: string, trigger: IntakeTrigger, proposal: Proposal, codeVersions?: IntakeEvent['codeVersions']) {
+  private record(owner: string, projectId: string, trigger: IntakeTrigger, proposal: Proposal, codeVersions?: IntakeEvent['codeVersions'], method?: MethodExperience) {
     const checked = proposalSchema.parse(proposal);
     const source = checked.source;
     const id = key([
@@ -155,7 +157,7 @@ export class ProjectMemoryIntake {
       source.sessionId,
       source.taskId,
       source.ref,
-      checked.claim,
+      ...(method ? [method.useRef, method.outcome, checked.title] : [checked.claim]),
       ...(codeVersions?.length ? [codeVersions] : []),
     ]);
     const existing = this.store.get<IntakeEvent>(INTAKE_KIND, id, owner);
@@ -172,7 +174,7 @@ export class ProjectMemoryIntake {
           })
         : existing;
     return this.store.put<IntakeEvent>(INTAKE_KIND, owner, {
-      ...checked, codeVersions,
+      ...checked, codeVersions, method,
       id,
       projectId,
       trigger,
@@ -332,6 +334,7 @@ export class ProjectMemoryIntake {
     sessionId: string,
     visibleRunIds: ReadonlySet<string>,
     manageTrial?: (request: TrialRequest) => Promise<unknown>,
+    experience?: ExperienceContext,
   ): AgentTool {
     return {
       name: 'propose_project_memory',
@@ -339,12 +342,14 @@ export class ProjectMemoryIntake {
       executionMode: 'sequential',
       description:
         '普通提议需要 title、category、claim 和 source。仅本轮、会话或分支的要求不能写成项目规则。提交跨会话可复用的规则或经验，附适用条件、例外和核验方法。依赖源文件时附 codePaths。可实时读取的文件导出、临时分支、日志数值通常无需成笔记。提供当前会话消息 ID 或可见工具归档 ref。已知原句时直接填写唯一精确引文 quote；重复引文可指定 UTF-16 range。两者任选其一，宿主定位原文并绑定版本。主机核对来源后即可跨会话参考，自动提议不能授予权限。' +
+        (experience ? ' 方法经验可附 method。title 写具体适用场景，claim 写效果、取舍、复验与失效条件，useRef 引实际工具调用或已采用技能的正文回执，source 另引同轮验收、同一执行故障复试或后续用户反馈。高效且经核验选 prefer，效果差或反复失败选 avoid。排除权限、参数、限流等偶发原因。' : '') +
         (manageTrial ? ' 需要显式管理试用时只传 trial。inspect 用 taskId 查看已上报经验，select 用 taskId 和 checkpointId 选择已验收的经验，verify 用 trialId 和当前运行的 receiptRef 核验。' +
           'inspect-repair 查看本次运行内失败后在同等条件下重新通过的检查。仅 retested 可用 select-repair 提交 failedRef、hypothesis、repairLesson（evidenceRef 为 checkedRef）。复验不证明因果关系。' : ''),
       parameters: {
         type: 'object',
         properties: {
           ...(manageTrial ? { trial: trialParameters } : {}),
+          ...(experience && { method: z.toJSONSchema(methodSchema, { target: 'openapi-3.0' }) }),
           temporary: { type:'boolean',description:'本轮暂态事实或临时约定，不能跨会话引用' },
           title: { type: 'string', minLength: 1, maxLength: 120, pattern: '\\S' },
           category: {
@@ -394,8 +399,9 @@ export class ProjectMemoryIntake {
           const result = await manageTrial(trial);
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} };
         }
-        const { title, category, claim, source, tags, aliases, replacesNoteId, codePaths, temporary } = proposalSchema
+        const { title, category, claim, source, tags, aliases, replacesNoteId, codePaths, temporary, method } = proposalSchema
           .extend({
+            method: methodSchema.optional(),
             source: z
               .object({
                 kind: z.enum(['message', 'tool']),
@@ -408,7 +414,9 @@ export class ProjectMemoryIntake {
           })
           .parse(raw);
         if(temporary) throw Error('临时信息不保存为跨会话经验。');
+        if (method && !experience) throw Error('本轮不能保存方法经验。');
         if (source.kind === 'tool') {
+          if (method && experience) source.ref = experience.resolve(source.ref);
           const tool = this.store.get<ToolDetail>('tool-detail', source.ref, owner);
           if (!tool || !visibleRunIds.has(tool.runId) ||
               ['project_memory', 'propose_project_memory', 'search_archive', 'read_tool_result', 'search_tool_result', 'read_session_history'].includes(tool.name))
@@ -430,12 +438,15 @@ export class ProjectMemoryIntake {
           throw new Error('原始证据在当前会话中不可用，或给出的范围、引文与原文不匹配。');
         const locator = { kind: source.kind, ref: source.ref, sessionId, range: bound.range, expectedSha256: bound.sha256 };
         const codeVersions = codePaths && this.bindCodePaths(owner, projectId, sessionId, visibleRunIds, codePaths);
+        const lesson = method && experience
+          ? bindMethod(this.store, owner, projectId, sessionId, visibleRunIds, experience, method, bound)
+          : undefined;
         const event = this.record(owner, projectId, 'agent-proposal', {
           title,
-          category,
-          claim,
+          category: lesson ? (lesson.outcome === 'prefer' ? 'workflows' : 'pitfalls') : category,
+          claim: lesson ? methodText(lesson, claim) : claim,
           source: locator, tags, aliases, replacesNoteId, codePaths,
-        }, codeVersions);
+        }, codeVersions, lesson);
         await this.drainThrough(owner, projectId, event.id);
         const result = this.store.get<IntakeEvent>(INTAKE_KIND, event.id, owner)!;
         const state = result.noteId
@@ -535,6 +546,7 @@ export class ProjectMemoryIntake {
             title: event.title,
             category: event.category,
             body: event.claim,
+            method: event.method,
             tags: [...new Set([...(event.tags ?? []), ...(event.aliases ?? [])])],
             proposedReplacementId: event.replacesNoteId, codeVersions: event.codeVersions,
             optimistic: !event.temporary,

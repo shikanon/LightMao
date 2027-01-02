@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApi } from '../apps/api/server.ts';
-import { musicTools, musicIntent } from '../apps/agent/music-tools.ts';
+import { musicTools } from '../apps/agent/music-tools.ts';
 import { fileToolBlocked } from '../apps/agent/file-policy.ts';
 import { importProjectAsset, projectFileDigest } from '../apps/agent/sandbox.ts';
 import {
@@ -32,7 +32,6 @@ test('music ranks titles, versions, artist and scene, and keeps unavailable trac
   assert(find('纯音乐').every((t) => t.vocal === '器乐'));
   assert.equal(find('夜、萤火虫和你')[0].available, false);
   assert.equal(find('深海科幻恐怖工业金属').length, 0);
-  assert(musicIntent('给这个镜头找一段快门音效'));
   assert.equal(find('雨声音效')[0].id, 'rain');
   for (const [query, kind] of [
     ['BGM', 'bgm'],
@@ -43,8 +42,6 @@ test('music ranks titles, versions, artist and scene, and keeps unavailable trac
     assert(matches.some((t) => t.available));
     assert(matches.every((t) => t.soundKind === kind));
   }
-  assert(!musicIntent('请整理历史月报'));
-  assert(musicIntent('给这段 MV 找首配乐'));
   assert(fileToolBlocked('read-only', 'import_music'));
   assert(!fileToolBlocked('read-only', 'search_music'));
   for (const item of items.filter((t) => t.available)) {

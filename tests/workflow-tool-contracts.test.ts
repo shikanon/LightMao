@@ -13,7 +13,7 @@ import { UserDecisions } from '../apps/agent/user-decision.ts';
 import { createConsultation } from '../apps/agent/general-consultation.ts';
 import { createGeneralVerificationTool } from '../apps/agent/general-verification.ts';
 import { IsolatedExecutor } from '../apps/agent/isolation.ts';
-import { withWorkflowContract } from '../apps/agent/workflow-contract.ts';
+import { gamePlanDisclosure, withWorkflowContract } from '../apps/agent/workflow-contract.ts';
 import { ProjectMemoryIntake } from '../apps/agent/project-memory-intake.ts';
 import { sessionHistoryReader } from '../apps/agent/conversation-context.ts';
 import { SessionService } from '../apps/agent/sessions.ts';
@@ -100,6 +100,72 @@ test('plan declarations reject invalid shapes before execution in both teams', a
     ]) {
       accepts(plan, { objective, steps: [{ ...step, ...change }] }, false);
     }
+  }
+});
+
+test('the game planning outline expands only by request and keeps native structured calls intact', async (t) => {
+  const { service, verified } = await setup(t);
+  const input = { objective, steps: [step] };
+  const detail = { describe: 'actions' };
+  const start = () => {
+    const planDisclosure = gamePlanDisclosure();
+    const [plan] = workflowTools(service, 'owner', 'session', 'project', true, [], async () => [],
+      { gameTeamActive: true, planDisclosure });
+    const wire = { tools: [{ function: { name: plan.name, parameters: plan.parameters } }] };
+    const projected = () => (planDisclosure.project(wire) as typeof wire).tools[0].function;
+    return { plan, wire, planDisclosure, projected };
+  };
+  const { plan, projected, planDisclosure } = start();
+  const outline = { ...plan, ...projected() };
+  assert.doesNotMatch(JSON.stringify(outline.parameters), /eventPacket|replayRecipeSha256|expectedEvidence/);
+  assert(JSON.stringify(outline.parameters).length < JSON.stringify(plan.parameters).length / 3);
+  const noPlan = { tools: [{ function: { name: 'read_file' } }] };
+  assert.equal(planDisclosure.project(noPlan), noPlan);
+  for (const tool of [outline, plan]) {
+    accepts(tool, detail, true);
+    accepts(tool, input, true);
+    for (const args of [{}, { ...detail, ...input }, { objective }, { steps: [step] },
+      { objective, steps: [{ ...step, status: 'completed' }] }]) accepts(tool, args, false);
+  }
+  const result = await send(plan, detail);
+  assert(!result.details.failed, JSON.stringify(result.content));
+  assert.equal(service.view('owner', 'session').plan, undefined);
+  assert.equal(verified(), 0);
+  assert.match(JSON.stringify(projected().parameters), /eventPacket/);
+  const other = start();
+  assert.deepEqual(other.projected().parameters, outline.parameters);
+  const precise = { objective, steps: [{ ...step, action: 'playtest', target: { engine: 'browser' },
+    expectedEvidence: [{ kind: 'playtest' }] }] };
+  accepts({ ...plan, ...projected() }, precise, true);
+  accepts(other.plan, precise, true);
+  assert(!(await send(other.plan, precise)).details.failed);
+  assert.deepEqual(service.view('owner', 'session').plan?.steps, precise.steps);
+  assert.equal(verified(), 0);
+});
+
+test('plan declarations and host agree on conflicting targets and incomplete dependencies', async (t) => {
+  const { service, tools } = await setup(t);
+  const run = tools(true)[0];
+  const [plan] = workflowTools(service, 'owner', 'session', 'project', true, [], async () => []);
+  for (const tool of [run, plan]) {
+    for (const [action, target, expectedEvidence] of [
+      ['playtest', { engine: 'browser', path: 'index.html' }, [{ kind: 'playtest' }]],
+      ['validate', { engine: 'godot', path: 'project.godot' }, [{ kind: 'engine-job' }]],
+      ['validate', { engine: 'browser', scope: 'frames' }, [{ kind: 'playtest' }]],
+      ['create', { path: file.ref, engine: 'browser' }, [file]],
+      ['read', { path: file.ref, kind: 'visual' }, [file]],
+      ['assess', { kind: 'visual', scope: 'whole-game', path: file.ref }, [{ kind: 'visual-assessment' }]],
+    ] as const) {
+      const args = { objective, steps: [{ ...step, action, target, expectedEvidence }] };
+      accepts(tool, args, false);
+      const result = await send(tool, args);
+      assert(result.details.failed);
+      assert.match(JSON.stringify(result.content), /action 与 target 不匹配/);
+    }
+    const plain = { objective, steps: [step, { ...step, id: 's2', dependsOn: ['s1'] }] };
+    accepts(tool, plain, false);
+    assert((await send(tool, plain)).details.failed);
+    assert.equal(service.view('owner', 'session').plan, undefined);
   }
 });
 

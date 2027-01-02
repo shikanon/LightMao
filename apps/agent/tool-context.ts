@@ -2462,7 +2462,7 @@ export class ToolContextArchive {
         'export_reference_frame',
         'export_reference_foreground',
         'import_reference_frame',
-        'read_skill_resource',
+        'read_skill_resource', 'search_capabilities',
         'search_web_guidance',
         'read_web_guidance',
         'read_engine_log',
@@ -3238,7 +3238,7 @@ export class ToolContextArchive {
 
   // A missing r_ is recoverable only for the exact 12 hex digits we emit.
   // Resolve in the same visible runs as a full read, never by recency.
-  private resolveReceipt(scope: Scope, runIds: Set<string>, ref: string): ToolDetail {
+  resolveReceipt(scope: Scope, runIds: Set<string>, ref: string): ToolDetail {
     const short = shortReceiptPattern.exec(ref)?.[1];
     const valid = /^[a-f0-9]{64}$/.test(ref);
     const candidates = short ? this.store.db.prepare(

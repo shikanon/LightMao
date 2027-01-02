@@ -63,6 +63,7 @@ export interface VisualRunOptions extends ReviewScope {
   onWait: (reviewId: string) => void;
   goalScope?: { id: string; revision: number };
   onCapture?: (artifact: VisualArtifact) => void;
+  onQualityGap?: () => void;
 }
 
 type Experiment = {
@@ -418,6 +419,7 @@ export class VisualRun {
       this.pointTo(saved.id);
       this.reminder = '';
       this.uncertain = false;
+      if (saved.view.verdict === 'revise') o.onQualityGap?.();
       return {
         ...trimView(saved.view),
         basicChecks,
@@ -537,6 +539,7 @@ export class VisualRun {
     this.retries = 0;
     this.uncertain = false;
     this.reminder = '';
+    if (assessment.verdict === 'revise') o.onQualityGap?.();
     if (experiment) o.history.store.put(experimentKind, o.ownerId, { ...experiment, result: id });
     return {
       ...trimView(row.view),

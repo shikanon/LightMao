@@ -44,7 +44,8 @@ test('actual native Pi loop sees the post-write fault before its next request, r
       bodies.push(body);
       const count = bodies.length;
       const tools = body.tools?.map((item) => item.function.name) || [];
-      assert(tools.includes('inspect_module_links'), JSON.stringify({ count, tools }));
+      assert(tools.includes('invoke_capability'), JSON.stringify({ count, tools }));
+      assert(!tools.includes('inspect_module_links'));
       let tool: [string, Record<string, unknown>] | undefined;
       if (count === 1) tool = ['write_file', { path: 'provider.js', content: provider }];
       else if (count === 2) {
@@ -76,7 +77,7 @@ test('actual native Pi loop sees the post-write fault before its next request, r
         // The old write diagnostic is archived, not presented as current evidence.
         assert(!body.messages.some((m) => m.role === 'tool' &&
           textOf(m.content).includes('"requested":"resolveDeploy"')));
-        tool = ['inspect_module_links', { path: 'main.js' }];
+        tool = ['invoke_capability', { tool: 'inspect_module_links', arguments: { path: 'main.js' } }];
       } else {
         assert.equal(count, 6);
         const fresh = resultJson(body, 'inspect_module_links');

@@ -51,6 +51,8 @@ test(`ordinary ${runtime} Main receives the full stock player skill after select
         assert(discovery, 'Main must receive actual native discovery');
         const selected = JSON.parse(discovery[1]).find((entry: any[]) => entry[1] === '游戏实际试玩');
         assert.equal(selected?.[0], stock.id);
+        assert(names.includes('invoke_capability'));
+        assert(!names.includes('run_browser_playtest'));
         assert(!system.includes(stock.content), 'player body is not eagerly disclosed');
         // A deterministic unbilled response selects the real discovered id.
         // This proves transport and version delivery, not real-model selection.
@@ -124,6 +126,7 @@ test(`ordinary ${runtime} Main receives the full stock player skill after select
     session = await good<SessionView>('/local/sessions', { projectId: project.id });
     run = await good<Run>(`/local/sessions/${session.id}/runs`, {
       prompt: '按试玩职责核对已有游戏证据，先读取可用的试玩指导。', mode: 'ark', workMode: 'act',
+      expertTeamChoice: 'game-canvas-2d', expertTeamScope: 'turn',
       // No user skill id or role is supplied.
     });
     const deadline = Date.now() + 25000;

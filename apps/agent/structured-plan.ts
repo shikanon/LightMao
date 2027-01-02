@@ -5,6 +5,7 @@ import { goalDigest } from './long-horizon.ts';
 import { videoMotionPhases, videoMotionAssessmentSchema } from '../../packages/shared/video-motion-review.ts';
 import { nativeReplayEvidenceSchema, browserReplayEvidenceSchema } from '../../packages/shared/playtest-replay-evidence.ts';
 import { eventPlanPacketSchema, eventObservationReceiptSchema } from '../../packages/shared/event-plan.ts';
+import { planTargetProblem } from './workflow-contract.ts';
 
 export const planProjectPath = z.string().trim().min(1).max(400).refine(path =>
   !/[\\:\u0000-\u001f\u007f]/u.test(path) &&
@@ -70,10 +71,8 @@ export const planStepInput = z.object({
   const t = step.target;
   if (!t || !step.expectedEvidence) { issue('结构化动作须提供 target 和 expectedEvidence'); return; }
   const file = ['read', 'edit', 'create', 'assemble'].includes(step.action);
-  const runtime = ['playtest', 'validate'].includes(step.action);
-  if (file ? !t.path || !!t.engine || !!t.kind || !!t.scope
-    : runtime ? !t.engine || !!t.path || !!t.kind || !!t.scope
-    : !t.kind || !t.scope || !!t.path || !!t.engine) issue('action 与 target 不匹配');
+  const problem = planTargetProblem(step.action, t);
+  if (problem) issue(problem);
   if ((t.symbol || t.contextPaths) && !['edit', 'assemble'].includes(step.action))
     issue('函数和只读依赖仅用于 edit/assemble');
   if ((t.referenceId || t.referenceVersion) && !['assess', 'observe'].includes(step.action))

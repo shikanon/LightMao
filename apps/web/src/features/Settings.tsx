@@ -3,6 +3,7 @@ import { AndroidDownloadSettings, PhoneRemote } from './PhoneRemote';
 import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
+  PackagePlus,
   Monitor,
   Folder,
   ArrowLeft,
@@ -36,7 +37,7 @@ import { DesktopSkinSettings } from './DesktopSkinSettings';
 import { FontSettings } from './FontSettings';
 import { UpdateSettings } from './UpdateSettings';
 import { BrowserPreference } from './BrowserPanel';
-import { ApiError, patch } from '../api';
+import { api, ApiError, patch } from '../api';
 import { PersonalSettings } from './personal/PersonalSettings';
 
 function AgentPermissions() {
@@ -91,6 +92,52 @@ function AgentPermissions() {
           <option value="full">全部权限</option>
           <option value="custom">按插件配置</option>
         </select>
+      </div>
+    </section>
+  );
+}
+
+function SkillAutoInstall() {
+  const w = useWorkspace();
+  const path = '/local/settings/skill-auto-install';
+  const [enabled, setEnabled] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<{ enabled: boolean }>(path, { signal: controller.signal })
+      .then((value) => setEnabled(value.enabled))
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, []);
+  return (
+    <section className="settings-section" aria-label="官方技能">
+      <div className="setting-row">
+        <PackagePlus size={18} />
+        <div>
+          <strong>允许 Agent 自动安装官方技能</strong>
+          {failed ? (
+            <p role="alert">无法读取本机设置，请重新打开设置。</p>
+          ) : (
+            <p>仅在任务需要时从官方市场安装到本机。关闭后仍可手动安装。</p>
+          )}
+        </div>
+        <Toggle
+          label="允许 Agent 自动安装官方技能"
+          checked={enabled === true}
+          disabled={enabled === undefined || busy}
+          onChange={() => {
+            setBusy(true);
+            void w
+              .perform(async () => {
+                const value = await patch<{ enabled: boolean }>(path, { enabled: !enabled });
+                setEnabled(value.enabled);
+              }, '官方技能安装设置已保存')
+              .finally(() => setBusy(false));
+          }}
+        />
       </div>
     </section>
   );
@@ -256,6 +303,7 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
           <div className="settings-block">
             <PersonalModelSettings key={w.cloud.user.id} />
             <AgentPermissions />
+            <SkillAutoInstall />
             <SystemPermissionCheck />
           </div>
         </section>

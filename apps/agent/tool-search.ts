@@ -31,7 +31,10 @@ function terms(value: string) {
 
 /** BM25 on a small, ephemeral catalog. Repeat name and label for field weight.
  * Exact identifiers sort first, even in a large, similarly named MCP family. */
-export function searchTools(pool: AgentTool[], groups: Record<string, string[]>, query: string) {
+export function rankTools<T extends Pick<AgentTool, 'name' | 'label' | 'description'>>(
+  pool: readonly T[], groups: Record<string, string[]>, query: string,
+  fullDescription?: (entry: T) => boolean,
+) {
   const q = normalize(query);
   const direct = new Set(terms(q));
   const words = new Set(direct);
@@ -52,6 +55,7 @@ export function searchTools(pool: AgentTool[], groups: Record<string, string[]>,
     const names = membership.get(tool.name) ?? [];
     const label = tool.label || '';
     const heading = tool.name + ' ' + label;
+    const description = tool.description || '';
     const tokens = terms(
       heading +
         ' ' +
@@ -59,7 +63,7 @@ export function searchTools(pool: AgentTool[], groups: Record<string, string[]>,
         ' ' +
         names.join(' ') +
         ' ' +
-        (tool.description || '').slice(0, 600),
+        (fullDescription?.(tool) ? description : description.slice(0, 600)),
     );
     const tf = new Map<string, number>();
     for (const word of tokens) if (words.has(word)) tf.set(word, (tf.get(word) || 0) + 1);
@@ -81,11 +85,14 @@ export function searchTools(pool: AgentTool[], groups: Record<string, string[]>,
     .filter((d) => d.exact || d.score > 0)
     .sort(
       (a, b) => b.exact - a.exact || b.score - a.score || a.tool.name.localeCompare(b.tool.name),
-    )
-    .map(({ tool, names }) => ({
-      name: tool.name,
-      label: tool.label?.slice(0, 80),
-      groups: names,
-      description: tool.description?.slice(0, 130),
-    }));
+    );
+}
+
+export function searchTools(pool: AgentTool[], groups: Record<string, string[]>, query: string) {
+  return rankTools(pool, groups, query).map(({ tool, names }) => ({
+    name: tool.name,
+    label: tool.label?.slice(0, 80),
+    groups: names,
+    description: tool.description?.slice(0, 130),
+  }));
 }

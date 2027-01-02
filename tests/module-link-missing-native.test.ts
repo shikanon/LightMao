@@ -43,7 +43,8 @@ test('native Main receives original missing module paths before its next request
       wires.push({ body: raw, sha256: hash(raw), bytes: Buffer.byteLength(raw) });
       const body = JSON.parse(raw) as Body, count = wires.length;
       assert.equal(body.stream, true);
-      assert(body.tools?.some(t => t.function.name === 'inspect_module_links'));
+      assert(body.tools?.some(t => t.function.name === 'invoke_capability'));
+      assert(!body.tools?.some(t => t.function.name === 'inspect_module_links'));
       let call: { name: string; args: Record<string, unknown> } | undefined;
       if (count === 1) call = { name: 'write_file', args: { path: 'main.js', content: consumer } };
       else if (count === 2) {
@@ -56,7 +57,7 @@ test('native Main receives original missing module paths before its next request
         'actual next Main request must retain the original missing dependency path');
         assert(observed.moduleLinks.scopeIssues.some((row: any) =>
           row.path === 'main.js' && row.reason === 'unresolved_relative_file' && row.specifier === './dependency.js'));
-        call = { name: 'inspect_module_links', args: { path: 'main.js' } };
+        call = { name: 'invoke_capability', args: { tool: 'inspect_module_links', arguments: { path: 'main.js' } } };
       } else if (count === 3) {
         assert(receipt(body, 'inspect_module_links').moduleLinks.scopeIssues.some((row: any) =>
           row.path === 'dependency.js' && row.reason === 'missing_relative_file'));
@@ -65,7 +66,7 @@ test('native Main receives original missing module paths before its next request
         assert.equal(receipt(body, 'write_file').moduleLinks.status, 'no_confirmed_fault');
         assert(!body.messages.some(m => m.role === 'tool' && text(m.content).includes('"missing_relative_file"')),
           'a later dependency write must retire both original negative observations');
-        call = { name: 'inspect_module_links', args: { path: 'main.js' } };
+        call = { name: 'invoke_capability', args: { tool: 'inspect_module_links', arguments: { path: 'main.js' } } };
       } else {
         assert.equal(count, 5);
         const current = receipt(body, 'inspect_module_links').moduleLinks;

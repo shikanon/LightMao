@@ -344,6 +344,7 @@ export class TraceService {
     phase = 'conversation',
     hooks?: ModelTraceHooks,
     hostToolAvailability?: () => string | undefined,
+    guidedTools?: () => string[],
   ): StreamFunction {
     const calibration = new WireCalibrationTracker();
     return (model, context, options) => {
@@ -493,7 +494,11 @@ export class TraceService {
             spanId,
             parentSpanId: id,
             status: 'prepared',
-            payload: { phase, tools: declared.map((tool) => tool.function?.name).filter(Boolean) },
+            payload: {
+              phase, tools: declared.map((tool) => tool.function?.name).filter(Boolean),
+              ...(guidedTools && declared.some(t => t.function?.name === 'invoke_capability') &&
+                { guidedTools: guidedTools() }),
+            },
           });
           this.append(owner, id, {
             kind: 'model.request',

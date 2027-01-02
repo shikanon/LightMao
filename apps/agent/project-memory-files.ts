@@ -1,3 +1,5 @@
+import { applicableMethod, methodReceiptPresent, type MethodCatalog, type MethodExperience, type MethodHint } from './capability-experience.ts';
+import { matchesMemoryScenario } from './project-memory-search.ts';
 import { contradictsBindings, matchesHistoryScope, strengthensEvidence } from './dream-evidence.ts';
 import { memoryConditions, type MemoryConditions } from './memory-conditions.ts';
 import { activeIntents, meaningFor, type IntentContext, type MemoryMeaning } from './memory-intent.ts';
@@ -190,6 +192,8 @@ export type MemoryReviewView = MemoryNoteView & {
 };
 
 type FileRegistry = {
+  // Authenticated at intake, never parsed from user-controlled Markdown.
+  method?: MethodExperience;
   approvalOrigin?: 'user-declaration' | 'review' | 'verified-trial';
   provisional?: ProvisionalMemory;
   supersedesIds?: string[];
@@ -510,6 +514,7 @@ export class ProjectMemoryFiles {
   constructor(
     private readonly store: Store,
     private readonly root: string,
+    private readonly methodScope?: { team: MethodExperience['team']; catalog: () => MethodCatalog },
   ) {
     this.memoryDir = resolve(root, MEMORY_DIRNAME);
     this.projects = new ProjectService(store, dirname(store.db.location() ?? ''));
@@ -741,7 +746,7 @@ export class ProjectMemoryFiles {
     owner: string,
     projectId: string,
     filename: string,
-    draft: { codeVersions?: { path: string; sha256: string }[]; title: string; category: string; body: string; source: MemorySource; tags?: string[]; counterTo?: string; proposedReplacementId?: string; optimistic?: boolean },
+    draft: { method?: MethodExperience; codeVersions?: { path: string; sha256: string }[]; title: string; category: string; body: string; source: MemorySource; tags?: string[]; counterTo?: string; proposedReplacementId?: string; optimistic?: boolean },
   ): Promise<string> {
     if (!/^[A-Za-z0-9_-]{1,100}\.md$/.test(filename))
       throw fail(400, '候选记忆文件名无效', 'MEMORY_INTAKE_FILENAME');
@@ -1145,11 +1150,51 @@ export class ProjectMemoryFiles {
     return approved;
   }
 
+  private visibleMethod(reg: FileRegistry) {
+    const lesson = reg.method;
+    if (!lesson) return true;
+    return (!this.methodScope || (this.methodScope.team === lesson.team &&
+      applicableMethod(lesson.target, this.methodScope.catalog()))) &&
+      methodReceiptPresent(this.store, reg.owner, reg.projectId, lesson);
+  }
+
+  // Apply only live project notes matching the model's query. Do not promote
+  // a tool for being mentioned in unrelated prose or a copied frontmatter key.
+  async methodHints(owner: string, projectId: string, query: string): Promise<MethodHint[]> {
+    if (!this.methodScope || !query.trim()) return [];
+    if (!this.store.db.prepare(`SELECT 1 FROM records WHERE kind=? AND owner=?
+      AND json_extract(data,'$.projectId')=? AND json_type(data,'$.method')='object' LIMIT 1`)
+      .get(REG_KIND, owner, projectId)) return [];
+    await this.sync(owner, projectId);
+    const active = activeIntents(this.store, owner, projectId);
+    return this.currentMethods(this.regs(owner, projectId), query, active)
+      .map(reg => ({ target: reg.method!.target, outcome: reg.method!.outcome, noteId: reg.id }));
+  }
+
+  // Keep history available for explicit review. For automatic recall prefer
+  // human approval, then the newest supported result for this exact scenario.
+  private currentMethods(notes: FileRegistry[], query: string, active: ReturnType<typeof activeIntents>) {
+    const chosen = new Map<string, FileRegistry>();
+    for (const reg of notes.filter(n => n.method).sort((a, b) =>
+        Number(b.status === 'approved') - Number(a.status === 'approved') || b.at.localeCompare(a.at))) {
+      const method = reg.method!;
+      const key = JSON.stringify([method.team, method.target, reg.title]);
+      if (chosen.has(key)) continue;
+      if (!this.visibleMethod(reg) || reg.provisional?.state !== 'active' || reg.provisional.sha !== reg.liveSha ||
+          reg.diskSha !== reg.liveSha || reg.pendingCorrection || reg.pendingLockedEdit ||
+          !matchesMemoryScenario(reg.title, query) ||
+          !(this.provisionalSource(reg) || this.projectEffective(reg)) ||
+          meaningFor(reg, active).use === 'shadowed' || this.rankingFeedback(reg) || this.observationsFor(reg).length) continue;
+      chosen.set(key, reg);
+    }
+    return [...chosen.values()];
+  }
+
   /** Notes eligible for the startup index / default recall. */
   effectiveRegs(owner: string, projectId: string): FileRegistry[] {
     return this.regs(owner, projectId).flatMap((reg) => {
       const effective = this.projectEffective(reg);
-      return effective ? [effective] : [];
+      return effective && this.visibleMethod(effective) ? [effective] : [];
     });
   }
 
@@ -1490,7 +1535,7 @@ export class ProjectMemoryFiles {
         const intake = note.intakeFilename?.match(/^intake-([0-9a-f]{64})\.md$/)?.[1];
         if (!intake || note.status !== 'candidate' || note.provisional?.state !== 'active' ||
             note.proposedReplacementId || note.pendingCorrection || note.pendingLockedEdit ||
-            meaningFor(note, settings).use === 'shadowed' || !this.provisionalSource(note) ||
+            meaningFor(note, settings).use === 'shadowed' || !this.visibleMethod(note) || !this.provisionalSource(note) ||
             this.rankingFeedback(note) || suggestedMemoryReplacements(note, visible).length) return [];
         const origin = this.store.get<{ trigger: string; projectId: string; noteId?: string }>(
           'project-memory-intake', intake, owner);
@@ -1790,6 +1835,8 @@ export class ProjectMemoryFiles {
       n.status === 'candidate' && n.provisional?.state === 'active' && n.provisional.sha === n.diskSha);
     const ranked = id ? candidates.filter(n => n.id === id) : rankProjectMemory(candidates, query ?? '', ...this.rankingContext(candidates));
     const approved = this.effectiveRegs(owner, projectId);
+    const current = startup && ranked.some(n => n.method)
+      ? new Set(this.currentMethods([...candidates, ...approved], query ?? '', active).map(n => n.id)) : undefined;
     const output = [];
     for (const note of ranked) {
       if (startup && note.intakeFilename?.startsWith('history-')) {
@@ -1799,7 +1846,8 @@ export class ProjectMemoryFiles {
           !matchesHistoryScope(note.body, query ?? '')) continue;
       }
       const source = this.provisionalSource(note);
-      if (!source || meaningFor(note, active).use === 'shadowed') continue;
+      if (!source || !this.visibleMethod(note) || meaningFor(note, active).use === 'shadowed') continue;
+      if (startup && note.method && !current?.has(note.id)) continue;
       const conflicts = suggestedMemoryReplacements(note, approved, note.proposedReplacementId)
         .slice(0, 5).map(n => ({ id: n.id, title: n.title, locked: n.locked }));
       output.push({ id: note.id, topic: note.title, text: note.body, revision: note.revision, ...meaningFor(note), ...memoryConditions(note),
@@ -2390,6 +2438,11 @@ export class ProjectMemoryFiles {
       throw fail(409, '拟采纳的引文已无法核对', 'MEMORY_SOURCE_UNAVAILABLE');
     const raw = await this.decisionRaw(reg, next, next.body !== reg.body || next.title !== reg.title || !!proposal?.source);
     next.diskSha = next.liveSha = memoryContentSha(raw);
+    // Approval alone changes the serialized status. Carry the binding only
+    // for an unchanged, still live lesson, never for edits or a new source.
+    if (status === 'approved' && reg.method && reg.provisional?.state === 'active' &&
+        reg.provisional.sha === reg.diskSha && next.title === reg.title && next.body === reg.body && !proposal?.source)
+      next.provisional = { ...reg.provisional, sha: next.diskSha };
     if (proposal?.userDeclaration) next.provisional = { state: 'active', sha: next.diskSha };
     this.clearCorrection(next);
     if (status === 'approved') this.approveBaseline(next, raw);

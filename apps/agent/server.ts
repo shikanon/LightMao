@@ -42,6 +42,7 @@ import { worktreeCapability } from './worktree-git.ts';
 import { workspaceCheckTool } from './subagent-workspace-check.ts';
 import { ProjectMemoryFiles, reconcileAllProjectMemory, migrateLegacyProjectExperience } from './project-memory-files.ts';
 import { ProjectMemoryIntake } from './project-memory-intake.ts';
+import { MethodObservations } from './capability-experience.ts';
 import { projectMemoryRoutes } from './project-memory-routes.ts';
 import { archiveMaintenanceRoutes } from './archive-maintenance-routes.ts';
 import { getRetentionConfig, runRetentionSweep, sweepArchivedSessions } from './archive-retention.ts';
@@ -184,9 +185,13 @@ import {
   importSkillSchema,
   patchLocalSkillSchema,
 } from './skills.ts';
-import { musicIntent, musicTools } from './music-tools.ts';
+import { musicTools } from './music-tools.ts';
 import { musicPath, type MusicCatalog } from '../../packages/shared/music.ts';
-import { createSkillReader } from './skill-tools.ts';
+import { capabilityAccess } from './capability-access.ts';
+import { lightweightSkillIndex } from './capability-discovery.ts';
+import { isGuidedTool } from './capability-guides.ts';
+import { childGuidedTool, guidedDeclarations, guidedStream, ordinaryPayload, discoveryPolicy, QualityDiscovery } from './guided-tools.ts';
+import { registerSkillAutoInstall } from './skill-auto-install.ts';
 import { ProjectSkillFiles } from './project-skill-files.ts';
 import {
   activateGameSkill,
@@ -294,7 +299,7 @@ import { createEngineTools } from './engine-tools.ts';
 import { ConversationContext, sessionHistoryReader, contextSegments } from './conversation-context.ts';
 import { currentGoalPlan, currentGoalTasks, recordHandoff } from './goal-tracking.ts';
 import { nativeGoalReviewProjection } from './goal-review-application.ts';
-import { withWorkflowContract } from './workflow-contract.ts';
+import { gamePlanDisclosure, withWorkflowContract } from './workflow-contract.ts';
 import { WorkflowService, workflowTools, goalOptions } from './workflows.ts';
 import { agentRequestMode } from '../../packages/shared/agent-request-mode.ts';
 import { createVideoMaterialTools } from './video-material-tools.ts';
@@ -1906,6 +1911,7 @@ export async function createLocalAgent(options: AgentOptions) {
     });
     const actor = (req: object) => actors.get(req)!;
     personal.routes(app, req => actor(req).id);
+    registerSkillAutoInstall(app, store, req => actor(req).id);
     memoryPreferenceRoutes(app, store, req => actor(req).id);
     projectMemoryRoutes(app,store,async(req,id,write)=>{
       const owner=actor(req).id; const project=await projects.requireAccess(id,owner,write);
@@ -2353,10 +2359,11 @@ export async function createLocalAgent(options: AgentOptions) {
         },
       }) : undefined;
       const preferredSkill = gameTeamActive ? gameRoleSkillSlug(task.role, project.engine) : undefined;
-      const skills = [...bootstrap.skills, ...localSkills.list(owner)]
-        .filter((s) => skillAvailable(s, task.projectId, expertTeamId, capabilityPauses))
-        .sort((a, b) => preferredSkill ? Number(b.slug === preferredSkill) - Number(a.slug === preferredSkill) : 0)
-        .slice(0, 32);
+      const access = capabilityAccess({
+        store, local: localSkills, owner, projectId: task.projectId, team: expertTeamId, bootstrap,
+        preferred: preferredSkill, child: true, pauses: () => projects.capabilityPauses(owner, task.projectId),
+        cloud: (path, signal) => cloud(path, token, signal),
+      });
       const playtestContext = gameTeamActive && task.goalBinding ? gamePlaytestExecutionContext({
         store, owner, projectId: project.id, sessionId: task.id, runId: attemptId,
         goalId: task.goalBinding.goalId, task, backend: options.apiUrl,
@@ -2408,6 +2415,7 @@ export async function createLocalAgent(options: AgentOptions) {
       const childOperations = childDesktop.tools.length ? new OperationJournal(store, {
         ...scope, revision:project.revision, goalId:task.id,
       }) : undefined;
+      const childDiscovery = new QualityDiscovery();
       const pool = [
         createCandidateTool({
           assertLive: () => child.assertLive(),
@@ -2655,6 +2663,7 @@ export async function createLocalAgent(options: AgentOptions) {
         ),
         ...createPlaytestTools({
           service: playtests,
+          onQualityGap: childDiscovery.noteGap,
           owner,
           project: project.id,
           session: task.id,
@@ -2666,17 +2675,12 @@ export async function createLocalAgent(options: AgentOptions) {
           authorizeGodot: () => authorize('run_godot_playtest'),
           ...(playtestContext ? { executionContext: playtestContext } : {}),
         }),
-        ...(skills.length
-          ? [
-              createSkillReader(skills, localSkills, owner, (id) =>
-                cloud(`/api/skills/${encodeURIComponent(id)}`, token),
-              ),
-            ]
-          : []),
+        ...access.tools,
         toolArchive.reader(scope, ids),
         toolArchive.searcher(scope, ids),
         toolArchive.archiveSearcher(scope, ids),
       ].map(tool => captureSourceMutationTool(tool, executor, project.root, scope));
+      access.update(pool);
       const activatedRoleSkill = gameTeamActive ? await activateGameRoleSkill({
         constraints: activeParentRun?.requirements?.constraints,
         engine: project.engine,
@@ -2687,7 +2691,7 @@ export async function createLocalAgent(options: AgentOptions) {
         goal: !!boundGoal,
         userConstraints: boundGoal?.userConstraints?.map((constraint) => constraint.text),
         role: task.role,
-        skills,
+        skills: access.skills(),
         reader: pool.find((tool) => tool.name === 'read_skill_resource'),
         signal,
       }) : undefined;
@@ -2754,7 +2758,7 @@ export async function createLocalAgent(options: AgentOptions) {
       let preparedCreationFocus: SubagentCreationFocus | undefined;
       let activeCreationFocus: SubagentCreationFocus | undefined;
       const childSystemPrompt: string =
-        filePolicyHint(initialFilePolicy) +
+        filePolicyHint(initialFilePolicy) + discoveryPolicy('child') + '\n' +
         subagentSystemPrompt({
           taskContext: !!child.readTaskContext,
           attachmentReviews: allowed.includes('analyze_attachment') && allowed.includes('get_perception_result'),
@@ -2768,6 +2772,7 @@ export async function createLocalAgent(options: AgentOptions) {
             activatedRoleSkill,
           }) : undefined,
         });
+      let childGuidedNames: string[] = [];
       const agent = new Agent({
         initialState: {
           ...(child.restored
@@ -2775,7 +2780,7 @@ export async function createLocalAgent(options: AgentOptions) {
             : {}),
           systemPrompt: childSystemPrompt,
           model: childModel,
-          tools: pool,
+          tools: guidedDeclarations(pool, [], childGuidedTool),
         },
         toolExecution: 'parallel',
         sessionId: task.id,
@@ -2783,16 +2788,17 @@ export async function createLocalAgent(options: AgentOptions) {
         streamFn: traces.wrap(
           owner,
           task.id,
-          arkStream(token),
+          guidedStream(arkStream(token), childGuidedTool),
+          'conversation', undefined, undefined, () => childGuidedNames,
         ),
         onPayload: async (payload) => {
           if (preparedCreationFocus && !sourceSubmission && child.sourceDeliveryState) {
             const creation = preparedCreationFocus;
             const selected = subagentCreationFocusPayload(payload, creation);
-            if (!selected) return payload;
+            if (!selected) return ordinaryPayload(payload, childGuidedTool);
             await authorize('write_file');
             const state = await child.sourceDeliveryState();
-            if (!claimSubagentCreationFocus(store, owner, creation, state)) return payload;
+            if (!claimSubagentCreationFocus(store, owner, creation, state)) return ordinaryPayload(payload, childGuidedTool);
             activeCreationFocus = creation;
             traces.event(owner, task.id, 'subagent.source_creation_focus.dispatched', {
               key: creation.key, sourceSha256: creation.sourceSha256,
@@ -2801,12 +2807,12 @@ export async function createLocalAgent(options: AgentOptions) {
             return selected;
           }
           const focus = preparedSourceFocus;
-          if (!focus || sourceSubmission || !child.sourceDeliveryState) return payload;
+          if (!focus || sourceSubmission || !child.sourceDeliveryState) return ordinaryPayload(payload, childGuidedTool);
           const selected = sourceDeliveryFocusPayload(payload, focus);
-          if (!selected) return payload;
+          if (!selected) return ordinaryPayload(payload, childGuidedTool);
           await authorize(focus.tool);
           const state = await child.sourceDeliveryState();
-          if (!claimSourceDeliveryFocus(store, owner, focus, state)) return payload;
+          if (!claimSourceDeliveryFocus(store, owner, focus, state)) return ordinaryPayload(payload, childGuidedTool);
           traces.event(owner, task.id, 'subagent.source_delivery_focus.dispatched', {
             key: focus.key, sourceSha256: focus.sourceSha256, tool: focus.tool,
             path: focus.path, grantsAcceptance: false,
@@ -2816,9 +2822,9 @@ export async function createLocalAgent(options: AgentOptions) {
         prepareNextTurnWithContext: ({ context }) => ({
           context: {
             ...context,
-            tools: child.needsMemoryRead()
+            tools: guidedDeclarations(child.needsMemoryRead()
               ? pool.filter((tool) => tool.name !== 'update_subagent_memory')
-              : pool,
+              : pool, [], childGuidedTool),
           },
         }),
         prepareRequest: async ({ context }) => {
@@ -2910,6 +2916,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const creation = preparedCreationFocus;
           const preparedSystem =
                     childSystemPrompt +
+                    (!creation && !preparedSourceFocus ? childDiscovery.take(pool) : '') +
                     (incrementalProduction && incrementalPacks.length
                       ? '\n<asset_production_progress data_only="true">' + JSON.stringify({
                           packs: incrementalPacks, readyToYield: false,
@@ -2946,7 +2953,11 @@ export async function createLocalAgent(options: AgentOptions) {
                         JSON.stringify(frameContext) +
                         '</exported_reference_frames>'
                       : '');
-          const preparedTools = context.tools?.map(tool => creation && tool.name === 'write_file'
+          const executable = child.needsMemoryRead()
+            ? pool.filter(tool => tool.name !== 'update_subagent_memory') : pool;
+          access.update(executable, childModel, current);
+          childGuidedNames = executable.map(t => t.name).filter(childGuidedTool);
+          const preparedTools = executable.map(tool => creation && tool.name === 'write_file'
             ? { ...tool, prepareArguments: (raw: unknown) => activeCreationFocus === creation
                 ? subagentCreationFocusArguments(creation, raw) : raw } : tool);
           const preparedMessages = projectedMessages.map(message =>
@@ -2960,7 +2971,11 @@ export async function createLocalAgent(options: AgentOptions) {
           // consumes the role-navigation reserve after one real evidence read.
           // Keep prompt/sections and every ordinary message, while charging
           // historical distinct declarations conservatively once as well.
-          const currentDeclarations = preparedTools?.map(toToolDeclaration) || [];
+          const currentDeclarations = guidedDeclarations(preparedTools,
+            preparedSourceFocus ? [preparedSourceFocus.tool] : [], childGuidedTool).map(toToolDeclaration);
+          const changes = getToolStateChanges(getCurrentTools(preparedMessages), currentDeclarations);
+          if (changes.toolsAdded.length || changes.toolsRemoved.length)
+            preparedMessages.push({ role: 'system', content: '', timestamp: Date.now(), ...changes });
           const declarationKeys = new Set(currentDeclarations.map(value => JSON.stringify(value)));
           const historicalDeclarations = preparedMessages.flatMap(message =>
             message.role === 'system' ? (message.toolsAdded || []).map(toToolDeclaration) : [])
@@ -3040,7 +3055,7 @@ export async function createLocalAgent(options: AgentOptions) {
             if (!isPathAllowedByWritePaths(path, task.writePaths))
               return { block: true, reason: '写入或删除超出角色或子任务路径范围' };
           }
-          if (!['read_tool_result', 'search_tool_result', 'search_archive', 'read_skill_resource', 'resolve_operation', 'session_files'].includes(toolCall.name))
+          if (!['read_tool_result', 'search_tool_result', 'search_archive', 'read_skill_resource', 'search_capabilities', 'resolve_operation', 'session_files'].includes(toolCall.name))
             await authorize(toolCall.name);
           const duplicate=childOperations?.start(toolCall.id,toolCall.name,args);
           return duplicate ? {block:true,reason:duplicate} : undefined;
@@ -3184,7 +3199,7 @@ export async function createLocalAgent(options: AgentOptions) {
         signal.throwIfAborted();
         await startSubagentRequest(
           agent,
-          `全局任务中的角色：${JSON.stringify(task.role)}\n当前任务：${task.objective}\n验收：${task.acceptance}\n仅可写：${JSON.stringify(task.writePaths)}\n起点哈希：${task.baseSha256}；不能把旧报告当当前文件。\n可按需读取技能元数据：${JSON.stringify(skills.map((s) => ({ id: s.id, name: s.name, description: s.description })))}\n最终汇报已做变更、实际证据和未验证项。`,
+          `全局任务中的角色：${JSON.stringify(task.role)}\n当前任务：${task.objective}\n验收：${task.acceptance}\n仅可写：${JSON.stringify(task.writePaths)}\n起点哈希：${task.baseSha256}；不能把旧报告当当前文件。\n可按需读取技能元数据：${JSON.stringify(lightweightSkillIndex(access.index))}\n最终汇报已做变更、实际证据和未验证项。`,
           child.restored?.messages,
         );
         await child.saveTranscript(normalizeChildContext(agent.state.messages), turns);
@@ -3771,7 +3786,10 @@ export async function createLocalAgent(options: AgentOptions) {
             const target = await resolveFileTarget(project.root, name, paths[0]);
             return typeof target === 'string' ? [target] : target ? [] : paths;
           };
-          const mainMemory = new ProjectMemoryFiles(store, project.root);
+          const methodObservations = new MethodObservations();
+          const mainMemory: ProjectMemoryFiles = new ProjectMemoryFiles(store, project.root, {
+            team: expertTeamId, catalog: () => access.methodCatalog(),
+          });
           const memorySource = () => currentMemorySource(s.messages, requirements.messageIds, run.id);
           const canSetMemory = !occurrence && !taskSession && workMode !== 'plan' && !!memorySource();
           const memoryTrials = new ProjectMemoryTrials(store, mainMemory);
@@ -3996,19 +4014,23 @@ export async function createLocalAgent(options: AgentOptions) {
               authorize: authorizeBrowser,
             });
           }
-          const enabledSkills = [...bootstrap.skills, ...localSkills.list(userId)].filter(
-            (sk) => skillAvailable(sk, project.id, expertTeamId, capabilityPauses),
-          );
-          if ((input.skillIds || []).some((id) => !enabledSkills.some((s) => s.id === id)))
+          const access = capabilityAccess({
+            store, local: localSkills, owner: userId, projectId: project.id, team: expertTeamId,
+            bootstrap, selected: input.skillIds, pauses: () => projects.capabilityPauses(userId, project.id),
+            methodHints: query => mainMemory.methodHints(userId, project.id, query)
+              .catch(error => { app.log.warn(error, '本次搜索跳过不可用的项目经验'); return []; }),
+            planning: workMode === 'plan' && project.access === 'write' && !research,
+            cloud: (path, signal) => cloud(path, agentToken, signal),
+            shell: () => shellScope.fullDisk && shellTools.length > 0 && filePolicy === 'normal',
+            canInstall: () => workMode !== 'plan' && !research && project.access === 'write' && filePolicy === 'normal',
+            onRead: id => {
+              if (run.discoveredSkillIds && !run.discoveredSkillIds.includes(id)) run.discoveredSkillIds.push(id);
+            },
+          });
+          const { enabled: enabledSkills, index: skills } = access;
+          if ((input.skillIds || []).some(id => !enabledSkills.some(s => s.id === id)))
             fail(400, '所选技能已停用、不存在或不适用于当前项目与工作台');
-          // Discovery exposes bounded metadata; only the chosen skill body is read.
-          const skills = [
-            ...enabledSkills.filter((sk) => input.skillIds?.includes(sk.id)),
-            ...enabledSkills.filter((sk) => !input.skillIds?.includes(sk.id)),
-          ].slice(0, 64);
-          const musicSkill = skills.find(sk => sk.origin === 'local' && (sk.slug === 'music-search' || sk.name === 'music-search'));
-          const musicActive = bootstrap.features?.officialMusic && (profile.contentActive ||
-            musicIntent(taskPrompt) || (musicSkill && input.skillIds?.includes(musicSkill.id)));
+          const musicSkill = enabledSkills.find(sk => sk.origin === 'local' && (sk.slug === 'music-search' || sk.name === 'music-search'));
           const videoGuide = profile.contentActive && enabledSkills.find(
             sk => sk.origin !== 'local' && sk.slug === 'video-material-search',
           );
@@ -4095,7 +4117,7 @@ export async function createLocalAgent(options: AgentOptions) {
               origin: skill.origin || 'cloud',
             })),
             assets: refs.map((r) => r.asset.name),
-            tools: [...allowed, ...mcpNames, ...(skills.length ? ['read_skill_resource'] : [])],
+            tools: [...allowed, ...mcpNames, 'read_skill_resource', 'search_capabilities'],
           };
           let turns = 0,
             truncatedOutputs = 0;
@@ -4104,7 +4126,9 @@ export async function createLocalAgent(options: AgentOptions) {
           const actLoop = goal ? undefined : new ActLoopWatchdog(
             loopCheckInterval, workMode === 'act' && filePolicy !== 'read-only' && project.access === 'write',
           );
+          const discovery = new QualityDiscovery();
           const createFeedback = () => workMode !== 'plan' ? new ExecutionFeedback({
+            onQualityGap: discovery.noteGap,
             store, ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id,
             prompt: originalText() || input.prompt, revision: project.revision || 0, goalId: goal?.id,
             constraints: () => requirements.constraints,
@@ -4226,10 +4250,10 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const historyRuns = [...new Set(s.messages.flatMap((message) => message.runId ? [message.runId] : []))]
             .flatMap((id) => store.get<Run>('run', id, userId) ?? []);
-          const availableSkillIds = new Set(enabledSkills.map((skill) => skill.id));
+          const availableSkillIds = new Set(access.skills().map(skill => skill.id));
           historyRuns
             .filter((previous) => previous.expertTeamId === expertTeamId &&
-              !previous.discoveredSkillIds?.some((id) => !availableSkillIds.has(id)))
+              !previous.discoveredSkillIds?.some((id) => !id.startsWith('builtin:') && !availableSkillIds.has(id)))
             .forEach(previous => contextRunIds.add(previous.id));
           // Do not load earlier results from capabilities now paused here or
           // connections whose installation scope no longer matches this run.
@@ -4670,7 +4694,6 @@ export async function createLocalAgent(options: AgentOptions) {
             (workMode === 'plan' ? '' : (bootstrap.model.contextWindowTokens ?? Infinity) <= 32768
               ? '用load_capabilities.requirements逐项登记指令约束、必跑命令(test+command)和图像限制。'
               : '用 load_capabilities.requirements 引用用户原句逐项登记限制、重试偏好和必跑测试。测试命令用test+command，command逐字引用原话。发图、预览、评审、咨询分别用sendImages/preview/cloudReview/consult。按最新有效原话更新，忽略示例。') +
-            (musicActive ? '需登记约束时先单独调用 load_capabilities，不能和检索或导入同批。选配乐、找音效、做音乐视频或找歌时先用 search_music 按标题、艺人或场景查 LightMao 官方音乐库，可按 BGM、音乐、音效筛选。参考条目不提供音频。确需使用时用 import_music 导入可用版本，核验回执可直接交付，不把此文件声明为其他命令的 outputs。没有合适的再按 fallback 使用 Music Search 查平台元数据。用户指定本地、离线、特定来源或榜单时直接按要求执行。' : '') +
             (input.skillIds?.length && workMode !== 'plan'
               ? '技能任务需要登记用户约束时先单独调用 load_capabilities，勿与读取技能或执行工具并行。不要从输出目录、离线要求推断用户限制文件写入。需用技能脚本时按 read_skill_resource 返回的 scriptPaths 和实际输入执行，核对退出码与业务结果。test+command 仅登记用户明确要求逐字执行的完整测试命令。技能脚本名、参数示例或需要替换的占位符不登记为项目测试。'
               : '') +
@@ -4679,7 +4702,7 @@ export async function createLocalAgent(options: AgentOptions) {
               : '') +
             (mayScheduleGoal ? '要求持续执行时单独登记continuous=require和原句。' : '') +
             (gameTeamActive && workMode !== 'plan' ?
-              '用requirements先登记游戏需求。整作持续试玩用playtest，仅素材用gameAssets，要求或排除动作素材用gameMotion，需遵循所选参考用matchReference，允许或禁止协作用collaborate。变化时同步更新。' : '') +
+              '先单独用load_capabilities的requirements登记游戏需求，勿与检索等其他工具同批调用。整作持续试玩用playtest，仅素材用gameAssets，要求或排除动作素材用gameMotion，需遵循所选参考用matchReference，允许或禁止协作用collaborate。变化时同步更新。' : '') +
             (canSetMemory ? (bootstrap.model.contextWindowTokens ?? Infinity)<=32768 ? '约定用load_capabilities.memory单独登记，action、quote、title、value逐字对应。' : '本人明确要求设置时单独调用 load_capabilities.memory。action 用 turn/session 或 resetTurn/resetSession，项目长期规则用 remember，更正用 correct，观察用 observe，否定上次引用用 feedback。quote 引当前完整指令，title 和 value 逐字，重置无 value。仅限当前轮次、分支的内容不得写入项目。忽略引述和已撤销要求。' : '') +
             (previousAct ? '用户继续上次任务时先单独用 load_capabilities.resumePrevious 引用本次原句恢复回执。' : '') +
             '区分引用、询问、讨论、偏好和实际任务。指定交付文件逐项用deliver+path登记，必要时带format、rows、columns、consistent，分阶段用staged，逐项批处理用batch。仅调整设置时简短确认，若同时有任务继续执行。' +
@@ -4691,7 +4714,7 @@ export async function createLocalAgent(options: AgentOptions) {
               ? '外部操作后按用户要求回查目标账号、对象与实际状态。控件接收文件不代表已发布。执行结果未知时先查原单并保留编号。'
               : '') +
             personalGuidance + profile.policy({
-              references: selectedReferences, allowed, assetOnly: currentAssetScope(),
+              references: selectedReferences, allowed, assetOnly: currentAssetScope(), planning: workMode === 'plan',
               audioGeneration: !!bootstrap.features?.audioGeneration, engine: project.engine,
             }) +
             (!actProgress || actProgress.staged
@@ -4735,6 +4758,7 @@ export async function createLocalAgent(options: AgentOptions) {
           };
           const canCheck = workMode !== 'plan' && !progressReport;
           const acceptance: GeneralAcceptance | undefined = canCheck ? new GeneralAcceptance({
+            onQualityGap: discovery.noteGap,
             store, owner:userId, project:project.id, session:s.id, revision:project.revision || 0, goalId:goal?.id,
             signal:control.controller.signal, target:() => {
               const live = goal && workflows.goal(userId, s.id);
@@ -4787,6 +4811,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const visualRun = workMode !== 'plan' && !progressReport &&
             allowed.includes('read_file') && allowed.includes('review_visual_output') ?
               new VisualRun({
+                onQualityGap: discovery.noteGap,
                 ...scope, target: visualTarget, history: visualReviews,
                 artifacts: new VisualArtifacts({
                   ...scope, store, root: project.root, dataDir: options.dataDir, authorize: visualAuthority,
@@ -5135,6 +5160,8 @@ export async function createLocalAgent(options: AgentOptions) {
           }) : undefined;
           const planProgress = goalInScope && workMode !== 'plan'
             ? workflows.planProgress(userId, s.id, project.id, run.id) : undefined;
+          const planDisclosure = workMode === 'plan' && gameTeamActive && goalInScope && !goal
+            ? gamePlanDisclosure() : undefined;
           if (executionPlan) planProgress?.remember(executionPlan);
           const stageFile = actProgress && goalInScope
             ? new ActStageFile(workspace, { ...scope, resumeFromRunId: resumed?.id })
@@ -5273,7 +5300,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...(computer?.tools() || []),
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
-              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, requireReport: !expertTeamId, goalInScope, planProgress, requestGoal: goal, originRunId: run.id, actFiles,
+              bootstrap.plugins, verifyWorkflowEvidence, { gameTeamActive, requireReport: !expertTeamId, goalInScope, planProgress, planDisclosure, requestGoal: goal, originRunId: run.id, actFiles,
                 ...(stageFile && { stageFile: activeStageFile }) },
             ),
             ]),
@@ -5416,6 +5443,7 @@ export async function createLocalAgent(options: AgentOptions) {
             }) : []),
             ...createPlaytestTools({
               service: playtests,
+              onQualityGap: discovery.noteGap,
               owner: userId,
               defaultViewport: selectedReferences.some(
                 (r) => r.width && r.height && r.width < r.height,
@@ -5661,7 +5689,7 @@ export async function createLocalAgent(options: AgentOptions) {
               connection?.revision,
             ),
             ...mcpTools,
-            ...(musicActive ? musicTools({
+            ...(bootstrap.features?.officialMusic ? musicTools({
               catalog: signal => cloud<MusicCatalog>(musicPath, agentToken, signal),
               apiUrl: options.apiUrl, token: agentToken, executor, root: project.root,
               skillId: musicSkill?.id,
@@ -5673,14 +5701,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   throw Error('项目或写入授权已变化，请重新发起导入。');
               } : undefined,
             }) : []),
-            ...(skills.length
-              ? [
-                  createSkillReader(skills, localSkills, userId,
-                    (id) => cloud(`/api/skills/${encodeURIComponent(id)}`, agentToken),
-                    shellScope.fullDisk && shellTools.length > 0 && filePolicy === 'normal',
-                  ),
-                ]
-              : []),
+            ...access.tools,
             toolArchive.reader(scope, contextRunIds),
             toolArchive.searcher(scope, contextRunIds),
             toolArchive.archiveSearcher(scope, contextRunIds),
@@ -5695,6 +5716,9 @@ export async function createLocalAgent(options: AgentOptions) {
                   if ('taskId' in request)
                     collaboration.assertModelTask(userId, project.id, s.id, request.taskId, run.id, true);
                   return memoryTrials.manage(userId, project.id, s.id, run.id, request);
+                }, {
+                  team: expertTeamId, catalog: access.methodCatalog, observations: methodObservations,
+                  resolve: ref => toolArchive.resolveReceipt(scope, contextRunIds, ref).id,
                 })]
               : []),
             sessionHistoryReader(sessions, scope, (ref, item, page) =>
@@ -5778,6 +5802,7 @@ export async function createLocalAgent(options: AgentOptions) {
               preparedFunctionalSliceReadCandidate?.focus) : tools),
             {
               goal: !!goal,
+              guided: isGuidedTool,
               get selectedAttachments() { return !!input.assetIds?.length || control.assetsByMessage.size > 0; },
               filePolicy: () => filePolicy,
               ...(canSetMemory && {
@@ -5872,7 +5897,9 @@ export async function createLocalAgent(options: AgentOptions) {
               },
             },
           );
+          access.update(loader.catalog());
           let planFailures = 0;
+          let savedDraft: { callId: string; ref: string; revision: number } | undefined;
           function selectTools() {
             const availableTools = loader.select();
             return recovery?.skipPlan || (!goal && workMode !== 'plan' && planFailures >= 2)
@@ -5899,6 +5926,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const projectImages = nativeImageContext(run.id, control.assetsByMessage, asset =>
             attachmentService.readPixels({ ...scope, token: agentToken }, asset.id,
               control.controller.signal, asset.sha256), control.controller.signal, previews);
+          let requestBackend = bootstrap;
           let requestModelConfig = bootstrap.model;
           let requestReasoning = bootstrap.agentModelRouting?.reasoning;
           let preparedExecutionFocus: GoalExecutionFocus | undefined;
@@ -6080,6 +6108,11 @@ export async function createLocalAgent(options: AgentOptions) {
             await new Promise<void>(resolve => setImmediate(resolve));
             control.controller.signal.throwIfAborted();
           };
+          // Working memory and image delivery depend on the executable names,
+          // whereas token budgets count only the compact model declarations.
+          const executableNames = (declared: readonly { name: string }[]) =>
+            declared.some(t => t.name === 'invoke_capability')
+              ? [...declared, ...access.available().filter(t => isGuidedTool(t.name))] : declared;
           const normalizeMainContext = (messages: AgentMessage[], sourceByteLimit?: number,
             requestProjection = false, plugins?: CloudBootstrap['plugins'], declarations?: readonly { name: string }[]) => {
             const source = goalObserver?.currentSource();
@@ -6092,7 +6125,7 @@ export async function createLocalAgent(options: AgentOptions) {
               requestProjection,
               ...(plugins && !progressReport && { workingMemory: {
                 memory: workingMemory,
-                tools: workingMemoryTools(declarations ?? getCurrentTools(messages), plugins, mcpNames),
+                tools: workingMemoryTools(executableNames(declarations ?? getCurrentTools(messages)), plugins, mcpNames),
                 onProjection: stats => {
                   if (sourceByteLimit === undefined) foldedInPreparation = stats.deduplicatedGroups;
                   else traces.append(userId, run.id, { kind: 'context.working_memory', name: '选择可复用的工具观察',
@@ -6130,7 +6163,7 @@ export async function createLocalAgent(options: AgentOptions) {
           emit(run.id, userId, 'context.loaded', {
             ...contextLoaded,
             authorizedTools: acceptance?.tool ? [...contextLoaded.tools, acceptance.tool.name] : contextLoaded.tools,
-            tools: selectTools().map((tool) => tool.name),
+            tools: guidedDeclarations(selectTools()).map(tool => tool.name),
             loadedCapabilityGroups: loader.loadedGroups(),
           });
           const agent: Agent = new Agent({
@@ -6139,7 +6172,7 @@ export async function createLocalAgent(options: AgentOptions) {
               // Policy is supplied once in the system sections below.
               systemPrompt: '',
               model: gatewayAgentModel(options.apiUrl, bootstrap, 'main'),
-              tools: selectTools(),
+              tools: guidedDeclarations(selectTools()),
               messages: normalizeMainContext(projectHistory((s.transcript as AgentMessage[]).filter(m =>
                 m.role !== 'user' || !undelivered.has((m as {lightmaoMessageId?:string}).lightmaoMessageId ?? '')))),
             },
@@ -6147,7 +6180,7 @@ export async function createLocalAgent(options: AgentOptions) {
             sessionId: s.id,
             identity: { attribution: null },
             prepareNextTurnWithContext: ({ context }) => {
-              if (!progressReport) return { context: { ...context, tools: selectTools() } };
+              if (!progressReport) return { context: { ...context, tools: guidedDeclarations(selectTools()) } };
               const system = getCurrentSystemMessage(context.messages);
               return {
                 context: { ...context, tools: [] },
@@ -6325,6 +6358,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   });
                   return projected;
               }
+              if (planDisclosure) return planDisclosure.project(ordinaryPayload(payload));
               if (
                 !dispositionWorkScope ||
                 !current ||
@@ -6333,7 +6367,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 current.id !== dispositionWorkScope.goalId ||
                 current.contractHash !== dispositionWorkScope.contractHash
               )
-                return payload;
+                return ordinaryPayload(payload);
               const focused = dispositionWorkRequestPayload(payload, {
                 selected: dispositionWork,
                 scope: dispositionWorkScope,
@@ -6378,7 +6412,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   },
                 });
               }
-              return focused ?? payload;
+              return focused ?? ordinaryPayload(payload);
             },
             prepareRequest: async ({ context }) => {
               refreshRequestGoal();
@@ -6398,7 +6432,7 @@ export async function createLocalAgent(options: AgentOptions) {
               activeAssetHandoff = undefined;
               assetHandoffCallId = undefined;
               rebasePlanReady = false;
-              const requestBackend = await runBootstrap(agentToken);
+              requestBackend = await runBootstrap(agentToken);
               memoryPlugins = requestBackend.plugins;
               foldedInPreparation = 0;
               requestModelConfig = requestBackend.model;
@@ -7386,6 +7420,7 @@ export async function createLocalAgent(options: AgentOptions) {
                       observationSha256: dependencyCalibration.sha256, originals: dependencyCalibration.originals.length }, 'execution'));
                 }
                 const mainFiles = execution.mainFiles;
+                const projectedNames = declarationsForRequest(currentTools).map(tool => tool.name);
                 currentHostToolAvailability = hostToolAvailabilitySection({
                       protocol: 'LIGHTMAO_HOST_TOOLS_V1',
                       runId: run.id,
@@ -7398,7 +7433,7 @@ export async function createLocalAgent(options: AgentOptions) {
                             : policy?.action === 'rebase'
                               ? 'recover_environment'
                               : 'execute',
-                      tools: currentTools.map((tool) => tool.name),
+                      tools: projectedNames,
                       planRevision: policy?.currentPlanRevision,
                       ...(mainFiles
                         ? {
@@ -7421,7 +7456,7 @@ export async function createLocalAgent(options: AgentOptions) {
                             },
                           }
                         : {}),
-                    }, currentTools.map(tool => tool.name));
+                    }, projectedNames);
                 messages = refreshSystemSections(messages, {
                   gameAssetHandoffFocus: preparedAssetHandoff?.text || '',
                   gameMotionWiring: motionWiring || godotMotionWiring
@@ -7528,13 +7563,26 @@ export async function createLocalAgent(options: AgentOptions) {
               // its requirements before both SDK validation and wire budgeting.
               if (goal && (goal.contractVersion ?? 1) > 1)
                 currentTools = currentTools.map(tool => withWorkflowContract(tool, goal));
+              function declarationsForRequest(tools: AgentTool[]) {
+                return guidedDeclarations(tools, [
+                  ...(preparedSourceIntegration?.tools ?? []),
+                  ...(preparedExecutionFocus?.tools ?? []),
+                  ...(preparedAssetHandoff?.tools ?? []),
+                ]);
+              }
+              // Include deferred general tools in search. Skill chapters and invocation
+              // see only the current executable projection (including the contract gate).
+              const catalog = loader.catalog();
+              const executable = new Map(currentTools.map(tool => [tool.name, tool]));
+              access.update(catalog.flatMap(tool => isGuidedTool(tool.name)
+                ? executable.get(tool.name) ?? [] : tool), requestModel, requestBackend);
               capabilityLoadingDeclared = currentTools.some(tool => tool.name === 'load_capabilities');
               requestGroups = new Set(loader.loadedGroups());
               // Pi composes tool declarations before prepareRequest. This host phase
               // changes the executable set later. Preserve the order of surviving declarations.
               const toolChanges = getToolStateChanges(
                 getCurrentTools(messages),
-                currentTools.map(toToolDeclaration),
+                declarationsForRequest(currentTools).map(toToolDeclaration),
               );
               if (toolChanges.toolsAdded.length || toolChanges.toolsRemoved.length)
                 messages = refreshSystemSections([
@@ -7826,7 +7874,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   ].filter(Boolean).join('\n'),
                 });
               const reviewHint = visualRun
-                ? visualRun.hint(budgetTools.some(t => t.name === 'review_visual_output' || t.name === 'read_visual_reviews'))
+                ? visualRun.hint(executableNames(budgetTools).some(t => t.name === 'review_visual_output' || t.name === 'read_visual_reviews'))
                 : visualRequired() ? unavailableReview : '';
               // A scope change can happen inside the same Pi run, before the next goal round.
               messages = refreshSystemSections(messages, {
@@ -7844,10 +7892,12 @@ export async function createLocalAgent(options: AgentOptions) {
                 !workbenchDefaults && budgetTools.some(t => t.name === 'plan_subagents') &&
                   collaborationInstructions({ constraints: requirements.constraints, gameTeamActive: false, selected: true, objective: input.prompt }),
                 filePolicy === 'normal' && memoryCheckpoints.hint(budgetTools.map(t => t.name)),
+                filePolicy === 'normal' && methodObservations.hint(budgetTools.map(t => t.name)),
                 recoveryHint,
                 !progressReport && budgetTools.some(t=>t.name==='session_files') && workspaceTools.hint(),
                 draft.hint() || (heldReplies.size && '此前被暂存的答复是未交付草稿，用户尚未看到。先处理以下待核验事项，根据结果修订并完整答复，不要只补充说明或假定已经交付。'),
                 processRecovery?.hint(), outputIssue, operations.hint(), feedback?.hint(), attachmentRecovery.hint(), actLoop?.advice, acceptance?.hint(),
+                !progressReport && workMode !== 'plan' && discovery.take(budgetTools),
                 actProgress?.guidance(!!activeStageFile() && budgetTools.some(t => t.name === 'record_progress'),
                   (requestModelConfig.contextWindowTokens ?? 0) < 96000),
                 (truncatedOutputs !== 1 || !actProgress?.continuationHint) && continuation?.hint(truncatedOutputs),
@@ -7869,6 +7919,18 @@ export async function createLocalAgent(options: AgentOptions) {
                 actReplay = undefined;
                 messages = normalizeMainContext(candidate, sourceByteLimit, true, memoryPlugins, budgetTools);
               }
+              // A long provider replay can evict the whole call/result pair.
+              // Keep the save acknowledgment without replaying its contents or
+              // enlarging the tool history. Never carry it across revisions.
+              if (!progressReport && savedDraft &&
+                  !messages.some(m => m.role === 'toolResult' && m.toolCallId === savedDraft?.callId)) {
+                const plan = store.get<AgentPlan>('agent-plan', s.id, userId);
+                if (plan?.originRunId === run.id && plan.revision === savedDraft.revision && !plan.approvedAt) {
+                  messages = refreshSystemSections(messages, {
+                    planProgress: `本轮已保存待确认计划 r${plan.revision}，共 ${plan.steps.length} 步。方案未变无需重提。可用 read_tool_result 回读 ${savedDraft.ref}。`,
+                  });
+                }
+              }
               await yieldForControlRequests();
               // No image should be sent before a new instruction about it can be understood.
               const hasPixels = [...control.assetsByMessage.values()].some(batch => batch.some(a => a.mime.startsWith('image/'))) ||
@@ -7885,7 +7947,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 const currentUser = fresh.map(m => m.text);
                 for (const m of fresh) checkedImageMessages.add(m.id);
                 try {
-                  const result = await interpretMessage(options.apiUrl, agentToken, bootstrap, imagePolicyPrompt,
+                  const result = await interpretMessage(options.apiUrl, agentToken, requestBackend, imagePolicyPrompt,
                     {currentUser}, control.controller.signal);
                   const rule = imageInstruction(result, currentUser);
                   if (rule) {
@@ -7903,7 +7965,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 ? '发图要求未解析，请用 load_capabilities.requirements 按原话登记 sendImages' : !modelImageInput(requestModelConfig)
                 ? '当前模型未开启图片输入' : '本轮禁止上传视觉内容';
               ({ messages, imageCount } = await projectImages(
-                messages, sendImages, userMessageId, budgetTools.some(t => t.name === 'analyze_attachment'),
+                messages, sendImages, userMessageId, executableNames(budgetTools).some(t => t.name === 'analyze_attachment'),
               ));
               if (!visualRun)
                 messages = messages.map(m => m.role === 'toolResult' && m.toolName === 'inspect_visual_frame'
@@ -8017,7 +8079,7 @@ export async function createLocalAgent(options: AgentOptions) {
             streamFn: traces.wrap(
               userId,
               run.id,
-              arkStream(agentToken, {
+              guidedStream(arkStream(agentToken, {
                 onAttempt: () => impact.attempt(),
                 onRequestResult: (body, status) => {
                   if (!progressReport) workspaceTools.observed(body,status);
@@ -8060,7 +8122,7 @@ export async function createLocalAgent(options: AgentOptions) {
                     payload: receipt,
                   });
                 },
-              }),
+              })),
               'conversation',
               history.measurementHooks(() => !progressReport),
               () => progressReport ? undefined : currentHostToolAvailability,
@@ -8525,7 +8587,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 'update_plan',
                 'record_progress',
                 'read_progress',
-                'discover_capabilities',
+                'search_capabilities',
                 'request_capability',
                 'complete_goal',
                 'load_capabilities',
@@ -8537,7 +8599,7 @@ export async function createLocalAgent(options: AgentOptions) {
                   'resolve_operation',
                   'report_draft', 'session_files',
                   'update_plan',
-                  'discover_capabilities',
+                  'search_capabilities',
                   'request_capability',
                   'list_files',
                   'read_file',
@@ -8897,6 +8959,12 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
               );
               isError = detail.isError;
+              if (workMode === 'plan' && !goal && toolCall.name === 'update_plan' &&
+                  !(args as { describe?: string }).describe) {
+                const plan = store.get<AgentPlan>('agent-plan', s.id, userId);
+                savedDraft = !isError && detail.state === 'completed' && plan?.originRunId === run.id
+                  ? { callId: detail.toolCallId, ref: 'r_' + detail.id.slice(0, 12), revision: plan.revision } : undefined;
+              }
               observeOperation(detail, result.details, args);
               if (operations.isWrite(toolCall.name,args) && (result.details as {dispatched?:boolean})?.dispatched !== false)
                 feedback?.externalDispatched();
@@ -8907,6 +8975,8 @@ export async function createLocalAgent(options: AgentOptions) {
               // External files and project notes are not evidence of changes to project source.
               const fileScope = result.details as { externalFile?: boolean; projectContextFile?: boolean } | undefined;
               const separateFile = !mcpNames.has(toolCall.name) && (fileScope?.externalFile || fileScope?.projectContextFile);
+              if (!separateFile && !progressReport && project.access === 'write' && workMode !== 'plan' && filePolicy === 'normal')
+                methodObservations.observe(detail, result.details, args);
               if (!separateFile && !mcpNames.has(toolCall.name) && !progressReport &&
                   project.access === 'write' && workMode !== 'plan' && filePolicy === 'normal')
                 memoryCheckpoints.observe(toolCall.name, result.details, !isError && !detail.isError && detail.state === 'completed');
@@ -9452,6 +9522,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 if (!goal || steeringDecision?.action==='amend') appendRequirement(requirements,received.id);
                 const objective = visualTarget().objective;
                 feedback?.updateInstruction(objective);
+                discovery.reset();
                 actProgress = newActProgress(objective);
                 // The pool stores authorized wrappers, not the original tools.
                 // Replace the same wrapped range without duplicating tool names or losing dispatch guards.
@@ -9573,6 +9644,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 emit(run.id, userId, 'process.output', { toolCallId: event.toolCallId, text: text.slice(-2048) });
             }
             if (event.type === 'tool_execution_start') {
+              methodObservations.start(event.toolCallId);
               observedFeedback.delete(event.toolCallId);
               liveBrowserInputs.remember(event.toolCallId, event.toolName, event.args);
               const archivedArgs = archivedComputerArgs(event.toolName, event.args);
@@ -9752,17 +9824,6 @@ export async function createLocalAgent(options: AgentOptions) {
               sessions.persist(userId, s);
             }
           });
-          const discoveryHint = (description: string) => {
-            let hint = '',
-              bytes = 0;
-            for (const char of description) {
-              const size = Buffer.byteLength(char);
-              if (bytes + size > 48) break;
-              hint += char;
-              bytes += size;
-            }
-            return hint;
-          };
           // Observe quality independently of the collaboration dispatch gate:
           // a reported child must not hide completed low-score evidence.
           let qualityContext = gameQualityContext(
@@ -9859,14 +9920,17 @@ export async function createLocalAgent(options: AgentOptions) {
                     onVerifiedAssessment: (attestation) =>
                       qualityLedger.record(userId, attestation).then(() => {}),
                   });
+                const quality = await qualityLedger.state(userId, {
+                  goalId: goal.id,
+                  projectId: project.id,
+                  sessionId: s.id,
+                  contractHash: goal.contractHash,
+                  currentSourceSha256: source.sha256,
+                });
+                if (!currentAssetScope() && quality?.currentRelation === 'matches_current' &&
+                    quality.latest.score < quality.threshold) discovery.noteGap();
                 qualityContext = gameQualityContext(
-                  await qualityLedger.state(userId, {
-                    goalId: goal.id,
-                    projectId: project.id,
-                    sessionId: s.id,
-                    contractHash: goal.contractHash,
-                    currentSourceSha256: source.sha256,
-                  }),
+                  quality,
                   {
                     constraints: requirements.constraints,
                     objective: currentGoal.objective,
@@ -10426,7 +10490,7 @@ export async function createLocalAgent(options: AgentOptions) {
                         ),
                         planning: false,
                         goal: true,
-                        skills,
+                        skills: access.skills(),
                         reader: pool.find((tool) => tool.name === 'read_skill_resource'),
                         phase: work.phase,
                         signal: control.controller.signal,
@@ -10488,7 +10552,7 @@ export async function createLocalAgent(options: AgentOptions) {
               userConstraints: goal?.userConstraints?.map((constraint) => constraint.text),
               planning: workMode === 'plan',
               goal: !!goal,
-              skills,
+              skills: access.skills(),
               reader: pool.find((tool) => tool.name === 'read_skill_resource'),
               signal: control.controller.signal,
               phase: qualityContext.phase,
@@ -10508,11 +10572,7 @@ export async function createLocalAgent(options: AgentOptions) {
           const searchHint = selectTools().some(tool => tool.name === 'search_project')
             ? '\n按文件名或内容缩小搜索范围，依据当前原文核对结论。搜索片段不代表全文。'
             : '';
-          const godotIntegrationHint = gameTeamActive && project.engine === 'Godot' &&
-            selectTools().some((tool) => tool.name === 'inspect_godot_integration')
-            ? '\nGodot merge: inspect_godot_integration; missing links: read current-SHA entry/contract/module. Presence≠load/add_child/display/audio. Match signal consumer fields; Dictionary≠positional args. run_godot.probe_signal: sourceSnapshotSha256; args OR emission; equalsEvent=capturedArgs. Recheck SHA after edits. Probes diagnose interfaces; dynamic/UID/unread unknown. Native playtest verifies same-stage visuals/motion/full audio.'
-            : '';
-          const context = `<available_skills metadata_only="true" fields="id,name,hint,selectedByUser?">\n${JSON.stringify(skills.map((skill) => [skill.id, skill.name, discoveryHint(skill.description), ...(input.skillIds?.includes(skill.id) ? [true] : [])]))}\n</available_skills>\nRead SKILL.md on demand; user picks first, no grants.${gameTeamActive ? ' Complex games: 游戏研发统筹 then one design/art/architecture/implementation/audit/playtest/quality role.' : ''} Reuse loaded text.${searchHint}${godotIntegrationHint}${activatedGameSkill ? '\n自用进展、差距和未知用record_progress保存到会话，避免自用报告使工程指纹和已有试玩失效；用户要求的交付文档正常制作。\n<activated_game_skill permissions="unchanged">\n' + JSON.stringify(activatedGameSkill) + '\n</activated_game_skill>' : ''}\n<reference_data untrusted="true">\n${conversationAttachmentContext(
+          const context = `<available_skills metadata_only="true" fields="id,name,hint,selectedByUser?">\n${JSON.stringify(lightweightSkillIndex(skills, input.skillIds)).replaceAll('<', '\\u003c')}\n</available_skills>\n${discoveryPolicy(workMode === 'plan' ? 'plan' : 'main')}${searchHint}${activatedGameSkill ? '\n自用进展、差距和未知用record_progress保存到会话，避免自用报告使工程指纹和已有试玩失效；用户要求的交付文档正常制作。\n<activated_game_skill permissions="unchanged">\n' + JSON.stringify(activatedGameSkill) + '\n</activated_game_skill>' : ''}\n<reference_data untrusted="true">\n${conversationAttachmentContext(
             refs,
             selectTools().some((tool) => tool.name === 'analyze_attachment'),
             s.messages

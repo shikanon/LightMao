@@ -409,6 +409,7 @@ async function harness(t: TestContext) {
 
 test('the reviewer sees local warnings and can accept a deliberate design, including on reuse', async (t) => {
   const { run, base, s, remote, options } = await harness(t);
+  options.onQualityGap = () => assert.fail('an advisory measurement or passing verdict is not a quality rejection');
   remote.decide('pass');
   base.frames[0].errors = ['[control-clipped] page-controlled text'];
   const capture = await run.capture({ path: 'index.html', checks: { review: true } }, s);
@@ -431,13 +432,16 @@ test('the reviewer sees local warnings and can accept a deliberate design, inclu
 });
 
 test('clean measurements cannot override the visual reviewer’s holistic decision', async (t) => {
-  const { run, base, s, remote, set } = await harness(t);
+  const { run, base, s, remote, set, options } = await harness(t);
+  let gaps = 0;
+  options.onQualityGap = () => { gaps++; };
   set('改善高级感和呼吸感');
   remote.decide('revise');
   const result = await run.assess(base.id, [], undefined, s);
   assert.equal(result.basicChecks?.baseline.passed, true);
   assert.equal(result.meetsVisibleCriteria, false);
   assert.equal(result.decision, 'revise');
+  assert.equal(gaps, 1);
   await assert.rejects(run.check(), /尚未核实/);
 });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { createServer, type ServerResponse } from 'node:http';
-import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,8 +13,10 @@ import { encodePng } from '../packages/shared/rgba-png.ts';
 import { DEFAULT_AGENT_MODEL } from '../packages/shared/model-budget.ts';
 import { KIMI_K3_1_PRO_MODEL_ID } from '../packages/shared/model-protocol.ts';
 import type { Asset, Run } from '../packages/shared/types.ts';
+import { type Call, sse } from './helpers/tool-reply.ts';
 import { captureNativeGatewayBodies } from './native-gateway-capture.ts';
 import { loadReferenceRuntime, authenticateReferenceRuntime } from '../scripts/reference-game-runtime.mjs';
+import { newVerificationRun } from '../scripts/verification-output.mjs';
 
 const textModel = 'fixture-text-only';
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
@@ -37,34 +39,52 @@ function raster() {
   }
   return encodePng({ width: size, height: size, data });
 }
-function sse(res: ServerResponse, body: any, call?: [string, object]) {
-  const delta = call ? { role: 'assistant', tool_calls: [{
-    index: 0, id: randomUUID(), type: 'function',
-    function: { name: call[0], arguments: JSON.stringify(call[1]) },
-  }] } : { role: 'assistant', content: '已检查实际工具回执；理解质量与游戏验收仍未验证。' };
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  for (const finish of [false, true]) res.write('data: ' + JSON.stringify({
-    id: 'explicit-unpaid-model-image-tool-fixture', model: body.model,
-    choices: [{ index: 0, delta: finish ? {} : delta,
-      finish_reason: finish ? call ? 'tool_calls' : 'stop' : null }],
-    ...(finish ? { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } } : {}),
-  }) + '\n\n');
-  res.end('data: [DONE]\n\n');
-}
 const images = (body: any): Buffer[] => body.messages.flatMap((message: any) =>
   Array.isArray(message.content) ? message.content.filter((p: any) => p.type === 'image_url')
     .map((p: any) => {
       assert(p.image_url.url.startsWith('data:image/jpeg;base64,'));
       return Buffer.from(p.image_url.url.split(',')[1], 'base64');
     }) : []);
-const declaration = (body: any, name: string) =>
-  body.tools.find((tool: any) => tool.function.name === name)?.function;
+const invoke = (tool: string, args: object): Call => ['invoke_capability', { tool, arguments: args }];
+
+function receipt(body: any) {
+  const text = body.messages.findLast((m: any) => m.role === 'tool')?.content;
+  const value = typeof text === 'string' && text.split('\n').find(line => line.startsWith('{'));
+  assert(value, JSON.stringify(text)?.slice(0, 400));
+  return JSON.parse(value);
+}
+
+// Follow only IDs, page cursors and declarations visible on the model wire.
+function* schema(tool: string, available = true): Generator<Call, any, any> {
+  const search = receipt(yield ['search_capabilities', { scope: 'tools', query: tool }]);
+  assert.equal(search.metadataOnly, true);
+  const hit = search.matches.find((item: any) => item.tool === tool);
+  if (!available) {
+    assert.equal(hit, undefined);
+    return;
+  }
+  assert(hit?.skillId, JSON.stringify(search));
+  assert.equal(hit.parameters, undefined);
+  let offset = 0, text = '';
+  for (;;) {
+    const page = receipt(yield ['read_skill_resource', { skillId: hit.skillId, tool, offset }]);
+    assert.equal(page.skillId, hit.skillId);
+    assert.equal(page.data.offset, offset);
+    text += page.data.text;
+    if (page.data.nextOffset === null) break;
+    assert(page.data.nextOffset > offset && page.data.nextOffset <= 100_000);
+    offset = page.data.nextOffset;
+  }
+  const detail = JSON.parse(text);
+  assert.equal(detail.tool, tool);
+  return detail;
+}
 
 for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as const)
   test('native Main model image declarations: ' + scenario,
     { skip: process.platform !== 'darwin', timeout: 60000 }, async t => {
       // Keep originals outside the workspace for independent, read-only audits.
-      const dir = await realpath(await mkdtemp('/tmp/lm-model-image-tools-native-'));
+      const dir = await realpath(await newVerificationRun('lm-model-image-tools-native'));
       const frozenRoot = process.env.LIGHTMAO_MODEL_IMAGE_NATIVE_RUNTIME_ROOT;
       const frozenSha = process.env.LIGHTMAO_MODEL_IMAGE_NATIVE_RUNTIME_SHA256;
       assert.equal(!!frozenRoot, !!frozenSha, 'frozen image fixture requires its exact runtime SHA');
@@ -75,50 +95,68 @@ for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as
       let api!: Awaited<ReturnType<typeof createApi>>;
       let local!: Awaited<ReturnType<typeof createLocalAgent>>;
       let headers!: { authorization: string }, asset!: Asset, owner!: string, session!: any;
-      let mainRequests = 0, childRequests = 0, downloadsBeforeRejectedCall: number | undefined;
+      let downloadsBeforeRejectedCall: number | undefined;
+      const learned: Record<string, any> = {};
+      async function switchModel(modelId: string, revision: number) {
+        const result = await api.app.inject({ method: 'PATCH', url: '/api/admin/model', headers,
+          payload: { modelId, contextWindowTokens: 258000, maxOutputTokens: 4096, revision } });
+        assert.equal(result.statusCode, 200, result.body);
+      }
+      async function* ordinary(): AsyncGenerator<Call, void, any> {
+        learned.attachment = yield* schema('analyze_attachment');
+        if (scenario === 'hot-switch') {
+          learned.capture = yield* schema('inspect_playtest_capture');
+          await switchModel(KIMI_K3_1_PRO_MODEL_ID, 0);
+          learned.imageAttachment = yield* schema('analyze_attachment');
+          learned.imageCapture = yield* schema('inspect_playtest_capture');
+          const read = yield invoke('analyze_attachment', { assetId: asset.id, view: 'pixels' });
+          assert.equal(images(read).length, 1);
+          await switchModel(textModel, 1);
+          downloadsBeforeRejectedCall = storage.downloads;
+          // A stale call from an image-capable request is checked against the live model.
+          const rejected = yield invoke('analyze_attachment', { assetId: asset.id, view: 'pixels' });
+          assert.match(JSON.stringify(rejected.messages), /此次未下载图像或提交感知/);
+          learned.back = yield* schema('analyze_attachment');
+          return;
+        }
+        yield invoke('plan_subagents', {
+          objective: 'Read an authorized image through the ordinary independent art role.',
+          milestones: ['Actual local image transport; no game acceptance'],
+          roles: [{ id: 'assets', name: '只读美术观察', kind: 'reviewer',
+            capabilities: ['perception'], writePaths: [] }],
+        });
+        const assigned = yield invoke('delegate_subagent', { roleId: 'assets',
+          objective: 'Read the authorized attachment pixels and report uncertainty.',
+          acceptance: 'Actual JPEG reaches the next art request.', writePaths: [] });
+        yield invoke('get_subagent_result', { taskId: receipt(assigned).id, waitSeconds: 25 });
+      }
+      function* reviewer(): Generator<Call, void, any> {
+        learned.child = yield* schema('analyze_attachment');
+        yield* schema('inspect_playtest_capture', false);
+        yield invoke('analyze_attachment', { assetId: asset.id, view: 'pixels' });
+      }
+      const mainSteps = ordinary(), childSteps = reviewer();
       const upstream = createServer(async (request, response) => {
         try {
           const chunks: Buffer[] = [];
           for await (const chunk of request) chunks.push(Buffer.from(chunk));
           const raw = Buffer.concat(chunks), body = JSON.parse(raw.toString());
           wires.push({ body: raw.toString(), bytes: raw.length, sha256: sha(raw) });
+          if (body.response_format?.type === 'json_object' && JSON.stringify(body.messages).includes('sendImages')) {
+            seen.push({ role: 'policy', model: body.model, images: images(body).map(sha) });
+            return sse(response, body, undefined, JSON.stringify({ sendImages: 'unspecified' }));
+          }
           const child = JSON.stringify(body.messages.filter((m: any) =>
             ['system', 'developer'].includes(m.role)))
             .includes('你是 LightMao 的独立子 Agent，用中文');
           seen.push({ role: child ? 'child' : 'main', model: body.model,
             downloads: storage.downloads, images: images(body).map(sha) });
-          let call: [string, object] | undefined;
-          if (scenario === 'hot-switch') {
-            const count = ++mainRequests;
-            if (count === 1 || count === 3) {
-              const switched = await api.app.inject({ method: 'PATCH', url: '/api/admin/model',
-                headers, payload: { modelId: count === 1 ? KIMI_K3_1_PRO_MODEL_ID : textModel,
-                  contextWindowTokens: 258000, maxOutputTokens: 4096, revision: count === 1 ? 0 : 1 } });
-              assert.equal(switched.statusCode, 200, switched.body);
-            }
-            if (count === 1) call = ['inspect_project', {}];
-            if (count === 2 || count === 3) call = ['analyze_attachment', { assetId: asset.id, view: 'pixels' }];
-            if (count === 3) downloadsBeforeRejectedCall = storage.downloads;
-            assert(count <= 4);
-          } else if (child) {
-            if (++childRequests === 1) call = ['analyze_attachment', { assetId: asset.id, view: 'pixels' }];
-            assert(childRequests <= 2);
-          } else {
-            const count = ++mainRequests;
-            if (count === 1) call = ['plan_subagents', {
-              objective: 'Read an authorized image through the ordinary independent art role.',
-              milestones: ['Actual local image transport; no game acceptance'],
-              roles: [{ id: 'assets', name: '只读美术观察', kind: 'reviewer',
-                capabilities: ['perception'], writePaths: [] }],
-            }];
-            if (count === 2) call = ['delegate_subagent', { roleId: 'assets',
-              objective: 'Read the authorized attachment pixels and report uncertainty.',
-              acceptance: 'Actual JPEG reaches the next art request.', writePaths: [] }];
-            if (count === 3) call = ['get_subagent_result', {
-              taskId: local.collaboration.tasks(owner, session.id)[0].id, waitSeconds: 25 }];
-            assert(count <= 4);
-          }
-          sse(response, body, call);
+          const names = body.tools.map((tool: any) => tool.function.name);
+          assert(!names.includes('analyze_attachment') && !names.includes('inspect_playtest_capture'));
+          assert(names.includes('invoke_capability'));
+          const step = child ? childSteps.next(body) : await mainSteps.next(body);
+          if (!step.done) assert(names.includes(step.value[0]), step.value[0]);
+          sse(response, body, step.done ? undefined : step.value);
         } catch (error) {
           errors.push(error instanceof Error ? error.stack ?? error.message : String(error));
           if (!response.headersSent) response.writeHead(500);
@@ -179,7 +217,8 @@ for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as
         if (final && !['running', 'queued'].includes(final.status)) break;
         await delay(20);
       } while (Date.now() < deadline && !errors.length);
-      const evidence = { protocol: 'lightmao-model-image-tools-native-v1', scenario, owner,
+      // v2 retains discovery, paged schemas and image-policy calls on the wire.
+      const evidence = { protocol: 'lightmao-model-image-tools-native-v2', scenario, owner,
         evaluatedRuntime: runtime.identity,
         exitAuthentication: frozenRoot ? await authenticateReferenceRuntime(frozenRoot, frozenSha) : null,
         project, sessionId: session.id, final, asset, sourceFile: join(dir, 'authorized-source.png'),
@@ -194,47 +233,52 @@ for (const scenario of ['hot-switch', 'smart-art-child', 'smart-auto-images'] as
       await writeFile(path, JSON.stringify(evidence, null, 2), { flag: 'wx', mode: 0o600 });
       console.log(JSON.stringify({ evidence: path, scenario, requests: wires.length }));
       assert.deepEqual(errors, []);
-      assert.equal(final?.status, 'completed', final?.error);
-      assert.equal(mainRequests, 4);
+      assert.equal(gatewayWires.length, wires.length);
+      assert(gatewayWires.every(w => w.responseStatus === 200));
+      const read = evidence.details.find(d => d.name === 'analyze_attachment' && !d.isError);
+      const output = JSON.parse(evidence.toolPayloads.find(p => p.id === read.id).text);
+      const proof = output.result.details.directImageRead;
+      assert.equal(proof.source.assetSha256, sha(source));
+      assert.equal(proof.perceptionSubmitted, false);
+      assert.deepEqual(new Set(seen.flatMap(s => s.images)), new Set([proof.sample.sampleSha256]));
       const main = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'main');
+      const fileView = { type: 'string', const: 'file' };
+      const views = (detail: any) => detail.parameters.properties.view;
       if (scenario === 'hot-switch') {
-        assert.equal(declaration(main[0], 'analyze_attachment').parameters.properties.view, undefined);
-        const capture = declaration(main[0], 'inspect_playtest_capture');
-        assert(capture);
+        // The deliberate stale pixel read is the only unresolved action.
+        assert.equal(final?.status, 'failed', final?.error);
+        assert.match(final?.error ?? '', /analyze_attachment/);
+        assert.deepEqual(evidence.details.filter(d => d.isError).map(d => d.name), ['analyze_attachment']);
+        assert.deepEqual(views(learned.attachment), fileView);
+        assert.deepEqual(views(learned.back), fileView);
+        const capture = learned.capture;
         assert.deepEqual(capture.parameters.properties.captureKind.anyOf.map((v: any) => v.const),
           capture.parameters.properties.timelineView
             ? ['image', 'audio', 'rendering', 'video', 'audiovisual']
             : ['image', 'audio', 'rendering', 'video']);
-        assert(!declaration(main[0], 'analyze_attachment').description.includes('view:"pixels"'));
+        assert(!learned.attachment.description.includes('view:"pixels"'));
         assert(!capture.description.includes('captureKind:pixels'));
-        assert.deepEqual(main.map(w => w.model),
-          [textModel, KIMI_K3_1_PRO_MODEL_ID, KIMI_K3_1_PRO_MODEL_ID, textModel]);
-        assert.equal(declaration(main[1], 'analyze_attachment').parameters.properties.view.const, 'pixels');
-        assert(declaration(main[1], 'inspect_playtest_capture').parameters.properties.captureKind.anyOf
-          .some((v: any) => v.const === 'pixels'));
-        assert.equal(images(main[0]).length, 0);
-        assert.equal(images(main[1]).length, 1);
-        assert.equal(images(main[2]).length, 1);
-        assert.equal(images(main[3]).length, 0);
+        assert.deepEqual(main.map(w => w.model).filter((m, i) => !i || main[i - 1].model !== m),
+          [textModel, KIMI_K3_1_PRO_MODEL_ID, textModel]);
+        assert.deepEqual(views(learned.imageAttachment).anyOf.map((v: any) => v.const), ['pixels', 'file']);
+        assert(learned.imageCapture.parameters.properties.captureKind.anyOf.some((v: any) => v.const === 'pixels'));
+        for (const wire of main) assert.equal(images(wire).length, wire.model === textModel ? 0 : 1);
         assert.equal(storage.downloads, downloadsBeforeRejectedCall);
         const reads = evidence.details.filter(d => d.name === 'analyze_attachment');
-        assert.equal(reads.length, 2);
         assert.deepEqual(reads.map(d => d.isError), [false, true]);
-        assert(JSON.stringify(main[3].messages).includes('此次未下载图像或提交感知'));
       } else {
+        assert.equal(final?.status, 'completed', final?.error);
         assert(main.every(w => w.model === DEFAULT_AGENT_MODEL));
-        const view = declaration(main[0], 'analyze_attachment').parameters.properties.view;
-        // The writable main run can request a local parser input in either mode.
-        // A text-only model still cannot request pixels, and the child has no shell.
         if (scenario === 'smart-auto-images')
-          assert.deepEqual(view.anyOf.map((v: {const:string})=>v.const), ['pixels','file']);
-        else assert.deepEqual(view, {type:'string', const:'file'});
+          assert.deepEqual(views(learned.attachment).anyOf.map((v: any) => v.const), ['pixels', 'file']);
+        else assert.deepEqual(views(learned.attachment), fileView);
         const child = wires.map(w => JSON.parse(w.body)).filter((_w, i) => seen[i].role === 'child');
-        assert.equal(childRequests, 2);
+        assert(child.length >= 5);
         assert(child.every(w => w.model === KIMI_K3_1_PRO_MODEL_ID));
-        assert.equal(declaration(child[0], 'analyze_attachment').parameters.properties.view.const, 'pixels');
-        assert.equal(declaration(child[0], 'inspect_playtest_capture'), undefined);
-        assert.equal(images(child[1]).length, 1);
+        assert.deepEqual(views(learned.child), { type: 'string', const: 'pixels' });
+        assert.deepEqual(evidence.details.filter(d => d.name === 'analyze_attachment').map(d => d.isError), [false]);
+        assert(child.slice(0, -1).every(w => !images(w).length));
+        assert.equal(images(child.at(-1)).length, 1);
         assert.equal(evidence.tasks.length, 1);
         assert.equal(evidence.tasks[0].status, 'reported');
       }

@@ -10,7 +10,7 @@ import { planStepDefinitionHash, validPlanCompletion } from './structured-plan.t
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 const nonWork = new Set([
   'load_capabilities',
-  'discover_capabilities',
+  'discover_capabilities', 'search_capabilities',
   'request_capability',
   'read_tool_result',
 ]);

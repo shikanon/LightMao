@@ -246,7 +246,7 @@ const readOnly = new Set([
   'inspect_module_links',
   'inspect_project',
   'asset_inventory',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
   'read_tool_result',
   'read_engine_log',
   'read_playtest_log',

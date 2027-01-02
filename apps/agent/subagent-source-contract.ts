@@ -56,7 +56,7 @@ export function hasObservedSourceImplementationScope(
     'read_subagent_memory',
     'read_subagent_task_context',
     'update_subagent_memory',
-    'read_skill_resource',
+    'read_skill_resource', 'search_capabilities',
     'read_tool_result',
     'submit_subagent_source',
   ]);

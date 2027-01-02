@@ -269,3 +269,18 @@ export function memoryMatchWindow(body: string, query: string, limit: number) {
     ...(terms.length && hits.length < terms.length ? { partialMatch: true } : {}),
   };
 }
+
+// Compare only the model-written scenario with the current query, using
+// the same local tokenizer as project memory. A shared generic word alone
+// is not enough to change the order of otherwise relevant candidates.
+export function matchesMemoryScenario(scenario: string, query: string) {
+  const { phrase, exact, words } = queryTerms(scenario);
+  const normalized = normalize(query);
+  if (!phrase || !normalized) return false;
+  if (containsWholeTerm(normalized, phrase)) return true;
+  if (exact.some(t => !containsWholeTerm(normalized, t)) ||
+      words.some(t => /[a-z]/u.test(t) && !containsWholeTerm(normalized, t))) return false;
+  const terms = [...exact, ...words.filter(w => !genericTerms.has(w))];
+  const hits = terms.filter(t => containsWholeTerm(normalized, t)).length;
+  return hits >= 2 && hits * 2 >= terms.length;
+}

@@ -572,7 +572,7 @@ export function confirmSubagentSourceExternalScope(
     const observed = readSubagentExecutionScope(o.store, o.ownerId, o.task, o.signal);
     const authorizedArtTools = o.emptyGameArtAttempt && new Set([
       ...subagentToolNames(o.task.role),
-      'read_subagent_memory', 'read_subagent_task_context', 'update_subagent_memory', 'read_skill_resource', 'read_tool_result',
+      'read_subagent_memory', 'read_subagent_task_context', 'update_subagent_memory', 'read_skill_resource', 'search_capabilities', 'read_tool_result',
     ]);
     if (
       !observed ||

@@ -87,6 +87,21 @@ test('device credentials survive restart and require explicit renewal after revo
       status: 403,
       code: 'DEVICE_SCOPE_DENIED',
     });
+    const catalog = await call<{ id: string }[]>('/api/skill-market', deviceToken);
+    assert(catalog.data.length);
+    const packagePath = '/api/skill-market/' + catalog.data[0].id + '/missing-version';
+    await assert.rejects(() => call(packagePath, deviceToken), { status: 404 });
+    for (const [path, method] of [
+      ['/api/skill-market', 'POST'],
+      [packagePath, 'PATCH'],
+      [packagePath + '/other', 'GET'],
+      ['/api/skill-market/private', 'GET'],
+    ]) {
+      await assert.rejects(() => call(path, deviceToken, undefined, method), {
+        status: 403,
+        code: 'DEVICE_SCOPE_DENIED',
+      });
+    }
     assert(!JSON.stringify(local.store.list('credential')).includes(a.token));
     if (process.platform !== 'win32') assert.equal((await stat(join(root, 'device.key'))).mode & 0o777, 0o600);
     const status = (await call<LocalAuthorization>('/local/authorization', a.token)).data;

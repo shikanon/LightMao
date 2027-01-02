@@ -127,7 +127,10 @@ test(
         index,
         id: `${id}-${index}`,
         type: 'function',
-        function: { name, arguments: JSON.stringify(args) },
+        function: ['get_media_job', 'plan_subagents', 'delegate_subagent', 'resume_subagent', 'get_subagent_result'].includes(name) ||
+          (id.startsWith('main-') && name === 'read_subagent_memory')
+          ? { name: 'invoke_capability', arguments: JSON.stringify({ tool: name, arguments: args }) }
+          : { name, arguments: JSON.stringify(args) },
       })),
     });
     const text = (response: ServerResponse, content: string) =>
@@ -192,6 +195,10 @@ test(
           .map((m) => textOf(m.content))
           .join('\n');
         if (system.includes('你是 LightMao 的独立子 Agent，用中文')) {
+          assert.match(system, /按需用 search_capabilities.*read_subagent_memory/s);
+          assert.doesNotMatch(system, /规划时从交付目标|检查发现交付差距/);
+          assert.equal(system.split('索引不全。').length - 1, 1);
+          assert.doesNotMatch(system, /用 project_memory 查|用 load_capabilities 加载/);
           const all = JSON.stringify(body.messages);
           assert(!all.includes(facts.main), 'the child cannot see unrelated Main input');
           const assignment =
@@ -215,7 +222,8 @@ test(
           ])
             assert(!available.includes(name), `child must not receive ${name}`);
           assert(!available.includes('generate_video'));
-          assert.equal(available.includes('get_media_job'), role === 'worker');
+          assert(!available.includes('get_media_job'));
+          if (role === 'worker') assert(available.includes('invoke_capability'));
           const revision = memoryRevision(body);
           if (role === 'sibling') {
             assert(
@@ -408,15 +416,9 @@ test(
           return;
         }
         mainRequests.push(body);
-        assert(names(body).includes('plan_subagents'));
-        assert(
-          names(body).includes('read_subagent_memory'),
-          'Main must be able to read a same-session child memory',
-        );
-        assert(
-          names(body).includes('resume_subagent'),
-          'Main must have the host-scoped resume tool',
-        );
+        assert(names(body).includes('invoke_capability'));
+        for (const tool of ['plan_subagents', 'read_subagent_memory', 'resume_subagent'])
+          assert(!names(body).includes(tool), 'Main uses the scoped skill invocation for ' + tool);
         if (phase === 'initial') {
           const turn = ++mainInitial;
           if (turn === 1)

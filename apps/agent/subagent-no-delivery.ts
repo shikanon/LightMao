@@ -282,6 +282,7 @@ export function readSubagentExecutionScope(
   if (events.length !== head.sequence) return;
   const requests: Array<{ eventId: string; payloadRef: string; sha256: string }> = [];
   const tools = new Set<string>();
+  let guided: { spanId: string; names: string[] } | undefined;
   let previous = '',
     totalBytes = 0;
   for (const [index, event] of events.entries()) {
@@ -311,6 +312,17 @@ export function readSubagentExecutionScope(
       payload.sha256 !== event.payloadSha256
     )
       return;
+    // Resolve the compact invocation declaration only from its authenticated
+    // host projection in this very span. Missing evidence is never a grant.
+    if (event.kind === 'context.tools.declared') {
+      guided = undefined;
+      try {
+        const { guidedTools } = JSON.parse(payload.text);
+        if (Array.isArray(guidedTools) && guidedTools.length && guidedTools.length <= 256 &&
+            guidedTools.every(name => typeof name === 'string' && name.length && name.length <= 128))
+          guided = { spanId: event.spanId, names: guidedTools };
+      } catch { return; }
+    }
     if (event.kind !== 'model.request') continue;
     let wire: unknown;
     try {
@@ -329,8 +341,12 @@ export function readSubagentExecutionScope(
     for (const declaration of (declarations || []) as unknown[]) {
       const name = (declaration as { function?: { name?: unknown } })?.function?.name;
       if (typeof name !== 'string' || !name || name.length > 128) return;
-      tools.add(name);
+      if (name === 'invoke_capability') {
+        if (!guided || guided.spanId !== event.spanId) return;
+        for (const target of guided.names) tools.add(target);
+      } else tools.add(name);
     }
+    guided = undefined;
     requests.push({ eventId: event.id, payloadRef: event.payloadRef, sha256: payload.sha256 });
   }
   if (!requests.length || previous !== head.lastHash || events.at(-1)?.kind !== 'run.finished')

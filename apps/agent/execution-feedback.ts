@@ -118,6 +118,7 @@ type Scope = {
   prompt: string;
   constraints?: () => readonly TaskConstraint[];
   readText?: FileCheck;
+  onQualityGap?: () => void;
   verifyDerived?: (path: string, content: string) => Promise<void>;
   retryPolicy?: () => 'require' | 'forbid' | undefined;
   goalId?: string;
@@ -346,6 +347,7 @@ export class ExecutionFeedback {
     }
     this.issues = [...previous, issue];
     this.save();
+    if (this.active(issue) && failedChecks.has(issue.cause)) this.scope.onQualityGap?.();
     return {
       tool: issue.tool,
       cause: issue.cause,
@@ -743,7 +745,10 @@ export class ExecutionFeedback {
         if (text === undefined || digest(text) !== actual)
           return { reason: item + '无法读取与交付摘要一致的完整文件，请核对当前版本与文件格式。' };
         const cause = contentProblem(rule, path, text);
-        if (cause) return { reason: item + guidance[cause] };
+        if (cause) {
+          if (failedChecks.has(cause)) this.scope.onQualityGap?.();
+          return { reason: item + guidance[cause] };
+        }
         if (rule.derive && this.scope.verifyDerived) {
           try {
             await this.scope.verifyDerived(path, text);

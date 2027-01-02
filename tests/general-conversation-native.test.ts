@@ -77,7 +77,13 @@ const runConversation = (scenario: Scenario) => test(
                 index: 0,
                 id: child ? 'child-' + childTurns.length : 'step-' + turns.length,
                 type: 'function',
-                function: { name: call.name, arguments: JSON.stringify(typeof call.args === 'function' ? call.args() : call.args) },
+                function: (() => {
+                  const args = typeof call.args === 'function' ? call.args() : call.args;
+                  const guided = ['plan_subagents', 'delegate_subagent', 'consult_specialists'].includes(call.name);
+                  return guided
+                    ? { name: 'invoke_capability', arguments: JSON.stringify({ tool: call.name, arguments: args }) }
+                    : { name: call.name, arguments: JSON.stringify(args) };
+                })(),
               },
             ],
           }
@@ -276,7 +282,9 @@ const runConversation = (scenario: Scenario) => test(
             );
             assert.match(JSON.stringify(childTurns[1].messages), /working-memory-v1/);
             assert(!turns[0].tools?.some(t=>t.function.name==='plan_subagents'));
-            assert(turns[1].tools?.some(t=>t.function.name==='plan_subagents'));
+            assert(turns[1].tools?.some(t => t.function.name === 'invoke_capability'));
+            assert(!turns[1].tools?.some(t => t.function.name === 'plan_subagents'));
+            assert.match(JSON.stringify(turns[1].messages), /plan_subagents/);
             for (const wire of [turns[0], turns[1], childTurns[0]]) {
               assert.doesNotMatch(
                 JSON.stringify(wire.messages.filter((m) => m.role === 'system')),
@@ -349,7 +357,7 @@ const runConversation = (scenario: Scenario) => test(
           assert.equal(r.state().expertTeamId, team ? 'game-canvas-2d' : null);
           const system = JSON.stringify(turns[0].messages.filter((m) => m.role === 'system'));
           assert.match(system, /通用桌面 Agent/);
-          assert.equal(system.includes('LightMao game dev'), team);
+          assert.equal(system.includes('当前使用游戏制作工作台'), team);
           for (const name of ['read_file', 'apply_patch', 'update_plan', 'request_user_choice'])
             assert(tools().includes(name), name);
           assert.equal(tools().includes('verify_project'), team);
@@ -378,7 +386,9 @@ const runConversation = (scenario: Scenario) => test(
           assert.equal(run.state().status, 'completed', run.state().error);
           assert(!tools().includes('consult_specialists'));
           const next = turns[1].tools?.map(tool => tool.function.name) ?? [];
-          for (const name of ['consult_specialists', 'request_user_choice', 'load_capabilities'])
+          assert(!next.includes('consult_specialists'));
+          assert.deepEqual(receipt(1).invoke_capability, ['consult_specialists']);
+          for (const name of ['invoke_capability', 'request_user_choice', 'load_capabilities'])
             assert(next.includes(name), name);
         });
         return;
@@ -517,7 +527,9 @@ const runConversation = (scenario: Scenario) => test(
           await r.waitFor('run.finished');
           assert.equal(r.state().status, 'completed', r.state().error);
           assert(!tools().includes(consult.name));
-          assert(turns[1].tools?.some(t=>t.function.name===consult.name));
+          assert(!turns[1].tools?.some(t => t.function.name === consult.name));
+          assert(turns[1].tools?.some(t => t.function.name === 'invoke_capability'));
+          assert.deepEqual(receipt(1).invoke_capability, [consult.name]);
           assert.equal(reviews.length, 2);
           for (const request of reviews) {
             assert.deepEqual(

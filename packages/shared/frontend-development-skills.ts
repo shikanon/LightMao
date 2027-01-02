@@ -6,7 +6,7 @@ function skill(id: string, name: string, description: string, body: string): Ski
 }
 export const frontendDevelopmentSkills: Skill[] = [
   skill('modern-web-guidance', '官方现代Web指南',
-    '离线检索GoogleChrome官方Web指南。前端布局、性能、输入、音频或浏览器兼容问题时使用，不用于游戏质量验收。',
+    '排查前端布局、性能、输入、音频或浏览器兼容性问题时，离线检索 Google Chrome 官方 Web 指南。',
     `# Modern Web Guidance — LightMao工具适配
 来源 https://github.com/GoogleChrome/modern-web-guidance ，npm modern-web-guidance@1.0.0，官方skill版本2026_11_09-5bcc021b，Apache-2.0。原始正文随发行包保留。本入口只适配调用方式，指南内容由官方CLI原样检索。
 

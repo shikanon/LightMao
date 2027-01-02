@@ -4,7 +4,10 @@ import { atomic } from './workspace-storage.ts';
 import type { ActStageFile } from './act-stage-file.ts';
 import type { ActPlanFiles } from './act-plan-files.ts';
 import { goalAlignmentPolicy } from './goal-alignment.ts';
-import { digestField, nonblank, planId, planStepRules, requiredEvidence, withWorkflowContract } from './workflow-contract.ts';
+import {
+  digestField, nonblank, planId, planStepFields, planStepRules,
+  requiredEvidence, withWorkflowContract, type gamePlanDisclosure,
+} from './workflow-contract.ts';
 import { planToolSteps, planProgressHint } from './plan-progress.ts';
 import { currentGoalPlan, readHandoff, trackPlan } from './goal-tracking.ts';
 import { randomUUID } from 'node:crypto';
@@ -4593,11 +4596,12 @@ export function workflowTools(
   plugins: Plugin[],
   verify: (evidence: { kind: string; ref: string }[], context?:
     { purpose: 'plan-step' } | { purpose: 'goal-report'; report: GoalReport }) => Promise<GoalEvidence[]>,
-  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planProgress = service.planProgress(owner, session, project) }: {
+  { gameTeamActive = true, requireReport = !gameTeamActive, goalInScope = true, requestGoal, originRunId, actFiles, stageFile, planDisclosure, planProgress = service.planProgress(owner, session, project) }: {
     requireReport?: boolean;
     actFiles?: ActPlanFiles;
     stageFile?: () => ActStageFile | undefined;
     originRunId?: string;
+    planDisclosure?: ReturnType<typeof gamePlanDisclosure>;
     gameTeamActive?: boolean; goalInScope?: boolean; planProgress?: ReturnType<WorkflowService['planProgress']>;
     /** Main refreshes this object only after authenticating the amendment lineage. */
     requestGoal?: AgentGoal;
@@ -4627,8 +4631,6 @@ export function workflowTools(
       fail(409, '目标契约已变化，须从下一次请求读取当前目标和工具后再提交');
   };
   const objectiveField = active && !planning ? Type.Optional(nonblank(MAX_REQUEST_CHARS)) : nonblank(MAX_REQUEST_CHARS);
-  const planStatus = planning ? Type.Enum(['pending', 'in_progress'])
-    : Type.Enum(['pending', 'in_progress', 'reported', 'completed']);
   const progressRule = planning ? 'Planning only. Use pending or in_progress.' :
     'Use reported for finished text-only steps (unverified, cannot satisfy dependencies). Only use completed with verifiable evidence. Keep IDs and acceptance criteria stable.';
   const objectiveRule = active && !planning ? 'Goal objective is immutable and can be omitted.' : 'Include objective.';
@@ -4652,10 +4654,7 @@ export function workflowTools(
         ...(active ? { contractHash: Type.Optional(digestField) } : {}),
         steps: Type.Array(
           Type.Object({
-            id: planId,
-            text: nonblank(400),
-            status: planStatus,
-            acceptance: nonblank(600),
+            ...planStepFields(planning),
             action: Type.Optional(Type.Enum(planActions)),
             target: Type.Optional(Type.Object({
               path: Type.Optional(nonblank(400)),
@@ -4733,24 +4732,6 @@ export function workflowTools(
       }),
     },
     {
-      name: 'discover_capabilities',
-      label: '发现可用能力',
-      description:
-        '查看插件状态。用 load_capabilities 的 query 搜索可用工具，request_capability 申请启用插件。',
-      parameters: Type.Object({}),
-      execute: safely(() => ({
-        plugins: plugins.map(({ id, name, description, tools, installed, enabled, available }) => ({
-          id,
-          name,
-          description,
-          tools,
-          installed,
-          enabled,
-          available,
-        })),
-      })),
-    },
-    {
       name: 'request_capability',
       label: '请求启用所需能力',
       executionMode: 'sequential',
@@ -4787,10 +4768,7 @@ export function workflowTools(
       objective: objectiveField,
       ...(active ? { contractHash: Type.Optional(digestField) } : {}),
       steps: Type.Array(Type.Object({
-        id: planId,
-        text: nonblank(400),
-        status: planStatus,
-        acceptance: nonblank(600),
+        ...planStepFields(planning),
         action: Type.Optional(Type.Enum(['read', 'edit', 'create'])),
         expectedEvidence: Type.Optional(Type.Array(Type.Object({
           kind: Type.Literal('file'),
@@ -4802,6 +4780,7 @@ export function workflowTools(
       }, planStepRules(false)), { minItems: 1, maxItems: 12 }),
     }, { additionalProperties: false });
   }
+  if (planning && gameTeamActive && !active && goalInScope) planDisclosure?.enable(tools[0]);
   if (!goalInScope) tools.shift();
   if (!planning && goalInScope) {
     const referenceKinds = gameTeamActive ? progressReferenceKinds : [
