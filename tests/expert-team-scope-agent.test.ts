@@ -381,8 +381,8 @@ async function checkScope(t: import('node:test').TestContext, scenario: keyof ty
       assert.equal(invalid.run.delivery?.status,'failed');
       assert.equal(invalid.run.text,'');
       const plans = requests.slice(invalid.index).map(r => !!r.tools?.some(tool => tool.function.name === 'update_plan'));
-      // The correction turn retains both errors without re-enabling the invalid plan.
-      assert.deepEqual(plans, [true,true,false,false]);
+      // Keep the repair tool available while the rejected plan still blocks delivery.
+      assert.deepEqual(plans, [true,true,true,true]);
       assert.match(JSON.stringify(requests.at(-1)?.messages),/resolve_operation/);
       const reset = await turn(scoped.id, 'none', '核对另一个文件。');
       assert(requests[reset.index].tools?.some(tool => tool.function.name === 'update_plan'));

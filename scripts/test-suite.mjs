@@ -131,7 +131,6 @@ const unitTests = new Set([
   'tests/dream-schedule.test.ts',
   'tests/dream-revisions.test.ts',
   'tests/dream-delivery-review.test.ts',
-  'tests/dream-delivery-native.test.ts',
   'tests/experience-exploration.test.ts',
   'tests/personal-dream.test.ts',
   'tests/project-dream-learning.test.ts',
@@ -188,6 +187,7 @@ if (process.platform === 'darwin') {
   unitTests.add('tests/project-memory-main-native.test.ts');
   unitTests.add('tests/project-search-agent.test.ts');
   unitTests.add('tests/memory-dream-native.test.ts');
+  unitTests.add('tests/dream-delivery-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');
   unitTests.add('tests/conversation-context.test.ts');
