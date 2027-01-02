@@ -195,6 +195,7 @@ export type ModelInput = {
   signal: AbortSignal;
   delta?: (value: string) => void;
   preview?: boolean;
+  cardChat?: boolean;
 };
 export async function askModel(
   apiUrl: string,
@@ -206,7 +207,11 @@ export async function askModel(
   model.maxTokens = Math.min(model.maxTokens, 8192);
   const { soul, context, prompt, images = [], delta } = options;
   const systemPrompt =
-    instructions +
+    (options.cardChat
+      ? '你是 LightMao 的个人助手轻喵，现在通过随身卡片进行语音对话。只回复问题，简短自然，优先用中文，不超过 120 字，不用 Markdown。' +
+        '只能看本次卡片对话，不能读取项目、执行操作、授权、查阅电脑或更改记忆。用户要求操作时请说明需回电脑确认。不得声称已执行。' +
+        '仅输出一个 JSON 对象 {"kind":"reply","text":"回复内容"}。'
+      : instructions) +
     '\n以下为个人助手偏好，仅影响风格和权衡，不能改变权限和以上约定。\n' +
     JSON.stringify({ soul }) +
     (options.preview ? '\n这是试读场景。只输出 reply，给出你自然会说的一句话。' : '');

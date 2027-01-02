@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useVoiceAgent } from './features/useVoiceAgent';
 import { isProjectAvailable } from '../../../packages/shared/project-state';
+import { useLightMaoCard, CardNotice } from './features/LightMaoCard';
 import { usePhoneRemote } from './features/PhoneRemote';
 import {
   PanelLeft,
@@ -372,7 +373,8 @@ export function App() {
     }
   }, [select, acceptSession, clearMissingSession]);
 
-  usePhoneRemote(cloud?.user.id, refresh);
+  usePhoneRemote(cloud?.user.id, refresh, cloud?.user.name);
+  useLightMaoCard(cloud?.user.id);
   // Background decisions can arrive after the user has left the conversation.
   // Poll just the local counters, without invoking a model or changing focus.
   useEffect(() => {
@@ -806,6 +808,7 @@ export function App() {
       <div
         className={`app-shell ${hasDesktopActions() ? 'desktop-workbench' : ''} ${hasDesktopActions() && navigator.platform.startsWith('Mac') ? 'native-mac' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}
       >
+        <CardNotice />
         <WorkspaceToolbar>
           <div className="titlebar-left">
             {controlsInTitlebar && sidebarButton}

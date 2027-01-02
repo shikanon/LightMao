@@ -107,6 +107,7 @@ try {
     !existsSync(join(source, 'apps/desktop/notices/agent-desktop-LICENSE.txt')) ||
     !existsSync(join(source, 'dist/agent/index.js')) ||
     !existsSync(join(source, 'dist/runtime/personal-activity')) ||
+    !existsSync(join(source, 'dist/runtime/lightmao-card')) ||
     !existsSync(join(source, 'dist/runtime/search/lightmao-search')) ||
     !existsSync(join(source, 'dist/runtime/search/fd')) ||
     !existsSync(join(source, 'dist/runtime/search/NOTICES.txt')) ||
@@ -194,6 +195,7 @@ try {
     },
     extendInfo: {
       LSMinimumSystemVersion: '13.0',
+      NSBluetoothAlwaysUsageDescription: '连接轻喵卡以更新名片、接收你主动发送的语音并同步指定会话状态。',
       NSCameraUsageDescription: '内置浏览器中的网站可以在你允许后使用摄像头进行视频通话或拍摄。',
       NSMicrophoneUsageDescription: '语音聊天和语音操作会将语音发送到阿里云百炼。你授权的网站也可使用麦克风。',
     },

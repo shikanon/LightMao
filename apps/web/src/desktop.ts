@@ -19,6 +19,9 @@ export interface ComputerPreviewFrame {
 
 export interface PhoneStatus {
   addresses: string[];
+  cardGrant?: boolean;
+  cardAssistant?: boolean;
+  cardControl?: boolean;
   address?: string;
   code?: string;
   paired?: boolean;
@@ -90,7 +93,10 @@ declare global {
       version: number;
       forgetLogin?: () => Promise<void>;
       androidPreview?: string;
-      phone?: (action: 'start' | 'stop' | 'status', host?: string, ticket?: string) => Promise<PhoneStatus>;
+      card?: (request: import('./features/card-link').CardRequest) => Promise<{control: boolean} | undefined>;
+      onCardEvent?: (handler: (event: import('./features/card-link').CardEvent) => void) => () => void;
+      phone?: (action: 'start' | 'stop' | 'status' | 'card-grant' | 'card-revoke' | 'assistant-on' | 'assistant-off', host?: string, ticket?: string) => Promise<PhoneStatus>;
+      onPhoneAssistantClosed?: (handler: (route:string) => void) => () => void;
       onPhoneCommand?: (handler: (message: unknown) => Promise<unknown>) => () => void;
       target?: string;
       startUpdate?: (input:{target:string;version:string;url:string}) => Promise<void>;

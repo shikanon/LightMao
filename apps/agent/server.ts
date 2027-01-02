@@ -374,6 +374,7 @@ import { createGameAssetSlotTools, GameAssetSlots } from './game-asset-slots.ts'
 import { gameAssetCoverageHandoff, readGameAssetCoverage } from './game-asset-coverage.ts';
 import { readGameLayerReviewPage } from './game-layer-review-page.ts';
 import { previewAssetCheck } from '../../packages/shared/game-asset-slots.ts';
+import { CardService } from './card.ts';
 import { CollaborationService, type ChildContext } from './collaboration.ts';
 import type { SubAgentTask } from '../../packages/shared/collaboration.ts';
 import {
@@ -552,6 +553,7 @@ export interface AgentOptions {
   panelBrowser?: ReturnType<typeof import('./panel-browser.ts').panelBrowsers>;
   computerHost?: ComputerHost;
   seedExampleForTests?: boolean;
+  cardControlForTests?: boolean;
   dataDir: string;
   apiUrl: string;
   tickMs?: number;
@@ -1310,6 +1312,8 @@ export async function createLocalAgent(options: AgentOptions) {
       session: Session;
       run: Owned<Run>;
       activeTools: Set<string>;
+      cardIndependent: boolean;
+      cardStopped?: boolean;
       assetsByMessage: Map<string, Asset[]>;
       assertAmend?: () => void;
       steer?: (message: AgentMessage) => void;
@@ -3640,6 +3644,8 @@ export async function createLocalAgent(options: AgentOptions) {
       const initialInstructions: AgentMessage[] = [];
       const control: MainControl = {
         controller: new AbortController(), session: s, run, activeTools: new Set(),
+        cardIndependent: run.workMode === 'act' && !occurrence && !input.boardTask && !goal &&
+          !input.browserDelegation && !input.planApprovalId && !source && !personalBrief,
         assetsByMessage: new Map(),
         steer: (message) => initialInstructions.push(message),
       };
@@ -4083,6 +4089,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 !executionPlan?.approvedAt && !s.worktree && filePolicy === 'normal'
                 ? async (title, task, url, signal) => {
                   signal.throwIfAborted();
+                  control.controller.signal.throwIfAborted();
+                  control.cardIndependent = false;
                   // The parent cannot hold the desktop while its isolated child is waiting.
                   desktop?.end(run.id);
                   focusBrowserSession = true;
@@ -5897,6 +5905,9 @@ export async function createLocalAgent(options: AgentOptions) {
                 if (dispatchedEdits.has(id)) throw Error('写入调用标识重复，未再次执行。请核对已有回执。');
                 dispatchedEdits.add(id);
               }
+              if (control.cardStopped) throw Error('本轮已停止。');
+              if (tool.name.includes('subagent') || tool.name.includes('delegate'))
+                control.cardIndependent = false;
               control.activeTools.add(id);
               try {
                 const execute = () => captured.execute(id, args, signal, onUpdate);
@@ -14144,6 +14155,46 @@ export async function createLocalAgent(options: AgentOptions) {
       reply.header('Cache-Control', 'no-store');
       return fileChangeView(req, true);
     });
+    // This route owns the context and calls the same interruption path as the
+    // workbench. No raw session or run identifier is accepted on a card stop.
+    const cards = new CardService({
+      allowStop: options.cardControlForTests === true,
+      read({ owner, session: id, project: projectId }) {
+        const session = getSession(id, owner);
+        const project = getProject(projectId, owner);
+        if (session.projectId !== projectId || session.archivedAt ||
+            project.access === 'revoked' || project.status === 'archived')
+          fail(409, '轻喵卡关注的会话已不可用');
+        const active = session.activeRunId;
+        const current = active || session.messages.at(-1)?.runId;
+        const run = current ? store.get<Run>('run', current, owner) : undefined;
+        if (run && (run.sessionId !== id || run.projectId !== projectId))
+          fail(409, '执行归属已变化');
+        const workflow = workflows.view(owner, id);
+        const control = active && running.get(active);
+        const independent = !!(control && control.cardIndependent &&
+          control.run.ownerId === owner && control.run.status === 'running' &&
+          control.session.id === id && control.session.projectId === projectId &&
+          control.session.activeRunId === active && control.session.projectRevision === project.revision &&
+          !control.controller.signal.aborted && !closing &&
+          !collaboration.hasActive(owner, id) && !collaboration.plan(owner, id, active) &&
+          !collaboration.tasks(owner, id, active).length);
+        return { session, run, workflow, independent, projectRevision: project.revision ?? 0,
+          question: !!active && !!decisions.current(owner, active) };
+      },
+      run: ({ owner }, id) => store.get<Run>('run', id, owner),
+      interrupt({ owner }, id) {
+        const control = running.get(id)!;
+        control.cardStopped = true;
+        void stopRun(owner, id).catch(error => app.log.warn(error, '轻喵卡停止仍需核对'));
+      },
+    });
+    for (const action of ['attach', 'view', 'stop', 'query', 'detach'] as const)
+      app.post('/local/card/' + action, (req, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        return cards[action](actor(req).id, req.body);
+      });
+
     app.post<{ Params: { id: string } }>('/local/runs/:id/stop', req =>
       stopRun(actor(req).id, req.params.id));
     app.post<{ Params: { id: string } }>('/local/runs/:id/decision', req =>

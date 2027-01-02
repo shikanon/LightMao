@@ -22,6 +22,7 @@ export type RecordMessage = PersonalMessage & {
   revisions?: Record<string, number>;
   requestId?: string;
   requestDigest?: string;
+  cardScope?: string;
   replyTo?: string;
   sourceVersion?: number;
   sourceFrom?: string;

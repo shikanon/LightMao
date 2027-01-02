@@ -1,3 +1,4 @@
+import { CardSessionAction } from './LightMaoCard';
 import { useState, useRef, type FormEvent } from 'react';
 import { Archive, ArchiveRestore, Pin, PinOff, GitBranch, Trash2 } from 'lucide-react';
 import type { SessionView, SessionSummary } from '../../../../packages/shared/types';
@@ -214,6 +215,7 @@ export function ManageSessionDialog({
         </button>
       </form>
       <div className="session-manage-actions">
+        {!value.archivedAt && <CardSessionAction session={value} />}
         {canFork && (
           <button
             type="button"

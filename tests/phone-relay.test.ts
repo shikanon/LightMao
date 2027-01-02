@@ -80,6 +80,9 @@ test('public relay only carries opaque messages, rejects tampering and never rep
   assert.ok((await send(key, seal(key, 'voice'))).ok);
   assert.ok((await send(key, seal(key, 'upload'))).ok);
   assert.deepEqual(calls, ['send', 'decision', 'preview', 'voice', 'upload']);
+  const cardActions = ['cardAttach', 'cardCommand', 'cardQuery', 'cardDetach', 'cardAssistant', 'cardAssistantQuery', 'cardAssistantCancel'];
+  for (const action of cardActions) assert.ok((await send(key, seal(key, action))).ok);
+  assert.deepEqual(calls.slice(-cardActions.length), cardActions);
   assert.ok((await send(key, seal(key, 'disconnect'))).ok);
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.deepEqual(desktop.status(), {});

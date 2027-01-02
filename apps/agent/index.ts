@@ -17,6 +17,7 @@ const { app } = await createLocalAgent({
   dataDir,
   globalDir,
   apiUrl: process.env.LIGHTMAO_API_URL || 'http://127.0.0.1:4318',
+  cardControlForTests: !!port && process.env.LIGHTMAO_CARD_TEST_CONTROL === '1',
   seedExampleForTests: process.env.LIGHTMAO_QA_SEED_EXAMPLE === '1',
   godotPath: process.env.LIGHTMAO_GODOT_PATH,
   electronPath: process.env.LIGHTMAO_ELECTRON_PATH,

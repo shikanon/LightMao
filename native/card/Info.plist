@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.lightmao.desktop.card</string>
+  <key>CFBundleName</key>
+  <string>LightMao Card</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>连接轻喵卡以更新名片、接收你主动发送的语音并同步指定会话状态。</string>
+</dict>
+</plist>

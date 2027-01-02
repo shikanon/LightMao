@@ -58,12 +58,14 @@ type Live = {
   text: string;
   done: Promise<void>;
   awaitingPlan?: boolean;
+  cardScope?: string;
 };
 function publicMessage(a: Account, m: RecordMessage): PersonalMessage {
   const {
     reportHash,
     requestId,
     requestDigest,
+    cardScope,
     sourceVersion,
     sourceFrom,
     hidden,
@@ -214,16 +216,46 @@ export class PersonalAgent {
       a.say('已停止这次回复，已经派出的工作仍会继续。', { kind: 'note' });
     });
   }
+  // One turn at a time in the real personal conversation. Requests and replies
+  // can be looked up only in this host's current, random authorisation scope.
+  card(a: Account, token: string, route: string, id: string, text?: string) {
+    const scope = hash(['lmc1', a.key, route]);
+    const raw = hash([scope, id]);
+    // Use an internal UUID so the normal desktop Stop button still works.
+    const requestId = [raw.slice(0, 8), raw.slice(8, 12), '4' + raw.slice(13, 16),
+      'a' + raw.slice(17, 20), raw.slice(20, 32)].join('-');
+    if (text !== undefined)
+      this.submit(a, token, { requestId, text, attachmentIds: [] }, scope);
+    const live = this.turns.get(a.key);
+    if (live?.id === requestId && live.cardScope === scope)
+      return { id, status: 'pending' };
+    const answer = a.get<RecordMessage>('message', hash([scope, requestId, 'answer']));
+    if (answer?.cardScope !== scope || answer.kind !== 'chat' || answer.role !== 'assistant')
+      return { id, status: 'failed' };
+    return { id, status: 'ready', reply: Array.from(personalDisplayText(answer.text)).slice(0, 512).join('') };
+  }
+
+  cancelCard(a: Account, route: string) {
+    const turn = this.turns.get(a.key);
+    if (turn?.cardScope === hash(['lmc1', a.key, route])) this.stop(a, turn.id);
+    return { ok: true };
+  }
+
   send(a: Account, token: string, input: PersonalInput) {
+    this.submit(a, token, input);
+    return this.snapshot(a);
+  }
+
+  private submit(a: Account, token: string, input: PersonalInput, cardScope?: string) {
     const requestDigest = hash(input);
     const existing = a.messageFor(input.requestId);
     if (existing) {
-      if (existing.requestDigest !== requestDigest)
+      if (existing.requestDigest !== requestDigest || existing.cardScope !== cardScope)
         reject(409, '这条消息的标识已使用，请重新发送。');
-      return this.snapshot(a);
+      return;
     }
-    const last = !input.replyTo && a.page((input.visibleSeq ?? a.seq) + 1, 1).messages.at(-1);
-    const reference =
+    const last = !cardScope && !input.replyTo && a.page((input.visibleSeq ?? a.seq) + 1, 1).messages.at(-1);
+    const reference = cardScope ? undefined :
       last && last.kind === 'result' && last.role === 'assistant'
         ? last
         : displayedContext(a, input.replyTo, input.visibleSeq);
@@ -249,6 +281,7 @@ export class PersonalAgent {
         id: hash([a.key, input.requestId]),
         requestId: input.requestId,
         requestDigest,
+        ...(cardScope ? { cardScope, localOnly: true } : {}),
         ...(input.replyTo ? { replyTo: input.replyTo } : {}),
         ...(assets.length ? { attachments: assets } : {}),
       });
@@ -262,6 +295,7 @@ export class PersonalAgent {
     });
     const turn: Live = {
       id: input.requestId,
+      cardScope,
       text: '',
       controller: new AbortController(),
       done: Promise.resolve(),
@@ -269,11 +303,15 @@ export class PersonalAgent {
     this.turns.set(a.key, turn);
     turn.done = this.respond(a, token, turn, message, reference, input.visibleSeq)
       .catch((error) => {
-        if (!turn.controller.signal.aborted && !this.closing)
-          a.say(diagnostic(error), {
-            kind: 'error',
-            replyTo: turn.awaitingPlan ? message.id : undefined,
-          });
+        if (turn.controller.signal.aborted || this.closing) return;
+        if (cardScope) {
+          a.say('轻喵卡对话未完成，请重新提问。', { kind: 'error', localOnly: true });
+          return;
+        }
+        a.say(diagnostic(error), {
+          kind: 'error',
+          replyTo: turn.awaitingPlan ? message.id : undefined,
+        });
       })
       .finally(() => {
         if (this.turns.get(a.key) === turn) {
@@ -281,7 +319,6 @@ export class PersonalAgent {
           a.remove('turn');
         }
       });
-    return this.snapshot(a);
   }
 
   private async activityAction(
@@ -529,6 +566,32 @@ export class PersonalAgent {
     visibleSeq?: number,
   ) {
     const signal = turn.controller.signal;
+    if (turn.cardScope) {
+      // This branch deliberately runs before IM, lookup and project planning.
+      // No ordinary chat, assistant deliveries or work identifiers enter BLE.
+      const cardScope = turn.cardScope;
+      const recent = a.page(message.seq, 32).messages
+        .filter((m) => m.cardScope === cardScope && m.kind === 'chat')
+        .slice(-8)
+        .map(({ role, text }) => ({ role, text: text.slice(0, 1024) }));
+      const bounded = AbortSignal.any([signal, AbortSignal.timeout(50_000)]);
+      const result = await this.host.ask(a.owner, token, {
+        cardChat: true,
+        soul: new PersonalSoulStore(a).read().content,
+        context: { recent },
+        prompt: message.text,
+        signal: bounded,
+      });
+      bounded.throwIfAborted();
+      this.requireActive(a.owner);
+      if (result.kind !== 'reply' || result.follow) throw Error('轻喵卡只允许对话');
+      a.say(result.text, {
+        id: hash([cardScope, turn.id, 'answer']),
+        cardScope,
+        localOnly: true,
+      });
+      return;
+    }
     // A reply to this explicit consent command shares one local IM excerpt
     // with an isolated model call. Do not send the excerpt to the planner.
     if (

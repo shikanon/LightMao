@@ -22,6 +22,7 @@ import { Logo, Spinner } from './UI';
 import { useWorkspace, type Page } from '../context';
 import { ProjectEditor } from '../features/Projects';
 import { ProjectSettings } from '../features/ProjectSettings';
+import { useCard } from '../features/LightMaoCard';
 import { ManageSessionDialog } from '../features/SessionActions';
 import { desktopShortcutLabels, useDesktopShortcuts } from '../features/useDesktopShortcuts';
 import { isToolPage } from '../features/toolNavigation';
@@ -95,6 +96,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
     [configuredProjectId, setConfiguredProjectId] = useState<string>(),
     [projectMenu, setProjectMenu] = useState<{ id: string; x: number; y: number; trigger: HTMLButtonElement }>(),
     [managedSession, setManagedSession] = useState<SessionSummary>();
+  const card = useCard();
   const currentProject = w.session?.projectId;
   useEffect(() => {
     if (currentProject) setCollapsed(ids => ids.includes(currentProject)
@@ -354,6 +356,7 @@ export function Sidebar({ close, controls, settings, completedSessions }: {
                             {s.title}
                             {workbench && <small aria-hidden="true"> · {workbenchLabels[workbench.id].name}</small>}
                           </span>
+                          {card.notice === s.id && <Cat size={14} aria-label="轻喵卡提醒" color="var(--accent)"/>}
                           {s.pinned && (
                             <Pin className="session-pin" size={12} aria-label="已置顶" role="img" />
                           )}
