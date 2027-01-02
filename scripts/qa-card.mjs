@@ -93,7 +93,10 @@ try {
   await page.locator('.lmc-panel summary').click();
   await button('搜索轻喵卡').click();
   await button('连接').click();
+  assert.equal(await page.evaluate(() => window.sent.some((q) => q.op === 'assistant')), false);
   await button('两端一致，确认登记').click();
+  const voice = page.getByRole('switch', { name: /本次连接允许与个人助手/ });
+  assert.equal(await voice.isChecked(), false);
   const nickname = page.getByLabel('昵称', { exact: true });
   assert.ok(await nickname.inputValue());
   await nickname.fill('轻喵');
@@ -103,7 +106,18 @@ try {
     await page.evaluate(() => window.sent.find((q) => q.op === 'profile').profile.avatar),
     1,
   );
-  await page.getByLabel(/本次连接允许与个人助手/).check();
+  await page.getByRole('radio', { name: '像素猫' }).check();
+  await page.getByRole('radio', { name: '暖橘' }).press('ArrowRight');
+  assert.ok(await page.getByRole('radio', { name: '银蓝' }).isChecked());
+  assert.equal(await page.getByText('卡片已保存名片。').count(), 0);
+  assert.equal(await page.evaluate(() => window.sent.filter((q) => q.op === 'profile').length), 1);
+  await button('发到卡片预览').click();
+  await page.getByText('卡片已保存名片。').waitFor();
+  const draft = await page.evaluate(() => window.sent.findLast((q) => q.op === 'profile').profile);
+  assert.equal(draft.avatar, 0);
+  assert.equal(draft.palette, 1);
+  await voice.click();
+  assert.equal(await voice.isChecked(), true);
   await page.evaluate(() => window.emitCard({ type: 'speech', turn: 1 }));
   await page.waitForFunction(() => window.sent.some((q) => q.op === 'chat' && q.kind === 2));
   assert.deepEqual(await page.evaluate(() => window.sent.filter((q) => q.op === 'chat')), [
@@ -115,8 +129,9 @@ try {
   assert.ok(session);
   await button('只读关注').click();
   await page.getByText('会话已共享。').waitFor();
-  await page.getByLabel(/本次连接允许与个人助手/).uncheck();
-  await page.getByLabel(/测试账号允许/).check();
+  await voice.click();
+  assert.equal(await voice.isChecked(), false);
+  await page.getByRole('switch', { name: /测试账号允许/ }).click();
   await page.waitForFunction(() => window.sent.filter((q) => q.op === 'state').length >= 2);
   const send = (op, id) =>
     page.evaluate(

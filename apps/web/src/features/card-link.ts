@@ -47,6 +47,7 @@ type Model = {
   caps: number;
   revision?: number;
   profile?: string;
+  profileFeedback?: string;
   target?: Target;
   state?: CardState;
   stop?: boolean;
@@ -233,7 +234,7 @@ export class CardLink {
   profile(profile: Omit<Profile, 'id' | 'avatar'> & { avatar?: number }) {
     if (!this.model.connected || !(this.model.caps & 8) || this.model.profile) return;
     const id = nonce();
-    this.update({ profile: id, status: '请在卡片上预览并确定保存。' });
+    this.update({ profile: id, profileFeedback: '请在卡片上预览并确定保存。' });
     void this.request({ op: 'profile', profile: { ...profile, id, avatar: profile.avatar ?? 1 } });
   }
   event = (event: CardEvent) => {
@@ -255,7 +256,11 @@ export class CardLink {
       case 'status':
         return this.update({ status: event.text });
       case 'error':
-        return this.update({ status: event.text, profile: undefined, selected: m.connected });
+        return this.update({
+          ...(m.profile ? { profileFeedback: event.text } : { status: event.text }),
+          profile: undefined,
+          selected: m.connected,
+        });
       case 'ready':
         if (!m.selected) {
           void this.request({ op: 'disconnect' });
@@ -266,6 +271,7 @@ export class CardLink {
           connected: m.selected,
           caps: event.caps,
           revision: event.rev,
+          profileFeedback: undefined,
           status: '已连接。',
         });
       case 'disconnected':
@@ -287,11 +293,11 @@ export class CardLink {
           return this.update({
             profile: undefined,
             revision: (m.revision ?? 0) + 1,
-            status: '卡片已保存名片。',
+            profileFeedback: '卡片已保存名片。',
           });
         return this.update({
           profile: undefined,
-          status: event.code === 9 ? '已取消保存。' : '未确认保存，请检查卡片。',
+          profileFeedback: event.code === 9 ? '已取消保存。' : '未确认保存，请检查卡片。',
         });
       case 'command':
         return this.command(event.command);
