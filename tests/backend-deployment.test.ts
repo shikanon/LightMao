@@ -23,11 +23,13 @@ test('production settings reject insecure or ambiguous deployment before creatin
     LIGHTMAO_WEB_ORIGINS: 'https://agent.example.test',
   };
   const cfg = apiRuntime(base);
+  assert.equal(apiRuntime({ ...base, LIGHTMAO_DESKTOP_LOGIN_MONTHS: '3' }).options.auth?.desktopLoginMonths, 3);
   assert.equal(cfg.listen.host, '127.0.0.1');
   assert.equal(cfg.options.trustProxy, 'loopback');
   assert.match(cfg.options.webRoot ?? '', /[\\/]dist[\\/]admin[\\/]$/);
   for (const change of [
     { LIGHTMAO_DEMO: 'true' },
+    { LIGHTMAO_DESKTOP_LOGIN_MONTHS: '0' },
     { LIGHTMAO_SECURE_COOKIES: 'false' },
     { LIGHTMAO_DATA_DIR: '.lightmao' },
     { LIGHTMAO_DATA_DIR: process.cwd() },

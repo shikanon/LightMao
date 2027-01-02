@@ -1,4 +1,12 @@
-import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import {
+  createPublicKey,
+  verify,
+  createHash,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from 'node:crypto';
 import { promisify } from 'node:util';
 import { Store } from '../../packages/shared/store.ts';
 import type { User, DeviceAuthorization, LoginSession } from '../../packages/shared/types.ts';
@@ -13,10 +21,13 @@ type StoredToken = {
   deviceGrantId?: string;
   revokedAt?: string;
 };
+export type DesktopBinding = { deviceId: string; publicKey: string };
 type StoredSession = {
   id: string;
   userId: string;
-  refreshHash: string;
+  refreshHash?: string;
+  desktop?: DesktopBinding;
+  challenge?: { nonce: string; until: number };
   previousRefreshHash?: string;
   createdAt: string;
   lastUsedAt: string;
@@ -36,6 +47,7 @@ type StoredDevice = DeviceAuthorization & {
 export interface AuthOptions {
   accessTtlMs?: number;
   sessionTtlMs?: number;
+  desktopLoginMonths?: number;
   deviceTtlMs?: number;
   refreshGraceMs?: number;
   now?: () => number;
@@ -60,7 +72,17 @@ export function readRefreshCookie(header?: string) {
   );
 }
 
+// Preserve UTC time of day and clamp e.g. August 31 to February 28/29.
+function addMonths(time: number, months: number) {
+  const date = new Date(time);
+  const day = date.getUTCDate();
+  date.setUTCMonth(date.getUTCMonth() + months + 1, 0);
+  date.setUTCDate(Math.min(day, date.getUTCDate()));
+  return date.getTime();
+}
+
 export class AuthService {
+  readonly desktopLoginMonths: number;
   readonly accessTtlMs: number;
   readonly sessionTtlMs: number;
   readonly deviceTtlMs: number;
@@ -70,6 +92,9 @@ export class AuthService {
     readonly store: Store,
     options: AuthOptions = {},
   ) {
+    this.desktopLoginMonths = options.desktopLoginMonths ?? 6;
+    if (!Number.isSafeInteger(this.desktopLoginMonths) || this.desktopLoginMonths < 1)
+      throw new Error('Invalid desktop login duration');
     this.accessTtlMs = options.accessTtlMs ?? 15 * 60000;
     this.sessionTtlMs = options.sessionTtlMs ?? 30 * 86400000;
     this.deviceTtlMs = options.deviceTtlMs ?? 90 * 86400000;
@@ -105,8 +130,10 @@ export class AuthService {
     const computed = (await derive(password, user?.salt || 'absent-account-salt', 64)) as Buffer;
     if (!user || !timingSafeEqual(computed, Buffer.from(user.passwordHash, 'hex')))
       return fail(401, '邮箱或密码不正确', 'INVALID_CREDENTIALS');
-    this.user(user.id);
-    return user;
+    const latest = this.user(user.id);
+    if (latest.passwordHash !== user.passwordHash)
+      return fail(401, '密码已变更，请重新登录', 'INVALID_CREDENTIALS');
+    return latest;
   }
   private access(user: User, sessionId: string) {
     const token = randomBytes(32).toString('base64url'),
@@ -124,16 +151,17 @@ export class AuthService {
       user: safeUser(this.user(user.id)),
     };
   }
-  login(user: User, label: string) {
-    const refreshToken = randomBytes(32).toString('base64url'),
+  login(user: User, label: string, desktop?: DesktopBinding) {
+    const at = this.clock(),
+      refreshToken = desktop ? '' : randomBytes(32).toString('base64url'),
       id = randomUUID(),
-      expires = this.clock() + this.sessionTtlMs;
+      expires = desktop ? addMonths(at, this.desktopLoginMonths) : at + this.sessionTtlMs;
     const session: StoredSession = {
       id,
       userId: user.id,
-      refreshHash: digest(refreshToken),
-      label: label.slice(0, 120),
-      createdAt: this.iso(),
+      ...(desktop ? { desktop } : { refreshHash: digest(refreshToken) }),
+      label: desktop ? 'LightMao 桌面端 · 设备密钥' : label.slice(0, 120),
+      createdAt: new Date(at).toISOString(),
       lastUsedAt: this.iso(),
       expires,
       rotatedAt: this.clock(),
@@ -141,13 +169,71 @@ export class AuthService {
     this.store.db.exec('BEGIN');
     try {
       this.store.put('auth-session', user.id, session);
-      this.store.put<RefreshIndex>('auth-refresh', 'system', {
-        id: session.refreshHash,
-        sessionId: id,
-      });
+      if (session.refreshHash)
+        this.store.put<RefreshIndex>('auth-refresh', 'system', {
+          id: session.refreshHash,
+          sessionId: id,
+        });
       const response = this.access(user, id);
       this.store.db.exec('COMMIT');
-      return { ...response, refreshToken, cookieMaxAge: this.sessionTtlMs / 1000 };
+      return {
+        ...response,
+        refreshToken,
+        cookieMaxAge: desktop ? 0 : this.sessionTtlMs / 1000,
+        desktopSession: desktop ? id : undefined,
+      };
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  private desktopSession(id: string) {
+    const session = this.store.get<StoredSession>('auth-session', id);
+    if (!session?.desktop || session.revokedAt || session.expires <= this.clock())
+      return fail(401, '设备登录已过期，请重新登录', 'AUTH_EXPIRED');
+    return { session, binding: session.desktop };
+  }
+  desktopChallenge(id: string) {
+    const { session } = this.desktopSession(id);
+    const at = this.clock();
+    // An unauthenticated request cannot invalidate an outstanding challenge.
+    if (!session.challenge || session.challenge.until <= at) {
+      session.challenge = { nonce: randomBytes(32).toString('base64url'), until: at + 60000 };
+      this.store.put('auth-session', session.userId, session);
+    }
+    return {
+      nonce: session.challenge.nonce,
+      verifiedAt: session.createdAt,
+      expires: session.expires,
+    };
+  }
+  desktopRefresh(id: string, signature: string) {
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      const { session, binding } = this.desktopSession(id);
+      const challenge = session.challenge;
+      if (!challenge || challenge.until <= this.clock())
+        return fail(401, '登录验证已失效', 'AUTH_EXPIRED');
+      const message = JSON.stringify([
+        'LightMao/desktop-login/v1',
+        id,
+        binding.deviceId,
+        session.createdAt,
+        session.expires,
+        challenge.nonce,
+      ]);
+      const key = createPublicKey({
+        format: 'jwk',
+        key: { kty: 'OKP', crv: 'Ed25519', x: binding.publicKey },
+      });
+      if (!verify(null, Buffer.from(message), key, Buffer.from(signature, 'base64url')))
+        return fail(401, '设备签名无效，请重新登录', 'AUTH_EXPIRED');
+      const user = this.user(session.userId);
+      delete session.challenge;
+      this.store.put('auth-session', user.id, { ...session, lastUsedAt: this.iso() });
+      const response = this.access(user, id);
+      this.store.db.exec('COMMIT');
+      return response;
     } catch (error) {
       this.store.db.exec('ROLLBACK');
       throw error;

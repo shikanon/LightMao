@@ -23,7 +23,7 @@ const csp =
 function error(status, message) {
   return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
 }
-function installTransport({ session, webRoot, apiBase, agentRequest, rendererFiles }) {
+function installTransport({ session, webRoot, apiBase, agentRequest, rendererFiles, login }) {
   const root = resolve(webRoot);
   const shutdown = new AbortController();
   session.protocol.handle('https', async (request) => {
@@ -77,18 +77,20 @@ function installTransport({ session, webRoot, apiBase, agentRequest, rendererFil
     const local = path.startsWith('/local/');
     try {
       const route = path + url.search;
+      const send = (target, init) => session.fetch(apiBase + target, {
+        credentials: 'include',
+        ...init,
+        duplex: 'half',
+        redirect: 'error',
+        bypassCustomProtocolHandlers: true,
+      });
       const response = local
         ? await agentRequest(route, options)
-        : await session.fetch(apiBase + route, {
-            ...options,
-            duplex: 'half',
-            credentials: 'include',
-            redirect: 'error',
-            bypassCustomProtocolHandlers: true,
-          });
+        : login ? await login.request(route, options, send) : await send(route, options);
       const result = new Headers(response.headers);
       for (const key of [
         'set-cookie',
+        'x-lightmao-login-session',
         'connection',
         'transfer-encoding',
         'content-encoding',

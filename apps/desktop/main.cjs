@@ -529,7 +529,15 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           app, ipcMain, net: require('electron').net, shell, trusted, win, powerMonitor,
           automatic, portable,
         });
+        const login = require('./device-login.cjs').deviceLogin(
+          app.getPath('userData'), apiBase, require('electron').safeStorage,
+        );
+        ipcMain.handle('lightmao:forget-login', (event) => {
+          trusted(event);
+          return login.forget();
+        });
         disposeTransport = installTransport({
+          login,
           session: win.webContents.session,
           webRoot: resolve(root, 'dist/web'),
           rendererFiles: updater.files,

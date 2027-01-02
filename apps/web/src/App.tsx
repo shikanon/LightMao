@@ -663,6 +663,9 @@ export function App() {
     } catch {
     } finally {
       setToken('');
+      await window.lightmaoDesktop?.forgetLogin?.().catch(() =>
+        setError('无法删除本机登录密钥，请在其他设备撤销此次登录'),
+      );
       setCloud(undefined);
       setLocal(undefined);
     }
