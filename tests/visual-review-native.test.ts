@@ -43,7 +43,7 @@ test(
         args: {
           reviewId: state().review?.id,
           hypothesis: '浅色文字可提高指标辨识度',
-          change: { path: 'index.html', edits: [{ oldText: '#182031', newText: '#ffe47d' }] },
+          change: { path: capture.args.path, edits: [{ oldText: '#182031', newText: '#ffe47d' }] },
         },
       }),
       () => ({ name: 'compare_visual_candidates', args: { candidateId: state().artifact?.id } }),
@@ -53,7 +53,7 @@ test(
       }),
       () => ({
         name: 'promote_visual_candidate',
-        args: { reviewId: state().review?.id, path: 'index.html', action: 'promote' },
+        args: { reviewId: state().review?.id, path: capture.args.path, action: 'promote' },
       }),
       () => undefined,
       () => capture,
@@ -174,11 +174,12 @@ test(
         }
         return;
       }
-      requests.push(wire);
+      const imagePolicy = wire.includes('逐条判断是否明确限制或重新允许向当前模型发送图片');
+      if (!imagePolicy) requests.push(wire);
       const report = JSON.stringify(
         body.messages.filter((m: { role: string }) => m.role === 'system'),
       ).includes('LIGHTMAO_MAIN_PROGRESS_REPORT_V1');
-      const call = report ? undefined : steps.shift()?.();
+      const call = report || imagePolicy ? undefined : steps.shift()?.();
       const delta = call
         ? {
             role: 'assistant',
@@ -193,7 +194,7 @@ test(
           }
         : {
             role: 'assistant',
-            content: report
+            content: imagePolicy ? JSON.stringify({sendImages:'unspecified'}) : report
               ? JSON.stringify({ summary: '版面和文件已核对，请独立复核。' })
               : '已完成。',
           };
@@ -260,6 +261,7 @@ test(
       for (const plugin of ['writer', 'perception'])
         await post('/api/plugins/' + plugin, { installed: true, enabled: true }, 'PATCH');
       const project = await post<Project>('/local/projects', { name: 'Visibility' });
+      capture.args.path = join(project.root, 'index.html');
       const session = await post<Session>('/local/sessions', { projectId: project.id });
       const scope = { ownerId: login.user.id, sessionId: session.id, projectId: project.id };
       state = () => ({
@@ -391,7 +393,7 @@ test(
             verification: '检查实际画面中 48% 的可读性。',
             limitations: '限当前视口。',
           },
-          evidence: [{ kind: 'file', ref: 'output.html' }],
+          evidence: [{ kind: 'file', ref: join(project.root, 'output.html') }],
         },
       });
       steps.push(
@@ -423,6 +425,8 @@ test(
       assert.equal(local.workflows.goal(scope.ownerId, session.id)?.status, 'completed', debug());
       assert.ok(requests[goalStart + 3].includes('提交前已在本地采集实际输出'), debug());
       assert.equal(supervisorCalls, 1);
+      const verified = local.workflows.goal(scope.ownerId, session.id)?.evidence.find(file => file.visualReview);
+      assert.equal(verified?.ref, join(project.root, 'output.html'));
       assert.equal(observations.length, 4);
       await post('/api/plugins/perception', { installed: true, enabled: false }, 'PATCH');
       assert.equal(

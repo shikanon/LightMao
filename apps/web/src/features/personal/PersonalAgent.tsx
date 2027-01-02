@@ -207,7 +207,7 @@ function WorkLine({
         )}
         <span className="personal-status">
           {work.state === 'blocked' && <CircleAlert size={14} aria-hidden="true" />}
-          {workLabels[work.state]}
+          {workLabels[work.state]}{work.repairRound && ['running', 'queued', 'preparing'].includes(work.state) ? ' · 第 ' + work.repairRound + ' 次补交' : ''}
         </span>
       </div>
       {work.state === 'blocked' && blockedRunId && sessionId && projectId &&
@@ -219,6 +219,7 @@ function WorkLine({
             onOpen={(path) => preview({ projectId, sessionId, path, runId: blockedRunId })}
           />
         )}
+      {work.state === 'running' && work.progress && <div className="personal-prose">{work.progress}</div>}
       {showReason && <div className="personal-prose">{work.detail}</div>}
       {actions.length > 0 && (
         <div className="personal-inline personal-controls">
@@ -477,7 +478,9 @@ function merge(
   const history = Array.from(map.values()).sort((x, y) => x.seq - y.seq);
   const works = new Map(next.works.map((item) => [item.id, item]));
   for (const old of state.works)
-    if (old.version > (works.get(old.id)?.version ?? -1)) works.set(old.id, old);
+    if (old.version > (works.get(old.id)?.version ?? -1) ||
+        (old.version === works.get(old.id)?.version &&
+          (old.progressSeq ?? 0) > (works.get(old.id)?.progressSeq ?? 0))) works.set(old.id, old);
   return {
     ...(earlier ? state : next),
     messages: history,
@@ -949,8 +952,15 @@ export function PersonalAgent({ location }: { location?: PersonalLocation }) {
                   ) : (
                     <>
                       <div className="assistant-body">
-                        {!blockedNotice &&
-                          (m.report?.more ? <LongReport message={m} preview={preview} /> : <Answer message={m} preview={preview} />)}
+                        {!blockedNotice && (m.assessmentSummary ? (
+                          <>
+                            <div className="personal-prose">{m.assessmentSummary}</div>
+                            <details>
+                              <summary className="text-button">查看项目交付报告</summary>
+                              {m.report?.more ? <LongReport message={m} preview={preview} /> : <Answer message={m} preview={preview} />}
+                            </details>
+                          </>
+                        ) : m.report?.more ? <LongReport message={m} preview={preview} /> : <Answer message={m} preview={preview} />)}
                         {wait && !destination && <PlanReceipt message={m} request={request} />}
                         {m.source === 'im-offer' && m.provider && (
                           <div className="personal-inline">

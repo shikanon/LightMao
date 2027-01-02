@@ -74,6 +74,10 @@ export interface AgentPlan {
   acceptanceAnchors?: GoalAcceptanceAnchor[];
 }
 export interface GoalEvidence {
+  /** Host identity captured together with the verified digest. */
+  fileVersion?: string;
+  /** Host-only key for project-scoped plan and review tools. ref is the canonical file identity. */
+  projectRef?: string;
   /** Host-created, content-addressed audit report. Never accepted from model evidence. */
   goalReport?: 'project' | 'local';
   /** Exact session file version captured by the host for goal review. */
@@ -389,6 +393,10 @@ export interface SessionPage {
 export interface Run {
   requirements?: import('./task-requirements.ts').TaskRequirements;
   /** Verified files produced by finished terminal jobs. */
+  /** Immutable execution root, including the original worktree, for file receipts. */
+  deliveryRoot?: string;
+  /** Host-verified external output versions, never populated from model text. */
+  externalDeliveries?: Record<string, { version: string; revision?: number; edited?: boolean }>;
   outputPaths?: string[];
   resumeFromRunId?: string;
   skillIds?: string[];

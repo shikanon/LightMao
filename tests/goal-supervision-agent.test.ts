@@ -254,6 +254,7 @@ async function fixture(
     reviews: ReviewWire[] = [],
     errors: string[] = [];
   let reviewOwner: string | undefined;
+  let executionRoot: string;
   const upstream = createServer(async (request, response) => {
     try {
       let raw = '';
@@ -324,7 +325,14 @@ async function fixture(
           message.role === 'system' && text(message.content).includes(progressReportMarker),
       );
       let reply: MainReply;
-      if (isReport) {
+      if (body.messages.some(m => m.role === 'system' && text(m.content).includes('你是目标调度助手'))) {
+        assert(!body.tools?.length);
+        const payload = body.messages.at(-1)!.content;
+        const {currentUser} = JSON.parse(Array.isArray(payload) ? payload[0].text : text(payload));
+        assert.ok(['现在还差什么？', '验收标准是什么？', '进展如何？'].includes(currentUser));
+        reply = {text:JSON.stringify({action:'query', quote:currentUser,
+          ...(currentUser === '验收标准是什么？' && {topic:'criteria'})})};
+      } else if (isReport) {
         reports.push(body);
         assert(!body.tools?.length, 'the main progress handoff must expose no executable tools');
         assert.equal(body.max_tokens, 2048, 'the handoff output must have its own bound');
@@ -341,6 +349,10 @@ async function fixture(
       } else {
         main.push(body);
         reply = await handlers.main(body, main.length);
+      }
+      if ('tool' in reply && reply.tool[0] === 'complete_goal') {
+        const evidence = reply.tool[1].evidence as {kind:string; ref:string}[];
+        for (const file of evidence) if (file.kind === 'file') file.ref = join(executionRoot, file.ref);
       }
       const delta =
         'tool' in reply
@@ -405,6 +417,7 @@ async function fixture(
       await local.app.inject({ method: 'GET', url: '/local/bootstrap', headers })
     ).json<LocalBootstrap>();
     const project = bootstrap.projects[0];
+    executionRoot = project.root;
     const session = (
       await local.app.inject({
         method: 'POST',
@@ -475,6 +488,35 @@ async function fixture(
     await rm(root, { recursive: true, force: true });
   }
 }
+
+for (const candidate of [false, true]) test(
+  'Goal waits for a background command before ' + (candidate ? 'completion submission' : 'a final draft'),
+  { skip: process.platform !== 'darwin', timeout: 30_000 },
+  async () => {
+    await fixture({
+      main: (_, count) => {
+        if (count === 1) return { tool: ['bash', {
+          command: 'echo warming; sleep 1; echo done', background: true,
+        }] };
+        if (count === 2 && candidate) return { tool: ['complete_goal', { evidence: [], report: auditReport }] };
+        return { text: count === 2 ? 'PREMATURE_REPORT' : '后台命令已取得退出回执。' };
+      },
+      review: () => needsUser(),
+    }, async ({ local, owner, headers, session, main, until }) => {
+      const started = await local.app.inject({
+        method: 'POST', url: '/local/sessions/' + session.id + '/runs', headers,
+        payload: { prompt: '执行一次后台命令，取得其退出回执再汇报。', mode: 'ark', workMode: 'goal', expertTeamChoice: 'none' },
+      });
+      assert.equal(started.statusCode, 200, started.body);
+      await until(() => main.length >= 3, 'no model request after process settlement');
+      const events = local.store.list<RunEvent>('event', owner).filter(e => e.runId === started.json<Run>().id);
+      assert.equal(events.filter(e => e.type === 'tool.started' && e.data.name === 'bash').length, 1);
+      assert.equal(events.filter(e => e.type === 'tool.finished' && e.data.origin === 'host.process_receipt').length, 1);
+      const prompt = main[2].messages.map(m => text(m.content)).join('\n');
+      assert.match(prompt, /自动收取/);
+      assert.match(prompt, /"exit_code":0/);
+    });
+  });
 
 test(
   'the real Main completion tool requires complete recorded sound before accepting a selected recording Goal',
@@ -1970,7 +2012,7 @@ test(
             : needsUser(),
         release: writing.release,
       },
-      async ({ local, owner, session, headers, main, reviews, reports, until }) => {
+      async ({ local, owner, project, session, headers, main, reviews, reports, until }) => {
         const url = '/local/sessions/' + session.id;
         const started = await local.app.inject({
           method: 'POST',
@@ -2016,6 +2058,8 @@ test(
           await local.app.inject({ method: 'GET', url: url + '/workflow', headers })
         ).json();
         assert.equal(view.goal.contractHash, goal.contractHash);
+        assert.equal(view.goal.evidence[0].ref, join(project.root, ref));
+        assert.ok(JSON.stringify(reviews[0].snapshot.conversation).includes(join(project.root, ref)));
         assert.equal(
           view.goal.evidence[0].sha256,
           createHash('sha256').update('稳定率 = 94 / 100 = 94%').digest('hex'),
@@ -2024,7 +2068,7 @@ test(
           method: 'POST',
           url: url + '/runs',
           headers,
-          payload: { prompt: '进展如何？', mode: 'ark' },
+          payload: { prompt: '进展如何？', mode: 'ark', goalIntent: 'query' },
         });
         assert.equal(finished.statusCode, 200);
         assert.match(finished.json().text, /原始计数复算/);

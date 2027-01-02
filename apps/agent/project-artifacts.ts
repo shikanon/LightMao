@@ -62,15 +62,16 @@ export class ProjectArtifacts {
     if (Date.parse(item.expiresAt) < Date.now()) fail(410, '预览快照已过期，请重新打开文件');
     return item;
   }
-  async create(owner: string, projectId: string, path: string) {
+  async create(owner: string, projectId: string, path: string,
+    external?: { root: string; path: string; check: () => Promise<unknown> }) {
     const project = await this.projects.requireAccess(projectId, owner),
       id = randomUUID(),
       directory = this.folder(owner, id);
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const meta = await captureMediaFile(
         this.executor,
-        project.root,
-        path,
+        external?.root ?? project.root,
+        external?.path ?? path,
         join(directory, 'data'),
         new AbortController().signal,
       ),
@@ -138,6 +139,7 @@ export class ProjectArtifacts {
       if (meta.bytes > 32 * 1024 * 1024) fail(413, '交互式3D预览当前最大32MiB');
     }
     if (kind === 'text' && meta.bytes > 2 * 1024 * 1024) fail(413, '文本预览最大2MiB');
+    await external?.check();
     return this.store.put<ProjectArtifact>('project-artifact', owner, {
       id,
       projectId,

@@ -201,7 +201,7 @@ test('single global conversation does not create a project for a discussion, pro
   const page = response.json<PersonalSidebarPage<PersonalSidebarFile>>();
   assert.equal(page.nextOffset, undefined);
   assert.deepEqual(page.items.map((entry) => [entry.path, entry.messageId, entry.runId]), [
-    ['说明.md', receipt.id, receipt.delivery?.runId],
+    [join(created[0].root,'说明.md'), receipt.id, receipt.delivery?.runId],
   ]);
   assert.equal((await f.call(base + '/sidebar?tab=files&offset=-1')).statusCode, 400);
   assert.equal((await f.call(base + '/sidebar?tab=other')).statusCode, 400);
@@ -1243,3 +1243,431 @@ test('multi-project confirmation follows the model decision for the current plan
   assert.match(result.messages.at(-1)!.text, /等你确认/);
   assert(result.works.every((w) => !w.sessionId));
 });
+
+test('a greeting stays in the personal conversation without allocating a goal, reviewer, project or session', async (t) => {
+  const f = await setup(t);
+  const before = await f.bootstrap();
+  const reply = await f.submit('你好啊', { kind: 'reply', text: '你好，今天过得怎么样？' });
+  assert.equal(reply.messages.at(-1)?.kind, 'chat');
+  assert.equal(reply.works.length, 0);
+  assert.equal(f.reviews.length, 0);
+  const after = await f.bootstrap();
+  assert.deepEqual(
+    after.projects.map((p) => p.id),
+    before.projects.map((p) => p.id),
+  );
+  assert.deepEqual(
+    after.sessions.map((s) => s.id),
+    before.sessions.map((s) => s.id),
+  );
+  assert.equal(f.requests.length, 1);
+});
+
+test('the assistant owns an independent Goal even for Act, requests a correction, rechecks, and reports once', async (t) => {
+  const f = await setup(t);
+  const original = '请在「' + f.project.name + '」写一个一句话摘要 BOARD_RETURN';
+  const planMessage = await f.submit(
+    original,
+    plan(
+      assignment(f.project.name, {
+        objective: '一句话摘要',
+        textOnly: true,
+        acceptance: ['内容准确'],
+      }),
+    ),
+  );
+  const goal = planMessage.works[0].personalGoalId;
+  assert.ok(goal);
+  f.judgments.push(
+    { verdict: 'repair', reason: '缺少摘要中的时间。', refs: ['report'] },
+    { verdict: 'complete', reason: '原要求的一句话摘要已核对。', refs: ['report'] },
+  );
+  await f.show(planMessage.messages.at(-1)!);
+  const end = await f.untilPersonal((s) => ['completed', 'blocked'].includes(s.works[0].state));
+  const work = end.works[0];
+  assert.equal(work.state, 'completed', JSON.stringify(end.messages.slice(-1)));
+  assert.equal(work.personalGoalId, goal);
+  assert.equal(work.repairRound, 1);
+  assert.equal(work.workMode, 'act');
+  assert.equal(f.reviews.length, 2);
+  for (const body of f.reviews) {
+    assert.equal(body.tools?.length ?? 0, 0);
+    assert.ok(JSON.stringify(body.messages).includes(original));
+    assert.ok(!JSON.stringify(body.messages).includes('个人助手交接'));
+  }
+  assert.ok(f.requests.some((r) => r.history.includes('缺少摘要中的时间')));
+  const lanes = (await f.good(board(f.projectId))).lanes;
+  assert.equal(lanes.length, 1);
+  assert.equal(lanes[0].tasks.length, 2);
+  assert.equal(end.messages.filter((m) => m.kind === 'result').length, 1);
+  await f.restart();
+  await f.bootstrap();
+  assert.equal((await f.state()).works[0].state, 'completed');
+  assert.equal(f.reviews.length, 2);
+});
+
+test('an unsupported approval cannot accept a missing file, and repeating the same gap has a finite budget', async (t) => {
+  const f = await setup(t);
+  f.judgments.push({ verdict: 'complete', reason: '看似完成', refs: ['report'] });
+  const first = await f.submit(
+    '请在「' + f.project.name + '」写一份说明 BOARD_ABSENT',
+    plan(assignment(f.project.name, { expectFiles: true })),
+  );
+  await f.show(first.messages.at(-1)!);
+  const incomplete = await f.untilPersonal((s) => s.works[0].state === 'reported');
+  assert.match(incomplete.works[0].detail!, /未找到/);
+  const again = { verdict: 'repair', reason: '同一个缺口', refs: ['report'] };
+  f.judgments.push(again, again);
+  const second = await f.submit(
+    '请在「' + f.project.name + '」整理介绍 BOARD_BOUNDED',
+    plan(assignment(f.project.name)),
+  );
+  await f.show(second.messages.at(-1)!);
+  const stopped = await f.untilPersonal(
+    (s) => s.works.length === 2 && s.works.every((w) => w.state === 'reported'),
+  );
+  assert.equal(f.reviews.length, 3);
+  assert.equal(stopped.works.find((w) => w.repairRound)?.repairRound, 1);
+});
+
+test(
+  'personal Goal stays bound across project rounds, project supervisor and a separate assistant assessment',
+  { skip: process.platform !== 'darwin' },
+  async (t) => {
+    const f = await setup(t);
+    f.goalFixture.active = true;
+    f.goalFixture.initialGap = true;
+    f.judgments.push({
+      verdict: 'complete',
+      reason: '文件与原要求相符。',
+      refs: ['goal', 'file-0'],
+    });
+    const request = await f.submit(
+      '请在「' +
+        f.project.name +
+        '」实际写入 evidence.txt，内容为 verified，然后检查文件。BOARD_TRACK',
+      plan(
+        assignment(f.project.name, {
+          workMode: 'goal',
+          expectFiles: true,
+          objective: '写入 evidence.txt',
+          acceptance: ['文件内容是 verified'],
+        }),
+      ),
+    );
+    const first = request.works[0];
+    assert.equal(first.workMode, 'goal');
+    await f.show(request.messages.at(-1)!);
+    const result = await f.untilPersonal((s) =>
+      ['completed', 'blocked', 'reported'].includes(s.works[0].state),
+    );
+    const last = result.works[0];
+    assert.equal(
+      last.state,
+      'completed',
+      JSON.stringify([last, f.goalFixture, f.toolResults.slice(-2).map((s) => s.slice(-450))]),
+    );
+    assert.ok(last.goalId && last.personalGoalId && last.goalId !== last.personalGoalId);
+    assert.equal(last.personalGoalId, first.personalGoalId);
+    assert.ok(
+      f.toolResults.some((text) => text.includes('verified') && text.includes('file_contents')),
+      JSON.stringify(f.toolResults.slice(-4)),
+    );
+    assert.ok(!f.toolResults.some((text) => text.includes('Invalid project inspection path')));
+    assert.equal(f.reviews.length, 1);
+    assert.ok(f.goalFixture.reviews >= 2);
+    assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+    assert.equal(await readFile(join(f.project.root, 'evidence.txt'), 'utf8'), 'verified');
+    assert.ok(result.messages.at(-1)?.files?.includes(join(f.project.root, 'evidence.txt')));
+  },
+);
+
+test('pausing the assistant reviewer discards a late answer and only rechecks the same receipt on resume', async (t) => {
+  const f = await setup(t);
+  f.goalFixture.holdAssessment = true;
+  f.judgments.push(
+    { verdict: 'repair', reason: '不应发生', refs: ['report'] },
+    { verdict: 'complete', reason: '已核对', refs: ['report'] },
+  );
+  const proposal = await f.submit(
+    '请在「' + f.project.name + '」整理一段文字 BOARD_CHECK',
+    plan(assignment(f.project.name, { textOnly: true })),
+  );
+  await f.show(proposal.messages.at(-1)!);
+  const live = await f.untilPersonal(
+    (s) => s.works[0].state === 'assessing' && f.reviews.length === 1,
+  );
+  const paused = await f.control(live.works[0], 'pause');
+  f.goalFixture.holdAssessment = false;
+  f.release();
+  assert.equal(paused.works[0].state, 'paused');
+  await f.control(paused.works[0], 'resume');
+  await f.untilPersonal((s) => s.works[0].state === 'completed');
+  assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+});
+
+test('pausing, resuming and cancelling a live Goal use the existing assignment even after a restart', async (t) => {
+  const f = await setup(t);
+  const start = await f.submit(
+    '请在「' + f.project.name + '」持续整理原提纲 BOARD_HOLD_MAIN',
+    plan(assignment(f.project.name, { workMode: 'goal' })),
+  );
+  await f.show(start.messages.at(-1)!);
+  const running = await f.untilPersonal(
+    (s) =>
+      s.works[0].state === 'running' &&
+      f.requests.some(
+        (req) => req.prompt === 'BOARD_HOLD_MAIN' && req.history.includes('个人助手交接'),
+      ),
+  );
+  const work = running.works[0];
+  assert.ok(work.goalId);
+  const paused = await f.control(work, 'pause');
+  assert.equal(paused.works[0].state, 'paused');
+  await f.restart();
+  await f.bootstrap();
+  const current = (await f.state()).works[0];
+  assert.equal(current.goalId, work.goalId);
+  assert.equal(current.state, 'paused');
+  await f.control(current, 'resume');
+  const again = await f.untilPersonal((s) => s.works[0].state === 'running');
+  assert.equal(again.works[0].goalId, work.goalId);
+  assert.equal(again.works[0].sessionId, work.sessionId);
+  assert.equal(again.messages.filter((m) => m.kind === 'plan').length, 1);
+  const stopped = await f.control(again.works[0], 'cancel');
+  assert.equal(stopped.works[0].state, 'stopped');
+  assert.equal(f.reviews.length, 0);
+});
+
+test('a correction from the user updates the same paused project Goal before continuation', async (t) => {
+  const f = await setup(t);
+  const request1 = await f.submit(
+    '请在「' + f.project.name + '」持续整理原提纲 BOARD_HOLD_MAIN',
+    plan(assignment(f.project.name, { workMode: 'goal' })),
+  );
+  await f.show(request1.messages.at(-1)!);
+  const running = await f.untilPersonal((s) => s.works[0].state === 'running');
+  const first = running.works[0];
+  const changed = await f.submit(
+    { ...request('补充，标题改为云朵。'), replyTo: first.planId },
+    plan(
+      assignment(f.project.name, {
+        workId: first.id,
+        workMode: 'goal',
+        constraints: ['标题改为云朵'],
+      }),
+    ),
+  );
+  const next = changed.messages.at(-1)!;
+  assert.equal(next.kind, 'plan', next.text);
+  await f.show(next);
+  const response = await f.untilPersonal((s) => ['blocked', 'running'].includes(s.works[0].state));
+  const last = response.works[0];
+  assert.equal(last.state, 'running', last.detail);
+  assert.equal(last.goalId, first.goalId);
+  assert.equal(last.sessionId, first.sessionId);
+  assert.equal(last.revision, first.revision + 1);
+  assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+  await f.control(last, 'cancel');
+});
+
+test('a reviewer result for a replaced local file is ignored and cannot unblock a downstream project', async (t) => {
+  const f = await setup(t, file);
+  f.goalFixture.holdAssessment = true;
+  f.judgments.push({ verdict: 'complete', reason: '已完成', refs: ['file-0'] });
+  const proposal = await f.submit(
+    '请在「' + f.project.name + '」写一份说明.md 文件 BOARD_CHECK_FILE',
+    plan(assignment(f.project.name, { expectFiles: true })),
+  );
+  await f.show(proposal.messages.at(-1)!);
+  await f.untilPersonal((s) => s.works[0].state === 'assessing' && f.reviews.length === 1);
+  await writeFile(join(f.project.root, '说明.md'), 'replaced');
+  f.release();
+  const final = await f.untilPersonal((s) => s.works[0].state === 'blocked');
+  assert.match(final.works[0].detail!, /凭据发生了变化/);
+  assert.equal(final.messages.filter((m) => m.kind === 'result').length, 0);
+});
+
+test('sequential undispatched amendments keep a single paused goal through another pause', async (t) => {
+  const f = await setup(t);
+  const start = await f.submit(
+    '请在「' + f.project.name + '」整理原提纲 BOARD_HOLD_MAIN',
+    plan(assignment(f.project.name, { workMode: 'goal' })),
+  );
+  await f.show(start.messages.at(-1)!);
+  const active = (await f.untilPersonal((s) => s.works[0].state === 'running')).works[0];
+  const revision = (text: string, id: string) =>
+    f.submit(
+      { ...request(text), replyTo: id },
+      plan(assignment(f.project.name, { workId: active.id, workMode: 'goal' })),
+    );
+  const first = await revision('标题改为云朵。', active.planId);
+  const paused = await f.control(first.works[0], 'pause');
+  const next = await revision('副标题写夏天。', paused.works[0].planId);
+  const msg = next.messages.at(-1)!;
+  assert.equal(msg.kind, 'plan', msg.text);
+  await f.show(msg);
+  const last = (await f.untilPersonal((s) => ['blocked', 'running'].includes(s.works[0].state)))
+    .works[0];
+  assert.equal(last.state, 'running', last.detail);
+  assert.equal(last.goalId, active.goalId);
+  const lane = (await f.good(board(f.projectId))).lanes[0];
+  assert.equal(lane.tasks.length, 1);
+  assert.match(lane.tasks[0].prompt, /标题改为云朵。[^]+副标题写夏天。/);
+  await f.control(last, 'cancel');
+});
+
+test('a malformed plan has one opportunity to repair its schema, never to issue a control', async (t) => {
+  const f = await setup(t);
+  const broken = plan(assignment(f.project.name, { workMode: 'loop' }));
+  const repaired = await f.submit('请在「' + f.project.name + '」写说明。', [
+    broken,
+    plan(assignment(f.project.name)),
+  ]);
+  assert.equal(repaired.messages.at(-1)?.kind, 'plan');
+  assert.equal(repaired.works[0].state, 'planned');
+  assert.equal(f.prompts.length, 2);
+  const refused = await f.submit('请在「' + f.project.name + '」写提纲。', [
+    broken,
+    { kind: 'approval', quote: '请在「' + f.project.name + '」写提纲。' },
+  ]);
+  assert.equal(refused.messages.at(-1)?.kind, 'error');
+  assert.equal(refused.works[0].state, 'planned');
+  assert.equal(f.prompts.length, 4);
+  assert.equal((await f.good(board(f.projectId))).lanes.length, 0);
+});
+
+test('an execution claim alone cannot be independently accepted as a real change', async (t) => {
+  const f = await setup(t);
+  f.judgments.push({ verdict: 'complete', reason: '声称做过', refs: ['report'] });
+  const proposal = await f.submit(
+    '请在「' + f.project.name + '」修改排版 BOARD_FALSE',
+    plan(assignment(f.project.name)),
+  );
+  await f.show(proposal.messages.at(-1)!);
+  const end = await f.untilPersonal((s) => s.works[0].state === 'reported');
+  assert.match(end.works[0].detail!, /未记录到实际执行/);
+});
+
+test(
+  'listing files alone cannot substantiate an execution claim',
+  { skip: process.platform !== 'darwin' },
+  async (t) => {
+    const f = await setup(t, { name: 'list_files', args: { path: '.' } });
+    f.judgments.push({ verdict: 'complete', reason: '声称完成', refs: ['report'] });
+    const proposal = await f.submit(
+      '请在「' + f.project.name + '」修改排版 BOARD_LIST_ONLY',
+      plan(assignment(f.project.name)),
+    );
+    await f.show(proposal.messages.at(-1)!);
+    const end = await f.untilPersonal((s) => s.works[0].state === 'reported');
+    assert.ok(f.toolResults.length);
+    assert.match(end.works[0].detail!, /未记录到实际执行/);
+  },
+);
+
+for (const verdict of ['complete', 'repair'])
+  test(
+    'an external quantity discovered only in review cannot trigger ' +
+      verdict +
+      ' without receipts',
+    async (t) => {
+      const f = await setup(t, file);
+      f.judgments.push({ verdict, reason: '8 条待查', expectedExternalCount: 8, refs: ['file-0'] });
+      const proposal = await f.submit(
+        '请在「' + f.project.name + '」整理说明并提交八条 BOARD_MISSING',
+        plan(assignment(f.project.name)),
+      );
+      await f.show(proposal.messages.at(-1)!);
+      const end = await f.untilPersonal((s) => s.works[0].state === 'reported');
+      assert.equal(end.works[0].repairRound, 0);
+      assert.equal(f.reviews.length, 1);
+      assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+    },
+  );
+
+for (const repeat of [false, true])
+  test(
+    'malformed personal assessment gets one read-only retry, repeated failure ' + repeat,
+    async (t) => {
+      const f = await setup(t);
+      const malformed = { verdict: 'complete', reason: '缺少回执编号' };
+      f.judgments.push(
+        malformed,
+        repeat ? malformed : { verdict: 'complete', reason: '核对完毕', refs: ['report'] },
+      );
+      const proposal = await f.submit(
+        '请在「' + f.project.name + '」写提纲 BOARD_REVIEW',
+        plan(assignment(f.project.name, { textOnly: true })),
+      );
+      await f.show(proposal.messages.at(-1)!);
+      const end = await f.untilPersonal((s) => ['completed', 'blocked'].includes(s.works[0].state));
+      assert.equal(end.works[0].state, repeat ? 'blocked' : 'completed');
+      assert.equal(f.reviews.length, 2);
+      if (repeat) {
+        f.judgments.push({ verdict: 'complete', reason: '已核对原提纲。', refs: ['report'] });
+        await f.control(end.works[0], 'retry');
+        await f.untilPersonal((s) => s.works[0].state === 'completed');
+        assert.equal(f.reviews.length, 3);
+      }
+      assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+    },
+  );
+
+test('projects downstream of an independently accepted work continue without a manual gate', async (t) => {
+  const f = await setup(t);
+  f.judgments.push(
+    { verdict: 'complete', reason: '提纲已核对', refs: ['report'] },
+    { verdict: 'complete', reason: '说明已核对', refs: ['report'] },
+  );
+  const a = '请在「' + f.project.name + '」写提纲 BOARD_OUTLINE',
+    b = '新建深海项目并整理说明 BOARD_RETURN';
+  const proposal = await f.submit(
+    a + '，' + b,
+    plan(
+      assignment(f.project.name, { textOnly: true, source: a, title: '提纲' }),
+      assignment('深海', { textOnly: true, source: b, title: '说明', dependsOn: [1] }),
+    ),
+  );
+  assert.equal(proposal.messages.at(-1)?.kind, 'plan');
+  await f.show(proposal.messages.at(-1)!);
+  const done = await f.untilPersonal(
+    (s) => s.works.length === 2 && s.works.every((w) => w.state === 'completed'),
+  );
+  assert.equal(done.pending, 0);
+  assert.equal(f.reviews.length, 2);
+  assert.ok(!JSON.stringify(f.reviews[0].messages).includes('深海'));
+  assert.ok(!JSON.stringify(f.reviews[1].messages).includes('BOARD_OUTLINE'));
+});
+
+for (const omissions of [1, 2])
+  test(
+    'a project reviewer omitting the candidate ID ' +
+      omissions +
+      ' time(s) gets only one independent recheck, never an execution replay',
+    { skip: process.platform !== 'darwin' },
+    async (t) => {
+      const f = await setup(t);
+      f.goalFixture.active = true;
+      f.goalFixture.missingIds = omissions;
+      f.judgments.push({ verdict: 'complete', reason: '已独立核对。', refs: ['file-0', 'goal'] });
+      const proposal = await f.submit(
+        '在「' + f.project.name + '」写入 evidence.txt 并回读核对内容 BOARD_VALIDATE',
+        plan(assignment(f.project.name, { workMode: 'goal', expectFiles: true })),
+      );
+      await f.show(proposal.messages.at(-1)!);
+      const end = await f.untilPersonal((s) =>
+        ['blocked', 'completed', 'reported'].includes(s.works[0].state),
+      );
+      assert.equal(
+        end.works[0].state,
+        omissions === 1 ? 'completed' : 'blocked',
+        JSON.stringify([end.works[0], f.goalFixture]),
+      );
+      assert.equal(f.goalFixture.calls, 2);
+      assert.equal(f.goalFixture.reviews, 2);
+      if (omissions === 2) assert.match(end.works[0].detail ?? '', /交付编号/);
+      assert.equal(f.reviews.length, omissions === 1 ? 1 : 0);
+      assert.equal((await f.good(board(f.projectId))).lanes[0].tasks.length, 1);
+    },
+  );

@@ -5,13 +5,21 @@ import { operationView, type OperationView } from './operation-view.ts';
 import { notDelivered } from './tool-feedback.ts';
 import { TOOL_CONTEXT_JSON as fieldName, type Store } from '../../packages/shared/store.ts';
 import type { Run, ToolDetail } from '../../packages/shared/types.ts';
+import {
+  externalKind as kind, businessKey, validIntent, externalOperationSummary, hasExternalReadback, readbackDigest,
+  type ExternalItem, type ExternalIntent as Target,
+} from './external-operation-evidence.ts';
+export { externalOperationSummary } from './external-operation-evidence.ts';
 
 type Scope = Pick<ToolDetail, 'ownerId' | 'projectId' | 'sessionId' | 'runId'> & {
   goalId?: string;
+  workId?: string;
+  workRevision?: number;
+  externalCount?: number;
+  requireExternal?: boolean;
   occurrenceId?: string;
   revision?: number;
 };
-type Target = { account: string; object: string; action: string; state: string };
 const field = Type.String({ minLength: 1, maxLength: 160 });
 const targetFields = { account: field, object: field, action: field, state: field };
 const intentSchema = Type.Object(targetFields, {
@@ -20,6 +28,12 @@ const intentSchema = Type.Object(targetFields, {
     '关键外部提交填写稳定的账号、对象、业务动作及期望状态。切换工具沿用同一组值，不含凭据。',
 });
 type Operation = Scope & {
+  commandRef?: string;
+  commandKey?: string;
+  recheckOf?: string;
+  checkedWorkRevision?: number;
+  readback?: string;
+  method?: ExternalItem['method'];
   intent?: Target;
   intentKey?: string;
   actual?: Target;
@@ -68,7 +82,6 @@ type Lineage = Pick<Scope, 'ownerId' | 'projectId' | 'sessionId' | 'revision'> &
 };
 const lineage = 'operation-lineage-v1';
 const failureKind = 'operation-failure-v1';
-const kind = 'external-operation-v1';
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const idOf = (s: Scope, call: string) => hash(s.projectId + '\0' + s.runId + '\0' + call);
 const short = (id: string) => 'r_' + id.slice(0, 12);
@@ -183,6 +196,7 @@ const dispositions = ['partial', 'blocked', 'awaiting_user', 'unverified'] as co
 // and evidence pointers, never cookies, window contents or raw tool arguments.
 export class OperationJournal {
   private readonly pending = new Map<string, Operation>();
+  private readonly batches = new Map<string, Operation[]>();
   private readonly nativeIntent = new Set<string>();
   private readonly confirmed = new Map<string, Operation>();
   private readonly skipped = new Set<string>();
@@ -190,6 +204,7 @@ export class OperationJournal {
   private readonly errors = new Map<string, string>();
   private readonly prior = new Map<string, Operation>();
   private readonly observations = new Map<string, Observation>();
+  private readonly readStarts = new Map<string, number>();
   private readonly order = new Map<string, number>();
   private serial = 0;
   private correction?: { remaining: number; evidence: number; stalled: number };
@@ -292,6 +307,11 @@ export class OperationJournal {
     };
   }
 
+  private previousWorkVersion(op: Operation) {
+    return this.scope.workRevision !== undefined && !!this.scope.workId &&
+      op.workId === this.scope.workId && op.sessionId === this.scope.sessionId &&
+      (op.checkedWorkRevision ?? op.workRevision ?? 0) < this.scope.workRevision;
+  }
   private load() {
     const { scope, store } = this;
     const rows = store.db
@@ -303,9 +323,10 @@ export class OperationJournal {
       .all(kind, failureKind, scope.ownerId, scope.projectId, scope.sessionId);
     for (const row of rows) {
       const op: Operation = JSON.parse(String(row.data));
-      if (op.revision !== scope.revision) continue;
+      const ownedWork = !!scope.workId && scope.workId === op.workId && !!op.intentKey;
+      if (op.revision !== scope.revision && !ownedWork) continue;
       const same =
-        op.runId === scope.runId ||
+        ownedWork || op.runId === scope.runId ||
         this.resumedRunIds.has(op.runId) ||
         (scope.goalId && op.goalId === scope.goalId) ||
         (scope.occurrenceId && scope.occurrenceId === op.occurrenceId);
@@ -316,7 +337,7 @@ export class OperationJournal {
         )
           this.rememberConfirmed(op);
       } else if (!open(op)) {
-        if (!same) continue;
+        if (!same || (op.intentKey && this.previousWorkVersion(op))) continue;
         if (!op.fingerprint && bookkeeping(op.name, op.name === 'load_capabilities'
           ? dictionary(this.archivedCall(op.id)?.arguments) : {})) continue;
         if (op.name === 'capture_visual_output' && !op.targets)
@@ -369,10 +390,20 @@ export class OperationJournal {
     });
   }
   get required() {
-    return !!(this.pending.size || this.failures.size);
+    return !!(this.pending.size || this.failures.size || (this.scope.requireExternal && this.disposition));
   }
   get available() {
-    return this.required || !!this.prior.size || !!this.lookupFailures.size;
+    return this.required || !!this.prior.size || !!this.lookupFailures.size || !!this.scope.requireExternal;
+  }
+  externalIssue() {
+    if (!this.scope.requireExternal) return;
+    const summary=externalOperationSummary(this.store,this.scope);
+    if (hasExternalReadback(summary)) {
+      if (!this.scope.externalCount || summary.confirmed===this.scope.externalCount) return;
+      return '原委托共 '+this.scope.externalCount+' 项，目前只核实了 '+summary.confirmed+
+        ' 项。先查单，已受理的勿重发。核对未登记条目及目标状态，补足独立读回后再交付。';
+    }
+    return '外部委托未取得完整的逐项读回。先 resolve_operation list 核对原记录。已提交但漏登、或需复核旧版成果时用 record_pending 登记 intents，再经浏览器、桌面或只读 MCP 查单。不要重发。尚未执行或无法核实时，请报告具体阻塞和已有进展，不要提交完成。';
   }
   isWrite(name: string, args: unknown) {
     return !!currentAction(name, args) || (name.startsWith('mcp_') && !this.reads.has(name));
@@ -383,10 +414,12 @@ export class OperationJournal {
     const view = (tool as AgentTool & { [operationView]?: OperationView })[operationView];
     if (view) this.views.set(tool.name, view);
     const desktop = tool.name === 'computer_action' || tool.name === 'browser_action';
-    if (!desktop && !this.isWrite(tool.name, {})) return tool;
+    const managedShell = !!(this.scope.workId || this.scope.goalId) &&
+      (tool.name === 'bash' || tool.name === 'powershell');
+    if (!desktop && !managedShell && !this.isWrite(tool.name, {})) return tool;
     const schema = dictionary(tool.parameters);
     const properties = dictionary(schema.properties);
-    if (Object.hasOwn(properties, 'lightmaoIntent')) {
+    if (Object.hasOwn(properties, 'lightmaoIntent') || managedShell && Object.hasOwn(properties, 'lightmaoIntents')) {
       this.nativeIntent.add(tool.name);
       return tool;
     }
@@ -396,7 +429,10 @@ export class OperationJournal {
         ...schema,
         properties: {
           ...properties,
-          lightmaoIntent: intentSchema,
+          ...(managedShell ? {
+            lightmaoIntents: Type.Array(intentSchema, { minItems: 1, maxItems: 32,
+              description: '仅实际外部写命令逐项登记，账号和对象须能在只读回执中定位，state 填预期可见状态。已登记项先查单，勿重发。' }),
+          } : { lightmaoIntent: intentSchema }),
           ...(desktop && {
             lightmaoLookup: Type.String({
               minLength: 1,
@@ -409,6 +445,7 @@ export class OperationJournal {
       }),
       execute: (id, raw, signal, update) => {
         const { lightmaoIntent: _intent, ...payload } = dictionary(raw);
+        if (managedShell) delete payload.lightmaoIntents;
         if (desktop) delete payload.lightmaoLookup;
         return tool.execute(id, payload, signal, update);
       },
@@ -458,6 +495,81 @@ export class OperationJournal {
         if (first === op.id && matchesReceipt(page, ref)) return true;
     return false;
   }
+  // An invocation may be handed to another run before this in-memory journal
+  // is rebuilt. Recheck durable state at the actual dispatch boundary.
+  private existingIntent(target: Target) {
+    const { ownerId, projectId, sessionId, workId, goalId, revision, runId } = this.scope;
+    const row = this.store.db.prepare(`
+      SELECT data FROM records WHERE kind=? AND owner=? AND json_extract(data,'$.projectId')=?
+        AND json_extract(data,'$.intent.account')=? AND json_extract(data,'$.intent.object')=?
+        AND json_extract(data,'$.intent.action')=?
+        AND (
+          (json_extract(data,'$.state') IN ('dispatching','dispatched','unknown')
+           AND json_extract(data,'$.revision') IS ?)
+          OR (json_extract(data,'$.sessionId')=? AND json_extract(data,'$.state') IN
+              ('dispatching','dispatched','unknown','confirmed') AND
+             (json_extract(data,'$.workId')=? OR json_extract(data,'$.goalId')=? OR json_extract(data,'$.runId')=?))
+        ) ORDER BY rowid DESC LIMIT 1
+    `).get(kind, ownerId, projectId, target.account, target.object, target.action, revision ?? null,
+      sessionId, workId ?? null, goalId ?? null, runId);
+    return row ? JSON.parse(String(row.data)) as Operation : undefined;
+  }
+  private registerBatch(call: string, raw: unknown, lookupOnly = false, commandKey?: string): string | undefined {
+    if (!Array.isArray(raw) || !raw.length || raw.length > 32 || !raw.every(validIntent))
+      return '外部操作需逐项填写稳定的 account、object、action 和 state，最多 32 项。';
+    if (new Set(raw.map(businessKey)).size !== raw.length)
+      return '批次内有重复对象。每个账号、动作和对象只能登记一次。请区分不同版本。';
+    const { db } = this.store;
+    const own = !db.isTransaction;
+    if (own) db.exec('BEGIN IMMEDIATE');
+    const reserved: Operation[] = [];
+    try {
+      for (const intent of raw) {
+        const existing = this.existingIntent(intent);
+        // A previous confirmation still fences writes. A new version can only
+        // attach a fresh read-only observation of the same business object.
+        const recheck = lookupOnly && existing?.state === 'confirmed' &&
+          this.previousWorkVersion(existing);
+        if (existing && !recheck) {
+          if (own) db.exec('ROLLBACK');
+          if (open(existing)) {
+            this.prior.delete(existing.id);
+            this.pending.set(existing.id, existing);
+          }
+          return '整批未执行。' + short(existing.id) +
+            (open(existing) ? blocked : this.previousWorkVersion(existing)
+              ? ' 旧版已确认。用 resolve_operation 的 record_pending 登记后只读复核，勿重发。'
+              : ' 已确认原记录，请只处理确实未提交的其余项。');
+        }
+        const intentKey = hash(body(intent));
+        const id = hash(call + '\0' + intentKey);
+        if (this.store.get(kind, id, this.scope.ownerId)) {
+          if (own) db.exec('ROLLBACK');
+          return '整批未执行。该调用编号已使用，请核对原回执。';
+        }
+        reserved.push({
+          ...this.scope, id, commandRef: call, commandKey,
+          ...(recheck && {
+            recheckOf: existing.id, businessId: existing.businessId, commandKey: existing.commandKey,
+          }),
+          name: 'external_item', fingerprint: hash(body(['external_item', intentKey])),
+          intent, intentKey, state: lookupOnly ? 'unknown' : 'dispatching',
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      for (const op of reserved) this.persist(op);
+      if (own) db.exec('COMMIT');
+    } catch (error) {
+      if (own && db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+    this.dispatched = true;
+    for (const op of reserved) {
+      this.pending.set(op.id, op);
+      this.order.set(op.id, ++this.serial);
+    }
+    if (!lookupOnly) this.batches.set(call, reserved);
+  }
   // Synchronous with handing the call to the executor. On a hard exit a
   // dispatching operation stays unresolved, even without a tool-end event.
   start(callId: string, name: string, args: unknown): string | undefined {
@@ -465,6 +577,8 @@ export class OperationJournal {
     // an unresolved external operation, including when the call is rejected.
     if (name === 'session_files') return;
     const id = idOf(this.scope, callId);
+    if (this.reads.has(name) || name === 'browser_observe' || name === 'computer_observe')
+      this.readStarts.set(id, ++this.serial);
     const action = currentAction(name, args);
     const input = { ...dictionary(args) };
     const intent = !this.nativeIntent.has(name)
@@ -477,6 +591,17 @@ export class OperationJournal {
     const ids = targets(name, input, action);
     if (bookkeeping(name, input)) this.auxiliary.add(id);
     if (name === 'bash' || name === 'powershell') {
+      // A retry must not lose its item declarations and thereby evade the
+      // journal. This comparison never stores raw commands or their arguments.
+      if (input.lightmaoIntents === undefined && ids?.[0] && (this.scope.workId || this.scope.goalId)) {
+        const previous = [...this.pending.values(), ...this.confirmed.values()]
+          .find(op => op.commandKey === ids[0]);
+        if (previous) {
+          this.skipped.add(id);
+          return '这条命令已登记过外部操作。' + short(previous.id) +
+            ' 先只读核对原结果。仅对明确未提交的条目重新声明 lightmaoIntents，勿重发。';
+        }
+      }
       const matches = typeof input.replaces === 'string'
         ? [...this.failures.values()].filter(prior => shellCommand(prior.name) &&
             !prior.fingerprint && this.matchesFailure(prior, input.replaces)) : [];
@@ -526,9 +651,25 @@ export class OperationJournal {
     }
     const fingerprint = hash(body(action ? [name, source, input] : [name, input]));
     this.requests.set(id, fingerprint);
+    if ((name === 'bash' || name === 'powershell') && !this.nativeIntent.has(name) && input.lightmaoIntents !== undefined &&
+        (this.scope.workId || this.scope.goalId)) {
+      const reason = this.registerBatch(id, input.lightmaoIntents, false, ids?.[0]);
+      if (reason) {
+        this.skipped.add(id);
+        this.commands.delete(id);
+      }
+      return reason;
+    }
     if (!this.isWrite(name, args)) return;
+    if (this.scope.requireExternal && intent && !validIntent(intent)) {
+      this.skipped.add(id);
+      return '提交未执行。请按实际对象填写稳定的账号、对象、动作和目标状态。';
+    }
     this.dispatched = true;
+    const durable = (this.scope.workId || this.scope.goalId) && validIntent(intent)
+      ? this.existingIntent(intent) : undefined;
     const completed =
+      (durable?.state === 'confirmed' ? durable : undefined) ??
       this.confirmed.get(intentKey ?? fingerprint) ??
       (!intentKey && initialFingerprint ? this.confirmed.get(initialFingerprint) : undefined);
     if (completed) {
@@ -539,7 +680,7 @@ export class OperationJournal {
         (completed.businessId ? ' 业务编号 ' + completed.businessId : '')
       );
     }
-    let previous = [...this.pending.values(), ...this.prior.values()].find((o) =>
+    let previous = durable ?? [...this.pending.values(), ...this.prior.values()].find((o) =>
       intentKey && o.intentKey
         ? o.intentKey === intentKey
         : o.fingerprint === initialFingerprint ||
@@ -619,7 +760,28 @@ export class OperationJournal {
     const meta = dictionary(details),
       order = ++this.serial;
     this.order.set(d.id, order);
+    const readStart = this.readStarts.get(d.id);
+    this.readStarts.delete(d.id);
     if (this.skipped.delete(d.id)) return;
+    const batch = this.batches.get(d.id);
+    if (batch) {
+      this.batches.delete(d.id);
+      for (const item of batch) {
+        if (this.store.get<Operation>(kind, item.id, this.scope.ownerId)?.state !== 'dispatching') {
+          this.pending.delete(item.id);
+          continue;
+        }
+        // Even a zero exit, a log saying "verified" or an output file cannot
+        // certify a remote mutation. The launcher can attest non-dispatch only.
+        item.state = notDelivered(meta) ? 'not_executed' : 'unknown';
+        this.persist(item);
+        this.order.set(item.id, order);
+        if (item.state === 'not_executed') {
+          this.pending.delete(item.id);
+          this.failures.set(item.id, item);
+        }
+      }
+    }
     const op = this.pending.get(d.id);
     const request = this.requests.get(d.id);
     const command = shellCommand(d.name);
@@ -806,7 +968,7 @@ export class OperationJournal {
         ref: d.id,
         name: d.name,
         call: d.toolCallId,
-        order: context?.started ?? order,
+        order: context?.started ?? readStart ?? order,
         external: live,
         source: hash(current?.source ?? provider(d.name)),
         targets: this.objectIds.get(d.id),
@@ -829,6 +991,7 @@ export class OperationJournal {
       tool: op.name,
       action: op.action,
       state: op.state,
+      ...(op.recheckOf && { recheckOf: short(op.recheckOf), businessId: op.businessId }),
       ...(this.prior.has(op.id) && { previousRun: true }),
     };
   }
@@ -837,6 +1000,8 @@ export class OperationJournal {
     const entries = this.entries();
     return (
       '交付前用 resolve_operation 处理下列事项，list 可分页。修改或提交报告不会解除失败。未知先查原单，勿重发。上轮事项仅在相关时处理。' +
+      (entries.some(o => o.commandRef || o.intent && o.requireExternal) ?
+        '按原账号和对象逐项核对。通过浏览器、桌面或只读 MCP 查原记录，actual.state 使用可见原文，核实账号、对象和状态。Shell 输出、报告、写入响应不能替代独立观察。' : '') +
       (entries.some(o => shellCommand(o.name)) ?
         '非必需探查失败可用 diagnosed 逐条说明。换用命令时用 replaces 指定失败引用，输出文件用 outputs；已换方案可用 superseded 引用成功回执和 objects 中的已验证产物。' : '') +
       JSON.stringify({
@@ -929,21 +1094,41 @@ export class OperationJournal {
       );
     return ['*'];
   }
-  private resolve(input: unknown) {
+  private resolve(input: unknown, callId: string) {
     const args = dictionary(input);
     const status = String(args.status);
-    if (status === 'list') {
+    if (status === 'record_pending') {
+      if (!this.scope.requireExternal) throw Error('仅外部委托可补登待核对项。');
+      const reason = this.registerBatch(idOf(this.scope, callId), args.intents, true);
+      if (reason) throw Error(reason);
+      // A late declaration never grants permission to reissue a write. Only
+      // a subsequent independent observation may confirm its result.
+    }
+    if (status === 'list' || status === 'record_pending') {
       const offset = Number(args.offset ?? 0),
         entries = this.entries();
+      const previous = new Map<string, Operation>();
+      if (this.scope.requireExternal && this.scope.workRevision !== undefined) {
+        for (const op of this.confirmed.values())
+          if (op.intent && this.previousWorkVersion(op)) previous.set(businessKey(op.intent), op);
+        for (const op of [...this.confirmed.values(), ...this.pending.values()])
+          if (op.intent && !this.previousWorkVersion(op)) previous.delete(businessKey(op.intent));
+      }
       return {
+        ...(this.scope.requireExternal && { business: externalOperationSummary(this.store, this.scope) }),
+        ...(previous.size && {
+          earlier: [...previous.values()].slice(offset, offset + 8)
+            .map(op => ({ id: short(op.id), intent: op.intent, businessId: op.businessId })),
+          recheck: '旧版已确认项不能重发。本版仍需核实时，先 record_pending 登记所需 intents，再只读查原单，逐项确认。',
+        }),
         operations: entries
           .slice(offset, offset + 8)
           .map((o) => ({ ...this.describe(o), intent: o.intent })),
-        nextOffset: entries.length > offset + 8 ? offset + 8 : null,
+        nextOffset: Math.max(entries.length, previous.size) > offset + 8 ? offset + 8 : null,
       };
     }
     if (dispositions.some((v) => v === status)) {
-      if (!this.required) throw Error('没有需要标记的本轮事项。');
+      if (!this.required && !this.externalIssue()) throw Error('没有需要标记的本轮事项。');
       this.disposition = status as (typeof dispositions)[number];
       this.diagnostic = typeof args.finding === 'string' ? args.finding : undefined;
       return { status, remaining: this.pending.size + this.failures.size };
@@ -1007,6 +1192,7 @@ export class OperationJournal {
     const proof = refs[0];
     const used = new Set(this.used.get(proof.ref));
     const text = proof.external ? this.proofText(proof) : '';
+    const readbacks = new Map<string, string>();
     const ops = [...new Set(args.ids)].map((id) => {
       const matches = [...this.entries(), ...this.lookupFailures.values()].filter(
         (o) => this.matchesFailure(o, id),
@@ -1024,6 +1210,9 @@ export class OperationJournal {
         throw Error('不能使用操作前的回执，请重新核对。');
       if (open(op)) {
         if (op.intent) {
+          const current = this.store.get<Operation>(kind, op.id, this.scope.ownerId);
+          if (!current || !open(current) || current.state !== op.state)
+            throw Error('原操作的状态已经变化，请重新核对原记录。');
           const actual = dictionary(args.actual);
           if (
             !Object.keys(targetFields).every((key) =>
@@ -1037,6 +1226,33 @@ export class OperationJournal {
             throw Error(
               '实查账号、对象、动作或状态与目标不一致。用 list 查看原操作，报告当前进度或继续核对。',
             );
+          const independent = proof.external && proof.ref !== op.id &&
+            (this.reads.has(proof.name) || proof.name === 'browser_observe' || proof.name === 'computer_observe');
+          if (op.recheckOf && (status !== 'confirmed' ||
+            (op.businessId && args.businessId !== undefined && args.businessId !== op.businessId)))
+            throw Error('复核原记录只能使用原业务编号确认，不能改换编号或解除防重。');
+          const businessId = typeof args.businessId === 'string' ? args.businessId : op.businessId;
+          const siblings = new Set([...this.pending.values(), ...this.confirmed.values()]
+            .flatMap(row => row.intent?.account === actual.account && row.intent ? [row.intent.object] : []));
+          const digest = independent && readbackDigest(text, actual as Target, businessId, siblings);
+          if (digest) readbacks.set(op.id, digest);
+          if (op.commandRef || op.requireExternal || this.scope.requireExternal) {
+            if (!digest) throw Error(
+              '请先通过只读工具查原单。回执需显示实查账号，同一条记录内须有对象、状态和所填业务编号，且只匹配一条。勿重发。',
+            );
+            if (status === 'confirmed' && businessId) {
+              const clash = this.store.db.prepare(`
+                SELECT id FROM records WHERE kind=? AND owner=?
+                  AND json_extract(data,'$.projectId')=? AND json_extract(data,'$.sessionId')=?
+                  AND json_extract(data,'$.intent.account')=? AND json_extract(data,'$.intent.action')=?
+                  AND json_extract(data,'$.intent.object')!=? AND json_extract(data,'$.businessId')=?
+                  AND json_extract(data,'$.state')='confirmed'
+                  AND (json_extract(data,'$.workId')=? OR json_extract(data,'$.goalId')=? OR json_extract(data,'$.runId')=?)
+                LIMIT 1`).get(kind, op.ownerId, op.projectId, op.sessionId, op.intent.account,
+                  op.intent.action, op.intent.object, businessId, op.workId ?? null, op.goalId ?? null, op.runId);
+              if (clash) throw Error('这个业务编号已经核对过其他对象。请复核原记录，勿重发。');
+            }
+          }
         }
         const direct = op.id === proof.ref && this.hasBusinessReceipt(op, args.businessId);
         if (
@@ -1060,7 +1276,9 @@ export class OperationJournal {
         )
           throw Error('替代回执必须来自对应的执行工具。命令须实际退出成功，读取列表不能代替执行。');
       }
-      const keys = this.evidenceKeys(op, proof, args, text);
+      const keys = readbacks.has(op.id) && op.intent
+        ? [hash(body([op.intent.account, op.intent.object]))]
+        : this.evidenceKeys(op, proof, args, text);
       if (used.has('*') || keys.some((key) => used.has(key) || (key === '*' && used.size > 0)))
         throw Error('这份回执无法逐项区分原操作。请提供含独立对象编号的清单，或逐项重新核验。');
       for (const key of keys) used.add(key);
@@ -1078,14 +1296,20 @@ export class OperationJournal {
     const affectsDelivery = ops.some((op) => !this.lookupFailures.has(op.id));
     if (affectsDelivery) this.used.set(proof.ref, used);
     for (const op of ops) {
-      const resolved = {
+      const resolved: Operation = {
         ...op,
         state: status as Operation['state'],
         evidence: proof.ref,
+        readback: readbacks.get(op.id),
+        ...(readbacks.has(op.id) && this.previousWorkVersion(op) &&
+          { checkedWorkRevision: this.scope.workRevision }),
+        method: readbacks.has(op.id)
+          ? proof.name === 'browser_observe' || proof.name === 'computer_observe' ? proof.name : 'mcp_read'
+          : undefined,
         actual: args.actual as Target | undefined,
         link,
         checkedAt: new Date().toISOString(),
-        businessId: typeof args.businessId === 'string' ? args.businessId : undefined,
+        businessId: typeof args.businessId === 'string' ? args.businessId : op.businessId,
       };
       this.persist(resolved);
       if (
@@ -1101,6 +1325,13 @@ export class OperationJournal {
       this.failures.delete(op.id);
       this.lookupFailures.delete(op.id);
       if (status === 'not_applied') this.failures.set(op.id, resolved);
+      if (status === 'confirmed' && resolved.intentKey) {
+        for (const prior of this.failures.values())
+          if (prior.id !== op.id && (prior.intentKey === resolved.intentKey ||
+            (prior.commandRef && prior.intent && resolved.intent &&
+              businessKey(prior.intent) === businessKey(resolved.intent))))
+            this.supersede(prior, proof.ref);
+      }
     }
     if (affectsDelivery) {
       this.disposition = undefined;
@@ -1108,56 +1339,62 @@ export class OperationJournal {
     }
     return { status, remaining: this.pending.size + this.failures.size };
   }
-  readonly tool: AgentTool = {
-    name: 'resolve_operation',
-    label: '核对操作结果',
-    executionMode: 'sequential',
-    description:
-      'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（声明过 lightmaoIntent 时必填，未生效也要填实查状态）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补（换命令时 objects 填成功回执中经宿主核对的 outputs）。非必需探查或仅需诊断时用 diagnosed 和单条失败 evidence，说明其不影响交付的原因，不证明任务成功。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。共用清单须能逐项核对对象，用 objects 列回执中可见的原文件名或编号。不能把按钮点击当作发布成功。',
-    parameters: Type.Object(
-      {
-        status: Type.Enum([
-          'list',
-          'confirmed',
-          'not_applied',
-          'superseded',
-          'diagnosed',
-          ...dispositions,
-        ]),
-        ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 32 })),
-        evidence: Type.Optional(
-          Type.String({
-            description:
-              '单条回执。diagnosed 填该失败本身，superseded 填替代成功回执。辅助回读和未找到进程编号可直接纠正，无需核销。',
-          }),
-        ),
-        objects: Type.Optional(
-          Type.Array(field, {
-            description: '回执实际包含的原始对象编号或文件名。核对多项时逐项列出。',
-          }),
-        ),
-        finding: Type.Optional(Type.String({ maxLength: 600 })),
-        actual: Type.Optional(Type.Object(targetFields, { additionalProperties: false })),
-        link: Type.Optional(Type.String({ maxLength: 2048 })),
-        businessId: Type.Optional(Type.String({ maxLength: 160 })),
-        offset: Type.Optional(Type.Integer({ minimum: 0 })),
+  get tool(): AgentTool {
+    return {
+      name: 'resolve_operation',
+      label: '核对操作结果',
+      executionMode: 'sequential',
+      description:
+        'list 分页列待核验项。检查真实目标后提交 ids、evidence 回执及 finding 依据，附 businessId、link 和实查 actual（声明过 lightmaoIntent 时必填，未生效也要填实查状态）。confirmed 已达到目标，not_applied 已核实未生效可重试，superseded 失败已由其他方法弥补（换命令时 objects 填成功回执中经宿主核对的 outputs）。非必需探查或仅需诊断时用 diagnosed 和单条失败 evidence，说明其不影响交付的原因，不证明任务成功。无法完成用 partial/blocked/awaiting_user/unverified。附 finding 交接已完成、阻塞原因及下一步。共用清单须能逐项核对对象，用 objects 列回执中可见的原文件名或编号。不能把按钮点击当作发布成功。',
+      parameters: Type.Object(
+        {
+          status: Type.Enum([
+            'list',
+            ...(this.scope.requireExternal ? ['record_pending'] : []),
+            'confirmed',
+            'not_applied',
+            'superseded',
+            'diagnosed',
+            ...dispositions,
+          ]),
+          ...(this.scope.requireExternal && { intents: Type.Optional(Type.Array(intentSchema, {
+            minItems: 1, maxItems: 32, description: '外部委托已提交但漏登或复用旧版成果时用 record_pending 登记，再只读查单。不会执行提交。',
+          })) }),
+          ids: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 32 })),
+          evidence: Type.Optional(
+            Type.String({
+              description:
+                '单条回执。diagnosed 填该失败本身，superseded 填替代成功回执。辅助回读和未找到进程编号可直接纠正，无需核销。',
+            }),
+          ),
+          objects: Type.Optional(
+            Type.Array(field, {
+              description: '回执实际包含的原始对象编号或文件名。核对多项时逐项列出。',
+            }),
+          ),
+          finding: Type.Optional(Type.String({ maxLength: 600 })),
+          actual: Type.Optional(Type.Object(targetFields, { additionalProperties: false })),
+          link: Type.Optional(Type.String({ maxLength: 2048 })),
+          businessId: Type.Optional(Type.String({ maxLength: 160 })),
+          offset: Type.Optional(Type.Integer({ minimum: 0 })),
+        },
+        { additionalProperties: false },
+      ),
+      execute: async (callId, args) => {
+        try {
+          return {
+            content: [{ type: 'text', text: JSON.stringify(this.resolve(args, callId)) }],
+            details: {},
+          };
+        } catch (e) {
+          return {
+            content: [{ type: 'text', text: (e as Error).message }],
+            details: { failed: true, notExecuted: true },
+          };
+        }
       },
-      { additionalProperties: false },
-    ),
-    execute: async (_, args) => {
-      try {
-        return {
-          content: [{ type: 'text', text: JSON.stringify(this.resolve(args)) }],
-          details: {},
-        };
-      } catch (e) {
-        return {
-          content: [{ type: 'text', text: (e as Error).message }],
-          details: { failed: true, notExecuted: true },
-        };
-      }
-    },
-  };
+    };
+  }
   finish(retry = true) {
     if (!this.required) return;
     const remaining = this.pending.size + this.failures.size;
@@ -1194,11 +1431,18 @@ export class OperationJournal {
     };
     const summary = this.entries()
       .filter(op => !this.prior.has(op.id))
-      .map(op => op.name + ' ' + short(op.id))
+      .slice(0, this.scope.requireExternal ? 4 : undefined)
+      .map(op => (op.commandRef ? '外部操作' : op.name) + ' ' + short(op.id))
       .join('、');
-    run.error = labels[status] + '。还有 ' + run.delivery.refs.length + ' 项待核实（' + summary + '）。' +
+    run.error = !run.delivery.refs.length
+      ? labels[status] + '。外部委托尚未取得可核实的回执。'
+      : labels[status] + '。还有 ' + run.delivery.refs.length + ' 项待核实（' + summary + '）。' +
       (this.pending.size ? '外部操作结果尚未确认，继续时请先核对原记录，避免重复提交。' :
         '请打开执行详情核对已有结果。');
+    if (this.scope.requireExternal) {
+      const verified = externalOperationSummary(this.store, this.scope).confirmed;
+      if (verified) run.error = '已核实 ' + verified + ' 项外部操作。' + run.error;
+    }
     const reason =
       this.diagnostic ?? [...this.failures.keys()].map((id) => this.errors.get(id)).find(Boolean);
     if (reason) run.error += '\n' + reason;

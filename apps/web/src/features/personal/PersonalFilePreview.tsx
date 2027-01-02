@@ -152,7 +152,7 @@ export function PersonalFilePreview({
   close: () => void;
 }) {
   const [revision, setRevision] = useState(0);
-  const name = target.path.split('/').at(-1) || '文件预览';
+  const name = target.path.split(/[\\/]/).at(-1) || '文件预览';
   return (
     <Modal title={name} wide onClose={close}>
       <div className="personal-file-preview" tabIndex={0} aria-label={target.path}>

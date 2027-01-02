@@ -859,7 +859,9 @@ export class IsolatedExecutor {
               sensitive: false,
               ...(operation === 'snapshot_skill'
                 ? skillSnapshotLimits
-                : operation === 'commit_game_asset_bundle'
+                : operation === 'hash_file' && args.delivery === true
+                  ? { timeoutMs: 120000 }
+                  : operation === 'commit_game_asset_bundle'
                   ? { timeoutMs: 60000 }
                   : {}),
             },

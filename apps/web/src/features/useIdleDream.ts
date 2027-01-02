@@ -5,12 +5,13 @@ import type { idleBudget } from '../../../agent/dream-idle';
 export type IdleReview = ReturnType<typeof idleBudget>;
 export const idleSettingsChanged = 'lightmao:idle-review';
 
-// Send only an authenticated pulse for the selected project. The host owns
-// the actual budget, workload gate and lock across desktop windows.
-export function useIdleDream(owner?: string, project?: string, busy = false) {
+// Global chat has no project scope. Only the host chooses among the signed-in
+// owner's enabled projects and checks their current authorization and budget.
+export function useIdleDream(owner?: string, project?: string, busy = false, personal = false) {
   useEffect(() => {
-    if (!owner || !project || busy || currentAuthUser() !== owner) return;
-    const path = '/local/projects/' + encodeURIComponent(project) + '/memory/idle-review';
+    if (!owner || busy || currentAuthUser() !== owner || (!personal && !project)) return;
+    const path = personal ? '/local/memory/idle-review' :
+      '/local/projects/' + encodeURIComponent(project!) + '/memory/idle-review';
     const controller = new AbortController();
     let timer: ReturnType<typeof setInterval> | undefined;
     let running = false;
@@ -34,6 +35,10 @@ export function useIdleDream(owner?: string, project?: string, busy = false) {
     const check = () => {
       const request = ++sequence;
       clearInterval(timer);
+      if (personal) {
+        timer = setInterval(tick, 180_000);
+        return;
+      }
       void api<IdleReview>(path, { signal: controller.signal })
         .then((value) => {
           if (value.dailyRuns && request === sequence && !controller.signal.aborted)
@@ -48,5 +53,5 @@ export function useIdleDream(owner?: string, project?: string, busy = false) {
       clearInterval(timer);
       window.removeEventListener(idleSettingsChanged, check);
     };
-  }, [owner, project, busy]);
+  }, [owner, project, busy, personal]);
 }

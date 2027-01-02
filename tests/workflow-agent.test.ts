@@ -240,6 +240,7 @@ test(
     let calls = 0;
     let reviews = 0;
     let reports = 0;
+    let executionRoot: string;
     let scaffoldCalls = 0;
     let budgetMainCalls = 0;
     // These fixtures intentionally stop at a real user-owned choice. An
@@ -373,7 +374,7 @@ test(
           tool = ['write_file', { path: 'goal.txt', content: 'actual-persisted-evidence' }];
         else if (lastToolName === 'write_file') tool = ['read_file', { path: 'goal.txt' }];
         else if (lastToolName === 'read_file')
-          tool = ['complete_goal', { report: { findings: '核对当前项目交付文件，结果符合指定目标。', verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。', limitations: '仅核对本次交付。' }, evidence: [{ kind: 'file', ref: 'goal.txt' }] }];
+          tool = ['complete_goal', { report: { findings: '核对当前项目交付文件，结果符合指定目标。', verification: '检查本次写入和原文件的当前版本，文件内容与要求一致。', limitations: '仅核对本次交付。' }, evidence: [{ kind: 'file', ref: join(executionRoot, 'goal.txt') }] }];
         else if (lastToolName === 'complete_goal')
           tool = ['write_file', { path: 'post-completion.txt', content: 'must not execute' }];
       }
@@ -444,6 +445,7 @@ test(
       const project = (
         await local.app.inject({ method: 'GET', url: '/local/bootstrap', headers })
       ).json<LocalBootstrap>().projects[0];
+      executionRoot = project.root;
       const create = async () =>
         (
           await local.app.inject({
@@ -506,8 +508,9 @@ test(
       assert.equal(audit.goalReport, 'project');
       assert.ok(audit.reportVersion?.version);
       assert.ok(audit.reportVersion?.id);
-      assert.match(audit.ref, /^\.lightmao\/reports\/goal-/);
-      const report = await readFile(join(project.root, audit.ref), 'utf8');
+      assert.ok(audit.ref.startsWith(join(project.root, '.lightmao', 'reports', 'goal-')));
+      assert.equal(goal.evidence[0].ref, join(project.root, 'goal.txt'));
+      const report = await readFile(audit.ref, 'utf8');
       assert.match(report, /goal.txt/);
       const response = await local.app.inject({
         method: 'GET', url: '/local/sessions/' + session.id + '/goal/report/' + audit.sha256, headers,

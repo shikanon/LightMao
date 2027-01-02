@@ -230,7 +230,8 @@ export function activePlanStep(plan: AgentPlan | undefined, sourceVersion?: stri
   return { ...step, editTarget };
 }
 export function planEvidenceMatches(expected: NonNullable<PlanStep['expectedEvidence']>[number], actual: GoalEvidence) {
-  return expected.kind === actual.kind && (!expected.ref || expected.ref === actual.ref) &&
+  return expected.kind === actual.kind && (!expected.ref || expected.ref === actual.ref ||
+    (actual.kind === 'file' && expected.ref === actual.projectRef)) &&
     (!expected.sha256 || expected.sha256 === actual.sha256) &&
     (expected.minScore === undefined || (actual.kind === 'visual-assessment' &&
       Number.isInteger(actual.assessment?.score) &&

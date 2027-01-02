@@ -81,6 +81,12 @@ export function mockCompletion(body: Completion, res: ServerResponse, output?: T
     res.write('data: ' + JSON.stringify(chunk) + '\n\n');
   }
   const lastText = JSON.stringify(body.messages[last]?.content ?? '');
+  if (output?.personalReply && lastText.includes('personalGoalReview')) {
+    frame({ role:'assistant', content:JSON.stringify({verdict:'complete',reason:'已核对本次文件交付。',refs:['file-0']}) });
+    frame({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (output?.personalReply && lastText.includes('currentUser')) {
     frame({ role:'assistant', content: JSON.stringify(output.personalReply(lastText)) });
     frame({}, 'stop');

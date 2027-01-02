@@ -3,7 +3,7 @@ import type {
   PersonalSidebarFile,
   PersonalSidebarPage,
 } from '../../../packages/shared/personal-agent.ts';
-import { validProjectPath } from '../../../packages/shared/media-canvas-state.ts';
+import { validDeliveryPath } from '../../../packages/shared/run-results.ts';
 import type { Account, RecordMessage } from './account.ts';
 import { personalDisplayText } from './display.ts';
 import { fileOrigin, personalProject } from './reports.ts';
@@ -115,7 +115,7 @@ function* files(a: Account): Generator<PersonalSidebarFile> {
     // Receipts refer to live project paths. Keep their newest mention, but
     // never coalesce files across sessions or immutable workspace versions.
     for (const path of m.files ?? []) {
-      if (!validProjectPath(path) || /[:?#]/.test(path)) continue;
+      if (!validDeliveryPath(path)) continue;
       const key = JSON.stringify([sessionId, path]);
       if (seen.has(key)) continue;
       seen.add(key);

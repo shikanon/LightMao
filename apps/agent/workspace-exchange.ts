@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, isAbsolute, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../../packages/shared/store.ts';
 import type { WorkspaceRef } from '../../packages/shared/session-workspace.ts';
@@ -66,6 +66,23 @@ export function recoverExchanges(store: Store, dataDir: string) {
       /* A locked or unverified entry must not interrupt startup. */
     }
   }
+}
+
+// A stage names new files before the temporary path exists. Hand the model
+// their absolute destinations, then accept only this exchange's outputs.
+function outputManifest(directory: string, outputs: string[]) {
+  const base = join(directory, 'outputs');
+  const names = outputs.map(path => {
+    if (isAbsolute(path)) {
+      const local = relative(base, path);
+      if (isAbsolute(local) || join(base, local) !== path) throw Error('输出不属于本次临时目录。');
+      path = local.split(sep).join('/');
+    }
+    pathParts(path);
+    return path;
+  });
+  if (new Set(names).size !== names.length) throw Error('请勿重复声明同一输出。');
+  return names;
 }
 
 function readOutput(root: string, path: string) {
@@ -133,7 +150,7 @@ export class WorkspaceExchange {
     if (!Array.isArray(input)) throw Error('请用 sources 指定输入文件版本。');
     if (!Array.isArray(outputs) || new Set(outputs).size !== outputs.length)
       throw Error('outputs 需要无重复的相对路径清单。');
-    outputs.forEach(pathParts);
+    if (!this.active) outputs.forEach(pathParts);
     const sources = input.map((ref) => {
       if (!ref?.id || !Number.isSafeInteger(ref.version) || ref.version < 1)
         throw Error('需要确切的输入 id 和 version。');
@@ -141,12 +158,14 @@ export class WorkspaceExchange {
       return { id, version, path, fixed: true };
     });
     if (this.active) {
+      const directory = rootOf(this.dataDir, this.active.entry);
+      outputs = outputManifest(directory, outputs);
       if (
         JSON.stringify(sources) !== JSON.stringify(this.active.sources) ||
         JSON.stringify(outputs) !== JSON.stringify(this.active.outputs)
       )
         throw Error('请先 collect 当前输出。');
-      return { directory: rootOf(this.dataDir, this.active.entry), sources, outputs };
+      return { directory, sources, outputs: outputs.map(path => join(directory, 'outputs', path)) };
     }
     const base = resolve(this.dataDir, 'workspace-exchanges');
     mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -178,7 +197,7 @@ export class WorkspaceExchange {
       }
       this.active = { entry, sources, outputs: [...outputs] };
       live.add(id);
-      return { directory, sources, outputs };
+      return { directory, sources, outputs: outputs.map(path => join(directory, 'outputs', path)) };
     } catch (error) {
       remove(this.files.db, this.dataDir, entry);
       throw error;
@@ -197,7 +216,7 @@ export class WorkspaceExchange {
     if (!Array.isArray(outputs) || new Set(outputs).size !== outputs.length)
       throw Error('outputs 需要无重复的相对路径清单。');
     const root = rootOf(this.dataDir, active.entry);
-    const manifest = outputs.map((path) => readOutput(root, path));
+    const manifest = outputManifest(root, outputs).map((path) => readOutput(root, path));
     const sources = active.sources.map(({ id, version }) => ({ id, version, fixed: true }));
     const items = atomic(this.files.db, () =>
       manifest.map(({ path, text }) => {

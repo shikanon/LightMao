@@ -25,6 +25,8 @@ export interface TaskConstraint {
   action: (typeof taskActions)[number];
   value: 'require' | 'forbid';
   command?: string;
+  /** Host-only project key for source edits and version-bound repairs. */
+  projectRef?: string;
   /** A single named delivery. Rows count data records, excluding the header. */
   path?: string;
   format?: 'json' | 'csv' | 'tsv' | 'raw';

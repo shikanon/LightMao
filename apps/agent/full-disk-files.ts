@@ -75,7 +75,8 @@ export type SeparateFile = {
 
 // Resolve aliases before choosing a worker. A path into the project, including
 // an external symlink to its directory, must go through the usual project hooks.
-export async function resolveFileTarget(project: string, operation: string, raw: unknown, host: FileHost = localHost):
+export async function resolveFileTarget(project: string, operation: string, raw: unknown, host: FileHost = localHost,
+  maxLength = 400):
   Promise<string | SeparateFile | undefined> {
   const tool = operation === 'read_file_page' || operation === 'read_file_json' ? 'read_file' : operation;
   if (!fullDiskFileTools.has(tool) || typeof raw !== 'string' || !raw) return;
@@ -88,7 +89,7 @@ export async function resolveFileTarget(project: string, operation: string, raw:
   const home = input === '~' || input.startsWith('~/');
   if (!home && !paths.isAbsolute(input) && !input.split('/').includes('..') && !input.includes('.lightmao'))
     return input === raw ? undefined : input;
-  if (raw.length > 400 || raw.includes('\0')) throw Error('文件路径无效或超过 400 字符');
+  if (raw.length > maxLength || raw.includes('\0')) throw Error(`文件路径无效或超过 ${maxLength} 字符`);
   const base = await host.realpath(project);
   const target = home ? paths.resolve(host.homedir(), '.' + input.slice(1)) : paths.resolve(base, input);
   let path = inside(base, target, paths);

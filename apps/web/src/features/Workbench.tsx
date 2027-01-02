@@ -257,7 +257,7 @@ export function Workbench({
     window.addEventListener('lightmao:file-change-undone', refresh);
     return () => window.removeEventListener('lightmao:file-change-undone', refresh);
   }, []);
-  const liveResults = useMemo(() => liveRunResults(runEvents, s?.activeRunId), [s?.activeRunId, runEvents]);
+  const liveResults = useMemo(() => liveRunResults(runEvents, s?.activeRunId, project?.root), [s?.activeRunId, runEvents, project?.root]);
   const liveDraft = useMemo(() => {
     const event = runEvents.findLast((e) => e.runId === s?.activeRunId && e.type === 'workspace.draft');
     if (!event) return;

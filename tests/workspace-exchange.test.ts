@@ -40,14 +40,15 @@ function setup(t: TestContext) {
 test('stage pins exact versions, collect imports only listed candidates and never overwrites the original', (t) => {
   const { exchange, files, dir, store } = setup(t);
   const ref = files.capture('file', '数据/a.csv', '甲');
-  const { directory } = exchange.stage([ref]);
-  assert.equal(exchange.stage([ref]).directory, directory);
+  const { directory, outputs } = exchange.stage([ref], ['result.csv']);
+  assert.deepEqual(outputs, [join(directory, 'outputs', 'result.csv')]);
+  assert.equal(exchange.stage([ref], outputs).directory, directory);
   files.capture('file', '数据/a.csv', '乙', ref);
   recoverExchanges(store, dir);
   assert.equal(readFileSync(join(directory, 'inputs/数据/a.csv'), 'utf8'), '甲');
   writeFileSync(join(directory, 'outputs/result.csv'), '丙');
   writeFileSync(join(directory, 'outputs/ignore.cache'), 'cache');
-  const { items } = exchange.collect(['result.csv']);
+  const { items } = exchange.collect(outputs);
   assert.equal(items.length, 1);
   assert.equal(files.get(items[0]).kind, 'candidate');
   assert.equal(files.text(items[0]), '丙');
@@ -94,10 +95,13 @@ test('tool only advertises exchange actions with a configured runtime, close and
   const enabled = new SessionWorkspaceTools(files, { ...options, exchange });
   assert(!JSON.stringify(plain.tool.parameters).includes('stage'));
   await assert.rejects(plain.tool.execute('1', { action: 'stage', sources: [] }), /不支持/);
-  const result = await enabled.tool.execute('2', { action: 'stage', sources: [] });
+  await assert.rejects(enabled.tool.execute('rel', {action:'stage',outputs:['out.txt']}), /outputNames/);
+  const result = await enabled.tool.execute('2', { action: 'stage', sources: [], outputNames:['out.txt'] });
   const entry = result.content[0];
   assert(entry.type === 'text');
-  const { directory } = JSON.parse(entry.text);
+  const { directory, outputs } = JSON.parse(entry.text);
+  assert.deepEqual(outputs,[join(directory,'outputs','out.txt')]);
+  await assert.rejects(enabled.tool.execute('bad',{action:'collect',outputs:['out.txt']}), /绝对路径/);
   assert(existsSync(directory));
   const id = randomUUID(),
     orphan = join(dir, 'workspace-exchanges', id);

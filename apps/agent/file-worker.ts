@@ -47,6 +47,7 @@ async function main() {
       operation: string;
       args: {
         path?: string;
+        delivery?: boolean;
         sourcePaths?: string[];
         browserPreview?: boolean;
         sourceObservationFocus?: {line:number;column:number};
@@ -128,7 +129,7 @@ async function main() {
       value = jsonSourcePage(text, args);
     }
     else if (operation === 'read_file') value = await readProjectFile(root, args.path!);
-    else if (operation === 'hash_file') value = await projectFileDigest(root, args.path!);
+    else if (operation === 'hash_file') value = await projectFileDigest(root, args.path!, args.delivery);
     else if (operation === 'read_file_page') {
       value = await readTextPage(root, args);
     } else if (operation === 'write_file')

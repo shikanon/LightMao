@@ -54,14 +54,18 @@ test(
       referenceIds: new Set(),
       assetIds: new Set(),
     } as unknown as VisualRunOptions);
-    const [inspect, review] = createVisualReviewTools(run, [
+    const [capture, inspect, review] = createVisualReviewTools(run, [
+      'capture_visual_output',
       'inspect_visual_frame',
       'review_visual_output',
     ]);
-    const captured = await run.capture(
-      { path: 'index.html', checks: { review: true }, viewports: [{ width: 480, height: 360 }] },
-      signal,
-    );
+    await assert.rejects(capture.execute('call', { path: 'index.html' }, signal), /绝对路径/);
+    const path = join(root, 'index.html');
+    const captured = (await capture.execute('call', {
+      path, checks: { review: true }, viewports: [{ width: 480, height: 360 }],
+    }, signal)).details as Awaited<ReturnType<VisualRun['capture']>>;
+    assert.equal(captured.input.path, path);
+    assert.equal(captured.basicCheck.path, path);
     const candidate = await artifacts.experiment(captured.id, {
       path: 'index.html',
       edits: [{ oldText: 'Hello', newText: 'Welcome' }],

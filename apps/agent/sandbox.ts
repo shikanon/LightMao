@@ -74,12 +74,12 @@ export function inspectGodotIntegration(root: string, args: unknown, signal?: Ab
     snapshot: () => snapshotEngineProject(root, false, false, sourcePaths),
   }, signal);
 }
-export async function projectFileDigest(root: string, path: string) {
+export async function projectFileDigest(root: string, path: string, delivery = false) {
   const file = await open(await projectPath(root, path), constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const before = await file.stat();
-    if (!before.isFile() || before.nlink !== 1 || before.size > 64 * 1024 * 1024)
-      throw Error('仅校验64MB内普通文件');
+    if (!before.isFile() || before.nlink !== 1 || before.size > (delivery ? 8192 : 64) * 1024 * 1024)
+      throw Error(delivery ? '仅校验 8 GiB 内普通交付文件' : '仅校验64MB内普通文件');
     const sha = createHash('sha256'),
       buffer = Buffer.alloc(1024 * 1024);
     let total = 0;
@@ -572,7 +572,9 @@ export function createProjectTools(
       }
       if (operation === 'list_files')
         return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], details: target?.details ?? {} };
-      if (target) return { ...result(value), details: target.details };
+      if (target) return { ...result(value), details: { ...target.details,
+        ...(mutation && 'externalFile' in target.details && { externalPath: target.absolute }),
+      } };
       return result(value);
     } catch (error) {
       const e = error as Error & { code?: string; statusCode?: number; directoryObservation?: unknown };

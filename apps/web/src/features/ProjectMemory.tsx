@@ -353,10 +353,15 @@ export function ProjectMemory({ projectId, writable, onClose }: MemoryProps) {
   }, [base, rev]);
   useEffect(() => {
     const c = new AbortController();
-    void api<DreamCandidate[]>(base + '/dream-candidates', { signal: c.signal })
+    const refresh = () => void api<DreamCandidate[]>(base + '/dream-candidates', { signal: c.signal })
       .then((v) => !c.signal.aborted && C(v))
       .catch(() => {});
-    return () => c.abort();
+    refresh();
+    window.addEventListener('lightmao:idle-review-done', refresh);
+    return () => {
+      c.abort();
+      window.removeEventListener('lightmao:idle-review-done', refresh);
+    };
   }, [base, rev]);
   const act = async (f: () => Promise<unknown>) => {
     B(true);

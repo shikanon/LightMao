@@ -814,7 +814,7 @@ test('replacement commands need a specific failure or the full set of verified o
   const { call, journal, record, resolve, store, current } = await lookupFixture(t);
   const exit = { status: 'exited', exit_code: 0 };
   const fail = { failed: true, status: 'failed', exit_code: 1 };
-  const outputs = ['audio.wav', 'clip.mp4'];
+  const outputs = ['/first-project/audio.wav', '/first-project/clip.mp4'];
   const one = call('bash', { command: 'original', outputs }, fail);
   const two = call('bash', { command: 'measure' }, fail);
   const unrelated = call('bash', { command: 'pwd' }, exit);
@@ -825,7 +825,9 @@ test('replacement commands need a specific failure or the full set of verified o
   const terminal = call('process_read', { process_id: 'job' }, { ...exit, process_id: 'job' });
   assert.equal(record(two).evidence, terminal);
   call('bash', { command: 'original' }, exit);
-  call('bash', { command: 'partial', replaces: one, outputs: ['audio.wav'] }, { ...exit, outputs: ['audio.wav'] });
+  call('bash', { command: 'partial', replaces: one, outputs: [outputs[0]] }, { ...exit, outputs: [outputs[0]] });
+  const other = ['/other-project/audio.wav','/other-project/clip.mp4'];
+  call('bash', {command:'wrong-project', replaces:one, outputs:other}, {...exit, outputs:other});
   assert.equal(record(one).state, 'failed');
   const final = call('bash', { command: 'alternative', outputs }, { ...exit, outputs });
   assert.equal(record(one).evidence, final);

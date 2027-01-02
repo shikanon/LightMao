@@ -134,13 +134,14 @@ test(`completed file results survive restart and respect project and file scope 
   }
   const done = await until(b => !!(b.stats.completed || b.stats.blocked));
   const task = done.lanes[0].tasks[0];
-  assert.deepEqual(task.result, { runId: task.runId, firstFile: path, fileCount: 1 });
+  const absolute = join(project.root, path);
+  assert.deepEqual(task.result, { runId: task.runId, firstFile: absolute, fileCount: 1 });
   await restart();
   const result = await good<BoardResult>(tasks + '/' + task.id + '/result');
-  assert.deepEqual(result.files, [path]);
+  assert.deepEqual(result.files, [absolute]);
   const empty = await good<SessionView>('/local/sessions', { projectId: project.id });
   const recent = (id: string) => good<{ path?: string }>('/local/sessions/' + id + '/recent-result');
-  assert.deepEqual(await recent(empty.id), { path });
+  assert.deepEqual(await recent(empty.id), { path: absolute });
   const specialized = await good<SessionView>('/local/sessions', {
     projectId: project.id, expertTeamChoice: 'content-creation',
   });

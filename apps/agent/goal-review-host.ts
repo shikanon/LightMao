@@ -12,6 +12,7 @@ import {
   type GoalReviewCapacityOptions,
 } from './goal-supervisor-protocol.ts';
 import { z } from 'zod';
+import type { ExternalOperationSummary } from './external-operation-evidence.ts';
 
 /** Supplied by authenticated host reads, never by a model or conversation text. */
 export interface MainExecutionAuthority {
@@ -25,6 +26,7 @@ export interface MainExecutionAuthority {
   authorizedTools: readonly string[];
   pendingCapabilityRequests: readonly { id: string; pluginId: string }[];
   externalReceipts: 'none' | 'pending' | 'unknown';
+  externalOperations?: ExternalOperationSummary;
 }
 
 // The reviewer only needs the scope decision for the source run. Keep unrelated
@@ -140,6 +142,7 @@ function assessBlockingFacts(
       Date.parse(current.observedAt) < Date.parse(goal.updatedAt) ||
       Date.parse(current.observedAt) < Date.parse(original.observedAt) ||
       current.permissionRevision !== original.permissionRevision ||
+      current.externalOperations?.digest !== original.externalOperations?.digest ||
       JSON.stringify([...new Set(current.authorizedTools)].sort()) !==
         JSON.stringify([...new Set(original.authorizedTools)].sort())
     )
@@ -316,6 +319,7 @@ export function mainReviewSnapshot(
               ({ id, pluginId }) => ({ id, pluginId }),
             ),
             externalReceipts: authority.externalReceipts,
+            ...(authority.externalOperations && { externalOperations: authority.externalOperations }),
           },
         }
       : {}),

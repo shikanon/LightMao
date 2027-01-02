@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { posix } from 'node:path';
+import { isAbsolute, posix } from 'node:path';
+import { projectDeliveryPath } from './delivery-files.ts';
 import { Store, TOOL_CONTEXT_INDEX, TOOL_CONTEXT_JSON } from '../../packages/shared/store.ts';
 import type {
   AgentGoal,
@@ -76,6 +77,7 @@ export function goalWorkingSet(input: {
   ].slice(-(limits.runs - (input.includeCurrentRun ? 1 : 0)));
   if (input.includeCurrentRun) runs.push(scope.runId);
   const candidates: { id: string; seq: number }[] = [];
+  const runRoots = new Map<string, string>();
   for (const id of runs) {
     const run = store.get<Run>('run', id, scope.ownerId);
     if (
@@ -88,6 +90,7 @@ export function goalWorkingSet(input: {
         (run.status === 'running' || !run.endedAt))
     )
       continue;
+    if (run.deliveryRoot && isAbsolute(run.deliveryRoot)) runRoots.set(id, run.deliveryRoot);
     candidates.push(
       ...(store.db
         .prepare(
@@ -179,10 +182,17 @@ export function goalWorkingSet(input: {
       };
       if (d.name === 'read_file') {
         const i = inspectionSchema.parse(result.details?.inspection);
-        const path = normalizeReadPath(a.path);
+        const local = (raw: string) => {
+          if (!isAbsolute(raw)) return normalizeReadPath(raw);
+          const root = runRoots.get(d.runId);
+          const file = root && projectDeliveryPath(root, raw);
+          if (!file) throw Error('Unbound project read');
+          return normalizeReadPath(file);
+        };
+        const path = local(a.path);
         if (
           (i.origin && i.origin !== 'project-file') ||
-          i.path !== path ||
+          local(i.path) !== path ||
           files.get(path) !== i.fileSha256
         )
           throw Error('Stale file observation');
@@ -203,7 +213,7 @@ export function goalWorkingSet(input: {
             contents.length > (a.limit ?? 2400) ||
             contents.length > 4000 ||
             contents.length !== i.end - i.offset ||
-            normalizeReadPath(header.path) !== path ||
+            local(header.path) !== path ||
             header.sha256 !== i.fileSha256 ||
             header.offset !== i.offset ||
             header.totalChars !== i.totalChars ||

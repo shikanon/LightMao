@@ -1,3 +1,5 @@
+import { isAbsolute, join } from 'node:path';
+import { projectToolPaths } from './delivery-files.ts';
 import { Type } from 'typebox';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -11,6 +13,21 @@ import { UnsettledReview } from './visual-review-transport.ts';
 import { safeDiagnosticText } from '../../packages/shared/provider-error.ts';
 
 const fixed = { additionalProperties: false };
+
+// The render worker and write leases use project-local keys. Expose only
+// bound file references to the model, including failed and candidate checks.
+function visualReceipt(root: string, raw: unknown): unknown {
+  if (!root || !raw || typeof raw !== 'object') return raw;
+  if (Array.isArray(raw)) return raw.map(row => visualReceipt(root, row));
+  const result = { ...raw } as Record<string, unknown>;
+  for (const key of ['path', 'changePath']) {
+    const path = result[key];
+    if (typeof path === 'string' && !isAbsolute(path)) result[key] = join(root, path);
+  }
+  for (const key of ['input', 'previewEdits', 'basicChecks', 'basicCheck', 'baseline', 'candidate'])
+    if (key in result) result[key] = visualReceipt(root, result[key]);
+  return result;
+}
 const path = Type.String({ minLength: 1, maxLength: 400 });
 const uuid = Type.String({ format: 'uuid' });
 const captured = Type.Union([uuid, Type.Literal('latest')]);
@@ -86,7 +103,9 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
             prepareArguments: (raw: unknown) =>
               resolveCapture(raw, name === 'inspect_visual_frame'),
           }
-        : {}),
+        : ['create_visual_experiment', 'promote_visual_candidate'].includes(name)
+          ? { prepareArguments: (raw: unknown) => o.artifacts.root ? projectToolPaths(o.artifacts.root, raw) : raw }
+          : {}),
       execute: async (_, args, callSignal) => {
         const signal = callSignal ? AbortSignal.any([callSignal, o.signal]) : o.signal;
         signal.throwIfAborted();
@@ -97,7 +116,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
           const value = await execute(args, signal);
           return name === 'inspect_visual_frame'
             ? (value as ReturnType<typeof directImageReadResult>)
-            : reply(value);
+            : reply(visualReceipt(o.artifacts.root, value));
         } catch (error) {
           signal.throwIfAborted();
           if (
@@ -106,7 +125,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
           )
             throw error;
           run.unsettled();
-          return reply({
+          return reply(visualReceipt(o.artifacts.root, {
             failed: true,
             outcome: 'unknown',
             ...(error instanceof UnsettledReview && error.basicChecks
@@ -114,7 +133,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
               : {}),
             reason: safeDiagnosticText((error as Error).message, 500),
             grantsAcceptance: false,
-          });
+          }));
         }
       },
     });
@@ -122,10 +141,10 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'capture_visual_output',
     '采集作品画面与网页截图',
-    '后台采集项目 HTML、图片、SVG、PDF 或 PPTX 并返回基础提示 basicCheck，仅供参考。按目标选 checks：responsive 双视口、interaction 输入类型、visibleChange 操作后画面变化、maxLoadMs 本地加载上限、allPages 逐页、solidColor 预期纯色、reference 要求真实参考、review 将独立评审列为验收项。需评审时另调 review_visual_output。actionIds 从入口重放，文档从第 1 页开始。',
+    '用项目文件绝对路径后台采集 HTML、图片、SVG、PDF 或 PPTX 并返回基础提示 basicCheck，仅供参考。按目标选 checks：responsive 双视口、interaction 输入类型、visibleChange 操作后画面变化、maxLoadMs 本地加载上限、allPages 逐页、solidColor 预期纯色、reference 要求真实参考、review 将独立评审列为验收项。需评审时另调 review_visual_output。actionIds 从入口重放，文档从第 1 页开始。',
     Type.Object(
       {
-        path,
+        path: short(4096),
         checks: Type.Optional(Type.Unsafe(checks)),
         page: Type.Optional(Type.Integer({ minimum: 1, maximum: 10000 })),
         viewports: Type.Optional(
@@ -139,7 +158,13 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
       },
       fixed,
     ),
-    async (raw, s) => run.capture(visualCaptureInputSchema.parse(raw), s),
+    async (raw, s) => {
+      const path = (raw as { path?: unknown })?.path;
+      if (o.artifacts.root && (typeof path !== 'string' || !isAbsolute(path)))
+        throw Error('采集验收文件须使用完整绝对路径。本次项目根目录为 ' + JSON.stringify(o.artifacts.root));
+      const local = o.artifacts.root ? projectToolPaths(o.artifacts.root, raw) : raw;
+      return run.capture(visualCaptureInputSchema.parse(local), s);
+    },
   );
   add(
     'inspect_visual_frame',
@@ -188,7 +213,8 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
         sample.sample,
         sample.bytes,
       );
-      const { basicCheck } = await run.metrics(art, s);
+      const { basicCheck: local } = await run.metrics(art, s);
+      const basicCheck = visualReceipt(o.artifacts.root, local);
       result.content.push({ type: 'text', text: JSON.stringify({ basicCheck }) });
       return { ...result, details: { ...result.details, basicCheck } };
     },
@@ -233,7 +259,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'create_visual_experiment',
     '创建视觉实验',
-    '从单版 reviewId 复制同一基线，声明假设和成功标志。在隔离副本精确编辑一个源文件，或用同类型图片、PDF、PPTX 替换。HTML 可用 related 同时试改至多三个相关文件，多文件仅预览与盲评，胜出后按原文哈希逐个编辑并复验。返回候选 id，不更改工作区。',
+    '从单版 reviewId 复制同一基线，声明假设和成功标志。使用项目文件绝对路径，在隔离副本精确编辑一个源文件，或用同类型图片、PDF、PPTX 替换。HTML 可用 related 同时试改至多三个相关文件，多文件仅预览与盲评，胜出后按原文哈希逐个编辑并复验。返回候选 id，不更改工作区。',
     Type.Object(
       {
         reviewId: digest,
@@ -277,7 +303,7 @@ export function createVisualReviewTools(run: VisualRun, allowed: readonly string
   add(
     'promote_visual_candidate',
     '应用或回滚候选',
-    '用双版 reviewId 和准确的修改路径，版本匹配时应用胜出候选，或撤销该次应用。不能覆盖后续编辑。写后须重新核验。',
+    '用双版 reviewId 和修改文件的绝对路径，版本匹配时应用胜出候选，或撤销该次应用。不能覆盖后续编辑。写后须重新核验。',
     Type.Object(
       {
         reviewId: digest,

@@ -31,6 +31,7 @@ export interface GoalAssessmentObservation {
   wholeGameVerified: false;
 }
 export interface GoalVerifiedObservation {
+  projectRef?: string;
   kind: 'file' | 'engine-job' | 'playtest' | 'media-job' | 'visual-assessment' | 'audio-assessment' | 'motion-assessment' | 'event-observation';
   ref: string;
   sha256: string;

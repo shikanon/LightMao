@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { registerLocalAttachmentRoutes } from '../local-attachments.ts';
 import { type Account, type Note, type RecordMessage, reject, activeWork } from './account.ts';
+import { releasePersonalGoal } from './goals.ts';
 import { PersonalSoulStore, soulLimit } from './soul.ts';
 import { forget, remember, sensitiveNote, suggest } from './context.ts';
 import { searchPersonal, locateMessage } from './history.ts';
@@ -350,6 +351,7 @@ export function registerPersonal(
     im.leave(a);
     a.transaction(() => {
       for (const w of a.works()) {
+        releasePersonalGoal(a,w);
         const binding = w.binding ?? w.previous?.at(-1);
         if (binding) service.host.board.retirePersonal(a.owner, w.id, binding, true);
       }
@@ -364,7 +366,7 @@ export function registerPersonal(
           });
         else a.remove('message', m.id);
       }
-      for (const kind of ['work', 'brief', 'suggestion'] as const)
+      for (const kind of ['work', 'brief', 'assessment', 'suggestion'] as const)
         for (const row of a.list<{ id: string }>(kind)) a.remove(kind, row.id);
       a.saveDraft({ revision: draft.revision, text: '', attachments: [] });
       a.cleared();
