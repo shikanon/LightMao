@@ -10,7 +10,10 @@ import { newVerificationRun } from './verification-output.mjs';
 
 const dataDir = await newVerificationRun('phone');
 const choice = { question: '测试项目要创建成哪种类型？', options: ['空文件夹', 'Python 项目', 'Web 项目'] };
-const api = await createMockApi({ dataDir, demo: true }, undefined, choice);
+const api = await createMockApi({ dataDir, demo: true }, undefined, {
+  ...choice,
+  personalReply: () => ({ kind: 'reply', text: '你好，来自轻喵个人助手。' }),
+});
 let desktop, client;
 try {
   await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -35,6 +38,11 @@ try {
   const status = () => page.evaluate(() => window.lightmaoDesktop.phone('status'));
   await page.getByRole('navigation', { name: '主导航' }).waitFor();
   assert.equal((await status()).address, undefined);
+  if (process.platform === 'darwin') {
+    const info = await page.evaluate(() => window.lightmaoDesktop.card({ op: 'supported' }));
+    assert.equal(info.control, false);
+    await assert.rejects(page.evaluate(() => window.lightmaoDesktop.card({ op: 'raw' })));
+  }
   await desktop.evaluate(({ Menu }) =>
     Menu.getApplicationMenu().getMenuItemById('settings').click(),
   );
@@ -91,11 +99,42 @@ try {
   const session = (await call('create', { project })).id;
   assert((await call('sessions', { project })).sessions.some((s) => s.id === session));
   const other = (await call('create', { project })).id;
+  // Real Electron IPC and paired LM1. A phone cannot supply its own grant or route.
+  assert.equal(projects.cardBridge, 1);
+  assert.equal(typeof projects.cardName, 'string');
+  assert.equal(projects.cardAssistant, undefined);
+  const voice = {id:'c'.repeat(32), text:'你好，轻喵。'};
+  await call('cardAssistant', voice, 400);
+  await call('voice', { mode:'cardDictate',op:'start' }, 400);
+  await page.evaluate(() => window.lightmaoDesktop.phone('assistant-on'));
+  assert.equal((await call('projects')).cardAssistant, 1);
+  await call('cardAssistant', {...voice, session}, 400);
+  let response = await call('cardAssistant', voice);
+  assert.equal(response.status,'pending');
+  for (let i=0; response.status==='pending' && i<60; i++) {
+    await delay(150);
+    response = await call('cardAssistantQuery', {id:voice.id});
+  }
+  assert.deepEqual(response,{id:voice.id, status:'ready',reply:'你好，来自轻喵个人助手。'});
+  assert.ok((await call('cardAssistantCancel')).ok);
+  assert.equal((await call('cardAssistantQuery', {id:voice.id})).status,'failed');
+  const share = await call('cardAttach', {
+    project, session, accessory: 'a'.repeat(32), stop: '1', stopApproved: true,
+    cardRoute: 'b'.repeat(32),
+  });
+  assert.equal(share.stopGranted, false);
+  assert.equal(share.card.allow, 3);
+  assert.equal(share.card.permit, '0000000000000000');
+  const cardCtx = share.card.ctx;
+  await page.evaluate(() => window.lightmaoDesktop.phone('assistant-off'));
+  await call('cardAssistantQuery', {id:voice.id}, 400);
+  assert.equal((await call('view', { session: other, cardCtx })).card, null);
+  assert.equal((await call('view', { session, cardCtx })).card.ctx, cardCtx);
   async function waitForView(ready) {
     const deadline = Date.now() + 45000;
     do {
       await delay(350);
-      const view = await call('view', { session, decisions: '1' });
+      const view = await call('view', { session, decisions: '1', cardCtx });
       if (ready(view)) return view;
     } while (Date.now() < deadline);
     assert.fail('Timed out waiting for phone view');
@@ -119,6 +158,10 @@ try {
     const { id } = view.decision;
     assert.deepEqual(view.decision, { id, ...choice });
     assert.match((await call('view', { session })).progress, /等待你选择/);
+    const activeCard = (await call('view', { session, cardCtx })).card;
+    assert.equal(activeCard.state, 2);
+    assert.equal(activeCard.allow, 3);
+    assert(!JSON.stringify(activeCard).includes(session));
     assert.equal((await call('view', { session: other })).decision, null);
     const reply = { session, run, id, ...answer };
     await call('decision', { ...reply, session: other }, 400);
@@ -133,9 +176,11 @@ try {
     assert.equal(done.messages.find((m) => m.text === prompt).attachments, answer.index ? 1 : 0);
     assert.match(done.messages.at(-1).text, /项目上下文已就绪|检查完成/);
   }
+  await page.evaluate(() => window.lightmaoDesktop.phone('card-revoke'));
+  assert.equal((await call('view', { session, cardCtx })).card, null);
   await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('logout').click());
   await page.waitForFunction(async () => !(await window.lightmaoDesktop.phone('status')).address);
-  console.log('Verified Android pairing, project/session scope, Agent round trip and logout');
+  console.log('Verified phone pairing, gated personal assistant, card scope and revocation, project/session scope, Agent round trip and logout');
 } finally {
   await client?.dispose();
   await desktop?.close();

@@ -135,7 +135,7 @@ async function startPhone(host, dispatch, onClose = () => {}) {
         res.once('finish', close);
         return send(200);
       }
-      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision', 'preview', 'upload', 'voice'].includes(message?.action))
+      if (!['projects', 'sessions', 'create', 'view', 'send', 'stop', 'decision', 'preview', 'upload', 'voice', 'cardAttach', 'cardCommand', 'cardQuery', 'cardDetach', 'cardAssistant', 'cardAssistantQuery', 'cardAssistantCancel'].includes(message?.action))
         return send(400, { error: '不支持的操作' });
       if (busy) return send(409, { error: '上一项请求仍在处理' });
       busy = true;
@@ -174,12 +174,34 @@ async function startPhone(host, dispatch, onClose = () => {}) {
   };
 }
 
-function registerPhone({ ipcMain, win, trusted, apiBase }) {
+function registerPhone({ ipcMain, win, trusted, apiBase, powerMonitor, cardControl = false }) {
+  // Never accept the internal route or the one-shot stop grant from the network.
+  let route = randomBytes(16).toString('hex'), grantUntil = 0, locked = false;
+  function revoke() {
+    route = randomBytes(16).toString('hex');
+    grantUntil = 0;
+  }
+  let assistantRoute;
+  const dictation = require('./phone-voice.cjs').phoneVoice(dispatch, apiBase);
+  function closeAssistant() {
+    const previous = assistantRoute;
+    assistantRoute = undefined;
+    dictation.close();
+    if (previous && !win.webContents.isDestroyed())
+      win.webContents.send('lightmao:phone-assistant-closed', previous);
+  }
+  function suspend() { revoke(); closeAssistant(); }
+  const lock = () => { locked = true; suspend(); };
+  const unlock = () => { locked = false; };
+  powerMonitor?.on('lock-screen', lock);
+  powerMonitor?.on('unlock-screen', unlock);
+  powerMonitor?.on('suspend', suspend);
   let current,
     pending,
     generation = 0;
   function stop() {
     generation++;
+    suspend();
     current?.close();
     current = undefined;
     pending?.finish({ error: '连接已关闭' });
@@ -212,20 +234,66 @@ function registerPhone({ ipcMain, win, trusted, apiBase }) {
     if (command === 'start') {
       const version = generation;
       const voice = require('./phone-voice.cjs').phoneVoice(dispatch, apiBase);
-      const handle = message => message.action === 'voice' ? voice.handle(message) : dispatch(message);
+      const handle = async message => {
+        if (version !== generation) return { error: '手机连接已过期' };
+        if (message.action === 'projects') {
+          const result = await dispatch({ action:'projects' });
+          return { ...result, ...(assistantRoute && !locked && { cardAssistant:1 }) };
+        }
+        const dictate = message.action === 'voice' && message.mode === 'cardDictate';
+        if (dictate || message.action.startsWith('cardAssistant')) {
+          const session = assistantRoute;
+          if (!session || locked) return { error:'请在电脑端开启手机卡片个人助手' };
+          if (message.action === 'cardAssistantCancel') {
+            closeAssistant();
+            assistantRoute = randomBytes(16).toString('hex');
+            return { ok:true };
+          }
+          const result = dictate
+            ? await dictation.handle({ ...message, mode:'dictate' })
+            : await dispatch({ ...message, cardRoute:session });
+          if (session !== assistantRoute || version !== generation)
+            return { error:'卡片个人助手已关闭' };
+          return result;
+        }
+        if (message.action === 'voice') return voice.handle(message);
+        if (!message.action.startsWith('card') &&
+            !(message.action === 'view' && message.cardCtx !== undefined)) return dispatch(message);
+        if (locked) return { error: '电脑已锁定，卡片共享已暂停' };
+        const request = { ...message, cardRoute: route, stopApproved: false };
+        if (message.action === 'cardAttach') {
+          request.stopApproved = cardControl && Date.now() < grantUntil;
+          grantUntil = 0;
+          route = request.cardRoute = randomBytes(16).toString('hex');
+        }
+        return dispatch(request);
+      };
+      const closed = () => { voice.close(); if (version === generation) suspend(); };
       const bridge =
         host === 'internet'
-          ? await require('./phone-internet.cjs').internetPhone(ticket, handle, fetch, voice.close)
-          : await startPhone(host, handle, voice.close);
+          ? await require('./phone-internet.cjs').internetPhone(ticket, handle, fetch, closed)
+          : await startPhone(host, handle, closed);
       if (version !== generation) bridge.close();
       else current = bridge;
     }
-    return { addresses: addresses(), ...current?.status() };
+    if (command === 'card-grant' && cardControl && !locked && current?.status().paired)
+      grantUntil = Date.now() + 60000;
+    if (command === 'card-revoke') revoke();
+    if (command === 'assistant-on' && !locked && current?.status().paired)
+      assistantRoute ??= randomBytes(16).toString('hex');
+    if (command === 'assistant-off') closeAssistant();
+    return { addresses: addresses(), ...current?.status(), cardControl,
+      cardAssistant: !!assistantRoute, cardGrant: Date.now() < grantUntil };
   });
   win.webContents.on('did-start-navigation', (_, details) => {
     if (details.isMainFrame && !details.isSameDocument) stop();
   });
   win.webContents.on('render-process-gone', stop);
-  win.webContents.once('destroyed', stop);
+  win.webContents.once('destroyed', () => {
+    powerMonitor?.off('lock-screen', lock);
+    powerMonitor?.off('unlock-screen', unlock);
+    powerMonitor?.off('suspend', suspend);
+    stop();
+  });
 }
 module.exports = { registerPhone, startPhone, androidPreviewArgs, androidPreviewForBuild };

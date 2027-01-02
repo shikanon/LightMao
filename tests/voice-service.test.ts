@@ -148,3 +148,64 @@ test(
     }
   },
 );
+
+test('card speech uses the paired account ASR relay and only returns joined finals', async (t) => {
+  const { apiBase, issue, configure, provider } = await fixture(t);
+  const { cardSpeech } = createRequire(import.meta.url)('../apps/desktop/card-speech.cjs');
+  assert.equal((await configure(0, 'sk-' + randomUUID())).statusCode, 200);
+  const received: object[] = [];
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const speech = cardSpeech(apiBase, (event: { type: string }) => {
+    received.push(event);
+    if (event.type === 'transcript') finish();
+  });
+  t.after(speech.close);
+  const audio: Buffer[] = [];
+  provider.on('connection', (socket, req) => {
+    assert.match(req.url!, /qwen3-asr-flash-realtime/);
+    const send = (type: string, extra = {}) => socket.send(JSON.stringify({ type, ...extra }));
+    send('session.created');
+    socket.on('message', (data) => {
+      const packet = JSON.parse(data.toString());
+      if (packet.type === 'session.update') {
+        assert.equal(packet.session.sample_rate, 16000);
+        return send('session.updated');
+      }
+      assert.equal(packet.type, 'input_audio_buffer.append');
+      audio.push(Buffer.from(packet.audio, 'base64'));
+      if (audio.length === 1 || audio.length === 3) {
+        const item_id = 'part' + audio.length;
+        send('input_audio_buffer.speech_started', { item_id });
+        send('conversation.item.input_audio_transcription.text', { item_id, text: '临时识别' });
+        send('input_audio_buffer.speech_stopped', { item_id });
+        const final = { item_id, transcript: audio.length === 1 ? '你好，' : '轻喵。' };
+        send('conversation.item.input_audio_transcription.completed', final);
+        send('conversation.item.input_audio_transcription.completed', final);
+      }
+    });
+  });
+  const clip = { turn: 1, pcm: Buffer.alloc(9600, 3).toString('base64') };
+  assert(!speech.begin({ turn: 0, pcm: clip.pcm }));
+  assert(!speech.begin({ turn: 1, pcm: 'AA==' }));
+  assert(!speech.begin({ turn: 1, pcm: Buffer.alloc(256002).toString('base64') }));
+  assert(speech.begin(clip));
+  assert(!speech.begin(clip));
+  speech.start(1, (await issue('control')).json().ticket);
+  const timer = setTimeout(finish, 7000);
+  t.after(() => clearTimeout(timer));
+  await done;
+  assert.deepEqual(received, [
+    { type: 'speech', turn: 1 },
+    { type: 'transcript', turn: 1, text: '你好，轻喵。' },
+  ]);
+  assert.equal(audio.length, 10);
+  assert(Buffer.concat(audio.slice(0, 3)).equals(Buffer.alloc(9600, 3)));
+  assert(Buffer.concat(audio.slice(3)).equals(Buffer.alloc(22400)));
+  assert(speech.begin({ ...clip, turn: 2 }));
+  speech.close();
+  speech.start(2, 'x'.repeat(43));
+  assert.equal(received.length, 3);
+});

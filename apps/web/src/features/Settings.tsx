@@ -1,4 +1,5 @@
 import { SystemPermissionCheck } from './SystemPermissions';
+import { LightMaoCardSettings } from './LightMaoCard';
 import { AndroidDownloadSettings, PhoneRemote } from './PhoneRemote';
 import { useEffect, useState } from 'react';
 import {
@@ -313,6 +314,7 @@ function GeneralSettings({ withSidebar }: { withSidebar: boolean }) {
             <div className="settings-block">
               {hasBackendSettings() && <BackendConnection />}
               {hasPhone && <PhoneRemote onActiveChange={setPhoneActive} />}
+              <LightMaoCardSettings />
               {window.lightmaoDesktop?.browserPanel && <BrowserPreference />}
               {hasBackground && <DesktopBackground />}
             </div>

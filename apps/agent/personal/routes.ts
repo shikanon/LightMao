@@ -80,6 +80,25 @@ export function registerPersonal(
       qq: im.qqStatus(a),
     };
   };
+  const cardRef = z.string().regex(/^[a-f0-9]{32}$/);
+  const cardTurn = z.object({ route: cardRef, id: cardRef }).strict();
+  const cardInput = cardTurn.extend({ text: z.string().trim().min(1).max(512) });
+  app.post(base + '/card/send', (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { route, id, text } = cardInput.parse(req.body);
+    return service.card(account(req), token(req), route, id, text);
+  });
+  app.post(base + '/card/query', (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { route, id } = cardTurn.parse(req.body);
+    return service.card(account(req), token(req), route, id);
+  });
+  app.post(base + '/card/cancel', (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const { route } = cardTurn.pick({ route: true }).parse(req.body);
+    return service.cancelCard(account(req), route);
+  });
+
   app.get(base, async (req, reply) => {
     const { before, limit, after } = z
       .object({

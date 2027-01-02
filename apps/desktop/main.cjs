@@ -485,7 +485,10 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           LIGHTMAO_SANDBOX_NODE: app.getPath('exe'),
           LIGHTMAO_SANDBOX_NODE_IS_ELECTRON: 'true',
         };
-        if (app.isPackaged) delete localEnv.LIGHTMAO_QA_SEED_EXAMPLE;
+        if (app.isPackaged) {
+          delete localEnv.LIGHTMAO_QA_SEED_EXAMPLE;
+          delete localEnv.LIGHTMAO_CARD_TEST_CONTROL;
+        }
         if (shuttingDown) return;
         await startAgent(localEnv);
         if (shuttingDown) return;
@@ -590,7 +593,9 @@ if (process.argv.includes('--lightmao-playtest-worker')) {
           return await computerPreview?.(op, run, token) || browserPanels.preview(op, run, token);
         });
         registerDesktopActions({ ipcMain, dialog, shell, clipboard, win, origin, agentRequest, dataDir });
-        registerPhone({ ipcMain, win, trusted, apiBase });
+        const cardControl = !app.isPackaged && process.env.LIGHTMAO_CARD_TEST_CONTROL === '1';
+        require('./card.cjs').registerCard({ ipcMain, win, trusted, root, powerMonitor, apiBase, control: cardControl });
+        registerPhone({ ipcMain, win, trusted, apiBase, powerMonitor, cardControl });
         require('./preview-export.cjs').registerPreviewExport(win, trusted);
         const backendResult = async (event, work) => {
           trusted(event);

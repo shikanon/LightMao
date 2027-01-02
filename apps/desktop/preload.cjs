@@ -31,7 +31,18 @@ contextBridge.exposeInMainWorld(
     version: 1,
     forgetLogin: () => ipcRenderer.invoke('lightmao:forget-login'),
     androidPreview: process.argv.find((arg) => arg.startsWith('--lightmao-android-preview='))?.split('=')[1],
+    card: process.platform === 'darwin' ? (input) => ipcRenderer.invoke('lightmao:card', input) : undefined,
+    onCardEvent: process.platform === 'darwin' ? (handler) => {
+      const listener = (_, event) => handler(event);
+      ipcRenderer.on('lightmao:card-event', listener);
+      return () => ipcRenderer.removeListener('lightmao:card-event', listener);
+    } : undefined,
     phone: (action, host, ticket) => ipcRenderer.invoke('lightmao:phone', action, host, ticket),
+    onPhoneAssistantClosed: (handler) => {
+      const listener = (_, route) => handler(route);
+      ipcRenderer.on('lightmao:phone-assistant-closed', listener);
+      return () => ipcRenderer.removeListener('lightmao:phone-assistant-closed', listener);
+    },
     onPhoneCommand: (handler) => {
       const listener = async (_, id, message) => {
         let result;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Smartphone } from 'lucide-react';
 import qrcode from 'qrcode-generator';
 import type {
@@ -11,6 +11,8 @@ import { api, post, currentAuthUser } from '../api';
 import { copyText } from '../clipboard';
 import type { PhoneStatus } from '../desktop';
 import { PhoneUploads } from './phone-uploads';
+import { cardPhone, cardAssistantCommand } from './card-phone';
+import { cardName } from '../../../../packages/shared/card';
 import { PhoneFiles } from './phone-files';
 import { SettingHelp } from './SettingHelp';
 import { browserPreference, browserPreferenceKey } from './browser-routing';
@@ -25,9 +27,17 @@ function id(value: unknown) {
 
 // Only typed operations and projections cross the bridge. The renderer retains
 // desktop authentication and uses the normal local Agent transport.
-async function command(input: unknown, changed: () => void, previews: PhoneFiles, uploads: PhoneUploads) {
+async function command(input: unknown, changed: () => void, previews: PhoneFiles, uploads: PhoneUploads, name: string) {
   const q = input as Record<string, unknown>;
   switch (q?.action) {
+    case 'cardAssistant':
+    case 'cardAssistantQuery':
+      return cardAssistantCommand(q, post);
+    case 'cardAttach':
+    case 'cardCommand':
+    case 'cardQuery':
+    case 'cardDetach':
+      return cardPhone(q, post);
     case 'voiceTicket': {
       const ticket = await post<{ ticket: string }>('/api/voice/session', {
         mode: q.mode === 'control' ? 'control' : 'chat',
@@ -40,6 +50,8 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
       const local = await api<LocalBootstrap>('/local/bootstrap');
       return {
         mobileMedia: true,
+        cardBridge: 1,
+        cardName: cardName(name),
         projects: local.projects
           .filter((p) => p.status !== 'archived' && p.access !== 'revoked')
           .map(({ id, name }) => ({ id, name })),
@@ -86,6 +98,7 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
         : run?.text?.slice(-12000);
       return {
         mobileMedia: true,
+        ...(q.cardCtx !== undefined && await cardPhone(q, post).catch(() => ({ card: null }))),
         title: session.title,
         status: session.status,
         run: session.activeRunId || '',
@@ -149,17 +162,23 @@ async function command(input: unknown, changed: () => void, previews: PhoneFiles
   }
 }
 
-export function usePhoneRemote(owner: string | undefined, refresh: () => Promise<void>) {
+export function usePhoneRemote(owner: string | undefined, refresh: () => Promise<void>, name = '') {
+  const displayName = useRef({owner,name});
+  displayName.current = {owner,name};
   useEffect(() => {
     const desktop = window.lightmaoDesktop;
     if (!owner || !desktop?.onPhoneCommand) return;
     const stop = () => void desktop.phone?.('stop');
     const previews = new PhoneFiles();
     const uploads = new PhoneUploads();
+    const closeAssistant = desktop.onPhoneAssistantClosed?.((route) => {
+      if (owner === currentAuthUser()) void post('/local/personal/card/cancel', {route}).catch(() => {});
+    });
     const off = desktop.onPhoneCommand(async (input) => {
       if (owner !== currentAuthUser()) return { error: '请重新配对' };
       try {
-        const result = await command(input, () => void refresh().catch(() => {}), previews, uploads);
+        const result = await command(input, () => void refresh().catch(() => {}), previews, uploads,
+          displayName.current.owner === owner ? displayName.current.name : '');
         return owner === currentAuthUser() ? result : { error: '请重新配对' };
       } catch (e) {
         return { error: e instanceof Error ? e.message : '请求失败' };
@@ -168,6 +187,7 @@ export function usePhoneRemote(owner: string | undefined, refresh: () => Promise
     window.addEventListener('lightmao:auth-cleared', stop);
     return () => {
       off();
+      closeAssistant?.();
       uploads.clear();
       stop();
       window.removeEventListener('lightmao:auth-cleared', stop);
@@ -293,7 +313,7 @@ export function PhoneRemote({ onActiveChange }: { onActiveChange: (active: boole
   }
   const internet = state.address ? state.internet : host === 'internet';
   const help = [
-    '配对手机可查看会话并使用电脑的 Agent 权限。',
+    '配对手机可查看会话、读取公开昵称并使用电脑的 Agent 权限。',
     internet ? '请保持电脑联网、唤醒并运行轻喵。' : '手机和电脑需连接同一局域网。',
   ];
   if (state.address) {
@@ -314,9 +334,33 @@ export function PhoneRemote({ onActiveChange }: { onActiveChange: (active: boole
                 ? '网络中断，正在重连…'
                 : state.paired
                   ? '手机已配对'
-                  : '用轻喵 Android 扫码，3 分钟内有效'}
+                  : '用手机上的轻喵扫码，3 分钟内有效'}
               {state.paired && (state.internet ? ' · 公网' : ' · 局域网')}
             </p>
+          )}
+          {state.paired && (
+            <div>
+              <label>
+                <input type="checkbox" checked={!!state.cardAssistant}
+                  onChange={(e) => void phone(e.target.checked ? 'assistant-on' : 'assistant-off')
+                    .then(setState).catch(() => setNote('手机卡片个人助手设置失败'))} />
+                允许本次配对的手机通过轻喵卡与个人助手对话
+              </label>
+              <p>卡片录音由阿里云百炼转写。对话保存在个人助手中，回复会显示在卡上。不会启动项目任务，锁屏或断开配对后关闭。</p>
+              {state.cardControl && (
+                <>
+                  <p>仅测试账号。允许手机下一次共享时开启卡片停止，60 秒内有效。</p>
+                  <button className="button secondary small-button" disabled={state.cardGrant}
+                    onClick={() => void phone('card-grant').then(setState).catch(() => setNote('无法授权'))}>
+                    {state.cardGrant ? '等待手机共享' : '授权下一次卡片共享'}
+                  </button>
+                </>
+              )}
+              <button className="button secondary small-button"
+                onClick={() => void phone('card-revoke').then((next) => { setState(next); setNote('已撤销手机卡片工作共享'); }).catch(() => setNote('撤销未确认'))}>
+                撤销手机卡片工作共享
+              </button>
+            </div>
           )}
           {state.code && <p>请勿分享配对码。</p>}
           {state.code && (

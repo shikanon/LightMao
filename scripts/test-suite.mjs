@@ -144,6 +144,7 @@ const unitTests = new Set([
   'tests/memory-history-dedup.test.ts',
   'tests/desktop-rpc.test.ts',
   'tests/desktop-phone.test.ts',
+  'tests/card.test.ts',
   'tests/phone-relay.test.ts',
   'tests/phone-files.test.ts',
   'tests/phone-media.test.ts',
@@ -213,6 +214,7 @@ const regressionTests = new Set([
 const coreTests = new Set([
   ...unitTests,
   ...regressionTests,
+  'tests/card-assistant.test.ts',
   'tests/admin.test.ts',
   'tests/assets.test.ts',
   'tests/device-scheduler.test.ts',

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
 import { cp, mkdir, rm, readFile } from 'node:fs/promises';
 import './build-frontend-engines.mjs';
+import './build-card.mjs';
 import './build-web-guidance.mjs';
 await buildFfmpeg();
 if (process.platform === 'darwin') {

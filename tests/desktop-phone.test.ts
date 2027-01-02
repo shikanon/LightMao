@@ -94,6 +94,9 @@ test('desktop pairing is single-use, scoped and revocable', async (t) => {
   assert.equal((await call('voice', paired.token)).status, 200);
   assert.equal((await call('upload', paired.token)).status, 200);
   assert.deepEqual(calls, ['projects', 'preview', 'voice', 'upload']);
+  const cardActions = ['cardAttach', 'cardCommand', 'cardQuery', 'cardDetach', 'cardAssistant', 'cardAssistantQuery', 'cardAssistantCancel'];
+  for (const action of cardActions) assert.equal((await call(action, paired.token)).status, 200);
+  assert.deepEqual(calls.slice(-cardActions.length), cardActions);
   assert.equal((await call('disconnect', paired.token)).status, 200);
   assert.deepEqual(bridge.status(), {});
   await assert.rejects(call('projects', paired.token));
