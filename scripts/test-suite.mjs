@@ -198,6 +198,7 @@ if (process.platform === 'darwin') {
 const regressionTests = new Set([
   'tests/model-protocol.test.ts',
   'tests/auth.test.ts',
+  'tests/desktop-login.test.ts',
   'tests/account-billing.test.ts',
   'tests/wechat-pay.test.ts',
   'tests/backend-deployment.test.ts',

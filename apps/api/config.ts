@@ -110,6 +110,7 @@ export function apiRuntime(env: NodeJS.ProcessEnv) {
     dataDir: resolve(dataDir),
     demo,
     secureCookies,
+    auth: { desktopLoginMonths: budget('LIGHTMAO_DESKTOP_LOGIN_MONTHS', 1, 120) },
     adminEmail,
     adminPassword,
     visionModelId: env.ARK_VISION_MODEL_ID,

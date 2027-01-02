@@ -264,14 +264,14 @@ export function DevicesAndLogins({ security }: SecurityProps) {
           </div>
         ))}
         {!activeDevices.length && <p className="form-hint">暂无授权设备</p>}
-        <h3 className="account-subheading">网页登录</h3>
+        <h3 className="account-subheading">登录会话</h3>
         {sessions.map((s) => (
           <div className="setting-row" key={s.id}>
             <ShieldCheck size={20} />
             <div>
               <strong>{friendlyClient(s.label)}</strong>
               <p>
-                最近续期 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
+                最近使用 {formatTime(s.lastUsedAt)} · 到期 {formatTime(s.expiresAt)}
               </p>
             </div>
             {s.current ? (

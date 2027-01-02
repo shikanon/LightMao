@@ -455,6 +455,8 @@ export async function createApi(options: ApiOptions) {
         '/api/auth/register',
         '/api/auth/login',
         '/api/auth/refresh',
+        '/api/auth/desktop/challenge',
+        '/api/auth/desktop/refresh',
         '/api/health',
       ].includes(path)
     ) {
@@ -1098,15 +1100,26 @@ export async function createApi(options: ApiOptions) {
       perception: true,
     },
   }));
+  const desktopBinding = (req: FastifyRequest) => {
+    const header = req.headers['x-lightmao-login-key'];
+    if (header === undefined) return;
+    const [deviceId, publicKey] = z.tuple([z.uuid(), z.string().regex(/^[A-Za-z0-9_-]{43}$/)])
+      .parse(z.string().max(80).parse(header).split('.'));
+    return { deviceId, publicKey };
+  };
   const loginResponse = (
     user: User,
     req: import('fastify').FastifyRequest,
     reply: import('fastify').FastifyReply,
+    desktop?: ReturnType<typeof desktopBinding>,
   ) => {
     const response = auth.login(
       user,
       req.headers['user-agent']?.slice(0, 120) || 'LightMao client',
+      desktop,
     );
+    if (response.desktopSession)
+      reply.header('x-lightmao-login-session', response.desktopSession);
     reply
       .header('Cache-Control', 'no-store')
       .header(
@@ -1139,6 +1152,7 @@ export async function createApi(options: ApiOptions) {
   };
   app.post('/api/auth/demo', loginFixture);
   app.post('/api/auth/register', async (req, reply) => {
+    const desktop = desktopBinding(req);
     const input = z
       .object({
         name: z.string().trim().min(1).max(60),
@@ -1155,16 +1169,30 @@ export async function createApi(options: ApiOptions) {
     );
     seedAccount(user);
     audit(user.id, 'user.register', '创建账号');
-    return loginResponse(user, req, reply);
+    return loginResponse(user, req, reply, desktop);
   });
   app.post('/api/auth/login', async (req, reply) => {
+    const desktop = desktopBinding(req);
     const { email, password } = z
       .object({ email: z.email(), password: z.string().min(1).max(200) })
       .parse(req.body);
     const user = await auth.verifyPassword(email, password);
     seedAccount(user);
     audit(user.id, 'user.login', '登录');
-    return loginResponse(user, req, reply);
+    return loginResponse(user, req, reply, desktop);
+  });
+  app.post('/api/auth/desktop/challenge', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { id } = z.object({ id: z.uuid() }).strict().parse(req.body);
+    return auth.desktopChallenge(id);
+  });
+  app.post('/api/auth/desktop/refresh', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    const { id, signature } = z.object({
+      id: z.uuid(),
+      signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+    }).strict().parse(req.body);
+    return auth.desktopRefresh(id, signature);
   });
   app.post('/api/auth/refresh', async (req, reply) => {
     z.object({}).strict().parse(req.body);
@@ -1237,6 +1265,7 @@ export async function createApi(options: ApiOptions) {
     return safeUser({ ...user, name });
   });
   app.post('/api/account/password', async (req, reply) => {
+    const desktop = desktopBinding(req);
     const input = z
       .object({
         currentPassword: z.string().min(1).max(200),
@@ -1245,7 +1274,7 @@ export async function createApi(options: ApiOptions) {
       .parse(req.body);
     const user = await auth.changePassword(actor(req).id, input.currentPassword, input.password);
     audit(user.id, 'user.password', '密码已修改；旧登录及设备授权已撤销');
-    return loginResponse(user, req, reply);
+    return loginResponse(user, req, reply, desktop);
   });
   app.get('/api/account/bootstrap', async (req, reply) => {
     reply.header('Cache-Control', 'no-store');
