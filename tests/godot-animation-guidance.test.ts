@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +22,8 @@ test('Godot consumption guidance reaches bootstrap without rewriting customized,
       .update(JSON.stringify([stock.name, stock.description, stock.category, stock.content])).digest('hex'));
     const installed = api.store.list<Skill>('skill', owner).find(s => s.name === stock.name)!;
     assert(installed);
-    const prior = stock.content.split('\n').filter(line => !line.startsWith('已加工动作读prepare_game_asset')).join('\n');
+    const snapshot = (await readFile(new URL('./fixtures/godot-game-loop-pre-workbench-practice.md', import.meta.url), 'utf8')).trimEnd();
+    const prior = snapshot.split('\n').filter(line => !line.startsWith('已加工动作读prepare_game_asset')).join('\n');
     const before = createHash('sha256').update(prior).digest('hex');
     assert.equal(before, 'b328b6c07a85e1bfd091663aa1ce7ec50d48b2cf6349d0f076e00b48a115aa46');
     const old = { ...installed, content: prior, enabled: false, revision: 11 };

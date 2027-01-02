@@ -82,6 +82,17 @@ test('discovery exposes one native command and small contexts can load idle proc
   for (const loader of [small, make('继续', true), capabilityLoader(pool, '继续', false)])
     assert(terminal.every(name => names(loader).includes(name)));
 });
+test('compact discovery leaves space for recall and can load archive search and plugin requests', async () => {
+  const deferred = ['search_archive', 'search_tool_result', 'request_capability'];
+  const direct = ['search_capabilities', 'read_tool_result', 'read_session_history'];
+  const loader = capabilityLoader(poolOf([...deferred, ...direct]), '', false, undefined,
+    { compactTerminal: true, guided: () => false, gameTeamActive: false });
+  const names = () => loader.select().map(t => t.name);
+  assert(direct.every(name => names().includes(name)));
+  assert(deferred.every(name => !names().includes(name)));
+  await loader.select().find(t => t.name === 'load_capabilities')!.execute('load', { groups: ['archive', 'plugins'] });
+  assert(deferred.every(name => names().includes(name)));
+});
 test('embedded browser and domain playtesting coexist without authorizing external control', async () => {
   const pool = poolOf([
     ...computerNames,

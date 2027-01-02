@@ -157,6 +157,7 @@ test('only matching host receipts survive a continuation, not source or contract
   let contract = 'a',
     version = '1',
     bad = true,
+    gaps = 0,
     calls = 0;
   const tool = {
     execute: async (_: string, args: { check: string }) => {
@@ -178,12 +179,14 @@ test('only matching host receipts survive a continuation, not source or contract
     ...env,
     target: () => ({ objective: '修复项目，并运行 npm test', commands:['npm test'], contract }),
     tool,
+    onQualityGap: () => { gaps++; },
     currentSource: async () => version,
     report: () => {},
   };
   const run = new GeneralAcceptance(opts);
   run.write('edit_file', { path: 'module.js' });
   assert.match((await run.check())!, /语法检查失败/);
+  assert.equal(gaps, 1);
   bad = false;
   run.write('edit_file', { path: 'module.js' });
   assert.match((await run.check())!, /test 未通过/);
@@ -195,11 +198,13 @@ test('only matching host receipts survive a continuation, not source or contract
   contract = 'b';
   assert.match((await run.check())!, /test 未通过/);
   assert.equal(calls, 4);
+  assert.equal(gaps, 1, 'missing evidence and stale or passing checks are not quality failures');
 });
 
 test('unavailable verification does not suggest a missing tool or accept unverified commands', async t => {
   const run = new GeneralAcceptance({
     ...await setup(t),
+    onQualityGap: () => assert.fail('an unavailable check is not a quality failure'),
     target: () => ({ objective: '运行 npm test', commands:['npm test'] }),
     currentSource: async () => assert.fail('no project access'), report: () => {},
   });

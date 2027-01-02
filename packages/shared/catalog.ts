@@ -415,6 +415,8 @@ evaluate_game_visuals比较真实作品与真实参考，核对后期/BOSS截图
     enabled: true,
     updatedAt: '2026-11-02T00:00:00.000Z',
     content: `# 浏览器游戏制作与试玩
+**官方默认经验**（用户要求和适用的项目经验优先）
+Canvas 中，精细背景可拆成视差层，动态效果按帧绘制。角色跑动时脚底抖动，先对照连续帧的裁切、基线和锚点。同一角色静帧清楚但动作跳位时，修正装配通常比重做整套图更省时。
 修改已有代码时按报错行读取，优先用 edit_file 精确替换唯一片段，保留其余代码；不要从归档摘录重写整个文件。先观察工程。将用户的一句话转为有移动、节奏或资源选择，即时反馈、得分或胜负和重开的完整核心循环，避免只有按钮计数。使用本机自包含 HTML/CSS/JS 与 Canvas，不能依赖 CDN。复杂游戏拆为页面、样式、状态逻辑与绘制模块，单次写入遵循当前工具的UTF-8字节上限；先保存能打开的页面和最小核心循环并实际运行，再分模块补完。原型可用程序图形；参考复刻视觉差距明显时按需使用已授权图片模型制作并导入素材，不把占位图当美术还原。先保存简短计划，然后写文件并实际试玩。
 为自动化暴露游戏运行时状态：<script type="application/json" data-lightmao-playtest>，持续更新 {state:{phase,score,player_x,...},actions:[{id,label,key,holdMs}]}。key 支持 A–Z、0–9、UP/DOWN/LEFT/RIGHT/SPACE/ENTER/ESCAPE/SHIFT，holdMs 20~500；标签清楚说明方向和效果。监听真实 keydown/keyup，不为测试动作伪造胜利。状态来自实际游戏变量。
 调用自动试玩传自然语言目标、有意义且可复现的状态断言和合理步数；验证输入反馈、得分/胜负及重开。失败读取日志修复，再跑当前版本。返回可玩预览和证据；Goal 模式以本目标产生的真实 playtest ID 提交 complete_goal。不得把静态阅读或编译称为试玩，技术通过不代表高可玩性。缺少能力用 request_capability，由用户在界面启用。`,
@@ -427,6 +429,8 @@ evaluate_game_visuals比较真实作品与真实参考，核对后期/BOSS截图
     enabled: true,
     updatedAt: '2026-12-09T00:00:00.000Z',
     content: `# Three.js 3D 游戏制作与试玩
+**官方默认经验**（用户要求和适用的项目经验优先）
+影响遮挡、碰撞和绕行的主体适合用真实几何，远景细节可用贴图。转动相机后主体轮廓难辨时，对比同一机位的光照与材质，再决定是否增加模型细节。
 通过 prepare_frontend_engine 导入固定版本的本地 ESM 库，从自包含 HTML 加载游戏模块。用 Three.js 实现场景、主体、相机和实际空间交互；状态与提示可用 DOM 展示。不得依赖 CDN、预录视频或 2D 占位画面。
 用 requestAnimationFrame 更新，按实际时间处理移动与玩法；窗口尺寸变化时更新渲染区及相机比例。给出清楚的操作、即时反馈、胜负与重开。按实际键盘事件驱动状态。
 给浏览器试玩提供 data-lightmao-playtest JSON，state 从真实游戏变量取值，actions 标明可操作按键。用 run_browser_playtest 完成至少一次真实输入、核对有意义的状态断言并查看 WebGL 实际截图。Canvas 画图调用和静态链接不能证明 WebGL 画面正确。修复后在当前版本复验，同时记录入口、真实试玩 ID 和未覆盖项。`,
@@ -439,6 +443,8 @@ evaluate_game_visuals比较真实作品与真实参考，核对后期/BOSS截图
     enabled: true,
     updatedAt: '2026-11-02T00:00:00.000Z',
     content: `# Godot 原生游戏制作与试玩
+**官方默认经验**（用户要求和适用的项目经验优先）
+角色外观与碰撞可挂在同一移动根节点下分开调整。命中时机对不上时，在真实引擎中对照动画帧、攻击判定和受击事件，区分导入帧率、锚点偏移与物理时序问题。
 Godot 4 对 Variant 推断严格，字典值、min/abs 结果应显式转型或用 minf/absf，并明确局部变量类型。修复时按报错行读取，优先 edit_file 精确替换。先检查工程和版本；优先 Godot 4 自包含 2D 项目。实现有移动、挑战、反馈、得分或胜负和重开的核心循环，简单图形可用 _draw。project.godot 必须配置 application/run/main_scene、窗口大小和 gl_compatibility 渲染，不能只写文档。先写文件，再用真实引擎导入/运行及日志修复解析和运行错误。
 自动试玩固定驱动实例化项目 main_scene。主场景根节点提供 lightmao_observe() -> Dictionary，返回真实 phase/score/player_x 等状态；提供 lightmao_actions() -> Array，返回 [{id,label,key,frames}]。key 仅 UP/DOWN/LEFT/RIGHT/W/A/S/D/SPACE/ENTER/ESCAPE/R/E/SHIFT/0–9，frames 1~120。实际 InputEventKey 送入真实引擎；游戏使用 _input/_unhandled_input 或 Input 读取对应按键，不能把测试动作当直接改分/获胜后门。按帧推进逻辑，截图验收用 visible:true 打开独立原生窗口（自动测试静音）。
 已加工动作读prepare_game_asset回执及包内godot-import.gd，先用授权引擎导入PNG，再把脚本实例和AnimatedSprite2D挂到角色共同root。load_animation(sprite,manifest_path)返回bool；成功才替换全部帧，视频一次性播放并在结束隐藏。按玩法时间接线用load_animation(sprite,manifest_path,false)，成功后从实际事件起始计毫秒，每帧update_animation(sprite,elapsed_ms,duration_ms,loop)；duration_ms为0沿用清单时长，非循环结束隐藏并返回-1。再次触发从elapsed_ms=0开始，无需重载；两个实例各自计时，暂停游戏时暂停该时钟。不要同时用原生播放和事件选帧推进。沿用完整帧尺寸/pivot，frameAnchors已在加工时注册，不能再逐帧加offset或重居中；恢复原角色由游戏代码处理。以同次原生输入和连续画面核对帧序、位置、时长及重播，安装不代表验收。

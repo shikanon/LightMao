@@ -7,7 +7,7 @@ import {
 } from './assessment-sampling.ts';
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import type { PlaytestMotionProbe } from '../../packages/shared/types.ts';
+import type { PlaytestJob, PlaytestMotionProbe } from '../../packages/shared/types.ts';
 import {
   captureTargetsInput,
   PlaytestNotStarted,
@@ -95,6 +95,7 @@ export function createPlaytestTools(options: {
   runs: Set<string>;
   authorize: () => Promise<void>;
   authorizeGodot: () => Promise<void>;
+  onQualityGap?: () => void;
   executionContext?: PlaytestExecutionContext;
   defaultViewport?: { width: number; height: number };
   defaultMotionProbe?: (expectedSourceSha256?: string) => PlaytestMotionProbe | undefined;
@@ -103,6 +104,19 @@ export function createPlaytestTools(options: {
     content: [{ type: 'text' as const, text: JSON.stringify(value) }],
     details: taskDetails(value,failed),
   });
+  const checkedResult = (final: PlaytestJob, value: unknown) => {
+    const reply = result(value, final.status !== 'passed');
+    // Only a finished playtest with real input and explicit assertions can
+    // support a method trial. Opening the preview is not a quality check.
+    if (!final.completionReason || !final.sourceSha256 || !(final.inputActions > 0) ||
+        !final.assertions?.length || final.executionBoundary?.status === 'unknown') return reply;
+    const passed = final.status === 'passed' && final.assertions.every(a => a.passed === true);
+    const failed = final.status === 'failed' && final.assertions.some(a => a.passed === false);
+    if (!passed && !failed) return reply;
+    if (failed) options.onQualityGap?.();
+    return { ...reply, details: { ...reply.details,
+      playtest: { id: final.id, sourceSha256: final.sourceSha256, status: final.status } } };
+  };
   const tools: AgentTool[] = [
     {
       name: 'start_game_preview',
@@ -395,7 +409,7 @@ export function createPlaytestTools(options: {
           );
           startedId = job.id;
           const final = await options.service.wait(options.owner, job.id, signal);
-          return result(
+          return checkedResult(final,
             {
               runtimeSummary: playtestRuntimeSummary(final),
               ...final,
@@ -407,7 +421,6 @@ export function createPlaytestTools(options: {
                   : 'actual-browser-input-and-system-one',
               logRef: final.id,
             },
-            final.status !== 'passed',
           );
         } catch (e) {
           return result(
@@ -490,14 +503,13 @@ export function createPlaytestTools(options: {
             options.executionContext,
           );
           const final = await options.service.wait(options.owner, job.id, signal);
-          return result(
+          return checkedResult(final,
             {
               runtimeSummary: playtestRuntimeSummary(final),
               ...final,
               source: replay ? 'actual-godot-input-and-verified-recipe' : 'actual-godot-input-and-system-one',
               logRef: final.id,
             },
-            final.status !== 'passed',
           );
         } catch (e) {
           return result(playtestStartFailure(e), true);

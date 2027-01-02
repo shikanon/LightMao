@@ -259,6 +259,10 @@ test(
         JSON.stringify([repaired.error, turns.length, turns.at(-1)?.history.slice(-800)]),
       );
       assert.equal(turns.length, 4);
+      const explore = /检查发现交付差距.*search_capabilities.*原标准复验/u;
+      assert.doesNotMatch(turns[0].system, /规划时从交付目标|检查发现交付差距/);
+      assert.match(turns[1].system, explore);
+      assert.equal(turns.filter(t => explore.test(t.system)).length, 1);
       assert.match(turns[1].system, /不是有效 JSON/);
       assert.match(turns[2].system, /不是有效 JSON/);
       assert.doesNotMatch(turns[3].system, /不是有效 JSON/);
@@ -273,6 +277,7 @@ test(
       assert.equal(failed.status, 'failed', failed.error);
       assert.equal(turns.length, 5);
       assert.match(turns[2].system, /锚点/);
+      assert(!turns.some(t => explore.test(t.system)), 'tool argument or anchor errors do not judge output quality');
       assert.equal(events(failed.id, 'execution.feedback.refused').length, 3);
       assert.equal(await readFile(join(project.root, 'target.txt'), 'utf8'), 'before');
 
@@ -301,6 +306,7 @@ test(
       const unrelated = await run('unrelated', '解释 JSON 的类型，不用修改。');
       assert.equal(unrelated.status, 'completed');
       assert.equal(turns.length, 1);
+      assert.doesNotMatch(turns[0].system, explore);
       assert.doesNotMatch(turns[0].system, /宿主反馈仅用于诊断/);
       const tableRun = await run(
         'table',
@@ -313,6 +319,7 @@ test(
       );
       assert.equal(turns.length, 5);
       assert.match(turns[1].system, /列数不符合/);
+      assert.match(turns[1].system, explore);
       assert.equal(
         await readFile(join(project.root, 'result.tsv'), 'utf8'),
         'id\tvalue\n007\ttrue\n',
@@ -330,6 +337,8 @@ test(
       assert.deepEqual(errors, []);
       assert.equal(local.workflows.goal(owner, session.id)?.status, 'completed');
       assert.equal(reviews, 1);
+      assert.doesNotMatch(turns[0].system, /规划时从交付目标|检查发现交付差距/);
+      assert.equal(turns.filter(t => explore.test(t.system)).length, 1);
       assert.match(turns[2].system, /不是有效 JSON/);
       assert.match(turns[2].history, /仍有未解决的操作/);
       assert.equal(

@@ -28,6 +28,7 @@ type Scope = {
   terminal?: string;
   currentSource: () => Promise<string>;
   report: (result: ProjectVerification) => void;
+  onQualityGap?: () => void;
 };
 type State = {
   id: string;
@@ -59,6 +60,10 @@ export class GeneralAcceptance {
           const result = (response.details as { verification: ProjectVerification }).verification;
           this.data().checks[result.check] = result;
           this.save();
+          // A process exit alone can be an environment or permission issue.
+          if (result.status === 'failed' && result.sourceSha256 &&
+              (result.resultCode === 'ERR_ASSERTION' || result.diagnostics?.length))
+            this.scope.onQualityGap?.();
           return response;
         },
       };

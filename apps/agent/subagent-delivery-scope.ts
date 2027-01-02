@@ -143,7 +143,7 @@ const sourceReaders = new Set([
   'inspect_project',
   'check_private_workspace',
   'asset_inventory',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
   'read_tool_result',
   'read_subagent_memory',
   'read_subagent_task_context',

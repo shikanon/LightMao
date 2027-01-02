@@ -20,16 +20,18 @@ import { workbenchCapabilities } from './workbench-capabilities.ts';
 const baseTools = new Set(['list_files', 'read_file', 'search_project', 'write_file', 'edit_file', 'apply_patch']);
 const reserved = new Set(['request_user_choice','resolve_operation','report_draft','session_files', ...baseTools, ...shellToolNames, 'load_capabilities', 'update_plan', 'complete_goal',
   'read_tool_result', 'search_tool_result', 'search_archive', 'project_memory', 'record_progress',
-  'request_capability', 'read_session_history', 'read_skill_resource', 'read_progress']);
+  'request_capability', 'search_capabilities', 'read_session_history', 'read_skill_resource', 'read_progress']);
 
 // At 32K the main request has ~19 KiB for tools, policy, verified history
 // and the live result together. Compact declarations, preserve runtime validation and receipts.
 const compactDescriptions = new Map([
+  ['search_capabilities','按用途搜能力，默认全部，仅摘要。offset 翻页。planningOnly 仅供规划。'],
+  ['load_capabilities','tools 或 groups 按需加载，下轮可用。query 搜索，offset 翻页。memory 提交经验。'],
   ['apply_patch','Read first. Up to 16 paths. Delete only on request. Unique exact lines:\n*** Begin Patch\n*** Update File: path\n@@\n context\n-old\n+new\n*** Add File: path\n+content\n*** End Patch'],
   ['edit_file','Unique exact oldText or atomic edits with expectedSha256. No overlap.'],
   ['list_files','List or search recursively by glob **/fuzzy query. cursor=next.'],
   ['search_project','Literal/glob **. Flags r regex/i caseless/w word. Follow next. Verify current source and SHA.'],
-  ['read_skill_resource','Read selected skills. SKILL.md first. Follow offset. No automatic execution.'],
+  ['read_skill_resource','读技能或指定 tool 的用法。market: 按设置安装官方技能。'],
   ['search_tool_result','Search ref literal/regex. Follow nextOffset. read_tool_result at match offset and view.'],
   ['search_archive','Substring. Follow nextCursor even on empty hits. Check coverage.complete. Read hits by ref.'],
   ['project_memory','query检索，id查证据，history查旧版，按version续页。工作稿需核实。'],
@@ -40,13 +42,13 @@ const compactDescriptions = new Map([
 ]);
 
 /** Prefer declared host tools over optional MCP entries. Keep computer actions and their observers together. */
-function budgetTools(selected: AgentTool[], priority: readonly string[], compact = false) {
-  if (selected.length <= 64 && !selected.some(t => t.name.startsWith('mcp_'))) return selected;
+function budgetTools(selected: AgentTool[], priority: readonly string[], compact = false, limit = 64) {
+  if (selected.length <= limit && !selected.some(t => t.name.startsWith('mcp_'))) return selected;
   // Budget model declarations independently from the full authorized catalog.
   // An explicitly pinned large schema can use a turn by itself.
   let mcpBytes = 0;
   const admit = (tool: AgentTool) => {
-    if (keep.has(tool) || keep.size >= 64) return;
+    if (keep.has(tool) || keep.size >= limit) return;
     if (tool.name.startsWith('mcp_')) {
       const bytes = Buffer.byteLength(JSON.stringify([tool.name, tool.description, tool.parameters]));
       if (mcpBytes && mcpBytes + bytes > (compact ? 48 : 96) * 1024) return;
@@ -60,13 +62,13 @@ function budgetTools(selected: AgentTool[], priority: readonly string[], compact
   // gateway's 64 declarations. Only prioritize tools passing projection above.
   const byName = new Map(selected.map(tool => [tool.name, tool]));
   for (const name of priority) {
-    if (keep.size >= 64) break;
+    if (keep.size >= limit) break;
     const candidate = byName.get(name);
     if (candidate) admit(candidate);
   }
   for (const tools of [builtin, selected.filter(tool => tool.name.startsWith('mcp_'))])
     for (const tool of tools) {
-      if (keep.size >= 64) break;
+      if (keep.size >= limit) break;
       admit(tool);
     }
   return selected.filter(tool => keep.has(tool));
@@ -80,6 +82,8 @@ export function capabilityLoader(
   project: (tools: AgentTool[]) => AgentTool[] = (tools) => tools,
   options: {
     goal?: boolean;
+    /** The host publishes one invocation declaration for these tools. */
+    guided?: (name: string) => boolean;
     compactTerminal?: boolean;
     selectedAttachments?: boolean;
     stagedAct?: () => boolean;
@@ -177,6 +181,12 @@ export function capabilityLoader(
   if (options.compactTerminal && !options.goal) {
     const terminal = shellToolNames.filter(name => availableNames.has(name));
     if (terminal.length) groups.terminal = terminal;
+    // Leave space for the actual history page and avoid recompressing an
+    // unchanged summary. Keep direct receipt reads and capability search.
+    if (!planning && options.guided) {
+      groups.archive = ['search_archive', 'search_tool_result'].filter(n => availableNames.has(n));
+      if (availableNames.has('request_capability')) groups.plugins = ['request_capability'];
+    }
   }
   // Memory is file-first: the read-only project_memory tool stays always
   // available (it is intentionally not in a deferred group). The memory group
@@ -209,7 +219,7 @@ export function capabilityLoader(
     ...(blockedBrowser ? ['browser'] : []), ...(!groups.audio && blockedAudio ? ['audio'] : [])];
   const actions = taskActions.filter(action => options.gameTeamActive || !['playtest','gameAssets','gameMotion','matchReference'].includes(action));
   const declaration = requirementSchema.extend({action:z.enum(actions)});
-  const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' && mcpNames.length <= 8 ? [] : names));
+  const deferred = new Set(Object.entries(groups).flatMap(([group, names]) => group === 'mcp' && !options.guided && mcpNames.length <= 8 ? [] : names));
   let priority: string[] = [];
   const load = (group: string) => { if (Object.hasOwn(groups, group)) loaded.add(group); };
   const loaded = new Set<string>();
@@ -228,7 +238,8 @@ export function capabilityLoader(
   }
   if (specialized) {
     const defaults = workbenchCapabilities(planning, options, groups, webPlaytest);
-    for (const group of defaults.selected) load(group);
+    for (const group of defaults.selected)
+      if (!options.guided || groups[group]?.some(name => !options.guided?.(name))) load(group);
     priority = [...pinned, ...(mcpNames.length <= 8 ? mcpNames : []),
       'inspect_godot_integration', 'plan_subagents', 'delegate_subagent', ...defaults.priority];
   }
@@ -244,7 +255,10 @@ export function capabilityLoader(
     label: '检索或加载能力',
     // The parameter enum already lists all available groups. Repeating them on
     // small windows can crowd the requested history page out of the next turn.
-    description: options.compactTerminal
+    description: options.guided
+      ? '按名称 tools 或分组 groups 加载通用与外部工具，下轮可用。技能工具通过 invoke_capability 调用。兼容 query 搜索工具和 offset 翻页。' +
+        (groups.memory?.includes('propose_project_memory') && filePolicy() === 'normal' ? ' memory 组可提交经验或纠正摘要。' : '')
+      : options.compactTerminal
       ? 'query 搜索，offset 翻页。tools 按名或 groups 按组加载，下轮可用。'
       : 'query 只搜索工具，offset 翻页。用 tools 精确加载工具名，或 groups 加载整组，下轮可用。不执行或授权。' +
       (groups.visual ? ' visual 查看实际画面、对照参考或比较方案。审美和风格需结合画面由视觉模型判断。' : '') +
@@ -366,11 +380,13 @@ export function capabilityLoader(
         ...(blockedComputer && input.groups.includes('computer') ? { computer: blockedComputer } : {}),
         ...(blockedBrowser && input.groups.includes('browser') ? { browser: blockedBrowser } : {}),
       };
-      const available = select().map((t) => t.name),
-        withheld = pool
+      const selected = select();
+      const available = selected.filter(t => !options.guided?.(t.name)).map(t => t.name);
+      const guided = selected.filter(t => options.guided?.(t.name) && priority.includes(t.name)).map(t => t.name);
+      const withheld = pool
           .filter(
             (t) =>
-              (pinned.has(t.name) || [...loaded].some((g) => groups[g].includes(t.name))) && !available.includes(t.name),
+              (pinned.has(t.name) || [...loaded].some((g) => groups[g].includes(t.name))) && !selected.some(tool => tool.name === t.name),
           )
           .map((t) => t.name);
       return {
@@ -383,6 +399,7 @@ export function capabilityLoader(
               ...(input.filePolicy && { filePolicy: filePolicyHint(filePolicy()) }),
               ...(Object.keys(unavailable).length ? { unavailable, retryable: false } : {}),
               available,
+              ...(guided.length ? { invoke_capability: guided } : {}),
               ...(withheld.length
                 ? {
                     temporarilyWithheld: withheld.slice(0, 64),
@@ -417,10 +434,15 @@ export function capabilityLoader(
     ]) names.add(name);
     const selected = project([
       ...pool.filter(t => permitted(t) &&
-        (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)))),
+        (!deferred.has(t.name) || names.has(t.name) || (base && baseTools.has(t.name)) ||
+          (!planning && options.guided?.(t.name)))),
       ...(!planning && (options.declareFilePolicy || options.declareRequirements || blockedAudio || groupNames.length || pool.length > 64) ? [loader] : []),
     ]);
-    const tools = budgetTools(selected, [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned], options.compactTerminal);
+    const guided = selected.filter(t => options.guided?.(t.name));
+    const tools = budgetTools(selected.filter(t => !options.guided?.(t.name)),
+      [...(options.selectedAttachments ? ['analyze_attachment'] : []), ...priority, ...pinned],
+      options.compactTerminal, guided.length ? 63 : 64);
+    tools.push(...guided);
     if (!options.compactTerminal) return tools;
     return tools.map(tool => {
       const description = compactDescriptions.get(tool.name);
@@ -482,5 +504,7 @@ export function capabilityLoader(
     save();
     return group;
   }
-  return { select, recoverMissingTool, loadedGroups: () => [...loaded] };
+  // Search never expands the execution set, even with a large MCP catalog.
+  const catalog = () => planning ? select() : project(pool.filter(permitted));
+  return { select, catalog, recoverMissingTool, loadedGroups: () => [...loaded] };
 }

@@ -616,7 +616,7 @@ const readonlyTools = new Set([
   'read_subagent_memory',
   'read_subagent_changes',
   'list_references',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
 ]);
 export type GoalRecoveryOperation = {
   name: string;

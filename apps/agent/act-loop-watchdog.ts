@@ -18,7 +18,7 @@ const repeatedReadTools = new Set([
   'search_archive',
   'project_memory',
   'read_session_history',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
   'read_progress',
   'read_game_version',
   'read_subagent_memory',

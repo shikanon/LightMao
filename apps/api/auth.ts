@@ -228,6 +228,8 @@ export class AuthService {
       (method === 'GET' &&
         (['/api/me', '/api/bootstrap', '/api/assets/transfers', '/api/official-music'].includes(path) ||
           /^\/api\/official-music\/[a-z0-9-]+\/audio$/.test(path) ||
+          path === '/api/skill-market' ||
+          /^\/api\/skill-market\/[a-z0-9]+(?:-[a-z0-9]+)*\/[a-zA-Z0-9][a-zA-Z0-9.+_-]{0,63}$/.test(path) ||
           /^\/api\/skills\/[^/]+$/.test(path) ||
           /^\/api\/assets\/[^/]+\/(preview|download|content)$/.test(path) ||
           path === '/api/generations' ||

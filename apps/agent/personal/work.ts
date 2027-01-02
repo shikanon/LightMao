@@ -45,7 +45,7 @@ const readTools = new Set([
   'search_tool_result',
   'search_archive',
   'project_memory',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
   'read_session_history',
   'list_references',
   'analyze_attachment',

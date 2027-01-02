@@ -16,19 +16,25 @@ import type {
   SessionView,
 } from '../packages/shared/types.ts';
 
-test(
-  'natural Plan request discovers skills without selecting IDs and enforces readonly tools through the actual Pi loop',
+for (const [detailed, longReplay] of [[false, false], [true, false], [false, true]]) test(
+  longReplay ? 'Plan retains a bounded, readable save receipt when a large call/result group leaves the request' :
+  detailed ? 'a game Plan can ask for precise actions through Pi without saving a draft or granting execution' :
+    'natural Plan request discovers skills without selecting IDs and enforces readonly tools through the actual Pi loop',
   { skip: process.platform !== 'darwin', timeout: 30000 },
   async () => {
     const dir = await mkdtemp(join(tmpdir(), 'lm-plan-pi-'));
     let calls = 0,
       skillId = '';
     const seen: string[][] = [];
+    const planDeclarations: string[] = [];
+    const projections: string[] = [];
     const upstream = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(Buffer.from(c));
       const body = JSON.parse(Buffer.concat(chunks).toString());
+      projections.push(JSON.stringify(body.messages));
       seen.push((body.tools || []).map((t: any) => t.function.name));
+      planDeclarations.push(JSON.stringify(body.tools.find((t: any) => t.function.name === 'update_plan')?.function));
       const call = (name: string, args: unknown) => ({
         role: 'assistant',
         tool_calls: [
@@ -41,8 +47,9 @@ test(
         ],
       });
 
-      const current = calls++;
-      const delta =
+      const index = calls++;
+      const current = detailed && index > 2 ? index - 1 : index;
+      const delta = detailed && index === 2 ? call('update_plan', { describe: 'actions' }) :
         current === 0
           ? call('read_skill_resource', { skillId, path: 'SKILL.md' })
           : current === 1
@@ -56,10 +63,15 @@ test(
                       text: '实现移动和冲刺',
                       status: 'pending',
                       acceptance: '输入后位置和冷却实际变化',
+                      ...(detailed && {
+                        action: 'playtest', target: { engine: 'browser' },
+                        expectedEvidence: [{ kind: 'playtest' }],
+                      }),
                     },
                   ],
                 })
               : { role: 'assistant', content: '计划已保存；确认后再执行。' };
+      if (longReplay && current === 2) Object.assign(delta, { reasoning_content: 'x'.repeat(14500) });
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write(
         'data: ' +
@@ -93,6 +105,7 @@ test(
       dataDir: dir,
       demo: true,
       arkKey: 'workflow-fixture-key',
+      ...(longReplay && { modelId: 'deepseek-v4-1-flash-261017' }),
       arkBase: `http://127.0.0.1:${(upstream.address() as { port: number }).port}`,
     });
     await api.app.listen({ host: '127.0.0.1', port: 0 });
@@ -153,7 +166,23 @@ test(
       }
       assert.equal(final.status, 'completed', final.error);
       assert.equal(final.workMode, 'plan');
-      assert.equal(calls, 4);
+      assert.equal(calls, detailed ? 5 : 4);
+      assert.equal(planDeclarations.length, calls);
+      for (const request of projections.slice(0, -1)) assert.doesNotMatch(request, /本轮已保存待确认计划/);
+      if (longReplay) {
+        assert.doesNotMatch(projections.at(-1)!, /x{1000}|工具完成\] update_plan/);
+        assert.match(projections.at(-1)!, /本轮已保存待确认计划 r1，共 1 步.*read_tool_result.*r_[a-f0-9]{12}/);
+      } else {
+        assert.doesNotMatch(projections.at(-1)!, /本轮已保存待确认计划/);
+      }
+      for (const [index, declaration] of planDeclarations.entries()) {
+        if (detailed && index > 2) {
+          assert.match(declaration, /replayRecipeSha256/);
+          continue;
+        }
+        assert.match(declaration, /describe.*actions/);
+        assert.doesNotMatch(declaration, /eventPacket|motionContextSha256|expectedEvidence|replayRecipeSha256/);
+      }
       assert(
         seen.every(
           (tools) => tools.includes('read_skill_resource') && tools.includes('update_plan'),
@@ -175,6 +204,8 @@ test(
       });
       assert.equal(flow.statusCode, 200);
       assert.equal(flow.json().plan.steps[0].status, 'pending');
+      assert.equal(flow.json().plan.revision, 1);
+      assert.equal(flow.json().plan.steps[0].action, detailed ? 'playtest' : undefined);
       const events = local.store
         .list<{ runId: string; type: string; data: any }>('event', login.user.id)
         .filter((e) => e.runId === run.id);

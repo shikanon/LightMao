@@ -688,6 +688,11 @@ test('actual gateway fences a lost write reply until an independent MCP lookup c
     let submit='', lookup='', original='';
     const result=await run('通过 jobs 提交并核对实际发布结果。',
       body=>{
+        assert(!names(body).some(name=>name.startsWith('mcp_')));
+        assert(names(body).includes('load_capabilities'));
+        return {name:'load_capabilities',args:{groups:['mcp']}};
+      },
+      body=>{
         const tools=names(body).filter(name=>name.startsWith('mcp_'));
         assert.equal(tools.length,2);
         [lookup,submit]=tools; // MCP catalogs are sorted by tool name.

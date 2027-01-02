@@ -47,7 +47,8 @@ test('native Main observes a literal dynamic missing target, repairs its static 
       const raw = Buffer.concat(chunks).toString(), body = JSON.parse(raw), count = wires.length + 1;
       wires.push({ body: raw, sha256: sha(raw), bytes: Buffer.byteLength(raw) });
       assert.equal(body.stream, true);
-      assert(body.tools.some((t: any) => t.function.name === 'inspect_module_links'));
+      assert(body.tools.some((t: any) => t.function.name === 'invoke_capability'));
+      assert(!body.tools.some((t: any) => t.function.name === 'inspect_module_links'));
       let call: { name: string; args: any } | undefined;
       if (count === 1) {
         assert(body.tools.some((t: any) => t.function.name === 'write_file'));
@@ -63,7 +64,7 @@ test('native Main observes a literal dynamic missing target, repairs its static 
         assert(shown.moduleLinks.scopeIssues.some((i: any) =>
           i.path === 'src/main.js' && i.reason === 'dynamic_import_not_checked' &&
           i.specifier === '../runtime/renderer.js'));
-        call = count === 2 ? { name: 'inspect_module_links', args: { path: 'src/main.js' } }
+        call = count === 2 ? { name: 'invoke_capability', args: { tool: 'inspect_module_links', arguments: { path: 'src/main.js' } } }
           : { name: 'write_file', args: { path: 'runtime/renderer.js', content: provider } };
       } else if (count === 4) {
         assert(!body.messages.some((m: any) => m.role === 'tool' &&
@@ -71,7 +72,7 @@ test('native Main observes a literal dynamic missing target, repairs its static 
         'creation retires original dynamic absence observations');
         assert(receipt(body, 'dynamic-native-3').moduleLinks.scopeIssues.some((i: any) =>
           i.path === 'runtime/drawing.js' && i.reason === 'missing_relative_file'));
-        call = { name: 'inspect_module_links', args: { path: 'src/main.js' } };
+        call = { name: 'invoke_capability', args: { tool: 'inspect_module_links', arguments: { path: 'src/main.js' } } };
       } else if (count === 5) {
         const current = receipt(body, 'dynamic-native-4').moduleLinks;
         assert.equal(current.status, 'unknown');
@@ -83,7 +84,7 @@ test('native Main observes a literal dynamic missing target, repairs its static 
       } else if (count === 6) {
         assert(!body.messages.some((m: any) => m.role === 'tool' && text(m.content).includes('"missing_relative_file"')));
         assert.equal(receipt(body, 'dynamic-native-5').moduleLinks.status, 'no_confirmed_fault');
-        call = { name: 'inspect_module_links', args: { path: 'src/main.js' } };
+        call = { name: 'invoke_capability', args: { tool: 'inspect_module_links', arguments: { path: 'src/main.js' } } };
       } else {
         assert.equal(count, 7);
         const current = receipt(body, 'dynamic-native-6').moduleLinks;

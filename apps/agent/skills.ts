@@ -399,7 +399,11 @@ export class LocalSkills {
     );
   }
 
-  async import(owner: string, input: z.infer<typeof importSkillSchema>) {
+  async import(
+    owner: string,
+    input: z.infer<typeof importSkillSchema>,
+    beforeCommit?: () => void,
+  ) {
     return this.exclusive(owner, async () => {
       const stage =
         this.store.get<Stage>('skill-stage', digest(input.grantId), owner) ||
@@ -416,6 +420,9 @@ export class LocalSkills {
       const file = stage.manifest.find((f) => f.path === 'SKILL.md')!;
       const parsed = parseSkill((await this.bytes(owner, file)).toString('utf8'));
       if (input.scope?.kind === 'project') this.projects.get(input.scope.projectId, owner);
+      // Consent and installed copies can change while the package is being verified.
+      // Keep this synchronous guard inside the owner's queue, after the last await.
+      beforeCommit?.();
       const scope = input.scope ?? previous?.scope;
       const effectiveScope = skillScope({ id: previous?.id ?? '', slug: parsed.name, origin: 'local', scope });
       const duplicate =

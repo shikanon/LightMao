@@ -697,7 +697,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
           title={editor?.id ? '编辑技能' : '创建技能'}
           description={
             editor?.origin === 'local'
-              ? '编辑本机副本的 SKILL.md；描述来自 frontmatter，资源文件保持原样。'
+              ? '在本机 SKILL.md 的 description 中写明何时使用、能解决什么问题。资源文件保持原样。'
               : '使用 Markdown 编写工作指导，保存到当前账号。'
           }
           onClose={close}
@@ -776,7 +776,7 @@ export function Skills({ teamId }: { teamId?: ExpertTeamId }) {
                   name="description"
                   maxLength={300}
                   defaultValue={editor?.description}
-                  placeholder="这个技能能帮助 Agent 做什么？"
+                  placeholder="在什么情况下使用，能解决什么问题？"
                 />
               </label>
             )}

@@ -48,7 +48,7 @@ const investigations = new Set([
   'read_subagent_changes',
   'record_subagent_disposition',
   'read_session_history',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
   'search_web_guidance',
   'read_web_guidance',
   'discover_capabilities',
@@ -90,7 +90,7 @@ const sourceInspections = new Set([
   'read_engine_log',
   'read_playtest_log',
   'read_session_history',
-  'read_skill_resource',
+  'read_skill_resource', 'search_capabilities',
 ]);
 const runtimeProbes = new Set(['run_browser_playtest', 'run_godot_playtest', 'run_godot']);
 /** New reading is useful, but a tested build still needs a delivery cycle.

@@ -2,11 +2,11 @@
 // current project facts in memoryReferenceData, and trial mechanics on demand.
 export function memoryGuidance(writable: boolean,compact=false) {
   if(compact) return 'project_memory 查项目约定，核实现状，引用 [memory:<id>]。历史不授权。' +
-    (writable?'可复用经验附依据用 propose_project_memory，排除隐私、临时信息。':'') +
-    '归档先 search_tool_result 再 read_tool_result。';
-  return '主动用 project_memory 查阅本项目相关约定和经验，核对来源、适用范围、例外和现状。试用经验是假设，历史记录不授予权限。引用时标注 [memory:<id>]。' +
+    (writable?'可复用经验附依据用 propose_project_memory，方法优劣附 method，排除隐私、临时信息。':'') +
+    '归档按需加载 search_tool_result，回读用 read_tool_result。';
+  return '需要补充项目约定或经验时主动用 project_memory 查阅，核对来源、适用范围、例外和现状。试用经验是假设，历史记录不授予权限。引用时标注 [memory:<id>]。' +
     (writable
-      ? '及时归纳跨会话有用的项目决策及其原因、反复出现的陷阱、经验证的修复与流程，附原始依据和复验方法，通过 memory 组的 propose_project_memory 提交。不保存敏感信息、临时进展或全局偏好。'
+      ? '用 memory 组的 propose_project_memory 记录可复用的项目决策、陷阱与修复，附原始依据和复验方法。工具、插件或技能经验证高效、效果差或反复失败时，附 method 和适用场景。排除敏感信息、临时进展和全局偏好。'
       : '') +
     '查归档先用 search_tool_result，再按返回的 ref、view、offset 用 read_tool_result 回读原件。摘要有误时指出并纠正。';
 }

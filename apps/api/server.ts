@@ -73,7 +73,7 @@ import { capabilityScopeSchema } from '../../packages/shared/capability-scope-sc
 import { fixedWorkbenchSkill } from '../../packages/shared/expert-teams.ts';
 import { officialPackage } from '../../packages/skills/official-source.ts';
 import { skillMarket } from '../../packages/skills/marketplace.ts';
-import { computerSkill } from '../../packages/shared/computer-use.ts';
+import { computerSkill, previousComputerSkill } from '../../packages/shared/computer-use.ts';
 import { gameDevelopmentSkills } from '../../packages/shared/game-development-skills.ts';
 import { frontendDevelopmentSkills } from '../../packages/shared/frontend-development-skills.ts';
 import { seedFrontendMediaSkill } from './frontend-skill-migration.ts';
@@ -736,7 +736,8 @@ export async function createApi(options: ApiOptions) {
     try {
       const changed: { id: string; before: string; after: string; revision: number }[] = [];
       for (const current of store.list<Skill>('skill', user.id)) {
-        if (current.name !== next.name || current.slug !== next.slug ||
+        if (current.name !== next.name || current.description !== next.description ||
+            (current.slug && current.slug !== (next.slug ?? next.id)) ||
             (current.format ?? 'markdown') !== (next.format ?? 'markdown') ||
             createHash('sha256').update(current.content).digest('hex') !== before) continue;
         const revision = (current.revision || 0) + 1;
@@ -762,27 +763,35 @@ export async function createApi(options: ApiOptions) {
     migration: string,
     previousBodies: Record<string, string | string[]>,
     stock: readonly Skill[],
+    match: 'body' | 'description-and-body' = 'body',
   ) {
     const id = user.id + ':' + migration;
     if (store.get('skill-upgrade', id, user.id)) return;
     const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+    const updateDescription = match === 'description-and-body';
     store.db.exec('BEGIN IMMEDIATE');
     try {
       if (!store.get('skill-upgrade', id, user.id)) {
         const changed: { id: string; before: string; after: string; revision: number }[] = [];
         for (const current of store.list<Skill>('skill', user.id)) {
-          const next = stock.find((candidate) => candidate.name === current.name);
+          const renameComputer = stock.includes(computerSkill) &&
+            current.slug === computerSkill.slug && current.name === previousComputerSkill.name &&
+            current.description === previousComputerSkill.description;
+          const next = renameComputer ? computerSkill : stock.find((candidate) => candidate.name === current.name);
           const previous = next && previousBodies[next.id];
           if (
             !next || !previous ||
-            current.format !== 'agent-skill' ||
-            (current.slug && current.slug !== next.slug) ||
-            !(Array.isArray(previous) ? previous : [previous]).includes(digest(current.content))
+            (current.format ?? 'markdown') !== (next.format ?? 'markdown') ||
+            (current.slug && current.slug !== (next.slug ?? next.id)) ||
+            !(Array.isArray(previous) ? previous : [previous]).includes(digest(
+              updateDescription ? JSON.stringify([current.description, current.content]) : current.content,
+            ))
           )
             continue;
           const revision = (current.revision || 0) + 1;
           store.put('skill', user.id, {
             ...current,
+            ...((renameComputer || updateDescription) && { name: next.name, description: next.description }),
             content: next.content,
             revision,
             updatedAt: now(),
@@ -798,7 +807,7 @@ export async function createApi(options: ApiOptions) {
           id,
           changed,
           at: now(),
-          policy: 'exact-stock-body-only',
+          policy: updateDescription ? 'exact-stock-description-and-body' : 'exact-stock-body-only',
         });
       }
       store.db.exec('COMMIT');
@@ -877,6 +886,16 @@ export async function createApi(options: ApiOptions) {
         '8d022501f7b350155c049c86c05c2f8e346b967f50db8222fffd62cb12a3a82d',
       ],
     }, [computerSkill]);
+    seedStockSkills(user, 'computer-browser-chapters-v1', {
+      'computer-use': previousComputerSkill.bodySha256,
+    }, [computerSkill]);
+    // Only upgrade untouched originals. A user's description alone is enough
+    // to opt their copy out, even when the Markdown still matches stock.
+    seedStockSkills(user, 'skill-usage-descriptions-v1', {
+      'modern-web-guidance': '50efccb4c7175341b271fb619415e76f184afd36930024c80a73f933ab47cef6',
+      'game-art-production': '5abfcf90f6d192ff59cfaddad198f2388c8722f9d44e08baf8f396f53ee0bad7',
+      'game-player-testing': 'd104f950514b5fd3a6a640ecdf74ada1a199fb1334ae038aa76a17011c58010b',
+    }, [...frontendDevelopmentSkills, ...gameDevelopmentSkills], 'description-and-body');
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedFrontendDevelopment(user);
     seedFrontendMediaSkill(store, user.id);
@@ -890,6 +909,19 @@ export async function createApi(options: ApiOptions) {
     if (store.get('seed', user.id, user.id) || store.get('account-seed', user.id, user.id))
       seedUpgradeSkills(user);
     seedGodotAnimationGuidance(user);
+    // The engine guides are Markdown, while the shared lead is an Agent Skill.
+    // Compare the full previous description and body in both formats.
+    seedStockSkills(user, 'workbench-practice-v1', {
+      'game-development-orchestration': 'd521df62f7a9adcd546ce95b521cb2ef0ed15c19db972c38615ddd63b1b18f98',
+      'browser-game-loop': 'ba7410b3d7233cbf9627ce27cb7e054b7697ef847c4e519735dbc9bd1a5659bd',
+      'threejs-game-loop': '48128be8a3425ee72af3c1e816f2dff93f1bb0b12613f50bba0db56aaeb55b4c',
+      'godot-game-loop': [
+        '8865ef125024c4739e01c1cff7f89c7b2bb0ebb5e381660ab3da736a5a432ba2',
+        // Earlier accounts could have the migration receipt but miss the
+        // animation guidance because the seeded Markdown slug was its id.
+        '6d3474b5090424abf8512341a87c12efa9260effd77062e04dfe071466fedfdb',
+      ],
+    }, upgradeSkills, 'description-and-body');
     seedReferenceImageProductionSkill(store, user.id);
     seedStockGameSkills(user, 'game-role-evidence-v1', roleEvidencePreviousBodies);
     seedStockGameSkills(user, 'game-player-testing-v2', {
