@@ -8,7 +8,9 @@ import type { AgentGoal, Run } from '../packages/shared/types.ts';
 import { WorkflowService } from '../apps/agent/workflows.ts';
 import { mainReviewSnapshot } from '../apps/agent/goal-review-host.ts';
 import { GoalReviewError } from '../apps/agent/goal-supervisor.ts';
-import { GOAL_REVIEW_LIMITS, reviewHash } from '../apps/agent/goal-supervisor-protocol.ts';
+import {
+  GOAL_REVIEW_LIMITS, buildGoalReviewPrompt, parseGoalReviewResult, reviewHash,
+} from '../apps/agent/goal-supervisor-protocol.ts';
 import {
   classifyReviewProtocolFailure,
   type ReviewProtocolArchives,
@@ -51,6 +53,7 @@ async function fixture(
     unknown?: boolean;
     outputTokens?: number;
     candidate?: boolean;
+    authority?: 'none' | 'pending' | 'unknown';
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'lm-protocol-recovery-'));
@@ -129,9 +132,19 @@ async function fixture(
     service.finishRun(owner, run);
     const { intent } = service.startReview(owner, session, service.goal(owner, session)!.revision);
     goal = service.goal(owner, session)!;
-    const snapshot = mainReviewSnapshot(goal, plan, [{ role: 'assistant', text: run.text }]);
+    const snapshot = mainReviewSnapshot(goal, plan, [{ role: 'assistant', text: run.text }],
+      options.authority ? {
+        sourceRunId: run.id,
+        observedAt: goal.createdAt,
+        gameTeamActive: false,
+        permissionMode: 'full',
+        projectAccess: 'write',
+        authorizedTools: ['read_file', 'write_file'],
+        pendingCapabilityRequests: [],
+        externalReceipts: options.authority,
+      } : undefined);
     const text = JSON.stringify(snapshot),
-      raw = options.raw ?? badSyntax;
+      raw = (options.raw ?? badSyntax).replace('CURRENT_CANDIDATE', intent.candidateId ?? 'missing');
     const input = {
       id: intent.id,
       goalId: goal.id,
@@ -479,3 +492,94 @@ for (const mode of [
               : undefined,
       },
     ));
+
+for (const authority of ['none', 'pending', 'unknown'] as const) {
+  test('progress-only review cannot approve or attach a guessed candidate with external receipts ' + authority, async () => {
+    const raw = valid({
+      action: 'completion_candidate', question: undefined, candidateId: 'not-a-host-candidate',
+      completionAssessment: { status: 'candidate', explanation: 'Looks ready', missingEvidence: [] },
+    });
+    await fixture(({ service, store, goal, scope, error, records }) => {
+      const input = JSON.parse(scope.input!.value.text);
+      const prompt = buildGoalReviewPrompt(input);
+      assert.match(prompt, /complete_goal/);
+      assert.doesNotMatch(prompt, /completion_candidate|candidateId/);
+      assert.throws(() => parseGoalReviewResult(raw, input), /candidate does not match/);
+      const result = classifyReviewProtocolFailure({ ...scope, error });
+      const recover = () => service.recoverReviewProtocolFailure(owner, session, scope.intent.id, goal.revision);
+      if (authority !== 'none') {
+        assert.equal(result, undefined);
+        assert.throws(recover);
+        return;
+      }
+      assert.equal(result?.failure, 'unsubmitted_candidate');
+      const next = recover();
+      assert.equal(next.status, 'active');
+      assert.match(next.reason!, /complete_goal/);
+      assert.equal(next.supervision?.status, 'idle');
+      assert.equal(next.supervision?.candidate, undefined);
+      assert.equal(next.completion, undefined);
+      assert.equal(store.list('goal-completion-candidate', owner).length, 0);
+      assert.equal(next.supervision?.lastReview?.outcome, 'failed');
+      assert.deepEqual(store.get('goal-review-result', scope.intent.id, owner), records.result);
+      assert.deepEqual(next.runtime, goal.runtime);
+      assert.equal(next.supervision?.totalTokens, goal.supervision?.totalTokens);
+      assert.throws(recover);
+    }, { raw, authority });
+  });
+}
+
+test('a wrong ID against a submitted candidate still blocks, even with a bound host snapshot', async () => {
+  const raw = valid({
+    action: 'completion_candidate', question: undefined, candidateId: 'foreign-id',
+    completionAssessment: { status: 'candidate', explanation: 'Looks ready', missingEvidence: [] },
+  });
+  await fixture(({ service, goal, scope, error }) => {
+    const input = JSON.parse(scope.input!.value.text);
+    assert(buildGoalReviewPrompt(input).includes('"candidateId":' + JSON.stringify(input.candidate.id)));
+    assert.throws(() => parseGoalReviewResult(raw, input));
+    assert.equal(classifyReviewProtocolFailure({ ...scope, error }), undefined);
+    assert.equal(classifyReviewProtocolFailure({ ...scope, error }, true), undefined);
+    assert.throws(() => service.recoverReviewProtocolFailure(owner, session, scope.intent.id, goal.revision));
+    assert.equal(service.goal(owner, session)?.status, 'interrupted');
+  }, { raw, authority: 'none', candidate: true });
+});
+
+for (const field of ['completionAssessment', 'candidateId'] as const)
+  test('a bound Goal missing only ' + field + ' gets one independent review and no acceptance', async () => {
+    const raw = valid({ action: 'completion_candidate', question: undefined,
+      candidateId: 'CURRENT_CANDIDATE',
+      completionAssessment: { status: 'candidate', explanation: 'checks observed', missingEvidence: [] },
+      [field]: undefined });
+    await fixture(({ service, store, scope, error, goal, records }) => {
+      assert.equal(classifyReviewProtocolFailure({ ...scope, error }, true)?.failure, 'schema');
+      const retry = service.recoverReviewProtocolFailure(owner, session, scope.intent.id, goal.revision, true);
+      assert.equal(retry.status, 'reviewing');
+      assert.equal(retry.supervision?.status, 'pending');
+      assert.deepEqual(retry.supervision?.candidate, goal.supervision?.candidate);
+      assert.equal(retry.completion, undefined);
+      assert.equal(retry.contractHash, goal.contractHash);
+      assert.deepEqual(retry.userConstraints, goal.userConstraints);
+      assert.deepEqual(store.get('goal-review-response', scope.intent.id, owner), records.response);
+      const second = service.startReview(owner, session, retry.revision);
+      assert.equal(second.intent.candidateId, scope.intent.candidateId);
+      assert.notEqual(second.intent.id, scope.intent.id);
+      for (const [kind, original] of [['goal-review-input', scope.input!.value], ['goal-review-response', scope.response!.value]] as const)
+        store.put(kind, owner, { ...original, id: second.intent.id });
+      const failed = service.failReview(owner, session, second.intent.id, 'invalid again',
+        { inputTokens: 100, outputTokens: 33, totalTokens: 133, durationMs: 5 }, false);
+      assert.throws(() => service.recoverReviewProtocolFailure(owner, session, second.intent.id, failed.revision, true));
+      assert.equal(service.goal(owner, session)?.completion, undefined);
+    }, { raw, candidate: true, authority: 'none' });
+  });
+
+for (const raw of [
+  '', '{}',
+  valid({ action: 'completion_candidate', question: undefined, candidateId: 'other', completionAssessment: undefined }),
+  valid({ action: 'completion_candidate', question: undefined, candidateId: 'CURRENT_CANDIDATE', completionAssessment: null }),
+]) test('an empty, invalid or mismatched review cannot advance a candidate', () =>
+  fixture(({ scope, error, goal, service }) => {
+    assert.equal(classifyReviewProtocolFailure({ ...scope, error }, true), undefined);
+    assert.throws(() => service.recoverReviewProtocolFailure(owner, session, scope.intent.id, goal.revision, true));
+    assert.equal(service.goal(owner, session)?.completion, undefined);
+  }, { raw, candidate: true, authority: 'none' }));

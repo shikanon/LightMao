@@ -1,4 +1,4 @@
-import { idleSettingsChanged, type IdleReview } from './useIdleDream';
+import { DreamSchedule, DreamStatus, type DreamBudget as IdleReview } from './DreamSchedule';
 import { useEffect, useState } from 'react';
 import type { HistorySnapshot } from '../../../agent/memory-history-learning';
 import type { UserMemoryPreferences } from '../../../agent/memory-preferences';
@@ -35,10 +35,10 @@ export function MemoryLearningSettings({
         });
     };
     refresh();
-    window.addEventListener('lightmao:idle-review-done', refresh);
+    window.addEventListener('focus', refresh);
     return () => {
       c.abort();
-      window.removeEventListener('lightmao:idle-review-done', refresh);
+      window.removeEventListener('focus', refresh);
     };
   }, [idlePath, historyPath, expanded, writable]);
   const [preferences, setPreferences] = useState<UserMemoryPreferences>();
@@ -88,11 +88,12 @@ export function MemoryLearningSettings({
       );
     });
   }
-  function decide(id: string, decision: 'accept' | 'discard') {
+  function decide(id: string, decision: 'accept' | 'discard', index?: number) {
     return act(async () => {
-      await post(historyPath + '/' + encodeURIComponent(id), { decision });
+      await post(historyPath + '/' + encodeURIComponent(id), { decision, index });
       setBatches(await api<HistorySnapshot[]>(historyPath));
       onChange();
+      if (index !== undefined) return '已撤回该条经验。';
       return decision === 'accept' ? '批次经验已可供后续会话引用。' : '已撤回该批次的自动经验。';
     });
   }
@@ -104,30 +105,23 @@ export function MemoryLearningSettings({
           <h3>跨会话复盘</h3>
           {writable && idle && (
             <fieldset disabled={busy}>
-              <legend>空闲时使用模型归纳历史（计费）</legend>
+              <legend>项目 Dream（计费）</legend>
               <p>
-                在本项目或个人助手停留时，空闲后可将历史消息、工具结果节选和笔记发给当前审阅模型。个人助手会轮流检查已开启的项目。每批至多两次请求，经验只作待核验参考，可随时撤回。
+                登录后由本地服务定时检查。只有本项目有新完成的任务且服务空闲时，才将相关历史片段、工具回执和笔记交给审阅模型。只归纳项目经验，不提炼个人偏好。
               </p>
+              <p>每批最多三次请求，包含按需补充执行轨迹和独立复核。经验是可撤回的参考。</p>
               <label>
-                每日上限{' '}
-                <select
-                  value={idle.dailyRuns}
-                  onChange={(event) => {
-                    const dailyRuns = Number(event.target.value);
+                复盘周期{' '}
+                <DreamSchedule
+                  budget={idle}
+                  disabled={busy}
+                  save={(intervalHours) => {
                     void act(async () => {
-                      setIdle(await post<IdleReview>(idlePath, { dailyRuns }));
-                      window.dispatchEvent(new Event(idleSettingsChanged));
-                      return dailyRuns ? '已启用空闲复盘。' : '已关闭空闲复盘。';
+                      setIdle(await post<IdleReview>(idlePath, { intervalHours }));
+                      return intervalHours ? '已启用项目定时复盘。' : '已关闭项目定时复盘。';
                     });
                   }}
-                >
-                  <option value={0}>关闭</option>
-                  {[1, 2, 3].map((n) => (
-                    <option value={n} key={n}>
-                      {n} 批
-                    </option>
-                  ))}
-                </select>
+                />
               </label>
               <label>
                 <input
@@ -137,34 +131,22 @@ export function MemoryLearningSettings({
                   onChange={(event) => {
                     const reviewNotes = event.target.checked;
                     void act(async () => {
-                      setIdle(await post<IdleReview>(idlePath, { dailyRuns: idle.dailyRuns, reviewNotes }));
-                      window.dispatchEvent(new Event(idleSettingsChanged));
+                      setIdle(
+                        await post<IdleReview>(idlePath, {
+                          intervalHours: idle.intervalHours,
+                          reviewNotes,
+                        }),
+                      );
                       return reviewNotes ? '已启用旧笔记复核。' : '已关闭旧笔记复核。';
                     });
                   }}
                 />
                 同时复核旧笔记
               </label>
-              <p>与历史归纳共用每日上限。审阅模型可读取相关依据和源码节选，修改建议保留在候选列表，需你确认才会应用。</p>
               <p>
-                今日（UTC）已用 {idle.runs} 批，{idle.calls} 次请求，已计量 {idle.tokens} token
-                {idle.unknown > 0 && '，另有 ' + idle.unknown + ' 次用量未知'}。
+                开启后每批额外复核至多一篇旧笔记，最多增加三次请求。模型可读取相关依据和源码节选，修改建议需确认后才会应用。
               </p>
-              {idle.lastResult && (
-                <p>
-                  最近一次{idle.lastKind === 'notes' ? '旧笔记复核' : '历史归纳'}
-                  {idle.lastResult === 'ok'
-                    ? '发现 ' +
-                      (idle.lastFindings ?? 0) +
-                      ' 项，过滤 ' +
-                      (idle.lastRejected ?? 0) +
-                      ' 项'
-                    : idle.lastResult === 'running'
-                      ? '正在处理'
-                      : '未完成'}
-                  。
-                </p>
-              )}
+              <DreamStatus budget={idle} />
             </fieldset>
           )}
           {writable && (
@@ -173,7 +155,7 @@ export function MemoryLearningSettings({
                 扫描重复问题
               </button>{' '}
               <button disabled={busy} onClick={() => void generate(true)}>
-                使用模型归纳历史（最多两次计费请求）
+                使用模型归纳历史（最多三次计费请求）
               </button>
             </>
           )}
@@ -197,10 +179,51 @@ export function MemoryLearningSettings({
                   <li key={i}>
                     <strong>{finding.title}</strong>
                     <p>{finding.claim}</p>
+                    {batch.discardedIndices?.includes(i) ? (
+                      <p>已撤回</p>
+                    ) : (
+                      writable &&
+                      batch.origin === 'model' &&
+                      batch.status === 'accepted' && (
+                        <button disabled={busy} onClick={() => void decide(batch.id, 'discard', i)}>
+                          撤回这条经验
+                        </button>
+                      )
+                    )}
                     {finding.appliesWhen && (
                       <dl>
                         <dt>适用条件</dt>
                         <dd>{finding.appliesWhen}</dd>
+                        {finding.keepStep && (
+                          <>
+                            <dt>保留步骤</dt>
+                            <dd>{finding.keepStep}</dd>
+                          </>
+                        )}
+                        {finding.correctStep && (
+                          <>
+                            <dt>需纠正的步骤</dt>
+                            <dd>{finding.correctStep}</dd>
+                          </>
+                        )}
+                        {finding.outcomeDifference && (
+                          <>
+                            <dt>成败差异</dt>
+                            <dd>{finding.outcomeDifference}</dd>
+                          </>
+                        )}
+                        {finding.alternative && (
+                          <>
+                            <dt>备选方法</dt>
+                            <dd>{finding.alternative}</dd>
+                          </>
+                        )}
+                        {finding.expiresAt && (
+                          <>
+                            <dt>短期警示有效期</dt>
+                            <dd>{new Date(finding.expiresAt).toLocaleString()}</dd>
+                          </>
+                        )}
                         <dt>核验方法</dt>
                         <dd>{finding.verifyWith}</dd>
                         <dt>停用条件</dt>

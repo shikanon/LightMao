@@ -727,6 +727,7 @@ export class PersonalAgent {
       reference,
       choices,
       retry,
+      context.dream,
     );
     if (discussionItems.length)
       a.say(

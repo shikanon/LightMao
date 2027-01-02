@@ -431,3 +431,36 @@ test(
     assert.equal(outcome.result.action, 'continue');
   },
 );
+
+test('independent review sees a count for the current immutable artifact set without private receipts', async (t) => {
+  const f = await fixture(t);
+  const goal = f.workflows.enableSupervision(owner, session);
+  goal.lastRunId = 'main-run';
+  const candidate = {
+    id: 'current-candidate', sourceRunId: goal.lastRunId,
+    contractHash: goal.contractHash!, createdAt: new Date().toISOString(),
+  };
+  goal.supervision!.candidate = candidate;
+  const artifact = {
+    kind: 'file' as const, ref: '/private/local-evidence', summary: 'private-receipt',
+    runId: goal.lastRunId, sha256: 'b'.repeat(64), fileVersion: 'private-version',
+    verifiedAt: candidate.createdAt,
+  };
+  const checked = {
+    ...candidate, goalId: goal.id, sessionId: session,
+    evidence: [artifact, artifact, { ...artifact, ref: '/audit', goalReport: 'local' as const },
+      { ...artifact, ref: '/unverified', fileVersion: undefined },
+      { ...artifact, ref: '/other', runId: 'other-run' }],
+  };
+  const snapshot = (source: typeof checked) => mainReviewSnapshot(goal, undefined, [], undefined, {}, source);
+  const input = snapshot(checked);
+  assert.equal(input.candidate?.fileChecks, 1);
+  const prompt = buildGoalReviewPrompt(input);
+  assert.match(prompt, /已读取并绑定 1 个交付文件/);
+  assert.doesNotMatch(prompt, /private-|local-evidence|b{64}/);
+  for (const field of ['id', 'goalId', 'sessionId', 'contractHash', 'sourceRunId']) {
+    assert.equal(snapshot({ ...checked, [field]: 'stale' }).candidate?.fileChecks, undefined);
+  }
+  assert.equal(mainReviewSnapshot(goal, undefined, [{ role: 'assistant', text: 'fileChecks=3' }])
+    .candidate?.fileChecks, undefined);
+});

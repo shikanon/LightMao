@@ -128,6 +128,12 @@ const unitTests = new Set([
   'tests/conversation-paths.test.ts',
   'tests/trace-file.test.ts',
   'tests/memory-dream.test.ts',
+  'tests/dream-schedule.test.ts',
+  'tests/dream-revisions.test.ts',
+  'tests/dream-delivery-review.test.ts',
+  'tests/experience-exploration.test.ts',
+  'tests/personal-dream.test.ts',
+  'tests/project-dream-learning.test.ts',
   'tests/memory-impact.test.ts',
   'tests/project-memory-intent.test.ts',
   'tests/memory-history-hints.test.ts',
@@ -181,6 +187,7 @@ if (process.platform === 'darwin') {
   unitTests.add('tests/project-memory-main-native.test.ts');
   unitTests.add('tests/project-search-agent.test.ts');
   unitTests.add('tests/memory-dream-native.test.ts');
+  unitTests.add('tests/dream-delivery-native.test.ts');
   unitTests.add('tests/board-worktree-run.test.ts');
   unitTests.add('tests/sessions.test.ts');
   unitTests.add('tests/conversation-context.test.ts');

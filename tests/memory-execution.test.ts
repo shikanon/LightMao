@@ -135,6 +135,9 @@ test('read_file checks the complete authorized file on the same worker read, nev
   const r = await tool.execute('read', args);
   const data = JSON.parse((r.content[0] as { text: string }).text.split('\n')[0]);
   assert.equal(data.check.total, '6000');
+  const pinned=await tool.execute('pinned',{...args,fileSha256:data.sha256,offset:0});
+  assert.equal(JSON.parse((pinned.content[0] as {text:string}).text.split('\n')[0]).check.total,'6000');
+  assert.equal((await tool.execute('stale',{...args,fileSha256:'0'.repeat(64)})).details.failed,true);
   assert.ok(data.nextOffset);
   assert.equal(
     (await tool.execute('bad', { ...args, check: { expectedRows: 2 } })).details.failed,

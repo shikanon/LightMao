@@ -29,6 +29,7 @@ import {
 } from './account.ts';
 import type { PersonalFiles } from './attachments.ts';
 import { guidance, publish, userSources } from './plan.ts';
+import { personalDreamHandoff } from './dream.ts';
 import { normalize } from './intent.ts';
 import { isProjectAvailable } from '../../../packages/shared/project-state.ts';
 import { desktopObservations } from '../desktop-runtime.ts';
@@ -260,6 +261,7 @@ export class PersonalWork {
       brief.work.instructions !== w.instructions ||
       hash(brief.work.sourceIds) !== hash(w.sourceIds) ||
       hash(brief.work.sourceTexts ?? []) !== hash(w.sourceTexts ?? []) ||
+      hash(brief.work.experiences ?? []) !== hash(w.experiences ?? []) ||
       brief.work.intent !== w.intent ||
       brief.work.workMode !== w.workMode ||
       brief.work.externalCount !== w.externalCount ||
@@ -345,8 +347,8 @@ export class PersonalWork {
   userSources(a: Account, w: Work) {
     return userSources(a, w);
   }
-  policy(w: Work) {
-    return guidance(w);
+  policy(w: Work, a?: Account, paused?: (id: string, revision: number) => boolean) {
+    return guidance(w) + (a ? personalDreamHandoff(a, w, paused) : '');
   }
   follow(a: Account, sessionId: string, goalId: string) {
     const w = assignedWork(a, goalId);

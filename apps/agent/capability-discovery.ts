@@ -126,7 +126,7 @@ type Match = {
   tool?: string;
   learned?: boolean;
   planningOnly?: true;
-  experience?: { noteId: string; outcome: MethodHint['outcome']; tool?: string };
+  experience?: { noteId: string; revision?: number; outcome: MethodHint['outcome']; tool?: string };
   totalBytes?: number;
 };
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().trim();
@@ -181,7 +181,8 @@ function search(catalog: Catalog, input: z.infer<typeof searchInput>, market: re
   }
 
   const toolGuides = new Map<string, SkillSummary>();
-  if (include('tools') || include('mcp')) for (const tool of catalog.tools()) {
+  const available = include('tools') || include('mcp') || include('plugins') ? catalog.tools() : [];
+  if (include('tools') || include('mcp')) for (const tool of available) {
     const mcp = tool.name.startsWith('mcp_');
     if (!include(mcp ? 'mcp' : 'tools')) continue;
     const mapped = catalog.skillForTool?.(tool.name);
@@ -224,7 +225,9 @@ function search(catalog: Catalog, input: z.infer<typeof searchInput>, market: re
     if (p.available === false || (all && planned.has(p.tools[0]) && p.enabled && p.installed)) continue;
     const guide = pluginGuide(p);
     add({ kind: 'plugin', id: p.id, name: brief(p.name, 48), hint: brief(p.description),
-      installed: p.installed, enabled: p.enabled, skillId: guide?.id },
+      installed: p.installed, enabled: p.enabled, skillId: guide?.id,
+      // Plugin IDs are not executable names. Expose only an available tool.
+      tool: p.installed && p.enabled ? p.tools.find(name=>available.some(t=>t.name===name)) : undefined },
     [p.description, ...p.capabilities, ...p.tools].join(' '), [], guide);
   }
 
@@ -259,6 +262,7 @@ function search(catalog: Catalog, input: z.infer<typeof searchInput>, market: re
       });
       if (!hint) continue;
       m.experience = { noteId: hint.noteId, outcome: hint.outcome,
+        ...(hint.revision && { revision: hint.revision }),
         ...('tool' in hint.target && { tool: hint.target.tool }) };
       tool.weight *= hint.outcome === 'prefer' ? 1.3 : 0.7;
     }
@@ -291,7 +295,19 @@ export function createCapabilitySearch(catalog: Catalog): AgentTool {
       offset: Type.Optional(Type.Integer({ minimum: 0 })),
       limit: pageSize.parameter,
     }, { additionalProperties: false }),
-    prepareArguments: pageSize.prepareArguments,
+    prepareArguments(raw) {
+      const args = pageSize.prepareArguments(raw);
+      if (!args || typeof args !== 'object' || !('scope' in args) ||
+          typeof args.scope !== 'string' || args.scope.length > 256 || !args.scope.trim().startsWith('['))
+        return args;
+      // Some providers encode arrays twice. Decode exactly one level and
+      // still validate every scope against the ordinary allowlist.
+      try {
+        const scope = JSON.parse(args.scope);
+        if (Array.isArray(scope)) return { ...args, scope };
+      } catch { /* The regular schema will reject malformed input. */ }
+      return args;
+    },
     execute: async (_, args, signal) => {
       const input = searchInput.parse(args);
       const { scope, offset, limit } = input;

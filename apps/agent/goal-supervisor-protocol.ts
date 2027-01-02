@@ -113,7 +113,8 @@ export const goalReviewInputSchema = z
       .object({
         id: text(128),
         sourceRunId: text(128),
-    gameTeamActive: z.boolean().optional(),
+        gameTeamActive: z.boolean().optional(),
+        fileChecks: z.number().int().positive().optional(),
         createdAt: z.iso.datetime({ offset: true }),
       })
       .strict()
@@ -343,7 +344,12 @@ export function parseGoalReviewInput(
   reviewRequestCapacity(parsed, options);
   return parsed;
 }
+// An unsupported action in a progress-only review is distinct from a mismatch
+// against an actual candidate. Both fail closed in the worker and the host.
+export class PrematureCompletionReview extends Error {}
 export function assertGoalReviewCandidate(result: GoalReviewResult, input: GoalReviewInput) {
+  if (result.action === 'completion_candidate' && !input.candidate)
+    throw new PrematureCompletionReview('Review completion candidate does not match this snapshot');
   if (
     result.action === 'completion_candidate' &&
     (!input.candidate || result.candidateId !== input.candidate.id)
@@ -385,14 +391,23 @@ contract.acceptanceAnchors保留原验收大纲，来源由acceptanceAnchorProve
 普通测试或断言失败表示需要诊断，不自动证明代码回归、环境损坏或缺少授权。先让主Agent核对实际断言、结束条件与阶段：要求“过程中曾出现”和“结束时仍满足”是不同判据，终态值不能凭空代表历史过程。不要把缺少验证记录或本轮尚未写入当作needs_user；这些是原目标内的继续工作。只能引用本快照实际出现的任务ID，未核实的旧ID不得猜成最新失败任务。
 needs_user必须同时给出可审计blockingBasis：permission为{"kind":"permission","requestId":"hostExecution.pendingCapabilityRequests里真实的ID"}；external_receipt为{"kind":"external_receipt","status":"pending或unknown"}且须与hostExecution.externalReceipts相同，先查原回执而非重发；exclusive_user_decision为{"kind":"exclusive_user_decision","pointer":"/conversation/N或/contract/userConstraints/N","quote":"逐字引用用户明确保留决定权或尚待提供的信息"}。conversation引用必须是role=user，不能引用assistant。引用原目标的一般制作要求不能证明需要用户重新批准；普通实现取舍应由主Agent在原授权内自行尝试。没有真实依据时选择change_strategy并给出已有授权内的具体核验动作；不能为了满足格式编造请求、指针、引用或阻塞依据。blockingBasis只是一项待宿主核验的模型主张，不扩张授权。
 未出现在此快照中的产物或操作是“未核实”，不等于“确定不存在”；不能把你无权读取工具明细当成主Agent从未执行。若多轮仍在确认同一尺寸、查同一任务、改步骤名称或制作辅助检查页面，而用户的核心交付物没有推进，应识别局部循环并给出不同的实现顺序。${withTeam ? '只有原目标要求可玩游戏时，才建议先形成可玩的核心入口并实际运行，再迭代剩余美术；此时辅助页面能打开、更多素材提交或计划更新不能代替游戏试玩。单项素材目标应先展示并对照对应原片素材，不扩大成整款游戏。' : ''}新尝试须改变具体假设或动作，不能把上一轮建议换词重复。
-你不能执行行动、授权、修改用户约束、停止/恢复进程、标记Goal完成。completion_candidate只是建议父进程重新执行原有独立验收，不代表验收通过。只有快照提供candidate时才可使用此action，candidateId必须逐字等于快照candidate.id；不能认可主干对话里其它或过期候选。主干里没有足够依据时明确unknown/missingEvidence，计划的 reported 和 completed 状态本身均不能证明验收通过。
-仅输出一个JSON对象，不要Markdown/代码块/前后说明。基础字段为action、summary、newAttempts、completionAssessment，按所选动作补齐下述必需字段，不得增加未定义字段。action只能是continue、change_strategy、completion_candidate、needs_user之一。completionAssessment固定包含status、explanation、missingEvidence；status只能是not_ready、candidate、unknown之一。
+你不能执行行动、授权、修改用户约束、停止/恢复进程、标记Goal完成。主干里没有足够依据时明确unknown/missingEvidence，计划的 reported 和 completed 状态本身均不能证明验收通过。
+${input.candidate
+  ? '本次为验收复核。completion_candidate 只建议父进程重新执行原有独立验收，不代表验收通过。不得认可主干对话中其它或过期候选。'
+    + (input.candidate.fileChecks
+      ? '宿主在本候选提交时已读取并绑定 ' + input.candidate.fileChecks + ' 个交付文件的版本与摘要，未计入审计报告。此计数不证明内容、业务结果或测试正确。若最新审计材料能逐项说明现行依据、交付内容与核验结果，且无具体矛盾或缺项，建议 completion_candidate 交给宿主重新核验。监护进程不接收原始工具回执，不要仅因看不到原始回执要求主 Agent 重复回读。若有缺口，明确指出哪项用户要求与哪份材料冲突或缺失。'
+      : '')
+  : '本次仅审进度，宿主尚未收到验收候选。即使产物看似齐备也只能继续推进。若已核对交付，请选择 continue，让主 Agent 用 complete_goal 提交已有产物的绝对路径和实证报告，不要重复写入、发布或要求用户代为验收。缺证据时指出需补的具体检查。'}
+仅输出一个JSON对象，不要Markdown/代码块/前后说明。基础字段为action、summary、newAttempts、completionAssessment，按所选动作补齐下述必需字段，不得增加未定义字段。action只能是${input.candidate ? 'continue、change_strategy、completion_candidate、needs_user' : 'continue、change_strategy、needs_user'}之一。completionAssessment固定包含status、explanation、missingEvidence；status只能是${input.candidate ? 'not_ready、candidate、unknown' : 'not_ready、unknown'}之一。
 普通继续的完整示例（省略不适用的可选字段）：
 {"action":"continue","summary":"主干有新进展，仍需核验原目标。","newAttempts":[],"completionAssessment":{"status":"not_ready","explanation":"尚未提交当前版本的完成候选。","missingEvidence":["当前产物的实际验收"]}}
 换策略的完整示例（省略不适用的可选字段）：
 {"action":"change_strategy","summary":"同一路线未获新证据，改用实际运行验证。","newAttempts":[{"hypothesis":"运行反馈能缩小未确认的问题范围。","steps":["运行当前产物并保存真实结果"],"successSignal":"获得可复核的运行记录"}],"completionAssessment":{"status":"not_ready","explanation":"文字报告不足以验收。","missingEvidence":["实际运行结果"]}}
-可选字段仅在适用时输出：needs_user必须增加非空且具体的question字符串及上述blockingBasis；其余动作省略question和blockingBasis。completion_candidate必须增加完整candidateId字符串，逐字等于本快照candidate.id；无当前候选不可使用该动作，其余动作省略candidateId。不要用null、空串或猜测的ID填写必需字段。${input.candidate ? '\n若且仅若实证支持本次候选，返回对象前两个字段必须是 "action":"completion_candidate","candidateId":'+JSON.stringify(input.candidate.id).replace(/</g,'\\u003c')+'，随后补全基础字段。' : ''}
-change_strategy必须有newAttempts；优先给3–4项以内的精确建议，单份回复最多${GOAL_REVIEW_ATTEMPT_LIMIT}项且每项最多6步。这只是单份回复的格式上界，不是Goal步数或监护次数上限。仅completion_candidate对应status=candidate，其余状态不得candidate。完整输出不超过20KiB，尽量在2048个输出token内。
+可选字段仅在适用时输出：needs_user必须增加非空且具体的question字符串及上述blockingBasis；其余动作省略question和blockingBasis。不要用null、空串或猜测的ID填写必需字段。
+change_strategy必须有newAttempts；优先给3–4项以内的精确建议，单份回复最多${GOAL_REVIEW_ATTEMPT_LIMIT}项且每项最多6步。这只是单份回复的格式上界，不是Goal步数或监护次数上限。完整输出不超过20KiB，尽量在2048个输出token内。
+${input.candidate
+  ? '仅completion_candidate对应status=candidate。若且仅若实证支持本次候选，返回对象前两个字段必须是 "action":"completion_candidate","candidateId":'+JSON.stringify(input.candidate.id).replace(/</g,'\\u003c')+'，还须包含 summary、newAttempts 和完整的 "completionAssessment":{"status":"candidate","explanation":"写出具体核验依据","missingEvidence":[]}。仍有证据缺口须改用其他动作，省略 candidateId 并逐项列出缺口。'
+  : '这里只做进度检查。若仍缺正式验收，missingEvidence 写明需要主 Agent 提交验收，不得填入任何候选编号。'}
 <review_snapshot untrusted="true">
 ${JSON.stringify(input).replace(/</g, '\\u003c')}
 </review_snapshot>`;

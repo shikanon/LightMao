@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { isAbsolute, resolve } from 'node:path';
+import { projectDeliveryPath } from './delivery-files.ts';
 import type { Store } from '../../packages/shared/store.ts';
 import type { AgentGoal, Project, Run, ToolDetail } from '../../packages/shared/types.ts';
 import type { GoalCheckpoint } from '../../packages/shared/long-horizon.ts';
@@ -229,6 +231,7 @@ function operation(
   detail: ToolDetail,
   raw: Record<string, unknown>,
   secrets: readonly string[],
+  projectRoot: string,
 ): MainChangeOperation | undefined {
   const args = object(raw.arguments),
     result = object(raw.result),
@@ -353,6 +356,17 @@ function operation(
         ? { fps: value.fps }
         : {}),
     };
+  }
+  // The archive preserves the original absolute tool argument. The project
+  // worker returns its root-relative name. Match both against this project's
+  // root only; external files and noncanonical aliases are not project writes.
+  if ((name === 'write_file' || name === 'edit_file') && typeof args.path === 'string' &&
+      isAbsolute(args.path)) {
+    if (!isAbsolute(projectRoot) || resolve(args.path) !== args.path) return;
+    const local = projectDeliveryPath(projectRoot, args.path);
+    if (!local || (value.path !== local && value.path !== args.path)) return;
+    args.path = local;
+    value.path = local;
   }
   if (!path(args.path, secrets) || value.path !== args.path || !integer(value.bytes)) return;
   if (name === 'import_music') {
@@ -680,7 +694,7 @@ export function readMainChangeReceipt(
           continue;
         }
         const items = d.name === 'apply_subagent_changes'
-          ? mergedOperations(store, goal, d, raw, secrets) : [operation(d, raw, secrets)];
+          ? mergedOperations(store, goal, d, raw, secrets) : [operation(d, raw, secrets, project.root)];
         if (!items?.length || items.some((item) => !item)) throw Error('operation binding');
         for (const item of items as MainChangeOperation[]) {
           if (run.id !== current.id && !receipt.recent.includes(batch)) receipt.recent.push(batch);

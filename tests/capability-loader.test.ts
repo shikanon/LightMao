@@ -411,3 +411,50 @@ test('Plan exposes the complete authorized reference analysis and polling chain 
   for(const name of names) assert.ok(tools.includes(name),name);
   for(const name of ['write_file','computer_action','load_capabilities']) assert.ok(!tools.includes(name));
 });
+
+test('only an exact duplicate of a global read-only policy can omit its delivery path',async()=>{
+ const applied:unknown[]=[],submitted:unknown[]=[];
+ const tool=capabilityLoader(pool,'请勿修改文件',false,undefined,{
+    declareFilePolicy:async p=>{applied.push(p);},
+    declareRequirements:rules=>{submitted.push(...rules);},
+ }).select().find(t=>t.name==='load_capabilities')!;
+ const filePolicy={quote:'请勿修改文件',mode:'read-only'};
+ const duplicate={action:'deliver',value:'forbid',quote:filePolicy.quote};
+ await tool.execute('a',{filePolicy,requirements:[duplicate]});
+ assert.deepEqual(applied,[filePolicy]);
+ assert.deepEqual(submitted,[]);
+ const required={...duplicate,value:'require'};
+ const scoped={...duplicate,path:'prices.csv'};
+ await tool.execute('b',{filePolicy,requirements:[duplicate,required,scoped]});
+ await tool.execute('c',{filePolicy:{...filePolicy,paths:['docs']},requirements:[duplicate]});
+ assert.deepEqual(submitted,[required,scoped,duplicate]);
+});
+
+test('an inferred input prohibition is enforced on the specific project file, never used to grant delivery', async t => {
+  const { mkdtemp, rm, writeFile, realpath } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { declaredFilePolicy } = await import('../apps/agent/file-policy-runtime.ts');
+  const { protectedPathBlock } = await import('../apps/agent/file-policy.ts');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'lm-constraint-')));
+  t.after(() => rm(root, { recursive:true, force:true }));
+  const path = join(root, 'verify.mjs');
+  await writeFile(path, 'exit()');
+  const quote = '不能修改检查程序或规则';
+  const prompt = '请在项目根目录生成 result.json，先运行 node verify.mjs，' + quote;
+  const accepted: unknown[] = [];
+  let policy: import('../apps/agent/file-policy.ts').FilePolicy = 'normal';
+  const loader = capabilityLoader(pool, prompt, false, undefined, {
+    declareFilePolicy: async rule => { policy = await declaredFilePolicy(root, policy, [prompt], rule); },
+    declareRequirements: input => { accepted.push(...input); },
+    filePolicy: () => policy,
+  }).select().find(t => t.name === 'load_capabilities')!;
+  const required = { action:'deliver', value:'require', path:join(root,'result.json'), format:'json', quote:prompt };
+  const check = { action:'test', value:'require', command:'node verify.mjs', quote:prompt };
+  const input = { action:'deliver', value:'forbid', path, quote };
+  await loader.execute('register', { requirements:[required,check,input] });
+  assert.deepEqual(accepted, [required,check]);
+  assert(protectedPathBlock(policy, ['verify.mjs'], 'edit_file'));
+  assert(!protectedPathBlock(policy, ['result.json'], 'edit_file'));
+  await assert.rejects(loader.execute('invented', {requirements:[{...input,quote:'非原句'}]}), /原句/);
+  await assert.rejects(loader.execute('outside', {requirements:[{...input,path:join(tmpdir(),'outside.js')}]}), /项目内/);
+});

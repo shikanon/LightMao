@@ -416,7 +416,10 @@ export class ProjectMemoryIntake {
         if(temporary) throw Error('临时信息不保存为跨会话经验。');
         if (method && !experience) throw Error('本轮不能保存方法经验。');
         if (source.kind === 'tool') {
-          if (method && experience) source.ref = experience.resolve(source.ref);
+          // Ordinary lessons use the same scoped short receipts as method
+          // proposals. Full IDs still follow the original validation path.
+          if (experience && (method || /^(?:r_)?[a-f0-9]{12}$/.test(source.ref)))
+            source.ref = experience.resolve(source.ref);
           const tool = this.store.get<ToolDetail>('tool-detail', source.ref, owner);
           if (!tool || !visibleRunIds.has(tool.runId) ||
               ['project_memory', 'propose_project_memory', 'search_archive', 'read_tool_result', 'search_tool_result', 'read_session_history'].includes(tool.name))

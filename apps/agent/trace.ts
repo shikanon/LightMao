@@ -20,6 +20,32 @@ const hash = (v: unknown) =>
     .update(typeof v === 'string' ? v : JSON.stringify(v))
     .digest('hex');
 const now = () => new Date().toISOString();
+/** Read-only integrity check shared by the inspector and the offline reviewer. */
+export function verifiedTraceEvents(store: Store, owner: string, head: TraceHead) {
+  const id = head.id;
+  const rows = store.db
+    .prepare(
+      `SELECT data FROM records INDEXED BY ${TRACE_RECOVERY_INDEX}
+       WHERE kind='trace-event' AND owner=? AND ${TRACE_RECOVERY_JSON.traceId}=?
+       ORDER BY ${TRACE_RECOVERY_JSON.sequence}`,
+    )
+    .all(owner, id) as { data: string }[];
+  const all = rows.map(({ data }) => JSON.parse(data) as TraceEvent);
+  let previous = '';
+  const integrity =
+    all.every((e, index) => {
+      const { hash: expected, ...body } = e;
+      const valid =
+        e.sequence === index + 1 && e.previousHash === previous && hash(body) === expected;
+      previous = e.hash;
+      return valid;
+    }) &&
+    all.length === head.sequence &&
+    previous === head.lastHash;
+  if (!integrity)
+    throw Object.assign(Error('轨迹哈希或序号不一致，未展示不完整证据'), { statusCode: 409 });
+  return { head, events: all, integrity };
+}
 type Scope = { owner: string; project: string; session: string; run: string };
 export class TraceService {
   private steps = new Map<string, string>();
@@ -213,28 +239,7 @@ export class TraceService {
   }
   events(owner: string, id: string) {
     const head = this.head(owner, id);
-    const rows = this.store.db
-      .prepare(
-        `SELECT data FROM records INDEXED BY ${TRACE_RECOVERY_INDEX}
-         WHERE kind='trace-event' AND owner=? AND ${TRACE_RECOVERY_JSON.traceId}=?
-         ORDER BY ${TRACE_RECOVERY_JSON.sequence}`,
-      )
-      .all(owner, id) as { data: string }[];
-    const all = rows.map(({ data }) => JSON.parse(data) as TraceEvent);
-    let previous = '';
-    const integrity =
-      all.every((e, index) => {
-        const { hash: expected, ...body } = e;
-        const valid =
-          e.sequence === index + 1 && e.previousHash === previous && hash(body) === expected;
-        previous = e.hash;
-        return valid;
-      }) &&
-      all.length === head.sequence &&
-      previous === head.lastHash;
-    if (!integrity)
-      throw Object.assign(Error('轨迹哈希或序号不一致，未展示不完整证据'), { statusCode: 409 });
-    return { head, events: all, integrity };
+    return verifiedTraceEvents(this.store, owner, head);
   }
   page(owner: string, id: string, after = 0, limit = 80): TracePage {
     const { head, events: all, integrity } = this.events(owner, id);

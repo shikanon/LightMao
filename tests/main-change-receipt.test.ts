@@ -723,3 +723,21 @@ test('bounded JSON preserves complete structured entries, limits historical runs
     /abort/iu,
   );
 });
+
+test('Goal binds an absolute file operation to its project worker result, never to a foreign or traversed path', async (t) => {
+  const f = await fixture(t), run = await f.start();
+  const path = 'report.json', absolute = join(f.project.root, path), content = '{"ok":true}';
+  const write = await writeProjectFile(f.project.root, path, content);
+  f.save(run, 'write_file', { path: absolute, content }, write);
+  const edited = await editProjectFile(f.project.root, path, 'true', 'false', sha(content));
+  f.save(run, 'edit_file', { path: absolute, oldText: 'true', newText: 'false' }, edited);
+  for (const invalid of [join(f.dir, path), absolute + '.bak', f.project.root + '/x/../' + path])
+    f.save(run, 'write_file', { path: invalid, content }, write);
+  const receipt = readMainChangeReceipt(f.store, f.scope(run));
+  assert.equal(receipt.damaged, 3);
+  assert.equal(receipt.grantsAcceptance, false);
+  assert.deepEqual(receipt.current?.operations.map(o => [o.tool, o.path, o.sha256]), [
+    ['write_file', path, sha(content)], ['edit_file', path, sha('{"ok":false}')],
+  ]);
+  assert(!JSON.stringify(receipt).includes(f.project.root));
+});

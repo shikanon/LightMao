@@ -27,13 +27,15 @@ const gateway: AgentTool = {
 // compaction without scheduling extra turns or injecting search results.
 export function discoveryPolicy(role: 'plan' | 'main' | 'child', compact = false) {
   if (compact && role === 'main')
-    return '用户指定优先。索引不全。按需用 search_capabilities 查能力，project_memory 查经验。read_skill_resource 查章节或参数，不授权。按声明用 invoke_capability({tool,arguments})，其他用 load_capabilities。';
+    return '用户指定优先。经验有条件，失效换假设做小验证，未知先查单勿重发。索引不全。按需用 search_capabilities 查能力，project_memory 查经验。read_skill_resource 查章节或参数，不授权。按声明用 invoke_capability({tool,arguments})，其他用 load_capabilities。';
   const memory = role === 'child' ? 'read_subagent_memory 查本任务的经验' : 'project_memory 查项目经验';
   const planning = role === 'plan'
     ? '规划时从交付目标和验收条件推断隐含需求。即使能自行完成，也评估关键步骤借助专业能力或已有经验能否明显提高质量、节省成本或减少试错。值得比较且方案不明时，按子目标查找。'
     : '';
   return '优先用户指定的技能。' + planning +
     '索引不全。按需用 search_capabilities 找技能和工具，' + memory + '。' +
+    '经验的适用条件可能不全。先看当前证据，条件不符、触及退出条件或试用失败就放下旧方法，保留已验证成果，换假设做最小验证。外部结果未知或处理中先查原单，勿换渠道重发。' +
+    (role === 'child' ? '受阻交接时保留失败回执、未决项和可区分原因的下一步。' : '') +
     '用 read_skill_resource 只读需要的技能、章节或单个工具参数。技能不授权。' +
     '技能工具用 invoke_capability({tool,arguments})，以本轮声明为准。' +
     (role === 'main' ? '未映射的工具可在提供 load_capabilities 时按需加载。' : '');
@@ -55,7 +57,9 @@ export class QualityDiscovery {
   take(tools: readonly Pick<AgentTool, 'name'>[]) {
     if (this.state !== 'pending' || !tools.some(t => t.name === 'search_capabilities')) return '';
     this.state = 'shown';
-    return '检查发现交付差距。根据反馈判断能否直接修复。若现有方法效果有限，可按具体差距用 search_capabilities 探索其他技能、工具或插件，参考适用经验，修复后按原标准复验。';
+    return '检查发现交付差距。根据反馈判断能否直接修复。经验失效时记清失败事实与未知项，换一个能解释差距的假设、数据源或实现路径，先做能区分原因的小验证。可按具体差距用 search_capabilities 探索其他能力。遵守指定方法和重试限制，修复后按原标准复验。' +
+      (tools.some(t => t.name === 'record_progress') ?
+        '若实际采用了经验，可随 record_progress 的 experience 附本轮使用和失败检查回执，勿为此重试。' : '');
   }
 }
 

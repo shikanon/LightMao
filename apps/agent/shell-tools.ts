@@ -43,7 +43,7 @@ export function availableShellTools(bootstrap: CloudBootstrap, writable: boolean
 export function createShellTools(manager: ShellProcesses, scope: ShellScope,
   names: readonly string[], runSignal: AbortSignal, acceptance?: GeneralAcceptance, terminal?: TerminalHost): AgentTool[] {
   const observed = async (result: Awaited<ReturnType<ShellProcesses['read']>>,
-    record?: () => void, writing = false) => {
+    record?: () => void, writing = false, commandNotice?: string) => {
     try {
       record?.();
       if (!result.unverified_outputs?.length) await acceptance?.observeProcess(result);
@@ -52,7 +52,7 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
       // erase its handle, output or actual exit code, or suggest running it again.
       return response(result, false, writing, '项目检查记录未确认，请按原进程回执核对，不要重复执行。');
     }
-    return response(result, false, writing);
+    return response(result, false, writing, result.verification_error ?? commandNotice);
   };
   const tools: AgentTool[] = [
     {
@@ -63,11 +63,12 @@ export function createShellTools(manager: ShellProcesses, scope: ShellScope,
       executionMode: 'sequential',
       execute: async (_id, args, signal, update) => {
         const input = args as ShellCommand;
-        const record = acceptance?.prepareCommand(input);
+        let commandNotice: string | undefined;
+        const record = acceptance?.prepareCommand(input, reason => { commandNotice = reason; });
         const result = await manager.start(scope, record && input.probe ? { ...input, probe: false } : input,
           signal ? AbortSignal.any([signal, runSignal]) : runSignal,
           update && ((text) => update({ content: [{ type: 'text', text }], details: {} })));
-        return observed(result, () => record?.(result));
+        return observed(result, () => record?.(result), false, commandNotice);
       },
     },
     {

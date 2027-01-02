@@ -46,6 +46,9 @@ import { workspaceCheckTool } from './subagent-workspace-check.ts';
 import { ProjectMemoryFiles, reconcileAllProjectMemory, migrateLegacyProjectExperience } from './project-memory-files.ts';
 import { ProjectMemoryIntake } from './project-memory-intake.ts';
 import { MethodObservations } from './capability-experience.ts';
+import { ExperienceExploration } from './experience-exploration.ts';
+import { DreamDeliveryReview } from './dream-delivery-review.ts';
+import { personalExperienceRefs } from './personal/dream.ts';
 import { projectMemoryRoutes } from './project-memory-routes.ts';
 import { archiveMaintenanceRoutes } from './archive-maintenance-routes.ts';
 import { getRetentionConfig, runRetentionSweep, sweepArchivedSessions } from './archive-retention.ts';
@@ -287,6 +290,7 @@ import { toolOutputGuardPolicy } from './tool-output-guard.ts';
 import { ProjectService } from './projects.ts';
 import { PersonalModels, personalBootstrap } from './personal-model.ts';
 import { TaskBoard } from './task-board.ts';
+import { DreamScheduler, personalDreamRoutes } from './dream-scheduler.ts';
 import { PersonalAgent } from './personal/service.ts';
 import { assignedWork } from './personal/goals.ts';
 import { PersonalFiles } from './personal/attachments.ts';
@@ -1312,6 +1316,10 @@ export async function createLocalAgent(options: AgentOptions) {
     };
     const running = new Map<string, MainControl>();
     let idleDreamWindow = new AbortController();
+    function interruptDreams() {
+      idleDreamWindow.abort();
+      idleDreamWindow = new AbortController();
+    }
     const taskLocks = new Set<string>();
     const journal = new TaskJournal(store);
     const workflows = new WorkflowService(store);
@@ -3348,7 +3356,6 @@ export async function createLocalAgent(options: AgentOptions) {
         : input.goalId ? assistant.work.follow(assistant.account(userId), sessionId, input.goalId) : undefined;
       const personalWorkId = personalBrief?.id;
       const personalExternal = !!personalBrief?.externalActions?.length;
-      const personalGuidance = personalBrief ? assistant.work.policy(personalBrief) : '';
       let s = taskSession || getSession(sessionId, userId);
       const storedProject = await projects.requireAccess(s.projectId, userId, false, s.worktree?.path);
       const capabilityPauses = projects.capabilityPauses(userId, storedProject.id);
@@ -3637,8 +3644,7 @@ export async function createLocalAgent(options: AgentOptions) {
         steer: (message) => initialInstructions.push(message),
       };
       running.set(run.id, control);
-      idleDreamWindow.abort();
-      idleDreamWindow = new AbortController();
+      interruptDreams();
       const incomingMessage: Session['messages'][number] = {
         id: userMessageId,
         role: 'user',
@@ -3816,8 +3822,58 @@ export async function createLocalAgent(options: AgentOptions) {
             return typeof target === 'string' ? [target] : target ? [] : paths;
           };
           const methodObservations = new MethodObservations();
+          const scope = { ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id };
+          const dreamAccount = personalBrief?.experiences?.length && bootstrap.permissions?.mode === 'full' &&
+            !fileToolBlocked(filePolicy, 'read_file') &&
+            bootstrap.plugins.some(p => p.id === 'workspace' && p.installed && p.enabled && p.available !== false &&
+              p.tools.includes('read_file')) ? assistant.account(userId) : undefined;
+          // Plan only describes the proposed work. Its approved execution runs
+          // the same check as Act, against the original instructions.
+          const dreamReview: DreamDeliveryReview | undefined = workMode === 'plan' || gameTeamActive
+            ? undefined : new DreamDeliveryReview({
+              signal: control.controller.signal,
+              objective: () => visualTarget().objective,
+              live: (id, revision) => mainMemory.experienceForRun(userId, project.id, id, revision),
+              complete: async request => {
+                await qualityAuthority(control.controller.signal);
+                return createGatewayReviewComplete({apiUrl:options.apiUrl,token:agentToken,bootstrap,
+                  defaultSignal: control.controller.signal})(request);
+              },
+              trace: event => {
+                traces.append(userId,run.id,{
+                  kind:'experience.delivery_review', name:'核对历史经验和当前交付',
+                  spanId:run.id,status:event.status,toolDetailRef:event.ref,
+                  payload:{...event,grantsAcceptance:false,progressGranted:false},
+                });
+              },
+              warn: error => app.log.warn(error,'经验交付复核不可用'),
+            });
+          const exploration: ExperienceExploration = new ExperienceExploration(store, {
+            ...scope,
+            history: dreamReview,
+            objective: () => [expertTeamId, personalWorkId, personalBrief?.revision, goal?.id, goal?.contractHash,
+              ...(!goal && !personalWorkId ? [resumedRunIds[0] ?? run.id] : [])],
+            method: () => ({ team: expertTeamId, catalog: access.methodCatalog, observations: methodObservations,
+              resolve: ref => toolArchive.resolveReceipt(scope, contextRunIds, ref).id }),
+            external: (name, args) => operations.isWrite(name, args) ||
+              !!(args as {lightmaoIntents?: unknown})?.lightmaoIntents ||
+              (personalExternal && shellCommandNames.includes(name)),
+            experience: (id, revision) => mainMemory.experienceForRun(userId, project.id, id, revision),
+            personal: personalBrief && dreamAccount ?
+              () => personalExperienceRefs(dreamAccount, personalBrief) : undefined,
+            trace: signal => {
+              traces.append(userId, run.id, {
+                kind: 'memory.exploration', name: '当前目标暂停经验推荐', spanId: run.id,
+                status: 'observed', toolDetailRef: signal.checkRef, payload: signal,
+              });
+            },
+            warn: error => app.log.warn(error, '未能核实本次经验使用'),
+          });
+          const personalGuidance = () => personalBrief ?
+            assistant.work.policy(personalBrief, dreamAccount, exploration.paused) : '';
           const mainMemory: ProjectMemoryFiles = new ProjectMemoryFiles(store, project.root, {
             team: expertTeamId, catalog: () => access.methodCatalog(),
+            paused: exploration.paused,
           });
           const memorySource = () => currentMemorySource(s.messages, requirements.messageIds, run.id);
           const canSetMemory = !occurrence && !taskSession && workMode !== 'plan' && !!memorySource();
@@ -3829,6 +3885,10 @@ export async function createLocalAgent(options: AgentOptions) {
               // project section only after MemoryDelivery has matched the entire wire envelope.
               impact.record(ids, access, phase, access === 'shown' ? projectMemoryIndex : projection);
             } catch (error) { impact.invalidate(); app.log.warn(error); }
+            if (phase === 'delivered') {
+              try { exploration.projected(ids, access === 'shown' ? projectMemoryIndex : projection); }
+              catch (error) { app.log.warn(error, '经验投递未纳入本轮探索'); }
+            }
           });
           if (goal) {
             goalObserver = new GoalObserver({
@@ -4242,14 +4302,13 @@ export async function createLocalAgent(options: AgentOptions) {
           let rejectedReport:
             { rawText: string; stopReason: string; contentTypes: string[] } | undefined;
           let promptFailure: unknown;
-          const scope = { ownerId: userId, projectId: project.id, sessionId: s.id, runId: run.id };
           const supersededCalls = new Set<string>();
           const invalidOutputs = new Set<string>();
           const operations = new OperationJournal(store,
             {...scope, goalId:run.goalId, workId:personalWorkId, workRevision:personalBrief?.revision,
               requireExternal:personalExternal, externalCount:personalBrief?.externalCount,
               occurrenceId:run.taskOccurrenceId, revision:project.revision},
-            mcpTools.filter(t=>t.readOnly).map(t=>t.name), resumedRunIds);
+            mcpTools.filter(t=>t.readOnly).map(t=>t.name), resumedRunIds, project.root);
           const finishOperations = () => operations.finish(
             requirements.constraints.findLast(rule => rule.action === 'retry')?.value !== 'forbid',
           );
@@ -4362,7 +4421,15 @@ export async function createLocalAgent(options: AgentOptions) {
             }
           };
           if (resumed) resumeDraft(resumed.id);
+          const declinedDreamEdits = new Set<string>();
           const observeOperation = (detail: ToolDetail, details: unknown, args: unknown) => {
+            // This local proposal was refused before dispatch. It changes no
+            // user memory and is not a failed operation on the deliverable.
+            if (detail.name === 'load_capabilities' && detail.isError &&
+                declinedDreamEdits.delete(detail.toolCallId)) return;
+            if (detail.name === 'propose_project_memory' && detail.isError &&
+                detail.state === 'failed' && !detail.systemPermission && !detail.deliveryError &&
+                dreamReview?.optionalProposal(args)) return;
             const ref = (args as {ref?: unknown} | undefined)?.ref;
             // Missing and out-of-scope originals are indistinguishable. A
             // failed attempt to access either is not just a paging error.
@@ -4770,7 +4837,7 @@ export async function createLocalAgent(options: AgentOptions) {
             (browser || computer || mcpTools.length
               ? '外部操作后按用户要求回查目标账号、对象与实际状态。控件接收文件不代表已发布。执行结果未知时先查原单并保留编号。'
               : '') +
-            personalGuidance + profile.policy({
+            personalGuidance() + profile.policy({
               references: selectedReferences, allowed, assetOnly: currentAssetScope(), planning: workMode === 'plan',
               audioGeneration: !!bootstrap.features?.audioGeneration, engine: project.engine,
             }) +
@@ -5358,6 +5425,7 @@ export async function createLocalAgent(options: AgentOptions) {
             ...workflowTools(
               workflows, userId, s.id, project.id, workMode === 'plan',
               bootstrap.plugins, verifyWorkflowEvidence, { deliveryRoot: project.root, gameTeamActive, requireReport: !expertTeamId, goalInScope, planProgress, planDisclosure, requestGoal: goal, originRunId: run.id, actFiles,
+                experienceReport: exploration.report,
                 ...(stageFile && { stageFile: activeStageFile }) },
             ),
             ]),
@@ -5966,9 +6034,14 @@ export async function createLocalAgent(options: AgentOptions) {
           access.update(loader.catalog());
           let planFailures = 0;
           let savedDraft: { callId: string; ref: string; revision: number } | undefined;
+          let readForPlan = false, planSaveReminder = false;
+          const needsPlanSave = () => workMode === 'plan' && !gameTeamActive && !goal &&
+            readForPlan && !savedDraft && !planSaveReminder && !planFailures;
           function selectTools() {
             const availableTools = loader.select();
-            return recovery?.skipPlan || (!goal && workMode !== 'plan' && planFailures >= 2)
+            // A rejected plan still requires a successful replacement. Hiding
+            // its only repair tool at that point deadlocks approved plans.
+            return !operations.needsPlanCorrection && (recovery?.skipPlan || (!goal && workMode !== 'plan' && planFailures >= 2))
               ? availableTools.filter(tool => tool.name !== 'update_plan') : availableTools;
           }
           let subagentIntakeResult: SubagentIntakeResult | undefined;
@@ -7946,10 +8019,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 ? visualRun.hint(executableNames(budgetTools).some(t => t.name === 'review_visual_output' || t.name === 'read_visual_reviews'))
                 : visualRequired() ? unavailableReview : '';
               // A scope change can happen inside the same Pi run, before the next goal round.
+              const retainedIndex = exploration.startup(projectMemoryIndex);
               messages = refreshSystemSections(messages, {
                 visualReview: reviewHint,
+                ...(retainedIndex !== projectMemoryIndex && {
+                  selectedContext: selectedContext + memoryReferenceData(retainedIndex, '', preferenceContext),
+                }),
+                ...((dreamAccount || gameTeamActive) && !progressReport && { agentPolicy: agentPolicy() }),
                 ...(gameTeamActive && !progressReport && {
-                  agentPolicy: agentPolicy(),
                   collaborationPolicy: collaborationPolicy() ?? '',
                 }),
               });
@@ -7962,6 +8039,16 @@ export async function createLocalAgent(options: AgentOptions) {
                   collaborationInstructions({ constraints: requirements.constraints, gameTeamActive: false, selected: true, objective: input.prompt }),
                 filePolicy === 'normal' && memoryCheckpoints.hint(budgetTools.map(t => t.name)),
                 filePolicy === 'normal' && methodObservations.hint(budgetTools.map(t => t.name)),
+                !progressReport && workMode !== 'plan' && exploration.hint(),
+                !progressReport && dreamReview?.hint(),
+                !progressReport && !gameTeamActive && !savedDraft && workMode === 'plan' &&
+                  budgetTools.some(t => t.name === 'update_plan') &&
+                  (planSaveReminder
+                    ? '刚才的正文没有生成可批准的计划。若已有可执行方案，请立即用 update_plan 保存，再简短回复。仅咨询或确需澄清时可直接回答。不要实施或代为批准。'
+                    : '有可执行方案时请在回复前用 update_plan 保存待批准计划。仅写在正文里无法批准。'),
+                goal && !progressReport && !gameTeamActive && budgetTools.some(t => t.name === 'update_plan') &&
+                  workflows.runtimePolicy(userId, s.id)?.needsPlanRefresh &&
+                  '先用 update_plan 保存剩余工作，再执行或复验。普通文字步骤只填 id、text、status、acceptance，按数组顺序排列，待办填 pending，勿为文字步骤添加依赖。保留已有强制验收和实证要求，刷新计划本身不能通过验收。',
                 recoveryHint,
                 !progressReport && budgetTools.some(t=>t.name==='session_files') && workspaceTools.hint(),
                 draft.hint() || (heldReplies.size && '此前被暂存的答复是未交付草稿，用户尚未看到。先处理以下待核验事项，根据结果修订并完整答复，不要只补充说明或假定已经交付。'),
@@ -8162,6 +8249,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 onFinalRequest: payload => {
                   impact.request(requestModelConfig.modelId, requestModelConfig.revision);
                   memoryDelivery.observe(payload);
+                  try { exploration.onPayload(payload); }
+                  catch (error) { app.log.warn(error, '经验查阅未纳入本轮探索'); }
                 },
                 outputLimitScope: () => {
                   if (progressReport || run.workMode !== 'goal') return;
@@ -8229,11 +8318,17 @@ export async function createLocalAgent(options: AgentOptions) {
                 });
                 return { block: true, reason: error instanceof Error ? error.message : '原请求约束已变化' };
               }
+              if (toolCall.name === 'load_capabilities' && dreamReview?.inferredCorrection(args)) {
+                declinedDreamEdits.add(toolCall.id);
+                return { block: true, reason: '未写入记忆。现行依据与历史经验的差异由离线复盘处理。无需核销此提议，继续按当前依据核验交付。' };
+              }
               // A sibling call must not run against the previous policy, even
               // when the SDK starts parallel tools before the declaration.
               if (assistantMessage.content.some(c => c.type === 'toolCall' && c.id !== toolCall.id &&
-                  c.name === 'load_capabilities' && (c.arguments?.memory || c.arguments?.requirements || c.arguments?.filePolicy || c.arguments?.resumePrevious)))
-                return {block:true,reason:'同一批中有用户约束更新。此调用未执行，请按更新后的约束继续。'};
+                  c.name === 'load_capabilities' && (c.arguments?.memory || c.arguments?.requirements || c.arguments?.filePolicy || c.arguments?.resumePrevious))) {
+                operations.deferForPolicy(toolCall.id, toolCall.name, args);
+                return {block:true,reason:'同一批中有用户约束更新。此调用未执行，请按更新后的约束单独重试仍需要的读取。'};
+              }
               if (shellCommandNames.includes(toolCall.name) && typeof toolCall.arguments.command==='string') {
                 const reason=restrictedCommand(requirements,toolCall.arguments.command);
                 if(reason)return {block:true,reason};
@@ -8647,6 +8742,13 @@ export async function createLocalAgent(options: AgentOptions) {
                     block: true,
                     reason: '仍有并发修改或第三方提交在执行，先等待完成后再提交验收。',
                   };
+                if (dreamReview?.pending()) {
+                  const review = await dreamReview.check(JSON.stringify(args), true);
+                  if (review) return {block:true, reason:review.reason};
+                  assertRequestGoal();
+                  if (pendingEffects.size || agent.hasQueuedMessages())
+                    return {block:true, reason:'核验期间任务已更新，请按当前版本核对。'};
+                }
                 acceptanceInProgress = true;
               } else if (changesState && acceptanceInProgress)
                 return { block: true, reason: '当前正在验收，不能并发修改被核验的版本。' };
@@ -9049,6 +9151,8 @@ export async function createLocalAgent(options: AgentOptions) {
                 },
               );
               isError = detail.isError;
+              if (workMode === 'plan' && !isError && detail.state === 'completed' && toolCall.name === 'read_file')
+                readForPlan = true;
               if (workMode === 'plan' && !goal && toolCall.name === 'update_plan' &&
                   !(args as { describe?: string }).describe) {
                 const plan = store.get<AgentPlan>('agent-plan', s.id, userId);
@@ -9074,6 +9178,14 @@ export async function createLocalAgent(options: AgentOptions) {
                 } catch { /* A changed target must not become a preview grant or demand a repeated write. */ }
               }
               const separateFile = !mcpNames.has(toolCall.name) && (fileScope?.externalFile || fileScope?.projectContextFile);
+              if (!progressReport && workMode !== 'plan' && (!separateFile || toolCall.name === 'read_file')) {
+                try {
+                  exploration.observe(detail, args, result.content, result.details);
+                  if (!separateFile && !fileScope?.projectContextFile && !operations.isWrite(detail.name,args))
+                    dreamReview?.observe(detail);
+                }
+                catch (error) { app.log.warn(error, '本轮经验反例未记录'); }
+              }
               if (!separateFile && !progressReport && project.access === 'write' && workMode !== 'plan' && filePolicy === 'normal')
                 methodObservations.observe(detail, result.details, args);
               if (!separateFile && !mcpNames.has(toolCall.name) && !progressReport &&
@@ -9407,6 +9519,12 @@ export async function createLocalAgent(options: AgentOptions) {
                   !message.content.some(c=>c.type==='toolCall') && !pendingEffects.size && finishOperations()==='retry') {
                 return retryDraft(operations.hint());
               }
+              if (needsPlanSave() && message.stopReason === 'stop' && !control.controller.signal.aborted &&
+                  !message.content.some(c => c.type === 'toolCall') && !agent.hasQueuedMessages() &&
+                  !pendingEffects.size && !operations.required && selectTools().some(t => t.name === 'update_plan')) {
+                planSaveReminder = true;
+                return retryProjectCorrection('检查是否需要保存待批准计划。');
+              }
               if (submitted && !actLoop) return {action:'end'};
               if (!actLoop || message.stopReason === 'error' || message.stopReason === 'aborted' ||
                   control.controller.signal.aborted) return;
@@ -9493,6 +9611,18 @@ export async function createLocalAgent(options: AgentOptions) {
                   finishOperations()==='retry') {
                 return retryDraft(operations.hint());
               }
+              if (message.stopReason === 'stop' && !stamps.length && !pendingEffects.size &&
+                  !operations.required && !agent.hasQueuedMessages() && dreamReview?.pending()) {
+                const candidate = message.content.filter(p => p.type === 'text').map(p => p.text).join('\n');
+                const review = await dreamReview.check(candidate,
+                  requirements.constraints.findLast(c => c.action === 'retry')?.value !== 'forbid');
+                if (review) {
+                  if (review.retry || agent.hasQueuedMessages()) return retryProjectCorrection(review.reason);
+                  run.text = '';
+                  stoppedForFeedback = review.reason;
+                  return {action:'end'};
+                }
+              }
               if (submitted) return {action:'end'};
               const normal = actLoop.finishTurn(stamps);
               const checkpoint = early?.decision === 'stop' ? early : normal ?? early;
@@ -9541,7 +9671,7 @@ export async function createLocalAgent(options: AgentOptions) {
           // deliverable. Keep its text off the live UI and out of subsequent
           // runs until verified. Tool calls, raw traces and effects stay intact.
           const withholdResult = () => !progressReport &&
-            (draft.available || recovery?.needsReview || operations.required || (!goal && !!run.outputPaths?.length) || shellProcesses.hasPending(shellScope) || !!feedback?.awaitingVerification || !!attachmentRecovery.hint() || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
+            (needsPlanSave() || draft.available || (!goal && dreamReview?.pending()) || recovery?.needsReview || operations.required || (!goal && !!run.outputPaths?.length) || shellProcesses.hasPending(shellScope) || !!feedback?.awaitingVerification || !!attachmentRecovery.hint() || acceptance?.required() || visualRequired() || visualRun?.requiresCheck());
           const heldReplies = new Set<AgentMessage>();
           let withholdDeltas = false;
           let heldReply: {message: AgentMessage; text: string} | undefined;
@@ -10710,9 +10840,10 @@ export async function createLocalAgent(options: AgentOptions) {
               },
             } : undefined,
           }).catch(error => { app.log.warn(error); return ''; });
-          const projectReferences = memoryReferenceData(
-            projectMemoryIndex, '', userMemoryContext(store, userId, mainMemory.effectivePreferenceKeys(userId, project.id, {sessionId: s.id, turnId: userMessageId})),
-          );
+          const preferenceContext = userMemoryContext(store, userId,
+            mainMemory.effectivePreferenceKeys(userId, project.id, {sessionId: s.id, turnId: userMessageId}));
+          const projectReferences = memoryReferenceData(projectMemoryIndex, '', preferenceContext);
+          const selectedContext = (gameTeamActive ? gameEngineContext(project.engine) + '\n' : '') + context;
           memoryDelivery.prepare(shown, 'shown', projectReferences.trim());
           try {
             await agent.prompt([
@@ -10721,7 +10852,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 content: '',
                 sections: {
                   agentPolicy: agentPolicy(),
-                  selectedContext: (gameTeamActive ? gameEngineContext(project.engine) + '\n' : '') + context + projectReferences,
+                  selectedContext: selectedContext + projectReferences,
                   toolContextPolicy: memoryGuidance(pool.some(t => t.name === 'propose_project_memory') &&
                     filePolicy === 'normal', (requestModelConfig.contextWindowTokens ?? Infinity)<=32768),
                   collaborationPolicy: collaborationPolicy(),
@@ -11467,7 +11598,7 @@ export async function createLocalAgent(options: AgentOptions) {
               reviewConfig.modelId,
               reviewConfig.contextWindowTokens,
             ),
-          }),
+          }, candidate),
         );
         started = workflows.startReview(owner, session.id, goal.revision, {
           inputTokensEstimate: Buffer.byteLength(JSON.stringify(snapshot)) + 2048,
@@ -11788,8 +11919,8 @@ export async function createLocalAgent(options: AgentOptions) {
               owner,
             );
             const retryCandidate = !!started.intent.candidateId &&
-              !!store.get('personal-goal-link', failedGoal.id, owner) &&
-              assistant.work.canSchedule(assistant.account(owner), failedGoal);
+              (!store.get('personal-goal-link', failedGoal.id, owner) ||
+               assistant.work.canSchedule(assistant.account(owner), failedGoal));
             const protocolFailure = classifyReviewProtocolFailure({
               error,
               owner,
@@ -11809,7 +11940,7 @@ export async function createLocalAgent(options: AgentOptions) {
                 );
                 traces.append(owner, started.intent.sourceRunId, {
                   kind: 'goal.review.protocol_recovery',
-                  name: retryCandidate?'保留原交付并重新核对遗漏编号的评审':'监护格式失败后继续原目标开发',
+                  name: retryCandidate?'保留原交付并重新核对缺字段的评审':'监护格式失败后继续原目标开发',
                   spanId: started.intent.id,
                   status: 'continued',
                   payload: {
@@ -12559,6 +12690,8 @@ export async function createLocalAgent(options: AgentOptions) {
       dataDir: options.dataDir, globalDir: options.globalDir, apiUrl: options.apiUrl,
       authorize: deviceCredential, stop: stopRun, sensor: options.activitySensor,
       onLeave(account) {
+        dreams.leave();
+        interruptDreams();
         // Only real sign-out/account changes reach this hook. An inactive
         // window or a navigation change must leave an authorized task alone.
         for (const work of account.watched()) {
@@ -12623,9 +12756,23 @@ export async function createLocalAgent(options: AgentOptions) {
       },
       evaluate: (owner, token, input, signal) => personal.run(owner, undefined, async () =>
         evaluateDelivery(options.apiUrl, token, await cloud<CloudBootstrap>('/api/bootstrap', token, signal), input, signal)),
-      ask: (owner, token, input) => personal.run(owner, undefined, async () =>
-        askModel(options.apiUrl, token, await cloud<CloudBootstrap>('/api/bootstrap', token, input.signal), input)),
+      ask: (owner, token, input) => {
+        interruptDreams();
+        return personal.run(owner, undefined, async () =>
+          askModel(options.apiUrl, token, await cloud<CloudBootstrap>('/api/bootstrap', token, input.signal), input));
+      },
     });
+    const dreams = new DreamScheduler({
+      projects,
+      idle: () => !closing && !running.size && !incomingRuns.size && !reviewJobs.size,
+      signal: () => idleDreamWindow.signal,
+      authenticate: async (token, signal) => (await cloud<User>('/api/account/local-session', token, signal)).id,
+      model: (owner, token, signal) => personal.run(owner, undefined, async () =>
+        createGatewayDreamComplete({ apiUrl: options.apiUrl, token, defaultSignal: signal,
+          bootstrap: await cloud<CloudBootstrap>('/api/bootstrap', token, signal) })),
+      failed: () => app.log.warn('Idle Dream did not finish'),
+    });
+    personalDreamRoutes(app, req => assistant.requireActive(actor(req).id));
     assistant.routes(app, req => actor(req).id, tokenOf);
     board.routes(app, req => actor(req).id, tokenOf);
     function rememberExternal(run: Run, revision: number | undefined, path: string, version: string) {
@@ -12692,6 +12839,7 @@ export async function createLocalAgent(options: AgentOptions) {
     let memoryReview:Promise<void>|undefined;
     const memoryTimer=setInterval(()=>{
       expireArchivedChats();
+      dreams.tick();
       if(closing || running.size || memoryReview)return;
       memoryReview=reconcileAllProjectMemory(store)
         .then(() => memoryIntake.drainIdle())
@@ -12707,6 +12855,7 @@ export async function createLocalAgent(options: AgentOptions) {
       z.object({}).strict().parse(req.body);
       expireArchivedChats();
       await tick();
+      dreams.tick();
       return { ok: true };
     });
     async function prepareShutdown() {
@@ -12714,6 +12863,7 @@ export async function createLocalAgent(options: AgentOptions) {
       idleDreamWindow.abort();
       clearInterval(timer);
       clearInterval(memoryTimer);
+      await dreams.close();
       await assistant.close();
       await board.close();
       await memoryReview;
@@ -12891,12 +13041,14 @@ export async function createLocalAgent(options: AgentOptions) {
           summary.completionId = goal.status === 'completed' ? goal.id : undefined;
         }
       }
+      const overview = personalOverview(tokenOf(req));
+      if (overview) dreams.select(assistant.requireActive(user.id), tokenOf(req));
       return {
         projects: projects.list(user.id).map((project) => ({
           ...project, capabilityPauses: projects.capabilityPauses(user.id, project.id),
         })),
         personalModel: personal.view(user.id),
-        assistant: personalOverview(tokenOf(req)),
+        assistant: overview,
         sessions: recent,
         sessionCounts: sessions.counts(user.id),
         archivedSessionHours: getRetentionConfig(store.db, user.id).archivedSessionHours,

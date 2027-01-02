@@ -24,7 +24,7 @@ export type MethodExperience = {
   runId: string;
   elapsedMs?: number;
 };
-export type MethodHint = Pick<MethodExperience, 'target' | 'outcome'> & { noteId: string };
+export type MethodHint = Pick<MethodExperience, 'target' | 'outcome'> & { noteId: string; revision?: number };
 export type MethodCatalog = { plugins: readonly Plugin[]; skills: readonly SkillSummary[] };
 
 export function provider(plugins: readonly Plugin[], tool: string) {
@@ -65,8 +65,10 @@ const environmental = new Set([
   'EACCES', 'EPERM', 'ENOENT', 'ENOSPC', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND',
   'ECONNREFUSED', 'EAI_AGAIN', 'ABORT_ERR', 'INVALID_ARGUMENT', 'INVALID_PARAMS',
   'PERMISSION_DENIED', 'UNAUTHENTICATED', 'RATE_LIMITED', 'RATE_LIMIT_EXCEEDED', 'TIMEOUT',
+  'FILE_AUTH_CHANGED', 'PROJECT_AUTH_CHANGED', 'PROJECT_AUTH_REQUIRED', 'PROJECT_READ_ONLY',
+  'ERR_ACCESS_DENIED', 'SANDBOX_UNAVAILABLE', 'EBUSY', 'EROFS', 'ENOTDIR', 'EISDIR',
 ]);
-function executionFailure(detail: ToolDetail) {
+export function executionFailure(detail: ToolDetail) {
   const code = String(detail.diagnostic?.code ?? '').toUpperCase();
   if (!code || environmental.has(code) || /^[45]\d\d$/.test(code)) return false;
   return detail.state === 'failed' && !detail.systemPermission &&
@@ -129,7 +131,7 @@ export type ExperienceContext = {
 
 export function bindMethod(
   store: Store, owner: string, projectId: string, sessionId: string, visible: ReadonlySet<string>,
-  context: ExperienceContext, method: Method, evidence: MemoryEvidenceSource,
+  context: ExperienceContext, method: Method, evidence: Pick<MemoryEvidenceSource, 'kind' | 'ref'>,
 ): MethodExperience {
   const useRef = context.resolve(method.useRef);
   const read = (id: string) => memoryToolReceipt(store, owner, projectId, sessionId, visible, id);

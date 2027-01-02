@@ -16,6 +16,7 @@ import type { TaskBoard } from '../task-board.ts';
 import { namesProject, normalize } from './intent.ts';
 import { personalContextText, personalDisplayText } from './display.ts';
 import { personalReport } from './reports.ts';
+import { personalDreamRecall } from './dream.ts';
 import { view } from './work.ts';
 import { isProjectAvailable as available } from '../../../packages/shared/project-state.ts';
 
@@ -352,6 +353,7 @@ export function materials(
         workId: retry.workId,
       },
       focus: prefs.focus || undefined,
+      dream: personalDreamRecall(a, message.text),
       preferences: a
         .memory()
         .slice(-15)

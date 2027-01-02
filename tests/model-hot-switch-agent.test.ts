@@ -52,7 +52,7 @@ test(
                     index: 0,
                     id: 'read-current-project',
                     type: 'function',
-                    function: { name: 'inspect_project', arguments: '{}' },
+                    function: { name: 'list_files', arguments: '{}' },
                   },
                 ],
               }
@@ -125,7 +125,7 @@ test(
         method: 'POST',
         url: `/local/sessions/${session.id}/runs`,
         headers,
-        payload: { prompt: '用inspect_project读取当前项目结构并汇报实际文件。', mode: 'ark' },
+        payload: { prompt: '用list_files读取当前项目结构并汇报实际文件。', mode: 'ark', expertTeamChoice: 'none' },
       });
       assert.equal(started.statusCode, 200, started.body);
       const runId = started.json<Run>().id;
@@ -137,7 +137,7 @@ test(
         await delay(20);
       }
       assert.deepEqual(errors, []);
-      assert.equal(run?.status, 'completed', run?.text);
+      assert.equal(run?.status, 'completed', run?.error || run?.text);
       assert.equal(requests.length, 2);
       assert.equal(requests[0].model, DEFAULT_AGENT_MODEL);
       assert.equal(requests[1].model, DEFAULT_VISION_MODEL);
